@@ -259,6 +259,113 @@ describe("HologramBoxedError", () => {
       assert.equal(caught.text, ":badarg");
     });
 
+    // These reasons were raised as structs before, which rescue caught even while a message was
+    // being derived, as Exception.message/1 does around a message/1 that raises.
+    describe("raw reason rescued while deriving", () => {
+      const fun = Type.anonymousFunction(
+        1,
+        [],
+        Interpreter.buildContext({module: "MyModule"}),
+      );
+
+      const cases = [
+        {
+          name: "badarity",
+          raise: () => Interpreter.raiseBadArityError(fun, []),
+          struct: Type.struct("BadArityError", [
+            [Type.atom("__exception__"), Type.boolean(true)],
+            [Type.atom("args"), Type.list()],
+            [Type.atom("function"), fun],
+          ]),
+        },
+        {
+          name: "badfun",
+          raise: () => Interpreter.raiseBadFunctionError(Type.integer(1)),
+          struct: Type.struct("BadFunctionError", [
+            [Type.atom("__exception__"), Type.boolean(true)],
+            [Type.atom("term"), Type.integer(1)],
+          ]),
+        },
+        {
+          name: "badmap",
+          raise: () => Interpreter.raiseBadMapError(Type.integer(1)),
+          struct: Type.struct("BadMapError", [
+            [Type.atom("__exception__"), Type.boolean(true)],
+            [Type.atom("term"), Type.integer(1)],
+          ]),
+        },
+        {
+          name: "undef",
+          raise: () =>
+            Interpreter.raiseUndefinedFunctionError(
+              Type.alias("Aaa.Bbb"),
+              "my_fun",
+              [Type.integer(1), Type.integer(2)],
+            ),
+          struct: Type.struct("UndefinedFunctionError", [
+            [Type.atom("__exception__"), Type.boolean(true)],
+            [Type.atom("arity"), Type.integer(2)],
+            [Type.atom("function"), Type.atom("my_fun")],
+            [Type.atom("message"), Type.nil()],
+            [Type.atom("module"), Type.alias("Aaa.Bbb")],
+            [Type.atom("reason"), Type.nil()],
+          ]),
+        },
+        {
+          name: "undef without a raising frame",
+          raise: () => {
+            throw new HologramBoxedError(Type.atom("undef"));
+          },
+          struct: Type.struct("UndefinedFunctionError", [
+            [Type.atom("__exception__"), Type.boolean(true)],
+            [Type.atom("arity"), Type.nil()],
+            [Type.atom("function"), Type.nil()],
+            [Type.atom("message"), Type.nil()],
+            [Type.atom("module"), Type.nil()],
+            [Type.atom("reason"), Type.nil()],
+          ]),
+        },
+      ];
+
+      for (const {name, raise, struct} of cases) {
+        it(name, () => {
+          const outerStruct = Type.errorStruct("MyType", "my message");
+          const structModule = Type.mapGet(struct, Type.atom("__struct__"));
+          let rescued = null;
+
+          normalizeErrorStub = sinon
+            .stub(Interpreter, "normalizeError")
+            .callsFake((reason) => {
+              Interpreter.try(
+                () => raise(),
+                [
+                  {
+                    variable: Type.variablePattern("e"),
+                    modules: [structModule],
+                    body: (context) => {
+                      rescued = context.vars.e;
+                      return Type.nil();
+                    },
+                  },
+                ],
+                [],
+                [],
+                null,
+                Interpreter.buildContext(),
+              );
+
+              return reason;
+            });
+
+          const error = new HologramBoxedError(outerStruct);
+
+          assert.deepStrictEqual(rescued, struct);
+          assert.deepStrictEqual(error.struct, outerStruct);
+          assert.equal(boxedErrorMessage(error), "(MyType) my message");
+        });
+      }
+    });
+
     it("derives the next error normally once the raise has unwound", () => {
       deriveByRaising(Type.atom("badarg"));
 

@@ -264,6 +264,16 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(result, Type.atom("raised"));
     });
 
+    it("raises BadFunctionError for a term that isn't a fun", () => {
+      const term = Type.integer(1);
+
+      assertBoxedError(
+        () => Interpreter.asyncCallAnonymousFunction(term, [Type.integer(1)]),
+        "BadFunctionError",
+        buildBadFunctionErrorMsg(term),
+      );
+    });
+
     it("raises BadArityError when a closure gets the wrong number of args", () => {
       const fun = Type.anonymousFunction(
         1,
@@ -1844,6 +1854,16 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(result, Type.tuple([Type.integer(1)]));
     });
 
+    it("raises BadFunctionError for a term that isn't a fun", () => {
+      const term = Type.integer(1);
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunction(term, [Type.integer(1)]),
+        "BadFunctionError",
+        buildBadFunctionErrorMsg(term),
+      );
+    });
+
     it("raises BadArityError when a compiled fun gets the wrong number of args", () => {
       const fun = compiledFunFixture();
       const args = [Type.integer(1), Type.integer(2)];
@@ -2448,6 +2468,113 @@ describe("Interpreter", () => {
           "it was called from code that can't wait for it",
         ),
       );
+    });
+  });
+
+  describe("callFunLast()", () => {
+    const buildFrame = (functionName) => ({
+      module: "my_module",
+      moduleIsAtom: true,
+      function: functionName,
+      arityOrArgs: 1,
+      file: "my_module.erl",
+      line: 7,
+      errorInfo: null,
+      hidden: false,
+    });
+
+    const raise = (fun, args) => {
+      try {
+        Interpreter.callFunLast(fun, args);
+      } catch (error) {
+        return error;
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("calls the fun", () => {
+      const result = Interpreter.callFunLast(compiledFunFixture(), [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+
+    it("hides the caller's frame while the fun runs", () => {
+      let framesDuringCall;
+
+      const fun = Type.compiledFunction(
+        Type.atom("my_module"),
+        "-my_fun/0-fun-0-",
+        1,
+        0,
+        12345,
+        [],
+        (x) => {
+          framesDuringCall = CallStack.snapshot();
+          return x;
+        },
+      );
+
+      const outerFrame = buildFrame("my_outer_fun");
+      CallStack.push(outerFrame);
+      CallStack.push(buildFrame("my_fun"));
+
+      Interpreter.callFunLast(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(framesDuringCall, [outerFrame]);
+    });
+
+    // Stacktraces are off by default in JS tests, so no frame is on the stack.
+    it("raises BadFunctionError for a term that isn't a fun", () => {
+      const term = Type.integer(1);
+
+      assertBoxedError(
+        () => Interpreter.callFunLast(term, [Type.integer(1)]),
+        "BadFunctionError",
+        buildBadFunctionErrorMsg(term),
+      );
+    });
+
+    it("raises BadArityError when the fun gets the wrong number of args", () => {
+      const fun = compiledFunFixture();
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.callFunLast(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+
+    // The BEAM's interpreter keeps the frame the caller returns to as well, and Hologram
+    // follows it.
+    it("keeps the caller's frame and the one it returns to when the call fails", () => {
+      CallStack.push(buildFrame("my_outermost_fun"));
+      CallStack.push(buildFrame("my_outer_fun"));
+      CallStack.push(buildFrame("my_fun"));
+
+      for (const [fun, args] of [
+        [Type.atom("foo"), [Type.integer(1)]],
+        [compiledFunFixture(), []],
+      ]) {
+        const error = raise(fun, args);
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["my_fun", "my_outer_fun", "my_outermost_fun"],
+        );
+
+        assert.isFalse(CallStack.peek().hidden);
+      }
     });
   });
 
@@ -6025,6 +6152,142 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("createNativeRecord()", () => {
+    const createNativeRecord = Interpreter.createNativeRecord;
+
+    const entry = Interpreter.defineNativeRecord(
+      "create_native_record_test",
+      "point",
+      true,
+      [Type.atom("x"), Type.atom("y")],
+      [Type.integer(0), undefined],
+    );
+
+    Interpreter.defineNativeRecord(
+      "create_native_record_test",
+      "hidden",
+      false,
+      [Type.atom("x")],
+      [undefined],
+    );
+
+    const create = (name, external, fieldNames, values) =>
+      createNativeRecord(
+        "create_native_record_test",
+        name,
+        external,
+        fieldNames,
+        values,
+      );
+
+    it("sets the given fields in declaration order", () => {
+      const result = create(
+        "point",
+        false,
+        ["y", "x"],
+        [Type.integer(2), Type.integer(1)],
+      );
+
+      assert.deepStrictEqual(Type.nativeRecordValues(result), [
+        Type.integer(1),
+        Type.integer(2),
+      ]);
+    });
+
+    it("uses the default of a field not given", () => {
+      const result = create("point", false, ["y"], [Type.integer(2)]);
+
+      assert.deepStrictEqual(Type.nativeRecordValues(result), [
+        Type.integer(0),
+        Type.integer(2),
+      ]);
+    });
+
+    it("shares the entry's definition", () => {
+      const result = create("point", false, ["y"], [Type.integer(2)]);
+
+      assert.strictEqual(
+        Type.nativeRecordDefinitionOf(result),
+        entry.definition,
+      );
+    });
+
+    it("doesn't change the entry's defaults", () => {
+      create("point", false, ["x", "y"], [Type.integer(1), Type.integer(2)]);
+
+      assert.deepStrictEqual(entry.defaults, [Type.integer(0), undefined]);
+    });
+
+    it("local create of an unexported record", () => {
+      const result = create("hidden", false, ["x"], [Type.integer(1)]);
+      assert.deepStrictEqual(Type.nativeRecordValues(result), [
+        Type.integer(1),
+      ]);
+    });
+
+    it("external create of an exported record", () => {
+      const result = create("point", true, ["y"], [Type.integer(2)]);
+      assert.strictEqual(
+        Type.nativeRecordDefinitionOf(result),
+        entry.definition,
+      );
+    });
+
+    it("external create of an unexported record raises badrecord", () => {
+      assertBoxedError(
+        () => create("hidden", true, ["x"], [Type.integer(1)]),
+        "ErlangError",
+        "Erlang error: {:badrecord, {:create_native_record_test, :hidden}}",
+      );
+    });
+
+    it("external create of a record not registered raises badrecord", () => {
+      assertBoxedError(
+        () => create("absent", true, ["x"], [Type.integer(1)]),
+        "ErlangError",
+        "Erlang error: {:badrecord, {:create_native_record_test, :absent}}",
+      );
+    });
+
+    it("external create checks the export before the fields", () => {
+      assertBoxedError(
+        () => create("hidden", true, ["z"], [Type.integer(1)]),
+        "ErlangError",
+        "Erlang error: {:badrecord, {:create_native_record_test, :hidden}}",
+      );
+    });
+
+    it("field the definition lacks raises badfield", () => {
+      assertBoxedError(
+        () =>
+          create(
+            "point",
+            false,
+            ["y", "z"],
+            [Type.integer(2), Type.integer(3)],
+          ),
+        "ErlangError",
+        "Erlang error: {:badfield, {{:create_native_record_test, :point}, :z}}",
+      );
+    });
+
+    it("field with neither a given value nor a default raises novalue", () => {
+      assertBoxedError(
+        () => create("point", false, ["x"], [Type.integer(1)]),
+        "ErlangError",
+        "Erlang error: {:novalue, {{:create_native_record_test, :point}, :y}}",
+      );
+    });
+
+    it("badfield wins over novalue", () => {
+      assertBoxedError(
+        () => create("point", false, ["z"], [Type.integer(1)]),
+        "ErlangError",
+        "Erlang error: {:badfield, {{:create_native_record_test, :point}, :z}}",
+      );
+    });
+  });
+
   describe("defineAsyncErlangFunction()", () => {
     beforeEach(() => {
       Interpreter.defineErlangFunction("aaa_bbb", "my_fun_a", 1, () =>
@@ -6861,19 +7124,27 @@ describe("Interpreter", () => {
       );
     });
 
-    it("raises UndefinedFunctionError naming the function when an undefined function's async key is read", () => {
+    it("raises UndefinedFunctionError naming the function when an undefined function's async key is called", () => {
       assertBoxedError(
-        () => globalThis.Elixir_Aaa_Bbb["my_fun_x@async/5"],
+        () =>
+          globalThis.Elixir_Aaa_Bbb["my_fun_x@async/2"](
+            Type.atom("a"),
+            Type.atom("b"),
+          ),
         "UndefinedFunctionError",
-        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "my_fun_x", 5),
+        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "my_fun_x", 2),
       );
     });
 
     it("raises UndefinedFunctionError when undefined Elixir/Erlang function is being called", () => {
       assertBoxedError(
-        () => globalThis.Elixir_Aaa_Bbb["my_fun_x/5"],
+        () =>
+          globalThis.Elixir_Aaa_Bbb["my_fun_x/2"](
+            Type.atom("a"),
+            Type.atom("b"),
+          ),
         "UndefinedFunctionError",
-        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "my_fun_x", 5),
+        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "my_fun_x", 2),
       );
     });
   });
@@ -7077,7 +7348,7 @@ describe("Interpreter", () => {
       assert.isFalse(globalThis.Erlang_Aaa_Bbb.__exports__.has("my_fun_c/0"));
 
       assertBoxedError(
-        () => globalThis.Erlang_Aaa_Bbb["my_fun_c/0"],
+        () => globalThis.Erlang_Aaa_Bbb["my_fun_c/0"](),
         "UndefinedFunctionError",
         buildUndefinedFunctionErrorMsg(Type.atom("aaa_bbb"), "my_fun_c", 0),
       );
@@ -7221,7 +7492,12 @@ describe("Interpreter", () => {
       );
 
       assertBoxedError(
-        () => globalThis.Elixir_MyModuleExName["my_undefined_fun/3"],
+        () =>
+          globalThis.Elixir_MyModuleExName["my_undefined_fun/3"](
+            Type.integer(1),
+            Type.integer(2),
+            Type.integer(3),
+          ),
         "UndefinedFunctionError",
         buildUndefinedFunctionErrorMsg(
           Type.alias("MyModuleExName"),
@@ -7720,6 +7996,128 @@ describe("Interpreter", () => {
     const result = Interpreter.getErrorType(jsError);
 
     assert.equal(result, "MyError");
+  });
+
+  describe("getNativeRecordField()", () => {
+    const getNativeRecordField = Interpreter.getNativeRecordField;
+
+    const unexported = nativeRecordFixture(undefined, {isExported: false});
+    const tuple = Type.tuple([Type.atom("point"), Type.integer(1)]);
+
+    describe("local", () => {
+      it("record with the name", () => {
+        const result = getNativeRecordField(
+          unexported,
+          null,
+          "point",
+          "y",
+          true,
+        );
+
+        assertBoxedStrictEqual(result, Type.integer(2));
+      });
+
+      it("record of another module with the name", () => {
+        const record = nativeRecordFixture(undefined, {
+          module: "other",
+          isExported: false,
+        });
+
+        const result = getNativeRecordField(record, null, "point", "x", true);
+
+        assertBoxedStrictEqual(result, Type.integer(1));
+      });
+
+      it("record with another name raises badrecord", () => {
+        assertBoxedError(
+          () => getNativeRecordField(unexported, null, "other", "x", true),
+          "ErlangError",
+          "Erlang error: {:badrecord, #nr:point{x = 1,y = 2}}",
+        );
+      });
+
+      it("record with another name returns undefined when not raising", () => {
+        assert.isUndefined(
+          getNativeRecordField(unexported, null, "other", "x", false),
+        );
+      });
+    });
+
+    describe("anonymous", () => {
+      it("any record", () => {
+        const result = getNativeRecordField(unexported, null, null, "x", true);
+        assertBoxedStrictEqual(result, Type.integer(1));
+      });
+
+      it("non-record raises badrecord", () => {
+        assertBoxedError(
+          () => getNativeRecordField(tuple, null, null, "x", true),
+          "ErlangError",
+          "Erlang error: {:badrecord, {:point, 1}}",
+        );
+      });
+
+      it("non-record returns undefined when not raising", () => {
+        assert.isUndefined(getNativeRecordField(tuple, null, null, "x", false));
+      });
+    });
+
+    describe("external", () => {
+      it("exported record with the module and name", () => {
+        const result = getNativeRecordField(
+          nativeRecordFixture(),
+          "nr",
+          "point",
+          "x",
+          true,
+        );
+
+        assertBoxedStrictEqual(result, Type.integer(1));
+      });
+
+      it("unexported record raises badrecord", () => {
+        assertBoxedError(
+          () => getNativeRecordField(unexported, "nr", "point", "x", true),
+          "ErlangError",
+          "Erlang error: {:badrecord, #nr:point{x = 1,y = 2}}",
+        );
+      });
+
+      it("record of another module raises badrecord", () => {
+        assertBoxedError(
+          () =>
+            getNativeRecordField(
+              nativeRecordFixture(),
+              "other",
+              "point",
+              "x",
+              true,
+            ),
+          "ErlangError",
+          "Erlang error: {:badrecord, #nr:point{x = 1,y = 2}}",
+        );
+      });
+
+      it("unexported record returns undefined when not raising", () => {
+        assert.isUndefined(
+          getNativeRecordField(unexported, "nr", "point", "x", false),
+        );
+      });
+    });
+
+    it("missing field raises badfield with the record's module and name", () => {
+      assertBoxedError(
+        () => getNativeRecordField(unexported, null, null, "z", true),
+        "ErlangError",
+        "Erlang error: {:badfield, {{:nr, :point}, :z}}",
+      );
+    });
+
+    it("missing field returns undefined when not raising", () => {
+      assert.isUndefined(
+        getNativeRecordField(unexported, null, null, "z", false),
+      );
+    });
   });
 
   describe("getStructuralComparisonTypeOrder()", () => {
@@ -8831,6 +9229,64 @@ describe("Interpreter", () => {
 
       assert.isTrue(result);
       assert.deepStrictEqual(context.vars, {__matched__: {x: Type.integer(9)}});
+    });
+  });
+
+  describe("isNativeRecordAccessible()", () => {
+    const isNativeRecordAccessible = Interpreter.isNativeRecordAccessible;
+
+    it("exported record, no module", () => {
+      assert.isTrue(isNativeRecordAccessible(nativeRecordFixture(), null));
+    });
+
+    it("exported record of another module", () => {
+      assert.isTrue(isNativeRecordAccessible(nativeRecordFixture(), "other"));
+    });
+
+    it("unexported record, no module", () => {
+      const record = nativeRecordFixture(undefined, {isExported: false});
+      assert.isFalse(isNativeRecordAccessible(record, null));
+    });
+
+    it("unexported record of the given module", () => {
+      const record = nativeRecordFixture(undefined, {isExported: false});
+      assert.isTrue(isNativeRecordAccessible(record, "nr"));
+    });
+
+    it("unexported record of another module", () => {
+      const record = nativeRecordFixture(undefined, {isExported: false});
+      assert.isFalse(isNativeRecordAccessible(record, "other"));
+    });
+
+    it("tuple", () => {
+      const tuple = Type.tuple([Type.atom("point"), Type.integer(1)]);
+      assert.isFalse(isNativeRecordAccessible(tuple, null));
+    });
+  });
+
+  describe("isNativeRecordOf()", () => {
+    const isNativeRecordOf = Interpreter.isNativeRecordOf;
+
+    it("matching module and name", () => {
+      assert.isTrue(isNativeRecordOf(nativeRecordFixture(), "nr", "point"));
+    });
+
+    it("unexported record with matching module and name", () => {
+      const record = nativeRecordFixture(undefined, {isExported: false});
+      assert.isTrue(isNativeRecordOf(record, "nr", "point"));
+    });
+
+    it("another module", () => {
+      assert.isFalse(isNativeRecordOf(nativeRecordFixture(), "other", "point"));
+    });
+
+    it("another name", () => {
+      assert.isFalse(isNativeRecordOf(nativeRecordFixture(), "nr", "other"));
+    });
+
+    it("tuple", () => {
+      const tuple = Type.tuple([Type.atom("point"), Type.integer(1)]);
+      assert.isFalse(isNativeRecordOf(tuple, "nr", "point"));
     });
   });
 
@@ -12260,6 +12716,30 @@ describe("Interpreter", () => {
     //   });
     // });
 
+    describe("float and integer literals", () => {
+      // 1 = 1.0
+      it("left integer != right float with the same value", () => {
+        const myFloat = Type.float(1.0);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(myFloat, Type.integer(1), context),
+          "MatchError",
+          buildMatchErrorMsg(myFloat),
+        );
+      });
+
+      // 1.0 = 1
+      it("left float != right integer with the same value", () => {
+        const myInteger = Type.integer(1);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(myInteger, Type.float(1.0), context),
+          "MatchError",
+          buildMatchErrorMsg(myInteger),
+        );
+      });
+    });
+
     describe("float zero", () => {
       // -0.0 = -0.0
       it("left negative zero float == right negative zero float", () => {
@@ -14259,7 +14739,12 @@ describe("Interpreter", () => {
         );
 
         assertBoxedError(
-          () => globalThis.Elixir_MyModuleExName["my_undefined_fun/3"](),
+          () =>
+            globalThis.Elixir_MyModuleExName["my_undefined_fun/3"](
+              Type.integer(1),
+              Type.integer(2),
+              Type.integer(3),
+            ),
           "UndefinedFunctionError",
           buildUndefinedFunctionErrorMsg(
             Type.alias("MyModuleExName"),
@@ -14334,7 +14819,12 @@ describe("Interpreter", () => {
         );
 
         assertBoxedError(
-          () => globalThis.Erlang_My_Module["my_undefined_fun/3"](),
+          () =>
+            globalThis.Erlang_My_Module["my_undefined_fun/3"](
+              Type.integer(1),
+              Type.integer(2),
+              Type.integer(3),
+            ),
           "UndefinedFunctionError",
           buildUndefinedFunctionErrorMsg(
             Type.atom("my_module"),
@@ -14370,6 +14860,122 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(
           globalThis.Erlang_My_Module.__exports__,
           new Set(["my_defined_fun/3"]),
+        );
+      });
+    });
+
+    describe("a missing function", () => {
+      beforeEach(() => {
+        CallStack.reset();
+        Interpreter.maybeInitModuleProxy(
+          "my_module",
+          "Erlang_My_Module",
+          "erlang",
+        );
+      });
+
+      afterEach(() => CallStack.reset());
+
+      it("raises nothing when its key is read", () => {
+        assert.isFunction(globalThis.Erlang_My_Module["my_undefined_fun/2"]);
+        assert.isFunction(
+          globalThis.Erlang_My_Module["my_undefined_fun@async/2"],
+        );
+      });
+
+      for (const key of ["my_undefined_fun/2", "my_undefined_fun@async/2"]) {
+        it(`raises undef with the args when its key ${key} is called`, () => {
+          const args = [Type.atom("a"), Type.atom("b")];
+          let caught;
+
+          try {
+            globalThis.Erlang_My_Module[key](...args);
+          } catch (error) {
+            caught = error;
+          }
+
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          assert.deepStrictEqual(caught.value, Type.atom("undef"));
+
+          assert.deepStrictEqual(
+            Interpreter.boxStacktrace(caught),
+            Type.list([
+              Type.tuple([
+                Type.atom("my_module"),
+                Type.atom("my_undefined_fun"),
+                Type.list(args),
+                Type.list(),
+              ]),
+            ]),
+          );
+        });
+      }
+
+      it("evaluates the args before it raises", () => {
+        const evaluated = [];
+
+        const arg = (name) => {
+          evaluated.push(name);
+          return Type.atom(name);
+        };
+
+        assertBoxedError(
+          () =>
+            globalThis.Erlang_My_Module["my_undefined_fun/2"](
+              arg("a"),
+              arg("b"),
+            ),
+          "UndefinedFunctionError",
+          buildUndefinedFunctionErrorMsg(
+            Type.atom("my_module"),
+            "my_undefined_fun",
+            2,
+          ),
+        );
+
+        assert.deepStrictEqual(evaluated, ["a", "b"]);
+      });
+
+      it("raises undef when a key that names no function is read", () => {
+        assertBoxedError(
+          () => globalThis.Erlang_My_Module.then,
+          "UndefinedFunctionError",
+          "function :my_module.then/0 is undefined or private",
+        );
+      });
+
+      it("names the function of an operator key", () => {
+        assertBoxedError(
+          () =>
+            globalThis.Erlang_My_Module["//2"](
+              Type.integer(1),
+              Type.integer(2),
+            ),
+          "UndefinedFunctionError",
+          "function :my_module.//2 is undefined or private",
+        );
+      });
+
+      it("names the function of a key with an empty function name", () => {
+        const args = [Type.atom("a")];
+        let caught;
+
+        try {
+          globalThis.Erlang_My_Module["/1"](...args);
+        } catch (error) {
+          caught = error;
+        }
+
+        assert.deepStrictEqual(
+          Interpreter.boxStacktrace(caught),
+          Type.list([
+            Type.tuple([
+              Type.atom("my_module"),
+              Type.atom(""),
+              Type.list(args),
+              Type.list(),
+            ]),
+          ]),
         );
       });
     });
@@ -14626,6 +15232,25 @@ describe("Interpreter", () => {
         buildBadArityErrorMsg(fun, args),
       );
     });
+
+    it("raises the raw badarity reason", () => {
+      const fun = buildFun(1);
+      const args = [Type.integer(9), Type.integer(8)];
+
+      let caught;
+
+      try {
+        Interpreter.raiseBadArityError(fun, args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        caught.value,
+        Type.tuple([Type.atom("badarity"), Type.tuple([fun, Type.list(args)])]),
+      );
+    });
   });
 
   it("raiseBadFunctionError()", () => {
@@ -14642,16 +15267,45 @@ describe("Interpreter", () => {
     assert.deepStrictEqual(
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
-      Type.struct("BadFunctionError", [
-        [Type.atom("__exception__"), Type.boolean(true)],
-        [Type.atom("term"), term],
-      ]),
+      Type.tuple([Type.atom("badfun"), term]),
     );
 
     assert.equal(
       boxedErrorMessage(caught),
       "(BadFunctionError) expected a function, got: :abc",
     );
+  });
+
+  // The function may rescue the error and carry on, recording other lines on its live frame,
+  // which must not move the line the error reports.
+  it("raiseBadMapError() puts a copy of the running function's frame on the error", () => {
+    const frame = {
+      module: "MyModule",
+      moduleIsAtom: false,
+      function: "my_fun",
+      arityOrArgs: 1,
+      file: "lib/my_module.ex",
+      line: 11,
+      errorInfo: null,
+      hidden: false,
+    };
+
+    CallStack.reset();
+    CallStack.push(frame);
+
+    let caught;
+
+    try {
+      Interpreter.raiseBadMapError(Type.atom("abc"));
+    } catch (e) {
+      caught = e;
+    } finally {
+      CallStack.reset();
+    }
+
+    frame.line = 12;
+
+    assert.deepStrictEqual(caught.stacktrace, [{...frame, line: 11}]);
   });
 
   it("raiseBadMapError()", () => {
@@ -14668,10 +15322,7 @@ describe("Interpreter", () => {
     assert.deepStrictEqual(
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
-      Type.struct("BadMapError", [
-        [Type.atom("__exception__"), Type.boolean(true)],
-        [Type.atom("term"), term],
-      ]),
+      Type.tuple([Type.atom("badmap"), term]),
     );
 
     assert.equal(
@@ -15221,6 +15872,68 @@ describe("Interpreter", () => {
         raise("exit", Type.atom("my_reason")).stacktrace,
         [],
       );
+    });
+  });
+
+  describe("raiseFunCallError()", () => {
+    const buildFrame = (functionName) => ({
+      module: "my_module",
+      moduleIsAtom: true,
+      function: functionName,
+      arityOrArgs: 1,
+      file: "my_module.erl",
+      line: 7,
+      errorInfo: null,
+      hidden: false,
+    });
+
+    const raise = (fun, args) => {
+      try {
+        Interpreter.raiseFunCallError(fun, args);
+      } catch (error) {
+        return error;
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("raises badfun for a term that isn't a fun", () => {
+      const term = Type.atom("foo");
+
+      assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        raise(term, [Type.integer(1)]).value,
+        Type.tuple([Type.atom("badfun"), term]),
+      );
+    });
+
+    it("raises badarity for a fun", () => {
+      const fun = compiledFunFixture();
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        raise(fun, args).value,
+        Type.tuple([Type.atom("badarity"), Type.tuple([fun, Type.list(args)])]),
+      );
+    });
+
+    it("keeps every frame", () => {
+      CallStack.push(buildFrame("my_outer_fun"));
+      CallStack.push(buildFrame("my_fun"));
+
+      assert.deepStrictEqual(
+        raise(Type.atom("foo"), []).stacktrace.map((frame) => frame.function),
+        ["my_fun", "my_outer_fun"],
+      );
+    });
+
+    it("raises with no frames when the stack is empty", () => {
+      assert.deepStrictEqual(raise(Type.atom("foo"), []).stacktrace, []);
     });
   });
 
@@ -15857,13 +16570,103 @@ describe("Interpreter", () => {
   });
 
   describe("raiseUndefinedFunctionError()", () => {
+    const callerFrame = {
+      module: "my_caller",
+      function: "my_caller_fun",
+      arityOrArgs: 0,
+      file: "my_caller.erl",
+      line: 3,
+      errorInfo: null,
+    };
+
+    const args = [Type.integer(1), Type.integer(2)];
+
+    const raised = (module, functionName, functionArgs = args) => {
+      try {
+        Interpreter.raiseUndefinedFunctionError(
+          module,
+          functionName,
+          functionArgs,
+        );
+      } catch (thrown) {
+        return thrown;
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    const reflectionHint =
+      "A reflection function (__changeset__/0, __schema__/1, __schema__/2) that client code calls on a module it does not name, such as mod.__changeset__(), is bundled only for the types the page can see; a call through apply/3 with a function name known only at runtime is not detected.";
+
+    const structHint =
+      "The browser has an entity type's __struct__ functions from the data model, and loads another struct type's when a struct of the type or the type's module reaches it from the server, or when the page's client code names the type. It loads none for a module that client code builds from a string.";
+
+    beforeEach(() => {
+      Interpreter.maybeInitModuleProxy("Aaa.Bbb", "Elixir_Aaa_Bbb");
+      delete globalThis.Elixir_MyModule;
+      delete globalThis.Elixir_Ccc_Ddd;
+      CallStack.reset();
+    });
+
+    afterEach(() => CallStack.reset());
+
+    it("raises the raw undef reason", () => {
+      const error = raised(Type.alias("Aaa.Bbb"), "my_fun");
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(error.value, Type.atom("undef"));
+    });
+
+    it("puts the missing function's frame with the args in front of its caller's", () => {
+      CallStack.push(callerFrame);
+
+      const error = raised(Type.alias("Aaa.Bbb"), "my_fun");
+
+      assert.deepStrictEqual(
+        Interpreter.boxStacktrace(error),
+        Type.list([
+          Type.tuple([
+            Type.alias("Aaa.Bbb"),
+            Type.atom("my_fun"),
+            Type.list(args),
+            Type.list(),
+          ]),
+          Type.tuple([
+            Type.atom("my_caller"),
+            Type.atom("my_caller_fun"),
+            Type.integer(0),
+            Type.list([
+              Type.tuple([Type.atom("file"), Type.charlist("my_caller.erl")]),
+              Type.tuple([Type.atom("line"), Type.integer(3)]),
+            ]),
+          ]),
+        ]),
+      );
+    });
+
+    it("normalizes to the missing function's struct with no reason", () => {
+      const error = raised(Type.alias("Aaa.Bbb"), "my_fun");
+
+      assert.deepStrictEqual(
+        error.struct,
+        Type.struct("UndefinedFunctionError", [
+          [Type.atom("__exception__"), Type.boolean(true)],
+          [Type.atom("arity"), Type.integer(2)],
+          [Type.atom("function"), Type.atom("my_fun")],
+          [Type.atom("message"), Type.nil()],
+          [Type.atom("module"), Type.alias("Aaa.Bbb")],
+          [Type.atom("reason"), Type.nil()],
+        ]),
+      );
+    });
+
     it("the module is available but doesn't export the function", () => {
       assertBoxedError(
         () =>
           Interpreter.raiseUndefinedFunctionError(
             Type.alias("Aaa.Bbb"),
             "my_fun",
-            2,
+            args,
           ),
         "UndefinedFunctionError",
         "function Aaa.Bbb.my_fun/2 is undefined or private",
@@ -15876,64 +16679,40 @@ describe("Interpreter", () => {
           Interpreter.raiseUndefinedFunctionError(
             Type.alias("MyModule"),
             "my_fun",
-            2,
-            false,
+            args,
           ),
         "UndefinedFunctionError",
         "function MyModule.my_fun/2 is undefined (module MyModule is not available). Make sure the module name is correct and has been specified in full (or that an alias has been defined)",
       );
     });
 
-    it("carries the missing function as fields", () => {
-      let caught;
-
-      try {
-        Interpreter.raiseUndefinedFunctionError(
-          Type.alias("Aaa.Bbb"),
-          "my_fun",
-          2,
-        );
-      } catch (e) {
-        caught = e;
-      }
+    it("adds a hint to the struct and the blamed message when the function is a reflection function", () => {
+      const message = `function Aaa.Bbb.__changeset__/0 is undefined or private. ${reflectionHint}`;
+      const error = raised(Type.alias("Aaa.Bbb"), "__changeset__", []);
 
       assert.deepStrictEqual(
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        caught.value,
-        Type.struct("UndefinedFunctionError", [
-          [Type.atom("__exception__"), Type.boolean(true)],
-          [Type.atom("arity"), Type.integer(2)],
-          [Type.atom("function"), Type.atom("my_fun")],
-          [Type.atom("message"), Type.nil()],
-          [Type.atom("module"), Type.alias("Aaa.Bbb")],
-          [Type.atom("reason"), Type.atom("function not exported")],
-        ]),
+        Type.mapGet(error.struct, Type.atom("message")),
+        Type.bitstring(message),
       );
-    });
 
-    it("adds a hint when the function is a reflection function", () => {
-      assertBoxedError(
-        () =>
-          Interpreter.raiseUndefinedFunctionError(
-            Type.alias("Aaa.Bbb"),
-            "__changeset__",
-            0,
-          ),
-        "UndefinedFunctionError",
-        "function Aaa.Bbb.__changeset__/0 is undefined or private. A reflection function (__changeset__/0, __schema__/1, __schema__/2) that client code calls on a module it does not name, such as mod.__changeset__(), is bundled only for the types the page can see; a call through apply/3 with a function name known only at runtime is not detected.",
+      assert.equal(
+        boxedErrorMessage(error),
+        `(UndefinedFunctionError) ${message}`,
       );
     });
 
     it("adds a hint of its own when the function is a struct function", () => {
-      assertBoxedError(
-        () =>
-          Interpreter.raiseUndefinedFunctionError(
-            Type.alias("Aaa.Bbb"),
-            "__struct__",
-            0,
-          ),
-        "UndefinedFunctionError",
-        "function Aaa.Bbb.__struct__/0 is undefined or private. The browser has an entity type's __struct__ functions from the data model, and loads another struct type's when a struct of the type or the type's module reaches it from the server, or when the page's client code names the type. It loads none for a module that client code builds from a string.",
+      const message = `function Aaa.Bbb.__struct__/0 is undefined or private. ${structHint}`;
+      const error = raised(Type.alias("Aaa.Bbb"), "__struct__", []);
+
+      assert.deepStrictEqual(
+        Type.mapGet(error.struct, Type.atom("message")),
+        Type.bitstring(message),
+      );
+
+      assert.equal(
+        boxedErrorMessage(error),
+        `(UndefinedFunctionError) ${message}`,
       );
     });
 
@@ -15941,13 +16720,12 @@ describe("Interpreter", () => {
       assertBoxedError(
         () =>
           Interpreter.raiseUndefinedFunctionError(
-            Type.alias("Aaa.Bbb"),
+            Type.alias("Ccc.Ddd"),
             "__struct__",
-            1,
-            false,
+            [Type.list()],
           ),
         "UndefinedFunctionError",
-        "function Aaa.Bbb.__struct__/1 is undefined (module Aaa.Bbb is not available). The browser has an entity type's __struct__ functions from the data model, and loads another struct type's when a struct of the type or the type's module reaches it from the server, or when the page's client code names the type. It loads none for a module that client code builds from a string.",
+        `function Ccc.Ddd.__struct__/1 is undefined (module Ccc.Ddd is not available). ${structHint}`,
       );
     });
 
@@ -15957,7 +16735,7 @@ describe("Interpreter", () => {
           Interpreter.raiseUndefinedFunctionError(
             Type.alias("Aaa.Bbb"),
             "__changeset__",
-            1,
+            [Type.integer(1)],
           ),
         "UndefinedFunctionError",
         "function Aaa.Bbb.__changeset__/1 is undefined or private",
@@ -16073,15 +16851,34 @@ describe("Interpreter", () => {
     });
 
     it("raises a new error for an equal reason that isn't the same term", () => {
+      const reason = Type.tuple([Type.atom("my_reason"), Type.integer(1)]);
+
+      CallStack.push(frame);
+      error = new HologramBoxedError(reason, Type.atom("throw"));
+      CallStack.reset();
+
       const thrown = raised(() =>
-        Interpreter.rawRaise(Type.atom("throw"), Type.atom("my_reason"), error),
+        Interpreter.rawRaise(
+          Type.atom("throw"),
+          Type.tuple([Type.atom("my_reason"), Type.integer(1)]),
+          error,
+        ),
       );
 
       assert.notStrictEqual(thrown, error);
       assert.deepStrictEqual(thrown.kind, error.kind);
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(thrown.value, error.value);
-      assert.deepStrictEqual(thrown.stacktrace, error.stacktrace);
+      assert.notStrictEqual(thrown.stacktrace, error.stacktrace);
+      assert.deepStrictEqual(thrown.stacktrace, [frame]);
+    });
+
+    it("raises the caught error itself for an equal atom reason, since atoms are shared", () => {
+      const thrown = raised(() =>
+        Interpreter.rawRaise(Type.atom("throw"), Type.atom("my_reason"), error),
+      );
+
+      assert.strictEqual(thrown, error);
     });
 
     it("derives an error's struct against the caught stacktrace", () => {
@@ -17418,6 +18215,69 @@ describe("Interpreter", () => {
       );
 
       assert.deepStrictEqual(result, Type.atom("thrown"));
+    });
+  });
+
+  describe("updateNativeRecord()", () => {
+    const updateNativeRecord = Interpreter.updateNativeRecord;
+
+    it("sets the given fields and keeps the others", () => {
+      const result = updateNativeRecord(
+        nativeRecordFixture(),
+        ["y"],
+        [Type.integer(9)],
+      );
+
+      assert.deepStrictEqual(Type.nativeRecordValues(result), [
+        Type.integer(1),
+        Type.integer(9),
+      ]);
+    });
+
+    it("keeps the record's definition", () => {
+      const record = nativeRecordFixture(undefined, {isExported: false});
+      const result = updateNativeRecord(record, ["x"], [Type.integer(9)]);
+
+      assert.strictEqual(
+        Type.nativeRecordDefinitionOf(result),
+        Type.nativeRecordDefinitionOf(record),
+      );
+    });
+
+    it("leaves the record's values unchanged", () => {
+      const record = nativeRecordFixture();
+      updateNativeRecord(record, ["x"], [Type.integer(9)]);
+
+      assert.deepStrictEqual(Type.nativeRecordValues(record), [
+        Type.integer(1),
+        Type.integer(2),
+      ]);
+    });
+
+    it("non-record raises badrecord", () => {
+      assertBoxedError(
+        () =>
+          updateNativeRecord(
+            Type.tuple([Type.atom("point"), Type.integer(1)]),
+            ["x"],
+            [Type.integer(9)],
+          ),
+        "ErlangError",
+        "Erlang error: {:badrecord, {:point, 1}}",
+      );
+    });
+
+    it("field the record lacks raises badfield with the record's module and name", () => {
+      assertBoxedError(
+        () =>
+          updateNativeRecord(
+            nativeRecordFixture(),
+            ["x", "z"],
+            [Type.integer(9), Type.integer(9)],
+          ),
+        "ErlangError",
+        "Erlang error: {:badfield, {{:nr, :point}, :z}}",
+      );
     });
   });
 

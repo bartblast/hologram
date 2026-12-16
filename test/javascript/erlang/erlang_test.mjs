@@ -2584,6 +2584,64 @@ describe("Erlang", () => {
     });
   });
 
+  describe("and/2", () => {
+    const andFun = Erlang["and/2"];
+
+    it("true and true", () => {
+      assertBoxedTrue(andFun(Type.boolean(true), Type.boolean(true)));
+    });
+
+    it("true and false", () => {
+      assertBoxedFalse(andFun(Type.boolean(true), Type.boolean(false)));
+    });
+
+    it("false and true", () => {
+      assertBoxedFalse(andFun(Type.boolean(false), Type.boolean(true)));
+    });
+
+    it("false and false", () => {
+      assertBoxedFalse(andFun(Type.boolean(false), Type.boolean(false)));
+    });
+
+    it("raises ArgumentError if the first argument is not a boolean", () => {
+      assertBoxedError(
+        () => andFun(atomAbc, Type.boolean(true)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not a boolean", () => {
+      assertBoxedError(
+        () => andFun(Type.boolean(true), atomAbc),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the first argument decides the result but the second is not a boolean", () => {
+      assertBoxedError(
+        () => andFun(Type.boolean(false), Type.integer(1)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        andFun(Type.integer(1), Type.boolean(true));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("and", Type.list([Type.integer(1), Type.boolean(true)])),
+      ]);
+    });
+  });
+
   describe("append_element/2", () => {
     const append_element = Erlang["append_element/2"];
 
@@ -2826,6 +2884,58 @@ describe("Erlang", () => {
           ["my_fun"],
         );
       });
+
+      it("shows no frame of its own when the first argument is not a function", () => {
+        const error = raiseWithFrames(() => {
+          CallStack.push(buildFrame("my_module", "my_outer_fun"));
+          CallStack.push(buildFrame("my_module", "my_fun"));
+          wrapPort("apply", 2)(Type.atom("not_a_function"), Type.list());
+        });
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["my_fun", "my_outer_fun"],
+        );
+      });
+
+      it("keeps the frame the caller returns to when no tail call hid the caller", () => {
+        const fun = syncFunFixture(["a", "b"], (_context) => Type.atom("ok"));
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(buildFrame("my_module", "my_outer_fun"));
+          CallStack.push(buildFrame("my_module", "my_fun"));
+          wrapPort("apply", 2)(fun, Type.list([Type.integer(1)]));
+        });
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["my_fun", "my_outer_fun"],
+        );
+      });
+
+      // The BEAM keeps the caller at the call's line, as its frame stands
+      // there. The BEAM's interpreter keeps the frame the caller returns to
+      // as well, and Hologram follows it.
+      it("keeps the frame the caller returns to when a tail call hid the caller", () => {
+        const fun = syncFunFixture(["a", "b"], (_context) => Type.atom("ok"));
+
+        for (const args of [
+          [Type.atom("not_a_function"), Type.list()],
+          [fun, Type.list([Type.integer(1)])],
+        ]) {
+          const error = raiseWithFrames(() => {
+            CallStack.push(buildFrame("my_module", "my_outermost_fun"));
+            CallStack.push(buildFrame("my_module", "my_outer_fun"));
+            CallStack.push(buildFrame("my_module", "my_fun", true));
+            wrapPort("apply", 2)(...args);
+          });
+
+          assert.deepStrictEqual(
+            error.stacktrace.map((frame) => frame.function),
+            ["my_fun", "my_outer_fun", "my_outermost_fun"],
+          );
+        }
+      });
     });
   });
 
@@ -2945,6 +3055,39 @@ describe("Erlang", () => {
       assert.deepStrictEqual(
         error.stacktrace.map((frame) => frame.function),
         ["my_fun"],
+      );
+    });
+
+    it("keeps the frame the caller returns to when a tail call hid the caller", async () => {
+      CallStack.push(buildFrame("my_module", "my_outer_fun"));
+      CallStack.push(buildFrame("my_module", "my_fun", true));
+      globalThis.Hologram.config.stacktraces = true;
+
+      let error;
+
+      try {
+        Interpreter.defineAsyncErlangFunction(
+          "erlang",
+          "apply",
+          2,
+          Erlang["apply@async/2"],
+        );
+
+        await globalThis.Erlang["apply@async/2"](
+          Type.atom("not_a_function"),
+          Type.list(),
+        );
+      } catch (caught) {
+        error = caught;
+      } finally {
+        globalThis.Erlang["apply@async/2"] = apply;
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => frame.function),
+        ["my_fun", "my_outer_fun"],
       );
     });
   });
@@ -6796,6 +6939,13 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(2));
     });
 
+    it("part of a text-backed binary starting off a byte boundary", () => {
+      const bitstring = Bitstring.takeChunk(Type.bitstring("abc"), 4, 16);
+      const result = byte_size(bitstring);
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
     it("not bitstring", () => {
       const atom = Type.atom("abc");
 
@@ -9774,6 +9924,68 @@ describe("Erlang", () => {
       });
     });
 
+    describe("module_info", () => {
+      it("returns true for module_info/0 in Erlang module", () => {
+        const result = function_exported(
+          Type.atom("erlang"),
+          Type.atom("module_info"),
+          Type.integer(0),
+        );
+
+        assertBoxedTrue(result);
+      });
+
+      it("returns true for module_info/1 in Erlang module", () => {
+        const result = function_exported(
+          Type.atom("erlang"),
+          Type.atom("module_info"),
+          Type.integer(1),
+        );
+
+        assertBoxedTrue(result);
+      });
+
+      it("returns true for module_info/0 in Elixir module", () => {
+        const result = function_exported(
+          Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2"),
+          Type.atom("module_info"),
+          Type.integer(0),
+        );
+
+        assertBoxedTrue(result);
+      });
+
+      it("returns true for module_info/1 in Elixir module", () => {
+        const result = function_exported(
+          Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2"),
+          Type.atom("module_info"),
+          Type.integer(1),
+        );
+
+        assertBoxedTrue(result);
+      });
+
+      it("returns false for module_info with other arity", () => {
+        const result = function_exported(
+          Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2"),
+          Type.atom("module_info"),
+          Type.integer(2),
+        );
+
+        assertBoxedFalse(result);
+      });
+
+      it("returns false for module_info/0 in non-existing module", () => {
+        const result = function_exported(
+          Type.alias("NonExistentModule"),
+          Type.atom("module_info"),
+          Type.integer(0),
+        );
+
+        assertBoxedFalse(result);
+      });
+    });
+
     describe("arity edge cases", () => {
       it("returns true for arity 0", () => {
         const result = function_exported(
@@ -10243,6 +10455,126 @@ describe("Erlang", () => {
           "integer_to_list",
           Type.list([Type.atom("a"), Type.integer(50)]),
         ),
+      ]);
+    });
+  });
+
+  describe("iolist_size/1", () => {
+    const iolist_size = Erlang["iolist_size/1"];
+
+    const nonBinary = Type.bitstring([
+      Type.bitstringSegment(Type.integer(1), {
+        type: "integer",
+        size: Type.integer(3),
+      }),
+    ]);
+
+    const assertNotIodata = (term) => {
+      assertBoxedError(
+        () => iolist_size(term),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    };
+
+    it("binary", () => {
+      assert.deepStrictEqual(
+        iolist_size(Type.bitstring("abc")),
+        Type.integer(3),
+      );
+    });
+
+    it("binary with multi-byte characters counts bytes", () => {
+      assert.deepStrictEqual(
+        iolist_size(Type.bitstring("aé")),
+        Type.integer(3),
+      );
+    });
+
+    it("empty list", () => {
+      assert.deepStrictEqual(iolist_size(Type.list()), Type.integer(0));
+    });
+
+    it("list of empty lists", () => {
+      const iolist = Type.improperList([Type.list(), Type.list()]);
+
+      assert.deepStrictEqual(iolist_size(iolist), Type.integer(0));
+    });
+
+    it("nested list with integers, binaries and a binary tail", () => {
+      const iolist = Type.list([
+        Type.integer(1),
+        Type.improperList([
+          Type.integer(2),
+          Type.bitstring("ab"),
+          Type.bitstring("cd"),
+        ]),
+      ]);
+
+      assert.deepStrictEqual(iolist_size(iolist), Type.integer(6));
+    });
+
+    it("binary improper tail", () => {
+      const iolist = Type.improperList([Type.integer(1), Type.bitstring("ab")]);
+
+      assert.deepStrictEqual(iolist_size(iolist), Type.integer(3));
+    });
+
+    it("integers at the byte range bounds", () => {
+      const iolist = Type.list([Type.integer(0), Type.integer(255)]);
+
+      assert.deepStrictEqual(iolist_size(iolist), Type.integer(2));
+    });
+
+    it("deeply nested list", () => {
+      let iolist = Type.list([Type.integer(1)]);
+
+      for (let i = 0; i < 100_000; ++i) {
+        iolist = Type.list([iolist]);
+      }
+
+      assert.deepStrictEqual(iolist_size(iolist), Type.integer(1));
+    });
+
+    it("raises ArgumentError for an integer improper tail", () => {
+      assertNotIodata(Type.improperList([Type.integer(1), Type.integer(2)]));
+    });
+
+    it("raises ArgumentError for a non-binary bitstring", () => {
+      assertNotIodata(nonBinary);
+    });
+
+    it("raises ArgumentError for a nested non-binary bitstring", () => {
+      assertNotIodata(Type.list([Type.bitstring("a"), nonBinary]));
+    });
+
+    it("raises ArgumentError for an integer above 255", () => {
+      assertNotIodata(Type.list([Type.integer(256)]));
+    });
+
+    it("raises ArgumentError for a negative integer", () => {
+      assertNotIodata(Type.list([Type.integer(-1)]));
+    });
+
+    it("raises ArgumentError for a float item", () => {
+      assertNotIodata(Type.list([Type.float(1.0)]));
+    });
+
+    it("raises ArgumentError for an atom", () => {
+      assertNotIodata(Type.atom("a"));
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        iolist_size(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("iolist_size", Type.list([Type.atom("abc")])),
       ]);
     });
   });
@@ -12579,6 +12911,20 @@ describe("Erlang", () => {
         buildBadMapErrorMsg(Type.atom("abc")),
       );
     });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        map_size(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("map_size", Type.list([Type.atom("abc")])),
+      ]);
+    });
   });
 
   describe("max/2", () => {
@@ -12807,6 +13153,64 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("not", Type.list([Type.integer(1)])),
+      ]);
+    });
+  });
+
+  describe("or/2", () => {
+    const orFun = Erlang["or/2"];
+
+    it("true or true", () => {
+      assertBoxedTrue(orFun(Type.boolean(true), Type.boolean(true)));
+    });
+
+    it("true or false", () => {
+      assertBoxedTrue(orFun(Type.boolean(true), Type.boolean(false)));
+    });
+
+    it("false or true", () => {
+      assertBoxedTrue(orFun(Type.boolean(false), Type.boolean(true)));
+    });
+
+    it("false or false", () => {
+      assertBoxedFalse(orFun(Type.boolean(false), Type.boolean(false)));
+    });
+
+    it("raises ArgumentError if the first argument is not a boolean", () => {
+      assertBoxedError(
+        () => orFun(atomAbc, Type.boolean(true)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not a boolean", () => {
+      assertBoxedError(
+        () => orFun(Type.boolean(true), atomAbc),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the first argument decides the result but the second is not a boolean", () => {
+      assertBoxedError(
+        () => orFun(Type.boolean(true), Type.integer(1)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        orFun(Type.integer(1), Type.boolean(true));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("or", Type.list([Type.integer(1), Type.boolean(true)])),
       ]);
     });
   });

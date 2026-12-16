@@ -134,11 +134,25 @@ describe("Type", () => {
     });
   });
 
-  it("atom()", () => {
-    const result = Type.atom("test");
-    const expected = {type: "atom", value: "test"};
+  describe("atom()", () => {
+    it("returns an atom term", () => {
+      const result = Type.atom("test");
+      const expected = {type: "atom", value: "test"};
 
-    assert.deepStrictEqual(result, expected);
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("returns the same object for the same name", () => {
+      assert.strictEqual(Type.atom("test"), Type.atom("test"));
+    });
+
+    it("returns different objects for different names", () => {
+      assert.notStrictEqual(Type.atom("test_1"), Type.atom("test_2"));
+    });
+
+    it("returns a frozen object", () => {
+      assert.isTrue(Object.isFrozen(Type.atom("test")));
+    });
   });
 
   describe("atomToString()", () => {
@@ -159,6 +173,7 @@ describe("Type", () => {
         type: "bitstring",
         text: "abc",
         bytes: null,
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -173,6 +188,7 @@ describe("Type", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([240, 145, 163]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -187,6 +203,7 @@ describe("Type", () => {
         type: "bitstring",
         text: "f091a3",
         bytes: null,
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -209,6 +226,7 @@ describe("Type", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([97, 98]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -223,6 +241,7 @@ describe("Type", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([168]),
+        bitOffset: 0,
         leftoverBitCount: 5,
         hex: null,
       };
@@ -320,6 +339,14 @@ describe("Type", () => {
       const expected = {type: "atom", value: "false"};
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("returns the shared true atom", () => {
+      assert.strictEqual(Type.boolean(true), Type.atom("true"));
+    });
+
+    it("returns the shared false atom", () => {
+      assert.strictEqual(Type.boolean(false), Type.atom("false"));
     });
   });
 
@@ -1122,11 +1149,28 @@ describe("Type", () => {
     assert.deepStrictEqual(result, expected);
   });
 
-  it("float()", () => {
-    const result = Type.float(1.23);
-    const expected = {type: "float", value: 1.23};
+  describe("float()", () => {
+    it("returns a float term", () => {
+      const result = Type.float(1.23);
 
-    assert.deepStrictEqual(result, expected);
+      assert.isTrue(Type.isFloat(result));
+      assert.equal(Type.typeOf(result), "float");
+    });
+
+    it("keeps the number", () => {
+      assert.equal(Type.floatToNumber(Type.float(1.23)), 1.23);
+    });
+
+    it("keeps the sign of negative zero", () => {
+      assert.isTrue(Object.is(Type.floatToNumber(Type.float(-0)), -0));
+    });
+
+    it("a float with an integer value is not an integer", () => {
+      const result = Type.float(1);
+
+      assert.isFalse(Type.isInteger(result));
+      assert.notStrictEqual(result, 1);
+    });
   });
 
   describe("floatToNumber()", () => {
@@ -2271,14 +2315,26 @@ describe("Type", () => {
   });
 
   describe("isFloat()", () => {
-    it("returns true for boxed float value", () => {
+    it("returns true for float", () => {
       const result = Type.isFloat(Type.float(1.23));
       assert.isTrue(result);
     });
 
-    it("returns false for values of types other than boxed float", () => {
+    it("returns false for values of types other than float", () => {
       const result = Type.isFloat(Type.atom("abc"));
       assert.isFalse(result);
+    });
+
+    it("returns false for an integer", () => {
+      assert.isFalse(Type.isFloat(Type.integer(1)));
+    });
+
+    it("returns false for a plain object with a float type field", () => {
+      assert.isFalse(Type.isFloat({type: "float", value: 1}));
+    });
+
+    it("returns false for null", () => {
+      assert.isFalse(Type.isFloat(null));
     });
   });
 
@@ -3712,6 +3768,52 @@ describe("Type", () => {
     });
   });
 
+  describe("nativeRecordDefinitionFieldIndex()", () => {
+    const definition = Type.nativeRecordDefinitionOf(nativeRecordFixture());
+
+    it("returns the index of each field in declaration order", () => {
+      assert.strictEqual(
+        Type.nativeRecordDefinitionFieldIndex(definition, "x"),
+        0,
+      );
+
+      assert.strictEqual(
+        Type.nativeRecordDefinitionFieldIndex(definition, "y"),
+        1,
+      );
+    });
+
+    it("returns undefined for a field the definition doesn't have", () => {
+      assert.isUndefined(
+        Type.nativeRecordDefinitionFieldIndex(definition, "z"),
+      );
+    });
+  });
+
+  it("nativeRecordDefinitionFieldNames()", () => {
+    const definition = Type.nativeRecordDefinitionOf(nativeRecordFixture());
+
+    assert.deepStrictEqual(Type.nativeRecordDefinitionFieldNames(definition), [
+      Type.atom("x"),
+      Type.atom("y"),
+    ]);
+  });
+
+  describe("nativeRecordDefinitionIsExported()", () => {
+    it("exported", () => {
+      const definition = Type.nativeRecordDefinitionOf(nativeRecordFixture());
+      assert.isTrue(Type.nativeRecordDefinitionIsExported(definition));
+    });
+
+    it("not exported", () => {
+      const definition = Type.nativeRecordDefinitionOf(
+        nativeRecordFixture(undefined, {isExported: false}),
+      );
+
+      assert.isFalse(Type.nativeRecordDefinitionIsExported(definition));
+    });
+  });
+
   it("nativeRecordFieldNames()", () => {
     assert.deepStrictEqual(Type.nativeRecordFieldNames(nativeRecordFixture()), [
       Type.atom("x"),
@@ -3820,7 +3922,7 @@ describe("Type", () => {
   });
 
   it("nil()", () => {
-    assert.deepStrictEqual(Type.nil(), Type.atom("nil"));
+    assert.strictEqual(Type.nil(), Type.atom("nil"));
   });
 
   describe("numberValue()", () => {

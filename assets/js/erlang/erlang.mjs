@@ -462,6 +462,19 @@ const Erlang = {
   // End abs/1
   // Deps: []
 
+  // Start and/2
+  "and/2": (left, right) => {
+    if (!Type.isBoolean(left) || !Type.isBoolean(right)) {
+      Interpreter.raiseBifError("badarg", "erlang", "and", [left, right]);
+    }
+
+    return Type.boolean(
+      Type.atomToString(left) == "true" && Type.atomToString(right) == "true",
+    );
+  },
+  // End and/2
+  // Deps: []
+
   // Start append_element/2
   "append_element/2": (tuple, term) => {
     if (!Type.isTuple(tuple)) {
@@ -479,10 +492,12 @@ const Erlang = {
   // Start apply/2
   "apply/2": (fun, args) => {
     // The BEAM shows no frame of apply's own once it has called the fun, but
-    // keeps the caller's when apply fails, even after a tail call.
+    // keeps the caller's when apply fails, even after a tail call, and with it
+    // the frame the caller returns to, like a failed tail fun call.
     if (!Type.isAnonymousFunction(fun)) {
       ERTS.callStack.revealApplyCaller();
-      Interpreter.raiseBadFunctionError(fun);
+      ERTS.callStack.hideErlangFrame("apply");
+      Interpreter.raiseFunCallError(fun, []);
     }
 
     if (!Type.isProperList(args)) {
@@ -495,7 +510,7 @@ const Erlang = {
     if (argsArray.length !== fun.arity) {
       ERTS.callStack.revealApplyCaller();
       ERTS.callStack.hideErlangFrame("apply");
-      Interpreter.raiseBadArityError(fun, argsArray);
+      Interpreter.raiseFunCallError(fun, argsArray);
     }
 
     ERTS.callStack.hideErlangFrame("apply");
@@ -509,7 +524,8 @@ const Erlang = {
   "apply@async/2": async (fun, args) => {
     if (!Type.isAnonymousFunction(fun)) {
       ERTS.callStack.revealApplyCaller();
-      Interpreter.raiseBadFunctionError(fun);
+      ERTS.callStack.hideErlangFrame("apply");
+      Interpreter.raiseFunCallError(fun, []);
     }
 
     if (!Type.isProperList(args)) {
@@ -522,7 +538,7 @@ const Erlang = {
     if (argsArray.length !== fun.arity) {
       ERTS.callStack.revealApplyCaller();
       ERTS.callStack.hideErlangFrame("apply");
-      Interpreter.raiseBadArityError(fun, argsArray);
+      Interpreter.raiseFunCallError(fun, argsArray);
     }
 
     ERTS.callStack.hideErlangFrame("apply");
@@ -1730,7 +1746,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "byte_size", [bitstring]);
     }
 
-    return Type.integer(Bitstring.toBytes(bitstring).length);
+    return Type.integer(Bitstring.byteCount(bitstring));
   },
   // End byte_size/1
   // Deps: []
@@ -2392,9 +2408,17 @@ const Erlang = {
       return Type.boolean(false);
     }
 
-    const functionArityStr = `${Type.atomToString(functionName)}/${Type.integerToBigInt(arity)}`;
+    const name = Type.atomToString(functionName);
+    const arityValue = Type.integerToBigInt(arity);
 
-    return Type.boolean(moduleProxy.__exports__.has(functionArityStr));
+    // Every loaded BEAM module exports module_info/0 and module_info/1,
+    // so they're reported for every module on the client too.
+    // Calling them on the client still raises undef.
+    if (name === "module_info" && (arityValue === 0n || arityValue === 1n)) {
+      return Type.boolean(true);
+    }
+
+    return Type.boolean(moduleProxy.__exports__.has(`${name}/${arityValue}`));
   },
   // End function_exported/3
   // Deps: []
@@ -2527,6 +2551,62 @@ const Erlang = {
     return Bitstring.toCodepoints(Type.bitstring(text));
   },
   // End integer_to_list/2
+  // Deps: []
+
+  // Start iolist_size/1
+  "iolist_size/1": (term) => {
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "iolist_size", [term]);
+    };
+
+    if (Type.isBinary(term)) {
+      return Type.integer(Bitstring.toBytes(term).length);
+    }
+
+    if (!Type.isList(term)) {
+      raiseBadarg();
+    }
+
+    let size = 0;
+
+    // Nested lists wait on a stack instead of a recursive call, so a deeply nested iolist
+    // can't overflow the JS call stack. Order doesn't matter for a sum.
+    const pending = [term];
+
+    while (pending.length > 0) {
+      const list = pending.pop();
+      const isProper = Type.isProperList(list);
+      let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
+
+      for (const item of Type.listItems(list)) {
+        // An improper tail is never a list, so only a binary is valid there.
+        if (headsLeft-- === 0) {
+          if (!Type.isBinary(item)) {
+            raiseBadarg();
+          }
+
+          size += Bitstring.toBytes(item).length;
+        } else if (Type.isInteger(item)) {
+          const value = Type.integerToBigInt(item);
+
+          if (value < 0n || value > 255n) {
+            raiseBadarg();
+          }
+
+          size += 1;
+        } else if (Type.isBinary(item)) {
+          size += Bitstring.toBytes(item).length;
+        } else if (Type.isList(item)) {
+          pending.push(item);
+        } else {
+          raiseBadarg();
+        }
+      }
+    }
+
+    return Type.integer(size);
+  },
+  // End iolist_size/1
   // Deps: []
 
   // Start iolist_to_binary/1
@@ -3144,7 +3224,7 @@ const Erlang = {
   // Start map_size/1
   "map_size/1": (map) => {
     if (!Type.isMap(map)) {
-      Interpreter.raiseBadMapError(map);
+      Interpreter.raiseBifError(["badmap", map], "erlang", "map_size", [map]);
     }
 
     return Type.integer(Type.mapSize(map));
@@ -3243,6 +3323,19 @@ const Erlang = {
     return Type.boolean(Type.atomToString(term) == "true" ? false : true);
   },
   // End not/1
+  // Deps: []
+
+  // Start or/2
+  "or/2": (left, right) => {
+    if (!Type.isBoolean(left) || !Type.isBoolean(right)) {
+      Interpreter.raiseBifError("badarg", "erlang", "or", [left, right]);
+    }
+
+    return Type.boolean(
+      Type.atomToString(left) == "true" || Type.atomToString(right) == "true",
+    );
+  },
+  // End or/2
   // Deps: []
 
   // Start pid_to_list/1

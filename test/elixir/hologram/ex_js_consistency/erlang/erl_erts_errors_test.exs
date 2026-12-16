@@ -650,6 +650,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang iolist_size: not an iodata term" do
+      stacktrace = [{:erlang, :iolist_size, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an iodata term"}
+    end
+
     test "erlang iolist_to_binary: not an iodata term" do
       stacktrace = [{:erlang, :iolist_to_binary, [:a], @error_info}]
 

@@ -11,7 +11,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
   Returns the instruction keys this family encodes.
   """
   @spec instructions() :: [atom | {atom, atom}]
-  def instructions, do: [:make_fun3, :call_fun, :call_fun2]
+  def instructions, do: [:make_fun3, :call_fun, :call_fun2, :call_fun_last, :call_fun2_last]
 
   @doc """
   Returns the JS of the given instruction.
@@ -47,18 +47,33 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
   # Every tag is compiled the same way: a {f, label} tag only tells the fun is that lambda.
   def encode({:call_fun2, _tag, arity, fun}, context), do: encode_call(context, fun, arity)
 
+  # The pseudo-instructions the layout makes of a fun call followed by deallocate and return.
+  # callFunLast() hides the caller's frame itself, after checking the call, since the BEAM keeps
+  # it when the fun can't take the args.
+  def encode({:call_fun_last, arity}, context),
+    do: encode_tail_call(context, {:x, arity}, arity)
+
+  def encode({:call_fun2_last, _tag, arity, fun}, context),
+    do: encode_tail_call(context, fun, arity)
+
   defp encode_call(context, fun, arity) do
+    {call, args_context} = call_js(context, "callFun", fun, arity)
+    {x0, new_context} = Context.register(args_context, {:x, 0})
+    {[Context.location_js(context), "#{x0} = #{call};"], new_context}
+  end
+
+  defp encode_tail_call(context, fun, arity) do
+    {call, new_context} = call_js(context, "callFunLast", fun, arity)
+    {[Context.location_js(context), "return #{call};"], new_context}
+  end
+
+  defp call_js(context, function, fun, arity) do
     {fun, fun_context} = Context.operand(context, fun)
 
-    {args, args_context} =
+    {args, new_context} =
       Enum.map_reduce(0..(arity - 1)//1, fun_context, &Context.register(&2, {:x, &1}))
 
-    {x0, new_context} = Context.register(args_context, {:x, 0})
-
-    {[
-       Context.location_js(context),
-       "#{x0} = Interpreter.callFun(#{fun}, [#{Enum.join(args, ", ")}]);"
-     ], new_context}
+    {"Interpreter.#{function}(#{fun}, [#{Enum.join(args, ", ")}])", new_context}
   end
 
   # A function the BEAM implements in C has no JS name, so its proxy entry is read at call time.

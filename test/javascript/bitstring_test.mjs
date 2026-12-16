@@ -14,6 +14,44 @@ import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
+// A bitstring holding the bits of the given bytes (the last one holding leftoverBitCount bits when
+// that isn't 0), starting at bit bitOffset of its first byte, the way a part shares the bytes of
+// the bitstring it was taken from. The bits around them are set to 1.
+function bitstringView(bytes, bitOffset, leftoverBitCount = 0) {
+  const bitCount =
+    8 * bytes.length - (leftoverBitCount === 0 ? 0 : 8 - leftoverBitCount);
+
+  const viewBytes = new Uint8Array(Math.ceil((bitOffset + bitCount) / 8));
+  viewBytes.fill(0xff);
+
+  for (let i = 0; i < bitCount; i++) {
+    const bit = (bytes[Math.floor(i / 8)] >>> (7 - (i % 8))) & 1;
+    const j = bitOffset + i;
+
+    if (bit === 0) {
+      viewBytes[Math.floor(j / 8)] &= ~(0x80 >>> (j % 8));
+    }
+  }
+
+  return {
+    type: "bitstring",
+    text: null,
+    bytes: viewBytes,
+    bitOffset,
+    leftoverBitCount,
+    hex: null,
+  };
+}
+
+function assertSameBits(bitstring, expected) {
+  assert.deepStrictEqual(
+    Bitstring.toBytes(bitstring),
+    Bitstring.toBytes(expected),
+  );
+
+  assert.strictEqual(bitstring.leftoverBitCount, expected.leftoverBitCount);
+}
+
 describe("Bitstring", () => {
   describe("build()", () => {
     const atomA = Type.atom("a");
@@ -655,11 +693,11 @@ describe("Bitstring", () => {
   });
 
   describe("byteCount()", () => {
-    it("bitstring made from text, without building its bytes", () => {
+    it("bitstring made from text fills its bytes", () => {
       const bitstring = Bitstring.fromText("aż");
 
       assert.strictEqual(Bitstring.byteCount(bitstring), 3);
-      assert.isNull(bitstring.bytes);
+      assert.deepStrictEqual(bitstring.bytes, new Uint8Array([97, 197, 188]));
     });
 
     it("bitstring made from bytes", () => {
@@ -675,6 +713,45 @@ describe("Bitstring", () => {
     it("empty bitstring", () => {
       assert.strictEqual(Bitstring.byteCount(Bitstring.fromText("")), 0);
       assert.strictEqual(Bitstring.byteCount(Bitstring.fromBytes([])), 0);
+    });
+
+    describe("view not starting at bit 0", () => {
+      const testByteCount = (bytes, bitOffset, leftoverBitCount, expected) => {
+        const bitstring = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array(bytes),
+          bitOffset,
+          leftoverBitCount,
+          hex: null,
+        };
+
+        const viewBytes = bitstring.bytes;
+
+        assert.strictEqual(Bitstring.byteCount(bitstring), expected);
+        assert.strictEqual(bitstring.bytes, viewBytes);
+        assert.strictEqual(bitstring.bitOffset, bitOffset);
+      };
+
+      it("offset 1, without leftover bits, spanning 2 bytes", () => {
+        testByteCount([1, 2], 1, 0, 1);
+      });
+
+      it("offset 1, with leftover bits, spanning 1 byte", () => {
+        testByteCount([0xff], 1, 7, 1);
+      });
+
+      it("offset 1, with leftover bits, spanning 3 bytes", () => {
+        testByteCount([1, 2, 3], 1, 3, 3);
+      });
+
+      it("offset 7, without leftover bits, spanning 3 bytes", () => {
+        testByteCount([1, 2, 3], 7, 0, 2);
+      });
+
+      it("offset 7, with leftover bits, spanning 3 bytes", () => {
+        testByteCount([1, 2, 3], 7, 3, 2);
+      });
     });
   });
 
@@ -712,6 +789,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([1, 2, 3]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -724,6 +802,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([1, 2, 224]),
+        bitOffset: 0,
         leftoverBitCount: 3,
         hex: null,
       };
@@ -736,6 +815,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: "abc",
         bytes: null,
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -748,11 +828,58 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: "全息图",
         bytes: null,
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
 
       assert.equal(Bitstring.calculateBitCount(bitstring), 72);
+    });
+
+    it("fills the bytes of a bitstring made from text", () => {
+      const bitstring = Bitstring.fromText("aż");
+
+      assert.equal(Bitstring.calculateBitCount(bitstring), 24);
+      assert.deepStrictEqual(bitstring.bytes, new Uint8Array([97, 197, 188]));
+    });
+
+    describe("view not starting at bit 0", () => {
+      const testBitCount = (bytes, bitOffset, leftoverBitCount, expected) => {
+        const bitstring = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array(bytes),
+          bitOffset,
+          leftoverBitCount,
+          hex: null,
+        };
+
+        const viewBytes = bitstring.bytes;
+
+        assert.strictEqual(Bitstring.calculateBitCount(bitstring), expected);
+        assert.strictEqual(bitstring.bytes, viewBytes);
+        assert.strictEqual(bitstring.bitOffset, bitOffset);
+      };
+
+      it("offset 1, without leftover bits, spanning 2 bytes", () => {
+        testBitCount([1, 2], 1, 0, 8);
+      });
+
+      it("offset 1, with leftover bits, spanning 1 byte", () => {
+        testBitCount([0xff], 1, 7, 7);
+      });
+
+      it("offset 1, with leftover bits, spanning 3 bytes", () => {
+        testBitCount([1, 2, 3], 1, 3, 19);
+      });
+
+      it("offset 7, without leftover bits, spanning 3 bytes", () => {
+        testBitCount([1, 2, 3], 7, 0, 16);
+      });
+
+      it("offset 7, with leftover bits, spanning 3 bytes", () => {
+        testBitCount([1, 2, 3], 7, 3, 11);
+      });
     });
   });
 
@@ -815,6 +942,16 @@ describe("Bitstring", () => {
         const result = Bitstring.compare(bitstring1, bitstring2);
 
         assert.equal(result, 0);
+      });
+
+      it("tells a decoded binary starting with a byte order mark from the text without it", () => {
+        const bitstring1 = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 97]);
+        Bitstring.toText(bitstring1);
+
+        const bitstring2 = Type.bitstring("a");
+        const result = Bitstring.compare(bitstring1, bitstring2);
+
+        assert.equal(result, 1);
       });
 
       it("handles Unicode text comparison", () => {
@@ -1070,6 +1207,20 @@ describe("Bitstring", () => {
         assert.equal(result, -1);
       });
     });
+
+    it("view not starting at bit 0", () => {
+      const view = bitstringView([0xab, 0xf8], 3, 5);
+
+      assert.strictEqual(
+        Bitstring.compare(view, Bitstring.fromBytes([0xab, 0xf8], 5)),
+        0,
+      );
+
+      assert.strictEqual(
+        Bitstring.compare(view, Bitstring.fromBytes([0xac], 0)),
+        -1,
+      );
+    });
   });
 
   describe("concat()", () => {
@@ -1080,6 +1231,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: "",
         bytes: null,
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -1105,6 +1257,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: "Hello World",
         bytes: null,
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -1122,7 +1275,7 @@ describe("Bitstring", () => {
       Bitstring.maybeSetBytesFromText(result);
 
       assert.deepStrictEqual(
-        result.bytes,
+        Bitstring.toBytes(result),
         new Uint8Array([0xef, 0xbb, 0xbf, 97, 98]),
       );
     });
@@ -1152,6 +1305,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([1, 2, 3, 4]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -1170,6 +1324,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([1, 2, 3, 4, 5, 6]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -1187,6 +1342,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([97, 98, 99, 100]), // "abcd" in ASCII
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -1206,6 +1362,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([97, 98, 99, 224]),
+        bitOffset: 0,
         leftoverBitCount: 3,
         hex: null,
       };
@@ -1226,6 +1383,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([255, 254, 97]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -1240,6 +1398,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xa8]), // 10101000
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1249,6 +1408,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xbb]), // 10111011
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1258,6 +1418,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xcc]), // 11001100
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1270,6 +1431,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xad, 0xde, 0x60]),
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1283,6 +1445,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa, 0xb8]), // 10101010, 10111000
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1292,6 +1455,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xcc, 0xdd]), // 11001100, 11011101
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1301,6 +1465,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xee, 0xff]), // 11101110, 11111111
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1313,6 +1478,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa, 0xbe, 0x66, 0xef, 0x77, 0xf8]),
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1326,6 +1492,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa]), // 10101010
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1335,6 +1502,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xb8]), // 10111000
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1344,6 +1512,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xcc]), // 11001100
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1356,6 +1525,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa, 0xbe, 0x60]),
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1369,6 +1539,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa, 0xbb]), // 10101010, 10111011
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1378,6 +1549,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xcc, 0xd8]), // 11001100, 11011000
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1387,6 +1559,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xee, 0xff]), // 11101110, 11111111
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1399,6 +1572,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xdf, 0x77, 0xf8]),
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1412,6 +1586,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa]), // 10101010
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1421,6 +1596,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xbb]), // 10111011
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1430,6 +1606,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xc8]), // 11001000
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1442,6 +1619,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa, 0xbb, 0xc8]),
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1455,6 +1633,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa, 0xbb]), // 10101010, 10111011
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1464,6 +1643,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xcc, 0xdd]), // 11001100, 11011101
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1473,6 +1653,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xee, 0xf8]), // 11101110, 11111000
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1485,6 +1666,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xf8]),
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1498,6 +1680,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xa8]), // 10101000
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1507,6 +1690,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xd0]), // 11010000
+          bitOffset: 0,
           leftoverBitCount: 4,
           hex: null,
         };
@@ -1516,6 +1700,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xe0]), // 11100000
+          bitOffset: 0,
           leftoverBitCount: 3,
           hex: null,
         };
@@ -1528,6 +1713,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xae, 0xf0]),
+          bitOffset: 0,
           leftoverBitCount: 4,
           hex: null,
         };
@@ -1541,6 +1727,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa, 0xa8]), // 10101010, 10101000
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1550,6 +1737,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xbb, 0xd0]), // 10111011, 11010000
+          bitOffset: 0,
           leftoverBitCount: 4,
           hex: null,
         };
@@ -1559,6 +1747,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xcc, 0xe0]), // 11001100, 11100000
+          bitOffset: 0,
           leftoverBitCount: 3,
           hex: null,
         };
@@ -1571,6 +1760,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa, 0xad, 0xde, 0xe6, 0x70]),
+          bitOffset: 0,
           leftoverBitCount: 4,
           hex: null,
         };
@@ -1584,6 +1774,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xa8]), // 10101000
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1593,6 +1784,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xbb]), // 10111011
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1602,6 +1794,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xc8]), // 11001000
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1611,6 +1804,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xdd]), // 11011101
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1623,6 +1817,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xad, 0xde, 0x77, 0x40]),
+          bitOffset: 0,
           leftoverBitCount: 2,
           hex: null,
         };
@@ -1636,6 +1831,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa, 0xb8]), // 10101010, 10111000
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1645,6 +1841,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xcc, 0xdd]), // 11001100, 11011101
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1654,6 +1851,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xee, 0xf8]), // 11101110, 11111000
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1663,6 +1861,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0x88, 0x99]), // 10001000, 10011001
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1677,6 +1876,7 @@ describe("Bitstring", () => {
           bytes: new Uint8Array([
             0xaa, 0xbe, 0x66, 0xef, 0x77, 0xe2, 0x26, 0x40,
           ]),
+          bitOffset: 0,
           leftoverBitCount: 2,
           hex: null,
         };
@@ -1690,6 +1890,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa]), // 10101010
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1699,6 +1900,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xb8]), // 10111000
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1708,6 +1910,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xcc]), // 11001100
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1717,6 +1920,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xd8]), // 11011000
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1729,6 +1933,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa, 0xbe, 0x66, 0xc0]),
+          bitOffset: 0,
           leftoverBitCount: 2,
           hex: null,
         };
@@ -1742,6 +1947,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa, 0xbb]), // 10101010, 10111011
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1751,6 +1957,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xcc, 0xd8]), // 11001100, 11011000
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1760,6 +1967,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xee, 0xff]), // 11101110, 11111111
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -1769,6 +1977,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0x88, 0x98]), // 10001000, 10011000
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1783,6 +1992,7 @@ describe("Bitstring", () => {
           bytes: new Uint8Array([
             0xaa, 0xbb, 0xcc, 0xdf, 0x77, 0xfc, 0x44, 0xc0,
           ]),
+          bitOffset: 0,
           leftoverBitCount: 2,
           hex: null,
         };
@@ -1796,6 +2006,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0x80]), // 10000000
+          bitOffset: 0,
           leftoverBitCount: 1,
           hex: null,
         };
@@ -1805,6 +2016,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xa0]), // 10100000
+          bitOffset: 0,
           leftoverBitCount: 3,
           hex: null,
         };
@@ -1814,6 +2026,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xa8]), // 10101000
+          bitOffset: 0,
           leftoverBitCount: 5,
           hex: null,
         };
@@ -1826,11 +2039,37 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xda, 0x80]),
+          bitOffset: 0,
           leftoverBitCount: 1,
           hex: null,
         };
 
         assert.deepStrictEqual(result, expected);
+      });
+    });
+
+    describe("views not starting at bit 0", () => {
+      it("without leftover bits", () => {
+        const result = Bitstring.concat([
+          bitstringView([0xab], 3),
+          bitstringView([0xcd, 0xef], 5),
+        ]);
+
+        assertSameBits(result, Bitstring.fromBytes([0xab, 0xcd, 0xef]));
+      });
+
+      it("with leftover bits", () => {
+        const result = Bitstring.concat([
+          bitstringView([0xab, 0xf8], 3, 5),
+          bitstringView([0x01], 6),
+        ]);
+
+        const expected = Bitstring.concat([
+          Bitstring.fromBytes([0xab, 0xf8], 5),
+          Bitstring.fromBytes([0x01]),
+        ]);
+
+        assertSameBits(result, expected);
       });
     });
   });
@@ -2010,6 +2249,20 @@ describe("Bitstring", () => {
         expectedMessage,
       );
     });
+
+    describe("utf8 segment type", () => {
+      it("view not starting at bit 0", () => {
+        const chunk = bitstringView([0xc5, 0xbc], 2);
+
+        const segment = Type.bitstringSegment(Type.variablePattern("value"), {
+          type: "utf8",
+        });
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(0x17c));
+      });
+    });
   });
 
   describe("decodeUtf8CodePoint()", () => {
@@ -2073,7 +2326,19 @@ describe("Bitstring", () => {
 
       const result = Bitstring.encodeMapKey(bitstring);
 
-      assert.equal(result, "b5013467");
+      assert.equal(result, "b5013460");
+    });
+
+    it("view not starting at bit 0 that is not a valid string", () => {
+      const result = Bitstring.encodeMapKey(bitstringView([0xab, 0xf8], 3, 5));
+
+      assert.equal(result, "b5abf8");
+    });
+
+    it("view not starting at bit 0 that is a valid string", () => {
+      const result = Bitstring.encodeMapKey(bitstringView([97], 3));
+
+      assert.equal(result, "s1:a");
     });
 
     it("string", () => {
@@ -2153,6 +2418,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array(0),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -2167,6 +2433,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([170]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -2181,6 +2448,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([160]),
+        bitOffset: 0,
         leftoverBitCount: 4,
         hex: null,
       };
@@ -2199,6 +2467,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([170, 85]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -2218,6 +2487,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([170, 85, 160]),
+        bitOffset: 0,
         leftoverBitCount: 4,
         hex: null,
       };
@@ -2235,6 +2505,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: bytes,
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -2251,6 +2522,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([1, 2, 3]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -2265,6 +2537,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -2279,6 +2552,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([1, 0b10100000]),
+        bitOffset: 0,
         leftoverBitCount: 3,
         hex: null,
       };
@@ -2295,6 +2569,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([240]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -2309,6 +2584,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([0, 240, 255]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -2323,6 +2599,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([1, 35, 69, 103, 137, 171, 205, 239]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -2337,6 +2614,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([171, 205, 239]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -2351,6 +2629,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -2365,6 +2644,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([1, 160]),
+        bitOffset: 0,
         leftoverBitCount: 3,
         hex: null,
       };
@@ -2503,10 +2783,8 @@ describe("Bitstring", () => {
 
       const result = Bitstring.fromSegmentWithBitstringValue(segment);
 
-      const expected = Bitstring.fromBytes([0xaa, 0xb0]); // 10101010, 10110000
-      expected.leftoverBitCount = 4;
-
-      assert.deepStrictEqual(result, expected);
+      // 10101010, 10110000
+      assertSameBits(result, Bitstring.fromBytes([0xaa, 0xb0], 4));
     });
 
     it("binary segment with size, value with bytes", () => {
@@ -2568,6 +2846,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([64, 94, 220, 204, 204, 204, 204, 205]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -2589,6 +2868,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([205, 204, 204, 204, 204, 220, 94, 64]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -2612,6 +2892,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([192, 94, 220, 204, 204, 204, 204, 205]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -2633,6 +2914,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([205, 204, 204, 204, 204, 220, 94, 192]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -2656,6 +2938,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -2677,6 +2960,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -2700,6 +2984,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([128, 0, 0, 0, 0, 0, 0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -2721,6 +3006,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0, 0, 0, 0, 0, 0, 128]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -2746,6 +3032,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([64, 94, 192, 0, 0, 0, 0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -2767,6 +3054,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0, 0, 0, 0, 192, 94, 64]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -2790,6 +3078,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([192, 94, 192, 0, 0, 0, 0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -2811,6 +3100,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0, 0, 0, 0, 192, 94, 192]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -2834,6 +3124,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -2855,6 +3146,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -2912,6 +3204,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([66, 246, 230, 102]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -2933,6 +3226,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([102, 230, 246, 66]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -2956,6 +3250,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([194, 246, 230, 102]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -2977,6 +3272,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([102, 230, 246, 194]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3000,6 +3296,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0, 0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3021,6 +3318,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0, 0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3044,6 +3342,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([128, 0, 0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3065,6 +3364,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0, 0, 128]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3090,6 +3390,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([66, 246, 0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3111,6 +3412,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0, 246, 66]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3134,6 +3436,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([194, 246, 0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3155,6 +3458,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0, 246, 194]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3178,6 +3482,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0, 0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3199,6 +3504,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0, 0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3221,6 +3527,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([127, 128, 0, 0]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -3247,6 +3554,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([87, 183]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3268,6 +3576,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([183, 87]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3291,6 +3600,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([215, 183]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3312,6 +3622,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([183, 215]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3335,6 +3646,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3356,6 +3668,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3379,6 +3692,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([128, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3400,6 +3714,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 128]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3425,6 +3740,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([87, 176]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3446,6 +3762,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([176, 87]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3469,6 +3786,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([215, 176]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3490,6 +3808,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([176, 215]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3513,6 +3832,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3534,6 +3854,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0, 0]),
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -3617,6 +3938,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([124, 0]),
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -3636,6 +3958,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([252, 0]),
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -3656,6 +3979,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([123, 255]),
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -3701,6 +4025,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([10]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -3723,6 +4048,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([10]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -3747,6 +4073,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([10]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -3769,6 +4096,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([10]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -3795,6 +4123,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([170]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -3817,6 +4146,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([170]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -3841,6 +4171,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([170]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -3863,6 +4194,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([170]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -3891,6 +4223,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([10, 170]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -3913,6 +4246,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([170, 10]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -3937,6 +4271,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([10, 170]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -3959,6 +4294,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([170, 10]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -3985,6 +4321,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([107, 90]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4007,6 +4344,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([90, 107]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4034,6 +4372,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([107, 90]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4059,6 +4398,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([90, 107]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4090,6 +4430,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([13, 107, 90, 214]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4115,6 +4456,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([214, 90, 107, 13]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4142,6 +4484,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([13, 107, 90, 214]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4167,6 +4510,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([214, 90, 107, 13]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4196,6 +4540,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([107, 90, 214, 181]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4221,6 +4566,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([181, 214, 90, 107]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4248,6 +4594,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([107, 90, 214, 181]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4273,6 +4620,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([181, 214, 90, 107]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4304,6 +4652,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([13, 107, 90, 214, 181]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4329,6 +4678,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([181, 214, 90, 107, 13]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4356,6 +4706,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([13, 107, 90, 214, 181]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4381,6 +4732,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([181, 214, 90, 107, 13]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4410,6 +4762,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([107, 90, 214, 181, 173]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4435,6 +4788,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([173, 181, 214, 90, 107]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4462,6 +4816,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([107, 90, 214, 181, 173]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4487,6 +4842,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([173, 181, 214, 90, 107]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4515,6 +4871,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([0, 18, 52, 86, 120]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4539,6 +4896,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([120, 86, 52, 18, 0]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4565,6 +4923,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([255, 237, 203, 169, 136]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4589,6 +4948,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([136, 169, 203, 237, 255]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4616,6 +4976,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4637,6 +4998,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([1, 0, 0, 0, 0, 0, 0, 0]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4662,6 +5024,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       255, 255, 255, 255, 255, 255, 255, 255,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4685,6 +5048,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       255, 255, 255, 255, 255, 255, 255, 255,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4712,6 +5076,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array(129).fill(255),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4742,6 +5107,7 @@ describe("Bitstring", () => {
                       0,
                       0,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -4772,6 +5138,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([32]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -4794,6 +5161,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([32]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -4818,6 +5186,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([32]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -4840,6 +5209,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([32]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -4866,6 +5236,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([160]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -4888,6 +5259,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([160]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -4912,6 +5284,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([160]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -4934,6 +5307,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([160]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -4962,6 +5336,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([42, 160]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -4984,6 +5359,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([170, 32]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5008,6 +5384,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([42, 160]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5030,6 +5407,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([170, 32]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5056,6 +5434,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([170, 160]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5078,6 +5457,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([170, 160]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5102,6 +5482,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([170, 160]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5124,6 +5505,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([170, 160]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5155,6 +5537,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([45, 107, 90, 208]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5180,6 +5563,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([173, 181, 214, 32]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5207,6 +5591,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([45, 107, 90, 208]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5232,6 +5617,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([173, 181, 214, 32]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5261,6 +5647,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([90, 214, 181, 160]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5286,6 +5673,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([90, 107, 173, 80]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5313,6 +5701,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([90, 214, 181, 160]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5338,6 +5727,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([90, 107, 173, 80]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5369,6 +5759,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([45, 107, 90, 214, 181, 160]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5394,6 +5785,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([90, 107, 173, 181, 214, 32]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5421,6 +5813,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([45, 107, 90, 214, 181, 160]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5446,6 +5839,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([90, 107, 173, 181, 214, 32]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5475,6 +5869,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([214, 181, 173, 107, 90, 208]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5500,6 +5895,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([173, 181, 214, 90, 107, 208]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5527,6 +5923,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([214, 181, 173, 107, 90, 208]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5552,6 +5949,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([173, 181, 214, 90, 107, 208]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5580,6 +5978,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([0, 1, 35, 69, 103, 128]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5604,6 +6003,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([120, 86, 52, 18, 0, 0]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5630,6 +6030,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([255, 254, 220, 186, 152, 128]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5654,6 +6055,7 @@ describe("Bitstring", () => {
                     type: "bitstring",
                     text: null,
                     bytes: new Uint8Array([136, 169, 203, 237, 255, 240]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -5691,6 +6093,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       13, 107, 90, 214, 181, 173, 107, 90,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -5718,6 +6121,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       90, 107, 173, 181, 214, 90, 107, 13,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -5747,6 +6151,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       13, 107, 90, 214, 181, 173, 107, 90,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -5774,6 +6179,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       90, 107, 173, 181, 214, 90, 107, 13,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -5805,6 +6211,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       107, 90, 214, 181, 173, 107, 90, 214,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -5832,6 +6239,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       214, 90, 107, 173, 181, 214, 90, 107,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -5861,6 +6269,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       107, 90, 214, 181, 173, 107, 90, 214,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -5888,6 +6297,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       214, 90, 107, 173, 181, 214, 90, 107,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -5921,6 +6331,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       13, 107, 90, 214, 181, 173, 107, 90, 214,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -5948,6 +6359,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       214, 90, 107, 173, 181, 214, 90, 107, 13,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -5977,6 +6389,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       13, 107, 90, 214, 181, 173, 107, 90, 214,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -6004,6 +6417,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       214, 90, 107, 173, 181, 214, 90, 107, 13,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -6035,6 +6449,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       107, 90, 214, 181, 173, 107, 90, 214, 181,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -6062,6 +6477,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       181, 214, 90, 107, 173, 181, 214, 90, 107,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -6091,6 +6507,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       107, 90, 214, 181, 173, 107, 90, 214, 181,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -6118,6 +6535,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       181, 214, 90, 107, 173, 181, 214, 90, 107,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 0,
                     hex: null,
                   };
@@ -6153,6 +6571,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       53, 173, 107, 90, 214, 181, 173, 107, 80,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -6180,6 +6599,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       181, 214, 90, 107, 173, 181, 214, 90, 48,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -6209,6 +6629,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       53, 173, 107, 90, 214, 181, 173, 107, 80,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -6236,6 +6657,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       181, 214, 90, 107, 173, 181, 214, 90, 48,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -6267,6 +6689,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       90, 214, 181, 173, 107, 90, 214, 181, 160,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -6294,6 +6717,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       90, 107, 173, 181, 214, 90, 107, 173, 80,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -6323,6 +6747,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       90, 214, 181, 173, 107, 90, 214, 181, 160,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -6350,6 +6775,7 @@ describe("Bitstring", () => {
                     bytes: new Uint8Array([
                       90, 107, 173, 181, 214, 90, 107, 173, 80,
                     ]),
+                    bitOffset: 0,
                     leftoverBitCount: 4,
                     hex: null,
                   };
@@ -6374,6 +6800,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: "a",
         bytes: null,
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -6396,6 +6823,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: "abc",
             bytes: null,
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           });
@@ -6414,6 +6842,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: "abc",
             bytes: null,
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           });
@@ -6432,6 +6861,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([97, 98]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           });
@@ -6451,6 +6881,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: expectedBytes,
+            bitOffset: 0,
             leftoverBitCount: 6,
             hex: null,
           });
@@ -6470,6 +6901,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: expectedBytes,
+            bitOffset: 0,
             leftoverBitCount: 6,
             hex: null,
           });
@@ -6489,6 +6921,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: expectedBytes,
+            bitOffset: 0,
             leftoverBitCount: 6,
             hex: null,
           });
@@ -6511,6 +6944,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: expectedBytes,
+            bitOffset: 0,
             leftoverBitCount: 6,
             hex: null,
           });
@@ -6529,6 +6963,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: "全息图",
             bytes: null,
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           });
@@ -6547,6 +6982,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: "全息图",
             bytes: null,
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           });
@@ -6565,6 +7001,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([229, 133, 168, 230, 129, 175]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           });
@@ -6583,6 +7020,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([229, 133, 168, 230, 129]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           });
@@ -6602,6 +7040,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: expectedBytes,
+            bitOffset: 0,
             leftoverBitCount: 6,
             hex: null,
           });
@@ -6621,6 +7060,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: expectedBytes,
+            bitOffset: 0,
             leftoverBitCount: 6,
             hex: null,
           });
@@ -6640,6 +7080,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: expectedBytes,
+            bitOffset: 0,
             leftoverBitCount: 6,
             hex: null,
           });
@@ -6665,6 +7106,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: expectedBytes,
+            bitOffset: 0,
             leftoverBitCount: 6,
             hex: null,
           });
@@ -6680,6 +7122,7 @@ describe("Bitstring", () => {
       type: "bitstring",
       text: "Hologram",
       bytes: null,
+      bitOffset: 0,
       leftoverBitCount: 0,
       hex: null,
     };
@@ -6783,6 +7226,13 @@ describe("Bitstring", () => {
 
       assert.equal(Bitstring.indexOfBytes(textSubject, pattern, 0), 3);
     });
+
+    it("views not starting at bit 0", () => {
+      const view = bitstringView([97, 255, 98, 255, 98], 5);
+      const pattern = bitstringView([255, 98], 1);
+
+      assert.equal(Bitstring.indexOfBytes(view, pattern, 2), 3);
+    });
   });
 
   describe("isEmpty()", () => {
@@ -6813,6 +7263,13 @@ describe("Bitstring", () => {
       it("with bytes field", () => {
         const bitstring = Type.bitstring([1, 0, 1]);
         bitstring.text = null;
+
+        assert.isFalse(Bitstring.isEmpty(bitstring));
+      });
+
+      it("decoded byte order mark", () => {
+        const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf]);
+        Bitstring.toText(bitstring);
 
         assert.isFalse(Bitstring.isEmpty(bitstring));
       });
@@ -6972,6 +7429,14 @@ describe("Bitstring", () => {
         assert.isFalse(Bitstring.isText(bitstring));
       });
     });
+
+    it("view not starting at bit 0", () => {
+      const view = bitstringView([97, 98], 3);
+
+      assert.isTrue(Bitstring.isText(view));
+      assert.strictEqual(Bitstring.toText(view), "ab");
+      assert.isFalse(Bitstring.isText(bitstringView([97, 255], 3)));
+    });
   });
 
   describe("isUnicodeScalarValue()", () => {
@@ -7041,7 +7506,8 @@ describe("Bitstring", () => {
 
       const result = Bitstring.matchBitstring(context, 16);
 
-      assert.deepStrictEqual(result, Bitstring.fromBytes([0x29, 0xe7]));
+      assert.strictEqual(result.bytes.buffer, bitstring.bytes.buffer);
+      assertSameBits(result, Bitstring.fromBytes([0x29, 0xe7]));
       assert.strictEqual(context.offset, 19);
     });
 
@@ -7177,6 +7643,154 @@ describe("Bitstring", () => {
       assert.isTrue(Bitstring.matchEquals(context, 31, 2142711462));
       assert.strictEqual(context.offset, 38);
     });
+
+    it("view not starting at bit 0 isn't aligned", () => {
+      const view = bitstringView([0xa5, 0x3c, 0xf0], 3);
+      const viewBytes = view.bytes;
+      const context = Bitstring.startMatch(view);
+      context.offset = 3;
+
+      assert.isTrue(Bitstring.matchEquals(context, 13, 0x053c));
+      assert.isTrue(Bitstring.matchEquals(context, 8, 0xf0));
+      assert.strictEqual(view.bytes, viewBytes);
+      assert.strictEqual(view.bitOffset, 3);
+    });
+  });
+
+  describe("matchFloat()", () => {
+    const data = Bitstring.fromBytes([
+      0x3f, 0xf8, 0, 0, 0, 0, 0, 0, 0xc0, 0x10, 0, 0, 0x3e, 0, 0x07,
+    ]);
+
+    const nonFinite = [
+      ["16-bit infinity", [0x7c, 0x00]],
+      ["16-bit -infinity", [0xfc, 0x00]],
+      ["16-bit NaN", [0x7c, 0x01]],
+      ["32-bit infinity", [0x7f, 0x80, 0, 0]],
+      ["32-bit -infinity", [0xff, 0x80, 0, 0]],
+      ["32-bit NaN", [0x7f, 0xc0, 0, 0]],
+      ["64-bit infinity", [0x7f, 0xf0, 0, 0, 0, 0, 0, 0]],
+      ["64-bit -infinity", [0xff, 0xf0, 0, 0, 0, 0, 0, 0]],
+      ["64-bit NaN", [0x7f, 0xf8, 0, 0, 0, 0, 0, 0]],
+    ];
+
+    it("0 bits", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 5;
+
+      const result = Bitstring.matchFloat(context, 0, false);
+
+      assert.deepStrictEqual(result, Type.float(0));
+      assert.strictEqual(context.offset, 5);
+    });
+
+    it("16 bits, big-endian", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 96;
+
+      const result = Bitstring.matchFloat(context, 16, false);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+      assert.strictEqual(context.offset, 112);
+    });
+
+    it("16 bits, little-endian", () => {
+      const context = Bitstring.startMatch(Bitstring.fromBytes([0x00, 0x3e]));
+
+      const result = Bitstring.matchFloat(context, 16, true);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("32 bits, big-endian", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 64;
+
+      const result = Bitstring.matchFloat(context, 32, false);
+
+      assert.deepStrictEqual(result, Type.float(-2.25));
+      assert.strictEqual(context.offset, 96);
+    });
+
+    it("32 bits, little-endian", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0, 0, 0x10, 0xc0]),
+      );
+
+      const result = Bitstring.matchFloat(context, 32, true);
+
+      assert.deepStrictEqual(result, Type.float(-2.25));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("64 bits, big-endian", () => {
+      const context = Bitstring.startMatch(data);
+
+      const result = Bitstring.matchFloat(context, 64, false);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+      assert.strictEqual(context.offset, 64);
+    });
+
+    it("64 bits, little-endian", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0, 0, 0, 0, 0, 0, 0xf8, 0x3f]),
+      );
+
+      const result = Bitstring.matchFloat(context, 64, true);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+      assert.strictEqual(context.offset, 64);
+    });
+
+    it("unaligned", () => {
+      // 1.5 as a 64-bit float, after 3 zero bits.
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x07, 0xff, 0, 0, 0, 0, 0, 0, 0]),
+      );
+
+      context.offset = 3;
+
+      const result = Bitstring.matchFloat(context, 64, false);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+      assert.strictEqual(context.offset, 67);
+    });
+
+    it("8 bits", () => {
+      const context = Bitstring.startMatch(data);
+
+      assert.isNull(Bitstring.matchFloat(context, 8, false));
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("24 bits", () => {
+      const context = Bitstring.startMatch(data);
+
+      assert.isNull(Bitstring.matchFloat(context, 24, false));
+      assert.strictEqual(context.offset, 0);
+    });
+
+    for (const [name, bytes] of nonFinite) {
+      it(`${name}, big-endian`, () => {
+        const context = Bitstring.startMatch(
+          Bitstring.fromBytes([...bytes, 7]),
+        );
+
+        assert.isNull(Bitstring.matchFloat(context, bytes.length * 8, false));
+        assert.strictEqual(context.offset, 0);
+      });
+
+      it(`${name}, little-endian`, () => {
+        const context = Bitstring.startMatch(
+          Bitstring.fromBytes([...bytes].reverse()),
+        );
+
+        assert.isNull(Bitstring.matchFloat(context, bytes.length * 8, true));
+        assert.strictEqual(context.offset, 0);
+      });
+    }
   });
 
   describe("matchInteger()", () => {
@@ -7503,6 +8117,472 @@ describe("Bitstring", () => {
       assert.deepStrictEqual(result, Type.integer(0xbcc3n));
       assert.strictEqual(context.offset, 24);
     });
+
+    describe("view not starting at bit 0", () => {
+      const viewOfData = () =>
+        bitstringView([0xa5, 0x3c, 0xf0, 0x0f, 0x81, 0x7e], 3);
+
+      it("big-endian, isn't aligned", () => {
+        const view = viewOfData();
+        const viewBytes = view.bytes;
+        const context = Bitstring.startMatch(view);
+        context.offset = 4;
+
+        const result = Bitstring.matchInteger(context, 12, false, false);
+
+        assert.deepStrictEqual(result, Type.integer(0x53cn));
+        assert.strictEqual(context.offset, 16);
+        assert.strictEqual(view.bytes, viewBytes);
+        assert.strictEqual(view.bitOffset, 3);
+      });
+
+      it("little-endian, isn't aligned", () => {
+        const view = viewOfData();
+        const viewBytes = view.bytes;
+        const context = Bitstring.startMatch(view);
+
+        const result = Bitstring.matchInteger(context, 16, true, true);
+
+        assert.deepStrictEqual(result, Type.integer(0x3ca5n));
+        assert.strictEqual(context.offset, 16);
+        assert.strictEqual(view.bytes, viewBytes);
+        assert.strictEqual(view.bitOffset, 3);
+      });
+
+      it("over 32 bits", () => {
+        const context = Bitstring.startMatch(viewOfData());
+        context.offset = 4;
+
+        const result = Bitstring.matchInteger(context, 40, false, false);
+
+        assert.deepStrictEqual(result, Type.integer(0x53cf00f817n));
+        assert.strictEqual(context.offset, 44);
+      });
+
+      it("after the source was aligned during the match", () => {
+        const view = viewOfData();
+        const context = Bitstring.startMatch(view);
+        const contextBytes = context.bytes;
+
+        // Something else reads the source's bytes, which aligns it
+        Bitstring.toBytes(view);
+
+        assert.strictEqual(view.bitOffset, 0);
+
+        context.offset = 4;
+        const result = Bitstring.matchInteger(context, 12, false, false);
+
+        assert.deepStrictEqual(result, Type.integer(0x53cn));
+        assert.strictEqual(context.bytes, contextBytes);
+        assert.strictEqual(context.bytesBitOffset, 3);
+      });
+    });
+  });
+
+  describe("matchIntegerChecked()", () => {
+    // 4194241 bits: one more than the largest magnitude the BEAM's integers hold.
+    const byteCount = 524281;
+    const limit = 1n << 4194240n;
+
+    const ones = Bitstring.fromBytes(new Uint8Array(byteCount).fill(0xff), 1);
+    const zeros = Bitstring.fromBytes(new Uint8Array(byteCount), 1);
+
+    const oneThenZeros = Bitstring.fromBytes(
+      new Uint8Array(byteCount).fill(0x80, 0, 1),
+      1,
+    );
+
+    const oneZerosOne = Bitstring.fromBytes(
+      new Uint8Array(byteCount).fill(0x80, 0, 1).fill(0x80, byteCount - 1),
+      1,
+    );
+
+    it("small size", () => {
+      const context = Bitstring.startMatch(Bitstring.fromBytes([0xa5, 0x3c]));
+      context.offset = 4;
+
+      const result = Bitstring.matchIntegerChecked(context, 8, true, false);
+
+      assert.deepStrictEqual(result, Type.integer(0x53n));
+      assert.strictEqual(context.offset, 12);
+    });
+
+    it("largest magnitude, unsigned", () => {
+      const context = Bitstring.startMatch(ones);
+
+      const result = Bitstring.matchIntegerChecked(
+        context,
+        4194240,
+        false,
+        false,
+      );
+
+      assert.deepStrictEqual(result, Type.integer(limit - 1n));
+      assert.strictEqual(context.offset, 4194240);
+    });
+
+    it("magnitude too big, unsigned", () => {
+      const context = Bitstring.startMatch(ones);
+
+      const result = Bitstring.matchIntegerChecked(
+        context,
+        4194241,
+        false,
+        false,
+      );
+
+      assert.isNull(result);
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("magnitude too big, little", () => {
+      const context = Bitstring.startMatch(ones);
+
+      const result = Bitstring.matchIntegerChecked(
+        context,
+        4194241,
+        false,
+        true,
+      );
+
+      assert.isNull(result);
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("small value from a size past the limit, unsigned", () => {
+      const context = Bitstring.startMatch(zeros);
+
+      const result = Bitstring.matchIntegerChecked(
+        context,
+        4194241,
+        false,
+        false,
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0n));
+      assert.strictEqual(context.offset, 4194241);
+    });
+
+    it("small value from a size past the limit, signed", () => {
+      const context = Bitstring.startMatch(ones);
+
+      const result = Bitstring.matchIntegerChecked(
+        context,
+        4194241,
+        true,
+        false,
+      );
+
+      assert.deepStrictEqual(result, Type.integer(-1n));
+      assert.strictEqual(context.offset, 4194241);
+    });
+
+    it("largest negative magnitude, signed", () => {
+      const context = Bitstring.startMatch(oneZerosOne);
+
+      const result = Bitstring.matchIntegerChecked(
+        context,
+        4194241,
+        true,
+        false,
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1n - limit));
+      assert.strictEqual(context.offset, 4194241);
+    });
+
+    it("small negative value from a size past the limit, signed", () => {
+      const bytes = new Uint8Array(byteCount).fill(0xff);
+      bytes[byteCount - 2] = 0xfd;
+      const context = Bitstring.startMatch(Bitstring.fromBytes(bytes, 1));
+
+      const result = Bitstring.matchIntegerChecked(
+        context,
+        4194241,
+        true,
+        false,
+      );
+
+      // The last 9 bits are 1_1111_1101 0... read as 11111101_1, so -5 in 9 bits.
+      assert.deepStrictEqual(result, Type.integer(-5n));
+      assert.strictEqual(context.offset, 4194241);
+    });
+
+    it("small value from a size past the limit, little", () => {
+      const bytes = new Uint8Array(byteCount);
+      bytes[0] = 0x05;
+      const context = Bitstring.startMatch(Bitstring.fromBytes(bytes, 1));
+
+      const result = Bitstring.matchIntegerChecked(
+        context,
+        4194241,
+        false,
+        true,
+      );
+
+      assert.deepStrictEqual(result, Type.integer(5n));
+      assert.strictEqual(context.offset, 4194241);
+    });
+
+    it("small negative value from a size past the limit, little signed", () => {
+      const bytes = new Uint8Array(byteCount).fill(0xff);
+      bytes[0] = 0xfb;
+      const context = Bitstring.startMatch(Bitstring.fromBytes(bytes, 1));
+
+      const result = Bitstring.matchIntegerChecked(
+        context,
+        4194241,
+        true,
+        true,
+      );
+
+      assert.deepStrictEqual(result, Type.integer(-5n));
+      assert.strictEqual(context.offset, 4194241);
+    });
+
+    it("negative magnitude too big, little signed", () => {
+      const bytes = new Uint8Array(byteCount);
+      bytes[byteCount - 1] = 0x80;
+      const context = Bitstring.startMatch(Bitstring.fromBytes(bytes, 1));
+
+      const result = Bitstring.matchIntegerChecked(
+        context,
+        4194241,
+        true,
+        true,
+      );
+
+      assert.isNull(result);
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("extra bits not all the sign bit, signed", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes(new Uint8Array(byteCount + 1).fill(0x40, 0, 1)),
+      );
+
+      const result = Bitstring.matchIntegerChecked(
+        context,
+        4194242,
+        true,
+        false,
+      );
+
+      assert.isNull(result);
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("from an unaligned position", () => {
+      const bytes = new Uint8Array(byteCount + 1);
+      bytes[byteCount - 1] = 0x80;
+      const context = Bitstring.startMatch(Bitstring.fromBytes(bytes, 4));
+      context.offset = 3;
+
+      // Reads bits 3 to 4194243, all zeros but bit 4194240, the fourth from the end.
+      const result = Bitstring.matchIntegerChecked(
+        context,
+        4194241,
+        false,
+        false,
+      );
+
+      assert.deepStrictEqual(result, Type.integer(8n));
+      assert.strictEqual(context.offset, 4194244);
+    });
+
+    it("negative magnitude too big, signed", () => {
+      const context = Bitstring.startMatch(oneThenZeros);
+
+      const result = Bitstring.matchIntegerChecked(
+        context,
+        4194241,
+        true,
+        false,
+      );
+
+      assert.isNull(result);
+      assert.strictEqual(context.offset, 0);
+    });
+    it("view not starting at bit 0", () => {
+      const context = Bitstring.startMatch(
+        bitstringView(new Uint8Array(byteCount), 3, 1),
+      );
+
+      const result = Bitstring.matchIntegerChecked(
+        context,
+        4194241,
+        false,
+        false,
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0n));
+      assert.strictEqual(context.offset, 4194241);
+    });
+  });
+
+  describe("matchSize()", () => {
+    const bitstring = Bitstring.fromBytes([0xa5, 0x3c, 0xf0]);
+
+    it("fits", () => {
+      const context = Bitstring.startMatch(bitstring);
+      assert.strictEqual(Bitstring.matchSize(context, Type.integer(5), 1), 5);
+    });
+
+    it("exactly the bits left", () => {
+      const context = Bitstring.startMatch(bitstring);
+      assert.strictEqual(Bitstring.matchSize(context, Type.integer(24), 1), 24);
+    });
+
+    it("one more than the bits left", () => {
+      const context = Bitstring.startMatch(bitstring);
+      assert.strictEqual(Bitstring.matchSize(context, Type.integer(25), 1), -1);
+    });
+
+    it("unit above 1", () => {
+      const context = Bitstring.startMatch(bitstring);
+      assert.strictEqual(Bitstring.matchSize(context, Type.integer(3), 8), 24);
+      assert.strictEqual(Bitstring.matchSize(context, Type.integer(4), 7), -1);
+    });
+
+    it("size 0", () => {
+      const context = Bitstring.startMatch(bitstring);
+      assert.strictEqual(Bitstring.matchSize(context, Type.integer(0), 8), 0);
+    });
+
+    it("negative", () => {
+      const context = Bitstring.startMatch(bitstring);
+      assert.strictEqual(Bitstring.matchSize(context, Type.integer(-1), 1), -1);
+    });
+
+    it("huge", () => {
+      const context = Bitstring.startMatch(bitstring);
+
+      assert.strictEqual(
+        Bitstring.matchSize(context, Type.integer(1n << 70n), 1),
+        -1,
+      );
+    });
+
+    it("float", () => {
+      const context = Bitstring.startMatch(bitstring);
+      assert.strictEqual(Bitstring.matchSize(context, Type.float(8.0), 1), -1);
+    });
+
+    it("atom", () => {
+      const context = Bitstring.startMatch(bitstring);
+      assert.strictEqual(Bitstring.matchSize(context, Type.atom("all"), 1), -1);
+    });
+
+    it("from a non-zero offset", () => {
+      const context = Bitstring.startMatch(bitstring);
+      context.offset = 5;
+
+      assert.strictEqual(Bitstring.matchSize(context, Type.integer(19), 1), 19);
+      assert.strictEqual(Bitstring.matchSize(context, Type.integer(20), 1), -1);
+    });
+  });
+
+  describe("matchString()", () => {
+    // "ab" followed by 101 in the top bits of a third byte, 19 bits in all.
+    const string = Bitstring.fromBytes([0x61, 0x62, 0xa0]);
+
+    it("aligned match", () => {
+      const context = Bitstring.startMatch(Type.bitstring("abc"));
+
+      assert.isTrue(Bitstring.matchString(context, 16, Type.bitstring("ab")));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("unaligned match", () => {
+      // 3 zero bits, then "ab" and 101, then 2 more bits.
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x0c, 0x2c, 0x55]),
+      );
+
+      context.offset = 3;
+
+      assert.isTrue(Bitstring.matchString(context, 19, string));
+      assert.strictEqual(context.offset, 22);
+    });
+
+    it("view not starting at bit 0", () => {
+      const context = Bitstring.startMatch(
+        bitstringView([0x61, 0x62, 0xa0], 3, 3),
+      );
+
+      assert.isTrue(Bitstring.matchString(context, 19, string));
+      assert.strictEqual(context.offset, 19);
+    });
+
+    it("text string", () => {
+      const context = Bitstring.startMatch(Bitstring.fromBytes([0x61, 0x62]));
+
+      assert.isTrue(Bitstring.matchString(context, 16, Type.bitstring("ab")));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("mismatch in the first byte", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x60, 0x62, 0xa0]),
+      );
+
+      assert.isFalse(Bitstring.matchString(context, 19, string));
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("mismatch in the last whole byte", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x61, 0x63, 0xa0]),
+      );
+
+      assert.isFalse(Bitstring.matchString(context, 19, string));
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("mismatch in the leftover bits only", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x61, 0x62, 0xc0]),
+      );
+
+      assert.isFalse(Bitstring.matchString(context, 19, string));
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("ignores the bits after the leftover bits", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x61, 0x62, 0xbf]),
+      );
+
+      assert.isTrue(Bitstring.matchString(context, 19, string));
+      assert.strictEqual(context.offset, 19);
+    });
+
+    it("too few bits left", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x61, 0x62, 0xa0], 2),
+      );
+
+      assert.isFalse(Bitstring.matchString(context, 19, string));
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("0 bits", () => {
+      const context = Bitstring.startMatch(Bitstring.fromBytes([0x61]));
+      context.offset = 8;
+
+      assert.isTrue(Bitstring.matchString(context, 0, Type.bitstring("")));
+      assert.strictEqual(context.offset, 8);
+    });
+
+    it("mismatch from a non-zero offset leaves the offset", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x0c, 0x2c, 0x5d]),
+      );
+      context.offset = 3;
+
+      assert.isFalse(Bitstring.matchString(context, 19, string));
+      assert.strictEqual(context.offset, 3);
+    });
   });
 
   describe("matchTail()", () => {
@@ -7519,11 +8599,10 @@ describe("Bitstring", () => {
       const context = Bitstring.startMatch(bitstring);
       context.offset = 3;
 
-      assert.deepStrictEqual(
-        Bitstring.matchTail(context),
-        Bitstring.fromBytes([0x29, 0x80], 1),
-      );
+      const result = Bitstring.matchTail(context);
 
+      assert.strictEqual(result.bytes.buffer, bitstring.bytes.buffer);
+      assertSameBits(result, Bitstring.fromBytes([0x29, 0x80], 1));
       assert.strictEqual(context.offset, 3);
     });
 
@@ -7628,6 +8707,12 @@ describe("Bitstring", () => {
       assert.equal(bitstring.text, "abc");
     });
 
+    it("keeps a leading byte order mark", () => {
+      const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 97]);
+
+      assert.equal(Bitstring.toText(bitstring), "\uFEFFa");
+    });
+
     it("sets text to false for invalid UTF-8 bytes", () => {
       const bitstring = Bitstring.fromBytes([255, 255]); // Invalid UTF-8 sequence
 
@@ -7717,6 +8802,24 @@ describe("Bitstring", () => {
 
       assert.isNull(Bitstring.resolveSegmentSize(segment));
     });
+
+    it("calculates size for binary segment with decoded bitstring value starting with a byte order mark", () => {
+      const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 97]);
+      Bitstring.toText(bitstring);
+
+      const segment = Type.bitstringSegment(bitstring, {type: "binary"});
+
+      assert.equal(Bitstring.resolveSegmentSize(segment), 4);
+    });
+
+    it("calculates size for binary segment with bitstring value not starting at bit 0", () => {
+      const view = bitstringView([97, 98, 99], 5);
+      const viewBytes = view.bytes;
+      const segment = Type.bitstringSegment(view, {type: "binary"});
+
+      assert.equal(Bitstring.resolveSegmentSize(segment), 3);
+      assert.strictEqual(view.bytes, viewBytes);
+    });
   });
 
   describe("resolveSegmentUnit()", () => {
@@ -7776,7 +8879,19 @@ describe("Bitstring", () => {
 
       const result = Bitstring.serialize(bitstring);
 
-      assert.equal(result, "b5013467");
+      assert.equal(result, "b5013460");
+    });
+
+    it("view not starting at bit 0 that is not a valid string", () => {
+      const result = Bitstring.serialize(bitstringView([0xab, 0xf8], 3, 5));
+
+      assert.equal(result, "b5abf8");
+    });
+
+    it("view not starting at bit 0 that is a valid string", () => {
+      const result = Bitstring.serialize(bitstringView([97], 3));
+
+      assert.equal(result, "sa");
     });
 
     it("string", () => {
@@ -7892,15 +9007,46 @@ describe("Bitstring", () => {
     it("non-bitstring", () => {
       assert.isNull(Bitstring.startMatch(Type.atom("abc")));
     });
+
+    it("view not starting at bit 0 isn't aligned", () => {
+      const view = bitstringView([0xab, 0xf8], 3, 5);
+      const viewBytes = view.bytes;
+      const context = Bitstring.startMatch(view);
+
+      assert.strictEqual(context.bitstring, view);
+      assert.strictEqual(context.bytes, viewBytes);
+      assert.strictEqual(context.bytesBitOffset, 3);
+      assert.strictEqual(context.bitCount, 13);
+      assert.strictEqual(context.offset, 0);
+      assert.strictEqual(view.bytes, viewBytes);
+      assert.strictEqual(view.bitOffset, 3);
+    });
   });
 
   describe("takeChunk()", () => {
+    // Checks the part's bits, and that it is a view on the source's bytes
+    const assertPart = (part, source, expectedBytes, leftoverBitCount) => {
+      const expectedBitCount =
+        8 * expectedBytes.length -
+        (leftoverBitCount === 0 ? 0 : 8 - leftoverBitCount);
+
+      assert.strictEqual(part.bytes.buffer, source.bytes.buffer);
+      assert.strictEqual(Bitstring.calculateBitCount(part), expectedBitCount);
+      assert.strictEqual(part.leftoverBitCount, leftoverBitCount);
+
+      assert.deepStrictEqual(
+        Bitstring.toBytes(part),
+        new Uint8Array(expectedBytes),
+      );
+    };
+
     describe("take entire bitstring", () => {
       it("when text-based", () => {
         const original = {
           type: "bitstring",
           text: "abc",
           bytes: null,
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -7914,6 +9060,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([97, 98, 99]),
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -7929,6 +9076,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa, 0xbb]),
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -7939,6 +9087,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([]),
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         });
@@ -7950,19 +9099,14 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0x80]), // 10000000
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
 
           const result = Bitstring.takeChunk(bitstring, 0, 1);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0x80]), // 10000000
-            leftoverBitCount: 1,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0x80], 1); // 10000000
         });
 
         it("taken from non-first byte", () => {
@@ -7970,19 +9114,14 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0x00, 0x80]), // 00000000, 10000000
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
 
           const result = Bitstring.takeChunk(bitstring, 8, 1);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0x80]), // 10000000
-            leftoverBitCount: 1,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0x80], 1); // 10000000
         });
       });
 
@@ -7992,19 +9131,14 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([97, 98, 99]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
 
           const result = Bitstring.takeChunk(bitstring, 8, 8);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([98]),
-            leftoverBitCount: 0,
-            hex: null,
-          });
+          assertPart(result, bitstring, [98], 0);
         });
 
         it("with leftover bits", () => {
@@ -8012,19 +9146,14 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0xaa, 0xbb, 0xcc]), // 10101010, 10111011, 11001100
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
 
           const result = Bitstring.takeChunk(bitstring, 8, 4);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xb0]), // 10110000
-            leftoverBitCount: 4,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xb0], 4); // 10110000
         });
       });
 
@@ -8034,19 +9163,14 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd]), // 10101010, 10111011, 11001100, 11011101
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
 
           const result = Bitstring.takeChunk(bitstring, 8, 16);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xbb, 0xcc]), // 10111011, 11001100
-            leftoverBitCount: 0,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xbb, 0xcc], 0); // 10111011, 11001100
         });
 
         it("with leftover bits", () => {
@@ -8054,19 +9178,14 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0xaa, 0xbb, 0xff]), // 10101010, 10111011, 11111111
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
 
           const result = Bitstring.takeChunk(bitstring, 8, 12);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xbb, 0xf0]), // 10111011, 11110000
-            leftoverBitCount: 4,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xbb, 0xf0], 4); // 10111011, 11110000
         });
       });
 
@@ -8076,19 +9195,14 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0xaa, 0xbb]), // 10101010, 10111011
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
 
           const result = Bitstring.takeChunk(bitstring, 8, 8);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xbb]), // 10111011
-            leftoverBitCount: 0,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xbb], 0); // 10111011
         });
 
         it("when there are leftover bits", () => {
@@ -8096,19 +9210,14 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0xaa, 0xb0]), // 10101010, 10110000
+            bitOffset: 0,
             leftoverBitCount: 4,
             hex: null,
           };
 
           const result = Bitstring.takeChunk(bitstring, 8, 4);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xb0]), // 10110000
-            leftoverBitCount: 4,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xb0], 4); // 10110000
         });
       });
 
@@ -8117,19 +9226,14 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: "abc",
           bytes: null,
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
 
         const result = Bitstring.takeChunk(bitstring, 8, 8);
 
-        assert.deepStrictEqual(result, {
-          type: "bitstring",
-          text: null,
-          bytes: new Uint8Array([98]),
-          leftoverBitCount: 0,
-          hex: null,
-        });
+        assertPart(result, bitstring, [98], 0);
       });
     });
 
@@ -8139,6 +9243,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([0xaa, 0xbb]),
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
@@ -8149,6 +9254,7 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: null,
           bytes: new Uint8Array([]),
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         });
@@ -8160,19 +9266,14 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0x08]), // 00001000
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
 
           const result = Bitstring.takeChunk(bitstring, 4, 1);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0x80]), // 10000000
-            leftoverBitCount: 1,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0x80], 1); // 10000000
         });
 
         it("taken from non-first byte", () => {
@@ -8180,19 +9281,14 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0x00, 0x08]), // 00000000, 00001000
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
 
           const result = Bitstring.takeChunk(bitstring, 12, 1);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0x80]), // 10000000
-            leftoverBitCount: 1,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0x80], 1); // 10000000
         });
       });
 
@@ -8202,19 +9298,14 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0xaa, 0xbb, 0xcc]), // 10101010, 10111011, 11001100
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
 
           const result = Bitstring.takeChunk(bitstring, 4, 8);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xab]), // 10101011
-            leftoverBitCount: 0,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xab], 0); // 10101011
         });
 
         it("with leftover bits", () => {
@@ -8222,19 +9313,14 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0xaa, 0xff]), // 10101010, 11111111
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
 
           const result = Bitstring.takeChunk(bitstring, 6, 4);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xb0]), // 10110000
-            leftoverBitCount: 4,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xb0], 4); // 10110000
         });
       });
 
@@ -8244,19 +9330,14 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0xaa, 0xbb, 0xcc]), // 10101010, 10111011, 11001100
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
 
           const result = Bitstring.takeChunk(bitstring, 4, 12);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xab, 0xb0]), // 10101011, 10110000
-            leftoverBitCount: 4,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xab, 0xb0], 4); // 10101011, 10110000
         });
 
         it("without leftover bits", () => {
@@ -8264,19 +9345,14 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0xaa, 0xbb, 0x5f]), // 10101010, 10111011, 01011111
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
 
           const result = Bitstring.takeChunk(bitstring, 4, 16);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xab, 0xb5]), // 10101011, 10110101
-            leftoverBitCount: 0,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xab, 0xb5], 0); // 10101011, 10110101
         });
       });
 
@@ -8286,19 +9362,14 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0xaa, 0xfb]), // 10101010, 11111011
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
 
           const result = Bitstring.takeChunk(bitstring, 12, 4);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xb0]), // 10110000
-            leftoverBitCount: 4,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xb0], 4); // 10110000
         });
 
         it("when there are leftover bits", () => {
@@ -8306,19 +9377,14 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0xaa, 0xa8]), // 10101010, 10101000
+            bitOffset: 0,
             leftoverBitCount: 5,
             hex: null,
           };
 
           const result = Bitstring.takeChunk(bitstring, 10, 3);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xa0]), // 10100000
-            leftoverBitCount: 3,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xa0], 3); // 10100000
         });
       });
 
@@ -8327,20 +9393,101 @@ describe("Bitstring", () => {
           type: "bitstring",
           text: "abc", // 01100001, 01100010, 01100011
           bytes: null,
+          bitOffset: 0,
           leftoverBitCount: 0,
           hex: null,
         };
 
         const result = Bitstring.takeChunk(bitstring, 12, 8);
 
-        assert.deepStrictEqual(result, {
-          type: "bitstring",
-          text: null,
-          bytes: new Uint8Array([38]), // 00100110
-          leftoverBitCount: 0,
-          hex: null,
-        });
+        assertPart(result, bitstring, [38], 0); // 00100110
       });
+    });
+
+    it("view not starting at bit 0", () => {
+      const result = Bitstring.takeChunk(
+        bitstringView([0xab, 0xcd, 0xef], 3),
+        4,
+        12,
+      );
+
+      const expected = Bitstring.takeChunk(
+        Bitstring.fromBytes([0xab, 0xcd, 0xef]),
+        4,
+        12,
+      );
+
+      assertSameBits(result, expected);
+    });
+
+    it("unaligned part shares the source's bytes and leaves them unchanged", () => {
+      const source = Bitstring.fromBytes([0xaa, 0xbb, 0xcc]); // 10101010, 10111011, 11001100
+      const sourceBytes = source.bytes;
+
+      const part = Bitstring.takeChunk(source, 4, 12);
+
+      assert.strictEqual(part.bytes.buffer, sourceBytes.buffer);
+      assert.strictEqual(part.bytes.byteOffset, 0);
+      assert.strictEqual(part.bytes.length, 2);
+      assert.strictEqual(part.bitOffset, 4);
+
+      // 10101011, 10110000
+      assert.deepStrictEqual(
+        Bitstring.toBytes(part),
+        new Uint8Array([0xab, 0xb0]),
+      );
+
+      assert.strictEqual(source.bytes, sourceBytes);
+      assert.strictEqual(source.bitOffset, 0);
+      assert.deepStrictEqual(sourceBytes, new Uint8Array([0xaa, 0xbb, 0xcc]));
+    });
+
+    it("byte-aligned part with leftover bits is a view", () => {
+      const source = Bitstring.fromBytes([0xaa, 0xbb, 0xcc]);
+      const part = Bitstring.takeChunk(source, 8, 4);
+
+      assert.strictEqual(part.bytes.buffer, source.bytes.buffer);
+      assert.strictEqual(part.bytes.byteOffset, 1);
+      assert.strictEqual(part.bytes.length, 1);
+      assert.strictEqual(part.bitOffset, 0);
+      assert.strictEqual(part.leftoverBitCount, 4);
+    });
+
+    it("part of a part points into the first bytes", () => {
+      // 10101010, 10111011, 11001100, 11011101
+      const source = Bitstring.fromBytes([0xaa, 0xbb, 0xcc, 0xdd]);
+
+      const part = Bitstring.takeChunk(source, 3, 26);
+      const partBytes = part.bytes;
+
+      // Bits 10 to 19 of the source: 1110111100
+      const partOfPart = Bitstring.takeChunk(part, 7, 10);
+
+      assert.strictEqual(partOfPart.bytes.buffer, source.bytes.buffer);
+      assert.strictEqual(partOfPart.bytes.byteOffset, 1);
+      assert.strictEqual(partOfPart.bytes.length, 2);
+      assert.strictEqual(partOfPart.bitOffset, 2);
+      assert.strictEqual(Bitstring.calculateBitCount(partOfPart), 10);
+
+      // 11101111, 00000000
+      assert.deepStrictEqual(
+        Bitstring.toBytes(partOfPart),
+        new Uint8Array([0xef, 0x00]),
+      );
+
+      assert.strictEqual(partOfPart.leftoverBitCount, 2);
+
+      assert.strictEqual(part.bytes, partBytes);
+      assert.strictEqual(part.bitOffset, 3);
+    });
+
+    it("zero-size part of a view at an unaligned offset", () => {
+      const part = Bitstring.takeChunk(bitstringView([0xab, 0xcd], 3), 5, 0);
+
+      assert.deepStrictEqual(part.bytes, new Uint8Array(0));
+      assert.strictEqual(part.bitOffset, 0);
+      assert.strictEqual(part.leftoverBitCount, 0);
+      assert.isTrue(Bitstring.isEmpty(part));
     });
   });
 
@@ -8367,6 +9514,100 @@ describe("Bitstring", () => {
         Bitstring.toBytes(bitstring),
         new Uint8Array([0b10100000]),
       );
+    });
+
+    describe("view not starting at bit 0 or with trailing bits set", () => {
+      it("without leftover bits gives the shifted bytes", () => {
+        const bitstring = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array([0b10110101, 0b01100000]),
+          bitOffset: 3,
+          leftoverBitCount: 0,
+          hex: null,
+        };
+
+        assert.deepStrictEqual(
+          Bitstring.toBytes(bitstring),
+          new Uint8Array([0b10101011]),
+        );
+      });
+
+      it("with leftover bits gives the shifted, masked bytes", () => {
+        const bitstring = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array([0b10110101, 0b01111111]),
+          bitOffset: 3,
+          leftoverBitCount: 5,
+          hex: null,
+        };
+
+        assert.deepStrictEqual(
+          Bitstring.toBytes(bitstring),
+          new Uint8Array([0b10101011, 0b11111000]),
+        );
+      });
+
+      it("trailing bits set at bit offset 0 get masked", () => {
+        const bitstring = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array([0xff, 0xff]),
+          bitOffset: 0,
+          leftoverBitCount: 3,
+          hex: null,
+        };
+
+        assert.deepStrictEqual(
+          Bitstring.toBytes(bitstring),
+          new Uint8Array([0xff, 0b11100000]),
+        );
+      });
+
+      it("caches the aligned bytes on the term", () => {
+        const bitstring = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array([0b10110101, 0b01100000]),
+          bitOffset: 3,
+          leftoverBitCount: 0,
+          hex: null,
+        };
+
+        const result = Bitstring.toBytes(bitstring);
+
+        assert.strictEqual(bitstring.bytes, result);
+        assert.strictEqual(bitstring.bitOffset, 0);
+        assert.strictEqual(Bitstring.toBytes(bitstring), result);
+      });
+
+      it("doesn't change the bytes the view was built on", () => {
+        const sourceBytes = new Uint8Array([0b10110101, 0b01111111, 0xff]);
+
+        const bitstring = {
+          type: "bitstring",
+          text: null,
+          bytes: sourceBytes.subarray(0, 2),
+          bitOffset: 3,
+          leftoverBitCount: 5,
+          hex: null,
+        };
+
+        Bitstring.toBytes(bitstring);
+
+        assert.deepStrictEqual(
+          sourceBytes,
+          new Uint8Array([0b10110101, 0b01111111, 0xff]),
+        );
+      });
+    });
+
+    it("bitstring with leftover bits and trailing bits not set returns its own bytes", () => {
+      const bytes = new Uint8Array([1, 0b10100000]);
+      const bitstring = Bitstring.fromBytes(bytes, 3);
+
+      assert.strictEqual(Bitstring.toBytes(bitstring), bytes);
     });
   });
 
@@ -8441,6 +9682,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([64, 94, 221, 47, 26, 159, 190, 119]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8456,6 +9698,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([128, 0, 0, 0, 0, 0, 0, 0]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8471,6 +9714,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8488,6 +9732,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([66, 246, 233, 121]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8503,6 +9748,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([128, 0, 0, 0]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8518,6 +9764,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0, 0, 0, 0]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8530,11 +9777,60 @@ describe("Bitstring", () => {
       });
 
       describe("16-bit", () => {
+        it("infinity, positive", () => {
+          const bitstring = {
+            type: "bitstring",
+            text: null,
+            bytes: new Uint8Array([124, 0]),
+            bitOffset: 0,
+            leftoverBitCount: 0,
+            hex: null,
+          };
+
+          const result = Bitstring.toFloat(bitstring, "big");
+          const expected = Type.float(Infinity);
+
+          assert.deepStrictEqual(result, expected);
+        });
+
+        it("infinity, negative", () => {
+          const bitstring = {
+            type: "bitstring",
+            text: null,
+            bytes: new Uint8Array([252, 0]),
+            bitOffset: 0,
+            leftoverBitCount: 0,
+            hex: null,
+          };
+
+          const result = Bitstring.toFloat(bitstring, "big");
+          const expected = Type.float(-Infinity);
+
+          assert.deepStrictEqual(result, expected);
+        });
+
+        it("NaN", () => {
+          const bitstring = {
+            type: "bitstring",
+            text: null,
+            bytes: new Uint8Array([126, 0]),
+            bitOffset: 0,
+            leftoverBitCount: 0,
+            hex: null,
+          };
+
+          const result = Bitstring.toFloat(bitstring, "big");
+          const expected = Type.float(NaN);
+
+          assert.deepStrictEqual(result, expected);
+        });
+
         it("non-zero, normalized number", () => {
           const bitstring = {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([87, 183]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8550,6 +9846,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0, 1]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8565,6 +9862,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([128, 0]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8580,6 +9878,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0, 0]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8599,6 +9898,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([119, 190, 159, 26, 47, 221, 94, 64]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8614,6 +9914,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0, 0, 0, 0, 0, 0, 0, 128]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8629,6 +9930,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8646,6 +9948,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([121, 233, 246, 66]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8661,6 +9964,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0, 0, 0, 128]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8676,6 +9980,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0, 0, 0, 0]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8688,11 +9993,60 @@ describe("Bitstring", () => {
       });
 
       describe("16-bit", () => {
+        it("infinity, positive", () => {
+          const bitstring = {
+            type: "bitstring",
+            text: null,
+            bytes: new Uint8Array([0, 124]),
+            bitOffset: 0,
+            leftoverBitCount: 0,
+            hex: null,
+          };
+
+          const result = Bitstring.toFloat(bitstring, "little");
+          const expected = Type.float(Infinity);
+
+          assert.deepStrictEqual(result, expected);
+        });
+
+        it("infinity, negative", () => {
+          const bitstring = {
+            type: "bitstring",
+            text: null,
+            bytes: new Uint8Array([0, 252]),
+            bitOffset: 0,
+            leftoverBitCount: 0,
+            hex: null,
+          };
+
+          const result = Bitstring.toFloat(bitstring, "little");
+          const expected = Type.float(-Infinity);
+
+          assert.deepStrictEqual(result, expected);
+        });
+
+        it("NaN", () => {
+          const bitstring = {
+            type: "bitstring",
+            text: null,
+            bytes: new Uint8Array([0, 126]),
+            bitOffset: 0,
+            leftoverBitCount: 0,
+            hex: null,
+          };
+
+          const result = Bitstring.toFloat(bitstring, "little");
+          const expected = Type.float(NaN);
+
+          assert.deepStrictEqual(result, expected);
+        });
+
         it("non-zero, normalized number", () => {
           const bitstring = {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([183, 87]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8708,6 +10062,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([1, 0]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8723,6 +10078,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0, 128]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8738,6 +10094,7 @@ describe("Bitstring", () => {
             type: "bitstring",
             text: null,
             bytes: new Uint8Array([0, 0]),
+            bitOffset: 0,
             leftoverBitCount: 0,
             hex: null,
           };
@@ -8749,6 +10106,12 @@ describe("Bitstring", () => {
         });
       });
     });
+
+    it("view not starting at bit 0", () => {
+      const view = bitstringView([0x3f, 0xc0, 0x00, 0x00], 4);
+
+      assert.deepStrictEqual(Bitstring.toFloat(view, "big"), Type.float(1.5));
+    });
   });
 
   describe("toInteger()", () => {
@@ -8757,6 +10120,7 @@ describe("Bitstring", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -8775,6 +10139,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa]), // 10101010
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -8790,6 +10155,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb]), // 10101010, 10111011
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -8805,6 +10171,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc]), // 10101010, 10111011, 11001100
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -8820,6 +10187,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd]), // 10101010, 10111011, 11001100, 11011101
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -8835,6 +10203,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd, 0xee]), // 10101010, 10111011, 11001100, 11011101, 11101110
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -8852,6 +10221,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa]), // 10101010
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -8867,6 +10237,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb]), // 10101010, 10111011
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -8882,6 +10253,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc]), // 10101010, 10111011, 11001100
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -8897,6 +10269,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd]), // 10101010, 10111011, 11001100, 11011101
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -8912,6 +10285,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd, 0xee]), // 10101010, 10111011, 11001100, 11011101, 11101110
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -8931,6 +10305,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa]), // 10101010
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -8946,6 +10321,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb]), // 10101010, 10111011
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -8961,6 +10337,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc]), // 10101010, 10111011, 11001100
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -8976,6 +10353,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd]), // 10101010, 10111011, 11001100, 11011101
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -8991,6 +10369,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd, 0xee]), // 10101010, 10111011, 11001100, 11011101, 11101110
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -9008,6 +10387,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa]), // 10101010
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -9024,6 +10404,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb]), // 10101010, 10111011
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -9040,6 +10421,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc]), // 10101010, 10111011, 11001100
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -9056,6 +10438,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd]), // 10101010, 10111011, 11001100, 11011101
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -9072,6 +10455,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd, 0xee]), // 10101010, 10111011, 11001100, 11011101, 11101110
+              bitOffset: 0,
               leftoverBitCount: 0,
               hex: null,
             };
@@ -9094,6 +10478,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xe0]), // 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9109,6 +10494,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xe0]), // 10101010, 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9124,6 +10510,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xe0]), // 10101010, 10111011, 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9139,6 +10526,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xe0]), // 10101010, 10111011, 11001100, 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9154,6 +10542,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd, 0xe0]), // 10101010, 10111011, 11001100, 11011101, 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9171,6 +10560,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xe0]), // 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9186,6 +10576,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xe0]), // 10101010, 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9201,6 +10592,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xe0]), // 10101010, 10111011, 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9216,6 +10608,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xe0]), // 10101010, 10111011, 11001100, 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9231,6 +10624,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd, 0xe0]), // 10101010, 10111011, 11001100, 11011101, 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9250,6 +10644,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xe0]), // 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9265,6 +10660,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xe0]), // 10101010, 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9280,6 +10676,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xe0]), // 10101010, 10111011, 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9295,6 +10692,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xe0]), // 10101010, 10111011, 11001100, 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9310,6 +10708,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd, 0xe0]), // 10101010, 10111011, 11001100, 11011101, 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9327,6 +10726,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xe0]), // 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9343,6 +10743,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xe0]), // 10101010, 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9359,6 +10760,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xe0]), // 10101010, 10111011, 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9375,6 +10777,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xe0]), // 10101010, 10111011, 11001100, 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9391,6 +10794,7 @@ describe("Bitstring", () => {
               type: "bitstring",
               text: null,
               bytes: new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd, 0xe0]), // 10101010, 10111011, 11001100, 11011101, 11100000
+              bitOffset: 0,
               leftoverBitCount: 3,
               hex: null,
             };
@@ -9402,6 +10806,121 @@ describe("Bitstring", () => {
             assert.deepStrictEqual(result, expected);
           });
         });
+      });
+    });
+
+    describe("over 8 bytes, without leftover bits", () => {
+      const bitstring = Bitstring.fromBytes([
+        0xf1, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x81,
+      ]);
+
+      it("unsigned, big-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "unsigned", "big");
+        assert.deepStrictEqual(result, Type.integer(4445665884713955363457n));
+      });
+
+      it("signed, big-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "signed", "big");
+        assert.deepStrictEqual(result, Type.integer(-276700598155689850239n));
+      });
+
+      it("unsigned, little-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "unsigned", "little");
+        assert.deepStrictEqual(result, Type.integer(2380350561448911569137n));
+      });
+
+      it("signed, little-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "signed", "little");
+        assert.deepStrictEqual(result, Type.integer(-2342015921420733644559n));
+      });
+    });
+
+    describe("over 8 bytes, with leading zero bytes", () => {
+      const bitstring = Bitstring.fromBytes([
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02,
+      ]);
+
+      it("unsigned, big-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "unsigned", "big");
+        assert.deepStrictEqual(result, Type.integer(258n));
+      });
+
+      it("unsigned, little-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "unsigned", "little");
+        assert.deepStrictEqual(result, Type.integer(0x0201n << 56n));
+      });
+    });
+
+    describe("over 8 bytes, all zero", () => {
+      const bitstring = Bitstring.fromBytes(new Uint8Array(9));
+
+      it("unsigned, big-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "unsigned", "big");
+        assert.deepStrictEqual(result, Type.integer(0n));
+      });
+
+      it("signed, little-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "signed", "little");
+        assert.deepStrictEqual(result, Type.integer(0n));
+      });
+    });
+
+    describe("over 8 bytes, with leading zero bytes and leftover bits", () => {
+      const bitstring = Bitstring.fromBytes(
+        [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x30],
+        4,
+      );
+
+      it("unsigned, big-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "unsigned", "big");
+        assert.deepStrictEqual(result, Type.integer(3n));
+      });
+    });
+
+    describe("over 8 bytes, with leftover bits", () => {
+      const bitstring = Bitstring.fromBytes(
+        [0xf1, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x80],
+        4,
+      );
+
+      it("unsigned, big-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "unsigned", "big");
+        assert.deepStrictEqual(result, Type.integer(277854117794622210216n));
+      });
+
+      it("signed, big-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "signed", "big");
+        assert.deepStrictEqual(result, Type.integer(-17293787384730615640n));
+      });
+
+      it("unsigned, little-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "unsigned", "little");
+        assert.deepStrictEqual(result, Type.integer(148294528530055823601n));
+      });
+
+      it("signed, little-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "signed", "little");
+        assert.deepStrictEqual(result, Type.integer(-146853376649297002255n));
+      });
+    });
+
+    describe("view not starting at bit 0", () => {
+      it("without leftover bits", () => {
+        const view = bitstringView([0xab], 3);
+
+        assert.deepStrictEqual(
+          Bitstring.toInteger(view, "signed", "big"),
+          Type.integer(-85n),
+        );
+      });
+
+      it("with leftover bits", () => {
+        const view = bitstringView([0xab, 0xf8], 3, 5);
+
+        assert.deepStrictEqual(
+          Bitstring.toInteger(view, "unsigned", "big"),
+          Type.integer(0x157fn),
+        );
       });
     });
   });
@@ -9533,6 +11052,42 @@ describe("Bitstring", () => {
         ]);
       });
     });
+
+    it("view not starting at bit 0", () => {
+      const view = bitstringView([97, 255, 98], 5);
+
+      assert.deepStrictEqual(Bitstring.toUtf8Runs(view), [
+        "a",
+        new Uint8Array([255]),
+        "b",
+      ]);
+    });
+  });
+
+  describe("utf8SegmentBitCount()", () => {
+    it("valid sequence", () => {
+      const bitstring = Bitstring.fromBytes([97, 0xc5, 0xbc]);
+
+      assert.strictEqual(Bitstring.utf8SegmentBitCount(bitstring, 8), 16);
+    });
+
+    it("invalid sequence", () => {
+      const bitstring = Bitstring.fromBytes([97, 0xc5, 0x41]);
+
+      assert.isNull(Bitstring.utf8SegmentBitCount(bitstring, 8));
+    });
+
+    it("too few bits left", () => {
+      const bitstring = Bitstring.fromBytes([97, 0xc5]);
+
+      assert.isNull(Bitstring.utf8SegmentBitCount(bitstring, 8));
+    });
+
+    it("view not starting at bit 0, sequence not on a byte boundary", () => {
+      const view = bitstringView([0b00011000, 0b10110111, 0b10000000], 3, 3);
+
+      assert.strictEqual(Bitstring.utf8SegmentBitCount(view, 3), 16);
+    });
   });
 
   describe("validateCodePoint()", () => {
@@ -9577,6 +11132,7 @@ describe("Bitstring", () => {
           {
             type: "bitstring",
             bytes: new Uint8Array([255]),
+            bitOffset: 0,
             leftoverBitCount: 4,
             hex: null,
           },
