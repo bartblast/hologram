@@ -409,13 +409,15 @@ defmodule Hologram.Test.TermGenerator do
               :nonempty_maybe_improper_list,
               :nonempty_improper_list
             ] do
-    case all_ok([gen(element, ctx), gen(tail, ctx)]) do
+    element_result = gen(element, ctx)
+
+    case all_ok([element_result, gen(tail, ctx)]) do
       {:ok, [element_gen, tail_gen]} ->
         tail_kind = if name == :nonempty_improper_list, do: :improper, else: :maybe
         {:ok, {:list, element_gen, min_length(name), {tail_kind, tail_gen}}}
 
       unsupported ->
-        empty_list_or(unsupported, name)
+        proper_list_or(element_result, unsupported, name)
     end
   end
 
@@ -453,6 +455,13 @@ defmodule Hologram.Test.TermGenerator do
     |> Enum.zip(args)
     |> Map.new(fn {{:var, _anno, var}, arg} -> {var, {:bound, gen(arg, ctx)}} end)
   end
+
+  # Proper lists fit a maybe-improper list type, so they stand in when its tail is unsupported.
+  defp proper_list_or({:ok, element_gen}, _unsupported, name)
+       when name != :nonempty_improper_list,
+       do: {:ok, {:list, element_gen, min_length(name), nil}}
+
+  defp proper_list_or(_element_result, unsupported, name), do: empty_list_or(unsupported, name)
 
   defp empty_list_or({:unsupported, :recursive_type}, name)
        when name in [:list, :maybe_improper_list],
