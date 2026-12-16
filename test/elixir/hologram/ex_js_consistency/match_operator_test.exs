@@ -117,6 +117,21 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
       assert y == 2
     end
 
+    # {x, <<x::float>>}, matched against {1.0, <<1.0::float>>} without raising
+    test "variable repeated in a segment, same value" do
+      assert match?({x, <<x::float>>}, wrap_term({1.0, <<1.0::float>>}))
+    end
+
+    # {x, <<x::float>>}, matched against {1.0, <<2.0::float>>} without raising
+    test "variable repeated in a segment, different value" do
+      refute match?({x, <<x::float>>}, wrap_term({1.0, <<2.0::float>>}))
+    end
+
+    # {x, <<x::float>>}, matched against {0.0, <<-0.0::float>>} without raising
+    test "variable repeated in a segment, float zeros of different signs" do
+      refute match?({x, <<x::float>>}, wrap_term({+0.0, <<-0.0::float>>}))
+    end
+
     # <<3, y::integer>> = <<1, 2>>
     test "first segment in left multi-segment bitstring doesn't match" do
       assert_error MatchError, build_match_error_msg(<<1, 2>>), fn ->
@@ -448,6 +463,28 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
   #     end
   #   end
   # end
+
+  describe "float zero" do
+    # -0.0 = -0.0
+    test "left negative zero float == right negative zero float" do
+      result = -0.0 = wrap_term(-0.0)
+      assert result === -0.0
+    end
+
+    # -0.0 = 0.0
+    test "left negative zero float != right positive zero float" do
+      assert_error MatchError, build_match_error_msg(+0.0), fn ->
+        -0.0 = wrap_term(+0.0)
+      end
+    end
+
+    # +0.0 = -0.0
+    test "left positive zero float != right negative zero float" do
+      assert_error MatchError, build_match_error_msg(-0.0), fn ->
+        +0.0 = wrap_term(-0.0)
+      end
+    end
+  end
 
   # TODO: finish overhaul, remember about JavaScript interpreter tests
   # describe "float type" do
@@ -1040,6 +1077,12 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
       <<1::1, x::utf8, _rest::bitstring>> = wrap_term(<<1::1, "a">>)
 
       assert x == 97
+    end
+
+    test "byte order mark after a byte" do
+      <<"a", x::utf8>> = wrap_term(<<"a", 0xEF, 0xBB, 0xBF>>)
+
+      assert x == 65_279
     end
 
     test "literal code point that doesn't match" do

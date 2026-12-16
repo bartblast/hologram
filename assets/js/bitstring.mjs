@@ -259,14 +259,8 @@ export default class Bitstring {
 
     // Fast path: if all bitstrings hold decoded text join them
     // (text is false once the bytes failed to decode, so only a string takes it)
-    // A bitstring whose bytes start with a byte order mark its text lacks is left out, since the
-    // decoder drops the mark from the text it takes from the bytes.
     // Notice: this also covers the case when an empty array is given (an empty bitstring is returned)
-    if (
-      bitstrings.every(
-        (bs) => typeof bs.text === "string" && !$.#textLacksByteOrderMark(bs),
-      )
-    ) {
+    if (bitstrings.every((bs) => typeof bs.text === "string")) {
       const text = bitstrings.map((bs) => bs.text).join("");
       return $.fromText(text);
     }
@@ -468,16 +462,18 @@ export default class Bitstring {
   }
 
   static fromSegments(segments) {
-    const bitstrings = segments.map((segment) => {
+    const bitstrings = segments.map((segment, index) => {
       switch ($.#segmentValueType(segment)) {
         case "bitstring":
           return $.fromSegmentWithBitstringValue(segment);
 
         case "float":
-          return $.fromSegmentWithFloatValue(segment);
+          return $.fromSegmentWithFloatValue(segment, index + 1);
 
         case "integer":
-          return $.fromSegmentWithIntegerValue(segment);
+          return segment.type === "float"
+            ? $.fromSegmentWithFloatValue(segment, index + 1)
+            : $.fromSegmentWithIntegerValue(segment);
 
         case "string":
           return $.fromSegmentWithStringValue(segment);
@@ -496,7 +492,8 @@ export default class Bitstring {
     return $.takeChunk(segment.value, 0, $.calculateSegmentBitCount(segment));
   }
 
-  static fromSegmentWithFloatValue(segment) {
+  // The index is the segment's 1-based position in the bitstring, which the error names.
+  static fromSegmentWithFloatValue(segment, index) {
     let value;
 
     if (Type.isFloat(segment.value)) {
@@ -504,6 +501,17 @@ export default class Bitstring {
     } else {
       // integer
       value = Interpreter.integerToDouble(Type.integerToBigInt(segment.value));
+
+      // Like the BEAM, raise only for an integer too big for a double. An integer that fits a
+      // double but not a narrower segment gives infinity's bytes, the same as a float does.
+      if (!Number.isFinite(value)) {
+        Interpreter.raiseBitstringConstructionError(
+          index,
+          "float",
+          "no_float",
+          segment.value,
+        );
+      }
     }
 
     const isLittleEndian = $.#isLittleEndian(segment);
@@ -1136,9 +1144,9 @@ export default class Bitstring {
 
   // Splits a binary into runs, in order: a string for each maximal run of valid UTF-8 characters
   // and a Uint8Array for each maximal run of bytes where no valid sequence starts. Invalid bytes are
-  // skipped one at a time, the way the BEAM's String functions walk a binary. The text is built
-  // from code points rather than with the shared decoder, which strips a leading byte order mark
-  // that a run after an invalid byte may start with.
+  // skipped one at a time, the way the BEAM's String functions walk a binary, so the text is
+  // built from code points: the shared decoder is fatal and rejects the whole input at the first
+  // invalid byte.
   //
   // swallowPrefixes is an optional Set of lowercase hex strings of 1-3 bytes. At an invalid
   // position, a prefix from the set followed by at least one more byte goes into the byte run
@@ -1867,34 +1875,6 @@ export default class Bitstring {
     };
   }
 
-  // Whether the bitstring starts with a byte order mark, in its text or in its bytes. The text of a
-  // bitstring built from bytes has already lost the mark, so the bytes are checked as well.
-  static #bytesStartWithByteOrderMark(bitstring) {
-    const bytes = bitstring.bytes;
-
-    return (
-      bytes !== null &&
-      bytes.length >= 3 &&
-      bytes[0] === 0xef &&
-      bytes[1] === 0xbb &&
-      bytes[2] === 0xbf
-    );
-  }
-
-  static #textLacksByteOrderMark(bitstring) {
-    return (
-      !bitstring.text.startsWith("\uFEFF") &&
-      $.#bytesStartWithByteOrderMark(bitstring)
-    );
-  }
-
-  static #hasByteOrderMark(bitstring) {
-    return (
-      bitstring.text.startsWith("\uFEFF") ||
-      $.#bytesStartWithByteOrderMark(bitstring)
-    );
-  }
-
   // Returns the value of the hex digit at the index: 0-9 by their code, a-f and A-F by their code
   // with the lowercase bit set.
   static #hexDigitValue(hex, index) {
@@ -2013,16 +1993,12 @@ export default class Bitstring {
 
   // The text a bitstring is written as, or null when it is written as hex.
   //
-  // A leading byte order mark is the one sequence the decoder drops from the text, so a bitstring
-  // starting with one is written as hex, where nothing is dropped. It is checked first, since the
-  // text taken from the bytes below would have lost the mark.
-  //
   // A string holding a lone surrogate, half of a pair, is not valid text in any encoding: JSON
   // escapes it and the server refuses it. Its bytes are valid, since the encoder writes U+FFFD for
   // the surrogate, so the text is taken from the bytes again, which also makes the bitstring equal
   // to one built from those bytes.
   static #serializableText(bitstring) {
-    if (!$.isText(bitstring) || $.#hasByteOrderMark(bitstring)) {
+    if (!$.isText(bitstring)) {
       return null;
     }
 

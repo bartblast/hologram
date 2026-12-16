@@ -61,6 +61,14 @@ defmodule HologramFeatureTests.TypesTest do
     |> assert_text(css("#result"), inspect(1.23))
   end
 
+  # The term starts on the client, and JavaScript prints -0 as "0".
+  feature "float, negative zero", %{session: session} do
+    session
+    |> visit(TypesPage)
+    |> click(css("button[id='float (negative zero)']"))
+    |> assert_text(css("#result"), inspect(-0.0))
+  end
+
   describe "function" do
     feature "anonymous (client origin, non-capture)", %{session: session} do
       assert_js_error session,

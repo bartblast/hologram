@@ -78,9 +78,15 @@ const Erlang = {
       right,
     );
 
-    return Type.float(
-      Type.floatToNumber(leftValue) * Type.floatToNumber(rightValue),
-    );
+    const result =
+      Type.floatToNumber(leftValue) * Type.floatToNumber(rightValue);
+
+    // A non-finite operand always gives a non-finite result here.
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "erlang", "*", [left, right]);
+    }
+
+    return Type.float(result);
   },
   // End */2
   // Deps: []
@@ -101,9 +107,15 @@ const Erlang = {
       right,
     );
 
-    return Type.float(
-      Type.floatToNumber(leftValue) + Type.floatToNumber(rightValue),
-    );
+    const result =
+      Type.floatToNumber(leftValue) + Type.floatToNumber(rightValue);
+
+    // A non-finite operand always gives a non-finite result here.
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "erlang", "+", [left, right]);
+    }
+
+    return Type.float(result);
   },
   // End +/2
   // Deps: []
@@ -167,9 +179,15 @@ const Erlang = {
       right,
     );
 
-    return Type.float(
-      Type.floatToNumber(leftValue) - Type.floatToNumber(rightValue),
-    );
+    const result =
+      Type.floatToNumber(leftValue) - Type.floatToNumber(rightValue);
+
+    // A non-finite operand always gives a non-finite result here.
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "erlang", "-", [left, right]);
+    }
+
+    return Type.float(result);
   },
   // End -/2
   // Deps: []
@@ -219,7 +237,18 @@ const Erlang = {
       ? Type.floatToNumber(right)
       : Type.integerToNumber(right);
 
-    return Type.float(leftNum / rightNum);
+    const result = leftNum / rightNum;
+
+    // The operands are checked too, since e.g. 1 / Infinity is 0.
+    if (
+      !Number.isFinite(leftNum) ||
+      !Number.isFinite(rightNum) ||
+      !Number.isFinite(result)
+    ) {
+      Interpreter.raiseBifError("badarith", "erlang", "/", [left, right]);
+    }
+
+    return Type.float(result);
   },
   // End //2
   // Deps: []
@@ -645,7 +674,13 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return Type.float(Number(text));
+    const value = Number(text);
+
+    if (!Number.isFinite(value)) {
+      raiseBadarg();
+    }
+
+    return Type.float(value);
   },
   // End binary_to_float/1
   // Deps: []
@@ -1822,7 +1857,11 @@ const Erlang = {
   // Start float/1
   "float/1": (number) => {
     if (Type.isInteger(number)) {
-      return Type.float(Type.integerToNumber(number));
+      const value = Type.integerToNumber(number);
+
+      if (Number.isFinite(value)) {
+        return Type.float(value);
+      }
     } else if (Type.isFloat(number)) {
       return number;
     }
@@ -2668,7 +2707,13 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return Type.float(Number(text));
+    const value = Number(text);
+
+    if (!Number.isFinite(value)) {
+      raiseBadarg();
+    }
+
+    return Type.float(value);
   },
   // End list_to_float/1
   // Deps: []

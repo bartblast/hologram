@@ -121,6 +121,13 @@ defmodule Hologram.Router.Helpers do
     "?" <> encode_query_params(:lists.sort(query_params))
   end
 
+  # -0.0 == 0.0 and -0.0 == 0, but -0.0 casts back with its sign, so a zero is the default only when
+  # the signs match. An integer 0 counts as positive.
+  defp default?(value, default)
+       when is_number(value) and is_number(default) and value == 0 and default == 0 do
+    negative_zero?(value) == negative_zero?(default)
+  end
+
   defp default?(value, default) do
     # page_path/2 doesn't cast, so page: "1" is the default 1 too.
     value == default or
@@ -171,6 +178,12 @@ defmodule Hologram.Router.Helpers do
       "" -> raise_missing_param!(key, page_module, ~s(, got ""))
       _value -> :ok
     end
+  end
+
+  # Checks the text rather than value === -0.0, since this runs on the client too, where the
+  # transpiled === doesn't tell the two zeros apart.
+  defp negative_zero?(value) do
+    is_float(value) and :erlang.float_to_binary(value, [:short]) == "-0.0"
   end
 
   defp process_param(

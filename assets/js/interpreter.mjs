@@ -1140,19 +1140,6 @@ export default class Interpreter {
     );
   }
 
-  static inspectModuleJsName(moduleJsName) {
-    if (moduleJsName.startsWith("Elixir_")) {
-      return moduleJsName.slice(7).replaceAll("_", ".");
-    }
-
-    if (moduleJsName === "Erlang") {
-      return ":erlang";
-    }
-
-    // Starts with "Erlang_"
-    return ":" + moduleJsName.slice(7).toLowerCase();
-  }
-
   // Converts an integer (a BigInt) to a JS number the way the BEAM converts an integer to a
   // float: below 2^64 with one rounding, above it by folding its 64-bit digits from the most
   // significant one, rounding at each step, as erts big_to_double does. That can differ from
@@ -1263,7 +1250,8 @@ export default class Interpreter {
         return $.#areFunctionsEqual(left, right, true);
 
       case "float":
-        return Type.floatToNumber(left) === Type.floatToNumber(right);
+        // Since OTP 27, 0.0 and -0.0 are different terms, while JS === treats them as one.
+        return Object.is(Type.floatToNumber(left), Type.floatToNumber(right));
 
       case "pid":
         return $.#areIdentifiersEqual(left, right);
@@ -1453,20 +1441,34 @@ export default class Interpreter {
   }
 
   // Based on: Hologram.Compiler.Encoder.encode_as_class_name/1
+  // Gives every module a distinct name that is a valid JS identifier, the same one the server
+  // computes.
   static moduleJsName(alias) {
-    const aliasStr = Type.isAtom(alias) ? Type.atomToString(alias) : alias;
+    const name = Type.isAtom(alias) ? Type.atomToString(alias) : alias;
 
-    if (aliasStr === "erlang") {
+    if (name === "erlang") {
       return "Erlang";
     }
 
-    let segments = aliasStr.split(/[._]/);
+    if (name.startsWith("Elixir.")) {
+      const rest = name.slice(7);
 
-    if (segments[0] !== "Elixir") {
-      segments.unshift("Erlang");
+      if (/^[A-Z][A-Za-z0-9]*(\.[A-Z][A-Za-z0-9]*)*$/.test(rest)) {
+        return "Elixir_" + rest.replaceAll(".", "_");
+      }
+
+      return "Elixir$" + Interpreter.#escapeModuleName(rest);
     }
 
-    return segments.map((segment) => Utils.capitalize(segment)).join("_");
+    if (/^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(name)) {
+      const segments = name
+        .split("_")
+        .map((segment) => segment[0].toUpperCase() + segment.slice(1));
+
+      return "Erlang_" + segments.join("_");
+    }
+
+    return "Erlang$" + Interpreter.#escapeModuleName(name);
   }
 
   static moduleProxy(alias) {
@@ -3160,6 +3162,20 @@ export default class Interpreter {
     return comprehensionContext;
   }
 
+  // Keeps ASCII letters, digits and underscores, and writes every other code
+  // point as its lowercase hex number between two dollar signs.
+  static #escapeModuleName(name) {
+    let result = "";
+
+    for (const char of name) {
+      result += /^[A-Za-z0-9_]$/.test(char)
+        ? char
+        : "$" + char.codePointAt(0).toString(16) + "$";
+    }
+
+    return result;
+  }
+
   // SYNC/ASYNC PAIR: When modifying this function, also update #asyncEvaluateCatchClauses().
   // Spells printable text the way a string or charlist literal does: the
   // characters that stand for themselves as they are, the rest as escapes.
@@ -3719,12 +3735,18 @@ export default class Interpreter {
 
       if (Type.isVariablePattern(segmentValue)) {
         const decodedChunk = Bitstring.decodeSegmentChunk(segment, chunk);
-        Interpreter.matchOperator(
-          decodedChunk,
-          segmentValue,
-          context,
-          raiseMatchError,
-        );
+
+        // A variable bound earlier in the pattern fails to match a different value.
+        if (
+          Interpreter.matchOperator(
+            decodedChunk,
+            segmentValue,
+            context,
+            raiseMatchError,
+          ) === false
+        ) {
+          return false;
+        }
       } else if (Type.isMatchPlaceholder(segmentValue)) {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns
