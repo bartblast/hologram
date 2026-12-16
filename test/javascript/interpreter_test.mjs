@@ -9045,6 +9045,32 @@ describe("Interpreter", () => {
 
         assert.isFalse(isStrictlyEqual(integer1, integer2));
       });
+
+      it("equal, past 2^53", () => {
+        const integer1 = Type.integer(2n ** 60n);
+        const integer2 = Type.integer(2n ** 60n);
+
+        assert.isTrue(isStrictlyEqual(integer1, integer2));
+      });
+
+      it("not equal, past 2^53", () => {
+        const integer1 = Type.integer(2n ** 60n);
+        const integer2 = Type.integer(2n ** 60n + 1n);
+
+        assert.isFalse(isStrictlyEqual(integer1, integer2));
+      });
+
+      it("not equal, number and BigInt on both sides of 2^53", () => {
+        const integer1 = Type.integer(2 ** 53 - 1);
+        const integer2 = Type.integer(2n ** 53n);
+
+        assert.isFalse(isStrictlyEqual(integer1, integer2));
+        assert.isFalse(isStrictlyEqual(integer2, integer1));
+      });
+
+      it("integer and float of the same value", () => {
+        assert.isFalse(isStrictlyEqual(Type.integer(1), Type.float(1.0)));
+      });
     });
 
     describe("lists", () => {
@@ -13754,6 +13780,42 @@ describe("Interpreter", () => {
           "MatchError",
           buildMatchErrorMsg(right),
         );
+      });
+
+      // [x, x] = [0, 1]
+      it("multiple variables with the same name being matched to zero and a different value", () => {
+        const left = Type.list([
+          Type.variablePattern("x"),
+          Type.variablePattern("x"),
+        ]);
+
+        const right = Type.list([Type.integer(0), Type.integer(1)]);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(right, left, context),
+          "MatchError",
+          buildMatchErrorMsg(right),
+        );
+      });
+
+      // [x, x] = [0, 0]
+      it("multiple variables with the same name being matched to zero twice", () => {
+        const left = Type.list([
+          Type.variablePattern("x"),
+          Type.variablePattern("x"),
+        ]);
+
+        const right = Type.list([Type.integer(0), Type.integer(0)]);
+
+        const result = Interpreter.matchOperator(right, left, context);
+        assert.deepStrictEqual(result, right);
+
+        assert.deepStrictEqual(context.vars, {
+          a: Type.integer(9),
+          __matched__: {
+            x: Type.integer(0),
+          },
+        });
       });
 
       // [x, x] = [%{a: 1}, %{a: 1, b: 2}]

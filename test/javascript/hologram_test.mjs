@@ -16764,6 +16764,24 @@ describe("Hologram", () => {
       sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
     });
 
+    // The delay is read with Type.integerToNumber, which also reads a float delay.
+    it("schedules an action with a float delay after that delay", () => {
+      const action = Type.actionStruct({
+        name: Type.atom("test_action"),
+        params: Type.map(),
+        target: cid1,
+        delay: Type.float(50.0),
+      });
+
+      Hologram.scheduleAction(action);
+
+      clock.tick(49);
+      sinon.assert.notCalled(executeActionStub);
+
+      clock.tick(1);
+      sinon.assert.calledOnceWithExactly(executeActionStub, action, 0, 0);
+    });
+
     // The ordinary case: nothing is in flight, so the page on screen is the page the registry
     // answers for and the action it carries resolves against it.
     it("executes an action stamped with the current stable epoch", () => {

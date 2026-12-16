@@ -1240,7 +1240,8 @@ export default class Interpreter {
         return $.#areListsStrictlyEqual(left, right);
 
       case "integer":
-        return Type.integerToBigInt(left) === Type.integerToBigInt(right);
+        // Canonical integers make loose == exact across a number and a BigInt
+        return Type.numberValue(left) == Type.numberValue(right);
 
       case "tuple":
         return $.#areCollectionsItemsStrictlyEqual(
@@ -3866,7 +3867,7 @@ export default class Interpreter {
   }
 
   static #matchVariablePattern(right, left, context, raiseMatchError) {
-    if (context.vars.__matched__[left.name]) {
+    if (Object.hasOwn(context.vars.__matched__, left.name)) {
       if (
         !Interpreter.isStrictlyEqual(context.vars.__matched__[left.name], right)
       ) {
