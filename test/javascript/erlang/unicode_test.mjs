@@ -1239,6 +1239,244 @@ describe("Erlang_Unicode", () => {
     });
   });
 
+  describe("characters_to_list/2", () => {
+    const characters_to_list = Erlang_Unicode["characters_to_list/2"];
+    const latin1 = Type.atom("latin1");
+    const utf8 = Type.atom("utf8");
+
+    const bytes = (...items) => Bitstring.fromBytes(items);
+    const int = (value) => Type.integer(value);
+    const str = (text) => Type.bitstring(text);
+    const codes = (...codePoints) => Type.list(codePoints.map(int));
+
+    const errorTuple = (reason, list, rest) =>
+      Type.tuple([Type.atom(reason), list, rest]);
+
+    it("empty list", () => {
+      assertBoxedStrictEqual(
+        characters_to_list(Type.list(), Type.atom("unicode")),
+        Type.list(),
+      );
+    });
+
+    it("valid UTF-8 binary", () => {
+      assertBoxedStrictEqual(
+        characters_to_list(str("全息图"), utf8),
+        codes(0x5168, 0x606f, 0x56fe),
+      );
+    });
+
+    it("list consed onto a list of code points", () => {
+      const input = Type.cons(int(97), Type.list([int(98), int(99)]));
+
+      assertBoxedStrictEqual(
+        characters_to_list(input, utf8),
+        codes(97, 98, 99),
+      );
+    });
+
+    it("improper list with a binary tail", () => {
+      const input = Type.improperList([int(97), str("b")]);
+
+      assertBoxedStrictEqual(characters_to_list(input, utf8), codes(97, 98));
+    });
+
+    it("UTF-8 sequence split across binaries", () => {
+      const input = Type.list([bytes(97, 0xe2), bytes(0x82, 0xac)]);
+
+      assertBoxedStrictEqual(
+        characters_to_list(input, utf8),
+        codes(97, 0x20ac),
+      );
+    });
+
+    it("binary starting with a byte order mark", () => {
+      assertBoxedStrictEqual(
+        characters_to_list(bytes(0xef, 0xbb, 0xbf, 97), utf8),
+        codes(0xfeff, 97),
+      );
+    });
+
+    it("4-byte code point", () => {
+      assertBoxedStrictEqual(
+        characters_to_list(Type.list([str("😀")]), utf8),
+        codes(0x1f600),
+      );
+    });
+
+    it("code point too big", () => {
+      const input = Type.list([str("abc"), int(0x110000), str("x")]);
+
+      assertBoxedStrictEqual(
+        characters_to_list(input, utf8),
+        errorTuple(
+          "error",
+          codes(97, 98, 99),
+          Type.list([int(0x110000), str("x")]),
+        ),
+      );
+    });
+
+    it("integer outside the small range stops the shape check", () => {
+      const input = Type.list([int(2n ** 59n), Type.atom("foo")]);
+
+      assertBoxedStrictEqual(
+        characters_to_list(input, utf8),
+        errorTuple("error", Type.list(), input),
+      );
+    });
+
+    it("invalid byte in a binary", () => {
+      assertBoxedStrictEqual(
+        characters_to_list(bytes(97, 255, 98), utf8),
+        errorTuple("error", codes(97), bytes(255, 98)),
+      );
+    });
+
+    it("list holding exactly one binary with an invalid byte", () => {
+      assertBoxedStrictEqual(
+        characters_to_list(Type.list([bytes(97, 255, 98)]), utf8),
+        errorTuple("error", codes(97), Type.list([bytes(255, 98)])),
+      );
+    });
+
+    it("invalid byte in a later binary", () => {
+      const input = Type.list([str("ab"), bytes(99, 255, 100)]);
+
+      assertBoxedStrictEqual(
+        characters_to_list(input, utf8),
+        errorTuple("error", codes(97, 98, 99), Type.list([bytes(255, 100)])),
+      );
+    });
+
+    it("invalid byte in a nested binary", () => {
+      const input = Type.list([
+        str("ab"),
+        Type.list([bytes(99, 255, 100), str("e")]),
+        str("f"),
+      ]);
+
+      assertBoxedStrictEqual(
+        characters_to_list(input, utf8),
+        errorTuple(
+          "error",
+          codes(97, 98, 99),
+          Type.list([Type.list([bytes(255, 100), str("e")]), str("f")]),
+        ),
+      );
+    });
+
+    it("binary ending mid-sequence", () => {
+      assertBoxedStrictEqual(
+        characters_to_list(bytes(97, 0xe2, 0x82), utf8),
+        errorTuple("incomplete", codes(97), bytes(0xe2, 0x82)),
+      );
+    });
+
+    it("binary ending in a lead followed by a byte that isn't a continuation", () => {
+      assertBoxedStrictEqual(
+        characters_to_list(bytes(0xe0, 0x41), utf8),
+        errorTuple("error", Type.list(), bytes(0xe0, 0x41)),
+      );
+    });
+
+    it("list holding one binary ending in a lead followed by a byte that isn't a continuation", () => {
+      assertBoxedStrictEqual(
+        characters_to_list(Type.list([bytes(0xe0, 0x41)]), utf8),
+        errorTuple("error", Type.list(), bytes(0xe0, 0x41)),
+      );
+    });
+
+    it("deeply nested list", () => {
+      let input = Type.list([int(97)]);
+
+      for (let i = 0; i < 100_000; ++i) {
+        input = Type.list([input]);
+      }
+
+      assertBoxedStrictEqual(characters_to_list(input, utf8), codes(97));
+    });
+
+    it("latin1 binary", () => {
+      assertBoxedStrictEqual(
+        characters_to_list(bytes(97, 0xe9), latin1),
+        codes(97, 233),
+      );
+    });
+
+    it("latin1 list with a binary and a code point above 255", () => {
+      const input = Type.list([bytes(97, 0xe9), int(300)]);
+
+      assertBoxedStrictEqual(
+        characters_to_list(input, latin1),
+        errorTuple("error", codes(97, 233), Type.list([int(300)])),
+      );
+    });
+
+    it("encoding other than latin1, unicode or utf8", () => {
+      const input = str("x");
+      const encoding = Type.atom("utf16");
+      const result = Type.atom("trapped");
+
+      let args;
+
+      Erlang_Unicode["characters_to_list_int/2"] = (...received) => {
+        args = received;
+        return result;
+      };
+
+      try {
+        assert.strictEqual(characters_to_list(input, encoding), result);
+        assert.deepStrictEqual(args, [input, encoding]);
+      } finally {
+        delete Erlang_Unicode["characters_to_list_int/2"];
+      }
+    });
+
+    it("raises ArgumentError for input that isn't a list or a bitstring", () => {
+      assertBoxedError(
+        () => characters_to_list(Type.atom("foo"), utf8),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not valid character data (an iodata term)"),
+      );
+    });
+
+    it("raises ArgumentError for a non-binary bitstring", () => {
+      assertBoxedError(
+        () => characters_to_list(Type.bitstring([1, 0, 1]), utf8),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not valid character data (an iodata term)"),
+      );
+    });
+
+    it("raises ArgumentError for an improper list whose tail isn't a binary", () => {
+      const input = Type.improperList([int(97), int(98)]);
+
+      assertBoxedError(
+        () => characters_to_list(input, utf8),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not valid character data (an iodata term)"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        characters_to_list(Type.atom("abc"), utf8);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        unicodeErrorFrame(
+          "characters_to_list",
+          Type.list([Type.atom("abc"), utf8]),
+        ),
+      ]);
+    });
+  });
+
   describe("characters_to_nfc_binary/1", () => {
     const fun = Erlang_Unicode["characters_to_nfc_binary/1"];
 

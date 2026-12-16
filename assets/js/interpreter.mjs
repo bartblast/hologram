@@ -24,7 +24,11 @@ const NO_MATCH = Symbol("NO_MATCH");
 // modules name erl_erts_errors, kernel modules name erl_kernel_errors, and the rest are stdlib
 // modules naming erl_stdlib_errors. Only the modules that depart from the stdlib default are
 // listed - a raise site whose module names a different formatter states it at the site.
-const BIF_FORMAT_MODULES = {erlang: "erl_erts_errors", os: "erl_kernel_errors"};
+const BIF_FORMAT_MODULES = {
+  erlang: "erl_erts_errors",
+  erts_internal: "erl_erts_errors",
+  os: "erl_kernel_errors",
+};
 
 // Atoms whose names match render without asking Elixir how to - see #inspectAtomAs().
 // ALIAS_REGEX mirrors Macro's valid_alias?/1: "Elixir" followed by dot-separated segments,
@@ -75,6 +79,11 @@ export default class Interpreter {
 
   // Clause heads of manually ported functions, keyed by "Module.function/arity".
   static #functionClauseHeads = {};
+
+  // The native record definitions compiled modules register, as a Map of module atom text to a Map
+  // of record name atom text to entry (see defineNativeRecord()). Nested rather than keyed by one
+  // joined string, since atom text can hold any separator.
+  static #nativeRecords = new Map();
 
   // For each module proxy, the digests of the scripts that defined a waiting copy of each of its
   // functions, by the copy's key, with null for a copy defined outside a script, like the
@@ -557,6 +566,12 @@ export default class Interpreter {
     return Interpreter.#compare(term1, term2, false);
   }
 
+  // Implements exact term order, where an integer and a float that are equal in value still differ
+  // (an integer comes first), like :erts_internal.cmp_term/2 and map key order.
+  static compareTermsExactly(term1, term2) {
+    return Interpreter.#compare(term1, term2, true);
+  }
+
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncComprehension().
   // Deps: [Enum.into/2, Enum.to_list/1]
   static comprehension(qualifiers, collectable, unique, mapper, context) {
@@ -887,6 +902,34 @@ export default class Interpreter {
     }
   }
 
+  // Registers a native record definition of a compiled module and returns its entry:
+  // {definition, defaults}, where definition is built by Type.nativeRecordDefinition() and defaults
+  // has a term, or undefined for a field without one, per field in declaration order. The module and
+  // name are atom texts (JS strings), fieldNames atom terms in declaration order. Defining a record
+  // again replaces its entry, as a reloaded module redefines its records.
+  static defineNativeRecord(module, name, isExported, fieldNames, defaults) {
+    const entry = Object.freeze({
+      definition: Type.nativeRecordDefinition(
+        Type.atom(module),
+        Type.atom(name),
+        isExported,
+        fieldNames,
+      ),
+      defaults: Object.freeze([...defaults]),
+    });
+
+    let moduleRecords = Interpreter.#nativeRecords.get(module);
+
+    if (moduleRecords === undefined) {
+      moduleRecords = new Map();
+      Interpreter.#nativeRecords.set(module, moduleRecords);
+    }
+
+    moduleRecords.set(name, entry);
+
+    return entry;
+  }
+
   static defineNotImplementedErlangFunction(moduleExName, functionName, arity) {
     const moduleJsName = Interpreter.moduleJsName(moduleExName);
 
@@ -1207,7 +1250,8 @@ export default class Interpreter {
         return $.#areListsStrictlyEqual(left, right);
 
       case "integer":
-        return Type.integerToBigInt(left) === Type.integerToBigInt(right);
+        // Canonical integers make loose == exact across a number and a BigInt
+        return Type.numberValue(left) == Type.numberValue(right);
 
       case "tuple":
         return $.#areCollectionsItemsStrictlyEqual(
@@ -1427,6 +1471,12 @@ export default class Interpreter {
 
   static moduleProxy(alias) {
     return globalThis[Interpreter.moduleJsName(alias)];
+  }
+
+  // Returns the entry defineNativeRecord() registered for the given module and record name (atom
+  // texts), or undefined when there is none.
+  static nativeRecordEntry(module, name) {
+    return Interpreter.#nativeRecords.get(module)?.get(name);
   }
 
   // Turns an :error reason into its exception struct, mirroring Elixir's
@@ -2873,25 +2923,19 @@ export default class Interpreter {
     // [key, value1, value2] for each key both maps have.
     const sharedEntries = [];
 
-    // The map2 keys of sharedEntries, so the second loop doesn't compare
-    // them again.
-    const sharedKeys2 = new Set();
-
-    // Keys that encode the same can still differ exactly, like -0.0 and 0.0
-    // (#1309), so they count as shared only when they are exactly equal.
+    // Map keys match exactly, so -0.0 and 0.0 are two keys.
     for (const [key1, value1] of Type.mapEntries(map1)) {
-      const entry2 = Type.mapEntry(map2, key1);
+      const value2 = Type.mapGet(map2, key1);
 
-      if (entry2 && Interpreter.#compare(key1, entry2[0], true) === 0) {
-        sharedKeys2.add(entry2[0]);
-        sharedEntries.push([key1, value1, entry2[1]]);
+      if (value2 !== undefined) {
+        sharedEntries.push([key1, value1, value2]);
       } else {
         unsharedEntries.push([key1, -1, value1]);
       }
     }
 
     for (const [key2, value2] of Type.mapEntries(map2)) {
-      if (!sharedKeys2.has(key2)) {
+      if (!Type.mapHas(map1, key2)) {
         unsharedEntries.push([key2, 1, value2]);
       }
     }
@@ -3863,7 +3907,7 @@ export default class Interpreter {
   }
 
   static #matchVariablePattern(right, left, context, raiseMatchError) {
-    if (context.vars.__matched__[left.name]) {
+    if (Object.hasOwn(context.vars.__matched__, left.name)) {
       if (
         !Interpreter.isStrictlyEqual(context.vars.__matched__[left.name], right)
       ) {

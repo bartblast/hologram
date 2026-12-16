@@ -16,9 +16,4 @@ export default class AtomOrder {
 
     return number;
   }
-
-  // For tests only: atoms seen before would keep their numbers otherwise.
-  static reset() {
-    AtomOrder.#numbers.clear();
-  }
 }

@@ -17,9 +17,6 @@ const ELEMENT_EXPECTATION =
 const ELIXIR_REFERENCE_HINT =
   "an element ref is an identifier, not an Elixir reference";
 
-const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
-const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
-
 function resolveBinding(term, callerModule) {
   if (Type.isAtom(term)) {
     const name = Type.atomToString(term);
@@ -80,15 +77,8 @@ function unbox(term, callerModule) {
     case "float":
       return Type.floatToNumber(term);
 
-    case "integer": {
-      const value = Type.integerToBigInt(term);
-
-      if (value >= MIN_SAFE_BIGINT && value <= MAX_SAFE_BIGINT) {
-        return Number(value);
-      }
-
-      return value;
-    }
+    case "integer":
+      return Type.numberValue(term);
 
     case "list":
       return Array.from(Type.listItems(term), (item) =>
