@@ -3274,6 +3274,44 @@ describe("Erlang", () => {
       );
     });
 
+    it("positive float too big for a float", () => {
+      const input = Type.bitstring("1.0e400");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("negative float too big for a float", () => {
+      const input = Type.bitstring("-1.0e400");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("float that rounds past the max float", () => {
+      const input = Type.bitstring("1.7976931348623159e308");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check: the closest text below the overflow point rounds to the max float.
+    it("float that rounds to the max float", () => {
+      const input = Type.bitstring("1.7976931348623158e308");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.7976931348623157e308));
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -10325,6 +10363,44 @@ describe("Erlang", () => {
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a textual representation of a float"),
       );
+    });
+
+    it("positive float too big for a float", () => {
+      const input = Type.charlist("1.0e400");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("negative float too big for a float", () => {
+      const input = Type.charlist("-1.0e400");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("float that rounds past the max float", () => {
+      const input = Type.charlist("1.7976931348623159e308");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check: the closest text below the overflow point rounds to the max float.
+    it("float that rounds to the max float", () => {
+      const input = Type.charlist("1.7976931348623158e308");
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.7976931348623157e308));
     });
 
     it("error frame carries args and error_info", () => {

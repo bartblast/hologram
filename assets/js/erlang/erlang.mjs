@@ -588,7 +588,13 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return Type.float(Number(text));
+    const value = Number(text);
+
+    if (!Number.isFinite(value)) {
+      raiseBadarg();
+    }
+
+    return Type.float(value);
   },
   // End binary_to_float/1
   // Deps: []
@@ -2621,7 +2627,13 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return Type.float(Number(text));
+    const value = Number(text);
+
+    if (!Number.isFinite(value)) {
+      raiseBadarg();
+    }
+
+    return Type.float(value);
   },
   // End list_to_float/1
   // Deps: []
