@@ -751,6 +751,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.<(left, right) == true
     end
 
+    test "local function < capture (always)" do
+      left = wrap_term(fn -> 1 end)
+      right = wrap_term(&:lists.reverse/1)
+
+      assert :erlang.<(left, right) == true
+    end
+
+    test "capture < capture" do
+      left = wrap_term(&:lists.reverse/1)
+      right = wrap_term(&:lists.sort/1)
+
+      assert :erlang.<(left, right) == true
+    end
+
     # TODO: port, list, bitstring
   end
 
@@ -1202,7 +1216,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang."=<"(left, right) == true
     end
 
-    test "equal tuples holding a map with keys that can't be ordered" do
+    test "equal tuples holding a map with function keys" do
       map = %{fn -> 1 end => 1, fn -> 2 end => 2}
 
       assert :erlang."=<"({map}, {map}) == true
@@ -1218,6 +1232,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "reference =< function (always)" do
       left = wrap_term(make_ref())
       right = wrap_term(fn -> 1 end)
+
+      assert :erlang."=<"(left, right) == true
+    end
+
+    test "local function =< capture (always)" do
+      left = wrap_term(fn -> 1 end)
+      right = wrap_term(&:lists.reverse/1)
+
+      assert :erlang."=<"(left, right) == true
+    end
+
+    test "capture =< capture" do
+      left = wrap_term(&:lists.reverse/1)
+      right = wrap_term(&:lists.sort/1)
 
       assert :erlang."=<"(left, right) == true
     end
@@ -1567,6 +1595,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.>(left, right) == true
     end
 
+    test "capture > local function (always)" do
+      left = wrap_term(&:lists.reverse/1)
+      right = wrap_term(fn -> 1 end)
+
+      assert :erlang.>(left, right) == true
+    end
+
+    test "capture > capture" do
+      left = wrap_term(&:lists.sort/1)
+      right = wrap_term(&:lists.reverse/1)
+
+      assert :erlang.>(left, right) == true
+    end
+
     # TODO: port, list, bitstring
   end
 
@@ -1758,7 +1800,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.>=(left, right) == false
     end
 
-    test "equal tuples holding a map with keys that can't be ordered" do
+    test "equal tuples holding a map with function keys" do
       map = %{fn -> 1 end => 1, fn -> 2 end => 2}
 
       assert :erlang.>=({map}, {map}) == true
@@ -1774,6 +1816,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "function >= reference (always)" do
       left = wrap_term(fn -> 1 end)
       right = wrap_term(make_ref())
+
+      assert :erlang.>=(left, right) == true
+    end
+
+    test "capture >= local function (always)" do
+      left = wrap_term(&:lists.reverse/1)
+      right = wrap_term(fn -> 1 end)
+
+      assert :erlang.>=(left, right) == true
+    end
+
+    test "capture >= capture" do
+      left = wrap_term(&:lists.sort/1)
+      right = wrap_term(&:lists.reverse/1)
 
       assert :erlang.>=(left, right) == true
     end

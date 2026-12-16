@@ -1015,19 +1015,38 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(reference, fun1));
     });
 
-    it("throws a not yet implemented error when comparing two different functions", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
-      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+    it("local function < capture (always)", () => {
+      const closure = Type.anonymousFunction(0, [], contextFixture());
 
-      const expectedMessage = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
-        fun1,
-      )} and ${Interpreter.inspect(fun2)}`;
-
-      assert.throw(
-        () => testedFun(fun1, fun2),
-        HologramInterpreterError,
-        expectedMessage,
+      const capture = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
       );
+
+      assertBoxedTrue(testedFun(closure, capture));
+    });
+
+    it("capture < capture", () => {
+      const capture1 = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      const capture2 = Type.functionCapture(
+        ":lists",
+        "sort",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      assertBoxedTrue(testedFun(capture1, capture2));
     });
 
     // TODO: port, bitstring
@@ -1410,7 +1429,7 @@ describe("Erlang", () => {
       );
     });
 
-    it("equal tuples holding a map with keys that can't be ordered", () => {
+    it("equal tuples holding a map with function keys", () => {
       const map = Type.map([
         [Type.anonymousFunction(0, [], contextFixture()), integer1],
         [Type.anonymousFunction(0, [], contextFixture()), integer2],
@@ -1432,19 +1451,38 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(reference, fun1));
     });
 
-    it("throws a not yet implemented error when comparing two different functions", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
-      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+    it("local function =< capture (always)", () => {
+      const closure = Type.anonymousFunction(0, [], contextFixture());
 
-      const expectedMessage = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
-        fun1,
-      )} and ${Interpreter.inspect(fun2)}`;
-
-      assert.throw(
-        () => testedFun(fun1, fun2),
-        HologramInterpreterError,
-        expectedMessage,
+      const capture = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
       );
+
+      assertBoxedTrue(testedFun(closure, capture));
+    });
+
+    it("capture =< capture", () => {
+      const capture1 = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      const capture2 = Type.functionCapture(
+        ":lists",
+        "sort",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      assertBoxedTrue(testedFun(capture1, capture2));
     });
 
     it("list holding an integer =< list holding a float of the same value", () => {
@@ -1740,19 +1778,38 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(fun1, reference));
     });
 
-    it("throws a not yet implemented error when comparing two different functions", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
-      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+    it("capture > local function (always)", () => {
+      const closure = Type.anonymousFunction(0, [], contextFixture());
 
-      const expectedMessage = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
-        fun1,
-      )} and ${Interpreter.inspect(fun2)}`;
-
-      assert.throw(
-        () => testedFun(fun1, fun2),
-        HologramInterpreterError,
-        expectedMessage,
+      const capture = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
       );
+
+      assertBoxedTrue(testedFun(capture, closure));
+    });
+
+    it("capture > capture", () => {
+      const capture1 = Type.functionCapture(
+        ":lists",
+        "sort",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      const capture2 = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      assertBoxedTrue(testedFun(capture1, capture2));
     });
 
     // TODO: port, bitstring
@@ -1891,7 +1948,7 @@ describe("Erlang", () => {
       );
     });
 
-    it("equal tuples holding a map with keys that can't be ordered", () => {
+    it("equal tuples holding a map with function keys", () => {
       const map = Type.map([
         [Type.anonymousFunction(0, [], contextFixture()), integer1],
         [Type.anonymousFunction(0, [], contextFixture()), integer2],
@@ -1913,19 +1970,38 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(fun1, reference));
     });
 
-    it("throws a not yet implemented error when comparing two different functions", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
-      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+    it("capture >= local function (always)", () => {
+      const closure = Type.anonymousFunction(0, [], contextFixture());
 
-      const expectedMessage = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
-        fun1,
-      )} and ${Interpreter.inspect(fun2)}`;
-
-      assert.throw(
-        () => testedFun(fun1, fun2),
-        HologramInterpreterError,
-        expectedMessage,
+      const capture = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
       );
+
+      assertBoxedTrue(testedFun(capture, closure));
+    });
+
+    it("capture >= capture", () => {
+      const capture1 = Type.functionCapture(
+        ":lists",
+        "sort",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      const capture2 = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      assertBoxedTrue(testedFun(capture1, capture2));
     });
 
     it("list holding an integer >= list holding a float of the same value", () => {

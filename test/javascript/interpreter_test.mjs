@@ -2681,6 +2681,22 @@ describe("Interpreter", () => {
     });
 
     describe("anonymous function type", () => {
+      const capture = (module, fun, arity) =>
+        Type.functionCapture(module, fun, arity, [], contextFixture());
+
+      const closure = () => Type.anonymousFunction(1, [], contextFixture());
+
+      const compiledFun = (module, index, oldUniq, env) =>
+        Type.compiledFunction(
+          Type.atom(module),
+          "-my_fun/0-fun-0-",
+          1,
+          index,
+          oldUniq,
+          env,
+          () => null,
+        );
+
       it("equal captures", () => {
         const result = Interpreter.compareTerms(
           Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
@@ -2697,39 +2713,138 @@ describe("Interpreter", () => {
         assert.equal(result, 0);
       });
 
-      it("raises for different captures", () => {
-        const fun1 = Type.functionCapture(
-          "MyModule",
-          "my_fun_1",
-          2,
-          [],
-          contextFixture(),
+      it("closure < capture", () => {
+        const result = Interpreter.compareTerms(
+          closure(),
+          capture(":lists", "reverse", 1),
         );
 
-        const fun2 = Type.functionCapture(
-          "MyModule",
-          "my_fun_2",
-          2,
-          [],
-          contextFixture(),
-        );
-
-        assert.throw(
-          () => Interpreter.compareTerms(fun1, fun2),
-          HologramInterpreterError,
-          "Comparing two functions isn't supported yet, got: &MyModule.my_fun_1/2 and &MyModule.my_fun_2/2",
-        );
+        assert.equal(result, -1);
       });
 
-      it("raises for two local functions", () => {
-        const fun1 = Type.anonymousFunction(0, [], contextFixture());
-        const fun2 = Type.anonymousFunction(0, [], contextFixture());
-
-        assert.throw(
-          () => Interpreter.compareTerms(fun1, fun2),
-          HologramInterpreterError,
-          `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(fun1)} and ${Interpreter.inspect(fun2)}`,
+      it("capture > closure", () => {
+        const result = Interpreter.compareTerms(
+          capture(":lists", "reverse", 1),
+          closure(),
         );
+
+        assert.equal(result, 1);
+      });
+
+      it("compiled function < closure", () => {
+        const result = Interpreter.compareTerms(
+          compiledFun("my_module", 0, 1, []),
+          closure(),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("compiled function < capture", () => {
+        const result = Interpreter.compareTerms(
+          compiledFun("my_module", 0, 1, []),
+          capture(":lists", "reverse", 1),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("closures by creation order", () => {
+        const fun1 = closure();
+        const fun2 = closure();
+
+        assert.equal(Interpreter.compareTerms(fun1, fun2), -1);
+        assert.equal(Interpreter.compareTerms(fun2, fun1), 1);
+      });
+
+      it("compiled functions by module", () => {
+        const result = Interpreter.compareTerms(
+          compiledFun("module_b", 0, 1, []),
+          compiledFun("module_a", 0, 1, []),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("compiled functions by index before env", () => {
+        const result = Interpreter.compareTerms(
+          compiledFun("my_module", 0, 1, [Type.integer(9)]),
+          compiledFun("my_module", 1, 1, [Type.integer(1)]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("compiled functions by oldUniq", () => {
+        const result = Interpreter.compareTerms(
+          compiledFun("my_module", 0, 2, []),
+          compiledFun("my_module", 0, 1, []),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("compiled functions by env length", () => {
+        const result = Interpreter.compareTerms(
+          compiledFun("my_module", 0, 1, [Type.integer(9)]),
+          compiledFun("my_module", 0, 1, [Type.integer(1), Type.integer(1)]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("compiled functions by env item", () => {
+        const result = Interpreter.compareTerms(
+          compiledFun("my_module", 0, 1, [Type.integer(1)]),
+          compiledFun("my_module", 0, 1, [Type.integer(2)]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("compiled functions with env items equal by value", () => {
+        const result = Interpreter.compareTerms(
+          compiledFun("my_module", 0, 1, [Type.integer(1)]),
+          compiledFun("my_module", 0, 1, [Type.float(1.0)]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("captures by module atom text", () => {
+        // Elixir.Enum < lists, while the stored "Enum" > ":lists"
+        const result = Interpreter.compareTerms(
+          capture("Enum", "map", 2),
+          capture(":lists", "map", 2),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("captures by function", () => {
+        const result = Interpreter.compareTerms(
+          capture(":lists", "sort", 1),
+          capture(":lists", "reverse", 1),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("captures by arity", () => {
+        const result = Interpreter.compareTerms(
+          capture(":lists", "reverse", 1),
+          capture(":lists", "reverse", 2),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("captures that differ only in module spelling", () => {
+        const fun1 = capture(":Elixir.Foo", "my_fun", 1);
+        const fun2 = capture("Foo", "my_fun", 1);
+
+        assert.equal(Interpreter.compareTerms(fun1, fun2), -1);
+        assert.equal(Interpreter.compareTerms(fun2, fun1), 1);
       });
     });
 
@@ -2978,7 +3093,7 @@ describe("Interpreter", () => {
         assert.equal(result, 1);
       });
 
-      it("size decides before keys that can't be ordered", () => {
+      it("size decides before function keys", () => {
         const result = Interpreter.compareTerms(
           Type.map([
             [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
@@ -2994,7 +3109,7 @@ describe("Interpreter", () => {
         assert.equal(result, -1);
       });
 
-      it("size decides before keys that can't be ordered, reversed", () => {
+      it("size decides before function keys, reversed", () => {
         const result = Interpreter.compareTerms(
           Type.map([
             [Type.atom("a"), Type.integer(1)],
@@ -3010,7 +3125,7 @@ describe("Interpreter", () => {
         assert.equal(result, 1);
       });
 
-      it("the same map with keys that can't be ordered", () => {
+      it("the same map with function keys", () => {
         const map = Type.map([
           [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
           [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
@@ -3021,7 +3136,7 @@ describe("Interpreter", () => {
         assert.equal(result, 0);
       });
 
-      it("equal maps with keys that can't be ordered", () => {
+      it("equal maps with function keys", () => {
         const fun1 = Type.anonymousFunction(0, [], contextFixture());
         const fun2 = Type.anonymousFunction(0, [], contextFixture());
 
@@ -3039,7 +3154,7 @@ describe("Interpreter", () => {
         assert.equal(result, 0);
       });
 
-      it("a key of a lower type decides before keys that can't be ordered", () => {
+      it("a key of a lower type decides before function keys", () => {
         const result = Interpreter.compareTerms(
           Type.map([
             [Type.atom("a"), Type.integer(1)],
@@ -3054,7 +3169,7 @@ describe("Interpreter", () => {
         assert.equal(result, -1);
       });
 
-      it("a key of a lower type decides before keys that can't be ordered, reversed", () => {
+      it("a key of a lower type decides before function keys, reversed", () => {
         const result = Interpreter.compareTerms(
           Type.map([
             [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
@@ -3069,7 +3184,7 @@ describe("Interpreter", () => {
         assert.equal(result, 1);
       });
 
-      it("values of a lower type key decide before keys that can't be ordered", () => {
+      it("values of a lower type key decide before function keys", () => {
         const fun1 = Type.anonymousFunction(0, [], contextFixture());
         const fun2 = Type.anonymousFunction(0, [], contextFixture());
 
@@ -3104,7 +3219,7 @@ describe("Interpreter", () => {
         assert.equal(result, -1);
       });
 
-      it("values that differ the same way decide under keys that can't be ordered", () => {
+      it("values decide under function keys", () => {
         const fun1 = Type.anonymousFunction(0, [], contextFixture());
         const fun2 = Type.anonymousFunction(0, [], contextFixture());
 
@@ -3184,25 +3299,42 @@ describe("Interpreter", () => {
         assert.equal(result, 1);
       });
 
-      it("raises when keys that can't be ordered decide", () => {
+      it("function keys decide in order", () => {
         const fun1 = Type.anonymousFunction(0, [], contextFixture());
         const fun2 = Type.anonymousFunction(0, [], contextFixture());
 
-        assert.throw(
-          () =>
-            Interpreter.compareTerms(
-              Type.map([
-                [fun1, Type.integer(1)],
-                [fun2, Type.integer(2)],
-              ]),
-              Type.map([
-                [fun1, Type.integer(2)],
-                [fun2, Type.integer(1)],
-              ]),
-            ),
-          HologramInterpreterError,
-          "Comparing two functions isn't supported yet",
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [fun1, Type.integer(1)],
+            [fun2, Type.integer(2)],
+          ]),
+          Type.map([
+            [fun1, Type.integer(2)],
+            [fun2, Type.integer(1)],
+          ]),
         );
+
+        assert.equal(result, -1);
+      });
+
+      it("function keys compare exactly", () => {
+        const fun = (value) =>
+          Type.compiledFunction(
+            Type.atom("my_module"),
+            "-my_fun/0-fun-0-",
+            1,
+            0,
+            1,
+            [value],
+            () => null,
+          );
+
+        const result = Interpreter.compareTerms(
+          Type.map([[fun(Type.integer(1)), Type.integer(1)]]),
+          Type.map([[fun(Type.float(1.0)), Type.integer(1)]]),
+        );
+
+        assert.equal(result, -1);
       });
 
       it("keys decide", () => {
