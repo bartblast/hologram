@@ -89,8 +89,13 @@ export class MissingFunction extends Error {
 // MissingFunction in place of each [module, function, arity] import the module global lacks.
 // Checked with `in`, since reading a missing function from a module proxy raises
 // UndefinedFunctionError. A stub is exported, so apply/3 reaches it too, but function_exported/3
-// reports it as absent, as on a client without the function.
-export function installMissingImportStubs(modules, stubbedImports) {
+// reports it as absent, as on a client without the function. Each [module, function, arity,
+// isModuleAvailable] import the BEAM lacks too raises undef, also on a plain module object.
+export function installMissingImportStubs(
+  modules,
+  stubbedImports,
+  absentImports = [],
+) {
   const stubbedKeys = new Set();
 
   for (const module of modules) {
@@ -112,6 +117,27 @@ export function installMissingImportStubs(modules, stubbedImports) {
 
       moduleGlobal.__exports__?.add(key);
       stubbedKeys.add(`${module}:${key}`);
+    }
+  }
+
+  // A plain module object, unlike a module proxy, has no undef for a key it lacks.
+  for (const [
+    module,
+    functionName,
+    arity,
+    isModuleAvailable,
+  ] of absentImports) {
+    const key = `${functionName}/${arity}`;
+    const moduleGlobal = globalThis[Interpreter.moduleJsName(module)];
+
+    if (!(key in moduleGlobal)) {
+      moduleGlobal[key] = () =>
+        Interpreter.raiseUndefinedFunctionError(
+          Type.atom(module),
+          functionName,
+          arity,
+          isModuleAvailable,
+        );
     }
   }
 

@@ -420,6 +420,19 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     refute match?({:missing, _mfa}, usort_result)
   end
 
+  test "an import a plain module object and the BEAM lack raises undef", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_plain).
+    -export([f/0]).
+    f() -> lists:bytecode_runner_test_nowhere().
+    """
+
+    assert [
+             {:error, :error,
+              %UndefinedFunctionError{module: :lists, function: :bytecode_runner_test_nowhere}}
+           ] = run_js(compile_erlang(source), [{:f, []}], tmp_dir)
+  end
+
   test "a call to a module with no functions raises undef", %{tmp_dir: tmp_dir} do
     assert [{:error, :error, %UndefinedFunctionError{module: :bytecode_runner_test_empty}}] =
              run_js(

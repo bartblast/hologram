@@ -89,7 +89,8 @@ defmodule Hologram.Test.BytecodeRunner do
     * `{:crash, "Name: message"}` - any other JS exception, which leaves the later calls running
 
   A function the module imports and the BEAM lacks isn't stubbed, so calling it raises undef like
-  on the BEAM, also when the BEAM lacks its whole module. An arg is any term `Hologram.Compiler.Bytecode.Constant.encode/1` takes, or
+  on the BEAM, also when the BEAM lacks its whole module. An arg is any term
+  `Hologram.Compiler.Bytecode.Constant.encode/1` takes, or
   `{:js, expression}` for pids, ports, refs and funs, which come back as
   `{:js_term, type, inspect_text}`. A failed node run raises with node's output, and a run past
   the timeout kills node and raises. Options:
@@ -134,7 +135,7 @@ defmodule Hologram.Test.BytecodeRunner do
         module_js,
         Keyword.get(opts, :setup_js, ""),
         import_modules,
-        Enum.filter(imports, &beam_has_function?/1),
+        Enum.split_with(imports, &beam_has_function?/1),
         calls,
         Keyword.get(opts, :js_args, true)
       )
@@ -414,7 +415,15 @@ defmodule Hologram.Test.BytecodeRunner do
     System.find_executable("node") || raise "node is not on the PATH"
   end
 
-  defp script_js(module, module_js, setup_js, import_modules, stubbed_imports, calls, js_args?) do
+  defp script_js(
+         module,
+         module_js,
+         setup_js,
+         import_modules,
+         {stubbed_imports, absent_imports},
+         calls,
+         js_args?
+       ) do
     calls_js =
       Enum.map_join(calls, ",\n", fn {name, args} ->
         args_js = Enum.map_join(args, ", ", &arg_js(&1, js_args?))
@@ -435,7 +444,8 @@ defmodule Hologram.Test.BytecodeRunner do
     #{setup_js}
     installMissingImportStubs(
       #{Jason.encode!(Enum.map(import_modules, &Atom.to_string/1))},
-      #{Jason.encode!(Enum.map(stubbed_imports, &mfa_json/1))}
+      #{Jason.encode!(Enum.map(stubbed_imports, &mfa_json/1))},
+      #{Jason.encode!(Enum.map(absent_imports, &absent_import_json/1))}
     );
 
     runCalls(#{Jason.encode!(Atom.to_string(module))}, [
@@ -443,6 +453,15 @@ defmodule Hologram.Test.BytecodeRunner do
     ]);
     """
   end
+
+  # The module is available when the BEAM can load it, so the error names the same reason.
+  defp absent_import_json({module, name, arity}),
+    do: [
+      Atom.to_string(module),
+      Atom.to_string(name),
+      arity,
+      :code.which(module) != :non_existing
+    ]
 
   defp mfa_json({module, name, arity}), do: [Atom.to_string(module), Atom.to_string(name), arity]
 
