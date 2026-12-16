@@ -52,13 +52,6 @@ export default class RegexEngine {
   // Each map lives as long as its binary.
   static #subjectOffsetMaps = new WeakMap();
 
-  // Keeps a leading byte order mark, which is data in a binary, where
-  // ERTS.utf8Decoder drops it.
-  static #utf8Decoder = new TextDecoder("utf-8", {
-    fatal: true,
-    ignoreBOM: true,
-  });
-
   // Converted unicode mode texts of binary subjects, by binary. Each text
   // lives as long as its binary.
   static #utf8SubjectTexts = new WeakMap();
@@ -174,7 +167,7 @@ export default class RegexEngine {
   // and the message matching PCRE2's UTF-8 error texts.
   static decodeUtf8(bytes) {
     try {
-      return {text: $.#utf8Decoder.decode(bytes)};
+      return {text: ERTS.utf8Decoder.decode(bytes)};
     } catch {
       // The native decoder rejects exactly what PCRE2 rejects, but reports
       // neither PCRE2's message nor the position
@@ -471,7 +464,7 @@ export default class RegexEngine {
     // byte above 0x7f decodes natively. There's no native Latin-1 decoder:
     // "latin1" in TextDecoder is windows-1252, which remaps 0x80-0x9f.
     const asciiLength = $.#asciiPrefixLength(bytes);
-    let text = $.#utf8Decoder.decode(bytes.subarray(0, asciiLength));
+    let text = ERTS.utf8Decoder.decode(bytes.subarray(0, asciiLength));
 
     // Chunked to stay within the argument count limit of fromCharCode()
     for (let start = asciiLength; start < bytes.length; start += 4096) {

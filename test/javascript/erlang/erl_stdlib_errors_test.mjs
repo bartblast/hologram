@@ -1217,6 +1217,70 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("math fmod: zero divisor is outside the domain", () => {
+      for (const divisor of [
+        Type.integer(0),
+        Type.float(0.0),
+        Type.float(-0.0),
+      ]) {
+        const stacktrace = mathStacktrace(
+          "fmod",
+          Type.list([Type.integer(5), divisor]),
+        );
+
+        const result = format_error(Type.atom("badarg"), stacktrace);
+
+        assert.deepStrictEqual(
+          result,
+          Type.map([
+            [
+              Type.integer(2),
+              Type.bitstring("is outside the domain for this function"),
+            ],
+          ]),
+        );
+      }
+    });
+
+    it("math fmod: nonzero divisor gives no fragments", () => {
+      const stacktrace = mathStacktrace(
+        "fmod",
+        Type.list([Type.integer(5), Type.float(2.0)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("math fmod: first argument not a number", () => {
+      const stacktrace = mathStacktrace(
+        "fmod",
+        Type.list([Type.atom("a"), Type.integer(0)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a number")]]),
+      );
+    });
+
+    it("math fmod: second argument not a number", () => {
+      const stacktrace = mathStacktrace(
+        "fmod",
+        Type.list([Type.integer(5), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a number")]]),
+      );
+    });
+
     it("math log: domain error", () => {
       const stacktrace = mathStacktrace("log", Type.list([Type.integer(0)]));
 

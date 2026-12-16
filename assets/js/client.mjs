@@ -806,8 +806,12 @@ export default class Client {
       case "atom":
         return Type.atomToString(value);
 
-      case "float":
-        return Type.floatToNumber(value).toString();
+      case "float": {
+        const number = Type.floatToNumber(value);
+
+        // JS prints -0 as "0", which the server would read as 0.0.
+        return Object.is(number, -0) ? "-0" : number.toString();
+      }
 
       case "integer":
         return Type.integerToBigInt(value).toString();

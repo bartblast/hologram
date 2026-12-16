@@ -1783,7 +1783,7 @@ describe("Erlang_Maps", () => {
 
       assert.deepStrictEqual(
         calls,
-        callsInOrder([Type.integer(3), Type.integer(1)]),
+        callsInOrder([Type.integer(1), Type.integer(3)]),
       );
     });
 

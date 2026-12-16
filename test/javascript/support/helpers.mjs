@@ -20,6 +20,7 @@ import Erlang_Elixir_Locals from "../../../assets/js/erlang/elixir_locals.mjs";
 import Erlang_Erl_Erts_Errors from "../../../assets/js/erlang/erl_erts_errors.mjs";
 import Erlang_Erl_Kernel_Errors from "../../../assets/js/erlang/erl_kernel_errors.mjs";
 import Erlang_Erl_Stdlib_Errors from "../../../assets/js/erlang/erl_stdlib_errors.mjs";
+import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Filelib from "../../../assets/js/erlang/filelib.mjs";
 import Erlang_Filename from "../../../assets/js/erlang/filename.mjs";
 import Erlang_Init from "../../../assets/js/erlang/init.mjs";
@@ -797,6 +798,20 @@ function defineElixirHologramRouterHelpersModule() {
           1,
         );
 
+        // Mirrors the default?/2 clause for zeros: -0.0 is the default only
+        // when the default is -0.0 too.
+        if (
+          Type.isNumber(value) &&
+          Type.isNumber(default_) &&
+          Number(Type.numberValue(value)) === 0 &&
+          Number(Type.numberValue(default_)) === 0
+        ) {
+          const isNegativeZero = (term) =>
+            Type.isFloat(term) && Object.is(Type.floatToNumber(term), -0);
+
+          return isNegativeZero(value) === isNegativeZero(default_);
+        }
+
         return (
           Interpreter.isEqual(value, default_) ||
           ((Type.isBinary(default_) ||
@@ -961,6 +976,7 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Erl_Erts_Errors", Erlang_Erl_Erts_Errors);
   defineGlobalModule("Erlang_Erl_Kernel_Errors", Erlang_Erl_Kernel_Errors);
   defineGlobalModule("Erlang_Erl_Stdlib_Errors", Erlang_Erl_Stdlib_Errors);
+  defineGlobalModule("Erlang_Erts_Internal", Erlang_Erts_Internal);
   defineGlobalModule("Erlang_Filelib", Erlang_Filelib);
   defineGlobalModule("Erlang_Filename", Erlang_Filename);
   defineGlobalModule("Erlang_Init", Erlang_Init);
@@ -1410,6 +1426,14 @@ export function freeze(obj) {
   }
 
   return Object.freeze(obj);
+}
+
+let freshAtomCount = 0;
+
+// An atom name no test has used, so AtomOrder numbers it when a test first uses it: after every
+// atom used before, whichever files ran first. Names with different prefixes sort by prefix.
+export function freshAtomName(prefix = "fresh_atom") {
+  return `${prefix}_${++freshAtomCount}`;
 }
 
 export function initComponentRegistryEntry(cid, module) {

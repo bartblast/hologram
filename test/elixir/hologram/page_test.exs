@@ -106,6 +106,11 @@ defmodule Hologram.PageTest do
       assert cast_params(%{b: "1.23"}, Module6) == %{b: 1.23}
     end
 
+    test "string representation of negative zero float value, cast to negative zero" do
+      assert %{b: b} = cast_params(%{b: "-0"}, Module6)
+      assert b === -0.0
+    end
+
     test "string representation of float value followed by other characters" do
       expected_msg =
         ~s/can't cast param "b" with value "1.23abc" to float / <>

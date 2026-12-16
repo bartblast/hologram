@@ -2,6 +2,7 @@
 
 import {
   assert,
+  assertBoxedStrictEqual,
   defineRuntimeGlobals,
   initComponentRegistryEntry,
   registerWebApis,
@@ -3131,20 +3132,20 @@ describe("Sse", () => {
         }),
       });
 
-      assert.deepStrictEqual(scheduleStub.args, [
-        [
-          Type.actionStruct({name: actionName, params: params, target: chat}),
-          ["AAAAAAAA", "BBBBBBBB"],
-        ],
-        [
-          Type.actionStruct({
-            name: actionName,
-            params: params,
-            target: sidebar,
-          }),
-          ["AAAAAAAA", "BBBBBBBB"],
-        ],
-      ]);
+      // Terms compare by value, since a bitstring fills in its bytes on the
+      // first comparison that needs them, like a lookup in the registry.
+      assert.equal(scheduleStub.callCount, 2);
+
+      [chat, sidebar].forEach((target, index) => {
+        const [action, chunks] = scheduleStub.args[index];
+
+        assertBoxedStrictEqual(
+          action,
+          Type.actionStruct({name: actionName, params: params, target: target}),
+        );
+
+        assert.deepStrictEqual(chunks, ["AAAAAAAA", "BBBBBBBB"]);
+      });
     });
 
     it("silently drops cids that are not mounted", async () => {
@@ -3172,11 +3173,17 @@ describe("Sse", () => {
         data: JSON.stringify({chunks: [], data: serializedEnvelope}),
       });
 
-      sinon.assert.calledOnceWithExactly(
-        scheduleStub,
+      // Terms compare by value, as in the test above.
+      sinon.assert.calledOnce(scheduleStub);
+
+      const [action, chunks] = scheduleStub.args[0];
+
+      assertBoxedStrictEqual(
+        action,
         Type.actionStruct({name: actionName, params: params, target: chat}),
-        [],
       );
+
+      assert.deepStrictEqual(chunks, []);
     });
 
     it("is a no-op when the cids list is empty", async () => {

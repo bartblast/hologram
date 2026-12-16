@@ -252,6 +252,10 @@ defmodule Hologram.Runtime.DeserializerTest do
       assert deserialize(4, "f123") === 123.0
     end
 
+    test "float, negative zero" do
+      assert deserialize(4, "f-0") === -0.0
+    end
+
     test "Elixir function capture" do
       data = "cCalendar.ISO#{@delimiter}parse_date#{@delimiter}2"
       assert deserialize(4, data) == (&Calendar.ISO.parse_date/2)

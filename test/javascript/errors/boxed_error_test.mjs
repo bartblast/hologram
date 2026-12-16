@@ -222,7 +222,7 @@ describe("HologramBoxedError", () => {
 
       assert.equal(
         boxedErrorMessage(caught),
-        '(MyRaisedType) %{__exception__: true, message: "my raised message", __struct__: MyRaisedType}',
+        '(MyRaisedType) %{__struct__: MyRaisedType, __exception__: true, message: "my raised message"}',
       );
     });
 
@@ -317,7 +317,7 @@ describe("HologramBoxedError", () => {
 
       assert.equal(
         boxedErrorMessage(error),
-        '(MyType) %{__exception__: true, message: "my message", __struct__: MyType} ' +
+        '(MyType) %{__struct__: MyType, __exception__: true, message: "my message"} ' +
           "(message derivation failed: my fault)",
       );
     });
@@ -335,7 +335,7 @@ describe("HologramBoxedError", () => {
       assert.equal(
         // eslint-disable-next-line hologram/no-term-field-access -- not a term
         error.text,
-        '%{__exception__: true, message: "my message", __struct__: MyType} ' +
+        '%{__struct__: MyType, __exception__: true, message: "my message"} ' +
           "(message derivation failed: my fault)",
       );
     });

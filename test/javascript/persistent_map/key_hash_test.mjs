@@ -4,6 +4,7 @@ import {
   assert,
   contextFixture,
   defineRuntimeGlobals,
+  freshAtomName,
   nativeRecordFixture,
 } from "../support/helpers.mjs";
 
@@ -35,11 +36,19 @@ function capture(module, fun, arity) {
   return Type.functionCapture(module, fun, arity, [], context);
 }
 
-describe("KeyHash", () => {
-  beforeEach(() => {
-    AtomOrder.reset();
-  });
+function compiled(module, index, oldUniq, env, arity = 1) {
+  return Type.compiledFunction(
+    Type.atom(module),
+    "-f/1-fun-0-",
+    arity,
+    index,
+    oldUniq,
+    env,
+    () => null,
+  );
+}
 
+describe("KeyHash", () => {
   describe("hash()", () => {
     it("returns an unsigned 32-bit integer", () => {
       const terms = [
@@ -214,6 +223,13 @@ describe("KeyHash", () => {
         );
       });
 
+      it("compiled funs with the same module, index, oldUniq, arity and env", () => {
+        assertSame(
+          compiled("Elixir.MyModule", 0, 123, [atom("a"), integer(1)]),
+          compiled("Elixir.MyModule", 0, 123, [atom("a"), integer(1)]),
+        );
+      });
+
       it("the same non-capture fun", () => {
         const fun = Type.anonymousFunction(0, [], context);
 
@@ -221,13 +237,16 @@ describe("KeyHash", () => {
       });
     });
 
-    it("hashes nested atoms by their AtomOrder number", () => {
-      const hash = KeyHash.hash(tuple([atom("a")]));
+    it("hashes nested atoms through AtomOrder, numbering them", () => {
+      const a = freshAtomName("a");
+      const b = freshAtomName("b");
 
-      AtomOrder.reset();
-      AtomOrder.number("b");
+      KeyHash.hash(tuple([atom(b)]));
 
-      assert.notEqual(KeyHash.hash(tuple([atom("a")])), hash);
+      // Number a first, so the assertion can't be what numbers b.
+      const numberA = AtomOrder.number(a);
+
+      assert.isBelow(AtomOrder.number(b), numberA);
     });
 
     describe("hashes different terms differently", () => {
@@ -301,6 +320,34 @@ describe("KeyHash", () => {
         assertDifferent(
           capture("Elixir.MyModule", "my_fun", 1),
           capture("Elixir.MyModule", "my_fun", 2),
+        );
+      });
+
+      it("compiled funs with different env items", () => {
+        assertDifferent(
+          compiled("Elixir.MyModule", 0, 123, [integer(1)]),
+          compiled("Elixir.MyModule", 0, 123, [integer(2)]),
+        );
+      });
+
+      it("compiled funs with different indexes", () => {
+        assertDifferent(
+          compiled("Elixir.MyModule", 0, 123, []),
+          compiled("Elixir.MyModule", 1, 123, []),
+        );
+      });
+
+      it("compiled funs with different oldUniqs", () => {
+        assertDifferent(
+          compiled("Elixir.MyModule", 0, 123, []),
+          compiled("Elixir.MyModule", 0, 124, []),
+        );
+      });
+
+      it("compiled funs with different modules", () => {
+        assertDifferent(
+          compiled("Elixir.ModuleA", 0, 123, []),
+          compiled("Elixir.ModuleB", 0, 123, []),
         );
       });
 
