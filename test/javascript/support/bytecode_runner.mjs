@@ -170,7 +170,13 @@ function crashText(error) {
 // a raised boxed error, a missing function the call reached, or a crash for any other exception,
 // which leaves the later calls running.
 export function runCalls(module, calls) {
-  const moduleProxy = globalThis[Interpreter.moduleJsName(module)];
+  const moduleJsName = Interpreter.moduleJsName(module);
+
+  // A module with no functions but module_info/0,1 defines no module object, so one is made for
+  // the calls to raise undef on.
+  Interpreter.maybeInitModuleProxy(module, moduleJsName, "erlang");
+
+  const moduleProxy = globalThis[moduleJsName];
 
   for (const [name, args] of calls) {
     console.log(
