@@ -13342,6 +13342,29 @@ describe("Interpreter", () => {
           "function :my_module.//2 is undefined or private",
         );
       });
+
+      it("names the function of a key with an empty function name", () => {
+        const args = [Type.atom("a")];
+        let caught;
+
+        try {
+          globalThis.Erlang_My_Module["/1"](...args);
+        } catch (error) {
+          caught = error;
+        }
+
+        assert.deepStrictEqual(
+          Interpreter.boxStacktrace(caught),
+          Type.list([
+            Type.tuple([
+              Type.atom("my_module"),
+              Type.atom(""),
+              Type.list(args),
+              Type.list(),
+            ]),
+          ]),
+        );
+      });
     });
   });
 

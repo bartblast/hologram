@@ -1461,7 +1461,7 @@ export default class Interpreter {
           // the args, which are evaluated before it, as on the BEAM. A waiting call names the
           // function the way the plain call does.
           if (
-            separatorIndex > 0 &&
+            separatorIndex >= 0 &&
             /^\d+$/.test(key.slice(separatorIndex + 1))
           ) {
             const functionName = key
