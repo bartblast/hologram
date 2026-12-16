@@ -337,8 +337,6 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     assert run_js(compile_erlang(source), [{:exported, []}], tmp_dir) == [{:ok, false}]
   end
 
-  # lists has no local call to a C function without a client port, so a handcrafted lists module
-  # makes one, to lists:keysearch/3.
   test "an import on the code path gives missing without being loaded", %{tmp_dir: tmp_dir} do
     code_dir = Path.join(tmp_dir, "code")
     code_path = String.to_charlist(code_dir)
@@ -373,6 +371,8 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     end
   end
 
+  # lists has no local call to a C function without a client port, so a handcrafted lists module
+  # makes one, to lists:keysearch/3.
   test "a local call to a C function the client lacks gives missing", %{tmp_dir: tmp_dir} do
     beam_file = %BeamFile{
       module: :lists,
