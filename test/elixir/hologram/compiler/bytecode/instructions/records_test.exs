@@ -1,6 +1,5 @@
 defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
   use Hologram.Test.BasicCase, async: true
-  import Hologram.Test.BytecodeRunner
 
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
@@ -185,6 +184,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
 
   # OTP 28 has no native records.
   if String.to_integer(System.otp_release()) >= 29 do
+    import Hologram.Test.BytecodeRunner
+
     defp bodies(binary), do: Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
 
     defp record(module, name, exported?, pairs),
