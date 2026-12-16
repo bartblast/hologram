@@ -9,6 +9,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
 
   @moduletag :consistency
 
+  # PCRE2 10.48 (Erlang/OTP 29.2) reports an unclosed escape at the pattern's
+  # end, earlier versions one past it.
+  defp pattern_end_error_offset(offset) do
+    [version | _rest] = String.split(:re.version())
+
+    if Version.compare(version <> ".0", "10.48.0") == :lt, do: offset + 1, else: offset
+  end
+
   defp assert_ok_result(result, capture_count, unicode_flag, use_crlf) do
     assert {:ok, re_pattern} = result
     assert_re_pattern(re_pattern, capture_count, unicode_flag, use_crlf)
@@ -162,7 +170,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
 
     test "returns error position at the end of the pattern as byte offset in unicode mode" do
       assert :re.compile("é\\x{9", [:unicode]) ==
-               {:error, {~c"non-hex character in \\x{} (closing brace missing?)", 6}}
+               {:error,
+                {~c"non-hex character in \\x{} (closing brace missing?)",
+                 pattern_end_error_offset(6)}}
     end
 
     test "returns a UTF-8 error tuple for invalid UTF-8 binary in unicode mode" do
