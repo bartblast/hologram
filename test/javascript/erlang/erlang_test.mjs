@@ -6024,6 +6024,13 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(2));
     });
 
+    it("part of a text-backed binary starting off a byte boundary", () => {
+      const bitstring = Bitstring.takeChunk(Type.bitstring("abc"), 4, 16);
+      const result = byte_size(bitstring);
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
     it("not bitstring", () => {
       const atom = Type.atom("abc");
 

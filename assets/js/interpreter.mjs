@@ -2235,12 +2235,14 @@ export default class Interpreter {
       return false;
     }
 
-    const bytes1 = Bitstring.toBytes(bitstring1);
-    const bytes2 = Bitstring.toBytes(bitstring2);
-
-    if (bytes1.length !== bytes2.length) {
+    // Lengths first, so a long part compared with a short bitstring isn't
+    // aligned (copied) just to find they differ.
+    if (Bitstring.byteCount(bitstring1) !== Bitstring.byteCount(bitstring2)) {
       return false;
     }
+
+    const bytes1 = Bitstring.toBytes(bitstring1);
+    const bytes2 = Bitstring.toBytes(bitstring2);
 
     for (let i = 0; i < bytes1.length; i++) {
       if (bytes1[i] !== bytes2[i]) {
