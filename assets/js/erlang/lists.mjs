@@ -1113,21 +1113,17 @@ const Erlang_Lists = {
       raiseBadarg();
     }
 
-    const data = Type.listToArray(list);
-    const isProperList = Type.isProperList(list);
+    const isProper = Type.isProperList(list);
+    let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
 
-    for (let i = 0; i < data.length; ++i) {
-      if (Interpreter.isStrictlyEqual(data[i], elem)) {
-        if (i < data.length - 1 || isProperList) {
-          return Type.boolean(true);
-        } else {
-          raiseBadarg();
-        }
+    for (const item of Type.listItems(list)) {
+      if (headsLeft-- === 0) {
+        raiseBadarg();
       }
-    }
 
-    if (!isProperList) {
-      raiseBadarg();
+      if (Interpreter.isStrictlyEqual(item, elem)) {
+        return Type.boolean(true);
+      }
     }
 
     return Type.boolean(false);
@@ -1252,15 +1248,13 @@ const Erlang_Lists = {
       Interpreter.raiseBifError("badarg", "lists", "reverse", [list, tail]);
     }
 
-    if (Type.isEmptyList(list) && !Type.isList(tail)) {
-      return tail;
+    let result = tail;
+
+    for (const item of Type.listItems(list)) {
+      result = Type.cons(item, result);
     }
 
-    const data = Type.listToArray(list)
-      .toReversed()
-      .concat(Type.isList(tail) ? Type.listToArray(tail) : [tail]);
-
-    return Type.isProperList(tail) ? Type.list(data) : Type.improperList(data);
+    return result;
   },
   // End reverse/2
   // Deps: []
