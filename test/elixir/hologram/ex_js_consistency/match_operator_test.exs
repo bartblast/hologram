@@ -88,6 +88,174 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
       assert result == <<1.0::float, 2.0::float>>
     end
 
+    test "float segment with a literal value that doesn't fit 32 bits" do
+      right = wrap_term(<<1.1::float-size(32)>>)
+
+      assert_error MatchError, build_match_error_msg(right), fn ->
+        <<1.1::float-size(32)>> = right
+      end
+    end
+
+    test "float segment with a literal value that doesn't fit 16 bits" do
+      right = wrap_term(<<1.1::float-size(16)>>)
+
+      assert_error MatchError, build_match_error_msg(right), fn ->
+        <<1.1::float-size(16)>> = right
+      end
+    end
+
+    test "literal negative zero float segment against positive zero" do
+      right = wrap_term(<<0::16>>)
+
+      assert_error MatchError, build_match_error_msg(right), fn ->
+        <<-0.0::float-size(16)>> = right
+      end
+    end
+
+    test "literal integer float segment" do
+      result = <<1::float>> = wrap_term(<<1.0::float>>)
+
+      assert result == <<1.0::float>>
+    end
+
+    test "literal negative integer float segment" do
+      result = <<-1::float>> = wrap_term(<<-1.0::float>>)
+
+      assert result == <<-1.0::float>>
+    end
+
+    test "pinned integer float segment" do
+      x = wrap_term(0)
+      right = wrap_term(<<0.0::float>>)
+
+      assert_error MatchError, build_match_error_msg(right), fn ->
+        <<^x::float>> = right
+      end
+    end
+
+    test "float segment with infinity bits at 64 bits" do
+      right = wrap_term(<<0x7FF0000000000000::64>>)
+
+      assert_error MatchError, build_match_error_msg(right), fn ->
+        <<_value::float-size(64)>> = right
+      end
+    end
+
+    test "float segment with infinity bits at 32 bits" do
+      right = wrap_term(<<0x7F800000::32>>)
+
+      assert_error MatchError, build_match_error_msg(right), fn ->
+        <<_value::float-size(32)>> = right
+      end
+    end
+
+    test "float segment with infinity bits at 16 bits" do
+      # Use `size` variable to prevent compilation error in Elixir/OTP versions that don't support size 16.
+      size = wrap_term(16)
+      right = wrap_term(<<0x7C00::16>>)
+
+      assert_error MatchError, build_match_error_msg(right), fn ->
+        <<_value::float-size(^size)>> = right
+      end
+    end
+
+    test "float segment with negative infinity bits at 16 bits" do
+      # Use `size` variable to prevent compilation error in Elixir/OTP versions that don't support size 16.
+      size = wrap_term(16)
+      right = wrap_term(<<0xFC00::16>>)
+
+      assert_error MatchError, build_match_error_msg(right), fn ->
+        <<_value::float-size(^size)>> = right
+      end
+    end
+
+    test "float segment with NaN bits at 32 bits" do
+      right = wrap_term(<<0x7FC00000::32>>)
+
+      assert_error MatchError, build_match_error_msg(right), fn ->
+        <<_value::float-size(32)>> = right
+      end
+    end
+
+    test "float segment with NaN bits at 16 bits" do
+      # Use `size` variable to prevent compilation error in Elixir/OTP versions that don't support size 16.
+      size = wrap_term(16)
+      right = wrap_term(<<0x7E00::16>>)
+
+      assert_error MatchError, build_match_error_msg(right), fn ->
+        <<_value::float-size(^size)>> = right
+      end
+    end
+
+    test "match placeholder float segment with infinity bits at 32 bits" do
+      right = wrap_term(<<0x7F800000::32>>)
+
+      assert_error MatchError, build_match_error_msg(right), fn ->
+        # credo:disable-for-next-line Credo.Check.Consistency.UnusedVariableNames
+        <<_::float-size(32)>> = right
+      end
+    end
+
+    test "16-bit float segment with the largest finite float" do
+      # Use `size` variable to prevent compilation error in Elixir/OTP versions that don't support size 16.
+      size = wrap_term(16)
+
+      result = <<value::float-size(^size)>> = wrap_term(<<0x7BFF::16>>)
+
+      assert result == <<0x7BFF::16>>
+      assert value == 65_504.0
+    end
+
+    test "float segment of size 0" do
+      # Use `size` variable, since a literal size 0 doesn't compile.
+      size = wrap_term(0)
+
+      result = <<value::float-size(^size)>> = wrap_term(<<>>)
+
+      assert result == <<>>
+      assert value === +0.0
+    end
+
+    test "literal +0.0 float segment of size 0" do
+      # Use `size` variable, since a literal size 0 doesn't compile.
+      size = wrap_term(0)
+
+      result = <<+0.0::float-size(^size)>> = wrap_term(<<>>)
+
+      assert result == <<>>
+    end
+
+    test "literal 1.5 float segment of size 0" do
+      # Use `size` variable, since a literal size 0 doesn't compile.
+      size = wrap_term(0)
+      right = wrap_term(<<>>)
+
+      assert_error MatchError, build_match_error_msg(right), fn ->
+        <<1.5::float-size(^size)>> = right
+      end
+    end
+
+    test "match placeholder float segment of size 0" do
+      # Use `size` variable, since a literal size 0 doesn't compile.
+      size = wrap_term(0)
+
+      # credo:disable-for-next-line Credo.Check.Consistency.UnusedVariableNames
+      result = <<_::float-size(^size)>> = wrap_term(<<>>)
+
+      assert result == <<>>
+    end
+
+    test "float segment of size 0 followed by another segment" do
+      # Use `size` variable, since a literal size 0 doesn't compile.
+      size = wrap_term(0)
+
+      result = <<value::float-size(^size), rest::binary>> = wrap_term("ab")
+
+      assert result == "ab"
+      assert value === +0.0
+      assert rest == "ab"
+    end
+
     test "multiple literal integer segments" do
       result = <<1::integer, 2::integer>> = <<1::integer, 2::integer>>
 
@@ -1077,6 +1245,12 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
       <<1::1, x::utf8, _rest::bitstring>> = wrap_term(<<1::1, "a">>)
 
       assert x == 97
+    end
+
+    test "byte order mark after a byte" do
+      <<"a", x::utf8>> = wrap_term(<<"a", 0xEF, 0xBB, 0xBF>>)
+
+      assert x == 65_279
     end
 
     test "literal code point that doesn't match" do

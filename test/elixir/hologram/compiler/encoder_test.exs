@@ -1256,7 +1256,7 @@ defmodule Hologram.Compiler.EncoderTest do
 
       expected =
         normalize_newlines("""
-        Erlang_["my_fun/2"](Type.integer(1n), ((context) => {
+        Erlang_Nil["my_fun/2"](Type.integer(1n), ((context) => {
         Interpreter.matchOperator(Type.integer(2n), Type.variablePattern("x"), context);
         Interpreter.updateVarsToMatchedValues(context);
         return Erlang["+/2"](context.vars.x, Type.integer(3n));
@@ -2125,6 +2125,30 @@ defmodule Hologram.Compiler.EncoderTest do
       ]
     end
 
+    test "escapes a backslash in the module name", %{clauses: clauses} do
+      result =
+        encode_elixir_function(~S"Aaa\Bbb", :fun_2, 1, :private, clauses, %Context{
+          module: Aaa.Bbb
+        })
+
+      assert String.starts_with?(
+               result,
+               ~S'Interpreter.defineElixirFunction("Aaa\\Bbb", "fun_2", 1, "private", '
+             )
+    end
+
+    test "escapes a quote in the module name", %{clauses: clauses} do
+      result =
+        encode_elixir_function(~S'Aaa"Bbb', :fun_2, 1, :private, clauses, %Context{
+          module: Aaa.Bbb
+        })
+
+      assert String.starts_with?(
+               result,
+               ~S'Interpreter.defineElixirFunction("Aaa\"Bbb", "fun_2", 1, "private", '
+             )
+    end
+
     test "sync", %{clauses: clauses} do
       context = %Context{module: Aaa.Bbb}
 
@@ -2574,6 +2598,15 @@ defmodule Hologram.Compiler.EncoderTest do
                ~s/ERTS.registerModuleMetadata({"Aaa.Bbb": {file: "x.ex"}});/
     end
 
+    test "escapes the module name" do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      module_metadata = %{:"Elixir.Aaa\"Bbb\\Ccc" => %{app: nil, file: "x.ex"}}
+
+      assert encode_module_metadata_registration([:"Elixir.Aaa\"Bbb\\Ccc"], module_metadata) ==
+               ~S'ERTS.registerModuleMetadata({"Aaa\"Bbb\\Ccc": {file: "x.ex"}});'
+    end
+
     test "registers nothing when client stacktraces are disabled, whatever the map holds" do
       Application.put_env(:hologram, :client_stacktraces, false)
 
@@ -2647,6 +2680,26 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert encode_elixir_function_versions("Aaa.Bbb", :fun_1, 1, :public, clauses, context) ==
                {encode_elixir_function("Aaa.Bbb", :fun_1, 1, :public, clauses, context), nil}
+    end
+
+    test "escapes the module name in the copy", %{clauses: clauses} do
+      copy_context = %Context{
+        module: Aaa.Bbb,
+        async_copy_mfas: MapSet.new([{Aaa.Bbb, :fun_1, 1}])
+      }
+
+      {_plain_js, with_copy_js} =
+        encode_elixir_function_versions(
+          ~S'Aaa"Bbb\Ccc',
+          :fun_1,
+          1,
+          :public,
+          clauses,
+          copy_context
+        )
+
+      assert with_copy_js =~
+               ~S'Interpreter.defineElixirFunctionCopy("Aaa\"Bbb\\Ccc", "fun_1", 1, "public", '
     end
   end
 
@@ -2731,6 +2784,33 @@ defmodule Hologram.Compiler.EncoderTest do
       assert result ==
                ~s/Interpreter.defineFunctionClauseHeads("Aaa.Bbb", "my_fun", 1, "public", [{params: (context) => [Type.variablePattern("x")], guards: []}]);/
     end
+
+    test "escapes the module name" do
+      Application.put_env(:hologram, :client_stacktraces, false)
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+
+      # (x) do
+      #  :expr_1
+      clause = %IR.FunctionClause{
+        params: [%IR.Variable{name: :x}],
+        guards: [],
+        body: %IR.Block{expressions: [%IR.AtomType{value: :expr_1}]},
+        blame: %{params: ["x"], guards: []}
+      }
+
+      result =
+        encode_elixir_function_clause_heads(
+          ~S'Aaa"Bbb\Ccc',
+          :my_fun,
+          1,
+          :public,
+          [clause],
+          %Context{module: Aaa.Bbb}
+        )
+
+      assert result ==
+               ~S'Interpreter.defineFunctionClauseHeads("Aaa\"Bbb\\Ccc", "my_fun", 1, "public", [{params: (context) => [Type.variablePattern("x")], guards: []}]);'
+    end
   end
 
   describe "encode_async_erlang_function/4" do
@@ -2801,6 +2881,13 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert result ==
                ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "not_implemented", 2);/
+    end
+
+    test "escapes the module name" do
+      result = encode_erlang_function(:"aaa\"bbb\\ccc", :not_implemented, 2, @erlang_js_dir)
+
+      assert result ==
+               ~S'Interpreter.defineNotImplementedErlangFunction("aaa\"bbb\\ccc", "not_implemented", 2);'
     end
   end
 
@@ -4090,7 +4177,7 @@ defmodule Hologram.Compiler.EncoderTest do
     # #PID<0.11.222>
     ir = %IR.PIDType{value: pid("0.11.222")}
 
-    assert encode_ir(ir) == ~s/Type.pid("nonode@nohost", [0, 11, 222])/
+    assert encode_ir(ir) == ~s/Type.pid("nonode@nohost", [11, 222, 0])/
   end
 
   test "pin operator" do
@@ -4103,7 +4190,7 @@ defmodule Hologram.Compiler.EncoderTest do
     # #Port<0.11>
     ir = %IR.PortType{value: port("0.11")}
 
-    assert encode_ir(ir) == ~s/Type.port("nonode@nohost", [0, 11])/
+    assert encode_ir(ir) == ~s/Type.port("nonode@nohost", [11, 0])/
   end
 
   describe "reference" do
@@ -6231,6 +6318,59 @@ defmodule Hologram.Compiler.EncoderTest do
     test "multiple-segment Erlang module alias" do
       assert encode_as_class_name(:aaa_bbb) == "Erlang_Aaa_Bbb"
     end
+
+    test "Erlang module alias with a segment starting with a digit" do
+      assert encode_as_class_name(:aaa1_2bb) == "Erlang_Aaa1_2bb"
+    end
+
+    test "name with a char that isn't valid in a JS identifier" do
+      assert encode_as_class_name(:"my-mod") == "Erlang$my$2d$mod"
+    end
+
+    test "Erlang names with an underscore and with a dot" do
+      assert encode_as_class_name(:a_b) == "Erlang_A_B"
+      assert encode_as_class_name(:"a.b") == "Erlang$a$2e$b"
+    end
+
+    test "Elixir names with an underscore and with a dot" do
+      assert encode_as_class_name(Aaa.Bbb_Ccc) == "Elixir$Aaa$2e$Bbb_Ccc"
+      assert encode_as_class_name(Aaa.Bbb.Ccc) == "Elixir_Aaa_Bbb_Ccc"
+    end
+
+    test "Erlang name with an uppercase letter" do
+      assert encode_as_class_name(:Aaa) == "Erlang$Aaa"
+    end
+
+    test "Erlang names with an empty segment between underscores" do
+      assert encode_as_class_name(:a__b) == "Erlang$a__b"
+      assert encode_as_class_name(:_a) == "Erlang$_a"
+      assert encode_as_class_name(:a_) == "Erlang$a_"
+    end
+
+    test "Erlang name shaped like an Elixir name" do
+      assert encode_as_class_name(:Elixir_Aaa) == "Erlang$Elixir_Aaa"
+    end
+
+    test "Elixir name with a lowercase segment" do
+      assert encode_as_class_name(:"Elixir.aaa") == "Elixir$aaa"
+    end
+
+    test "non-ASCII names" do
+      assert encode_as_class_name(:ßx) == "Erlang$$df$x"
+      assert encode_as_class_name(:"ǆx") == "Erlang$$1c6$x"
+    end
+
+    test "name with a code point outside the Basic Multilingual Plane" do
+      assert encode_as_class_name(:"a😀") == "Erlang$a$1f600$"
+    end
+
+    test "name with a trailing newline" do
+      assert encode_as_class_name(:"aaa\n") == "Erlang$aaa$a$"
+    end
+
+    test "empty name" do
+      assert encode_as_class_name(:"") == "Erlang$"
+    end
   end
 
   describe "encode_as_string/1" do
@@ -6366,11 +6506,25 @@ defmodule Hologram.Compiler.EncoderTest do
     end
 
     test "pid" do
-      assert encode_term!(pid("0.11.222")) == ~s/Type.pid("nonode@nohost", [0, 11, 222])/
+      assert encode_term!(pid("0.11.222")) == ~s/Type.pid("nonode@nohost", [11, 222, 0])/
     end
 
     test "port" do
-      assert encode_term!(port("0.11")) == ~s/Type.port("nonode@nohost", [0, 11])/
+      assert encode_term!(port("0.11")) == ~s/Type.port("nonode@nohost", [11, 0])/
+    end
+
+    test "port with an id a JavaScript Number holds exactly" do
+      port =
+        :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 9_007_199_254_740_991::64, 7::32>>)
+
+      assert encode_term!(port) == ~s/Type.port("a@host", [9007199254740991, 7])/
+    end
+
+    test "port with an id over 2^53" do
+      port =
+        :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 9_007_199_254_740_993::64, 7::32>>)
+
+      assert encode_term!(port) == ~s/Type.port("a@host", [9007199254740993n, 7])/
     end
 
     test "reference" do
@@ -6395,17 +6549,66 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert parse_reference_binary(binary) == {"nonode@nohost", 0, [3, 2, 1]}
     end
-  end
 
-  describe "pid_segments/1" do
-    test "returns the three numbers identifying the PID within its node" do
-      assert pid_segments(pid("0.11.222")) == [0, 11, 222]
+    test "reference of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      reference =
+        :erlang.binary_to_term(
+          <<131, 90, 3::16, 118, byte_size(node)::16, node::binary, 7::32, 1::32, 2::32, 3::32>>
+        )
+
+      binary = :erlang.term_to_binary(reference, minor_version: 2)
+
+      assert parse_reference_binary(binary) == {node, 7, [1, 2, 3]}
     end
   end
 
-  describe "port_segments/1" do
-    test "returns the two numbers identifying the port within its node" do
-      assert port_segments(port("0.11")) == [0, 11]
+  describe "pid_fields/1" do
+    test "local PID" do
+      assert pid_fields(pid("0.11.222")) == [11, 222, 0]
+    end
+
+    test "PID of another node" do
+      pid =
+        :erlang.binary_to_term(<<131, 88, 119, 6, "a@host", 11::32, 222::32, 3_000_000_000::32>>)
+
+      assert pid_fields(pid) == [11, 222, 3_000_000_000]
+    end
+
+    test "PID of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      pid =
+        :erlang.binary_to_term(
+          <<131, 88, 118, byte_size(node)::16, node::binary, 11::32, 222::32, 3::32>>
+        )
+
+      assert pid_fields(pid) == [11, 222, 3]
+    end
+  end
+
+  describe "port_fields/1" do
+    test "local port" do
+      assert port_fields(port("0.11")) == [11, 0]
+    end
+
+    test "port of another node with a 64-bit id" do
+      port =
+        :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5_000_000_000::64, 7::32>>)
+
+      assert port_fields(port) == [5_000_000_000, 7]
+    end
+
+    test "port of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      port =
+        :erlang.binary_to_term(
+          <<131, 120, 118, byte_size(node)::16, node::binary, 11::64, 7::32>>
+        )
+
+      assert port_fields(port) == [11, 7]
     end
   end
 
