@@ -11989,6 +11989,30 @@ describe("Interpreter", () => {
     //   });
     // });
 
+    describe("float and integer literals", () => {
+      // 1 = 1.0
+      it("left integer != right float with the same value", () => {
+        const myFloat = Type.float(1.0);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(myFloat, Type.integer(1), context),
+          "MatchError",
+          buildMatchErrorMsg(myFloat),
+        );
+      });
+
+      // 1.0 = 1
+      it("left float != right integer with the same value", () => {
+        const myInteger = Type.integer(1);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(myInteger, Type.float(1.0), context),
+          "MatchError",
+          buildMatchErrorMsg(myInteger),
+        );
+      });
+    });
+
     // TODO: finish overhaul, remember about Elixir consistency tests
     // describe("float type", () => {
     //   it("left float == right float", () => {
