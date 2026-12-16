@@ -36,7 +36,8 @@ defmodule Hologram.Test.BytecodeRunner do
     Instructions.Collections,
     Instructions.Binaries,
     Instructions.Exceptions,
-    Instructions.Funs
+    Instructions.Funs,
+    Instructions.Records
   ]
 
   @doc """

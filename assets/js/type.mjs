@@ -1058,6 +1058,23 @@ export default class Type {
     });
   }
 
+  // Returns the index of the field with the given name (a JS string) in the definition's
+  // declaration order, or undefined when the definition has no such field.
+  static nativeRecordDefinitionFieldIndex(definition, fieldName) {
+    return definition.indexByName.get(fieldName);
+  }
+
+  // Returns the definition's field names as atom terms in declaration order.
+  // The array is the definition's own storage, so callers must not mutate it.
+  static nativeRecordDefinitionFieldNames(definition) {
+    return definition.fieldNames;
+  }
+
+  // Returns whether the definition is exported, as a JS boolean.
+  static nativeRecordDefinitionIsExported(definition) {
+    return definition.isExported;
+  }
+
   // Returns the record's definition, to build a record with the same one and new values.
   static nativeRecordDefinitionOf(record) {
     return record.recordDefinition;

@@ -715,6 +715,69 @@ export default class Interpreter {
     return Type.cons(head, tail);
   }
 
+  // Builds a native record as a put_record instruction without a source creates it. The module and
+  // name are atom texts (JS strings), fieldNames JS strings and values terms, both in instruction
+  // order. An external create raises {badrecord, {M, N}} when the record isn't registered or isn't
+  // exported. A local one always finds its entry, since a module registers its records before its
+  // functions. Then it raises {badfield, {{M, N}, F}} for the first given field the definition
+  // lacks, then {novalue, {{M, N}, F}} for the first field in declaration order with neither a
+  // given value nor a default. The record shares the entry's definition.
+  // Deps: [:erlang.error/1]
+  static createNativeRecord(module, name, external, fieldNames, values) {
+    const entry = Interpreter.nativeRecordEntry(module, name);
+
+    if (
+      external &&
+      (entry === undefined ||
+        !Type.nativeRecordDefinitionIsExported(entry.definition))
+    ) {
+      Erlang["error/1"](
+        Type.tuple([
+          Type.atom("badrecord"),
+          Type.tuple([Type.atom(module), Type.atom(name)]),
+        ]),
+      );
+    }
+
+    const definition = entry.definition;
+    const recordValues = [...entry.defaults];
+
+    fieldNames.forEach((fieldName, i) => {
+      const index = Type.nativeRecordDefinitionFieldIndex(
+        definition,
+        fieldName,
+      );
+
+      if (index === undefined) {
+        Interpreter.#raiseNativeRecordFieldError(
+          "badfield",
+          Type.atom(module),
+          Type.atom(name),
+          fieldName,
+        );
+      }
+
+      recordValues[index] = values[i];
+    });
+
+    const missingIndex = recordValues.indexOf(undefined);
+
+    if (missingIndex !== -1) {
+      const fieldName = Type.atomToString(
+        Type.nativeRecordDefinitionFieldNames(definition)[missingIndex],
+      );
+
+      Interpreter.#raiseNativeRecordFieldError(
+        "novalue",
+        Type.atom(module),
+        Type.atom(name),
+        fieldName,
+      );
+    }
+
+    return Type.nativeRecord(definition, recordValues);
+  }
+
   // Registers the async version of a ported Erlang function that calls
   // callbacks, which waiting code calls so that a callback awaiting a task is
   // waited for. It's keyed "<fun>@async/<arity>" next to the port, frames name
@@ -1045,6 +1108,40 @@ export default class Interpreter {
     return Interpreter.inspect(structModule);
   }
 
+  // Returns the value of the field (a JS string) in the native record, as a get_record_field
+  // instruction reads it. A null name accepts any record (an anonymous read). A null module checks
+  // only the name (a local read). A given module also checks the module and that the record is
+  // exported (an external read). On failure it raises {badrecord, Record} or
+  // {badfield, {{M, N}, F}} when raise is true, else returns undefined.
+  // Deps: [:erlang.error/1]
+  static getNativeRecordField(record, module, name, fieldName, raise) {
+    if (
+      !Type.isNativeRecord(record) ||
+      (name !== null &&
+        Type.atomToString(Type.nativeRecordName(record)) !== name) ||
+      (module !== null &&
+        (Type.atomToString(Type.nativeRecordModule(record)) !== module ||
+          !Type.nativeRecordIsExported(record)))
+    ) {
+      if (!raise) return undefined;
+
+      Erlang["error/1"](Type.tuple([Type.atom("badrecord"), record]));
+    }
+
+    const value = Type.nativeRecordGet(record, fieldName);
+
+    if (value === undefined && raise) {
+      Interpreter.#raiseNativeRecordFieldError(
+        "badfield",
+        Type.nativeRecordModule(record),
+        Type.nativeRecordName(record),
+        fieldName,
+      );
+    }
+
+    return value;
+  }
+
   // See type ordering spec: https://hexdocs.pm/elixir/main/Kernel.html#module-term-ordering
   static getStructuralComparisonTypeOrder(term) {
     switch (Type.typeOf(term)) {
@@ -1230,6 +1327,27 @@ export default class Interpreter {
 
   static isMatched(left, right, context) {
     return Interpreter.matchOperator(right, left, context, false) !== false;
+  }
+
+  // Returns whether the term is a native record that code in the given module (atom text, or null
+  // for code outside the record's module) may access: an exported record, or one defined in that
+  // module.
+  static isNativeRecordAccessible(term, module) {
+    return (
+      Type.isNativeRecord(term) &&
+      (Type.nativeRecordIsExported(term) ||
+        (module !== null &&
+          Type.atomToString(Type.nativeRecordModule(term)) === module))
+    );
+  }
+
+  // Returns whether the term is a native record with the given module and name (atom texts).
+  static isNativeRecordOf(term, module, name) {
+    return (
+      Type.isNativeRecord(term) &&
+      Type.atomToString(Type.nativeRecordModule(term)) === module &&
+      Type.atomToString(Type.nativeRecordName(term)) === name
+    );
   }
 
   static isStrictlyEqual(left, right) {
@@ -2138,6 +2256,40 @@ export default class Interpreter {
         await afterBlock(Interpreter.cloneContext(context));
       }
     }
+  }
+
+  // Returns a copy of the native record with the given fields set, as a put_record instruction with
+  // a source updates it. fieldNames are JS strings and values terms, both in instruction order. The
+  // copy keeps the record's definition. A non-record raises {badrecord, Record}, a field the
+  // definition lacks {badfield, {{M, N}, F}}, the first such field in instruction order.
+  // Deps: [:erlang.error/1]
+  static updateNativeRecord(record, fieldNames, values) {
+    if (!Type.isNativeRecord(record)) {
+      Erlang["error/1"](Type.tuple([Type.atom("badrecord"), record]));
+    }
+
+    const definition = Type.nativeRecordDefinitionOf(record);
+    const recordValues = [...Type.nativeRecordValues(record)];
+
+    fieldNames.forEach((fieldName, i) => {
+      const index = Type.nativeRecordDefinitionFieldIndex(
+        definition,
+        fieldName,
+      );
+
+      if (index === undefined) {
+        Interpreter.#raiseNativeRecordFieldError(
+          "badfield",
+          Type.nativeRecordModule(record),
+          Type.nativeRecordName(record),
+          fieldName,
+        );
+      }
+
+      recordValues[index] = values[i];
+    });
+
+    return Type.nativeRecord(definition, recordValues);
   }
 
   static updateVarsToMatchedValues(context) {
@@ -4124,6 +4276,18 @@ export default class Interpreter {
     }
 
     throw error;
+  }
+
+  // Raises {Tag, {{M, N}, F}}, where Tag is badfield or novalue, from the record's module and name
+  // (atom terms) and the field name (atom text).
+  // Deps: [:erlang.error/1]
+  static #raiseNativeRecordFieldError(tag, module, name, fieldName) {
+    Erlang["error/1"](
+      Type.tuple([
+        Type.atom(tag),
+        Type.tuple([Type.tuple([module, name]), Type.atom(fieldName)]),
+      ]),
+    );
   }
 
   // Runs the raise and puts the given line on the raising frame of the error
