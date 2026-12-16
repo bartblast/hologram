@@ -185,11 +185,13 @@ defmodule Hologram.Compiler.Encoder do
     clause_context = %{context | arity: arity, async?: async?, copy?: async?, function: function}
     sets_context = %{clause_context | literal_sets?: true}
 
+    module_name_js = encode_as_string(module_name, true)
+
     try do
       clauses_js = encode_as_array(clauses, sets_context)
 
       function_js =
-        ~s/Interpreter.defineElixirFunction("#{module_name}", "#{function}", #{arity}, "#{visibility}", #{clauses_js});/
+        ~s/Interpreter.defineElixirFunction(#{module_name_js}, "#{function}", #{arity}, "#{visibility}", #{clauses_js});/
 
       plain_js = declare_literal_sets(function_js, clause_context)
 
@@ -202,7 +204,7 @@ defmodule Hologram.Compiler.Encoder do
           declare_literal_sets(
             function_js <>
               "\n" <>
-              ~s/Interpreter.defineElixirFunctionCopy("#{module_name}", "#{function}", #{arity}, "#{visibility}", #{copy_clauses_js});/,
+              ~s/Interpreter.defineElixirFunctionCopy(#{module_name_js}, "#{function}", #{arity}, "#{visibility}", #{copy_clauses_js});/,
             clause_context
           )
         end
@@ -245,7 +247,7 @@ defmodule Hologram.Compiler.Encoder do
     with_literal_sets(%{context | async?: false}, fn sets_context ->
       heads_js = encode_as_array(clauses, sets_context, &encode_clause_head/2)
 
-      ~s/Interpreter.defineFunctionClauseHeads("#{module_name}", "#{function}", #{arity}, "#{visibility}", #{heads_js});/
+      ~s/Interpreter.defineFunctionClauseHeads(#{encode_as_string(module_name, true)}, "#{function}", #{arity}, "#{visibility}", #{heads_js});/
     end)
   end
 
@@ -271,7 +273,7 @@ defmodule Hologram.Compiler.Encoder do
       js_code ->
         normalized_js_code = StringUtils.normalize_newlines(js_code)
 
-        ~s/Interpreter.defineAsyncErlangFunction("#{module}", "#{function}", #{arity}, #{normalized_js_code});/
+        ~s/Interpreter.defineAsyncErlangFunction(#{encode_as_string(module, true)}, "#{function}", #{arity}, #{normalized_js_code});/
     end
   end
 
@@ -296,9 +298,9 @@ defmodule Hologram.Compiler.Encoder do
     if js_code do
       normalized_js_code = StringUtils.normalize_newlines(js_code)
 
-      ~s/Interpreter.defineErlangFunction("#{module}", "#{function}", #{arity}, #{normalized_js_code});/
+      ~s/Interpreter.defineErlangFunction(#{encode_as_string(module, true)}, "#{function}", #{arity}, #{normalized_js_code});/
     else
-      ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "#{function}", #{arity});/
+      ~s/Interpreter.defineNotImplementedErlangFunction(#{encode_as_string(module, true)}, "#{function}", #{arity});/
     end
   end
 
@@ -884,7 +886,7 @@ defmodule Hologram.Compiler.Encoder do
         |> Enum.map(fn module -> {module, encode_module_metadata(module, module_metadata)} end)
         |> Enum.reject(fn {_module, metadata} -> metadata == "{}" end)
         |> Enum.map_join(", ", fn {module, metadata} ->
-          ~s/"#{Reflection.module_name(module)}": #{metadata}/
+          "#{encode_as_string(Reflection.module_name(module), true)}: #{metadata}"
         end)
       else
         ""
@@ -1593,7 +1595,8 @@ defmodule Hologram.Compiler.Encoder do
       if code_point in ?a..?z or code_point in ?A..?Z or code_point in ?0..?9 or code_point == ?_ do
         <<code_point>>
       else
-        "$" <> (code_point |> Integer.to_string(16) |> String.downcase()) <> "$"
+        hex = Integer.to_string(code_point, 16)
+        "$" <> String.downcase(hex) <> "$"
       end
     end
   end

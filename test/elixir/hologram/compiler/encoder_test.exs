@@ -2125,6 +2125,30 @@ defmodule Hologram.Compiler.EncoderTest do
       ]
     end
 
+    test "escapes a backslash in the module name", %{clauses: clauses} do
+      result =
+        encode_elixir_function(~S"Aaa\Bbb", :fun_2, 1, :private, clauses, %Context{
+          module: Aaa.Bbb
+        })
+
+      assert String.starts_with?(
+               result,
+               ~S'Interpreter.defineElixirFunction("Aaa\\Bbb", "fun_2", 1, "private", '
+             )
+    end
+
+    test "escapes a quote in the module name", %{clauses: clauses} do
+      result =
+        encode_elixir_function(~S'Aaa"Bbb', :fun_2, 1, :private, clauses, %Context{
+          module: Aaa.Bbb
+        })
+
+      assert String.starts_with?(
+               result,
+               ~S'Interpreter.defineElixirFunction("Aaa\"Bbb", "fun_2", 1, "private", '
+             )
+    end
+
     test "sync", %{clauses: clauses} do
       context = %Context{module: Aaa.Bbb}
 
@@ -2574,6 +2598,15 @@ defmodule Hologram.Compiler.EncoderTest do
                ~s/ERTS.registerModuleMetadata({"Aaa.Bbb": {file: "x.ex"}});/
     end
 
+    test "escapes the module name" do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      module_metadata = %{:"Elixir.Aaa\"Bbb\\Ccc" => %{app: nil, file: "x.ex"}}
+
+      assert encode_module_metadata_registration([:"Elixir.Aaa\"Bbb\\Ccc"], module_metadata) ==
+               ~S'ERTS.registerModuleMetadata({"Aaa\"Bbb\\Ccc": {file: "x.ex"}});'
+    end
+
     test "registers nothing when client stacktraces are disabled, whatever the map holds" do
       Application.put_env(:hologram, :client_stacktraces, false)
 
@@ -2647,6 +2680,26 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert encode_elixir_function_versions("Aaa.Bbb", :fun_1, 1, :public, clauses, context) ==
                {encode_elixir_function("Aaa.Bbb", :fun_1, 1, :public, clauses, context), nil}
+    end
+
+    test "escapes the module name in the copy", %{clauses: clauses} do
+      copy_context = %Context{
+        module: Aaa.Bbb,
+        async_copy_mfas: MapSet.new([{Aaa.Bbb, :fun_1, 1}])
+      }
+
+      {_plain_js, with_copy_js} =
+        encode_elixir_function_versions(
+          ~S'Aaa"Bbb\Ccc',
+          :fun_1,
+          1,
+          :public,
+          clauses,
+          copy_context
+        )
+
+      assert with_copy_js =~
+               ~S'Interpreter.defineElixirFunctionCopy("Aaa\"Bbb\\Ccc", "fun_1", 1, "public", '
     end
   end
 
@@ -2731,6 +2784,33 @@ defmodule Hologram.Compiler.EncoderTest do
       assert result ==
                ~s/Interpreter.defineFunctionClauseHeads("Aaa.Bbb", "my_fun", 1, "public", [{params: (context) => [Type.variablePattern("x")], guards: []}]);/
     end
+
+    test "escapes the module name" do
+      Application.put_env(:hologram, :client_stacktraces, false)
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+
+      # (x) do
+      #  :expr_1
+      clause = %IR.FunctionClause{
+        params: [%IR.Variable{name: :x}],
+        guards: [],
+        body: %IR.Block{expressions: [%IR.AtomType{value: :expr_1}]},
+        blame: %{params: ["x"], guards: []}
+      }
+
+      result =
+        encode_elixir_function_clause_heads(
+          ~S'Aaa"Bbb\Ccc',
+          :my_fun,
+          1,
+          :public,
+          [clause],
+          %Context{module: Aaa.Bbb}
+        )
+
+      assert result ==
+               ~S'Interpreter.defineFunctionClauseHeads("Aaa\"Bbb\\Ccc", "my_fun", 1, "public", [{params: (context) => [Type.variablePattern("x")], guards: []}]);'
+    end
   end
 
   describe "encode_async_erlang_function/4" do
@@ -2792,6 +2872,13 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert result ==
                ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "not_implemented", 2);/
+    end
+
+    test "escapes the module name" do
+      result = encode_erlang_function(:"aaa\"bbb\\ccc", :not_implemented, 2, @erlang_js_dir)
+
+      assert result ==
+               ~S'Interpreter.defineNotImplementedErlangFunction("aaa\"bbb\\ccc", "not_implemented", 2);'
     end
   end
 
