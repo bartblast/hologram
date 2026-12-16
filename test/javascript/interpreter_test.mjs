@@ -8820,6 +8820,88 @@ describe("Interpreter", () => {
         assert.isFalse(result);
       });
 
+      describe("pinned value the BEAM can't build into the segment", () => {
+        const matchPinned = (right, segmentValue, opts) =>
+          Interpreter.matchOperator(
+            right,
+            Type.bitstringPattern([Type.bitstringSegment(segmentValue, opts)]),
+            context,
+            false,
+          );
+
+        // x = 1.5; <<^x::integer>>, matched against <<1>> without raising
+        it("float value in an integer segment", () => {
+          const result = matchPinned(
+            Bitstring.fromBytes([1]),
+            Type.float(1.5),
+            {
+              type: "integer",
+            },
+          );
+
+          assert.isFalse(result);
+        });
+
+        // x = "abc"; <<^x::float>>, matched against <<0::64>> without raising
+        it("binary value in a float segment", () => {
+          const result = matchPinned(
+            Bitstring.fromBytes([0, 0, 0, 0, 0, 0, 0, 0]),
+            Type.bitstring("abc"),
+            {type: "float"},
+          );
+
+          assert.isFalse(result);
+        });
+
+        // x = :a; <<^x::utf8>>, matched against "a" without raising
+        it("atom value in a utf8 segment", () => {
+          const result = matchPinned(Type.bitstring("a"), Type.atom("a"), {
+            type: "utf8",
+          });
+
+          assert.isFalse(result);
+        });
+
+        // x = 2 ** 1100; <<^x::float>>, matched against <<0::64>> without raising
+        it("integer too big for a double in a float segment", () => {
+          const result = matchPinned(
+            Bitstring.fromBytes([0, 0, 0, 0, 0, 0, 0, 0]),
+            Type.integer(2n ** 1100n),
+            {type: "float"},
+          );
+
+          assert.isFalse(result);
+        });
+
+        // n = -1; <<^x::integer-size(^n)>> with x = 1, matched against <<1>> without raising
+        it("negative size", () => {
+          const result = matchPinned(
+            Bitstring.fromBytes([1]),
+            Type.integer(1),
+            {
+              type: "integer",
+              size: Type.integer(-1),
+            },
+          );
+
+          assert.isFalse(result);
+        });
+
+        // n = 2 ** 60; <<^x::integer-size(^n)>> with x = 1, matched against <<1>> without raising
+        it("size too large to build", () => {
+          const result = matchPinned(
+            Bitstring.fromBytes([1]),
+            Type.integer(1),
+            {
+              type: "integer",
+              size: Type.integer(2n ** 60n),
+            },
+          );
+
+          assert.isFalse(result);
+        });
+      });
+
       // <<3, y::integer>> = <<1, 2>>
       it("first segment in left multi-segment bitstring doesn't match", () => {
         assertBoxedError(

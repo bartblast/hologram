@@ -3189,6 +3189,12 @@ export default class Interpreter {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns
       } else {
+        // A pinned value the BEAM can't build into the segment, like a float in an integer
+        // segment, fails the match on the BEAM instead of raising.
+        if (Bitstring.findSegmentFailure(segment) !== null) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
+
         const segmentBitstring = Bitstring.fromSegments([segment]);
 
         if (!Interpreter.isStrictlyEqual(segmentBitstring, chunk)) {

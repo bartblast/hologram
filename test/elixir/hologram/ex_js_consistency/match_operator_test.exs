@@ -132,6 +132,50 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
       refute match?({x, <<x::float>>}, wrap_term({+0.0, <<-0.0::float>>}))
     end
 
+    # x = 1.5; <<^x::integer>>, matched against <<1>> without raising
+    test "pinned value the BEAM can't build into the segment, float value in an integer segment" do
+      x = wrap_term(1.5)
+
+      refute match?(<<^x::integer>>, wrap_term(<<1>>))
+    end
+
+    # x = "abc"; <<^x::float>>, matched against <<0::64>> without raising
+    test "pinned value the BEAM can't build into the segment, binary value in a float segment" do
+      x = wrap_term("abc")
+
+      refute match?(<<^x::float>>, wrap_term(<<0::64>>))
+    end
+
+    # x = :a; <<^x::utf8>>, matched against "a" without raising
+    test "pinned value the BEAM can't build into the segment, atom value in a utf8 segment" do
+      x = wrap_term(:a)
+
+      refute match?(<<^x::utf8>>, wrap_term("a"))
+    end
+
+    # x = 2 ** 1100; <<^x::float>>, matched against <<0::64>> without raising
+    test "pinned value the BEAM can't build into the segment, integer too big for a double in a float segment" do
+      x = wrap_term(2 ** 1100)
+
+      refute match?(<<^x::float>>, wrap_term(<<0::64>>))
+    end
+
+    # n = -1; <<^x::integer-size(^n)>> with x = 1, matched against <<1>> without raising
+    test "pinned value the BEAM can't build into the segment, negative size" do
+      x = wrap_term(1)
+      n = wrap_term(-1)
+
+      refute match?(<<^x::integer-size(^n)>>, wrap_term(<<1>>))
+    end
+
+    # n = 2 ** 60; <<^x::integer-size(^n)>> with x = 1, matched against <<1>> without raising
+    test "pinned value the BEAM can't build into the segment, size too large to build" do
+      x = wrap_term(1)
+      n = wrap_term(2 ** 60)
+
+      refute match?(<<^x::integer-size(^n)>>, wrap_term(<<1>>))
+    end
+
     # <<3, y::integer>> = <<1, 2>>
     test "first segment in left multi-segment bitstring doesn't match" do
       assert_error MatchError, build_match_error_msg(<<1, 2>>), fn ->
