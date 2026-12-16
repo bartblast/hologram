@@ -309,6 +309,19 @@ const Erlang = {
   // End abs/1
   // Deps: []
 
+  // Start and/2
+  "and/2": (left, right) => {
+    if (!Type.isBoolean(left) || !Type.isBoolean(right)) {
+      Interpreter.raiseBifError("badarg", "erlang", "and", [left, right]);
+    }
+
+    return Type.boolean(
+      Type.atomToString(left) == "true" && Type.atomToString(right) == "true",
+    );
+  },
+  // End and/2
+  // Deps: []
+
   // Start append_element/2
   "append_element/2": (tuple, term) => {
     if (!Type.isTuple(tuple)) {
@@ -3083,6 +3096,19 @@ const Erlang = {
     return Type.boolean(Type.atomToString(term) == "true" ? false : true);
   },
   // End not/1
+  // Deps: []
+
+  // Start or/2
+  "or/2": (left, right) => {
+    if (!Type.isBoolean(left) || !Type.isBoolean(right)) {
+      Interpreter.raiseBifError("badarg", "erlang", "or", [left, right]);
+    }
+
+    return Type.boolean(
+      Type.atomToString(left) == "true" || Type.atomToString(right) == "true",
+    );
+  },
+  // End or/2
   // Deps: []
 
   // Start pid_to_list/1

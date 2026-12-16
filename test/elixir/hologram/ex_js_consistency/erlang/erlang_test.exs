@@ -1836,6 +1836,49 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "and/2" do
+    test "true and true" do
+      assert apply(:erlang, :and, wrap_term([true, true])) == true
+    end
+
+    test "true and false" do
+      assert apply(:erlang, :and, wrap_term([true, false])) == false
+    end
+
+    test "false and true" do
+      assert apply(:erlang, :and, wrap_term([false, true])) == false
+    end
+
+    test "false and false" do
+      assert apply(:erlang, :and, wrap_term([false, false])) == false
+    end
+
+    test "raises ArgumentError if the first argument is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :and, [:abc, true]}
+    end
+
+    test "raises ArgumentError if the second argument is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :and, [true, :abc]}
+    end
+
+    test "raises ArgumentError if the first argument decides the result but the second is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :and, [false, 1]}
+    end
+
+    test "error frame carries args and error_info" do
+      module = wrap_term(:erlang)
+
+      top_frame =
+        try do
+          module.and(1, true)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :and, [1, true], @erts_info}
+    end
+  end
+
   describe "append_element/2" do
     test "appends an element to an empty tuple" do
       assert :erlang.append_element({}, 1) == {1}
@@ -7305,6 +7348,49 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :not, [1], @erts_info}
+    end
+  end
+
+  describe "or/2" do
+    test "true or true" do
+      assert apply(:erlang, :or, wrap_term([true, true])) == true
+    end
+
+    test "true or false" do
+      assert apply(:erlang, :or, wrap_term([true, false])) == true
+    end
+
+    test "false or true" do
+      assert apply(:erlang, :or, wrap_term([false, true])) == true
+    end
+
+    test "false or false" do
+      assert apply(:erlang, :or, wrap_term([false, false])) == false
+    end
+
+    test "raises ArgumentError if the first argument is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :or, [:abc, true]}
+    end
+
+    test "raises ArgumentError if the second argument is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :or, [true, :abc]}
+    end
+
+    test "raises ArgumentError if the first argument decides the result but the second is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :or, [true, 1]}
+    end
+
+    test "error frame carries args and error_info" do
+      module = wrap_term(:erlang)
+
+      top_frame =
+        try do
+          module.or(1, true)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :or, [1, true], @erts_info}
     end
   end
 

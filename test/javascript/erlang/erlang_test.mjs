@@ -2150,6 +2150,64 @@ describe("Erlang", () => {
     });
   });
 
+  describe("and/2", () => {
+    const andFun = Erlang["and/2"];
+
+    it("true and true", () => {
+      assertBoxedTrue(andFun(Type.boolean(true), Type.boolean(true)));
+    });
+
+    it("true and false", () => {
+      assertBoxedFalse(andFun(Type.boolean(true), Type.boolean(false)));
+    });
+
+    it("false and true", () => {
+      assertBoxedFalse(andFun(Type.boolean(false), Type.boolean(true)));
+    });
+
+    it("false and false", () => {
+      assertBoxedFalse(andFun(Type.boolean(false), Type.boolean(false)));
+    });
+
+    it("raises ArgumentError if the first argument is not a boolean", () => {
+      assertBoxedError(
+        () => andFun(atomAbc, Type.boolean(true)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not a boolean", () => {
+      assertBoxedError(
+        () => andFun(Type.boolean(true), atomAbc),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the first argument decides the result but the second is not a boolean", () => {
+      assertBoxedError(
+        () => andFun(Type.boolean(false), Type.integer(1)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        andFun(Type.integer(1), Type.boolean(true));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("and", Type.list([Type.integer(1), Type.boolean(true)])),
+      ]);
+    });
+  });
+
   describe("append_element/2", () => {
     const append_element = Erlang["append_element/2"];
 
@@ -12238,6 +12296,64 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("not", Type.list([Type.integer(1)])),
+      ]);
+    });
+  });
+
+  describe("or/2", () => {
+    const orFun = Erlang["or/2"];
+
+    it("true or true", () => {
+      assertBoxedTrue(orFun(Type.boolean(true), Type.boolean(true)));
+    });
+
+    it("true or false", () => {
+      assertBoxedTrue(orFun(Type.boolean(true), Type.boolean(false)));
+    });
+
+    it("false or true", () => {
+      assertBoxedTrue(orFun(Type.boolean(false), Type.boolean(true)));
+    });
+
+    it("false or false", () => {
+      assertBoxedFalse(orFun(Type.boolean(false), Type.boolean(false)));
+    });
+
+    it("raises ArgumentError if the first argument is not a boolean", () => {
+      assertBoxedError(
+        () => orFun(atomAbc, Type.boolean(true)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not a boolean", () => {
+      assertBoxedError(
+        () => orFun(Type.boolean(true), atomAbc),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the first argument decides the result but the second is not a boolean", () => {
+      assertBoxedError(
+        () => orFun(Type.boolean(true), Type.integer(1)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        orFun(Type.integer(1), Type.boolean(true));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("or", Type.list([Type.integer(1), Type.boolean(true)])),
       ]);
     });
   });
