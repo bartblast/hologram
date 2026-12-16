@@ -370,6 +370,150 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
                    fn -> compile([instruction], 2) end
     end
 
+    test "bs_get_integer2 with a register size and a local fail label" do
+      body = [
+        {:test, :bs_get_integer2, {:f, 3}, 2,
+         [{:tr, {:x, 1}, :any}, {:x, 0}, 1, {:field_flags, []}], {:x, 2}}
+      ]
+
+      assert compile(body, 2) =~
+               "\n{const n = Bitstring.matchSize(x1, x0, 1); " <>
+                 "const v = n < 0 ? null : Bitstring.matchIntegerChecked(x1, n, false, false); " <>
+                 "if (v === null) {label = 3; continue body;} x2 = v;}\n"
+    end
+
+    test "bs_get_integer2 with a literal size and signed, little and native flags" do
+      js =
+        compile(
+          [
+            {:test, :bs_get_integer2, {:f, 3}, 2,
+             [{:x, 1}, {:integer, 16}, 1, {:field_flags, [:little, :signed]}], {:x, 2}},
+            {:test, :bs_get_integer2, {:f, 3}, 2,
+             [{:x, 1}, {:x, 0}, 8, {:field_flags, [:native]}], {:x, 2}}
+          ],
+          2
+        )
+
+      assert js =~ "\nconst c0 = Type.integer(16n);\n"
+
+      assert js =~
+               "\n{const n = Bitstring.matchSize(x1, c0, 1); " <>
+                 "const v = n < 0 ? null : Bitstring.matchIntegerChecked(x1, n, true, true); " <>
+                 "if (v === null) {label = 3; continue body;} x2 = v;}\n" <>
+                 "{const n = Bitstring.matchSize(x1, x0, 8); " <>
+                 "const v = n < 0 ? null : Bitstring.matchIntegerChecked(x1, n, false, true); " <>
+                 "if (v === null) {label = 3; continue body;} x2 = v;}\n"
+    end
+
+    test "bs_get_integer2 failing to the func_info label with Dst in the size register" do
+      body = [
+        {:test, :bs_get_integer2, {:f, 1}, 2, [{:x, 1}, {:x, 0}, 1, {:field_flags, []}], {:x, 0}}
+      ]
+
+      assert compile(body, 2) =~
+               "\n{const n = Bitstring.matchSize(x1, x0, 1); " <>
+                 "const v = n < 0 ? null : Bitstring.matchIntegerChecked(x1, n, false, false); " <>
+                 ~s/if (v === null) return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null); / <>
+                 "x0 = v;}\n"
+    end
+
+    test "bs_get_binary2 with a register size and a literal size" do
+      js =
+        compile(
+          [
+            {:test, :bs_get_binary2, {:f, 3}, 2,
+             [{:tr, {:x, 1}, :any}, {:x, 0}, 3, {:field_flags, []}], {:x, 2}},
+            {:test, :bs_get_binary2, {:f, 3}, 2, [{:x, 1}, {:integer, 2}, 8, {:field_flags, []}],
+             {:x, 2}}
+          ],
+          2
+        )
+
+      assert js =~ "\nconst c0 = Type.integer(2n);\n"
+
+      assert js =~
+               "\n{const n = Bitstring.matchSize(x1, x0, 3); " <>
+                 "if (n < 0) {label = 3; continue body;} x2 = Bitstring.matchBitstring(x1, n);}\n" <>
+                 "{const n = Bitstring.matchSize(x1, c0, 8); " <>
+                 "if (n < 0) {label = 3; continue body;} x2 = Bitstring.matchBitstring(x1, n);}\n"
+    end
+
+    test "bs_get_binary2 failing to the func_info label with Dst in the size register" do
+      body = [
+        {:test, :bs_get_binary2, {:f, 1}, 2, [{:x, 1}, {:x, 0}, 8, {:field_flags, []}], {:x, 0}}
+      ]
+
+      assert compile(body, 2) =~
+               "\n{const n = Bitstring.matchSize(x1, x0, 8); " <>
+                 ~s/if (n < 0) return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null); / <>
+                 "x0 = Bitstring.matchBitstring(x1, n);}\n"
+    end
+
+    test "bs_get_binary2 with size all" do
+      body = [
+        {:test, :bs_get_binary2, {:f, 3}, 2, [{:x, 1}, {:atom, :all}, 8, {:field_flags, []}],
+         {:x, 0}}
+      ]
+
+      assert compile(body, 2) =~
+               "\n{const n = x1.bitCount - x1.offset; " <>
+                 "if (n % 8 !== 0) {label = 3; continue body;} " <>
+                 "x0 = Bitstring.matchBitstring(x1, n);}\n"
+    end
+
+    test "bs_skip_bits2 with a register size and a literal size" do
+      js =
+        compile(
+          [
+            {:test, :bs_skip_bits2, {:f, 3},
+             [{:tr, {:x, 1}, :any}, {:x, 0}, 4, {:field_flags, []}]},
+            {:test, :bs_skip_bits2, {:f, 3}, [{:x, 1}, {:integer, 5}, 1, {:field_flags, []}]}
+          ],
+          2
+        )
+
+      assert js =~ "\nconst c0 = Type.integer(5n);\n"
+
+      assert js =~
+               "\n{const n = Bitstring.matchSize(x1, x0, 4); " <>
+                 "if (n < 0) {label = 3; continue body;} x1.offset += n;}\n" <>
+                 "{const n = Bitstring.matchSize(x1, c0, 1); " <>
+                 "if (n < 0) {label = 3; continue body;} x1.offset += n;}\n"
+    end
+
+    test "bs_skip_bits2 failing to the func_info label" do
+      body = [{:test, :bs_skip_bits2, {:f, 1}, [{:x, 1}, {:x, 0}, 1, {:field_flags, []}]}]
+
+      assert compile(body, 2) =~
+               "\n{const n = Bitstring.matchSize(x1, x0, 1); " <>
+                 ~s/if (n < 0) return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null); / <>
+                 "x1.offset += n;}\n"
+    end
+
+    test "bs_skip_bits2 with size all" do
+      body = [{:test, :bs_skip_bits2, {:f, 3}, [{:x, 1}, {:atom, :all}, 8, {:field_flags, []}]}]
+
+      assert compile(body, 2) =~
+               "\nif ((x1.bitCount - x1.offset) % 8 !== 0) {label = 3; continue body;} " <>
+                 "x1.offset = x1.bitCount;\n"
+    end
+
+    test "variable-size gets and skips without a fail label raise CompileError" do
+      flags = {:field_flags, []}
+
+      for instruction <- [
+            {:test, :bs_get_integer2, {:f, 0}, 2, [{:x, 1}, {:x, 0}, 1, flags], {:x, 2}},
+            {:test, :bs_get_binary2, {:f, 0}, 2, [{:x, 1}, {:x, 0}, 8, flags], {:x, 2}},
+            {:test, :bs_get_binary2, {:f, 0}, 2, [{:x, 1}, {:atom, :all}, 8, flags], {:x, 2}},
+            {:test, :bs_skip_bits2, {:f, 0}, [{:x, 1}, {:x, 0}, 1, flags]},
+            {:test, :bs_skip_bits2, {:f, 0}, [{:x, 1}, {:atom, :all}, 1, flags]}
+          ] do
+        assert_raise Hologram.CompileError,
+                     "the bytecode compiler can't compile #{inspect(instruction)}, in :m.f/2",
+                     fn -> compile([instruction], 2) end
+      end
+    end
+
     test "byte_size and bit_size give a match context's remaining size" do
       for {name, method} <- [byte_size: "matchContextByteSize", bit_size: "matchContextBitSize"] do
         js =
@@ -717,6 +861,223 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
             do: {name, [arg]}
 
       assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "variable-size integer matches", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_get_integer).
+      -export([f/2, l/2, u/2, lu/2, big/2]).
+      f(N, B) -> case B of <<X:N, R/bits>> -> {X, R}; _ -> no end.
+      l(N, B) -> case B of <<X:N/little-signed, R/bits>> -> {X, R}; _ -> no end.
+      u(N, B) -> case B of <<_:3, X:N, R/bits>> -> {X, R}; _ -> no end.
+      lu(N, B) -> case B of <<_:3, X:N/little-signed, R/bits>> -> {X, R}; _ -> no end.
+      big(N, B) -> case B of <<X:N, _/bits>> when X > 100 -> big; _ -> {N, B} end.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [{:test, :bs_get_integer2}])
+
+      data = <<0xA5, 0x3C, 0xF0, 0x0F, 0x81, 0x7E, 0xC3, 0x5A, 0x99, 0x66, 0xFF, 0x01, 0x80, 7>>
+
+      assert_runs_like_beam(
+        source,
+        [
+          {:f, [0, data]},
+          {:f, [7, data]},
+          {:f, [33, data]},
+          {:f, [100, data]},
+          {:f, [112, data]},
+          {:f, [113, data]},
+          {:f, [-1, data]},
+          {:f, [:a, data]},
+          {:f, [1 <<< 70, data]},
+          {:f, [8, :a]},
+          {:l, [12, data]},
+          {:l, [72, data]},
+          {:l, [8, <<0xFF, 1::3>>]},
+          {:u, [9, data]},
+          {:u, [70, data]},
+          {:u, [110, data]},
+          {:lu, [12, data]},
+          {:lu, [75, data]},
+          {:lu, [110, data]},
+          {:big, [8, <<200, 1>>]},
+          {:big, [8, <<5, 1>>]},
+          {:big, [9, <<5>>]}
+        ],
+        tmp_dir
+      )
+    end
+
+    # The BEAM's integers hold magnitudes below 2^4194240, so a read of more bits than that fails
+    # unless every extra bit is the fill bit: 0, or the sign bit when signed. Big-endian puts the
+    # extra bits first, little-endian last. X rem 1000000007 keeps the results small.
+    test "variable-size integers past the BEAM's integer limit", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_get_integer_limit).
+      -export([b/2, bs/2, l/2, ls/2, u/2, ul/2]).
+      b(N, B) -> case B of <<X:N, R/bits>> -> {X rem 1000000007, R}; _ -> no end.
+      bs(N, B) -> case B of <<X:N/signed, R/bits>> -> {X rem 1000000007, R}; _ -> no end.
+      l(N, B) -> case B of <<X:N/little, R/bits>> -> {X rem 1000000007, R}; _ -> no end.
+      ls(N, B) -> case B of <<X:N/little-signed, R/bits>> -> {X rem 1000000007, R}; _ -> no end.
+      u(N, B) -> case B of <<_:3, X:N/signed, R/bits>> -> {X rem 1000000007, R}; _ -> no end.
+      ul(N, B) -> case B of <<_:3, X:N/little-signed, R/bits>> -> {X rem 1000000007, R}; _ -> no end.
+      """
+
+      limit = 4_194_240
+      n = 4_800_003
+      extra = n - limit
+
+      zeros = <<0::size(n)>>
+      ones = <<-1::size(n)>>
+
+      calls =
+        for(
+          name <- [:b, :bs, :l, :ls],
+          size <- [limit + 1, n, 5_000_000],
+          do: {name, [size, <<0::size(size)>>]}
+        ) ++
+          for(name <- [:b, :bs, :l, :ls], do: {name, [n, ones]}) ++
+          for(name <- [:b, :bs, :l, :ls], do: {name, [n, <<zeros::bits, 5::5>>]}) ++
+          [
+            {:b, [limit, ones]},
+            {:b, [n, <<1::1, 0::size(n - 1)>>]},
+            {:b, [n, <<0::size(n - 8), 5>>]},
+            {:b, [n, <<0::size(extra), -1::size(limit)>>]},
+            {:bs, [n, <<1::1, 0::size(n - 1)>>]},
+            {:bs, [n, <<0::1, 1::1, 0::size(n - 2)>>]},
+            {:bs, [n, <<-1::size(n - 8), 0xFB>>]},
+            {:bs, [n, <<-1::size(extra), 0::size(limit)>>]},
+            {:bs, [n, <<-1::size(extra), 0::size(limit - 1), 1::1>>]},
+            {:bs, [n, <<-1::size(n - 1), 0::1>>]},
+            {:l, [n, <<0::size(n - 1), 1::1>>]},
+            {:l, [n, <<5, 0::size(n - 8)>>]},
+            {:ls, [n, <<0::size(n - 1), 1::1>>]},
+            {:ls, [n, <<-1::size(n - 1), 0::1>>]},
+            {:ls, [n, <<0xFB, -1::size(n - 8)>>]},
+            {:ls, [n, <<0x05, -1::size(n - 8)>>]},
+            {:ls, [n, <<0::size(limit), -1::size(extra)>>]},
+            {:u, [n, <<0::3, ones::bits, 1::2>>]},
+            {:u, [n, <<0::3, 1::1, 0::size(n - 1)>>]},
+            {:ul, [n, <<0::3, 0xFB, -1::size(n - 8), 1::2>>]},
+            {:ul, [n, <<0::3, 0::size(n - 1), 1::1>>]}
+          ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "variable-size binary and skip matches", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_get_binary).
+      -export([b/2, b3/2, s/2, s4/2, g/1, w/1, t/1, wt/1]).
+      b(N, B) -> case B of <<X:N/binary, R/bits>> -> {X, R}; _ -> no end.
+      b3(N, B) -> case B of <<X:N/binary-unit:3, R/bits>> -> {X, R}; _ -> no end.
+      s(N, B) -> case B of <<_:N, R/bits>> -> R; _ -> no end.
+      s4(N, B) -> case B of <<_:N/unit:4, R/bits>> -> R; _ -> no end.
+      g([<<N:8, X:N/binary, R/bits>> | _]) -> {X, R}.
+      w(B) -> try g(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      t(<<N:8, X:N, R:N/binary>>) -> {X, R}.
+      wt(B) -> try t(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      """
+
+      binary = compile_erlang(source)
+
+      assert_keys(binary, [
+        {:test, :bs_get_integer2},
+        {:test, :bs_get_binary2},
+        {:test, :bs_skip_bits2}
+      ])
+
+      data = <<1, 2, 3, 4, 5::3>>
+
+      assert_runs_like_beam(
+        source,
+        [
+          {:b, [0, data]},
+          {:b, [2, data]},
+          {:b, [4, data]},
+          {:b, [5, data]},
+          {:b, [-1, data]},
+          {:b, [:a, data]},
+          {:b, [1 <<< 70, data]},
+          {:b, [1, :a]},
+          {:b3, [3, data]},
+          {:b3, [11, data]},
+          {:b3, [12, data]},
+          {:s, [0, data]},
+          {:s, [13, data]},
+          {:s, [35, data]},
+          {:s, [36, data]},
+          {:s, [-1, data]},
+          {:s, [:a, data]},
+          {:s4, [3, data]},
+          {:s4, [8, data]},
+          {:s4, [9, data]},
+          {:g, [[<<2, 7, 8, 9>>]]},
+          {:g, [[<<0>>, :a]]},
+          {:w, [[<<3, 7, 8>>]]},
+          {:w, [[<<3, 7, 8>>, :a]]},
+          {:t, [<<2, 1::2, 3::2>>]},
+          {:wt, [<<2, 1::2, 3>>]},
+          {:wt, [<<9, 1, 2>>]},
+          {:wt, [<<8, 1, 2::3>>]},
+          {:wt, [<<200, 1>>]}
+        ],
+        tmp_dir
+      )
+    end
+
+    # erlc 29 emits no size all for bs_get_binary2 or bs_skip_bits2, so the code is written by
+    # hand: b returns {the rest, matched whole with the unit, the tail after it} and s the tail
+    # after skipping the rest, or no when the rest isn't a multiple of the unit.
+    test "bs_get_binary2 and bs_skip_bits2 with size all", %{tmp_dir: tmp_dir} do
+      flags = {:field_flags, []}
+
+      functions =
+        for {name, unit} <- [b1: 1, b8: 8, s1: 1, s8: 8] do
+          get =
+            if name in [:b1, :b8] do
+              [
+                {:test, :bs_get_binary2, {:f, 3}, 2, [{:x, 1}, {:atom, :all}, unit, flags],
+                 {:x, 2}},
+                {:bs_get_tail, {:x, 1}, {:x, 1}, 3},
+                {:put_tuple2, {:x, 0}, {:list, [{:x, 2}, {:x, 1}]}}
+              ]
+            else
+              [
+                {:test, :bs_skip_bits2, {:f, 3}, [{:x, 1}, {:atom, :all}, unit, flags]},
+                {:bs_get_tail, {:x, 1}, {:x, 0}, 2}
+              ]
+            end
+
+          body =
+            [{:test, :bs_start_match3, {:f, 3}, 1, [x: 0], {:x, 1}}] ++
+              get ++ [:return, {:label, 3}, {:move, {:atom, :no}, {:x, 0}}, :return]
+
+          %{name: name, arity: 1, entry: 2, fail: 1, location: nil, body: body}
+        end
+
+      beam_file = beam_file(:binaries_test_all, functions)
+
+      calls =
+        for name <- [:b1, :b8, :s1, :s8],
+            arg <- [<<1, 2, 3>>, <<1, 2::3>>, <<>>],
+            do: {name, [arg]}
+
+      assert run_js(beam_file, calls, tmp_dir) == [
+               {:ok, {<<1, 2, 3>>, <<>>}},
+               {:ok, {<<1, 2::3>>, <<>>}},
+               {:ok, {<<>>, <<>>}},
+               {:ok, {<<1, 2, 3>>, <<>>}},
+               {:ok, :no},
+               {:ok, {<<>>, <<>>}},
+               {:ok, <<>>},
+               {:ok, <<>>},
+               {:ok, <<>>},
+               {:ok, <<>>},
+               {:ok, :no},
+               {:ok, <<>>}
+             ]
     end
 
     test "clauses that fall through to the next one", %{tmp_dir: tmp_dir} do

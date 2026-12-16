@@ -16,11 +16,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
   def instructions do
     [
       :bs_create_bin,
+      {:test, :bs_get_binary2},
+      {:test, :bs_get_integer2},
       :bs_get_position,
       :bs_get_tail,
       :bs_init_writable,
       :bs_match,
       :bs_set_position,
+      {:test, :bs_skip_bits2},
       {:test, :bs_start_match3},
       :bs_start_match4,
       {:gc_bif, :bit_size},
@@ -112,6 +115,81 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
       end)
 
     {Enum.intersperse(js, "\n"), new_context}
+  end
+
+  # A variable-size get. Like every matching test, it writes Dst only on success, after every
+  # check: the size can come from Dst's register, and the fail label can be the func_info label.
+  # A size that isn't a non-negative integer, or needs more bits than are left, fails.
+  def encode(
+        {:test, :bs_get_integer2, {:f, label}, _live,
+         [match_context, size, unit, {:field_flags, flag_list} = flags], dst},
+        context
+      )
+      when label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {size, size_context} = Context.operand(match_context_context, size)
+    {dst, dst_context} = Context.operand(size_context, dst)
+    {jump, new_context} = Context.jump(dst_context, label)
+
+    {"{const n = Bitstring.matchSize(#{match_context}, #{size}, #{unit}); " <>
+       "const v = n < 0 ? null : Bitstring.matchIntegerChecked(#{match_context}, n, " <>
+       "#{:signed in flag_list}, #{little?(flags)}); if (v === null) #{jump} #{dst} = v;}",
+     new_context}
+  end
+
+  # Size all takes the rest, and fails unless its bit count is a multiple of the unit.
+  def encode(
+        {:test, :bs_get_binary2, {:f, label}, _live, [match_context, {:atom, :all}, unit, _flags],
+         dst},
+        context
+      )
+      when label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {dst, dst_context} = Context.operand(match_context_context, dst)
+    {jump, new_context} = Context.jump(dst_context, label)
+
+    {"{const n = #{match_context}.bitCount - #{match_context}.offset; " <>
+       "if (n % #{unit} !== 0) #{jump} #{dst} = Bitstring.matchBitstring(#{match_context}, n);}",
+     new_context}
+  end
+
+  def encode(
+        {:test, :bs_get_binary2, {:f, label}, _live, [match_context, size, unit, _flags], dst},
+        context
+      )
+      when label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {size, size_context} = Context.operand(match_context_context, size)
+    {dst, dst_context} = Context.operand(size_context, dst)
+    {jump, new_context} = Context.jump(dst_context, label)
+
+    {"{const n = Bitstring.matchSize(#{match_context}, #{size}, #{unit}); " <>
+       "if (n < 0) #{jump} #{dst} = Bitstring.matchBitstring(#{match_context}, n);}", new_context}
+  end
+
+  def encode(
+        {:test, :bs_skip_bits2, {:f, label}, [match_context, {:atom, :all}, unit, _flags]},
+        context
+      )
+      when label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {jump, new_context} = Context.jump(match_context_context, label)
+
+    {"if ((#{match_context}.bitCount - #{match_context}.offset) % #{unit} !== 0) #{jump} " <>
+       "#{match_context}.offset = #{match_context}.bitCount;", new_context}
+  end
+
+  def encode(
+        {:test, :bs_skip_bits2, {:f, label}, [match_context, size, unit, _flags]},
+        context
+      )
+      when label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {size, size_context} = Context.operand(match_context_context, size)
+    {jump, new_context} = Context.jump(size_context, label)
+
+    {"{const n = Bitstring.matchSize(#{match_context}, #{size}, #{unit}); " <>
+       "if (n < 0) #{jump} #{match_context}.offset += n;}", new_context}
   end
 
   # byte_size and bit_size are the only BIFs that can take a match context, and they give its
@@ -251,4 +329,5 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
   # Native order is little-endian on every machine Hologram runs on.
   defp little?(nil), do: false
   defp little?({:literal, flags}), do: :little in flags or :native in flags
+  defp little?({:field_flags, flags}), do: :little in flags or :native in flags
 end

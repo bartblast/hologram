@@ -35,6 +35,9 @@ export default class Bitstring {
 
   static #encoder = new TextEncoder("utf-8");
 
+  // The BEAM's integers hold magnitudes below 2^4194240.
+  static #MAX_INTEGER_BIT_COUNT = 4194240;
+
   // The smallest code point a UTF-8 sequence of each byte count may encode; a smaller one is an
   // overlong encoding.
   static #utf8MinCodePoints = [null, 0, 0x80, 0x800, 0x10000];
@@ -871,6 +874,65 @@ export default class Bitstring {
     return Type.integer(value);
   }
 
+  // Like matchInteger, but returns null and leaves the position when the value is too big for the
+  // BEAM, whose integers hold magnitudes below 2^4194240. Only a read of more bits than that can
+  // give such a value. For one, the value fits only when every bit past the low 4194240 is the
+  // fill bit (0, or the sign bit when signed), so those bits are checked first and only the low
+  // ones are read: no BigInt past the limit is built, which also keeps reads past V8's 2^30-bit
+  // BigInt limit from throwing. Big-endian puts the extra bits first, little-endian last.
+  static matchIntegerChecked(context, bitCount, isSigned, isLittle) {
+    const maxBitCount = $.#MAX_INTEGER_BIT_COUNT;
+
+    if (bitCount <= maxBitCount) {
+      return $.matchInteger(context, bitCount, isSigned, isLittle);
+    }
+
+    const offset = context.offset;
+    const extraBitCount = bitCount - maxBitCount;
+    const extraStart = isLittle ? offset + maxBitCount : offset;
+    const lowStart = isLittle ? offset : offset + extraBitCount;
+
+    const fill = isSigned
+      ? $.#readUnsignedBits(context.bytes, extraStart, 1)
+      : 0;
+
+    if (!$.#bitsAllEqual(context.bytes, extraStart, extraBitCount, fill)) {
+      return null;
+    }
+
+    context.offset = lowStart;
+    const low = Type.integerToBigInt(
+      $.matchInteger(context, maxBitCount, false, isLittle),
+    );
+
+    // All fill bits set make the value low - 2^4194240, which is too big when low is 0.
+    if (fill === 1 && low === 0n) {
+      context.offset = offset;
+      return null;
+    }
+
+    context.offset = offset + bitCount;
+
+    return Type.integer(fill === 1 ? low - (1n << BigInt(maxBitCount)) : low);
+  }
+
+  // The bit count of a variable-size match segment, size times unit, as a JS number, or -1 when
+  // the size isn't a non-negative integer term or the segment needs more bits than are left.
+  // BigInt keeps a huge size like 2^70 exact until it is known to fit.
+  static matchSize(context, size, unit) {
+    if (!Type.isInteger(size)) {
+      return -1;
+    }
+
+    const bitCount = Type.integerToBigInt(size) * BigInt(unit);
+
+    if (bitCount < 0n || bitCount > BigInt(context.bitCount - context.offset)) {
+      return -1;
+    }
+
+    return Number(bitCount);
+  }
+
   // The bits of a match context from its position to the end, leaving the position as is. From
   // position 0 that is the source bitstring itself.
   static matchTail(context) {
@@ -1350,6 +1412,20 @@ export default class Bitstring {
     }
   }
 
+  // Whether all bitCount bits from the offset equal the bit, 0 or 1, read 32 at a time.
+  static #bitsAllEqual(bytes, offset, bitCount, bit) {
+    for (let i = 0; i < bitCount; i += 32) {
+      const width = Math.min(32, bitCount - i);
+      const expected = bit === 1 ? 2 ** width - 1 : 0;
+
+      if ($.#readUnsignedBits(bytes, offset + i, width) !== expected) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
   static #buildCodeUnits(codeUnits, byteCountPerUnit, isLittleEndian) {
     const bytes = new Uint8Array(codeUnits.length * byteCountPerUnit);
     const dataView = new DataView(bytes.buffer);
@@ -1426,6 +1502,23 @@ export default class Bitstring {
       unit,
       endianness: little ? "little" : "big",
     });
+  }
+
+  // The first byteCount bytes as an unsigned BigInt, through one hex string, so the work stays
+  // linear in the byte count where shifting byte by byte would be quadratic.
+  static #bytesToBigInt(bytes, byteCount, isLittleEndian) {
+    if (byteCount === 0) {
+      return 0n;
+    }
+
+    const digits = new Array(byteCount);
+
+    for (let i = 0; i < byteCount; i++) {
+      const byte = bytes[isLittleEndian ? byteCount - 1 - i : i];
+      digits[i] = byte.toString(16).padStart(2, "0");
+    }
+
+    return BigInt("0x" + digits.join(""));
   }
 
   static #checkBuildAppendSegment([, index, unit, , value]) {
@@ -2049,21 +2142,8 @@ export default class Bitstring {
     const byteCount = bytes.length;
     const leftoverBitCount = bitstring.leftoverBitCount;
 
-    let result = 0n;
-
-    // Little endian: LSB first
-    // Big endian: MSB first
-
     // Process complete bytes first
-    if (isLittleEndian) {
-      for (let i = 0; i < byteCount - 1; i++) {
-        result |= BigInt(bytes[i]) << BigInt(i * 8);
-      }
-    } else {
-      for (let i = 0; i < byteCount - 1; i++) {
-        result = (result << 8n) | BigInt(bytes[i]);
-      }
-    }
+    let result = $.#bytesToBigInt(bytes, byteCount - 1, isLittleEndian);
 
     // Handle the last byte with leftover bits
     const lastByte = bytes[byteCount - 1];
@@ -2137,17 +2217,7 @@ export default class Bitstring {
         break;
 
       default:
-        result = 0n;
-
-        if (isLittleEndian) {
-          for (let i = 0; i < byteCount; i++) {
-            result |= BigInt(bytes[i]) << BigInt(i * 8);
-          }
-        } else {
-          for (let i = 0; i < byteCount; i++) {
-            result = (result << 8n) | BigInt(bytes[i]);
-          }
-        }
+        result = $.#bytesToBigInt(bytes, byteCount, isLittleEndian);
 
         if (isSigned) {
           const bitCount = $.calculateBitCount(bitstring);
