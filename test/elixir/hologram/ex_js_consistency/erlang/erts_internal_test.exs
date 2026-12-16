@@ -165,6 +165,84 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
+  describe "list_to_integer/2" do
+    test "whole string" do
+      assert :erts_internal.list_to_integer(~c"123", 10) == {123, []}
+    end
+
+    test "rest after the digits" do
+      assert :erts_internal.list_to_integer(~c"12a", 10) == {12, ~c"a"}
+    end
+
+    test "leading plus sign and rest" do
+      assert :erts_internal.list_to_integer(~c"+12 x", 10) == {12, ~c" x"}
+    end
+
+    test "base 16 mixed case" do
+      assert :erts_internal.list_to_integer(~c"aF", 16) == {175, []}
+    end
+
+    test "base 36 mixed case" do
+      assert :erts_internal.list_to_integer(~c"Zz", 36) == {1295, []}
+    end
+
+    test "negative zero" do
+      assert :erts_internal.list_to_integer(~c"-0", 10) == {0, []}
+    end
+
+    test "improper tail after the last digit" do
+      assert :erts_internal.list_to_integer([?1 | ?2], 10) == {1, ?2}
+    end
+
+    test "improper tail after every head" do
+      assert :erts_internal.list_to_integer([?1, ?2 | :t], 10) == {12, :t}
+    end
+
+    test "non-integer element" do
+      assert :erts_internal.list_to_integer([?1, :x], 10) == {1, [:x]}
+    end
+
+    test "empty list" do
+      assert :erts_internal.list_to_integer([], 10) == :no_integer
+    end
+
+    test "sign without digits" do
+      assert :erts_internal.list_to_integer(~c"-", 10) == :no_integer
+    end
+
+    test "space" do
+      assert :erts_internal.list_to_integer(~c" 1", 10) == :no_integer
+    end
+
+    test "sign before an improper tail" do
+      assert :erts_internal.list_to_integer([?- | ?2], 10) == :no_integer
+    end
+
+    test "not a list" do
+      assert :erts_internal.list_to_integer(:a, 10) == :not_a_list
+    end
+
+    test "base 1" do
+      assert :erts_internal.list_to_integer([:a], 1) == :badarg
+    end
+
+    test "base 1 with an empty list" do
+      assert :erts_internal.list_to_integer([], 1) == :no_integer
+    end
+
+    test "base 1 with a non-list" do
+      assert :erts_internal.list_to_integer(:a, 1) == :not_a_list
+    end
+
+    test "base 37" do
+      assert :erts_internal.list_to_integer(~c"1", 37) == :badarg
+    end
+
+    test "float base" do
+      assert :erts_internal.list_to_integer(~c"1", 2.0) == :badarg
+    end
+  end
+
   describe "map_next/3" do
     setup do
       [map: %{1 => :a, 2 => :b, 3 => :c}]

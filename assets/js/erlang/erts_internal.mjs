@@ -98,6 +98,124 @@ const Erlang_Erts_Internal = {
   // End cmp_term/2
   // Deps: []
 
+  // Start list_to_integer/2
+  "list_to_integer/2": (list, base) => {
+    // Never returns big: the client parses integers of any size exactly.
+    if (!Type.isList(list)) {
+      return Type.atom("not_a_list");
+    }
+
+    const noInteger = Type.atom("no_integer");
+    const length = Type.listLength(list);
+
+    if (length === 0) {
+      return noInteger;
+    }
+
+    if (!Type.isInteger(base)) {
+      return Type.atom("badarg");
+    }
+
+    const baseValue = Type.integerToBigInt(base);
+
+    if (baseValue < 2n || baseValue > 36n) {
+      return Type.atom("badarg");
+    }
+
+    const baseNum = Number(baseValue);
+
+    // Returns 36, which no base accepts, for anything that isn't a digit.
+    const digitValue = (term) => {
+      if (!Type.isInteger(term)) {
+        return 36;
+      }
+
+      const code = Type.integerToBigInt(term);
+
+      if (code >= 48n && code <= 57n) {
+        return Number(code) - 48;
+      }
+
+      if (code >= 97n && code <= 122n) {
+        return Number(code) - 87;
+      }
+
+      if (code >= 65n && code <= 90n) {
+        return Number(code) - 55;
+      }
+
+      return 36;
+    };
+
+    const isSign = (term, code) =>
+      Type.isInteger(term) && Type.integerToBigInt(term) === code;
+
+    // The tail of an improper list is not an element, so only the heads are walked.
+    const headCount = Type.isImproperList(list) ? length - 1 : length;
+
+    let consumedCount = 0;
+    let isNegative = false;
+    let digits = "";
+
+    for (const item of Type.listItems(list)) {
+      if (consumedCount === headCount) {
+        break;
+      }
+
+      if (consumedCount === 0 && (isSign(item, 43n) || isSign(item, 45n))) {
+        isNegative = isSign(item, 45n);
+        ++consumedCount;
+        continue;
+      }
+
+      const digit = digitValue(item);
+
+      if (digit >= baseNum) {
+        break;
+      }
+
+      digits += digit.toString(36);
+      ++consumedCount;
+    }
+
+    if (digits === "") {
+      return noInteger;
+    }
+
+    let value;
+
+    if (baseNum === 10) {
+      value = BigInt(digits);
+    } else if (baseNum === 2 || baseNum === 8 || baseNum === 16) {
+      const prefix = {2: "0b", 8: "0o", 16: "0x"}[baseNum];
+      value = BigInt(prefix + digits);
+    } else {
+      // The largest chunk whose value parseInt() still parses exactly.
+      let chunkLength = 1;
+
+      while (baseNum ** (chunkLength + 1) <= Number.MAX_SAFE_INTEGER) {
+        ++chunkLength;
+      }
+
+      value = 0n;
+
+      for (let i = 0; i < digits.length; i += chunkLength) {
+        const chunk = digits.slice(i, i + chunkLength);
+
+        value =
+          value * baseValue ** BigInt(chunk.length) +
+          BigInt(parseInt(chunk, baseNum));
+      }
+    }
+
+    return Type.tuple([
+      Type.integer(isNegative ? -value : value),
+      Type.listDrop(list, consumedCount),
+    ]);
+  },
+  // End list_to_integer/2
+  // Deps: []
+
   // Start map_next/3
   "map_next/3": (path, map, acc) => {
     // Returns every remaining entry at once, never a continuation:

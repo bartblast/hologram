@@ -267,6 +267,152 @@ describe("Erlang_Erts_Internal", () => {
     });
   });
 
+  describe("list_to_integer/2", () => {
+    const listToInteger = Erlang_Erts_Internal["list_to_integer/2"];
+
+    const badarg = Type.atom("badarg");
+    const noInteger = Type.atom("no_integer");
+
+    const call = (text, base) =>
+      listToInteger(Type.charlist(text), Type.integer(base));
+
+    const result = (integer, rest) => Type.tuple([Type.integer(integer), rest]);
+
+    it("whole string", () => {
+      assert.deepStrictEqual(call("123", 10), result(123, Type.list()));
+    });
+
+    it("rest after the digits", () => {
+      assert.deepStrictEqual(call("12a", 10), result(12, Type.charlist("a")));
+    });
+
+    it("leading plus sign and rest", () => {
+      assert.deepStrictEqual(
+        call("+12 x", 10),
+        result(12, Type.charlist(" x")),
+      );
+    });
+
+    it("base 16 mixed case", () => {
+      assert.deepStrictEqual(call("aF", 16), result(175, Type.list()));
+    });
+
+    it("base 36 mixed case", () => {
+      assert.deepStrictEqual(call("Zz", 36), result(1295, Type.list()));
+    });
+
+    it("negative zero", () => {
+      assert.deepStrictEqual(call("-0", 10), result(0, Type.list()));
+    });
+
+    it("improper tail after the last digit", () => {
+      const list = Type.improperList([Type.integer(49), Type.integer(50)]);
+
+      assert.deepStrictEqual(
+        listToInteger(list, Type.integer(10)),
+        result(1, Type.integer(50)),
+      );
+    });
+
+    it("improper tail after every head", () => {
+      const tail = Type.atom("t");
+
+      const list = Type.improperList([
+        Type.integer(49),
+        Type.integer(50),
+        tail,
+      ]);
+
+      assert.deepStrictEqual(
+        listToInteger(list, Type.integer(10)),
+        result(12, tail),
+      );
+    });
+
+    it("non-integer element", () => {
+      const rest = Type.list([Type.atom("x")]);
+      const list = Type.list([Type.integer(49), Type.atom("x")]);
+
+      assert.deepStrictEqual(
+        listToInteger(list, Type.integer(10)),
+        result(1, rest),
+      );
+    });
+
+    // The BEAM returns big for the next two cases, so they have no Elixir consistency test.
+
+    it("30-digit decimal", () => {
+      assert.deepStrictEqual(
+        call("123456789012345678901234567890", 10),
+        Type.tuple([
+          Type.integer(123456789012345678901234567890n),
+          Type.list(),
+        ]),
+      );
+    });
+
+    it("big negative number", () => {
+      assert.deepStrictEqual(
+        call("-576460752303423488", 10),
+        Type.tuple([Type.integer(-576460752303423488n), Type.list()]),
+      );
+    });
+
+    it("empty list", () => {
+      assert.deepStrictEqual(call("", 10), noInteger);
+    });
+
+    it("sign without digits", () => {
+      assert.deepStrictEqual(call("-", 10), noInteger);
+    });
+
+    it("space", () => {
+      assert.deepStrictEqual(call(" 1", 10), noInteger);
+    });
+
+    it("sign before an improper tail", () => {
+      const list = Type.improperList([Type.integer(45), Type.integer(50)]);
+
+      assert.deepStrictEqual(listToInteger(list, Type.integer(10)), noInteger);
+    });
+
+    it("not a list", () => {
+      assert.deepStrictEqual(
+        listToInteger(Type.atom("a"), Type.integer(10)),
+        Type.atom("not_a_list"),
+      );
+    });
+
+    it("base 1", () => {
+      assert.deepStrictEqual(
+        listToInteger(Type.list([Type.atom("a")]), Type.integer(1)),
+        badarg,
+      );
+    });
+
+    it("base 1 with an empty list", () => {
+      assert.deepStrictEqual(call("", 1), noInteger);
+    });
+
+    it("base 1 with a non-list", () => {
+      assert.deepStrictEqual(
+        listToInteger(Type.atom("a"), Type.integer(1)),
+        Type.atom("not_a_list"),
+      );
+    });
+
+    it("base 37", () => {
+      assert.deepStrictEqual(call("1", 37), badarg);
+    });
+
+    it("float base", () => {
+      assert.deepStrictEqual(
+        listToInteger(Type.charlist("1"), Type.float(2.0)),
+        badarg,
+      );
+    });
+  });
+
   describe("map_next/3", () => {
     const mapNext = Erlang_Erts_Internal["map_next/3"];
 
