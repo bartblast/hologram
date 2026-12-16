@@ -1,0 +1,483 @@
+defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
+  use Hologram.Test.BasicCase, async: true
+
+  alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Instructions.Calls
+  alias Hologram.Compiler.Bytecode.Instructions.Moves
+  alias Hologram.Compiler.Bytecode.Instructions.Records
+
+  @families [Moves, Calls, Records]
+
+  defp beam_file(module, functions) do
+    %BeamFile{
+      module: module,
+      exports: MapSet.new(functions, &{&1.name, &1.arity}),
+      functions: functions
+    }
+  end
+
+  # f/1 with entry label 2, fail label 1 and a local label 3 at the end.
+  defp function(body, location) do
+    %{
+      name: :f,
+      arity: 1,
+      entry: 2,
+      fail: 1,
+      location: location,
+      body: body ++ [{:label, 3}, :return]
+    }
+  end
+
+  defp compile(body, location \\ nil) do
+    :m
+    |> beam_file([function(body, location)])
+    |> Bytecode.compile(@families)
+  end
+
+  describe "encoding" do
+    test "is_any_native_record" do
+      assert compile([{:test, :is_record, {:f, 3}, {:x, 0}}]) =~
+               "\nif (!Type.isNativeRecord(x0)) {label = 3; continue body;}\n"
+    end
+
+    test "is_native_record" do
+      assert compile([
+               {:test, :is_record, {:f, 3}, {:tr, {:x, 0}, :any}, {:atom, :other},
+                {:atom, :point}}
+             ]) =~
+               ~s/\nif (!Interpreter.isNativeRecordOf(x0, "other", "point")) {label = 3; continue body;}\n/
+    end
+
+    test "is_record with the fail label at the func_info label raises function_clause" do
+      assert compile([{:test, :is_record, {:f, 1}, {:x, 0}}]) =~
+               "\nif (!Type.isNativeRecord(x0)) " <>
+                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/
+    end
+
+    test "is_record_accessible external" do
+      assert compile([{:test, :is_record_accessible, {:f, 3}, {:x, 0}, {:atom, :external}}]) =~
+               "\nif (!Interpreter.isNativeRecordAccessible(x0, null)) {label = 3; continue body;}\n"
+    end
+
+    test "is_record_accessible auto_local passes the current module" do
+      assert compile([{:test, :is_record_accessible, {:f, 3}, {:x, 0}, {:atom, :auto_local}}]) =~
+               ~s/\nif (!Interpreter.isNativeRecordAccessible(x0, "m")) {label = 3; continue body;}\n/
+    end
+
+    test "get_record_field in a body raises from the function's frame" do
+      body = [
+        {:test, :get_record_field, {:f, 0}, {:x, 0}, {:atom, :point}, {:atom, :x}, {:x, 0}}
+      ]
+
+      assert compile(body, {~c"m.erl", 5}) =~
+               ~s/\nInterpreter.setFrameLocation("m.erl", 5);\n/ <>
+                 ~s/x0 = Interpreter.getNativeRecordField(x0, null, "point", "x", true);\n/
+    end
+
+    test "get_record_field anonymous" do
+      assert compile([
+               {:test, :get_record_field, {:f, 0}, {:x, 0}, {:atom, :_}, {:atom, :x}, {:x, 1}}
+             ]) =~
+               ~s/\nx1 = Interpreter.getNativeRecordField(x0, null, null, "x", true);\n/
+    end
+
+    test "get_record_field external" do
+      assert compile([
+               {:test, :get_record_field, {:f, 0}, {:tr, {:x, 0}, :any},
+                {:literal, {:other, :pt}}, {:atom, :a}, {:x, 1}}
+             ]) =~
+               ~s/\nx1 = Interpreter.getNativeRecordField(x0, "other", "pt", "a", true);\n/
+    end
+
+    test "get_record_field in a guard jumps on failure" do
+      assert compile([
+               {:test, :get_record_field, {:f, 3}, {:x, 0}, {:atom, :point}, {:atom, :x}, {:x, 0}}
+             ]) =~
+               ~s/\n{\nconst v = Interpreter.getNativeRecordField(x0, null, "point", "x", false);\n/ <>
+                 "if (v === undefined) {label = 3; continue body;}\nx0 = v;\n}\n"
+    end
+
+    test "get_record_field with the fail label at the func_info label raises function_clause" do
+      assert compile([
+               {:test, :get_record_field, {:f, 1}, {:x, 0}, {:atom, :point}, {:atom, :x}, {:x, 1}}
+             ]) =~
+               "\nif (v === undefined) " <>
+                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/
+    end
+
+    test "get_record_elements with one field" do
+      assert compile([
+               {:get_record_elements, {:f, 3}, {:tr, {:x, 0}, :any},
+                {:list, [{:atom, :x}, {:x, 1}]}}
+             ]) =~
+               "\n{\nif (!Type.isNativeRecord(x0)) {label = 3; continue body;}\n" <>
+                 ~s/const v0 = Type.nativeRecordGet(x0, "x");\n/ <>
+                 "if (v0 === undefined) {label = 3; continue body;}\nx1 = v0;\n}\n"
+    end
+
+    # As in OTP's own code for #point{x = X, y = Y}.
+    test "get_record_elements with several fields reads all values before writing the source register" do
+      assert compile([
+               {:get_record_elements, {:f, 3}, {:x, 0},
+                {:list, [{:atom, :y}, {:x, 0}, {:atom, :x}, {:x, 1}]}}
+             ]) =~
+               "\n{\nif (!Type.isNativeRecord(x0)) {label = 3; continue body;}\n" <>
+                 ~s/const v0 = Type.nativeRecordGet(x0, "y");\n/ <>
+                 "if (v0 === undefined) {label = 3; continue body;}\n" <>
+                 ~s/const v1 = Type.nativeRecordGet(x0, "x");\n/ <>
+                 "if (v1 === undefined) {label = 3; continue body;}\n" <>
+                 "x0 = v0;\nx1 = v1;\n}\n"
+    end
+
+    test "get_record_elements with the fail label at the func_info label raises function_clause" do
+      js = compile([{:get_record_elements, {:f, 1}, {:x, 0}, {:list, [{:atom, :x}, {:x, 1}]}}])
+      raise_js = ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/
+
+      assert js =~ "\nif (!Type.isNativeRecord(x0)) " <> raise_js
+      assert js =~ "\nif (v0 === undefined) " <> raise_js
+    end
+
+    test "put_record local create raises from the function's frame" do
+      body = [
+        {:put_record, {:f, 0}, {:atom, :point}, nil, {:x, 0},
+         {:list, [atom: :x, integer: 1, atom: :y, x: 0]}}
+      ]
+
+      assert compile(body, {~c"m.erl", 5}) =~
+               ~s/\nInterpreter.setFrameLocation("m.erl", 5);\n/ <>
+                 ~s/x0 = Interpreter.createNativeRecord("m", "point", false, ["x", "y"], [c0, x0]);\n/
+    end
+
+    test "put_record external create" do
+      assert compile([
+               {:put_record, {:f, 0}, {:literal, {:other, :pt}}, nil, {:x, 1},
+                {:list, [atom: :a, x: 0]}}
+             ]) =~
+               ~s/\nx1 = Interpreter.createNativeRecord("other", "pt", true, ["a"], [x0]);\n/
+    end
+
+    test "put_record local update raises from the function's frame" do
+      body = [
+        {:put_record, {:f, 0}, {:atom, :point}, {:tr, {:x, 0}, :any}, {:x, 0},
+         {:list, [atom: :x, x: 1, atom: :y, x: 0]}}
+      ]
+
+      assert compile(body, {~c"m.erl", 5}) =~
+               ~s/\nInterpreter.setFrameLocation("m.erl", 5);\n/ <>
+                 ~s/x0 = Interpreter.updateNativeRecord(x0, ["x", "y"], [x1, x0]);\n/
+    end
+
+    test "put_record anonymous update" do
+      assert compile([
+               {:put_record, {:f, 0}, {:atom, :_}, {:x, 0}, {:x, 1}, {:list, [atom: :x, x: 2]}}
+             ]) =~ ~s/\nx1 = Interpreter.updateNativeRecord(x0, ["x"], [x2]);\n/
+    end
+
+    test "put_record external update" do
+      assert compile([
+               {:put_record, {:f, 0}, {:literal, {:other, :pt}}, {:x, 0}, {:x, 0},
+                {:list, [atom: :a, x: 1]}}
+             ]) =~ ~s/\nx0 = Interpreter.updateNativeRecord(x0, ["a"], [x1]);\n/
+    end
+  end
+
+  # OTP 28 has no native records.
+  if String.to_integer(System.otp_release()) >= 29 do
+    import Hologram.Test.BytecodeRunner
+
+    defp bodies(binary), do: Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+
+    defp record(module, name, exported?, pairs),
+      do: Hologram.NativeRecord.from_parts(module, name, exported?, pairs)
+
+    describe "running" do
+      @moduletag :tmp_dir
+
+      @other_source """
+      -module(records_test_other).
+      -export_record([pt]).
+      -record #pt{a}.
+      -record #hidden{a}.
+      """
+
+      test "local match", %{tmp_dir: tmp_dir} do
+        source = """
+        -module(records_test_local).
+        -export([match/1, getall/1, only/1]).
+        -record #point{x, y}.
+        match(#point{x = X}) -> X; match(_) -> no.
+        getall(#point{x = X, y = Y}) -> {X, Y}; getall(_) -> no.
+        only(#point{x = X}) -> X.
+        """
+
+        bodies = bodies(compile_erlang(source))
+
+        assert Enum.any?(bodies.match, &match?({:test, :is_record, _fail, _src}, &1))
+        assert Enum.any?(bodies.match, &match?({:test, :is_record, _fail, _src, _m, _n}, &1))
+
+        # getall writes its source register.
+        assert Enum.any?(
+                 bodies.getall,
+                 &match?({:get_record_elements, _fail, {:x, 0}, {:list, [_, {:x, 0} | _]}}, &1)
+               )
+
+        own = record(:records_test_local, :point, false, x: 1, y: 2)
+        own_without_y = record(:records_test_local, :point, false, x: 1)
+        other = record(:records_test_other, :point, true, x: 1, y: 2)
+
+        calls =
+          for fun <- [:match, :getall, :only],
+              arg <- [own, own_without_y, other, {:point, 1, 2}, %{x: 1}],
+              do: {fun, [arg]}
+
+        assert_runs_like_beam(source, calls, tmp_dir)
+      end
+
+      test "anonymous match", %{tmp_dir: tmp_dir} do
+        source = """
+        -module(records_test_anonymous).
+        -export([anon/1]).
+        -record #point{x}.
+        anon(#_{x = X}) -> X; anon(_) -> no.
+        """
+
+        assert Enum.any?(
+                 bodies(compile_erlang(source)).anon,
+                 &match?({:test, :is_record_accessible, _fail, _src, {:atom, :auto_local}}, &1)
+               )
+
+        calls = [
+          {:anon, [record(:records_test_other, :pt, true, x: 1)]},
+          {:anon, [record(:records_test_other, :pt, false, x: 1)]},
+          {:anon, [record(:records_test_anonymous, :point, false, x: 1)]},
+          {:anon, [record(:records_test_other, :pt, true, y: 1)]},
+          {:anon, [{:pt, 1}]}
+        ]
+
+        assert_runs_like_beam(source, calls, tmp_dir)
+      end
+
+      test "remote match", %{tmp_dir: tmp_dir} do
+        source = """
+        -module(records_test_remote).
+        -export([remote/1]).
+        remote(#records_test_other:pt{a = A}) -> A; remote(_) -> no.
+        """
+
+        assert Enum.any?(
+                 bodies(compile_erlang(source)).remote,
+                 &match?({:test, :is_record_accessible, _fail, _src, {:atom, :external}}, &1)
+               )
+
+        calls = [
+          {:remote, [record(:records_test_other, :pt, true, a: 1)]},
+          {:remote, [record(:records_test_other, :pt, false, a: 1)]},
+          {:remote, [record(:records_test_remote, :pt, true, a: 1)]},
+          {:remote, [{:pt, 1}]}
+        ]
+
+        assert_runs_like_beam(source, calls, tmp_dir,
+          other_modules: [compile_erlang(@other_source)]
+        )
+      end
+
+      test "guard field read", %{tmp_dir: tmp_dir} do
+        source = """
+        -module(records_test_guard_read).
+        -export([big/1]).
+        -record #point{x}.
+        big(T) when T#point.x > 1 -> yes; big(_) -> no.
+        """
+
+        assert Enum.any?(
+                 bodies(compile_erlang(source)).big,
+                 &match?(
+                   {:test, :get_record_field, {:f, label}, _src, _id, _field, _dst}
+                   when label != 0,
+                   &1
+                 )
+               )
+
+        calls = [
+          {:big, [record(:records_test_guard_read, :point, false, x: 2)]},
+          {:big, [record(:records_test_guard_read, :point, false, x: 1)]},
+          {:big, [record(:records_test_guard_read, :point, false, y: 2)]},
+          {:big, [{:point, 2}]}
+        ]
+
+        assert_runs_like_beam(source, calls, tmp_dir)
+      end
+
+      test "body field reads", %{tmp_dir: tmp_dir} do
+        source = """
+        -module(records_test_read).
+        -export([local/1, anon/1, remote/1]).
+        -record #point{x}.
+        local(T) -> T#point.x.
+        anon(T) -> T#_.x.
+        remote(T) -> T#records_test_other:pt.a.
+        """
+
+        bodies = bodies(compile_erlang(source))
+
+        for fun <- [:local, :anon, :remote] do
+          assert bodies
+                 |> Map.fetch!(fun)
+                 |> Enum.any?(
+                   &match?({:test, :get_record_field, {:f, 0}, _src, _id, _field, _dst}, &1)
+                 )
+        end
+
+        own = record(:records_test_read, :point, false, x: 1)
+        other_point = record(:records_test_other, :point, false, x: 2)
+        other_point_without_x = record(:records_test_other, :point, false, y: 2)
+        own_pt = record(:records_test_read, :pt, false, x: 3)
+        exported_pt = record(:records_test_other, :pt, true, a: 4)
+        unexported_pt = record(:records_test_other, :pt, false, a: 4)
+        exported_pt_without_a = record(:records_test_other, :pt, true, b: 4)
+
+        calls = [
+          {:local, [own]},
+          {:local, [other_point]},
+          {:local, [other_point_without_x]},
+          {:local, [own_pt]},
+          {:local, [{:point, 1}]},
+          {:anon, [own]},
+          {:anon, [own_pt]},
+          {:anon, [unexported_pt]},
+          {:anon, [{:point, 1}]},
+          {:remote, [exported_pt]},
+          {:remote, [unexported_pt]},
+          {:remote, [own_pt]},
+          {:remote, [exported_pt_without_a]},
+          {:remote, [%{a: 1}]}
+        ]
+
+        assert_runs_like_beam(source, calls, tmp_dir,
+          other_modules: [compile_erlang(@other_source)]
+        )
+      end
+
+      test "local create", %{tmp_dir: tmp_dir} do
+        source = """
+        -module(records_test_create).
+        -export([default/1, given/2]).
+        -record #point{x = 0, y}.
+        default(Y) -> #point{y = Y}.
+        given(X, Y) -> #point{x = X, y = Y}.
+        """
+
+        bodies = bodies(compile_erlang(source))
+
+        for fun <- [:default, :given] do
+          assert bodies
+                 |> Map.fetch!(fun)
+                 |> Enum.any?(&match?({:put_record, {:f, 0}, {:atom, :point}, nil, _, _}, &1))
+        end
+
+        assert_runs_like_beam(source, [{:default, [2]}, {:given, [1, 2]}], tmp_dir)
+      end
+
+      test "external create", %{tmp_dir: tmp_dir} do
+        source = """
+        -module(records_test_create_external).
+        -export([exported/1, unexported/1, not_loaded/1, novalue/0, badfield/1]).
+        exported(A) -> #records_test_other:pt{a = A}.
+        unexported(A) -> #records_test_other:hidden{a = A}.
+        not_loaded(A) -> #records_test_not_loaded:pt{a = A}.
+        novalue() -> #records_test_other:pt{}.
+        badfield(B) -> #records_test_other:pt{b = B}.
+        """
+
+        assert Enum.any?(
+                 bodies(compile_erlang(source)).exported,
+                 &match?({:put_record, {:f, 0}, {:literal, _id}, nil, _dst, _fields}, &1)
+               )
+
+        calls = [
+          {:exported, [1]},
+          {:unexported, [1]},
+          {:not_loaded, [1]},
+          {:novalue, []},
+          {:badfield, [1]}
+        ]
+
+        assert_runs_like_beam(source, calls, tmp_dir,
+          other_modules: [compile_erlang(@other_source)]
+        )
+      end
+
+      test "updates", %{tmp_dir: tmp_dir} do
+        source = """
+        -module(records_test_update).
+        -export([local/2, anon/2, remote/2]).
+        -record #point{x, y}.
+        local(T, X) -> T#point{x = X}.
+        anon(T, X) -> T#_{x = X}.
+        remote(T, A) -> T#records_test_other:pt{a = A}.
+        """
+
+        bodies = bodies(compile_erlang(source))
+
+        for fun <- [:local, :anon, :remote] do
+          assert bodies
+                 |> Map.fetch!(fun)
+                 |> Enum.any?(&match?({:put_record, {:f, 0}, _id, {:x, 0}, {:x, 0}, _fields}, &1))
+        end
+
+        own = record(:records_test_update, :point, false, x: 1, y: 2)
+        own_pt = record(:records_test_update, :pt, false, x: 1)
+        other_point = record(:records_test_other, :point, false, x: 1, y: 2)
+        exported_pt = record(:records_test_other, :pt, true, a: 1)
+        unexported_pt = record(:records_test_other, :pt, false, a: 1)
+        exported_without_x = record(:records_test_other, :pt, true, a: 1)
+
+        calls = [
+          {:local, [own, 9]},
+          {:local, [own_pt, 9]},
+          {:local, [other_point, 9]},
+          {:local, [{:point, 1, 2}, 9]},
+          {:anon, [own, 9]},
+          {:anon, [own_pt, 9]},
+          {:anon, [unexported_pt, 9]},
+          {:anon, [exported_without_x, 9]},
+          {:anon, [%{x: 1}, 9]},
+          {:remote, [exported_pt, 9]},
+          {:remote, [unexported_pt, 9]},
+          {:remote, [own_pt, 9]},
+          {:remote, [{:pt, 1}, 9]}
+        ]
+
+        assert_runs_like_beam(source, calls, tmp_dir,
+          other_modules: [compile_erlang(@other_source)]
+        )
+      end
+
+      test "is_record guards", %{tmp_dir: tmp_dir} do
+        source = """
+        -module(records_test_guards).
+        -export([any/1, given/1]).
+        any(T) when is_record(T) -> yes; any(_) -> no.
+        given(T) when is_record(T, records_test_guards, point) -> yes; given(_) -> no.
+        """
+
+        bodies = bodies(compile_erlang(source))
+
+        assert Enum.any?(bodies.any, &match?({:test, :is_record, _fail, _src}, &1))
+        assert Enum.any?(bodies.given, &match?({:test, :is_record, _fail, _src, _m, _n}, &1))
+
+        own = record(:records_test_guards, :point, false, x: 1)
+        own_other_name = record(:records_test_guards, :pt, false, x: 1)
+        other = record(:records_test_other, :point, true, x: 1)
+
+        calls =
+          for fun <- [:any, :given],
+              arg <- [own, own_other_name, other, {:point, 1}, %{x: 1}],
+              do: {fun, [arg]}
+
+        assert_runs_like_beam(source, calls, tmp_dir)
+      end
+    end
+  end
+end

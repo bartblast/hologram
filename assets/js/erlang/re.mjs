@@ -197,7 +197,7 @@ const Erlang_Re = {
     // bytes ("re-PCRE2" and "S2RP") and the header size.
     if (
       !hasMagicPrefix(header, "re-PCRE2") ||
-      Bitstring.toBytes(header).length < 14 ||
+      Bitstring.byteCount(header) < 14 ||
       !hasMagicPrefix(code, "S2RP")
     ) {
       raiseNotExported();

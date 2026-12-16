@@ -134,7 +134,7 @@ const Erlang_Binary = {
         return false;
       }
 
-      return Bitstring.toBytes(term).length > 0;
+      return !Bitstring.isEmpty(term);
     };
 
     if (Type.isBinary(pattern)) {

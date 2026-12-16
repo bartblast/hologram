@@ -1024,6 +1024,11 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
                <<1, 2, 9, 9, 5>>
     end
 
+    test "keeps a leading byte order mark" do
+      assert :binary.replace(<<0xEF, 0xBB, 0xBF, "a,b">>, ",", ";", []) ==
+               <<0xEF, 0xBB, 0xBF, "a;b">>
+    end
+
     # With :global option
 
     test "replaces all occurrences with :global" do
@@ -1048,6 +1053,12 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
 
     test "inserts matched part at single position" do
       assert :binary.replace("abcde", "bcd", "[", insert_replaced: 1) == "a[bcde"
+    end
+
+    test "keeps a byte order mark that starts the inserted part" do
+      assert :binary.replace(<<"a", 0xEF, 0xBB, 0xBF, "b">>, <<0xEF, 0xBB, 0xBF>>, "[]",
+               insert_replaced: 0
+             ) == <<"a", 0xEF, 0xBB, 0xBF, "[]b">>
     end
 
     test "inserts matched part at beginning" do
@@ -1483,6 +1494,13 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
 
     test "splits only on first occurrence without :global" do
       assert :binary.split("hello-world-test", "-", []) == ["hello", "world-test"]
+    end
+
+    test "keeps a leading byte order mark" do
+      assert :binary.split(<<0xEF, 0xBB, 0xBF, "a,b">>, ",", []) == [
+               <<0xEF, 0xBB, 0xBF, "a">>,
+               "b"
+             ]
     end
 
     test "splits with multi-byte pattern" do

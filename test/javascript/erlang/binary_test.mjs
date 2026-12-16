@@ -1993,6 +1993,19 @@ describe("Erlang_Binary", () => {
           [1, 2, 9, 9, 5],
         );
       });
+
+      it("keeps a leading byte order mark", () => {
+        const subject = Bitstring.fromBytes([
+          0xef, 0xbb, 0xbf, 0x61, 0x2c, 0x62,
+        ]);
+        const pattern = Bitstring.fromText(",");
+        const replacement = Bitstring.fromText(";");
+        const options = Type.list();
+
+        const result = replace(subject, pattern, replacement, options);
+
+        assertBoxedStrictEqual(result, Bitstring.fromText("\uFEFFa;b"));
+      });
     });
 
     describe("with :global option", () => {
@@ -2064,6 +2077,20 @@ describe("Erlang_Binary", () => {
         // "bcd" is matched and inserted at position 1 in "["
         // Result should be "[bcd"
         assertBoxedStrictEqual(result, Bitstring.fromText("a[bcd" + "e"));
+      });
+
+      it("keeps a byte order mark that starts the inserted part", () => {
+        const subject = Bitstring.fromBytes([0x61, 0xef, 0xbb, 0xbf, 0x62]);
+        const pattern = Bitstring.fromBytes([0xef, 0xbb, 0xbf]);
+        const replacement = Bitstring.fromText("[]");
+
+        const options = Type.list([
+          Type.tuple([Type.atom("insert_replaced"), Type.integer(0)]),
+        ]);
+
+        const result = replace(subject, pattern, replacement, options);
+
+        assertBoxedStrictEqual(result, Bitstring.fromText("a\uFEFF[]b"));
       });
 
       it("inserts matched part at beginning", () => {
@@ -3326,6 +3353,20 @@ describe("Erlang_Binary", () => {
       );
     });
 
+    it("splits on a decoded byte order mark", () => {
+      const subject = Bitstring.fromBytes([97, 0xef, 0xbb, 0xbf, 98]);
+
+      const pattern = Bitstring.fromBytes([0xef, 0xbb, 0xbf]);
+      Bitstring.maybeSetTextFromBytes(pattern);
+
+      const result = split(subject, pattern);
+
+      assert.deepStrictEqual(
+        result,
+        Type.list([Bitstring.fromText("a"), Bitstring.fromText("b")]),
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       const subject = Type.bitstring("abc");
 
@@ -3462,6 +3503,20 @@ describe("Erlang_Binary", () => {
             Bitstring.fromText("hello"),
             Bitstring.fromText("world-test"),
           ]),
+        );
+      });
+
+      it("keeps a leading byte order mark", () => {
+        const subject = Bitstring.fromBytes([
+          0xef, 0xbb, 0xbf, 0x61, 0x2c, 0x62,
+        ]);
+        const pattern = Bitstring.fromText(",");
+        const options = Type.list();
+        const result = split(subject, pattern, options);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([Bitstring.fromText("\uFEFFa"), Bitstring.fromText("b")]),
         );
       });
 

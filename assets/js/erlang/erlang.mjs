@@ -78,9 +78,15 @@ const Erlang = {
       right,
     );
 
-    return Type.float(
-      Type.floatToNumber(leftValue) * Type.floatToNumber(rightValue),
-    );
+    const result =
+      Type.floatToNumber(leftValue) * Type.floatToNumber(rightValue);
+
+    // A non-finite operand always gives a non-finite result here.
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "erlang", "*", [left, right]);
+    }
+
+    return Type.float(result);
   },
   // End */2
   // Deps: []
@@ -101,9 +107,15 @@ const Erlang = {
       right,
     );
 
-    return Type.float(
-      Type.floatToNumber(leftValue) + Type.floatToNumber(rightValue),
-    );
+    const result =
+      Type.floatToNumber(leftValue) + Type.floatToNumber(rightValue);
+
+    // A non-finite operand always gives a non-finite result here.
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "erlang", "+", [left, right]);
+    }
+
+    return Type.float(result);
   },
   // End +/2
   // Deps: []
@@ -129,11 +141,19 @@ const Erlang = {
       return right;
     }
 
-    const data = Type.listToArray(left).concat(
-      Type.isList(right) ? Type.listToArray(right) : [right],
-    );
+    if (Type.isEmptyList(right)) {
+      return left;
+    }
 
-    return Type.isProperList(right) ? Type.list(data) : Type.improperList(data);
+    // Cons left's items onto right, so the result shares right as its tail, like the BEAM.
+    const items = Type.listToArray(left);
+    let result = right;
+
+    for (let i = items.length - 1; i >= 0; --i) {
+      result = Type.cons(items[i], result);
+    }
+
+    return result;
   },
   // End ++/2
   // Deps: []
@@ -167,34 +187,156 @@ const Erlang = {
       right,
     );
 
-    return Type.float(
-      Type.floatToNumber(leftValue) - Type.floatToNumber(rightValue),
-    );
+    const result =
+      Type.floatToNumber(leftValue) - Type.floatToNumber(rightValue);
+
+    // A non-finite operand always gives a non-finite result here.
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "erlang", "-", [left, right]);
+    }
+
+    return Type.float(result);
   },
   // End -/2
   // Deps: []
 
-  // TODO: optimize
-  // This implementation is slow, i.e. O(m * n),
-  // where m = Enum.count(left), n = Enum.count(right).
   // Start --/2
   "--/2": (left, right) => {
     if (!Type.isProperList(left) || !Type.isProperList(right)) {
       Interpreter.raiseBifError("badarg", "erlang", "--", [left, right]);
     }
 
-    const result = Utils.shallowCloneArray(Type.listToArray(left));
+    // Like the BEAM (erl_bif_lists.c), a short list on either side is scanned linearly,
+    // and two long lists turn the right one into a multiset. The BEAM's threshold is 16,
+    // but measured in V8 the multiset already wins above 8 items.
+    const threshold = 8;
+    const leftLength = Type.listLength(left);
+    const rightLength = Type.listLength(right);
 
-    for (const rightElem of Type.listItems(right)) {
-      for (let i = 0; i < result.length; ++i) {
-        if (Interpreter.isStrictlyEqual(rightElem, result[i])) {
-          result.splice(i, 1);
-          break;
+    if (leftLength === 0 || rightLength === 0) {
+      return left;
+    }
+
+    if (leftLength <= threshold) {
+      // Each right item removes the first left item it matches that no earlier right item removed.
+      const leftItems = Type.listToArray(left);
+      const removed = new Array(leftLength).fill(false);
+      let removedCount = 0;
+      let lastRemovedIdx = -1;
+
+      for (const item of Type.listItems(right)) {
+        for (let i = 0; i < leftLength; ++i) {
+          if (!removed[i] && Interpreter.isStrictlyEqual(leftItems[i], item)) {
+            removed[i] = true;
+            ++removedCount;
+            if (i > lastRemovedIdx) lastRemovedIdx = i;
+            break;
+          }
         }
+
+        if (removedCount === leftLength) return Type.list();
+      }
+
+      // The rest of left after the last removal is shared, not copied.
+      let result = Type.listDrop(left, lastRemovedIdx + 1);
+
+      for (let i = lastRemovedIdx; i >= 0; --i) {
+        if (!removed[i]) result = Type.cons(leftItems[i], result);
+      }
+
+      return result;
+    }
+
+    // Dropping each left item that matches a still pending right item removes, for each
+    // right item, its first occurrence in left, since =:= is an equivalence.
+    const kept = [];
+    let rest = left;
+
+    if (rightLength <= threshold) {
+      const pending = Type.listToArray(right);
+
+      while (pending.length > 0 && !Type.isEmptyList(rest)) {
+        const item = Type.listHead(rest);
+        const idx = pending.findIndex((pendingItem) =>
+          Interpreter.isStrictlyEqual(pendingItem, item),
+        );
+
+        if (idx === -1) {
+          kept.push(item);
+        } else {
+          pending.splice(idx, 1);
+        }
+
+        rest = Type.listTail(rest);
+      }
+    } else {
+      // The multiset maps a term's encoded map key to a bucket of [term, count] entries.
+      // Strictly equal terms share a key, and a bucket is matched with =:=, so two
+      // unequal terms sharing a key can't change the result.
+      const pending = new Map();
+      let pendingCount = rightLength;
+
+      for (const item of Type.listItems(right)) {
+        const key = Type.encodeMapKey(item);
+        const bucket = pending.get(key);
+
+        if (bucket === undefined) {
+          pending.set(key, [[item, 1]]);
+          continue;
+        }
+
+        let entry;
+
+        for (const candidate of bucket) {
+          if (Interpreter.isStrictlyEqual(candidate[0], item)) {
+            entry = candidate;
+            break;
+          }
+        }
+
+        if (entry === undefined) {
+          bucket.push([item, 1]);
+        } else {
+          ++entry[1];
+        }
+      }
+
+      while (pendingCount > 0 && !Type.isEmptyList(rest)) {
+        const item = Type.listHead(rest);
+        const bucket = pending.get(Type.encodeMapKey(item));
+        let entry;
+
+        if (bucket !== undefined) {
+          for (const candidate of bucket) {
+            if (
+              candidate[1] > 0 &&
+              Interpreter.isStrictlyEqual(candidate[0], item)
+            ) {
+              entry = candidate;
+              break;
+            }
+          }
+        }
+
+        if (entry === undefined) {
+          kept.push(item);
+        } else {
+          --entry[1];
+          --pendingCount;
+        }
+
+        rest = Type.listTail(rest);
       }
     }
 
-    return Type.list(result);
+    // Once nothing is pending, the rest of left is shared, not copied.
+    let result = rest;
+
+    for (let i = kept.length - 1; i >= 0; --i) {
+      result = Type.cons(kept[i], result);
+    }
+
+    return result;
   },
   // End --/2
   // Deps: []
@@ -219,7 +361,18 @@ const Erlang = {
       ? Type.floatToNumber(right)
       : Type.integerToNumber(right);
 
-    return Type.float(leftNum / rightNum);
+    const result = leftNum / rightNum;
+
+    // The operands are checked too, since e.g. 1 / Infinity is 0.
+    if (
+      !Number.isFinite(leftNum) ||
+      !Number.isFinite(rightNum) ||
+      !Number.isFinite(result)
+    ) {
+      Interpreter.raiseBifError("badarith", "erlang", "/", [left, right]);
+    }
+
+    return Type.float(result);
   },
   // End //2
   // Deps: []
@@ -339,10 +492,12 @@ const Erlang = {
   // Start apply/2
   "apply/2": (fun, args) => {
     // The BEAM shows no frame of apply's own once it has called the fun, but
-    // keeps the caller's when apply fails, even after a tail call.
+    // keeps the caller's when apply fails, even after a tail call, and with it
+    // the frame the caller returns to, like a failed tail fun call.
     if (!Type.isAnonymousFunction(fun)) {
       ERTS.callStack.revealApplyCaller();
-      Interpreter.raiseBadFunctionError(fun);
+      ERTS.callStack.hideErlangFrame("apply");
+      Interpreter.raiseFunCallError(fun, []);
     }
 
     if (!Type.isProperList(args)) {
@@ -355,7 +510,7 @@ const Erlang = {
     if (argsArray.length !== fun.arity) {
       ERTS.callStack.revealApplyCaller();
       ERTS.callStack.hideErlangFrame("apply");
-      Interpreter.raiseBadArityError(fun, argsArray);
+      Interpreter.raiseFunCallError(fun, argsArray);
     }
 
     ERTS.callStack.hideErlangFrame("apply");
@@ -369,7 +524,8 @@ const Erlang = {
   "apply@async/2": async (fun, args) => {
     if (!Type.isAnonymousFunction(fun)) {
       ERTS.callStack.revealApplyCaller();
-      Interpreter.raiseBadFunctionError(fun);
+      ERTS.callStack.hideErlangFrame("apply");
+      Interpreter.raiseFunCallError(fun, []);
     }
 
     if (!Type.isProperList(args)) {
@@ -382,7 +538,7 @@ const Erlang = {
     if (argsArray.length !== fun.arity) {
       ERTS.callStack.revealApplyCaller();
       ERTS.callStack.hideErlangFrame("apply");
-      Interpreter.raiseBadArityError(fun, argsArray);
+      Interpreter.raiseFunCallError(fun, argsArray);
     }
 
     ERTS.callStack.hideErlangFrame("apply");
@@ -658,7 +814,13 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return Type.float(Number(text));
+    const value = Number(text);
+
+    if (!Number.isFinite(value)) {
+      raiseBadarg();
+    }
+
+    return Type.float(value);
   },
   // End binary_to_float/1
   // Deps: []
@@ -1584,7 +1746,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "byte_size", [bitstring]);
     }
 
-    return Type.integer(Bitstring.toBytes(bitstring).length);
+    return Type.integer(Bitstring.byteCount(bitstring));
   },
   // End byte_size/1
   // Deps: []
@@ -1835,7 +1997,11 @@ const Erlang = {
   // Start float/1
   "float/1": (number) => {
     if (Type.isInteger(number)) {
-      return Type.float(Type.integerToNumber(number));
+      const value = Type.integerToNumber(number);
+
+      if (Number.isFinite(value)) {
+        return Type.float(value);
+      }
     } else if (Type.isFloat(number)) {
       return number;
     }
@@ -2242,9 +2408,17 @@ const Erlang = {
       return Type.boolean(false);
     }
 
-    const functionArityStr = `${Type.atomToString(functionName)}/${Type.integerToBigInt(arity)}`;
+    const name = Type.atomToString(functionName);
+    const arityValue = Type.integerToBigInt(arity);
 
-    return Type.boolean(moduleProxy.__exports__.has(functionArityStr));
+    // Every loaded BEAM module exports module_info/0 and module_info/1,
+    // so they're reported for every module on the client too.
+    // Calling them on the client still raises undef.
+    if (name === "module_info" && (arityValue === 0n || arityValue === 1n)) {
+      return Type.boolean(true);
+    }
+
+    return Type.boolean(moduleProxy.__exports__.has(`${name}/${arityValue}`));
   },
   // End function_exported/3
   // Deps: []
@@ -2637,15 +2811,18 @@ const Erlang = {
     const chunks = [];
 
     const collect = (list) => {
-      const data = Type.listToArray(list);
-      const len = data.length;
       const isProper = Type.isProperList(list);
-      const elemCount = isProper ? len : len - 1;
+      let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
 
-      for (let i = 0; i < elemCount; i++) {
-        const item = data[i];
-
-        if (Type.isInteger(item)) {
+      for (const item of Type.listItems(list)) {
+        // An improper list's tail is never a list, so only a binary is allowed there.
+        if (headsLeft-- === 0) {
+          if (Type.isBinary(item)) {
+            chunks.push(item);
+          } else {
+            raiseBadarg();
+          }
+        } else if (Type.isInteger(item)) {
           const value = Type.integerToBigInt(item);
 
           if (value < 0n || value > 255n) {
@@ -2664,18 +2841,6 @@ const Erlang = {
           chunks.push(item);
         } else if (Type.isList(item)) {
           collect(item);
-        } else {
-          raiseBadarg();
-        }
-      }
-
-      if (!isProper) {
-        const tail = data[len - 1];
-
-        if (Type.isBinary(tail)) {
-          chunks.push(tail);
-        } else if (Type.isList(tail)) {
-          collect(tail);
         } else {
           raiseBadarg();
         }
@@ -2737,7 +2902,13 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return Type.float(Number(text));
+    const value = Number(text);
+
+    if (!Number.isFinite(value)) {
+      raiseBadarg();
+    }
+
+    return Type.float(value);
   },
   // End list_to_float/1
   // Deps: []
@@ -3053,7 +3224,7 @@ const Erlang = {
   // Start map_size/1
   "map_size/1": (map) => {
     if (!Type.isMap(map)) {
-      Interpreter.raiseBadMapError(map);
+      Interpreter.raiseBifError(["badmap", map], "erlang", "map_size", [map]);
     }
 
     return Type.integer(Type.mapSize(map));

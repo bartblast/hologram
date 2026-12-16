@@ -308,7 +308,7 @@ const Erlang_Erl_Erts_Errors = {
           return errors;
         }
 
-        if (Type.integerToBigInt(pos) > BigInt(Bitstring.toBytes(bin).length)) {
+        if (Type.integerToBigInt(pos) > BigInt(Bitstring.byteCount(bin))) {
           return ["", "range"];
         }
 
@@ -538,7 +538,7 @@ const Erlang_Erl_Erts_Errors = {
           return errors;
         }
 
-        return Type.integerToBigInt(pos) > BigInt(Bitstring.toBytes(bin).length)
+        return Type.integerToBigInt(pos) > BigInt(Bitstring.byteCount(bin))
           ? ["", "range"]
           : [];
       }

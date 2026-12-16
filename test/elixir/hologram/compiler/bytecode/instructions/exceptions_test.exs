@@ -273,18 +273,20 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
     test "badrecord", %{tmp_dir: tmp_dir} do
       source = """
       -module(exceptions_test_badrecord).
-      -export([u/1]).
+      -export([u/1, g/1]).
       -record(r, {a, b}).
       u(R) -> R#r{a = 1}.
+      g(R) -> R#r.a.
       """
 
       assert_keys(compile_erlang(source), [:badrecord])
 
-      assert_runs_like_beam(
-        source,
-        [{:u, [{:r, :x, :y}]}, {:u, [{:s, :x, :y}]}, {:u, [{:r, :x}]}, {:u, [:r]}],
-        tmp_dir
-      )
+      calls =
+        for fun <- [:u, :g],
+            arg <- [{:r, :x, :y}, {:s, :x, :y}, {:r, :x}, :r],
+            do: {fun, [arg]}
+
+      assert_runs_like_beam(source, calls, tmp_dir)
     end
 
     test "try_clause", %{tmp_dir: tmp_dir} do
