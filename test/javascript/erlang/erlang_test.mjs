@@ -18,6 +18,7 @@ import {
   buildUndefinedFunctionErrorMsg,
   contextFixture,
   defineRuntimeGlobals,
+  nativeRecordFixture,
   syncFunFixture,
 } from "../support/helpers.mjs";
 
@@ -10666,6 +10667,92 @@ describe("Erlang", () => {
 
     it("non-port", () => {
       assertBoxedFalse(is_port(Type.atom("abc")));
+    });
+  });
+
+  describe("is_record/1", () => {
+    const is_record = Erlang["is_record/1"];
+
+    it("exported native record", () => {
+      assertBoxedTrue(is_record(nativeRecordFixture()));
+    });
+
+    it("non-exported native record", () => {
+      const record = nativeRecordFixture(undefined, {isExported: false});
+      assertBoxedTrue(is_record(record));
+    });
+
+    it("tuple", () => {
+      const term = Type.tuple([Type.atom("point"), Type.integer(1)]);
+      assertBoxedFalse(is_record(term));
+    });
+
+    it("atom", () => {
+      assertBoxedFalse(is_record(Type.atom("point")));
+    });
+  });
+
+  describe("is_record/2", () => {
+    const is_record = Erlang["is_record/2"];
+
+    it("tuple with the given tag", () => {
+      const term = Type.tuple([Type.atom("point"), Type.integer(1)]);
+      assertBoxedTrue(is_record(term, Type.atom("point")));
+    });
+
+    it("tuple with another tag", () => {
+      const term = Type.tuple([Type.atom("point"), Type.integer(1)]);
+      assertBoxedFalse(is_record(term, Type.atom("line")));
+    });
+
+    it("empty tuple", () => {
+      assertBoxedFalse(is_record(Type.tuple([]), Type.atom("point")));
+    });
+
+    it("non-tuple", () => {
+      assertBoxedFalse(is_record(Type.atom("point"), Type.atom("point")));
+    });
+
+    it("own module's native record with the given name", () => {
+      const record = nativeRecordFixture(undefined, {module: "my_mod"});
+      assertBoxedTrue(is_record(record, Type.atom("point")));
+    });
+
+    it("another module's non-exported native record with the given name", () => {
+      const record = nativeRecordFixture(undefined, {
+        module: "other_mod",
+        isExported: false,
+      });
+
+      assertBoxedTrue(is_record(record, Type.atom("point")));
+    });
+
+    it("native record with another name", () => {
+      assertBoxedFalse(is_record(nativeRecordFixture(), Type.atom("line")));
+    });
+
+    // OTP's error formatter blames the 1st argument, though the tag is the 2nd.
+    it("raises ArgumentError if the tag is not an atom", () => {
+      assertBoxedError(
+        () => is_record(Type.tuple([Type.integer(1)]), Type.integer(1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const term = Type.tuple([Type.integer(1)]);
+      let caught;
+
+      try {
+        Erlang["is_record/2"](term, Type.integer(1));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("is_record", Type.list([term, Type.integer(1)])),
+      ]);
     });
   });
 

@@ -6420,6 +6420,85 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # OTP 28 has no native records and no is_record/1.
+  if String.to_integer(System.otp_release()) >= 29 do
+    describe "is_record/1" do
+      test "exported native record" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, true, x: 1, y: 2)
+        assert :erlang.is_record(record) == true
+      end
+
+      test "non-exported native record" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, false, x: 1, y: 2)
+        assert :erlang.is_record(record) == true
+      end
+
+      test "tuple" do
+        assert :erlang.is_record({:point, 1}) == false
+      end
+
+      test "atom" do
+        assert :erlang.is_record(:point) == false
+      end
+    end
+  end
+
+  describe "is_record/2" do
+    test "tuple with the given tag" do
+      assert :erlang.is_record({:point, 1}, :point) == true
+    end
+
+    test "tuple with another tag" do
+      assert :erlang.is_record({:point, 1}, :line) == false
+    end
+
+    test "empty tuple" do
+      assert :erlang.is_record({}, :point) == false
+    end
+
+    test "non-tuple" do
+      assert :erlang.is_record(:point, :point) == false
+    end
+
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "own module's native record with the given name" do
+        record = Hologram.NativeRecord.from_parts(:my_mod, :point, true, x: 1, y: 2)
+        assert :erlang.is_record(record, :point) == true
+      end
+
+      test "another module's non-exported native record with the given name" do
+        record = Hologram.NativeRecord.from_parts(:other_mod, :point, false, x: 1, y: 2)
+        assert :erlang.is_record(record, :point) == true
+      end
+
+      test "native record with another name" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, true, x: 1, y: 2)
+        assert :erlang.is_record(record, :line) == false
+      end
+    end
+
+    # OTP's error formatter blames the 1st argument, though the tag is the 2nd.
+    test "raises ArgumentError if the tag is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :is_record, [{1}, 1]}
+    end
+
+    test "error frame carries args and error_info" do
+      tag = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.is_record({1}, tag)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :is_record, [{1}, 1], @erts_info}
+    end
+  end
+
   describe "is_reference/1" do
     test "reference" do
       assert :erlang.is_reference(make_ref()) == true
