@@ -345,6 +345,23 @@ defmodule Hologram.ExJsConsistency.BitstringTest do
                <<127, 128, 0, 0>>
     end
 
+    test "with positive integer value too big for 16 bits" do
+      assert build_from_value_with_float_type_and_size_modifier(1_000_000_000, 16) == <<124, 0>>
+    end
+
+    test "with negative integer value too big for 16 bits" do
+      assert build_from_value_with_float_type_and_size_modifier(-1_000_000_000, 16) == <<252, 0>>
+    end
+
+    test "with float value that rounds up past the 16-bit range" do
+      assert build_from_value_with_float_type_and_size_modifier(65_520.0, 16) == <<124, 0>>
+    end
+
+    # Boundary check, passes without the overflow fix.
+    test "with float value that rounds down to the largest 16-bit float" do
+      assert build_from_value_with_float_type_and_size_modifier(65_519.0, 16) == <<123, 255>>
+    end
+
     test "with string value consisting of a single ASCI character" do
       assert_error ArgumentError,
                    "construction of binary failed: segment 1 of type 'float': expected a float or an integer but got: \"a\"",

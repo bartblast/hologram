@@ -2779,6 +2779,80 @@ describe("Bitstring", () => {
           });
         });
       });
+
+      it("positive integer value too big for 16 bits", () => {
+        const segment = Type.bitstringSegment(Type.integer(1_000_000_000), {
+          type: "float",
+          size: Type.integer(16),
+        });
+
+        const result = Bitstring.fromSegmentWithFloatValue(segment, 1);
+
+        const expected = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array([124, 0]),
+          leftoverBitCount: 0,
+          hex: null,
+        };
+
+        assert.deepStrictEqual(result, expected);
+      });
+      it("negative integer value too big for 16 bits", () => {
+        const segment = Type.bitstringSegment(Type.integer(-1_000_000_000), {
+          type: "float",
+          size: Type.integer(16),
+        });
+
+        const result = Bitstring.fromSegmentWithFloatValue(segment, 1);
+
+        const expected = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array([252, 0]),
+          leftoverBitCount: 0,
+          hex: null,
+        };
+
+        assert.deepStrictEqual(result, expected);
+      });
+      it("float value that rounds up past the 16-bit range", () => {
+        const segment = Type.bitstringSegment(Type.float(65520.0), {
+          type: "float",
+          size: Type.integer(16),
+        });
+
+        const result = Bitstring.fromSegmentWithFloatValue(segment, 1);
+
+        const expected = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array([124, 0]),
+          leftoverBitCount: 0,
+          hex: null,
+        };
+
+        assert.deepStrictEqual(result, expected);
+      });
+      // Boundary check, passes without the overflow fix.
+      it("float value that rounds down to the largest 16-bit float", () => {
+        const segment = Type.bitstringSegment(Type.float(65519.0), {
+          type: "float",
+          size: Type.integer(16),
+        });
+
+        const result = Bitstring.fromSegmentWithFloatValue(segment, 1);
+
+        const expected = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array([123, 255]),
+          leftoverBitCount: 0,
+          hex: null,
+        };
+
+        assert.deepStrictEqual(result, expected);
+      });
     });
   });
 

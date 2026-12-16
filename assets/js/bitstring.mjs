@@ -1525,20 +1525,36 @@ export default class Bitstring {
     const signByte = value < 0 ? 0x80 : 0;
 
     // Calculate exponent
-    const exp = Math.floor(Math.log2(absValue));
-    const biasedExp = exp + 15;
+    let exp = Math.floor(Math.log2(absValue));
 
     // Calculate normalized fraction (remove hidden bit and scale to 10 bits)
     // Use precise multiplication to avoid rounding errors
     const significand = absValue * Math.pow(2, -exp);
-    const fraction = Math.round((significand - 1) * 0x400);
+    let fraction = Math.round((significand - 1) * 0x400);
 
-    // Combine high byte: sign + 5 bits of exponent + top 2 bits of fraction
-    const highByte =
-      signByte | ((biasedExp & 0x1f) << 2) | ((fraction >> 8) & 0x03);
+    // Rounding up can carry into the exponent, like 65520 rounding to 65536
+    if (fraction === 0x400) {
+      exp += 1;
+      fraction = 0;
+    }
 
-    // Low byte: bottom 8 bits of fraction
-    const lowByte = fraction & 0xff;
+    const biasedExp = exp + 15;
+
+    let highByte;
+    let lowByte;
+
+    if (biasedExp >= 0x1f) {
+      // Too big for 16 bits: write infinity, like the BEAM does
+      highByte = signByte | 0x7c;
+      lowByte = 0;
+    } else {
+      // Combine high byte: sign + 5 bits of exponent + top 2 bits of fraction
+      highByte =
+        signByte | ((biasedExp & 0x1f) << 2) | ((fraction >> 8) & 0x03);
+
+      // Low byte: bottom 8 bits of fraction
+      lowByte = fraction & 0xff;
+    }
 
     // Set bytes in proper order
     if (isLittleEndian) {
