@@ -607,6 +607,33 @@ describe("Erlang_Uri_String", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("hex digits after IPv6 host become part of the host", () => {
+      const uri = Type.bitstring("http://[::1]a:80/p");
+      const result = parse(uri);
+
+      const expected = Type.map([
+        [Type.atom("host"), Type.bitstring("::1]a")],
+        [Type.atom("path"), Type.bitstring("/p")],
+        [Type.atom("port"), Type.integer(80)],
+        [Type.atom("scheme"), Type.bitstring("http")],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("non-hex character after hex digits after IPv6 host returns invalid_uri", () => {
+      const uri = Type.bitstring("http://[::1]ax");
+      const result = parse(uri);
+
+      const expected = Type.tuple([
+        Type.atom("error"),
+        Type.atom("invalid_uri"),
+        Type.charlist("x"),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     it("character after IPv6 host returns invalid_uri", () => {
       const uri = Type.bitstring("http://[::1]x/path");
       const result = parse(uri);

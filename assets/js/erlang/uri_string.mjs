@@ -185,11 +185,20 @@ const Erlang_Uri_String = {
           return invalidUriCharError(afterIpv6Chars);
         }
 
-        const host = text.slice(1, closeBracketIndex);
-        const afterHost = text.slice(closeBracketIndex + 1);
+        // OTP keeps hex digits after the closing bracket as part of the host,
+        // so "[::1]a" gives the host "::1]a".
+        const hexSuffix = text
+          .slice(closeBracketIndex + 1)
+          .match(/^[0-9a-fA-F]*/)[0];
 
-        // Only a port or the end of the authority can follow the closing
-        // bracket.
+        const host =
+          hexSuffix === ""
+            ? text.slice(1, closeBracketIndex)
+            : text.slice(1, closeBracketIndex + 1 + hexSuffix.length);
+
+        const afterHost = text.slice(closeBracketIndex + 1 + hexSuffix.length);
+
+        // Only a port or the end of the authority can follow the host.
         if (afterHost !== "" && !/^[:/?#]/.test(afterHost)) {
           return invalidUriCharError(afterHost);
         }

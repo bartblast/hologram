@@ -371,6 +371,19 @@ defmodule Hologram.ExJsConsistency.Erlang.UriStringTest do
       assert :uri_string.parse("http://[::1/path") == invalid_uri_after_scheme(~c"/")
     end
 
+    test "hex digits after IPv6 host become part of the host" do
+      assert :uri_string.parse("http://[::1]a:80/p") == %{
+               host: "::1]a",
+               path: "/p",
+               port: 80,
+               scheme: "http"
+             }
+    end
+
+    test "non-hex character after hex digits after IPv6 host returns invalid_uri" do
+      assert :uri_string.parse("http://[::1]ax") == invalid_uri_after_scheme(~c"x")
+    end
+
     test "character after IPv6 host returns invalid_uri" do
       assert :uri_string.parse("http://[::1]x/path") == invalid_uri_after_scheme(~c"x")
     end
