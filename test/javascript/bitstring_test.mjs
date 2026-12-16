@@ -2100,6 +2100,26 @@ describe("Bitstring", () => {
           });
         });
 
+        it("of 2^64 or more, converted the way the BEAM does", () => {
+          const integer = (1n << 120n) + (1n << 67n) + 1n;
+
+          const segment = Type.bitstringSegment(Type.integer(integer), {
+            type: "float",
+          });
+
+          const result = Bitstring.fromSegmentWithFloatValue(segment, 1);
+
+          const expected = {
+            type: "bitstring",
+            text: null,
+            bytes: new Uint8Array([71, 112, 0, 0, 0, 0, 0, 0]),
+            leftoverBitCount: 0,
+            hex: null,
+          };
+
+          assert.deepStrictEqual(result, expected);
+        });
+
         describe("too big for a float", () => {
           it("positive", () => {
             const big = 1n << 1100n;
@@ -2442,6 +2462,25 @@ describe("Bitstring", () => {
 
             assert.deepStrictEqual(result, expected);
           });
+        });
+
+        it("of 2^64 or more, converted the way the BEAM does", () => {
+          const segment = Type.bitstringSegment(
+            Type.integer(151115736459027918356481n),
+            {type: "float", size: Type.integer(32)},
+          );
+
+          const result = Bitstring.fromSegmentWithFloatValue(segment, 1);
+
+          const expected = {
+            type: "bitstring",
+            text: null,
+            bytes: new Uint8Array([102, 0, 0, 0]),
+            leftoverBitCount: 0,
+            hex: null,
+          };
+
+          assert.deepStrictEqual(result, expected);
         });
 
         // Boundary check, passes without the overflow fix: the integer fits a double, so the
