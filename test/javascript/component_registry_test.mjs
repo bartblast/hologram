@@ -901,5 +901,35 @@ describe("ComponentRegistry", () => {
         newProps,
       );
     });
+
+    it("doesn't count a field set again to an equal atom as changed", () => {
+      const started = ComponentRegistry.getComponentStruct(cid4);
+      const nextAction = Type.atom("my_action");
+
+      const result = Erlang_Maps["put/3"](
+        Type.atom("next_action"),
+        Type.atom("nil"),
+        Erlang_Maps["put/3"](Type.atom("state"), state3, started),
+      );
+
+      ComponentRegistry.putComponentStruct(
+        cid4,
+        Erlang_Maps["put/3"](Type.atom("next_action"), nextAction, started),
+      );
+
+      ComponentRegistry.putComponentStruct(cid4, result, started);
+
+      const componentStruct = ComponentRegistry.getComponentStruct(cid4);
+
+      assert.strictEqual(
+        Type.mapGet(componentStruct, Type.atom("next_action")),
+        nextAction,
+      );
+
+      assert.strictEqual(
+        Type.mapGet(componentStruct, Type.atom("state")),
+        state3,
+      );
+    });
   });
 });

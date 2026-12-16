@@ -23,8 +23,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Collections do
       :put_map_assoc,
       :put_map_exact,
       :get_map_elements,
-      {:test, :has_map_fields},
-      {:test, :is_record}
+      {:test, :has_map_fields}
     ]
   end
 
@@ -179,13 +178,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Collections do
 
     {"if (#{condition}) #{jump}", new_context}
   end
-
-  # OTP 29's is_any_native_record and is_native_record tests. The client has no native record
-  # type yet, so no term there is one and the test always fails (#2406).
-  def encode({:test, :is_record, {:f, label}, _src}, context), do: Context.jump(context, label)
-
-  def encode({:test, :is_record, {:f, label}, _src, _module, _name}, context),
-    do: Context.jump(context, label)
 
   # One pair is put directly. More are merged in one copy instead of one per key. Keys come
   # sorted and distinct from the compiler.

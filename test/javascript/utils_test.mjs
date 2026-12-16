@@ -7,20 +7,6 @@ import Utils from "../../assets/js/utils.mjs";
 defineRuntimeGlobals();
 
 describe("Utils", () => {
-  describe("capitalize()", () => {
-    it("empty string", () => {
-      assert.equal(Utils.capitalize(""), "");
-    });
-
-    it("single-word string", () => {
-      assert.equal(Utils.capitalize("aaa"), "Aaa");
-    });
-
-    it("multiple-word string", () => {
-      assert.equal(Utils.capitalize("aaa bbb"), "Aaa bbb");
-    });
-  });
-
   describe("chunkArray()", () => {
     it("empty array", () => {
       const result = Utils.chunkArray([], 3);
@@ -123,19 +109,6 @@ describe("Utils", () => {
     assert.deepStrictEqual(clone, [10, [30, 4]]);
   });
 
-  it("shallowCloneObject()", () => {
-    const obj = {a: 1, b: {c: 3, d: 4}};
-    const clone = Utils.shallowCloneObject(obj);
-
-    assert.deepStrictEqual(clone, {a: 1, b: {c: 3, d: 4}});
-
-    clone.a = 10;
-    clone.b.c = 30;
-
-    assert.deepStrictEqual(obj, {a: 1, b: {c: 30, d: 4}});
-    assert.deepStrictEqual(clone, {a: 10, b: {c: 30, d: 4}});
-  });
-
   describe("stringify()", () => {
     it("writes a BigInt as its digits", () => {
       assert.equal(
@@ -174,6 +147,31 @@ describe("Utils", () => {
       assert.equal(
         JSON.parse(Utils.stringifyWellFormed("a\u{1F600}b")),
         "a\u{1F600}b",
+      );
+    });
+
+    it("writes negative zero as -0.0", () => {
+      assert.equal(Utils.stringifyWellFormed(-0), "-0.0");
+    });
+
+    it("writes negative zero as -0.0, at any depth", () => {
+      assert.equal(
+        Utils.stringifyWellFormed({a: [-0], b: 0, c: {d: -0}}),
+        '{"a":[-0.0],"b":0,"c":{"d":-0.0}}',
+      );
+    });
+
+    it("keeps a string spelling the negative zero marker's escaped text", () => {
+      assert.equal(
+        Utils.stringifyWellFormed({a: "\\ud800-0", b: -0}),
+        '{"a":"\\\\ud800-0","b":-0.0}',
+      );
+    });
+
+    it("keeps a string holding the negative zero marker's characters as a string", () => {
+      assert.equal(
+        Utils.stringifyWellFormed({a: "\uD800-0", b: -0}),
+        '{"a":"�-0","b":-0.0}',
       );
     });
   });

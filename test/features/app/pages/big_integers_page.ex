@@ -21,6 +21,7 @@ defmodule HologramFeatureTests.BigIntegersPage do
       <button $click={action: :create_big}> Create big </button>
       <button $click={action: :find_big}> Find big </button>
       <button $click={action: :move_big}> Move big </button>
+      <button $click={action: :parse_big_hex}> Parse big hex </button>
     </p>
     <Todos cid="todos" />
     <p>
@@ -57,5 +58,9 @@ defmodule HologramFeatureTests.BigIntegersPage do
     |> DB.update!()
 
     put_state(component, :result, "moved")
+  end
+
+  def action(:parse_big_hex, _params, component) do
+    put_state(component, :result, "parsed_#{String.to_integer("ffffffffffffffffff", 16)}")
   end
 end

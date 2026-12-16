@@ -5,6 +5,7 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedStrictEqual,
   buildKeyErrorMsg,
   componentRegistryEntryFixture,
   contextFixture,
@@ -8681,7 +8682,7 @@ describe("Renderer", () => {
 
       assert.deepStrictEqual(result, ["10,11,10,12,10"]);
 
-      assert.deepStrictEqual(
+      assertBoxedStrictEqual(
         ComponentRegistry.entries,
         Type.map([
           [
@@ -8781,7 +8782,7 @@ describe("Renderer", () => {
         "34a_prop,35a_prop,34b_state,36a_prop,34c_state,abc,34x_state,36z_state,34y_state,35z_state,34z_state",
       ]);
 
-      assert.deepStrictEqual(
+      assertBoxedStrictEqual(
         ComponentRegistry.entries,
         Type.map([
           [
@@ -18144,13 +18145,14 @@ describe("Renderer", () => {
           itemWithId(Type.float(1.5)),
           "%{id: 1.5} - the map has no :id that can be a key",
         ],
-        // The id comes first, the order the server inspects this struct in.
+        // The server prints id first. The client orders atom keys by when it first compared them, and
+        // the test setup numbers __struct__ early, so here __struct__ comes first.
         [
           Type.map([
             [Type.atom("id"), Type.nil()],
             [Type.atom("__struct__"), Type.alias("MyApp.Comment")],
           ]),
-          "%{id: nil, __struct__: MyApp.Comment} - the map has no :id that can be a key",
+          "%{__struct__: MyApp.Comment, id: nil} - the map has no :id that can be a key",
         ],
         [Type.list([Type.integer(1)]), "[1]"],
         [Type.nil(), "nil - nil, true and false can't be in an identifier"],
@@ -19520,6 +19522,30 @@ describe("Renderer", () => {
           Renderer.validateDeclaredState(state, componentProxy, "action :x"),
         "Hologram.StateError",
         'state "c" isn\'t declared in "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9", but action :x put it - declare it with state/2 or state/3',
+      );
+    });
+
+    it("undeclared function keys, the smallest in term order is named", () => {
+      const capture = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      const closure = Type.anonymousFunction(1, [], contextFixture());
+
+      const state = Type.map([
+        [capture, Type.integer(1)],
+        [closure, Type.integer(2)],
+      ]);
+
+      assertBoxedError(
+        () =>
+          Renderer.validateDeclaredState(state, componentProxy, "action :x"),
+        "Hologram.StateError",
+        `state key #Function<${closure.uniq}.${closure.uniq}/1 in MyModule> isn't an atom, but action :x put it in "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9" - state is declared with atom names`,
       );
     });
   });
