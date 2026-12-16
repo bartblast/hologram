@@ -2584,6 +2584,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.binary_to_integer("ZZ", 36) == 1295
     end
 
+    test "big integer in base 16" do
+      assert :erlang.binary_to_integer("ffffffffffffffffff", 16) == 4_722_366_482_869_645_213_695
+    end
+
+    test "big integer in base 36" do
+      assert :erlang.binary_to_integer("zzzzzzzzzzzzzzzz", 36) ==
+               7_958_661_109_946_400_884_391_935
+    end
+
+    test "big negative integer in base 2" do
+      binary = "-" <> String.duplicate("1", 70)
+
+      assert :erlang.binary_to_integer(binary, 2) == -1_180_591_620_717_411_303_423
+    end
+
     test "positive integer without sign" do
       assert :erlang.binary_to_integer("123", 10) == 123
     end
@@ -2642,6 +2657,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a textual representation of an integer"),
                    {:erlang, :binary_to_integer, ["123", 2]}
+    end
+
+    test "raises ArgumentError if binary is not valid UTF-8" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of an integer"),
+                   {:erlang, :binary_to_integer, [<<255>>, 36]}
     end
 
     test "raises ArgumentError if the second argument is not an integer" do
