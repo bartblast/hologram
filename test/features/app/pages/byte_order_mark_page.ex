@@ -5,6 +5,10 @@ defmodule HologramFeatureTests.ByteOrderMarkPage do
 
   layout HologramFeatureTests.Components.DefaultLayout
 
+  # The equality action compares the 4-byte binary with "a" on purpose, which Dialyzer knows can
+  # never be true on the server.
+  @dialyzer {:no_match, action: 3}
+
   state :result, :string
 
   def init(_params, component, _server) do
