@@ -6399,6 +6399,17 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert pid_fields(pid) == [11, 222, 3_000_000_000]
     end
+
+    test "PID of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      pid =
+        :erlang.binary_to_term(
+          <<131, 88, 118, byte_size(node)::16, node::binary, 11::32, 222::32, 3::32>>
+        )
+
+      assert pid_fields(pid) == [11, 222, 3]
+    end
   end
 
   describe "port_fields/1" do
@@ -6411,6 +6422,17 @@ defmodule Hologram.Compiler.EncoderTest do
         :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5_000_000_000::64, 7::32>>)
 
       assert port_fields(port) == [5_000_000_000, 7]
+    end
+
+    test "port of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      port =
+        :erlang.binary_to_term(
+          <<131, 120, 118, byte_size(node)::16, node::binary, 11::64, 7::32>>
+        )
+
+      assert port_fields(port) == [11, 7]
     end
   end
 

@@ -3002,7 +3002,6 @@ export default class Interpreter {
     return "%{" + itemsStr + "}";
   }
 
-  // Deps: [:maps.get/2]
   static #inspectPid(term, _opts) {
     const [id, serial, creation] = term.segments;
 
@@ -3025,6 +3024,7 @@ export default class Interpreter {
     return `#Port<${localIncarnationId}.${id}>`;
   }
 
+  // Deps: [:maps.get/2]
   static #inspectRange(term, opts) {
     const first = Erlang_Maps["get/2"](Type.atom("first"), term);
     const last = Erlang_Maps["get/2"](Type.atom("last"), term);

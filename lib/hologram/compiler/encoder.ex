@@ -955,7 +955,8 @@ defmodule Hologram.Compiler.Encoder do
   # supports:
   # - 131: VERSION_NUMBER
   # - 88: NEW_PID_EXT tag
-  # - 119: SMALL_ATOM_UTF8_EXT tag, node_len::8, node name bytes (minor_version: 2)
+  # - node: SMALL_ATOM_UTF8_EXT (tag 119, node_len::8) for a name of up to 255 bytes, ATOM_UTF8_EXT
+  #   (tag 118, node_len::16) for a longer one, then the name bytes (minor_version: 2)
   # - id::32, serial::32, creation::32
   # See: https://www.erlang.org/doc/apps/erts/erl_ext_dist.html
   @doc """
@@ -969,8 +970,8 @@ defmodule Hologram.Compiler.Encoder do
   """
   @spec pid_fields(pid) :: [non_neg_integer]
   def pid_fields(pid) do
-    <<131, 88, 119, node_len::8, _node::binary-size(node_len), id::32, serial::32, creation::32>> =
-      :erlang.term_to_binary(pid, minor_version: 2)
+    <<131, 88, rest::binary>> = :erlang.term_to_binary(pid, minor_version: 2)
+    <<id::32, serial::32, creation::32>> = skip_node_atom(rest)
 
     [id, serial, creation]
   end
@@ -979,7 +980,8 @@ defmodule Hologram.Compiler.Encoder do
   # the OTP versions Hologram supports:
   # - 131: VERSION_NUMBER
   # - 120: V4_PORT_EXT tag
-  # - 119: SMALL_ATOM_UTF8_EXT tag, node_len::8, node name bytes (minor_version: 2)
+  # - node: SMALL_ATOM_UTF8_EXT (tag 119, node_len::8) for a name of up to 255 bytes, ATOM_UTF8_EXT
+  #   (tag 118, node_len::16) for a longer one, then the name bytes (minor_version: 2)
   # - id::64, creation::32
   # See: https://www.erlang.org/doc/apps/erts/erl_ext_dist.html
   @doc """
@@ -993,8 +995,8 @@ defmodule Hologram.Compiler.Encoder do
   """
   @spec port_fields(port) :: [non_neg_integer]
   def port_fields(port) do
-    <<131, 120, 119, node_len::8, _node::binary-size(node_len), id::64, creation::32>> =
-      :erlang.term_to_binary(port, minor_version: 2)
+    <<131, 120, rest::binary>> = :erlang.term_to_binary(port, minor_version: 2)
+    <<id::64, creation::32>> = skip_node_atom(rest)
 
     [id, creation]
   end
@@ -1747,6 +1749,12 @@ defmodule Hologram.Compiler.Encoder do
 
   defp short_circuit_operator(:andalso), do: " && "
   defp short_circuit_operator(:orelse), do: " || "
+
+  # Drops the node atom from the start of a PID or port body in the external term format, so
+  # what follows it can be matched. term_to_binary/2 with minor_version: 2 writes the node as
+  # SMALL_ATOM_UTF8_EXT when its name fits in 255 bytes and as ATOM_UTF8_EXT otherwise.
+  defp skip_node_atom(<<119, len::8, _name::binary-size(len), rest::binary>>), do: rest
+  defp skip_node_atom(<<118, len::16, _name::binary-size(len), rest::binary>>), do: rest
 
   # Whether waiting code calls the given function through its waiting version, keyed
   # "<fun>@async/<arity>": every Elixir function but the manually ported ones has one (its waiting
