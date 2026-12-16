@@ -102,10 +102,12 @@ defmodule Hologram.Test.BytecodeRunner do
   def run_js(binary_or_beam_file, calls, tmp_dir, opts \\ []) do
     timeout = Keyword.get(opts, :timeout, @default_js_timeout)
 
-    # Checked before node starts, since a bad timeout would leave node running.
-    if !is_integer(timeout) or timeout <= 0 do
+    # Checked before node starts, since a bad timeout would leave node running. The upper bound is
+    # the longest wait receive ... after allows.
+    if !is_integer(timeout) or timeout <= 0 or timeout > 4_294_967_295 do
       raise ArgumentError,
-            ":timeout must be a positive number of milliseconds, got: #{inspect(timeout)}"
+            ":timeout must be a positive number of milliseconds up to 4294967295, " <>
+              "got: #{inspect(timeout)}"
     end
 
     beam_file = without_module_info(beam_file(binary_or_beam_file))
