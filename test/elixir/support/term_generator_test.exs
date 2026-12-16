@@ -60,6 +60,7 @@ defmodule Hologram.Test.TermGeneratorTest do
     "map()",
     "\#{}",
     "\#{a := integer(), atom() => float()}",
+    "\#{tag := ok, worker => pid()}",
     "a | 7 | -2",
     "[]",
     "mfa()",
@@ -240,6 +241,8 @@ defmodule Hologram.Test.TermGeneratorTest do
   defp has_type?("map()", value), do: is_map(value) and map_size(value) <= 5
 
   defp has_type?("\#{}", value), do: value == %{}
+
+  defp has_type?("\#{tag := ok, worker => pid()}", value), do: value == %{tag: :ok}
 
   defp has_type?("\#{a := integer(), atom() => float()}", value) do
     is_map(value) and is_integer(value[:a]) and

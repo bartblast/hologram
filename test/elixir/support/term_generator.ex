@@ -368,8 +368,17 @@ defmodule Hologram.Test.TermGenerator do
 
   defp gen_form({:type, _anno, :map, :any}, _ctx), do: {:ok, {:map, :any}}
 
+  # An optional field with no generator is left out, since a map without its keys still matches.
   defp gen_form({:type, _anno, :map, fields}, ctx) do
-    with {:ok, field_gens} <- all_ok(Enum.map(fields, &map_field_gen(&1, ctx))) do
+    results =
+      fields
+      |> Enum.map(&{&1, map_field_gen(&1, ctx)})
+      |> Enum.reject(fn {{:type, _anno, kind, _types}, result} ->
+        kind == :map_field_assoc and match?({:unsupported, _form}, result)
+      end)
+      |> Enum.map(&elem(&1, 1))
+
+    with {:ok, field_gens} <- all_ok(results) do
       {:ok, {:map, field_gens}}
     end
   end
