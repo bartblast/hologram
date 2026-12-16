@@ -33,6 +33,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.*(2, 3) === 6
     end
 
+    test "converts an integer of 2^64 or more the way the BEAM does" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :erlang.*(n, 1.0) === 1.329_227_995_784_916e36
+    end
+
     test "raises ArithmeticError if the first argument is not a number" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: :a * 1",
@@ -43,6 +49,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: 1 * :a",
                    {:erlang, :*, [1, :a]}
+    end
+
+    test "raises ArithmeticError if the float result overflows" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: 1.0e308 * 10.0",
+                   {:erlang, :*, [1.0e308, 10.0]}
+    end
+
+    test "raises ArithmeticError if the integer operand is too big for a float" do
+      big = Integer.pow(2, 1100)
+
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: #{big} * 1.0",
+                   {:erlang, :*, [big, 1.0]}
+    end
+
+    test "raises ArithmeticError if the integer operand is too big for a float and the other is 0.0" do
+      big = Integer.pow(2, 1100)
+
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: #{big} * 0.0",
+                   {:erlang, :*, [big, 0.0]}
     end
 
     test "error frame carries args and error_info" do
@@ -122,6 +150,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.+(1, 2) === 3
     end
 
+    test "converts an integer of 2^64 or more the way the BEAM does (integer on the left)" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :erlang.+(n, 0.0) === 1.329_227_995_784_916e36
+    end
+
+    test "converts an integer of 2^64 or more the way the BEAM does (integer on the right)" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :erlang.+(0.0, n) === 1.329_227_995_784_916e36
+    end
+
     test "raises ArithmeticError if the first argument is not a number" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: :a + 1",
@@ -132,6 +172,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: 1 + :a",
                    {:erlang, :+, [1, :a]}
+    end
+
+    test "raises ArithmeticError if the float result overflows" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: 1.0e308 + 1.0e308",
+                   {:erlang, :+, [1.0e308, 1.0e308]}
+    end
+
+    test "raises ArithmeticError if the integer operand is too big for a float" do
+      big = Integer.pow(2, 1100)
+
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: #{big} + 0.0",
+                   {:erlang, :+, [big, 0.0]}
     end
 
     test "error frame carries args and error_info" do
@@ -268,6 +322,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.-(3, 2) === 1
     end
 
+    test "converts an integer of 2^64 or more the way the BEAM does" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :erlang.-(n, 0.0) === 1.329_227_995_784_916e36
+    end
+
     test "raises ArithmeticError if the first argument is not a number" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: :a - 1",
@@ -278,6 +338,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: 1 - :a",
                    {:erlang, :-, [1, :a]}
+    end
+
+    test "raises ArithmeticError if the float result overflows" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: -1.0e308 - 1.0e308",
+                   {:erlang, :-, [-1.0e308, 1.0e308]}
+    end
+
+    test "raises ArithmeticError if the integer operand is too big for a float" do
+      big = Integer.pow(2, 1100)
+
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: 1.0 - #{big}",
+                   {:erlang, :-, [1.0, big]}
     end
 
     test "error frame carries args and error_info" do
@@ -360,6 +434,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang./(3, 2) == 1.5
     end
 
+    test "converts an integer of 2^64 or more the way the BEAM does (dividend)" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :erlang./(n, 1) === 1.329_227_995_784_916e36
+    end
+
+    test "converts an integer of 2^64 or more the way the BEAM does (divisor)" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :erlang./(1.0e36, n) === 0.752316384526264
+    end
+
     test "first arg is not a number" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: :abc / 3",
@@ -382,6 +468,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: 1 / 0",
                    {:erlang, :/, [1, 0]}
+    end
+
+    test "raises ArithmeticError if the float result overflows" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: 1.0e308 / 1.0e-10",
+                   {:erlang, :/, [1.0e308, 1.0e-10]}
+    end
+
+    test "raises ArithmeticError if the dividend is too big for a float" do
+      big = Integer.pow(2, 1100)
+
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: #{big} / 1",
+                   {:erlang, :/, [big, 1]}
+    end
+
+    test "raises ArithmeticError if the divisor is too big for a float" do
+      big = Integer.pow(2, 1100)
+
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: 1 / #{big}",
+                   {:erlang, :/, [1, big]}
     end
 
     test "error frame carries args and error_info" do
@@ -700,6 +808,110 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       right_pid = pid("0.11.111")
 
       assert :erlang.<(left_pid, right_pid) == false
+    end
+
+    test "pid < pid, only the serial differs" do
+      left = build_pid(:a@host, 11, 1, 1)
+      right = build_pid(:a@host, 11, 2, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "pid < pid, only the id differs" do
+      left = build_pid(:a@host, 1, 5, 1)
+      right = build_pid(:a@host, 2, 5, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "pid < pid, only the node differs" do
+      left = build_pid(:a@host, 11, 5, 1)
+      right = build_pid(:b@host, 11, 5, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "pid < pid, only the creation differs" do
+      left = build_pid(:a@host, 11, 5, 1)
+      right = build_pid(:a@host, 11, 5, 2)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "pid < pid, the serial decides before the id" do
+      left = build_pid(:a@host, 2, 1, 1)
+      right = build_pid(:a@host, 1, 2, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "pid < pid, the id decides before the node" do
+      left = build_pid(:b@host, 1, 5, 1)
+      right = build_pid(:a@host, 2, 5, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "pid < pid, the id decides before the creation" do
+      left = build_pid(:a@host, 0, 5, 9)
+      right = build_pid(:a@host, 1, 5, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "pid < pid, the node decides before the creation" do
+      left = build_pid(:a@host, 11, 5, 2)
+      right = build_pid(:b@host, 11, 5, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "port < port, only the node differs" do
+      left = build_port(:a@host, 5, 1)
+      right = build_port(:b@host, 5, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "port < port, only the creation differs" do
+      left = build_port(:a@host, 5, 1)
+      right = build_port(:a@host, 5, 2)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "port < port, only the id differs" do
+      left = build_port(:a@host, 1, 1)
+      right = build_port(:a@host, 2, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "port < port, the node decides before the creation" do
+      left = build_port(:a@host, 5, 2)
+      right = build_port(:b@host, 5, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "port < port, the creation decides before the id" do
+      left = build_port(:a@host, 1, 1)
+      right = build_port(:a@host, 0, 9)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
     end
 
     test "tuple > tuple" do
@@ -2342,6 +2554,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert to_string(result) == random_str
     end
 
+    test "keeps a leading byte order mark" do
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      result = :erlang.binary_to_atom(<<0xEF, 0xBB, 0xBF, "a">>, :utf8)
+
+      assert Atom.to_charlist(result) == [65_279, ?a]
+    end
+
     test "raises ArgumentError if the first argument is a non-binary bitstring" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a binary"),
@@ -2547,6 +2766,29 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a textual representation of a float"),
                    {:erlang, :binary_to_float, ["0x1.fp2"]}
+    end
+
+    test "positive text above the max float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :binary_to_float, ["1.0e400"]}
+    end
+
+    test "negative text above the max float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :binary_to_float, ["-1.0e400"]}
+    end
+
+    test "float that rounds past the max float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :binary_to_float, ["1.7976931348623159e308"]}
+    end
+
+    # Boundary check, passes without the overflow fix: the text just below overflow gives the max float.
+    test "float that rounds to the max float" do
+      assert :erlang.binary_to_float("1.7976931348623158e308") == 1.797_693_134_862_315_7e308
     end
 
     test "error frame carries args and error_info" do
@@ -2863,6 +3105,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       binary = :erlang.term_to_binary(:test)
 
       assert :erlang.binary_to_term(binary) == :test
+    end
+
+    test "keeps a leading byte order mark in a UTF-8 atom" do
+      # SMALL_ATOM_UTF8_EXT (tag 119) with the name <<0xEF, 0xBB, 0xBF, "a">>
+      binary = <<131, 119, 4, 0xEF, 0xBB, 0xBF, ?a>>
+
+      result = :erlang.binary_to_term(binary)
+
+      assert Atom.to_charlist(result) == [65_279, ?a]
     end
 
     test "decodes atom (ATOM_EXT)" do
@@ -3431,6 +3682,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_term, [binary]}
     end
 
+    test "decodes the same NEWER_REFERENCE_EXT twice into equal references" do
+      binary =
+        <<131, 90, 0, 3, 119, 13, "nonode@nohost", 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0,
+          3>>
+
+      assert :erlang.binary_to_term(binary) === :erlang.binary_to_term(binary)
+    end
+
+    test "raises ArgumentError for NEWER_REFERENCE_EXT with a non-atom node" do
+      # NEWER_REFERENCE_EXT (90), Len=1, Node=SMALL_INTEGER_EXT 1 (not an
+      # atom), Creation=0 (4 bytes), ID=1
+      binary = <<131, 90, 0, 1, 97, 1, 0, 0, 0, 0, 0, 0, 0, 1>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
     # === PIDs ===
 
     test "decodes PID_EXT" do
@@ -3451,6 +3720,47 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.binary_to_term(binary)
 
       assert is_pid(result)
+    end
+
+    test "decodes the same NEW_PID_EXT twice into equal PIDs" do
+      binary = <<131, 88, 119, 13, "nonode@nohost", 0, 0, 0, 100, 0, 0, 0, 50, 0, 0, 0, 0>>
+
+      assert :erlang.binary_to_term(binary) === :erlang.binary_to_term(binary)
+    end
+
+    test "decodes NEW_PID_EXT into a PID equal to the one the server sends" do
+      # NEW_PID_EXT of nonode@nohost, ID=11, Serial=222, Creation=0
+      binary = <<131, 88, 119, 13, "nonode@nohost", 0, 0, 0, 11, 0, 0, 0, 222, 0, 0, 0, 0>>
+
+      result = :erlang.binary_to_term(binary)
+      expected = pid("0.11.222")
+
+      assert result === expected
+      assert :erlang.<(result, expected) == false
+      assert :erlang.>(result, expected) == false
+    end
+
+    test "decodes PIDs of different nodes with the same serial and creation, which order by id" do
+      # NEW_PID_EXT of a@host, ID=2, Serial=5, Creation=1
+      pid_1 =
+        :erlang.binary_to_term(<<131, 88, 119, 6, "a@host", 0, 0, 0, 2, 0, 0, 0, 5, 0, 0, 0, 1>>)
+
+      # NEW_PID_EXT of b@host, ID=1, Serial=5, Creation=1
+      pid_2 =
+        :erlang.binary_to_term(<<131, 88, 119, 6, "b@host", 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 1>>)
+
+      assert :erlang.<(pid_2, pid_1) == true
+      assert :erlang.<(pid_1, pid_2) == false
+    end
+
+    test "raises ArgumentError for NEW_PID_EXT with a non-atom node" do
+      # NEW_PID_EXT (88), Node=SMALL_INTEGER_EXT 1 (not an atom), ID=1,
+      # Serial=2, Creation=3
+      binary = <<131, 88, 97, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
     end
 
     # === ports ===
@@ -3480,6 +3790,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.binary_to_term(binary)
 
       assert is_port(result)
+    end
+
+    test "decodes the same V4_PORT_EXT twice into equal ports" do
+      binary = <<131, 120, 119, 13, "nonode@nohost", 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0>>
+
+      assert :erlang.binary_to_term(binary) === :erlang.binary_to_term(binary)
+    end
+
+    test "raises ArgumentError for V4_PORT_EXT with a non-atom node" do
+      # V4_PORT_EXT (120), Node=SMALL_INTEGER_EXT 1 (not an atom), ID=5
+      # (8 bytes), Creation=0 (4 bytes)
+      binary = <<131, 120, 97, 1, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
     end
 
     # === exports (function captures) ===
@@ -4749,10 +5075,47 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.float(1.0) == 1.0
     end
 
+    test "converts an integer of 2^64 or more the way the BEAM does" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :erlang.float(n) === 1.329_227_995_784_916e36
+    end
+
+    test "converts an integer of 2^64 or more the way the BEAM does (negative integer)" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :erlang.float(-n) === -1.329_227_995_784_916e36
+    end
+
     test "raises ArgumentError if the argument is not a number" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a number"),
                    {:erlang, :float, [:abc]}
+    end
+
+    test "raises ArgumentError if a positive integer is too big for a float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:erlang, :float, [Integer.pow(2, 1100)]}
+    end
+
+    test "raises ArgumentError if a negative integer is too big for a float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:erlang, :float, [-Integer.pow(2, 1100)]}
+    end
+
+    test "raises ArgumentError if the integer rounds up past the max float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:erlang, :float, [Integer.pow(2, 1024) - Integer.pow(2, 970)]}
+    end
+
+    # Boundary check, passes without the overflow fix.
+    test "returns the max float if the integer rounds down to it" do
+      integer = Integer.pow(2, 1024) - Integer.pow(2, 970) - 1
+
+      assert :erlang.float(integer) == 1.797_693_134_862_315_7e308
     end
 
     test "error frame carries args and error_info" do
@@ -6585,6 +6948,29 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :list_to_float, [[48, 120, 49, 46, 102, 112, 50]]}
     end
 
+    test "positive text above the max float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [~c"1.0e400"]}
+    end
+
+    test "negative text above the max float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [~c"-1.0e400"]}
+    end
+
+    test "float that rounds past the max float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [~c"1.7976931348623159e308"]}
+    end
+
+    # Boundary check, passes without the overflow fix: the text just below overflow gives the max float.
+    test "float that rounds to the max float" do
+      assert :erlang.list_to_float(~c"1.7976931348623158e308") == 1.797_693_134_862_315_7e308
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:abc)
 
@@ -6791,6 +7177,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "list_to_pid/1" do
     test "valid textual representation of PID" do
       assert :erlang.list_to_pid(~c"<0.11.222>") == pid("0.11.222")
+    end
+
+    test "textual representation of the init process PID" do
+      assert :erlang.list_to_pid(~c"<0.0.0>") == pid("0.0.0")
+    end
+
+    # Not testable in a practical way
+    # test "textual representation of a server node PID"
+
+    # Not testable in a practical way
+    # test "reads back what pid_to_list/1 writes for a server node PID"
+
+    test "non-existent local incarnation ID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a pid"),
+                   {:erlang, :list_to_pid, [~c"<999.11.222>"]}
     end
 
     test "invalid textual representation of PID" do
@@ -7299,6 +7701,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert :erlang.pid_to_list(pid) == ~c"<0.11.222>"
     end
+
+    # Not testable in a practical way
+    # test "server node PID"
 
     test "not a pid" do
       assert_error ArgumentError,
@@ -8240,5 +8645,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert top_frame == {:erlang, :xor, [1, true], @erts_info}
     end
+  end
+
+  # Builds a PID of another node from its NEW_PID_EXT fields, so no cluster is needed.
+  defp build_pid(node, id, serial, creation) do
+    node_name = Atom.to_string(node)
+
+    :erlang.binary_to_term(
+      <<131, 88, 119, byte_size(node_name), node_name::binary, id::32, serial::32, creation::32>>
+    )
+  end
+
+  # Builds a port of another node from its V4_PORT_EXT fields, so no cluster is needed.
+  defp build_port(node, id, creation) do
+    node_name = Atom.to_string(node)
+
+    :erlang.binary_to_term(
+      <<131, 120, 119, byte_size(node_name), node_name::binary, id::64, creation::32>>
+    )
   end
 end

@@ -21,6 +21,7 @@ import {defineModule1Fixture} from "./fixtures/router/helpers/module_1.mjs";
 import {defineModule2Fixture} from "./fixtures/router/helpers/module_2.mjs";
 import {defineModule5Fixture} from "./fixtures/router/helpers/module_5.mjs";
 import {defineModule6Fixture} from "./fixtures/router/helpers/module_6.mjs";
+import {defineModule7Fixture} from "./fixtures/router/helpers/module_7.mjs";
 
 defineRuntimeGlobals();
 
@@ -28,13 +29,16 @@ defineModule1Fixture();
 defineModule2Fixture();
 defineModule5Fixture();
 defineModule6Fixture();
+defineModule7Fixture();
 
 const module1 = Type.alias("Hologram.Test.Fixtures.Router.Helpers.Module1");
 const module2 = Type.alias("Hologram.Test.Fixtures.Router.Helpers.Module2");
 const module5 = Type.alias("Hologram.Test.Fixtures.Router.Helpers.Module5");
 const module6 = Type.alias("Hologram.Test.Fixtures.Router.Helpers.Module6");
+const module7 = Type.alias("Hologram.Test.Fixtures.Router.Helpers.Module7");
 
 const module5Path = "/hologram-test-fixtures-router-helpers-module5";
+const module7Path = "/hologram-test-fixtures-router-helpers-module7";
 
 const keywordList = (entries) =>
   Type.keywordList(entries.map(([key, value]) => [Type.atom(key), value]));
@@ -271,6 +275,52 @@ describe("defineElixirHologramRouterHelpersModule", () => {
       assert.deepStrictEqual(
         page_path(module5, params),
         Type.bitstring(`${module5Path}/7?category=news&q=elixir`),
+      );
+    });
+
+    // -0.0 == 0.0, but the page casts -0.0 back with its sign.
+    it("query param -0.0 with a 0.0 default", () => {
+      const params = keywordList([["float_zero", Type.float(-0)]]);
+
+      assert.deepStrictEqual(
+        page_path(module7, params),
+        Type.bitstring(`${module7Path}?float_zero=-0.0`),
+      );
+    });
+
+    it("query param 0.0 with a 0.0 default", () => {
+      const params = keywordList([["float_zero", Type.float(0)]]);
+
+      assert.deepStrictEqual(
+        page_path(module7, params),
+        Type.bitstring(`${module7Path}`),
+      );
+    });
+
+    it("query param -0.0 with a -0.0 default", () => {
+      const params = keywordList([["negative_zero", Type.float(-0)]]);
+
+      assert.deepStrictEqual(
+        page_path(module7, params),
+        Type.bitstring(`${module7Path}`),
+      );
+    });
+
+    it("query param 0.0 with a -0.0 default", () => {
+      const params = keywordList([["negative_zero", Type.float(0)]]);
+
+      assert.deepStrictEqual(
+        page_path(module7, params),
+        Type.bitstring(`${module7Path}?negative_zero=0.0`),
+      );
+    });
+
+    it("query param 0 with a -0.0 default", () => {
+      const params = keywordList([["negative_zero", Type.integer(0)]]);
+
+      assert.deepStrictEqual(
+        page_path(module7, params),
+        Type.bitstring(`${module7Path}?negative_zero=0`),
       );
     });
 

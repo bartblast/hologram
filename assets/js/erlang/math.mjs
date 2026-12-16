@@ -10,7 +10,7 @@ import Type from "../type.mjs";
 // NOTE: Math methods and BigInt incompatibility
 // Hologram integers use BigInt internally, but JavaScript's Math methods cannot work with BigInt values.
 // All numeric values must be converted to Number before passing to Math methods.
-// Be aware that this conversion may lose precision for very large integers.
+// Integers go through Interpreter.integerToDouble, which converts them the way the BEAM does.
 
 const Erlang_Math = {
   // Start ceil/1
@@ -20,7 +20,7 @@ const Erlang_Math = {
     }
 
     return Type.isInteger(number)
-      ? Type.float(Number(number.value))
+      ? Type.float(Interpreter.integerToDouble(number.value))
       : Type.float(Math.ceil(number.value));
   },
   // End ceil/1
@@ -32,7 +32,9 @@ const Erlang_Math = {
       Interpreter.raiseBifError("badarg", "math", "exp", [number]);
     }
 
-    const value = Type.isInteger(number) ? Number(number.value) : number.value;
+    const value = Type.isInteger(number)
+      ? Interpreter.integerToDouble(number.value)
+      : number.value;
     const result = Math.exp(value);
 
     if (!Number.isFinite(result)) {
@@ -50,7 +52,7 @@ const Erlang_Math = {
       Interpreter.raiseBifError("badarg", "math", "floor", [number]);
     }
     return Type.isInteger(number)
-      ? Type.float(Number(number.value))
+      ? Type.float(Interpreter.integerToDouble(number.value))
       : Type.float(Math.floor(number.value));
   },
   // End floor/1
@@ -62,7 +64,9 @@ const Erlang_Math = {
       Interpreter.raiseBifError("badarg", "math", "log", [number]);
     }
 
-    const value = Type.isInteger(number) ? Number(number.value) : number.value;
+    const value = Type.isInteger(number)
+      ? Interpreter.integerToDouble(number.value)
+      : number.value;
 
     if (value <= 0) {
       Interpreter.raiseBifError("badarith", "math", "log", [number]);
@@ -79,7 +83,15 @@ const Erlang_Math = {
       Interpreter.raiseBifError("badarg", "math", "pow", [base, exponent]);
     }
 
-    const result = Math.pow(Number(base.value), Number(exponent.value));
+    const baseValue = Type.isInteger(base)
+      ? Interpreter.integerToDouble(base.value)
+      : base.value;
+
+    const exponentValue = Type.isInteger(exponent)
+      ? Interpreter.integerToDouble(exponent.value)
+      : exponent.value;
+
+    const result = Math.pow(baseValue, exponentValue);
 
     if (!Number.isFinite(result)) {
       Interpreter.raiseBifError("badarith", "math", "pow", [base, exponent]);

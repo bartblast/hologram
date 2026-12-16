@@ -2,6 +2,7 @@
 
 import Bitstring from "./bitstring.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
+import NodeTable from "./erts/node_table.mjs";
 
 /*
 Serializer Format Changelog
@@ -10,7 +11,9 @@ Release 0.7.0: switched to version 3.
 Release 0.13.0: switched to version 4 - a bitstring that is a valid string is written as "s" followed
 by the string, and a plain JavaScript string as "j" followed by the string. Version 3 wrote every
 bitstring as hex and marked a plain JavaScript string with "s".
-Unreleased: an improper list is written with the "il" tag, its last tail as the last item.
+Unreleased: an improper list is written with the "il" tag, its last tail as the last item. A PID is
+written as its node and its id, serial and creation, a port as its node and its id and creation, with
+no origin.
 */
 
 export default class Serializer {
@@ -37,7 +40,8 @@ export default class Serializer {
           return Bitstring.serialize(value);
 
         case "float":
-          return `f${value.value}`;
+          // JS prints -0 as "0", which would drop the sign.
+          return Object.is(value.value, -0) ? "f-0" : `f${value.value}`;
 
         case "integer":
           return `i${value.value}`;
@@ -118,13 +122,13 @@ export default class Serializer {
   }
 
   static #serializeBoxedIdentifier(typeName, typePrefix, term, destination) {
-    if (term.origin === "client" && destination === "server") {
+    if (term.node === NodeTable.CLIENT_NODE && destination === "server") {
       throw new HologramRuntimeError(
         `cannot serialize ${typeName}: origin is client but destination is server`,
       );
     }
 
-    return `${typePrefix}${term.node}${$.DELIMITER}${term.segments.join(",")}${$.DELIMITER}${term.origin}`;
+    return `${typePrefix}${term.node}${$.DELIMITER}${term.segments.join(",")}`;
   }
 
   static #serializeJsString(value, key) {

@@ -7052,7 +7052,7 @@ defmodule Hologram.Compiler do
           |> Enum.sort()
           |> Enum.map_join(", ", fn {as, alias} -> ~s'"#{as}": #{alias}' end)
 
-        ~s'"#{module_name}": {#{entries}}'
+        "#{Encoder.encode_as_string(module_name)}: {#{entries}}"
       end)
 
     ~s'Interpreter.registerJsBindings({#{modules_arg}});'

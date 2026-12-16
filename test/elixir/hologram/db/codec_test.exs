@@ -162,6 +162,12 @@ defmodule Hologram.DB.CodecTest do
       assert decode_json(2, :float) === {:ok, 2.0}
     end
 
+    # Compared strictly: -0.0 equals 0.0 under ==. The client writes negative zero as -0.0,
+    # which Jason reads as the float -0.0.
+    test "reads negative zero back as a :float value" do
+      assert decode_json(Jason.decode!("-0.0"), :float) === {:ok, -0.0}
+    end
+
     test "reads :integer values back" do
       assert decode_json(11, :integer) == {:ok, 11}
     end

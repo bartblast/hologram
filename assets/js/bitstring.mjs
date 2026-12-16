@@ -385,16 +385,18 @@ export default class Bitstring {
   }
 
   static fromSegments(segments) {
-    const bitstrings = segments.map((segment) => {
+    const bitstrings = segments.map((segment, index) => {
       switch (segment.value.type) {
         case "bitstring":
           return $.fromSegmentWithBitstringValue(segment);
 
         case "float":
-          return $.fromSegmentWithFloatValue(segment);
+          return $.fromSegmentWithFloatValue(segment, index + 1);
 
         case "integer":
-          return $.fromSegmentWithIntegerValue(segment);
+          return segment.type === "float"
+            ? $.fromSegmentWithFloatValue(segment, index + 1)
+            : $.fromSegmentWithIntegerValue(segment);
 
         case "string":
           return $.fromSegmentWithStringValue(segment);
@@ -413,14 +415,26 @@ export default class Bitstring {
     return $.takeChunk(segment.value, 0, $.calculateSegmentBitCount(segment));
   }
 
-  static fromSegmentWithFloatValue(segment) {
+  // The index is the segment's 1-based position in the bitstring, which the error names.
+  static fromSegmentWithFloatValue(segment, index) {
     let value;
 
     if (segment.value.type === "float") {
       value = segment.value.value;
     } else {
       // integer
-      value = Number(segment.value.value);
+      value = Interpreter.integerToDouble(segment.value.value);
+
+      // Like the BEAM, raise only for an integer too big for a double. An integer that fits a
+      // double but not a narrower segment gives infinity's bytes, the same as a float does.
+      if (!Number.isFinite(value)) {
+        Interpreter.raiseBitstringConstructionError(
+          index,
+          "float",
+          "no_float",
+          segment.value,
+        );
+      }
     }
 
     const isLittleEndian = $.#isLittleEndian(segment);
@@ -880,7 +894,9 @@ export default class Bitstring {
 
     let result;
 
-    if (byteCount === 8) {
+    if (byteCount === 0) {
+      return Type.float(0.0);
+    } else if (byteCount === 8) {
       // 64-bit float
       const buffer = new ArrayBuffer(8);
       const view = new Uint8Array(buffer);
@@ -895,6 +911,12 @@ export default class Bitstring {
     } else {
       // 16-bit float - needs manual conversion as JavaScript doesn't natively support Float16
       result = $.#decodeFloat16(bytes, isLittleEndian);
+    }
+
+    // The BEAM has no NaN or infinity floats, so bits that encode one
+    // don't decode to a float.
+    if (!Number.isFinite(result)) {
+      return null;
     }
 
     return Type.float(result);
@@ -947,9 +969,9 @@ export default class Bitstring {
 
   // Splits a binary into runs, in order: a string for each maximal run of valid UTF-8 characters
   // and a Uint8Array for each maximal run of bytes where no valid sequence starts. Invalid bytes are
-  // skipped one at a time, the way the BEAM's String functions walk a binary. The text is built
-  // from code points rather than with the shared decoder, which strips a leading byte order mark
-  // that a run after an invalid byte may start with.
+  // skipped one at a time, the way the BEAM's String functions walk a binary, so the text is
+  // built from code points: the shared decoder is fatal and rejects the whole input at the first
+  // invalid byte.
   //
   // swallowPrefixes is an optional Set of lowercase hex strings of 1-3 bytes. At an invalid
   // position, a prefix from the set followed by at least one more byte goes into the byte run
@@ -1202,6 +1224,10 @@ export default class Bitstring {
       return sign * Math.pow(2, -14) * (fraction / 1024);
     }
 
+    if (exponent === 31) {
+      return fraction === 0 ? sign * Infinity : NaN;
+    }
+
     // Normalized number
     return sign * Math.pow(2, exponent - 15) * (1 + fraction / 1024);
   }
@@ -1437,24 +1463,6 @@ export default class Bitstring {
     };
   }
 
-  // Whether the bitstring starts with a byte order mark, in its text or in its bytes. The text of a
-  // bitstring built from bytes has already lost the mark, so the bytes are checked as well.
-  static #hasByteOrderMark(bitstring) {
-    if (bitstring.text.startsWith("\uFEFF")) {
-      return true;
-    }
-
-    const bytes = bitstring.bytes;
-
-    return (
-      bytes !== null &&
-      bytes.length >= 3 &&
-      bytes[0] === 0xef &&
-      bytes[1] === 0xbb &&
-      bytes[2] === 0xbf
-    );
-  }
-
   // Returns the value of the hex digit at the index: 0-9 by their code, a-f and A-F by their code
   // with the lowercase bit set.
   static #hexDigitValue(hex, index) {
@@ -1511,20 +1519,36 @@ export default class Bitstring {
     const signByte = value < 0 ? 0x80 : 0;
 
     // Calculate exponent
-    const exp = Math.floor(Math.log2(absValue));
-    const biasedExp = exp + 15;
+    let exp = Math.floor(Math.log2(absValue));
 
     // Calculate normalized fraction (remove hidden bit and scale to 10 bits)
     // Use precise multiplication to avoid rounding errors
     const significand = absValue * Math.pow(2, -exp);
-    const fraction = Math.round((significand - 1) * 0x400);
+    let fraction = Math.round((significand - 1) * 0x400);
 
-    // Combine high byte: sign + 5 bits of exponent + top 2 bits of fraction
-    const highByte =
-      signByte | ((biasedExp & 0x1f) << 2) | ((fraction >> 8) & 0x03);
+    // Rounding up can carry into the exponent, like 65520 rounding to 65536
+    if (fraction === 0x400) {
+      exp += 1;
+      fraction = 0;
+    }
 
-    // Low byte: bottom 8 bits of fraction
-    const lowByte = fraction & 0xff;
+    const biasedExp = exp + 15;
+
+    let highByte;
+    let lowByte;
+
+    if (biasedExp >= 0x1f) {
+      // Too big for 16 bits: write infinity, like the BEAM does
+      highByte = signByte | 0x7c;
+      lowByte = 0;
+    } else {
+      // Combine high byte: sign + 5 bits of exponent + top 2 bits of fraction
+      highByte =
+        signByte | ((biasedExp & 0x1f) << 2) | ((fraction >> 8) & 0x03);
+
+      // Low byte: bottom 8 bits of fraction
+      lowByte = fraction & 0xff;
+    }
 
     // Set bytes in proper order
     if (isLittleEndian) {
@@ -1538,16 +1562,12 @@ export default class Bitstring {
 
   // The text a bitstring is written as, or null when it is written as hex.
   //
-  // A leading byte order mark is the one sequence the decoder drops from the text, so a bitstring
-  // starting with one is written as hex, where nothing is dropped. It is checked first, since the
-  // text taken from the bytes below would have lost the mark.
-  //
   // A string holding a lone surrogate, half of a pair, is not valid text in any encoding: JSON
   // escapes it and the server refuses it. Its bytes are valid, since the encoder writes U+FFFD for
   // the surrogate, so the text is taken from the bytes again, which also makes the bitstring equal
   // to one built from those bytes.
   static #serializableText(bitstring) {
-    if (!$.isText(bitstring) || $.#hasByteOrderMark(bitstring)) {
+    if (!$.isText(bitstring)) {
       return null;
     }
 

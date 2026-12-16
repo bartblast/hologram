@@ -86,8 +86,8 @@ const mapWithPositiveZeroKey = Type.map([[Type.float(0.0), integer1]]);
 const nestedListWithFloat = Type.list([listWithFloat]);
 const nestedListWithInteger = Type.list([listWithInteger]);
 
-const pid1 = Type.pid("my_node@my_host", [0, 11, 111]);
-const pid2 = Type.pid("my_node@my_host", [0, 11, 112]);
+const pid1 = Type.pid("my_node@my_host", [11, 111, 0]);
+const pid2 = Type.pid("my_node@my_host", [11, 112, 0]);
 const tuple2 = Type.tuple([Type.integer(1), Type.integer(2)]);
 const tuple3 = Type.tuple([Type.integer(1), Type.integer(2), Type.integer(3)]);
 const tupleWithFloat = Type.tuple([float1]);
@@ -142,6 +142,15 @@ describe("Erlang", () => {
       assert.deepStrictEqual(testedFun(integer2, integer3), integer6);
     });
 
+    it("converts an integer of 2^64 or more the way the BEAM does", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.deepStrictEqual(
+        testedFun(n, Type.float(1.0)),
+        Type.float(1.329227995784916e36),
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not a number", () => {
       assertBoxedError(
         () => testedFun(atomA, integer1),
@@ -155,6 +164,34 @@ describe("Erlang", () => {
         () => testedFun(integer1, atomA),
         "ArithmeticError",
         "bad argument in arithmetic expression: 1 * :a",
+      );
+    });
+
+    it("raises ArithmeticError if the float result overflows", () => {
+      assertBoxedError(
+        () => testedFun(Type.float(1.0e308), Type.float(10.0)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression: 1.0e308 * 10.0",
+      );
+    });
+
+    it("raises ArithmeticError if the integer operand is too big for a float", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(big, Type.float(1.0)),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: ${big.value} * 1.0`,
+      );
+    });
+
+    it("raises ArithmeticError if the integer operand is too big for a float and the other is 0.0", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(big, Type.float(0.0)),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: ${big.value} * 0.0`,
       );
     });
 
@@ -242,6 +279,24 @@ describe("Erlang", () => {
       assert.deepStrictEqual(testedFun(integer1, integer2), integer3);
     });
 
+    it("converts an integer of 2^64 or more the way the BEAM does (integer on the left)", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.deepStrictEqual(
+        testedFun(n, Type.float(0.0)),
+        Type.float(1.329227995784916e36),
+      );
+    });
+
+    it("converts an integer of 2^64 or more the way the BEAM does (integer on the right)", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.deepStrictEqual(
+        testedFun(Type.float(0.0), n),
+        Type.float(1.329227995784916e36),
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not a number", () => {
       assertBoxedError(
         () => testedFun(atomA, integer1),
@@ -255,6 +310,24 @@ describe("Erlang", () => {
         () => testedFun(integer1, atomA),
         "ArithmeticError",
         "bad argument in arithmetic expression: 1 + :a",
+      );
+    });
+
+    it("raises ArithmeticError if the float result overflows", () => {
+      assertBoxedError(
+        () => testedFun(Type.float(1.0e308), Type.float(1.0e308)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression: 1.0e308 + 1.0e308",
+      );
+    });
+
+    it("raises ArithmeticError if the integer operand is too big for a float", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(big, Type.float(0.0)),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: ${big.value} + 0.0`,
       );
     });
 
@@ -470,6 +543,15 @@ describe("Erlang", () => {
       assert.deepStrictEqual(testedFun(integer3, integer2), integer1);
     });
 
+    it("converts an integer of 2^64 or more the way the BEAM does", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.deepStrictEqual(
+        testedFun(n, Type.float(0.0)),
+        Type.float(1.329227995784916e36),
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not a number", () => {
       assertBoxedError(
         () => testedFun(atomA, integer1),
@@ -483,6 +565,24 @@ describe("Erlang", () => {
         () => testedFun(integer1, atomA),
         "ArithmeticError",
         "bad argument in arithmetic expression: 1 - :a",
+      );
+    });
+
+    it("raises ArithmeticError if the float result overflows", () => {
+      assertBoxedError(
+        () => testedFun(Type.float(-1.0e308), Type.float(1.0e308)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression: -1.0e308 - 1.0e308",
+      );
+    });
+
+    it("raises ArithmeticError if the integer operand is too big for a float", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(Type.float(1.0), big),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: 1.0 - ${big.value}`,
       );
     });
 
@@ -635,6 +735,24 @@ describe("Erlang", () => {
       );
     });
 
+    it("converts an integer of 2^64 or more the way the BEAM does (dividend)", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.deepStrictEqual(
+        testedFun(n, Type.integer(1)),
+        Type.float(1.329227995784916e36),
+      );
+    });
+
+    it("converts an integer of 2^64 or more the way the BEAM does (divisor)", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.deepStrictEqual(
+        testedFun(Type.float(1.0e36), n),
+        Type.float(0.752316384526264),
+      );
+    });
+
     it("first arg is not a number", () => {
       assertBoxedError(
         () => testedFun(Type.atom("abc"), Type.integer(3)),
@@ -664,6 +782,34 @@ describe("Erlang", () => {
         () => testedFun(Type.integer(1), Type.integer(0)),
         "ArithmeticError",
         "bad argument in arithmetic expression: 1 / 0",
+      );
+    });
+
+    it("raises ArithmeticError if the float result overflows", () => {
+      assertBoxedError(
+        () => testedFun(Type.float(1.0e308), Type.float(1.0e-10)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression: 1.0e308 / 1.0e-10",
+      );
+    });
+
+    it("raises ArithmeticError if the dividend is too big for a float", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(big, Type.integer(1)),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: ${big.value} / 1`,
+      );
+    });
+
+    it("raises ArithmeticError if the divisor is too big for a float", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(Type.integer(1), big),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: 1 / ${big.value}`,
       );
     });
 
@@ -937,6 +1083,110 @@ describe("Erlang", () => {
 
     it("pid > pid", () => {
       assertBoxedFalse(testedFun(pid2, pid1));
+    });
+
+    it("pid < pid, only the serial differs", () => {
+      const left = Type.pid("a@host", [11, 1, 1]);
+      const right = Type.pid("a@host", [11, 2, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("pid < pid, only the id differs", () => {
+      const left = Type.pid("a@host", [1, 5, 1]);
+      const right = Type.pid("a@host", [2, 5, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("pid < pid, only the node differs", () => {
+      const left = Type.pid("a@host", [11, 5, 1]);
+      const right = Type.pid("b@host", [11, 5, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("pid < pid, only the creation differs", () => {
+      const left = Type.pid("a@host", [11, 5, 1]);
+      const right = Type.pid("a@host", [11, 5, 2]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("pid < pid, the serial decides before the id", () => {
+      const left = Type.pid("a@host", [2, 1, 1]);
+      const right = Type.pid("a@host", [1, 2, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("pid < pid, the id decides before the node", () => {
+      const left = Type.pid("b@host", [1, 5, 1]);
+      const right = Type.pid("a@host", [2, 5, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("pid < pid, the id decides before the creation", () => {
+      const left = Type.pid("a@host", [0, 5, 9]);
+      const right = Type.pid("a@host", [1, 5, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("pid < pid, the node decides before the creation", () => {
+      const left = Type.pid("a@host", [11, 5, 2]);
+      const right = Type.pid("b@host", [11, 5, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("port < port, only the node differs", () => {
+      const left = Type.port("a@host", [5, 1]);
+      const right = Type.port("b@host", [5, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("port < port, only the creation differs", () => {
+      const left = Type.port("a@host", [5, 1]);
+      const right = Type.port("a@host", [5, 2]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("port < port, only the id differs", () => {
+      const left = Type.port("a@host", [1, 1]);
+      const right = Type.port("a@host", [2, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("port < port, the node decides before the creation", () => {
+      const left = Type.port("a@host", [5, 2]);
+      const right = Type.port("b@host", [5, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("port < port, the creation decides before the id", () => {
+      const left = Type.port("a@host", [1, 1]);
+      const right = Type.port("a@host", [0, 9]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
     });
 
     it("tuple > tuple", () => {
@@ -2844,6 +3094,13 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.atom(randomStr));
     });
 
+    it("keeps a leading byte order mark", () => {
+      const binary = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 0x61]);
+      const result = binary_to_atom(binary, encoding);
+
+      assert.deepStrictEqual(result, Type.atom("\uFEFFa"));
+    });
+
     it("raises ArgumentError if the first argument is a non-binary bitstring", () => {
       assertBoxedError(
         () => binary_to_atom(Type.bitstring([1, 0, 1]), encoding),
@@ -3192,6 +3449,44 @@ describe("Erlang", () => {
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a textual representation of a float"),
       );
+    });
+
+    it("positive text above the max float", () => {
+      const input = Type.bitstring("1.0e400");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("negative text above the max float", () => {
+      const input = Type.bitstring("-1.0e400");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("float that rounds past the max float", () => {
+      const input = Type.bitstring("1.7976931348623159e308");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the overflow fix: the text just below overflow gives the max float.
+    it("float that rounds to the max float", () => {
+      const input = Type.bitstring("1.7976931348623158e308");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.7976931348623157e308));
     });
 
     it("error frame carries args and error_info", () => {
@@ -3713,6 +4008,15 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.atom("test"));
+      });
+
+      it("keeps a leading byte order mark in a UTF-8 atom", async () => {
+        // SMALL_ATOM_UTF8_EXT (tag 119) with the name <<0xEF, 0xBB, 0xBF, "a">>
+        const binary = Bitstring.fromBytes([131, 119, 4, 0xef, 0xbb, 0xbf, 97]);
+
+        const result = await binary_to_term(binary);
+
+        assertBoxedStrictEqual(result, Type.atom("\uFEFFa"));
       });
 
       it("decodes atom (ATOM_EXT)", async () => {
@@ -4524,7 +4828,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 1);
         assert.deepStrictEqual(result.idWords, [42]);
       });
@@ -4549,7 +4853,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 3);
         assert.deepStrictEqual(result.idWords, [456]);
       });
@@ -4572,7 +4876,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 0);
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
       });
@@ -4597,7 +4901,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 1);
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
       });
@@ -4620,7 +4924,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 0);
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
       });
@@ -4643,7 +4947,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 0);
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
       });
@@ -4690,6 +4994,43 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
+      it("decodes the same NEWER_REFERENCE_EXT twice into equal references", async () => {
+        const binary = Bitstring.fromBytes([
+          131, 90, 0, 3, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111,
+          104, 111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
+        ]);
+
+        const result1 = await binary_to_term(binary);
+        const result2 = await binary_to_term(binary);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result1, result2));
+      });
+
+      it("decodes NEWER_REFERENCE_EXT into a reference equal to the one the server sends", async () => {
+        const binary = Bitstring.fromBytes([
+          131, 90, 0, 3, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111,
+          104, 111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
+        ]);
+
+        const result = await binary_to_term(binary);
+        const expected = Type.reference("nonode@nohost", 0, [1, 2, 3]);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+      });
+
+      it("raises ArgumentError for NEWER_REFERENCE_EXT with a non-atom node", async () => {
+        // NEWER_REFERENCE_EXT (90), Len=1, Node=SMALL_INTEGER_EXT 1 (not an
+        // atom), Creation=0 (4 bytes), ID=1
+        const binary = Bitstring.fromBytes([
+          131, 90, 0, 1, 97, 1, 0, 0, 0, 0, 0, 0, 0, 1,
+        ]);
+
+        await assertBoxedErrorAsync(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
     });
 
     describe("PIDs", () => {
@@ -4709,7 +5050,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "pid");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [100, 50, 0]);
       });
 
@@ -4729,8 +5070,67 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "pid");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [100, 50, 0]);
+      });
+      it("decodes the same NEW_PID_EXT twice into equal PIDs", async () => {
+        const binary = Bitstring.fromBytes([
+          131, 88, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+          111, 115, 116, 0, 0, 0, 100, 0, 0, 0, 50, 0, 0, 0, 0,
+        ]);
+
+        const result1 = await binary_to_term(binary);
+        const result2 = await binary_to_term(binary);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result1, result2));
+      });
+
+      it("decodes NEW_PID_EXT into a PID equal to the one the server sends", async () => {
+        // NEW_PID_EXT of nonode@nohost, ID=11, Serial=222, Creation=0
+        const binary = Bitstring.fromBytes([
+          131, 88, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+          111, 115, 116, 0, 0, 0, 11, 0, 0, 0, 222, 0, 0, 0, 0,
+        ]);
+
+        const result = await binary_to_term(binary);
+        const expected = Type.pid("nonode@nohost", [11, 222, 0]);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+        assert.strictEqual(Interpreter.compareTerms(result, expected), 0);
+      });
+
+      it("decodes PIDs of different nodes with the same serial and creation, which order by id", async () => {
+        // NEW_PID_EXT of a@host, ID=2, Serial=5, Creation=1
+        const binary1 = Bitstring.fromBytes([
+          131, 88, 119, 6, 97, 64, 104, 111, 115, 116, 0, 0, 0, 2, 0, 0, 0, 5,
+          0, 0, 0, 1,
+        ]);
+
+        // NEW_PID_EXT of b@host, ID=1, Serial=5, Creation=1
+        const binary2 = Bitstring.fromBytes([
+          131, 88, 119, 6, 98, 64, 104, 111, 115, 116, 0, 0, 0, 1, 0, 0, 0, 5,
+          0, 0, 0, 1,
+        ]);
+
+        const pid1 = await binary_to_term(binary1);
+        const pid2 = await binary_to_term(binary2);
+
+        assertBoxedTrue(Erlang["</2"](pid2, pid1));
+        assertBoxedFalse(Erlang["</2"](pid1, pid2));
+      });
+
+      it("raises ArgumentError for NEW_PID_EXT with a non-atom node", async () => {
+        // NEW_PID_EXT (88), Node=SMALL_INTEGER_EXT 1 (not an atom), ID=1,
+        // Serial=2, Creation=3
+        const binary = Bitstring.fromBytes([
+          131, 88, 97, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
+        ]);
+
+        await assertBoxedErrorAsync(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
       });
     });
 
@@ -4751,7 +5151,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "port");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [5, 0]);
       });
 
@@ -4771,7 +5171,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "port");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [5, 0]);
       });
 
@@ -4782,7 +5182,7 @@ describe("Erlang", () => {
         // 119 - SMALL_ATOM_UTF8_EXT
         // 13 - node name length
         // "nonode@nohost" - node name
-        // ID (8 bytes as BigUint64), Creation (4 bytes)
+        // ID (8 bytes), Creation (4 bytes)
         const binary = Bitstring.fromBytes([
           131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
           111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0,
@@ -4791,8 +5191,64 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "port");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
-        assert.deepStrictEqual(result.segments, [5n, 0]);
+        assert.strictEqual(result.node, "nonode@nohost");
+        assert.deepStrictEqual(result.segments, [5, 0]);
+      });
+
+      it("decodes a V4_PORT_EXT id over 2^53 exactly", async () => {
+        // ID = 2^53 + 1 = 0x0020000000000001, Creation = 0
+        const binary = Bitstring.fromBytes([
+          131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+          111, 115, 116, 0, 32, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assert.deepStrictEqual(result.segments, [9007199254740993n, 0]);
+      });
+
+      it("decodes V4_PORT_EXT ids either side of 2^53 into different ports", async () => {
+        // IDs 2^53 = 0x0020000000000000 and 2^53 + 1, Creation = 0
+        const binary1 = Bitstring.fromBytes([
+          131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+          111, 115, 116, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]);
+
+        const binary2 = Bitstring.fromBytes([
+          131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+          111, 115, 116, 0, 32, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+        ]);
+
+        const result1 = await binary_to_term(binary1);
+        const result2 = await binary_to_term(binary2);
+
+        assert.isFalse(Interpreter.isStrictlyEqual(result1, result2));
+      });
+
+      it("decodes the same V4_PORT_EXT twice into equal ports", async () => {
+        const binary = Bitstring.fromBytes([
+          131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+          111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0,
+        ]);
+
+        const result1 = await binary_to_term(binary);
+        const result2 = await binary_to_term(binary);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result1, result2));
+      });
+
+      it("raises ArgumentError for V4_PORT_EXT with a non-atom node", async () => {
+        // V4_PORT_EXT (120), Node=SMALL_INTEGER_EXT 1 (not an atom), ID=5
+        // (8 bytes), Creation=0 (4 bytes)
+        const binary = Bitstring.fromBytes([
+          131, 120, 97, 1, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0,
+        ]);
+
+        await assertBoxedErrorAsync(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
       });
     });
 
@@ -6769,12 +7225,58 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, float1);
     });
 
+    it("converts an integer of 2^64 or more the way the BEAM does", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.deepStrictEqual(float(n), Type.float(1.329227995784916e36));
+    });
+
+    it("converts an integer of 2^64 or more the way the BEAM does (negative integer)", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.deepStrictEqual(
+        float(Type.integer(-n.value)),
+        Type.float(-1.329227995784916e36),
+      );
+    });
+
     it("raises ArgumentError if the argument is not a number", () => {
       assertBoxedError(
         () => float(atomAbc),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a number"),
       );
+    });
+
+    it("raises ArgumentError if a positive integer is too big for a float", () => {
+      assertBoxedError(
+        () => float(Type.integer(1n << 1100n)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    it("raises ArgumentError if a negative integer is too big for a float", () => {
+      assertBoxedError(
+        () => float(Type.integer(-(1n << 1100n))),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    it("raises ArgumentError if the integer rounds up past the max float", () => {
+      assertBoxedError(
+        () => float(Type.integer((1n << 1024n) - (1n << 970n))),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    // Boundary check, passes without the overflow fix.
+    it("returns the max float if the integer rounds down to it", () => {
+      const result = float(Type.integer((1n << 1024n) - (1n << 970n) - 1n));
+
+      assert.deepStrictEqual(result, Type.float(1.7976931348623157e308));
     });
 
     it("error frame carries args and error_info", () => {
@@ -9234,7 +9736,7 @@ describe("Erlang", () => {
     const is_pid = Erlang["is_pid/1"];
 
     it("pid", () => {
-      const term = Type.pid("my_node@my_host", [0, 11, 222]);
+      const term = Type.pid("my_node@my_host", [11, 222, 0]);
       assertBoxedTrue(is_pid(term));
     });
 
@@ -9247,7 +9749,7 @@ describe("Erlang", () => {
     const is_port = Erlang["is_port/1"];
 
     it("port", () => {
-      const term = Type.port("nonode@nohost", [0, 11]);
+      const term = Type.port("nonode@nohost", [11, 0]);
       assertBoxedTrue(is_port(term));
     });
 
@@ -10216,6 +10718,44 @@ describe("Erlang", () => {
       );
     });
 
+    it("positive text above the max float", () => {
+      const input = Type.charlist("1.0e400");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("negative text above the max float", () => {
+      const input = Type.charlist("-1.0e400");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("float that rounds past the max float", () => {
+      const input = Type.charlist("1.7976931348623159e308");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the overflow fix: the text just below overflow gives the max float.
+    it("float that rounds to the max float", () => {
+      const input = Type.charlist("1.7976931348623158e308");
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.7976931348623157e308));
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -10629,6 +11169,12 @@ describe("Erlang", () => {
   describe("list_to_pid/1", () => {
     const fun = Erlang["list_to_pid/1"];
 
+    const charlist = (text) => Bitstring.toCodepoints(Type.bitstring(text));
+
+    beforeEach(() => {
+      ERTS.nodeTable.reset();
+    });
+
     it("valid textual representation of PID", () => {
       // ~c"<0.11.222>"
       const list = Type.list([
@@ -10645,9 +11191,39 @@ describe("Erlang", () => {
       ]);
 
       const result = fun(list);
-      const expected = Type.pid("client", [0, 11, 222], "client");
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("textual representation of the init process PID", () => {
+      const result = fun(charlist("<0.0.0>"));
+
+      assert.deepStrictEqual(result, ERTS.INIT_PID);
+    });
+
+    it("textual representation of a server node PID", () => {
+      ERTS.nodeTable.getLocalIncarnationId("server1", 5);
+
+      const result = fun(charlist("<1.11.222>"));
+      const expected = Type.pid("server1", [11, 222, 5]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("reads back what pid_to_list/1 writes for a server node PID", () => {
+      const pid = Type.pid("server1", [11, 222, 5]);
+      const result = fun(Erlang["pid_to_list/1"](pid));
+
+      assert.isTrue(Interpreter.isStrictlyEqual(result, pid));
+    });
+
+    it("non-existent local incarnation ID", () => {
+      assertBoxedError(
+        () => fun(charlist("<999.11.222>")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a pid"),
+      );
     });
 
     it("invalid textual representation of PID", () => {
@@ -11494,8 +12070,12 @@ describe("Erlang", () => {
   describe("pid_to_list/1", () => {
     const testedFun = Erlang["pid_to_list/1"];
 
+    beforeEach(() => {
+      ERTS.nodeTable.reset();
+    });
+
     it("single digit segments", () => {
-      const pid = Type.pid("hologram_client", [0, 1, 2], "client");
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [1, 2, 0]);
       const result = testedFun(pid);
 
       // "<0.1.2>" has codepoints [60, 48, 46, 49, 46, 50, 62]
@@ -11513,7 +12093,7 @@ describe("Erlang", () => {
     });
 
     it("multi-digit segments", () => {
-      const pid = Type.pid("hologram_client", [0, 11, 222], "client");
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
       const result = testedFun(pid);
 
       // "<0.11.222>" has codepoints [60, 48, 46, 49, 49, 46, 50, 50, 50, 62]
@@ -11531,6 +12111,16 @@ describe("Erlang", () => {
       ]);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("server node PID", () => {
+      const pid = Type.pid("server1", [11, 222, 5]);
+      const result = testedFun(pid);
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.toCodepoints(Type.bitstring("<1.11.222>")),
+      );
     });
 
     it("not a pid", () => {

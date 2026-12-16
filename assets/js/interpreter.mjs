@@ -926,13 +926,13 @@ export default class Interpreter {
         return Interpreter.#inspectFloat(term, opts);
 
       case "pid":
-        return `#PID<${term.segments.join(".")}>`;
+        return Interpreter.#inspectPid(term, opts);
 
       case "reference":
         return Interpreter.#inspectReference(term, opts);
 
       case "port":
-        return `#Port<${term.segments.join(".")}>`;
+        return Interpreter.#inspectPort(term, opts);
 
       default:
         return Interpreter.#inspectUnboxed(term);
@@ -963,17 +963,35 @@ export default class Interpreter {
     );
   }
 
-  static inspectModuleJsName(moduleJsName) {
-    if (moduleJsName.startsWith("Elixir_")) {
-      return moduleJsName.slice(7).replaceAll("_", ".");
+  // Converts an integer (a BigInt) to a JS number the way the BEAM converts an integer to a
+  // float: below 2^64 with one rounding, above it by folding its 64-bit digits from the most
+  // significant one, rounding at each step, as erts big_to_double does. That can differ from
+  // Number() in the last bit. An integer too big for a double gives Infinity or -Infinity.
+  static integerToDouble(integer) {
+    const abs = integer < 0n ? -integer : integer;
+
+    if (abs < 2n ** 64n) {
+      return Number(integer);
     }
 
-    if (moduleJsName === "Erlang") {
-      return ":erlang";
+    // Past the float range, which also keeps the loop below from running on huge integers.
+    if (abs >= 2n ** 1024n) {
+      return integer < 0n ? -Infinity : Infinity;
     }
 
-    // Starts with "Erlang_"
-    return ":" + moduleJsName.slice(7).toLowerCase();
+    const digits = [];
+
+    for (let rest = abs; rest > 0n; rest >>= 64n) {
+      digits.push(rest & 0xffffffffffffffffn);
+    }
+
+    let result = 0;
+
+    for (let i = digits.length - 1; i >= 0; i--) {
+      result = result * 2 ** 64 + Number(digits[i]);
+    }
+
+    return integer < 0n ? -result : result;
   }
 
   static isEqual(left, right) {
@@ -1194,13 +1212,17 @@ export default class Interpreter {
             return target[functionArityStr];
           }
 
-          const [functionName, arity] = functionArityStr.split("/");
+          // The arity separator is the last slash - operator function names such as
+          // "..//" contain slashes of their own.
+          const separatorIndex = functionArityStr.lastIndexOf("/");
+          const functionName = functionArityStr.slice(0, separatorIndex);
+          const arity = Number(functionArityStr.slice(separatorIndex + 1));
 
           // A waiting call names the function the way the plain call does.
           Interpreter.raiseUndefinedFunctionError(
             target.__exModule__,
             functionName.replace(/@async$/, ""),
-            Number(arity),
+            arity,
           );
         },
       };
@@ -1225,20 +1247,34 @@ export default class Interpreter {
   }
 
   // Based on: Hologram.Compiler.Encoder.encode_as_class_name/1
+  // Gives every module a distinct name that is a valid JS identifier, the same one the server
+  // computes.
   static moduleJsName(alias) {
-    const aliasStr = Type.isAtom(alias) ? alias.value : alias;
+    const name = Type.isAtom(alias) ? alias.value : alias;
 
-    if (aliasStr === "erlang") {
+    if (name === "erlang") {
       return "Erlang";
     }
 
-    let segments = aliasStr.split(/[._]/);
+    if (name.startsWith("Elixir.")) {
+      const rest = name.slice(7);
 
-    if (segments[0] !== "Elixir") {
-      segments.unshift("Erlang");
+      if (/^[A-Z][A-Za-z0-9]*(\.[A-Z][A-Za-z0-9]*)*$/.test(rest)) {
+        return "Elixir_" + rest.replaceAll(".", "_");
+      }
+
+      return "Elixir$" + Interpreter.#escapeModuleName(rest);
     }
 
-    return segments.map((segment) => Utils.capitalize(segment)).join("_");
+    if (/^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(name)) {
+      const segments = name
+        .split("_")
+        .map((segment) => segment[0].toUpperCase() + segment.slice(1));
+
+      return "Erlang_" + segments.join("_");
+    }
+
+    return "Erlang$" + Interpreter.#escapeModuleName(name);
   }
 
   static moduleProxy(alias) {
@@ -1971,9 +2007,8 @@ export default class Interpreter {
 
   static #areIdentifiersEqual(identifier1, identifier2) {
     return (
-      $.#areIntegerArraysEqual(identifier1.segments, identifier2.segments) &&
-      identifier1.origin === identifier2.origin &&
-      identifier1.node === identifier2.node
+      identifier1.node === identifier2.node &&
+      $.#areIntegerArraysEqual(identifier1.segments, identifier2.segments)
     );
   }
 
@@ -2054,6 +2089,18 @@ export default class Interpreter {
   // contexts, so it never leaks into called functions.
   static #bindStacktrace(error, context) {
     context.stacktrace = $.boxStacktrace(error);
+  }
+
+  // The pattern a bitstring generator uses to step over an element its own pattern doesn't match,
+  // built the way OTP's v3_core skip_segments builds it: each segment keeps its type, size and unit
+  // with its value replaced by a wildcard, a float segment skips as an integer of the same size, a
+  // string or binary literal skips its bit width, and a unicode string literal skips one code point
+  // per character. When this pattern doesn't match either, the generator stops, as on the BEAM.
+  static #bitstringGeneratorSkipPattern(segments, restSegment) {
+    return Type.bitstringPattern([
+      ...segments.flatMap((segment) => Interpreter.#skipSegments(segment)),
+      restSegment,
+    ]);
   }
 
   // Recomputes against the actual arguments which parts of a clause head
@@ -2340,7 +2387,6 @@ export default class Interpreter {
   }
 
   // Compares two arrays of the same length from the last item to the first.
-  // Items compare by value, since a decoded port can hold a BigInt id.
   static #compareIntegerArraysFromLast(array1, array2) {
     for (let i = array1.length - 1; i >= 0; --i) {
       const itemOrder = Interpreter.#compareNumberValues(array1[i], array2[i]);
@@ -2551,35 +2597,30 @@ export default class Interpreter {
     return isNegativeZero1 ? -1 : 1;
   }
 
-  // Segments compare from the last to the first, then the node name and the
-  // origin decide, so pids compare as 0 only when all of them match.
+  // As on the BEAM: the serial, then the id, then the node name, then the
+  // creation. Segments hold [id, serial, creation].
   static #comparePids(pid1, pid2) {
+    const [id1, serial1, creation1] = pid1.segments;
+    const [id2, serial2, creation2] = pid2.segments;
+
     return (
-      Interpreter.#compareIntegerArraysFromLast(pid1.segments, pid2.segments) ||
-      StringOrder.compare(
-        Interpreter.#nodeName(pid1),
-        Interpreter.#nodeName(pid2),
-      ) ||
-      StringOrder.compare(pid1.origin, pid2.origin)
+      Interpreter.#compareNumberValues(serial1, serial2) ||
+      Interpreter.#compareNumberValues(id1, id2) ||
+      StringOrder.compare(pid1.node, pid2.node) ||
+      Interpreter.#compareNumberValues(creation1, creation2)
     );
   }
 
-  // The node name decides first, then the segments from the last to the first:
-  // a decoded port holds [id, creation], which gives the BEAM's creation, id
-  // order, and a port the server sent holds the printed [0, id], which gives id
-  // order. The origin decides last, so ports compare as 0 only when all of
-  // them match.
+  // As on the BEAM: the node name, then the creation, then the id. Segments
+  // hold [id, creation].
   static #comparePorts(port1, port2) {
+    const [id1, creation1] = port1.segments;
+    const [id2, creation2] = port2.segments;
+
     return (
-      StringOrder.compare(
-        Interpreter.#nodeName(port1),
-        Interpreter.#nodeName(port2),
-      ) ||
-      Interpreter.#compareIntegerArraysFromLast(
-        port1.segments,
-        port2.segments,
-      ) ||
-      StringOrder.compare(port1.origin, port2.origin)
+      StringOrder.compare(port1.node, port2.node) ||
+      Interpreter.#compareNumberValues(creation1, creation2) ||
+      Interpreter.#compareNumberValues(id1, id2)
     );
   }
 
@@ -2587,10 +2628,7 @@ export default class Interpreter {
   // the most significant (the last) to the least. A missing word counts as 0,
   // so [5] and [5, 0, 0] are the same id.
   static #compareReferences(ref1, ref2) {
-    const nodeOrder = StringOrder.compare(
-      Interpreter.#nodeName(ref1),
-      Interpreter.#nodeName(ref2),
-    );
+    const nodeOrder = StringOrder.compare(ref1.node, ref2.node);
 
     if (nodeOrder !== 0) {
       return nodeOrder;
@@ -2645,6 +2683,20 @@ export default class Interpreter {
     delete comprehensionContext.vars.__matched__;
 
     return comprehensionContext;
+  }
+
+  // Keeps ASCII letters, digits and underscores, and writes every other code
+  // point as its lowercase hex number between two dollar signs.
+  static #escapeModuleName(name) {
+    let result = "";
+
+    for (const char of name) {
+      result += /^[A-Za-z0-9_]$/.test(char)
+        ? char
+        : "$" + char.codePointAt(0).toString(16) + "$";
+    }
+
+    return result;
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update #asyncEvaluateCatchClauses().
@@ -3013,6 +3065,28 @@ export default class Interpreter {
     return "%{" + itemsStr + "}";
   }
 
+  static #inspectPid(term, _opts) {
+    const [id, serial, creation] = term.segments;
+
+    const localIncarnationId = NodeTable.getLocalIncarnationId(
+      term.node,
+      creation,
+    );
+
+    return `#PID<${localIncarnationId}.${id}.${serial}>`;
+  }
+
+  static #inspectPort(term, _opts) {
+    const [id, creation] = term.segments;
+
+    const localIncarnationId = NodeTable.getLocalIncarnationId(
+      term.node,
+      creation,
+    );
+
+    return `#Port<${localIncarnationId}.${id}>`;
+  }
+
   // Deps: [:maps.get/2]
   static #inspectRange(term, opts) {
     const first = Erlang_Maps["get/2"](Type.atom("first"), term);
@@ -3151,6 +3225,7 @@ export default class Interpreter {
 
       if (
         segment.type === "float" &&
+        chunkBitCount !== 0 &&
         chunkBitCount !== 16 &&
         chunkBitCount !== 32 &&
         chunkBitCount !== 64
@@ -3158,29 +3233,56 @@ export default class Interpreter {
         return $.#handleMatchFail(right, raiseMatchError);
       }
 
-      if (chunkOffset + chunkBitCount > rightBitCount) {
+      // A negative size, like a pinned -1, never matches, as on the BEAM.
+      if (chunkBitCount < 0 || chunkOffset + chunkBitCount > rightBitCount) {
         return $.#handleMatchFail(right, raiseMatchError);
       }
 
       const chunk = Bitstring.takeChunk(right, chunkOffset, chunkBitCount);
 
-      if (segment.value.type === "variable_pattern") {
-        const decodedChunk = Bitstring.decodeSegmentChunk(segment, chunk);
+      // A float segment matches only bits that decode to a float, whatever
+      // its value is: NaN and infinity bits never match, as on the BEAM.
+      let decodedFloat = null;
 
-        // A variable bound earlier in the pattern fails to match a different value.
-        if (
-          Interpreter.matchOperator(
-            decodedChunk,
-            segment.value,
-            context,
-            raiseMatchError,
-          ) === false
-        ) {
-          return false;
+      if (segmentType === "float") {
+        decodedFloat = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        if (decodedFloat === null) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
+      }
+
+      if (segment.value.type === "variable_pattern") {
+        const decodedChunk =
+          decodedFloat ?? Bitstring.decodeSegmentChunk(segment, chunk);
+
+        // A variable already bound in this pattern fails the match when the
+        // chunk gives it a different value.
+        const result = Interpreter.matchOperator(
+          decodedChunk,
+          segment.value,
+          context,
+          raiseMatchError,
+        );
+
+        if (result === false) {
+          return $.#handleMatchFail(right, raiseMatchError);
         }
       } else if (segment.value.type === "match_placeholder") {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns
+      } else if (segmentType === "float") {
+        // The BEAM decodes the chunk and compares the float with =:=, so a
+        // literal that doesn't fit the segment's size never matches, and -0.0
+        // doesn't match 0.0. The compiler turns integer literals into floats,
+        // so an integer here is a pinned one, which never matches a float.
+        if (segment.value.type !== "float") {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
+
+        if (!Object.is(decodedFloat.value, segment.value.value)) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
       } else {
         const segmentBitstring = Bitstring.fromSegments([segment]);
 
@@ -3374,14 +3476,6 @@ export default class Interpreter {
     return moduleProxy;
   }
 
-  // A decoded pid, port or reference holds its node as a boxed atom, any
-  // other one as a string.
-  static #nodeName(identifier) {
-    const node = identifier.node;
-
-    return typeof node === "string" ? node : node.value;
-  }
-
   // Takes the [key, order, value] entries of keys that only one map has, all
   // of one type, and gives the order of the smallest key, or 0 when every key
   // has an exactly equal one in the other map. Keys that encode differently can
@@ -3494,6 +3588,54 @@ export default class Interpreter {
     moduleProxy[key] = fun;
   }
 
+  // The skip pattern segments that step over what the given generator pattern segment matches.
+  static #skipSegments(segment) {
+    const value = segment.value;
+    const placeholder = Type.matchPlaceholder();
+    const isUnsized = segment.size === null;
+
+    // A unicode string literal matches one code point per character.
+    if (
+      value.type === "string" &&
+      isUnsized &&
+      ["utf8", "utf16", "utf32"].includes(segment.type)
+    ) {
+      return Array.from(value.value, () =>
+        Type.bitstringSegment(placeholder, {type: segment.type}),
+      );
+    }
+
+    if (
+      (value.type === "string" || value.type === "bitstring") &&
+      isUnsized &&
+      (segment.type === "binary" || segment.type === "bitstring")
+    ) {
+      const bitCount = Bitstring.calculateBitCount(
+        Bitstring.fromSegments([segment]),
+      );
+
+      return [
+        Type.bitstringSegment(placeholder, {
+          type: "bitstring",
+          size: Type.integer(bitCount),
+        }),
+      ];
+    }
+
+    if (segment.type === "float") {
+      return [
+        {
+          ...segment,
+          value: placeholder,
+          type: "integer",
+          size: isUnsized ? Type.integer(64) : segment.size,
+        },
+      ];
+    }
+
+    return [{...segment, value: placeholder}];
+  }
+
   // What the message of an UndefinedFunctionError adds for the given function,
   // or null for a function that gets no hint.
   static #undefinedFunctionHint(functionName, arity) {
@@ -3551,13 +3693,25 @@ export default class Interpreter {
         restSegment,
       ]);
 
+      const skipPattern = Interpreter.#bitstringGeneratorSkipPattern(
+        qualifier.match.segments,
+        restSegment,
+      );
+
       let remaining = source;
 
       while (true) {
         const contextClone = Interpreter.cloneContext(context);
 
         if (!Interpreter.isMatched(prefixPattern, remaining, contextClone)) {
-          break;
+          const skipContext = Interpreter.cloneContext(context);
+
+          if (!Interpreter.isMatched(skipPattern, remaining, skipContext)) {
+            break;
+          }
+
+          remaining = skipContext.vars.__matched__["$rest"];
+          continue;
         }
 
         remaining = contextClone.vars.__matched__["$rest"];
@@ -3649,13 +3803,25 @@ export default class Interpreter {
         restSegment,
       ]);
 
+      const skipPattern = Interpreter.#bitstringGeneratorSkipPattern(
+        qualifier.match.segments,
+        restSegment,
+      );
+
       let remaining = source;
 
       while (true) {
         const contextClone = Interpreter.cloneContext(context);
 
         if (!Interpreter.isMatched(prefixPattern, remaining, contextClone)) {
-          break;
+          const skipContext = Interpreter.cloneContext(context);
+
+          if (!Interpreter.isMatched(skipPattern, remaining, skipContext)) {
+            break;
+          }
+
+          remaining = skipContext.vars.__matched__["$rest"];
+          continue;
         }
 
         remaining = contextClone.vars.__matched__["$rest"];

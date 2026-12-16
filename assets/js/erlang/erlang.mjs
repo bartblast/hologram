@@ -74,7 +74,16 @@ const Erlang = {
 
     const result = leftValue.value * rightValue.value;
 
-    return type === "float" ? Type.float(result) : Type.integer(result);
+    if (type === "float") {
+      // A non-finite operand always gives a non-finite result here.
+      if (!Number.isFinite(result)) {
+        Interpreter.raiseBifError("badarith", "erlang", "*", [left, right]);
+      }
+
+      return Type.float(result);
+    }
+
+    return Type.integer(result);
   },
   // End */2
   // Deps: []
@@ -92,7 +101,16 @@ const Erlang = {
 
     const result = leftValue.value + rightValue.value;
 
-    return type === "float" ? Type.float(result) : Type.integer(result);
+    if (type === "float") {
+      // A non-finite operand always gives a non-finite result here.
+      if (!Number.isFinite(result)) {
+        Interpreter.raiseBifError("badarith", "erlang", "+", [left, right]);
+      }
+
+      return Type.float(result);
+    }
+
+    return Type.integer(result);
   },
   // End +/2
   // Deps: []
@@ -149,7 +167,16 @@ const Erlang = {
 
     const result = leftValue.value - rightValue.value;
 
-    return type === "float" ? Type.float(result) : Type.integer(result);
+    if (type === "float") {
+      // A non-finite operand always gives a non-finite result here.
+      if (!Number.isFinite(result)) {
+        Interpreter.raiseBifError("badarith", "erlang", "-", [left, right]);
+      }
+
+      return Type.float(result);
+    }
+
+    return Type.integer(result);
   },
   // End -/2
   // Deps: []
@@ -185,7 +212,26 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "/", [left, right]);
     }
 
-    return Type.float(Number(left.value) / Number(right.value));
+    const leftNum = Type.isInteger(left)
+      ? Interpreter.integerToDouble(left.value)
+      : left.value;
+
+    const rightNum = Type.isInteger(right)
+      ? Interpreter.integerToDouble(right.value)
+      : right.value;
+
+    const result = leftNum / rightNum;
+
+    // The operands are checked too, since e.g. 1 / Infinity is 0.
+    if (
+      !Number.isFinite(leftNum) ||
+      !Number.isFinite(rightNum) ||
+      !Number.isFinite(result)
+    ) {
+      Interpreter.raiseBifError("badarith", "erlang", "/", [left, right]);
+    }
+
+    return Type.float(result);
   },
   // End //2
   // Deps: []
@@ -548,7 +594,13 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return Type.float(Number(text));
+    const value = Number(text);
+
+    if (!Number.isFinite(value)) {
+      raiseBadarg();
+    }
+
+    return Type.float(value);
   },
   // End binary_to_float/1
   // Deps: []
@@ -1147,6 +1199,27 @@ const Erlang = {
       };
     };
 
+    // A pid, port or reference names its node with an atom. Gives the atom's
+    // name, so a decoded identifier holds its node as a string, as every other
+    // one does.
+    const decodeNodeName = (dataView, bytes, offset) => {
+      if (offset >= bytes.length) raiseInvalid();
+
+      switch (dataView.getUint8(offset)) {
+        case ATOM_EXT:
+        case SMALL_ATOM_EXT:
+        case ATOM_UTF8_EXT:
+        case SMALL_ATOM_UTF8_EXT: {
+          const nodeResult = decodeTerm(dataView, bytes, offset);
+
+          return {name: nodeResult.term.value, newOffset: nodeResult.newOffset};
+        }
+
+        default:
+          raiseInvalid();
+      }
+    };
+
     const decodeReferenceWithOptions = (dataView, bytes, offset, options) => {
       let currentOffset = offset;
       let idWordCount = 1; // Default for REFERENCE_EXT
@@ -1163,7 +1236,7 @@ const Erlang = {
         if (idWordCount > 5) raiseInvalid();
       }
 
-      const nodeResult = decodeTerm(dataView, bytes, currentOffset);
+      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // For REFERENCE_EXT: read ID words first, then creation
@@ -1195,7 +1268,7 @@ const Erlang = {
       }
 
       return {
-        term: Type.reference(nodeResult.term, creation, idWords),
+        term: Type.reference(nodeResult.name, creation, idWords),
         newOffset: currentOffset,
       };
     };
@@ -1232,7 +1305,7 @@ const Erlang = {
     const decodePid = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeTerm(dataView, bytes, currentOffset);
+      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (4 bytes), Serial (4 bytes), Creation (1 byte)
@@ -1246,7 +1319,7 @@ const Erlang = {
       currentOffset += 1;
 
       return {
-        term: Type.pid(nodeResult.term, [id, serial, creation]),
+        term: Type.pid(nodeResult.name, [id, serial, creation]),
         newOffset: currentOffset,
       };
     };
@@ -1254,7 +1327,7 @@ const Erlang = {
     const decodeNewPid = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeTerm(dataView, bytes, currentOffset);
+      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (4 bytes), Serial (4 bytes), Creation (4 bytes)
@@ -1268,7 +1341,7 @@ const Erlang = {
       currentOffset += 4;
 
       return {
-        term: Type.pid(nodeResult.term, [id, serial, creation]),
+        term: Type.pid(nodeResult.name, [id, serial, creation]),
         newOffset: currentOffset,
       };
     };
@@ -1276,7 +1349,7 @@ const Erlang = {
     const decodePort = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeTerm(dataView, bytes, currentOffset);
+      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (4 bytes), Creation (1 byte)
@@ -1287,7 +1360,7 @@ const Erlang = {
       currentOffset += 1;
 
       return {
-        term: Type.port(nodeResult.term, [id, creation]),
+        term: Type.port(nodeResult.name, [id, creation]),
         newOffset: currentOffset,
       };
     };
@@ -1295,7 +1368,7 @@ const Erlang = {
     const decodeNewPort = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeTerm(dataView, bytes, currentOffset);
+      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (4 bytes), Creation (4 bytes)
@@ -1306,7 +1379,7 @@ const Erlang = {
       currentOffset += 4;
 
       return {
-        term: Type.port(nodeResult.term, [id, creation]),
+        term: Type.port(nodeResult.name, [id, creation]),
         newOffset: currentOffset,
       };
     };
@@ -1314,18 +1387,24 @@ const Erlang = {
     const decodeV4Port = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeTerm(dataView, bytes, currentOffset);
+      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
-      // Read ID (8 bytes as BigUint64), Creation (4 bytes)
-      const id = dataView.getBigUint64(currentOffset);
+      // Read ID (8 bytes), Creation (4 bytes). The id is a Number, as every
+      // other identifier number is, and a BigInt only when a Number can't
+      // hold it exactly, so each id has one form.
+      const bigId = dataView.getBigUint64(currentOffset);
+
+      const id =
+        bigId <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(bigId) : bigId;
+
       currentOffset += 8;
 
       const creation = dataView.getUint32(currentOffset);
       currentOffset += 4;
 
       return {
-        term: Type.port(nodeResult.term, [id, creation]),
+        term: Type.port(nodeResult.name, [id, creation]),
         newOffset: currentOffset,
       };
     };
@@ -1777,7 +1856,11 @@ const Erlang = {
   // Start float/1
   "float/1": (number) => {
     if (Type.isInteger(number)) {
-      return Type.float(Number(number.value));
+      const value = Interpreter.integerToDouble(number.value);
+
+      if (Number.isFinite(value)) {
+        return Type.float(value);
+      }
     } else if (Type.isFloat(number)) {
       return number;
     }
@@ -2577,7 +2660,13 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return Type.float(Number(text));
+    const value = Number(text);
+
+    if (!Number.isFinite(value)) {
+      raiseBadarg();
+    }
+
+    return Type.float(value);
   },
   // End list_to_float/1
   // Deps: []
@@ -2714,11 +2803,18 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return Type.pid(
-      "client",
-      [Number(matches[1]), Number(matches[2]), Number(matches[3])],
-      "client",
-    );
+    const localIncarnationId = Number(matches[1]);
+    const pidInfo = ERTS.nodeTable.getNodeAndCreation(localIncarnationId);
+
+    if (pidInfo === null) {
+      raiseBadarg();
+    }
+
+    return Type.pid(pidInfo.node, [
+      Number(matches[2]),
+      Number(matches[3]),
+      pidInfo.creation,
+    ]);
   },
   // End list_to_pid/1
   // Deps: []
@@ -2992,7 +3088,14 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "pid_to_list", [pid]);
     }
 
-    const pidText = `<${pid.segments.join(".")}>`;
+    const [id, serial, creation] = pid.segments;
+
+    const localIncarnationId = ERTS.nodeTable.getLocalIncarnationId(
+      pid.node,
+      creation,
+    );
+
+    const pidText = `<${localIncarnationId}.${id}.${serial}>`;
 
     return Bitstring.toCodepoints(Type.bitstring(pidText));
   },
