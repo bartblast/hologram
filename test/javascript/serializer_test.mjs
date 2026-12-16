@@ -86,6 +86,22 @@ describe("Serializer", () => {
             assert.equal(serialize(term), expected);
           });
         });
+
+        describe("negative zero", () => {
+          it("top-level", () => {
+            const term = Type.float(-0);
+            const expected = '[4,"f-0"]';
+
+            assert.equal(serialize(term), expected);
+          });
+
+          it("nested", () => {
+            const term = {a: Type.float(-0)};
+            const expected = '[4,{"a":"f-0"}]';
+
+            assert.equal(serialize(term), expected);
+          });
+        });
       });
 
       describe("function", () => {
@@ -127,7 +143,7 @@ describe("Serializer", () => {
               );
 
               const expected =
-                '[4,{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"],"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"oldUniq":null}]';
+                '[4,{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":{"t":"t","d":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"oldUniq":null}]';
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -165,7 +181,7 @@ describe("Serializer", () => {
               };
 
               const expected =
-                '[4,{"a":{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"],"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"oldUniq":null}}]';
+                '[4,{"a":{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":{"t":"t","d":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"oldUniq":null}}]';
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -205,7 +221,7 @@ describe("Serializer", () => {
               );
 
               const expected =
-                '[4,{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":[],"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":[],"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}],"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"oldUniq":null}]';
+                '[4,{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":{"t":"t","d":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"oldUniq":null}]';
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -247,7 +263,7 @@ describe("Serializer", () => {
               };
 
               const expected =
-                '[4,{"a":{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":[],"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":[],"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}],"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"oldUniq":null}}]';
+                '[4,{"a":{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":{"t":"t","d":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"oldUniq":null}}]';
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -630,24 +646,87 @@ describe("Serializer", () => {
 
           assert.equal(serialize(term), expected);
         });
+
+        it("inside a list", () => {
+          const term = Type.list([Type.tuple([Type.atom("x")])]);
+          const expected = '[4,{"t":"l","d":[{"t":"t","d":["ax"]}]}]';
+
+          assert.equal(serialize(term), expected);
+        });
+
+        it("inside a map value", () => {
+          const term = Type.map([
+            [Type.atom("a"), Type.tuple([Type.atom("x")])],
+          ]);
+          const expected = '[4,{"t":"m","d":[["aa",{"t":"t","d":["ax"]}]]}]';
+
+          assert.equal(serialize(term), expected);
+        });
+
+        it("as a map key", () => {
+          const term = Type.map([
+            [Type.tuple([Type.atom("x")]), Type.atom("a")],
+          ]);
+          const expected = '[4,{"t":"m","d":[[{"t":"t","d":["ax"]},"aa"]]}]';
+
+          assert.equal(serialize(term), expected);
+        });
+
+        it("inside a tuple", () => {
+          const term = Type.tuple([Type.tuple([Type.atom("x")]), Type.tuple()]);
+
+          const expected =
+            '[4,{"t":"t","d":[{"t":"t","d":["ax"]},{"t":"t","d":[]}]}]';
+
+          assert.equal(serialize(term), expected);
+        });
+
+        it("the same tuple twice", () => {
+          const tuple = Type.tuple([Type.atom("x")]);
+          const term = Type.list([tuple, tuple]);
+
+          const expected =
+            '[4,{"t":"l","d":[{"t":"t","d":["ax"]},{"t":"t","d":["ax"]}]}]';
+
+          assert.equal(serialize(term), expected);
+        });
+
+        it("inside a native record", () => {
+          const term = nativeRecordFixture([
+            Type.tuple([Type.atom("x")]),
+            Type.integer(2),
+          ]);
+
+          const expected =
+            '[4,{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax",{"t":"t","d":["ax"]}],["ay","i2"]]}]';
+
+          assert.equal(serialize(term), expected);
+        });
       });
     });
 
     describe("JS terms", () => {
       describe("supported", () => {
-        describe("array", () => {
+        describe("array, written as a tuple", () => {
           it("top-level", () => {
             const term = [9, 8.76];
-            const expected = '[4,["i9",8.76]]';
+            const expected = '[4,{"t":"t","d":["i9",8.76]}]';
 
             assert.equal(serialize(term), expected);
           });
 
           it("nested", () => {
             const term = {a: 9, b: [8, 7.65]};
-            const expected = '[4,{"a":"i9","b":["i8",7.65]}]';
+            const expected = '[4,{"a":"i9","b":{"t":"t","d":["i8",7.65]}}]';
 
             assert.equal(serialize(term), expected);
+          });
+
+          it("round trip to the client gives an equal array back", () => {
+            const term = {a: [Type.integer(1), Type.atom("x")]};
+            const result = Deserializer.deserialize(serialize(term, "client"));
+
+            assert.deepStrictEqual(result, term);
           });
         });
 
@@ -700,7 +779,7 @@ describe("Serializer", () => {
           it("nested", () => {
             assert.equal(
               serialize({a: [false]}, "client"),
-              '[4,{"a":[false]}]',
+              '[4,{"a":{"t":"t","d":[false]}}]',
             );
           });
         });

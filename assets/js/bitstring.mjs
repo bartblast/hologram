@@ -12,12 +12,36 @@ class MatchContext {
   constructor(bitstring) {
     // The source term, returned as is by a tail taken from position 0.
     this.bitstring = bitstring;
-    this.bytes = Bitstring.toBytes(bitstring);
+    // The source's bytes and the bit they start at, read in place and never aligned. The context
+    // keeps its own reference, since toBytes() may later replace the source's bytes with an aligned
+    // copy.
+    Bitstring.maybeSetBytesFromText(bitstring);
+    this.bytes = bitstring.bytes;
+    this.bytesBitOffset = bitstring.bitOffset;
     this.bitCount = Bitstring.calculateBitCount(bitstring);
     this.offset = 0;
   }
 }
 
+// A bitstring term is {type: "bitstring", text, bytes, bitOffset, leftoverBitCount, hex}:
+//
+//   text: the decoded string, false when the bytes aren't valid UTF-8, null when not decoded yet
+//   bytes: null while only the text is set, otherwise a Uint8Array holding the bits, which start at
+//     bit bitOffset of bytes[0] (0 is the most significant bit) and span exactly
+//     ceil((bitOffset + bitCount) / 8) bytes. The array may be shared with other bitstrings, as a
+//     subarray of their bytes, so it is never changed.
+//   bitOffset: 0 to 7. Always 0 while bytes is null and for a bitstring with no bits, whose bytes
+//     is an empty array.
+//   leftoverBitCount: the bit count modulo 8
+//   hex: the hex form of the aligned bytes, null when not built yet
+//
+// The bytes are aligned when bitOffset is 0 and the bits after the last bit of the last byte are
+// 0. Everything that reads the bytes by index reads them through toBytes(), which aligns them,
+// except the match context's bit reader. The length readers never align.
+//
+// The text is set by fromText(), fromSegmentWithStringValue() and fromSegmentWithIntegerValue(),
+// with bytes null, and by maybeSetTextFromBytes() and #serializableText(), which decode toBytes().
+// So a bitstring whose text is a string has bitOffset 0 and null or aligned bytes.
 export default class Bitstring {
   // Lazy for the same reason ERTS.INIT_PID is: bitstring and erts import one another, so reading
   // ERTS here at class-initializer time reads it before it exists whenever a bundle's import
@@ -34,6 +58,9 @@ export default class Bitstring {
   }
 
   static #encoder = new TextEncoder("utf-8");
+
+  // The BEAM's integers hold magnitudes below 2^4194240.
+  static #MAX_INTEGER_BIT_COUNT = 4194240;
 
   // The smallest code point a UTF-8 sequence of each byte count may encode; a smaller one is an
   // overlong encoding.
@@ -84,13 +111,16 @@ export default class Bitstring {
     return $.concat(segments.map((segment) => $.#buildSegment(segment)));
   }
 
-  // The number of bytes toBytes() returns: the bit count divided by 8, rounded up. Builds no bytes.
+  // The number of bytes toBytes() returns: the bit count divided by 8, rounded up. Never aligns the
+  // bytes.
   static byteCount(bitstring) {
-    if (bitstring.bytes !== null) {
+    $.maybeSetBytesFromText(bitstring);
+
+    if (bitstring.bitOffset === 0) {
       return bitstring.bytes.length;
     }
 
-    return $.calculateTextByteCount(bitstring.text);
+    return Math.ceil($.calculateBitCount(bitstring) / 8);
   }
 
   // The text if it is already decoded and valid UTF-8, null otherwise (not decoded yet, or not
@@ -100,17 +130,15 @@ export default class Bitstring {
     return typeof bitstring.text === "string" ? bitstring.text : null;
   }
 
+  // Never aligns the bytes.
   static calculateBitCount(bitstring) {
-    if (bitstring.bytes !== null) {
-      const completeByteCount =
-        bitstring.leftoverBitCount === 0
-          ? bitstring.bytes.length
-          : bitstring.bytes.length - 1;
+    $.maybeSetBytesFromText(bitstring);
 
-      return 8 * completeByteCount + bitstring.leftoverBitCount;
-    }
+    const bitOffset = bitstring.bitOffset;
+    const unusedBitCount =
+      (8 - ((bitOffset + bitstring.leftoverBitCount) % 8)) % 8;
 
-    return 8 * $.calculateTextByteCount(bitstring.text);
+    return 8 * bitstring.bytes.length - bitOffset - unusedBitCount;
   }
 
   static calculateSegmentBitCount(segment) {
@@ -147,12 +175,8 @@ export default class Bitstring {
       // If both are text-based but different, fall through to byte comparison
     }
 
-    // Ensure both bitstrings have bytes representation
-    $.maybeSetBytesFromText(bitstring1);
-    $.maybeSetBytesFromText(bitstring2);
-
-    const bytes1 = bitstring1.bytes;
-    const bytes2 = bitstring2.bytes;
+    const bytes1 = $.toBytes(bitstring1);
+    const bytes2 = $.toBytes(bitstring2);
     const leftover1 = bitstring1.leftoverBitCount;
     const leftover2 = bitstring2.leftoverBitCount;
 
@@ -259,19 +283,13 @@ export default class Bitstring {
 
     // Fast path: if all bitstrings hold decoded text join them
     // (text is false once the bytes failed to decode, so only a string takes it)
-    // A bitstring whose bytes start with a byte order mark its text lacks is left out, since the
-    // decoder drops the mark from the text it takes from the bytes.
     // Notice: this also covers the case when an empty array is given (an empty bitstring is returned)
-    if (
-      bitstrings.every(
-        (bs) => typeof bs.text === "string" && !$.#textLacksByteOrderMark(bs),
-      )
-    ) {
+    if (bitstrings.every((bs) => typeof bs.text === "string")) {
       const text = bitstrings.map((bs) => bs.text).join("");
       return $.fromText(text);
     }
 
-    bitstrings.forEach((bs) => $.maybeSetBytesFromText(bs));
+    bitstrings.forEach((bs) => $.toBytes(bs));
 
     // Fast path: no bitstrings with leftover bits
     if (bitstrings.every((bs) => bs.leftoverBitCount === 0)) {
@@ -320,6 +338,7 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes: resultBytes,
+      bitOffset: 0,
       leftoverBitCount: resultLeftoverBitCount,
       hex: null,
     };
@@ -346,9 +365,7 @@ export default class Bitstring {
       // The chunk holds exactly the sequence measured by utf8SegmentBitCount(),
       // so it decodes to the one code point the segment matched.
       case "utf8":
-        $.maybeSetBytesFromText(chunk);
-
-        return Type.integer($.#decoder.decode(chunk.bytes).codePointAt(0));
+        return Type.integer($.#decoder.decode($.toBytes(chunk)).codePointAt(0));
 
       default:
         throw new HologramInterpreterError(
@@ -429,6 +446,7 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes,
+      bitOffset: 0,
       leftoverBitCount,
       hex: null,
     };
@@ -444,6 +462,7 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes: uint8Bytes,
+      bitOffset: 0,
       leftoverBitCount,
       hex: null,
     };
@@ -468,16 +487,18 @@ export default class Bitstring {
   }
 
   static fromSegments(segments) {
-    const bitstrings = segments.map((segment) => {
+    const bitstrings = segments.map((segment, index) => {
       switch ($.#segmentValueType(segment)) {
         case "bitstring":
           return $.fromSegmentWithBitstringValue(segment);
 
         case "float":
-          return $.fromSegmentWithFloatValue(segment);
+          return $.fromSegmentWithFloatValue(segment, index + 1);
 
         case "integer":
-          return $.fromSegmentWithIntegerValue(segment);
+          return segment.type === "float"
+            ? $.fromSegmentWithFloatValue(segment, index + 1)
+            : $.fromSegmentWithIntegerValue(segment);
 
         case "string":
           return $.fromSegmentWithStringValue(segment);
@@ -496,7 +517,8 @@ export default class Bitstring {
     return $.takeChunk(segment.value, 0, $.calculateSegmentBitCount(segment));
   }
 
-  static fromSegmentWithFloatValue(segment) {
+  // The index is the segment's 1-based position in the bitstring, which the error names.
+  static fromSegmentWithFloatValue(segment, index) {
     let value;
 
     if (Type.isFloat(segment.value)) {
@@ -504,6 +526,17 @@ export default class Bitstring {
     } else {
       // integer
       value = Interpreter.integerToDouble(Type.integerToBigInt(segment.value));
+
+      // Like the BEAM, raise only for an integer too big for a double. An integer that fits a
+      // double but not a narrower segment gives infinity's bytes, the same as a float does.
+      if (!Number.isFinite(value)) {
+        Interpreter.raiseBitstringConstructionError(
+          index,
+          "float",
+          "no_float",
+          segment.value,
+        );
+      }
     }
 
     const isLittleEndian = $.#isLittleEndian(segment);
@@ -526,6 +559,7 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes: new Uint8Array(buffer),
+      bitOffset: 0,
       leftoverBitCount: 0,
       hex: null,
     };
@@ -540,6 +574,7 @@ export default class Bitstring {
         type: "bitstring",
         text: String.fromCodePoint(Number(value)),
         bytes: null,
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -569,6 +604,7 @@ export default class Bitstring {
         type: "bitstring",
         text: valueStr,
         bytes: null,
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -587,6 +623,7 @@ export default class Bitstring {
         type: "bitstring",
         text: valueStr,
         bytes: null,
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -601,6 +638,7 @@ export default class Bitstring {
         type: "bitstring",
         text: null,
         bytes: sourceBytes.subarray(0, completeBytes),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -628,6 +666,7 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes,
+      bitOffset: 0,
       leftoverBitCount: leftoverBits,
       hex: null,
     };
@@ -638,6 +677,7 @@ export default class Bitstring {
       type: "bitstring",
       text,
       bytes: null,
+      bitOffset: 0,
       leftoverBitCount: 0,
       hex: null,
     };
@@ -681,11 +721,8 @@ export default class Bitstring {
   // Returns the first byte index at or after fromByte where the pattern's bytes occur in the
   // bitstring's bytes, or -1 when they don't. Both are binaries and the pattern isn't empty.
   static indexOfBytes(bitstring, pattern, fromByte) {
-    $.maybeSetBytesFromText(bitstring);
-    $.maybeSetBytesFromText(pattern);
-
-    const bytes = bitstring.bytes;
-    const patternBytes = pattern.bytes;
+    const bytes = $.toBytes(bitstring);
+    const patternBytes = $.toBytes(pattern);
     const lastStart = bytes.length - patternBytes.length;
 
     for (let i = fromByte; i <= lastStart; i++) {
@@ -703,8 +740,12 @@ export default class Bitstring {
     return -1;
   }
 
+  // A bitstring with no bits has empty bytes whatever part it was taken from, so this never needs
+  // the bit count. The text is read only when there are no bytes.
   static isEmpty(bitstring) {
-    return bitstring.text === "" || bitstring.bytes?.length === 0;
+    return bitstring.bytes !== null
+      ? bitstring.bytes.length === 0
+      : bitstring.text === "";
   }
 
   // Whether the term is a match context, which byte_size/1 and bit_size/1 measure from its
@@ -834,7 +875,38 @@ export default class Bitstring {
     const offset = context.offset;
     context.offset = offset + bitCount;
 
-    return $.#readUnsignedBits(context.bytes, offset, bitCount) === value;
+    return (
+      $.#readUnsignedBits(
+        context.bytes,
+        context.bytesBitOffset + offset,
+        bitCount,
+      ) === value
+    );
+  }
+
+  // Reads the next bitCount bits of a match context as a float term and moves past them. 0 bits
+  // give 0.0 and leave the position. Any size but 0, 16, 32 or 64 bits, or an infinity or NaN,
+  // gives null and leaves the position, as the BEAM's float match fails on them. The caller has
+  // already checked that the bits are there.
+  static matchFloat(context, bitCount, isLittle) {
+    if (bitCount === 0) {
+      return Type.float(0);
+    }
+
+    if (bitCount !== 16 && bitCount !== 32 && bitCount !== 64) {
+      return null;
+    }
+
+    const chunk = $.takeChunk(context.bitstring, context.offset, bitCount);
+    const value = $.#decodeFloat($.toBytes(chunk), isLittle);
+
+    if (!Number.isFinite(value)) {
+      return null;
+    }
+
+    context.offset += bitCount;
+
+    return Type.float(value);
   }
 
   // Reads the next bitCount bits of a match context as an integer term and moves past them.
@@ -852,16 +924,18 @@ export default class Bitstring {
       );
     }
 
+    const bitOffset = context.bytesBitOffset + offset;
     let value;
 
     if (isLittle) {
       value = 0;
 
       for (let i = bitCount - 8; i >= 0; i -= 8) {
-        value = value * 256 + $.#readUnsignedBits(context.bytes, offset + i, 8);
+        value =
+          value * 256 + $.#readUnsignedBits(context.bytes, bitOffset + i, 8);
       }
     } else {
-      value = $.#readUnsignedBits(context.bytes, offset, bitCount);
+      value = $.#readUnsignedBits(context.bytes, bitOffset, bitCount);
     }
 
     if (isSigned && bitCount > 0 && value >= 2 ** (bitCount - 1)) {
@@ -869,6 +943,109 @@ export default class Bitstring {
     }
 
     return Type.integer(value);
+  }
+
+  // Like matchInteger, but returns null and leaves the position when the value is too big for the
+  // BEAM, whose integers hold magnitudes below 2^4194240. Only a read of more bits than that can
+  // give such a value. For one, the value fits only when every bit past the low 4194240 is the
+  // fill bit (0, or the sign bit when signed), so those bits are checked first and only the low
+  // ones are read: no BigInt past the limit is built, which also keeps reads past V8's 2^30-bit
+  // BigInt limit from throwing. Big-endian puts the extra bits first, little-endian last.
+  static matchIntegerChecked(context, bitCount, isSigned, isLittle) {
+    const maxBitCount = $.#MAX_INTEGER_BIT_COUNT;
+
+    if (bitCount <= maxBitCount) {
+      return $.matchInteger(context, bitCount, isSigned, isLittle);
+    }
+
+    const offset = context.offset;
+    const extraBitCount = bitCount - maxBitCount;
+    const extraStart = isLittle ? offset + maxBitCount : offset;
+    const lowStart = isLittle ? offset : offset + extraBitCount;
+
+    const extraBitOffset = context.bytesBitOffset + extraStart;
+
+    const fill = isSigned
+      ? $.#readUnsignedBits(context.bytes, extraBitOffset, 1)
+      : 0;
+
+    if (!$.#bitsAllEqual(context.bytes, extraBitOffset, extraBitCount, fill)) {
+      return null;
+    }
+
+    context.offset = lowStart;
+    const low = Type.integerToBigInt(
+      $.matchInteger(context, maxBitCount, false, isLittle),
+    );
+
+    // All fill bits set make the value low - 2^4194240, which is too big when low is 0.
+    if (fill === 1 && low === 0n) {
+      context.offset = offset;
+      return null;
+    }
+
+    context.offset = offset + bitCount;
+
+    return Type.integer(fill === 1 ? low - (1n << BigInt(maxBitCount)) : low);
+  }
+
+  // The bit count of a variable-size match segment, size times unit, as a JS number, or -1 when
+  // the size isn't a non-negative integer term or the segment needs more bits than are left.
+  // BigInt keeps a huge size like 2^70 exact until it is known to fit.
+  static matchSize(context, size, unit) {
+    if (!Type.isInteger(size)) {
+      return -1;
+    }
+
+    const bitCount = Type.integerToBigInt(size) * BigInt(unit);
+
+    if (bitCount < 0n || bitCount > BigInt(context.bitCount - context.offset)) {
+      return -1;
+    }
+
+    return Number(bitCount);
+  }
+
+  // Whether the next bitCount bits of a match context equal the first bitCount bits of the binary
+  // term string, moving past them only when they do. False when fewer than bitCount bits are
+  // left. The leftover bitCount % 8 bits are compared against the top bits of the string's next
+  // byte.
+  static matchString(context, bitCount, string) {
+    const offset = context.offset;
+
+    if (context.bitCount - offset < bitCount) {
+      return false;
+    }
+
+    const bytes = $.toBytes(string);
+    const byteCount = Math.floor(bitCount / 8);
+    const bitOffset = context.bytesBitOffset + offset;
+
+    for (let i = 0; i < byteCount; i++) {
+      if (
+        $.#readUnsignedBits(context.bytes, bitOffset + i * 8, 8) !== bytes[i]
+      ) {
+        return false;
+      }
+    }
+
+    const leftoverBitCount = bitCount % 8;
+
+    if (
+      leftoverBitCount > 0 &&
+      $.#readUnsignedBits(
+        context.bytes,
+        bitOffset + byteCount * 8,
+        leftoverBitCount,
+      ) !==
+        bytes[byteCount] >> (8 - leftoverBitCount)
+    ) {
+      return false;
+    }
+
+    context.offset = offset + bitCount;
+
+    return true;
   }
 
   // The bits of a match context from its position to the end, leaving the position as is. From
@@ -885,10 +1062,8 @@ export default class Bitstring {
 
   static maybeResolveHex(bitstring) {
     if (bitstring.hex === null) {
-      $.maybeSetBytesFromText(bitstring);
-
       let hex = "";
-      const bytes = bitstring.bytes;
+      const bytes = $.toBytes(bitstring);
 
       for (let i = 0; i < bytes.length; i++) {
         hex += bytes[i].toString(16).padStart(2, "0");
@@ -907,7 +1082,7 @@ export default class Bitstring {
   static maybeSetTextFromBytes(bitstring) {
     if (bitstring.text === null) {
       try {
-        bitstring.text = $.#decoder.decode(bitstring.bytes);
+        bitstring.text = $.#decoder.decode($.toBytes(bitstring));
       } catch {
         bitstring.text = false;
       }
@@ -927,13 +1102,7 @@ export default class Bitstring {
         }
 
         // bitstring
-        // Text is false once the bytes failed to decode, so only a string takes it.
-        if (typeof segment.value.text === "string") {
-          return $.calculateTextByteCount(segment.value.text);
-        }
-
-        // bitstring
-        return segment.value.bytes.length;
+        return $.byteCount(segment.value);
 
       case "float":
         return 64;
@@ -975,6 +1144,10 @@ export default class Bitstring {
     return null;
   }
 
+  // A part of the bitstring, as a view on the same bytes: it shares them with the bitstring (and
+  // with every other part taken from it) and starts at whatever bit the part starts at, so taking
+  // a part copies nothing. toBytes aligns a part into its own copy the first time something needs
+  // its bytes aligned. The bitstring itself isn't changed.
   static takeChunk(bitstring, chunkOffset, chunkSize) {
     const bitstringBitCount = $.calculateBitCount(bitstring);
 
@@ -983,74 +1156,53 @@ export default class Bitstring {
       return bitstring;
     }
 
-    $.maybeSetBytesFromText(bitstring);
-
-    const startByteIndex = Math.floor(chunkOffset / 8);
-    const startBitOffset = chunkOffset % 8;
-    const resultByteCount = Math.ceil(chunkSize / 8);
-    const resultLeftoverBits = chunkSize % 8;
-
-    // Fast path: if byte-aligned and no leftover bits
-    if (startBitOffset === 0 && resultLeftoverBits === 0) {
+    // A bitstring with no bits has empty bytes and starts at bit 0
+    if (chunkSize === 0) {
       return {
         type: "bitstring",
         text: null,
-        bytes: bitstring.bytes.subarray(
-          startByteIndex,
-          startByteIndex + resultByteCount,
-        ),
+        bytes: new Uint8Array(0),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
     }
 
-    const resultBytes = new Uint8Array(resultByteCount);
-
-    if (startBitOffset === 0) {
-      // Byte-aligned with leftover bits
-
-      resultBytes.set(
-        bitstring.bytes.subarray(
-          startByteIndex,
-          startByteIndex + resultByteCount,
-        ),
-      );
-
-      resultBytes[resultByteCount - 1] &= 0xff << (8 - resultLeftoverBits);
-    } else {
-      // Non-byte-aligned
-
-      const rightShift = 8 - startBitOffset;
-      const leftShift = startBitOffset;
-      const bytes = bitstring.bytes; // Local reference to array performance optimization
-
-      for (let i = 0; i < resultByteCount; i++) {
-        const firstByte = bytes[startByteIndex + i];
-        const secondByte = bytes[startByteIndex + i + 1];
-
-        resultBytes[i] =
-          ((firstByte << leftShift) | (secondByte >>> rightShift)) & 0xff;
-      }
-
-      // Mask out extra bits in the last byte if we have leftover bits
-      if (resultLeftoverBits > 0) {
-        resultBytes[resultByteCount - 1] &= 0xff << (8 - resultLeftoverBits);
-      }
-    }
+    // calculateBitCount above filled the bytes from the text when needed.
+    // Math.floor/Math.ceil rather than bit shifts, since bit offsets can pass 2^31.
+    const startBit = bitstring.bitOffset + chunkOffset;
 
     return {
       type: "bitstring",
       text: null,
-      bytes: resultBytes,
-      leftoverBitCount: resultLeftoverBits,
+      bytes: bitstring.bytes.subarray(
+        Math.floor(startBit / 8),
+        Math.ceil((startBit + chunkSize) / 8),
+      ),
+      bitOffset: startBit % 8,
+      leftoverBitCount: chunkSize % 8,
       hex: null,
     };
   }
 
-  // The bytes, built from the text first if needed. Callers never mutate the array: it is the
-  // bitstring's own storage.
+  // The aligned bytes: built from the text first if needed, and when the bits don't start at bit 0
+  // or the bits after the last one aren't 0, replaced by an aligned copy cached on the term, so a
+  // bitstring is copied at most once. Callers never change the array: it is the bitstring's own
+  // storage and may be shared with other bitstrings.
   static toBytes(bitstring) {
     $.maybeSetBytesFromText(bitstring);
+
+    const bytes = bitstring.bytes;
+    const leftoverBitCount = bitstring.leftoverBitCount;
+
+    if (
+      bitstring.bitOffset !== 0 ||
+      (leftoverBitCount !== 0 &&
+        (bytes[bytes.length - 1] & (0xff >>> leftoverBitCount)) !== 0)
+    ) {
+      bitstring.bytes = $.#alignedBytes(bitstring);
+      bitstring.bitOffset = 0;
+    }
 
     return bitstring.bytes;
   }
@@ -1061,38 +1213,14 @@ export default class Bitstring {
   }
 
   static toFloat(bitstring, endianness) {
-    $.maybeSetBytesFromText(bitstring);
-
-    const bytes = bitstring.bytes;
-    const byteCount = bytes.length;
-    const isLittleEndian = endianness === "little";
-
-    let result;
-
-    if (byteCount === 8) {
-      // 64-bit float
-      const buffer = new ArrayBuffer(8);
-      const view = new Uint8Array(buffer);
-      view.set(bytes);
-      result = new DataView(buffer).getFloat64(0, isLittleEndian);
-    } else if (byteCount === 4) {
-      // 32-bit float
-      const buffer = new ArrayBuffer(4);
-      const view = new Uint8Array(buffer);
-      view.set(bytes);
-      result = new DataView(buffer).getFloat32(0, isLittleEndian);
-    } else {
-      // 16-bit float - needs manual conversion as JavaScript doesn't natively support Float16
-      result = $.#decodeFloat16(bytes, isLittleEndian);
-    }
-
-    return Type.float(result);
+    return Type.float(
+      $.#decodeFloat($.toBytes(bitstring), endianness === "little"),
+    );
   }
 
   static toInteger(bitstring, signedness, endianness) {
-    $.maybeSetBytesFromText(bitstring);
-
-    const bytes = bitstring.bytes;
+    // The private helpers below read bitstring.bytes, aligned here.
+    const bytes = $.toBytes(bitstring);
     const byteCount = bytes.length;
 
     if (byteCount === 0) {
@@ -1136,17 +1264,15 @@ export default class Bitstring {
 
   // Splits a binary into runs, in order: a string for each maximal run of valid UTF-8 characters
   // and a Uint8Array for each maximal run of bytes where no valid sequence starts. Invalid bytes are
-  // skipped one at a time, the way the BEAM's String functions walk a binary. The text is built
-  // from code points rather than with the shared decoder, which strips a leading byte order mark
-  // that a run after an invalid byte may start with.
+  // skipped one at a time, the way the BEAM's String functions walk a binary, so the text is
+  // built from code points: the shared decoder is fatal and rejects the whole input at the first
+  // invalid byte.
   //
   // swallowPrefixes is an optional Set of lowercase hex strings of 1-3 bytes. At an invalid
   // position, a prefix from the set followed by at least one more byte goes into the byte run
   // together with that byte, the way Elixir's casing tables pass such pairs through.
   static toUtf8Runs(bitstring, swallowPrefixes = null) {
-    $.maybeSetBytesFromText(bitstring);
-
-    const bytes = bitstring.bytes;
+    const bytes = $.toBytes(bitstring);
     const runs = [];
 
     let text = "";
@@ -1208,9 +1334,10 @@ export default class Bitstring {
     }
 
     const leaderChunk = $.takeChunk(bitstring, bitOffset, 8);
-    $.maybeSetBytesFromText(leaderChunk);
 
-    const sequenceByteCount = $.getUtf8SequenceLength(leaderChunk.bytes[0]);
+    const sequenceByteCount = $.getUtf8SequenceLength(
+      $.toBytes(leaderChunk)[0],
+    );
 
     if (sequenceByteCount === false) {
       return null;
@@ -1223,12 +1350,11 @@ export default class Bitstring {
     }
 
     const sequenceChunk = $.takeChunk(bitstring, bitOffset, sequenceBitCount);
-    $.maybeSetBytesFromText(sequenceChunk);
 
     try {
       // The decoder is fatal, so it rejects everything the leader byte alone
       // can't rule out.
-      $.#decoder.decode(sequenceChunk.bytes);
+      $.#decoder.decode($.toBytes(sequenceChunk));
     } catch {
       return null;
     }
@@ -1272,6 +1398,36 @@ export default class Bitstring {
       case "utf32":
         return $.#validateSegmentWithUtfType(segment, index);
     }
+  }
+
+  // An aligned copy of the bitstring's bits: shifted to start at bit 0, with the bits after the
+  // last one set to 0.
+  static #alignedBytes(bitstring) {
+    const bytes = bitstring.bytes; // Local reference to array performance optimization
+    const bitOffset = bitstring.bitOffset;
+    const leftoverBitCount = bitstring.leftoverBitCount;
+    const resultByteCount = Math.ceil($.calculateBitCount(bitstring) / 8);
+
+    let resultBytes;
+
+    if (bitOffset === 0) {
+      resultBytes = bytes.slice(0, resultByteCount);
+    } else {
+      const rightShift = 8 - bitOffset;
+      resultBytes = new Uint8Array(resultByteCount);
+
+      // Reading past the end gives undefined, which >>> treats as 0
+      for (let i = 0; i < resultByteCount; i++) {
+        resultBytes[i] =
+          ((bytes[i] << bitOffset) | (bytes[i + 1] >>> rightShift)) & 0xff;
+      }
+    }
+
+    if (leftoverBitCount > 0) {
+      resultBytes[resultByteCount - 1] &= 0xff << (8 - leftoverBitCount);
+    }
+
+    return resultBytes;
   }
 
   static #appendBitstringAtByteBoundary(resultBytes, byteOffset, bitstring) {
@@ -1350,6 +1506,20 @@ export default class Bitstring {
     }
   }
 
+  // Whether all bitCount bits from the offset equal the bit, 0 or 1, read 32 at a time.
+  static #bitsAllEqual(bytes, offset, bitCount, bit) {
+    for (let i = 0; i < bitCount; i += 32) {
+      const width = Math.min(32, bitCount - i);
+      const expected = bit === 1 ? 2 ** width - 1 : 0;
+
+      if ($.#readUnsignedBits(bytes, offset + i, width) !== expected) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
   static #buildCodeUnits(codeUnits, byteCountPerUnit, isLittleEndian) {
     const bytes = new Uint8Array(codeUnits.length * byteCountPerUnit);
     const dataView = new DataView(bytes.buffer);
@@ -1426,6 +1596,33 @@ export default class Bitstring {
       unit,
       endianness: little ? "little" : "big",
     });
+  }
+
+  // The first byteCount bytes as an unsigned BigInt, through one hex string, so the work stays
+  // linear in the byte count where shifting byte by byte would be quadratic.
+  // Leading zero bytes are skipped first, so an all-zero or mostly-zero input allocates no digits
+  // for them.
+  static #bytesToBigInt(bytes, byteCount, isLittleEndian) {
+    // Position i in most-significant-first order.
+    const byteAt = (i) => bytes[isLittleEndian ? byteCount - 1 - i : i];
+
+    let start = 0;
+
+    while (start < byteCount && byteAt(start) === 0) {
+      start++;
+    }
+
+    if (start === byteCount) {
+      return 0n;
+    }
+
+    const digits = new Array(byteCount - start);
+
+    for (let i = start; i < byteCount; i++) {
+      digits[i - start] = byteAt(i).toString(16).padStart(2, "0");
+    }
+
+    return BigInt("0x" + digits.join(""));
   }
 
   static #checkBuildAppendSegment([, index, unit, , value]) {
@@ -1609,9 +1806,30 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes: resultBytes,
+      bitOffset: 0,
       leftoverBitCount: 0,
       hex: null,
     };
+  }
+
+  // Decodes 8, 4 or 2 bytes as a float, a JS number.
+  static #decodeFloat(bytes, isLittleEndian) {
+    const byteCount = bytes.length;
+
+    if (byteCount === 8) {
+      const buffer = new ArrayBuffer(8);
+      new Uint8Array(buffer).set(bytes);
+      return new DataView(buffer).getFloat64(0, isLittleEndian);
+    }
+
+    if (byteCount === 4) {
+      const buffer = new ArrayBuffer(4);
+      new Uint8Array(buffer).set(bytes);
+      return new DataView(buffer).getFloat32(0, isLittleEndian);
+    }
+
+    // JavaScript has no native 16-bit float, so it is decoded by hand.
+    return $.#decodeFloat16(bytes, isLittleEndian);
   }
 
   static #decodeFloat16(bytes, isLittleEndian) {
@@ -1623,6 +1841,10 @@ export default class Bitstring {
     const fraction = ((byte1 & 0x03) << 8) | byte2;
 
     // Handle special cases
+    if (exponent === 31) {
+      return fraction === 0 ? sign * Infinity : NaN;
+    }
+
     if (exponent === 0) {
       if (fraction === 0) {
         return sign * 0; // Signed zero
@@ -1660,6 +1882,7 @@ export default class Bitstring {
         type: "bitstring",
         text: null,
         bytes: bytesArray,
+        bitOffset: 0,
         leftoverBitCount: leftoverBits,
         hex: null,
       };
@@ -1670,6 +1893,7 @@ export default class Bitstring {
         type: "bitstring",
         text: null,
         bytes: bytesArray,
+        bitOffset: 0,
         leftoverBitCount: leftoverBits,
         hex: null,
       };
@@ -1680,6 +1904,7 @@ export default class Bitstring {
         type: "bitstring",
         text: null,
         bytes: bytesArray,
+        bitOffset: 0,
         leftoverBitCount: leftoverBits,
         hex: null,
       };
@@ -1729,6 +1954,7 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes: bytesArray,
+      bitOffset: 0,
       leftoverBitCount: leftoverBits,
       hex: null,
     };
@@ -1766,6 +1992,7 @@ export default class Bitstring {
         type: "bitstring",
         text: null,
         bytes: bytesArray,
+        bitOffset: 0,
         leftoverBitCount: leftoverBits,
         hex: null,
       };
@@ -1799,6 +2026,7 @@ export default class Bitstring {
         type: "bitstring",
         text: null,
         bytes: bytesArray,
+        bitOffset: 0,
         leftoverBitCount: leftoverBits,
         hex: null,
       };
@@ -1862,37 +2090,10 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes: bytesArray,
+      bitOffset: 0,
       leftoverBitCount: leftoverBits,
       hex: null,
     };
-  }
-
-  // Whether the bitstring starts with a byte order mark, in its text or in its bytes. The text of a
-  // bitstring built from bytes has already lost the mark, so the bytes are checked as well.
-  static #bytesStartWithByteOrderMark(bitstring) {
-    const bytes = bitstring.bytes;
-
-    return (
-      bytes !== null &&
-      bytes.length >= 3 &&
-      bytes[0] === 0xef &&
-      bytes[1] === 0xbb &&
-      bytes[2] === 0xbf
-    );
-  }
-
-  static #textLacksByteOrderMark(bitstring) {
-    return (
-      !bitstring.text.startsWith("\uFEFF") &&
-      $.#bytesStartWithByteOrderMark(bitstring)
-    );
-  }
-
-  static #hasByteOrderMark(bitstring) {
-    return (
-      bitstring.text.startsWith("\uFEFF") ||
-      $.#bytesStartWithByteOrderMark(bitstring)
-    );
   }
 
   // Returns the value of the hex digit at the index: 0-9 by their code, a-f and A-F by their code
@@ -2013,22 +2214,17 @@ export default class Bitstring {
 
   // The text a bitstring is written as, or null when it is written as hex.
   //
-  // A leading byte order mark is the one sequence the decoder drops from the text, so a bitstring
-  // starting with one is written as hex, where nothing is dropped. It is checked first, since the
-  // text taken from the bytes below would have lost the mark.
-  //
   // A string holding a lone surrogate, half of a pair, is not valid text in any encoding: JSON
   // escapes it and the server refuses it. Its bytes are valid, since the encoder writes U+FFFD for
   // the surrogate, so the text is taken from the bytes again, which also makes the bitstring equal
   // to one built from those bytes.
   static #serializableText(bitstring) {
-    if (!$.isText(bitstring) || $.#hasByteOrderMark(bitstring)) {
+    if (!$.isText(bitstring)) {
       return null;
     }
 
     if (!bitstring.text.isWellFormed()) {
-      $.maybeSetBytesFromText(bitstring);
-      bitstring.text = $.#decoder.decode(bitstring.bytes);
+      bitstring.text = $.#decoder.decode($.toBytes(bitstring));
     }
 
     return bitstring.text;
@@ -2049,21 +2245,8 @@ export default class Bitstring {
     const byteCount = bytes.length;
     const leftoverBitCount = bitstring.leftoverBitCount;
 
-    let result = 0n;
-
-    // Little endian: LSB first
-    // Big endian: MSB first
-
     // Process complete bytes first
-    if (isLittleEndian) {
-      for (let i = 0; i < byteCount - 1; i++) {
-        result |= BigInt(bytes[i]) << BigInt(i * 8);
-      }
-    } else {
-      for (let i = 0; i < byteCount - 1; i++) {
-        result = (result << 8n) | BigInt(bytes[i]);
-      }
-    }
+    let result = $.#bytesToBigInt(bytes, byteCount - 1, isLittleEndian);
 
     // Handle the last byte with leftover bits
     const lastByte = bytes[byteCount - 1];
@@ -2137,17 +2320,7 @@ export default class Bitstring {
         break;
 
       default:
-        result = 0n;
-
-        if (isLittleEndian) {
-          for (let i = 0; i < byteCount; i++) {
-            result |= BigInt(bytes[i]) << BigInt(i * 8);
-          }
-        } else {
-          for (let i = 0; i < byteCount; i++) {
-            result = (result << 8n) | BigInt(bytes[i]);
-          }
-        }
+        result = $.#bytesToBigInt(bytes, byteCount, isLittleEndian);
 
         if (isSigned) {
           const bitCount = $.calculateBitCount(bitstring);

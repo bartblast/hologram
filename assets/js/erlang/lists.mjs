@@ -635,21 +635,34 @@ const Erlang_Lists = {
 
   // Start keyfind/3
   "keyfind/3": (value, index, tuples) => {
-    if (
-      !Type.isInteger(index) ||
-      Type.integerToBigInt(index) < 1n ||
-      !Type.isProperList(tuples)
-    ) {
+    const raiseBadarg = () =>
       Interpreter.raiseBifError("badarg", "lists", "keyfind", [
         value,
         index,
         tuples,
       ]);
+
+    // The BEAM accepts only a small integer index (below 2^59).
+    if (
+      !Type.isInteger(index) ||
+      Type.integerToBigInt(index) < 1n ||
+      Type.integerToBigInt(index) >= 2n ** 59n ||
+      !Type.isList(tuples)
+    ) {
+      raiseBadarg();
     }
 
     const indexNum = Type.integerToNumber(index);
+    const isProper = Type.isProperList(tuples);
+    let headsLeft = Type.listLength(tuples) - (isProper ? 0 : 1);
 
+    // The BEAM returns a match found before an improper tail and raises only
+    // when the walk reaches the tail.
     for (const tuple of Type.listItems(tuples)) {
+      if (headsLeft-- === 0) {
+        raiseBadarg();
+      }
+
       if (Type.isTuple(tuple)) {
         if (
           Type.tupleSize(tuple) >= indexNum &&
@@ -739,6 +752,33 @@ const Erlang_Lists = {
   },
   // End keyreplace/4
   // Deps: []
+
+  // Start keysearch/3
+  "keysearch/3": (value, index, tuples) => {
+    let result;
+
+    try {
+      result = Erlang_Lists["keyfind/3"](value, index, tuples);
+    } catch (error) {
+      if (error.struct) {
+        // Re-raise with this function's own identity - the BEAM reports the
+        // called function's frame, not the delegate's.
+        Interpreter.raiseBifError("badarg", "lists", "keysearch", [
+          value,
+          index,
+          tuples,
+        ]);
+      }
+
+      throw error;
+    }
+
+    return Type.isTuple(result)
+      ? Type.tuple([Type.atom("value"), result])
+      : Type.boolean(false);
+  },
+  // End keysearch/3
+  // Deps: [:lists.keyfind/3]
 
   // Start keysort/2
   "keysort/2": (index, tuples) => {
@@ -1113,21 +1153,17 @@ const Erlang_Lists = {
       raiseBadarg();
     }
 
-    const data = Type.listToArray(list);
-    const isProperList = Type.isProperList(list);
+    const isProper = Type.isProperList(list);
+    let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
 
-    for (let i = 0; i < data.length; ++i) {
-      if (Interpreter.isStrictlyEqual(data[i], elem)) {
-        if (i < data.length - 1 || isProperList) {
-          return Type.boolean(true);
-        } else {
-          raiseBadarg();
-        }
+    for (const item of Type.listItems(list)) {
+      if (headsLeft-- === 0) {
+        raiseBadarg();
       }
-    }
 
-    if (!isProperList) {
-      raiseBadarg();
+      if (Interpreter.isStrictlyEqual(item, elem)) {
+        return Type.boolean(true);
+      }
     }
 
     return Type.boolean(false);
@@ -1252,15 +1288,13 @@ const Erlang_Lists = {
       Interpreter.raiseBifError("badarg", "lists", "reverse", [list, tail]);
     }
 
-    if (Type.isEmptyList(list) && !Type.isList(tail)) {
-      return tail;
+    let result = tail;
+
+    for (const item of Type.listItems(list)) {
+      result = Type.cons(item, result);
     }
 
-    const data = Type.listToArray(list)
-      .toReversed()
-      .concat(Type.isList(tail) ? Type.listToArray(tail) : [tail]);
-
-    return Type.isProperList(tail) ? Type.list(data) : Type.improperList(data);
+    return result;
   },
   // End reverse/2
   // Deps: []

@@ -152,6 +152,80 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "binary part: position inside the binary" do
+      stacktrace = [{:binary, :part, ["abcde", {4, 2}], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
+    end
+
+    test "binary part: negative position" do
+      stacktrace = [{:binary, :part, ["abcde", {-1, 2}], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
+    end
+
+    test "binary part: not a 2-tuple" do
+      stacktrace = [{:binary, :part, ["abcde", {1, 2, 3}], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not a valid {Pos,Length} tuple"
+             }
+    end
+
+    test "binary part: non-integer position" do
+      stacktrace = [{:binary, :part, ["abcde", {:a, 1}], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not a valid {Pos,Length} tuple"
+             }
+    end
+
+    test "binary part: non-integer length" do
+      stacktrace = [{:binary, :part, ["abcde", {1, :a}], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not a valid {Pos,Length} tuple"
+             }
+    end
+
+    test "binary part: bitstring subject" do
+      stacktrace = [{:binary, :part, [<<1::3>>, {0, 0}], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "is a bitstring (expected a binary)"
+             }
+    end
+
+    test "binary part: not a binary" do
+      stacktrace = [{:binary, :part, [:a, {0, 0}], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "binary part: not a binary with position past the end" do
+      stacktrace = [{:binary, :part, [:a, {6, 0}], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "binary part: not a binary with negative position" do
+      stacktrace = [{:binary, :part, [:a, {-1, 0}], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a binary",
+               2 => "out of range"
+             }
+    end
+
+    test "binary part: not a binary and not a tuple" do
+      stacktrace = [{:binary, :part, [:a, :x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a binary",
+               2 => "not a valid {Pos,Length} tuple"
+             }
+    end
+
     test "binary replace/3: bad replacement" do
       stacktrace = [{:binary, :replace, ["abc", "b", :x], @error_info}]
 

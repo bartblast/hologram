@@ -125,6 +125,27 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
                  ~s/Interpreter.setFrameLocation("m.erl", 8);\n/ <>
                  ~s/x0 = Interpreter.callFun(x1, [x0]);\n/
     end
+
+    test "a tail fun call becomes callFunLast, which the location is written before" do
+      body = [{:call_fun, 1}, {:deallocate, 0}, :return]
+
+      assert compile(body, {~c"m.erl", 8}) =~
+               ~s/(x0) => {\nlet x1;\nInterpreter.setFrameLocation("m.erl", 8);\n/ <>
+                 ~s/return Interpreter.callFunLast(x1, [x0]);\n}/
+    end
+
+    test "a tail call_fun2 becomes callFunLast" do
+      body = [{:call_fun2, {:atom, :safe}, 1, {:y, 0}}, {:deallocate, 1}, :return]
+
+      assert compile(body) =~ ~s/\nreturn Interpreter.callFunLast(y0, [x0]);\n}/
+    end
+
+    test "a fun call with a label before its return stays a call" do
+      js = compile([{:call_fun, 1}, {:deallocate, 0}, {:label, 3}, :return])
+
+      assert js =~ ~s/\nx0 = Interpreter.callFun(x1, [x0]);\ncase 3:\nreturn x0;\n/
+      refute js =~ "callFunLast"
+    end
   end
 
   describe "running" do
@@ -313,7 +334,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       calls = [{:call, [:foo, 1]}]
 
       assert run_beam(binary, calls) == [{:error, :error, {:badfun, :foo}}]
-      assert run_js(binary, calls, tmp_dir) == [{:error, :error, %BadFunctionError{term: :foo}}]
+      assert run_js(binary, calls, tmp_dir) == [{:error, :error, {:badfun, :foo}}]
     end
 
     test "calling a fun with the wrong number of args", %{tmp_dir: tmp_dir} do
@@ -331,7 +352,130 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       assert [{:error, :error, {:badarity, {fun, [1]}}}] = run_beam(binary, calls)
       assert is_function(fun, 2)
 
-      assert [{:error, :error, %BadArityError{args: [1]}}] = run_js(binary, calls, tmp_dir)
+      assert [{:error, :error, {:badarity, {{:js_term, :anonymous_function, _text}, [1]}}}] =
+               run_js(binary, calls, tmp_dir)
+    end
+
+    # Mirrors "stacktraces leave out the frames of callers that made a tail call" in
+    # calls_test.exs. fl tail-calls the fun, fg too through call_fun2, and ev and evt call it
+    # through apply/2, evt as a tail call. A fun that raises leaves fl out, while badfun and
+    # badarity keep fl, or evt, at the call's line, and the frame that one returns to: w, which
+    # wc under w2 returns to as well, as wc tail-called fl. Hologram follows the BEAM's
+    # interpreter, which the JITs differ from in a few calls, so on a JIT those calls are checked
+    # against the interpreter's results.
+    test "stacktraces of tail fun calls", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_tail_frames).
+      -export([t/2, fl/2, fg/2, ev/2, evt/2, id/1]).
+      t(Via, Kind) ->
+          try
+              R = w(Via, Kind),
+              {ok, R}
+          catch
+              C:Reason:St ->
+                  {C, tag(Reason), [{F, A, L} || {funs_test_tail_frames, F, A, [_, {line, L}]} <- St]}
+          end.
+      w(fl, Kind) ->
+          R = funs_test_tail_frames:fl(mk(Kind), x),
+          {R};
+      w(ev, Kind) ->
+          R = funs_test_tail_frames:ev(mk(Kind), [x]),
+          {R};
+      w(evt, Kind) ->
+          R = funs_test_tail_frames:evt(mk(Kind), [x]),
+          {R};
+      w(w2, Kind) ->
+          R = wc(Kind),
+          {R};
+      w(fg, Kind) ->
+          R = funs_test_tail_frames:fg(mk(Kind), x),
+          {R}.
+      wc(Kind) ->
+          funs_test_tail_frames:fl(mk(Kind), x).
+      fl(F, X) ->
+          id(X),
+          F(X).
+      fg(F, X) when is_function(F, 1) ->
+          id(X),
+          F(X).
+      ev(F, A) ->
+          R = apply(F, A),
+          {R}.
+      evt(F, A) ->
+          id(F),
+          apply(F, A).
+      id(X) ->
+          X.
+      mk(ok) -> fun(X) -> X end;
+      mk(raise) -> fun(_) -> erlang:error(boom) end;
+      mk(badfun) -> 1;
+      mk(badarity) -> fun(A, B) -> {A, B} end.
+      tag({T, _}) -> T;
+      tag(R) -> R.
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+
+      assert [{:call_fun, 1}, {:deallocate, _n}, :return] =
+               Enum.drop_while(bodies.fl, &(not match?({:call_fun, _arity}, &1)))
+
+      assert [{:call_fun2, _tag, 1, _fun}, {:deallocate, _n}, :return] =
+               Enum.drop_while(bodies.fg, &(not match?({:call_fun2, _tag, _arity, _fun}, &1)))
+
+      assert {:call_ext, 2, {:extfunc, :erlang, :apply, 2}} in bodies.ev
+      assert {:call_ext_last, 2, {:extfunc, :erlang, :apply, 2}, 2} in bodies.evt
+
+      calls =
+        for via <- [:fl, :ev, :evt, :w2], kind <- [:ok, :raise, :badfun, :badarity] do
+          {:t, [via, kind]}
+        end ++ [{:t, [:fg, :ok]}, {:t, [:fg, :raise]}]
+
+      setup_js = """
+      globalThis.Hologram.config.stacktraces = true;
+
+      for (const key of ["apply/2", "error/1"]) {
+        const [name, arity] = key.split("/");
+        Interpreter.defineErlangFunction("erlang", name, Number(arity), Erlang[key]);
+      }
+      """
+
+      assert_runs_like_beam(source, calls, tmp_dir,
+        setup_js: setup_js,
+        beam_results: interpreter_results()
+      )
+    end
+  end
+
+  # The BEAM interpreter's results for the calls of "stacktraces of tail fun calls" that the
+  # running JIT gives other results for: the ARM JIT drops the frame a failed tail call returns
+  # to, and the x86 JIT shows ev twice when apply/2 fails. None when the BEAM runs no JIT.
+  # Windows reports no chip, so any JIT that isn't ARM's is taken as x86's.
+  defp interpreter_results do
+    arm? =
+      :system_architecture
+      |> :erlang.system_info()
+      |> to_string()
+      |> String.starts_with?("aarch64")
+
+    traces =
+      cond do
+        :erlang.system_info(:emu_flavor) != :jit ->
+          []
+
+        arm? ->
+          [
+            fl: [{:fl, 2, 30}, {:w, 2, 12}, {:t, 2, 5}],
+            evt: [{:evt, 2, 39}, {:w, 2, 18}, {:t, 2, 5}],
+            w2: [{:fl, 2, 30}, {:w, 2, 21}, {:t, 2, 5}]
+          ]
+
+        true ->
+          [ev: [{:ev, 2, 35}, {:w, 2, 15}, {:t, 2, 5}]]
+      end
+
+    for {via, trace} <- traces, kind <- [:badfun, :badarity], into: %{} do
+      {{:t, [via, kind]}, {:ok, {:error, kind, trace}}}
     end
   end
 end

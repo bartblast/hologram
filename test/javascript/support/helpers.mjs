@@ -4,6 +4,7 @@ import {assert} from "../../../assets/node_modules/chai/index.js";
 
 import Batches from "../../../assets/js/batches.mjs";
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import ComponentRegistry from "../../../assets/js/component_registry.mjs";
 import Config from "../../../assets/js/config.mjs";
 import DataLayer from "../../../assets/js/data_layer.mjs";
@@ -21,6 +22,7 @@ import Erlang_Erl_Erts_Errors from "../../../assets/js/erlang/erl_erts_errors.mj
 import Erlang_Erl_Kernel_Errors from "../../../assets/js/erlang/erl_kernel_errors.mjs";
 import Erlang_Erl_Stdlib_Errors from "../../../assets/js/erlang/erl_stdlib_errors.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
+import Erlang_File from "../../../assets/js/erlang/file.mjs";
 import Erlang_Filelib from "../../../assets/js/erlang/filelib.mjs";
 import Erlang_Filename from "../../../assets/js/erlang/filename.mjs";
 import Erlang_Init from "../../../assets/js/erlang/init.mjs";
@@ -628,6 +630,31 @@ function defineElixirExceptionModule() {
         return Type.errorStruct("ArgumentError", message ?? "argument error");
       }
 
+      if (Type.isAtom(reason) && Type.atomToString(reason) === "undef") {
+        // Mirrors ErlangError.normalize(:undef, stacktrace), which reads the
+        // missing function from the raising frame.
+        const topFrame = CallStack.unboxTopFrame(stacktrace);
+        let [module, fun, arity] = [Type.nil(), Type.nil(), Type.nil()];
+
+        if (topFrame !== null) {
+          module = topFrame.module;
+          fun = topFrame.function;
+
+          arity = Type.isList(topFrame.arityOrArgs)
+            ? Type.integer(Type.listLength(topFrame.arityOrArgs))
+            : topFrame.arityOrArgs;
+        }
+
+        return Type.struct("UndefinedFunctionError", [
+          [Type.atom("__exception__"), Type.boolean(true)],
+          [Type.atom("arity"), arity],
+          [Type.atom("function"), fun],
+          [Type.atom("message"), Type.nil()],
+          [Type.atom("module"), module],
+          [Type.atom("reason"), Type.nil()],
+        ]);
+      }
+
       if (Type.isAtom(reason) && Type.atomToString(reason) === "badarith") {
         return Type.errorStruct(
           "ArithmeticError",
@@ -646,6 +673,23 @@ function defineElixirExceptionModule() {
           "ArgumentError",
           `argument error: ${Interpreter.inspect(Type.tupleGet(reason, 1))}`,
         );
+      }
+
+      if (isTaggedTuple("badarity")) {
+        const [fun, args] = Type.tupleToArray(Type.tupleGet(reason, 1));
+
+        return Type.struct("BadArityError", [
+          [Type.atom("__exception__"), Type.boolean(true)],
+          [Type.atom("args"), args],
+          [Type.atom("function"), fun],
+        ]);
+      }
+
+      if (isTaggedTuple("badfun")) {
+        return Type.struct("BadFunctionError", [
+          [Type.atom("__exception__"), Type.boolean(true)],
+          [Type.atom("term"), Type.tupleGet(reason, 1)],
+        ]);
       }
 
       if (isTaggedTuple("badmap")) {
@@ -797,6 +841,20 @@ function defineElixirHologramRouterHelpersModule() {
           ),
           1,
         );
+
+        // Mirrors the default?/2 clause for zeros: -0.0 is the default only
+        // when the default is -0.0 too.
+        if (
+          Type.isNumber(value) &&
+          Type.isNumber(default_) &&
+          Number(Type.numberValue(value)) === 0 &&
+          Number(Type.numberValue(default_)) === 0
+        ) {
+          const isNegativeZero = (term) =>
+            Type.isFloat(term) && Object.is(Type.floatToNumber(term), -0);
+
+          return isNegativeZero(value) === isNegativeZero(default_);
+        }
 
         return (
           Interpreter.isEqual(value, default_) ||
@@ -963,6 +1021,7 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Erl_Kernel_Errors", Erlang_Erl_Kernel_Errors);
   defineGlobalModule("Erlang_Erl_Stdlib_Errors", Erlang_Erl_Stdlib_Errors);
   defineGlobalModule("Erlang_Erts_Internal", Erlang_Erts_Internal);
+  defineGlobalModule("Erlang_File", Erlang_File);
   defineGlobalModule("Erlang_Filelib", Erlang_Filelib);
   defineGlobalModule("Erlang_Filename", Erlang_Filename);
   defineGlobalModule("Erlang_Init", Erlang_Init);
@@ -1125,7 +1184,9 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Elixir_UndefinedFunctionError", {
     // Mirrors UndefinedFunctionError.message/1: an eager message passes
     // through, otherwise the text names the missing function and states why
-    // the call couldn't be made.
+    // the call couldn't be made. With no stated reason, it asks whether the
+    // module exports module_info/0 to tell a missing function from a missing
+    // module (the :"undefined local" reason and a nil module aren't mirrored).
     "message/1": (struct) => {
       const message = Type.mapGet(struct, Type.atom("message"));
 
@@ -1134,15 +1195,31 @@ export function defineRuntimeGlobals() {
       }
 
       const module = Type.mapGet(struct, Type.atom("module"));
-      const functionName = Type.atomToString(
-        Type.mapGet(struct, Type.atom("function")),
-      );
-      const arity = Type.integerToNumber(
-        Type.mapGet(struct, Type.atom("arity")),
-      );
-      const reason = Type.mapGet(struct, Type.atom("reason"));
+      const functionTerm = Type.mapGet(struct, Type.atom("function"));
+      const arityTerm = Type.mapGet(struct, Type.atom("arity"));
+      let reason = Type.mapGet(struct, Type.atom("reason"));
+
+      if (Type.isNil(reason)) {
+        if (Type.isNil(functionTerm) || Type.isNil(arityTerm)) {
+          return Type.bitstring("undefined function");
+        }
+
+        const isExported = Erlang["function_exported/3"](
+          module,
+          Type.atom("module_info"),
+          Type.integer(0),
+        );
+
+        reason = Type.atom(
+          Type.isTrue(isExported)
+            ? "function not exported"
+            : "module could not be loaded",
+        );
+      }
 
       const moduleName = Interpreter.inspect(module);
+      const functionName = Type.atomToString(functionTerm);
+      const arity = Type.integerToNumber(arityTerm);
       const mfa = `${moduleName}.${functionName}/${arity}`;
 
       if (Type.atomToString(reason) !== "module could not be loaded") {
