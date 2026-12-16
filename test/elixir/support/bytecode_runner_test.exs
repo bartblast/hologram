@@ -326,6 +326,40 @@ defmodule Hologram.Test.BytecodeRunnerTest do
 
   # lists has no local call to a C function without a client port, so a handcrafted lists module
   # makes one, to lists:keysearch/3.
+  test "an import on the code path gives missing without being loaded", %{tmp_dir: tmp_dir} do
+    code_dir = Path.join(tmp_dir, "code")
+    code_path = String.to_charlist(code_dir)
+    File.mkdir_p!(code_dir)
+
+    binary =
+      compile_erlang("-module(bytecode_runner_test_unloaded).\n-export([g/0]).\ng() -> ok.")
+
+    code_dir
+    |> Path.join("bytecode_runner_test_unloaded.beam")
+    |> File.write!(binary)
+
+    caller =
+      compile_erlang("""
+      -module(bytecode_runner_test_caller).
+      -export([f/0]).
+      f() -> bytecode_runner_test_unloaded:g().
+      """)
+
+    assert :code.add_patha(code_path) == true
+
+    try do
+      assert run_js(caller, [{:f, []}], tmp_dir) == [
+               {:missing, {:bytecode_runner_test_unloaded, :g, 0}}
+             ]
+
+      assert :code.is_loaded(:bytecode_runner_test_unloaded) == false
+    after
+      :code.purge(:bytecode_runner_test_unloaded)
+      :code.delete(:bytecode_runner_test_unloaded)
+      :code.del_path(code_path)
+    end
+  end
+
   test "a local call to a C function the client lacks gives missing", %{tmp_dir: tmp_dir} do
     beam_file = %BeamFile{
       module: :lists,

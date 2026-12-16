@@ -352,9 +352,21 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   defp beam_has_function?({module, name, arity}) do
-    :erlang.is_builtin(module, name, arity) or
-      (match?({:module, _module}, Code.ensure_loaded(module)) and
-         function_exported?(module, name, arity))
+    cond do
+      :erlang.is_builtin(module, name, arity) -> true
+      :code.is_loaded(module) -> function_exported?(module, name, arity)
+      true -> {name, arity} in unloaded_exports(module)
+    end
+  end
+
+  # Read from the module's BEAM file, so checking an import loads no module into the VM.
+  defp unloaded_exports(module) do
+    with path when is_list(path) <- :code.which(module),
+         {:ok, {^module, [exports: exports]}} <- :beam_lib.chunks(path, [:exports]) do
+      exports
+    else
+      _not_found -> []
+    end
   end
 
   defp beam_file(%BeamFile{} = beam_file), do: beam_file
