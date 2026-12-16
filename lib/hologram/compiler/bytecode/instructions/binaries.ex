@@ -1,7 +1,7 @@
 defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
   @moduledoc false
 
-  # Binary construction (#2281) and matching (#2425). A match context is a mutable runtime object
+  # Binary construction (#2281) and matching (#2425, UTF matching #2473). A match context is a mutable runtime object
   # that lives only in registers and local call args, and a match position is a plain JS number,
   # so neither is a term.
 
@@ -21,11 +21,17 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
       {:test, :bs_get_integer2},
       :bs_get_position,
       :bs_get_tail,
+      {:test, :bs_get_utf16},
+      {:test, :bs_get_utf32},
+      {:test, :bs_get_utf8},
       :bs_init_writable,
       :bs_match,
       {:test, :bs_match_string},
       :bs_set_position,
       {:test, :bs_skip_bits2},
+      {:test, :bs_skip_utf16},
+      {:test, :bs_skip_utf32},
+      {:test, :bs_skip_utf8},
       {:test, :bs_start_match3},
       :bs_start_match4,
       {:gc_bif, :bit_size},
@@ -225,6 +231,25 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
     {"if (!Bitstring.matchString(#{match_context}, #{bits}, #{string})) #{jump}", new_context}
   end
 
+  # A UTF get or skip moves the position only on success. The get writes Dst after the check,
+  # since Dst can be the match context's register and the fail label the func_info label.
+  def encode({:test, op, {:f, label}, [match_context, _live, flags, dst]}, context)
+      when op in [:bs_get_utf8, :bs_get_utf16, :bs_get_utf32] and label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {dst, dst_context} = Context.operand(match_context_context, dst)
+    {jump, new_context} = Context.jump(dst_context, label)
+
+    {"{const v = #{utf_match_js(op, match_context, flags)}; if (v === null) #{jump} #{dst} = v;}",
+     new_context}
+  end
+
+  def encode({:test, op, {:f, label}, [match_context, _live, flags]}, context)
+      when op in [:bs_skip_utf8, :bs_skip_utf16, :bs_skip_utf32] and label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {jump, new_context} = Context.jump(match_context_context, label)
+    {"if (#{utf_match_js(op, match_context, flags)} === null) #{jump}", new_context}
+  end
+
   # byte_size and bit_size are the only BIFs that can take a match context, and they give its
   # remaining size. Any other term goes through Calls, with the BIF's errors, location and fail
   # label. A match context can't make them fail, so its branch needs no location or jump.
@@ -322,6 +347,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
     {jump, new_context} = Context.jump(dst_context, label)
     {"{const c = Bitstring.startMatch(#{src}); if (c === null) #{jump} #{dst} = c;}", new_context}
   end
+
+  # UTF-8 has no byte order.
+  defp utf_match_js(op, match_context, _flags) when op in [:bs_get_utf8, :bs_skip_utf8],
+    do: "Bitstring.matchUtf8(#{match_context})"
+
+  defp utf_match_js(op, match_context, flags) when op in [:bs_get_utf16, :bs_skip_utf16],
+    do: "Bitstring.matchUtf16(#{match_context}, #{little?(flags)})"
+
+  defp utf_match_js(op, match_context, flags) when op in [:bs_get_utf32, :bs_skip_utf32],
+    do: "Bitstring.matchUtf32(#{match_context}, #{little?(flags)})"
 
   defp construction(context, {:f, 0}, build), do: {[Context.location_js(context), build], context}
 
