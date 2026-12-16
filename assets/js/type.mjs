@@ -29,6 +29,15 @@ const TERM_TYPES = new Set([
 const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 
+// A float term. It keeps a type field, like ListCell, so Type.typeOf reads every term's type
+// the same way, and a value field, the JS number (negative zero keeps its sign).
+class Float {
+  constructor(value) {
+    this.type = "float";
+    this.value = value;
+  }
+}
+
 // A list cell. A non-empty list is a chain of cells: cellTail is the next cell, EMPTY_LIST, or
 // for an improper list any non-list term (its last tail). itemCount is what listLength returns
 // (the heads, plus 1 for an improper tail) and isProper tells whether the chain ends in
@@ -389,7 +398,7 @@ export default class Type {
   }
 
   static float(value) {
-    return {type: "float", value: value};
+    return new Float(value);
   }
 
   // Returns the float as a JS number.
@@ -721,7 +730,7 @@ export default class Type {
   }
 
   static isFloat(term) {
-    return term.type === "float";
+    return term instanceof Float;
   }
 
   static isImproperList(term) {
@@ -1061,6 +1070,23 @@ export default class Type {
       fieldNames: Object.freeze([...fieldNames]),
       indexByName: indexByName,
     });
+  }
+
+  // Returns the index of the field with the given name (a JS string) in the definition's
+  // declaration order, or undefined when the definition has no such field.
+  static nativeRecordDefinitionFieldIndex(definition, fieldName) {
+    return definition.indexByName.get(fieldName);
+  }
+
+  // Returns the definition's field names as atom terms in declaration order.
+  // The array is the definition's own storage, so callers must not mutate it.
+  static nativeRecordDefinitionFieldNames(definition) {
+    return definition.fieldNames;
+  }
+
+  // Returns whether the definition is exported, as a JS boolean.
+  static nativeRecordDefinitionIsExported(definition) {
+    return definition.isExported;
   }
 
   // Returns the record's definition, to build a record with the same one and new values.

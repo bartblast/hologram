@@ -41,6 +41,10 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
       <button $click="catch_error"> Catch error </button>
       <button $click="catch_struct_throw"> Catch struct throw </button>
       <button $click="catch_unmatched_kind"> Catch unmatched kind </button>
+      <button $click="catch_undef"> Catch undef </button>
+      <button $click="catch_badfun"> Catch badfun </button>
+      <button $click="catch_badarity"> Catch badarity </button>
+      <button $click="catch_badmap"> Catch badmap </button>
     </p>
     <p>
       <strong>Stacktrace</strong>
@@ -97,6 +101,45 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
     end
   end
 
+  def action(:catch_badarity, _params, component) do
+    fun = wrap_term(fn x -> x end)
+
+    result =
+      try do
+        fun.(1, 2)
+      catch
+        :error, {:badarity, {_fun, args}} -> {:caught_badarity, args}
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:catch_badfun, _params, component) do
+    term = wrap_term(:not_a_fun)
+
+    result =
+      try do
+        term.(1)
+      catch
+        :error, {:badfun, value} -> {:caught_badfun, value}
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:catch_badmap, _params, component) do
+    term = wrap_term(:not_a_map)
+
+    result =
+      try do
+        map_size(term)
+      catch
+        :error, {:badmap, value} -> {:caught_badmap, value}
+      end
+
+    put_state(component, :result, result)
+  end
+
   def action(:catch_error, _params, component) do
     result =
       try do
@@ -136,6 +179,20 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
         throw("my value")
       catch
         value -> {:caught_throw, value}
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:catch_undef, _params, component) do
+    module = wrap_term(StructFixture1)
+    fun = wrap_term(:missing_fun)
+
+    result =
+      try do
+        apply(module, fun, [])
+      catch
+        :error, :undef -> :caught_undef
       end
 
     put_state(component, :result, result)

@@ -19524,6 +19524,30 @@ describe("Renderer", () => {
         'state "c" isn\'t declared in "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9", but action :x put it - declare it with state/2 or state/3',
       );
     });
+
+    it("undeclared function keys, the smallest in term order is named", () => {
+      const capture = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      const closure = Type.anonymousFunction(1, [], contextFixture());
+
+      const state = Type.map([
+        [capture, Type.integer(1)],
+        [closure, Type.integer(2)],
+      ]);
+
+      assertBoxedError(
+        () =>
+          Renderer.validateDeclaredState(state, componentProxy, "action :x"),
+        "Hologram.StateError",
+        `state key #Function<${closure.uniq}.${closure.uniq}/1 in MyModule> isn't an atom, but action :x put it in "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9" - state is declared with atom names`,
+      );
+    });
   });
 
   describe("valueDomToBitstring()", () => {
