@@ -49,7 +49,10 @@ export default class Serializer {
           return Bitstring.serialize(value);
 
         case "float":
-          return `f${Type.floatToNumber(value)}`;
+          // JS prints -0 as "0", which would drop the sign.
+          return Object.is(Type.floatToNumber(value), -0)
+            ? "f-0"
+            : `f${Type.floatToNumber(value)}`;
 
         case "integer":
           return `i${Type.integerToBigInt(value)}`;

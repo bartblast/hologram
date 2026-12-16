@@ -1129,6 +1129,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ListsTest do
                    end
     end
 
+    test "returns the tuple if a matching tuple comes before the improper tail of the third argument (tuples)" do
+      assert :lists.keyfind(:a, 1, [{:a, 1} | :b]) == {:a, 1}
+    end
+
+    test "raises ArgumentError if the only matching tuple is the improper tail of the third argument (tuples)" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   fn ->
+                     :lists.keyfind(:a, 1, [{:b, 1} | {:a, 1}])
+                   end
+    end
+
     test "error frame carries args and error_info" do
       index = wrap_term(:xyz)
 
@@ -1182,6 +1194,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ListsTest do
                    build_argument_error_msg(3, "not a proper list"),
                    fn ->
                      :lists.keymember(7, 4, [1, 2 | 3])
+                   end
+    end
+
+    test "returns true if a matching tuple comes before the improper tail of the third argument (tuples)" do
+      assert :lists.keymember(:a, 1, [{:a, 1} | :b]) == true
+    end
+
+    test "raises ArgumentError if the only matching tuple is the improper tail of the third argument (tuples)" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   fn ->
+                     :lists.keymember(:a, 1, [{:b, 1} | {:a, 1}])
                    end
     end
 

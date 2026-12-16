@@ -2808,6 +2808,22 @@ describe("Interpreter", () => {
     });
 
     describe("anonymous function type", () => {
+      const capture = (module, fun, arity) =>
+        Type.functionCapture(module, fun, arity, [], contextFixture());
+
+      const closure = () => Type.anonymousFunction(1, [], contextFixture());
+
+      const compiledFun = (module, index, oldUniq, env) =>
+        Type.compiledFunction(
+          Type.atom(module),
+          "-my_fun/0-fun-0-",
+          1,
+          index,
+          oldUniq,
+          env,
+          () => null,
+        );
+
       it("equal captures", () => {
         const result = Interpreter.compareTerms(
           Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
@@ -2824,39 +2840,138 @@ describe("Interpreter", () => {
         assert.equal(result, 0);
       });
 
-      it("raises for different captures", () => {
-        const fun1 = Type.functionCapture(
-          "MyModule",
-          "my_fun_1",
-          2,
-          [],
-          contextFixture(),
+      it("closure < capture", () => {
+        const result = Interpreter.compareTerms(
+          closure(),
+          capture(":lists", "reverse", 1),
         );
 
-        const fun2 = Type.functionCapture(
-          "MyModule",
-          "my_fun_2",
-          2,
-          [],
-          contextFixture(),
-        );
-
-        assert.throw(
-          () => Interpreter.compareTerms(fun1, fun2),
-          HologramInterpreterError,
-          "Comparing two functions isn't supported yet, got: &MyModule.my_fun_1/2 and &MyModule.my_fun_2/2",
-        );
+        assert.equal(result, -1);
       });
 
-      it("raises for two local functions", () => {
-        const fun1 = Type.anonymousFunction(0, [], contextFixture());
-        const fun2 = Type.anonymousFunction(0, [], contextFixture());
-
-        assert.throw(
-          () => Interpreter.compareTerms(fun1, fun2),
-          HologramInterpreterError,
-          `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(fun1)} and ${Interpreter.inspect(fun2)}`,
+      it("capture > closure", () => {
+        const result = Interpreter.compareTerms(
+          capture(":lists", "reverse", 1),
+          closure(),
         );
+
+        assert.equal(result, 1);
+      });
+
+      it("compiled function < closure", () => {
+        const result = Interpreter.compareTerms(
+          compiledFun("my_module", 0, 1, []),
+          closure(),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("compiled function < capture", () => {
+        const result = Interpreter.compareTerms(
+          compiledFun("my_module", 0, 1, []),
+          capture(":lists", "reverse", 1),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("closures by creation order", () => {
+        const fun1 = closure();
+        const fun2 = closure();
+
+        assert.equal(Interpreter.compareTerms(fun1, fun2), -1);
+        assert.equal(Interpreter.compareTerms(fun2, fun1), 1);
+      });
+
+      it("compiled functions by module", () => {
+        const result = Interpreter.compareTerms(
+          compiledFun("module_b", 0, 1, []),
+          compiledFun("module_a", 0, 1, []),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("compiled functions by index before env", () => {
+        const result = Interpreter.compareTerms(
+          compiledFun("my_module", 0, 1, [Type.integer(9)]),
+          compiledFun("my_module", 1, 1, [Type.integer(1)]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("compiled functions by oldUniq", () => {
+        const result = Interpreter.compareTerms(
+          compiledFun("my_module", 0, 2, []),
+          compiledFun("my_module", 0, 1, []),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("compiled functions by env length", () => {
+        const result = Interpreter.compareTerms(
+          compiledFun("my_module", 0, 1, [Type.integer(9)]),
+          compiledFun("my_module", 0, 1, [Type.integer(1), Type.integer(1)]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("compiled functions by env item", () => {
+        const result = Interpreter.compareTerms(
+          compiledFun("my_module", 0, 1, [Type.integer(1)]),
+          compiledFun("my_module", 0, 1, [Type.integer(2)]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("compiled functions with env items equal by value", () => {
+        const result = Interpreter.compareTerms(
+          compiledFun("my_module", 0, 1, [Type.integer(1)]),
+          compiledFun("my_module", 0, 1, [Type.float(1.0)]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("captures by module atom text", () => {
+        // Elixir.Enum < lists, while the stored "Enum" > ":lists"
+        const result = Interpreter.compareTerms(
+          capture("Enum", "map", 2),
+          capture(":lists", "map", 2),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("captures by function", () => {
+        const result = Interpreter.compareTerms(
+          capture(":lists", "sort", 1),
+          capture(":lists", "reverse", 1),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("captures by arity", () => {
+        const result = Interpreter.compareTerms(
+          capture(":lists", "reverse", 1),
+          capture(":lists", "reverse", 2),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("captures that differ only in module spelling", () => {
+        const fun1 = capture(":Elixir.Foo", "my_fun", 1);
+        const fun2 = capture("Foo", "my_fun", 1);
+
+        assert.equal(Interpreter.compareTerms(fun1, fun2), -1);
+        assert.equal(Interpreter.compareTerms(fun2, fun1), 1);
       });
     });
 
@@ -3105,7 +3220,7 @@ describe("Interpreter", () => {
         assert.equal(result, 1);
       });
 
-      it("size decides before keys that can't be ordered", () => {
+      it("size decides before function keys", () => {
         const result = Interpreter.compareTerms(
           Type.map([
             [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
@@ -3121,7 +3236,7 @@ describe("Interpreter", () => {
         assert.equal(result, -1);
       });
 
-      it("size decides before keys that can't be ordered, reversed", () => {
+      it("size decides before function keys, reversed", () => {
         const result = Interpreter.compareTerms(
           Type.map([
             [Type.atom("a"), Type.integer(1)],
@@ -3137,7 +3252,7 @@ describe("Interpreter", () => {
         assert.equal(result, 1);
       });
 
-      it("the same map with keys that can't be ordered", () => {
+      it("the same map with function keys", () => {
         const map = Type.map([
           [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
           [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
@@ -3148,7 +3263,7 @@ describe("Interpreter", () => {
         assert.equal(result, 0);
       });
 
-      it("equal maps with keys that can't be ordered", () => {
+      it("equal maps with function keys", () => {
         const fun1 = Type.anonymousFunction(0, [], contextFixture());
         const fun2 = Type.anonymousFunction(0, [], contextFixture());
 
@@ -3166,7 +3281,7 @@ describe("Interpreter", () => {
         assert.equal(result, 0);
       });
 
-      it("a key of a lower type decides before keys that can't be ordered", () => {
+      it("a key of a lower type decides before function keys", () => {
         const result = Interpreter.compareTerms(
           Type.map([
             [Type.atom("a"), Type.integer(1)],
@@ -3181,7 +3296,7 @@ describe("Interpreter", () => {
         assert.equal(result, -1);
       });
 
-      it("a key of a lower type decides before keys that can't be ordered, reversed", () => {
+      it("a key of a lower type decides before function keys, reversed", () => {
         const result = Interpreter.compareTerms(
           Type.map([
             [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
@@ -3196,7 +3311,7 @@ describe("Interpreter", () => {
         assert.equal(result, 1);
       });
 
-      it("values of a lower type key decide before keys that can't be ordered", () => {
+      it("values of a lower type key decide before function keys", () => {
         const fun1 = Type.anonymousFunction(0, [], contextFixture());
         const fun2 = Type.anonymousFunction(0, [], contextFixture());
 
@@ -3231,7 +3346,7 @@ describe("Interpreter", () => {
         assert.equal(result, -1);
       });
 
-      it("values that differ the same way decide under keys that can't be ordered", () => {
+      it("values decide under function keys", () => {
         const fun1 = Type.anonymousFunction(0, [], contextFixture());
         const fun2 = Type.anonymousFunction(0, [], contextFixture());
 
@@ -3311,25 +3426,42 @@ describe("Interpreter", () => {
         assert.equal(result, 1);
       });
 
-      it("raises when keys that can't be ordered decide", () => {
+      it("function keys decide in order", () => {
         const fun1 = Type.anonymousFunction(0, [], contextFixture());
         const fun2 = Type.anonymousFunction(0, [], contextFixture());
 
-        assert.throw(
-          () =>
-            Interpreter.compareTerms(
-              Type.map([
-                [fun1, Type.integer(1)],
-                [fun2, Type.integer(2)],
-              ]),
-              Type.map([
-                [fun1, Type.integer(2)],
-                [fun2, Type.integer(1)],
-              ]),
-            ),
-          HologramInterpreterError,
-          "Comparing two functions isn't supported yet",
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [fun1, Type.integer(1)],
+            [fun2, Type.integer(2)],
+          ]),
+          Type.map([
+            [fun1, Type.integer(2)],
+            [fun2, Type.integer(1)],
+          ]),
         );
+
+        assert.equal(result, -1);
+      });
+
+      it("function keys compare exactly", () => {
+        const fun = (value) =>
+          Type.compiledFunction(
+            Type.atom("my_module"),
+            "-my_fun/0-fun-0-",
+            1,
+            0,
+            1,
+            [value],
+            () => null,
+          );
+
+        const result = Interpreter.compareTerms(
+          Type.map([[fun(Type.integer(1)), Type.integer(1)]]),
+          Type.map([[fun(Type.float(1.0)), Type.integer(1)]]),
+        );
+
+        assert.equal(result, -1);
       });
 
       it("keys decide", () => {
@@ -8437,23 +8569,6 @@ describe("Interpreter", () => {
     });
   });
 
-  describe("inspectModuleJsName()", () => {
-    it("inspects Elixir module name", () => {
-      const result = Interpreter.inspectModuleJsName("Elixir_Aaa_Bbb_Ccc");
-      assert.deepStrictEqual(result, "Aaa.Bbb.Ccc");
-    });
-
-    it("inspects 'Erlang' module name", () => {
-      const result = Interpreter.inspectModuleJsName("Erlang");
-      assert.deepStrictEqual(result, ":erlang");
-    });
-
-    it("inspects Erlang standard lib module name", () => {
-      const result = Interpreter.inspectModuleJsName("Erlang_Uri_String");
-      assert.deepStrictEqual(result, ":uri_string");
-    });
-  });
-
   describe("integerToDouble()", () => {
     it("small positive integer", () => {
       assert.strictEqual(Interpreter.integerToDouble(123n), 123);
@@ -8627,6 +8742,15 @@ describe("Interpreter", () => {
       const result = Interpreter.isEqual(left, right);
 
       assert.isFalse(result);
+    });
+
+    // -0.0 == 0.0
+    it("returns true for a boxed negative zero float compared to a boxed positive zero float", () => {
+      const left = Type.float(-0.0);
+      const right = Type.float(0.0);
+      const result = Interpreter.isEqual(left, right);
+
+      assert.isTrue(result);
     });
 
     // float == integer
@@ -8948,6 +9072,15 @@ describe("Interpreter", () => {
 
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
         });
+
+        it("lone byte order mark read as text", () => {
+          const left = Bitstring.fromBytes([0xef, 0xbb, 0xbf]);
+          Bitstring.toText(left);
+
+          const right = Type.bitstring("");
+
+          assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+        });
       });
 
       describe("not equal - different content", () => {
@@ -8989,6 +9122,15 @@ describe("Interpreter", () => {
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
         });
 
+        it("leading byte order mark read as text", () => {
+          const left = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 0x61]);
+          Bitstring.toText(left);
+
+          const right = Type.bitstring("a");
+
+          assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+        });
+
         it("leftover bits count is different", () => {
           const left = Bitstring.fromBytes([97, 98, 99], 2);
           const right = Bitstring.fromBytes([97, 98, 99], 3);
@@ -9011,6 +9153,18 @@ describe("Interpreter", () => {
         const float2 = Type.float(2.34);
 
         assert.isFalse(isStrictlyEqual(float1, float2));
+      });
+
+      it("negative zero vs positive zero", () => {
+        assert.isFalse(isStrictlyEqual(Type.float(-0.0), Type.float(0.0)));
+      });
+
+      it("positive zero vs negative zero", () => {
+        assert.isFalse(isStrictlyEqual(Type.float(0.0), Type.float(-0.0)));
+      });
+
+      it("negative zero vs negative zero", () => {
+        assert.isTrue(isStrictlyEqual(Type.float(-0.0), Type.float(-0.0)));
       });
     });
 
@@ -9544,6 +9698,13 @@ describe("Interpreter", () => {
       it("not equal", () => {
         const tuple1 = Type.tuple([Type.integer(1), Type.float(2.34)]);
         const tuple2 = Type.tuple([Type.integer(1), Type.float(3.45)]);
+
+        assert.isFalse(isStrictlyEqual(tuple1, tuple2));
+      });
+
+      it("negative zero float item vs positive zero float item", () => {
+        const tuple1 = Type.tuple([Type.float(-0.0)]);
+        const tuple2 = Type.tuple([Type.float(0.0)]);
 
         assert.isFalse(isStrictlyEqual(tuple1, tuple2));
       });
@@ -10187,6 +10348,58 @@ describe("Interpreter", () => {
             y: Type.integer(2),
           },
         });
+      });
+
+      const repeatedVarPattern = Type.tuple([
+        Type.variablePattern("x"),
+        Type.bitstringPattern([
+          Type.bitstringSegment(Type.variablePattern("x"), {type: "float"}),
+        ]),
+      ]);
+
+      const buildRepeatedVarTerm = (first, second) =>
+        Type.tuple([
+          Type.float(first),
+          Type.bitstring([
+            Type.bitstringSegment(Type.float(second), {type: "float"}),
+          ]),
+        ]);
+
+      // {x, <<x::float>>}, matched against {1.0, <<1.0::float>>} without raising
+      it("variable repeated in a segment, same value", () => {
+        const term = buildRepeatedVarTerm(1.0, 1.0);
+        const result = Interpreter.matchOperator(
+          term,
+          repeatedVarPattern,
+          context,
+          false,
+        );
+
+        assertBoxedStrictEqual(result, term);
+      });
+
+      // {x, <<x::float>>}, matched against {1.0, <<2.0::float>>} without raising
+      it("variable repeated in a segment, different value", () => {
+        const result = Interpreter.matchOperator(
+          buildRepeatedVarTerm(1.0, 2.0),
+          repeatedVarPattern,
+          context,
+          false,
+        );
+
+        assert.isFalse(result);
+      });
+
+      // {x, <<x::float>>}, matched against {0.0, <<-0.0::float>>} without raising
+      it("variable repeated in a segment, float zeros of different signs", () => {
+        const result = Interpreter.matchOperator(
+          buildRepeatedVarTerm(0.0, -0.0),
+          repeatedVarPattern,
+          context,
+          false,
+        );
+
+        assert.isFalse(result);
       });
 
       // <<3, y::integer>> = <<1, 2>>
@@ -10957,6 +11170,24 @@ describe("Interpreter", () => {
           Interpreter.updateVarsToMatchedValues(context);
 
           assert.deepStrictEqual(context.vars.x, Type.integer(97));
+        });
+
+        // <<"a", x::utf8>> = <<"a", 0xEF, 0xBB, 0xBF>>
+        it("byte order mark after a byte", () => {
+          const context = contextFixture();
+
+          Interpreter.matchOperator(
+            Bitstring.fromBytes([0x61, 0xef, 0xbb, 0xbf]),
+            Type.bitstringPattern([
+              Type.bitstringSegment(Type.string("a"), {type: "utf8"}),
+              Type.bitstringSegment(Type.variablePattern("x"), {type: "utf8"}),
+            ]),
+            context,
+          );
+
+          Interpreter.updateVarsToMatchedValues(context);
+
+          assert.deepStrictEqual(context.vars.x, Type.integer(65279));
         });
 
         // <<?z::utf8, rest::binary>> = "abc"
@@ -12168,6 +12399,42 @@ describe("Interpreter", () => {
     //     });
     //   });
     // });
+
+    describe("float zero", () => {
+      // -0.0 = -0.0
+      it("left negative zero float == right negative zero float", () => {
+        const result = Interpreter.matchOperator(
+          Type.float(-0.0),
+          Type.float(-0.0),
+          context,
+        );
+
+        assertBoxedStrictEqual(result, Type.float(-0.0));
+        assert.deepStrictEqual(context.vars, varsWithEmptyMatchedValues);
+      });
+
+      // -0.0 = 0.0
+      it("left negative zero float != right positive zero float", () => {
+        const myFloat = Type.float(0.0);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(myFloat, Type.float(-0.0), context),
+          "MatchError",
+          buildMatchErrorMsg(myFloat),
+        );
+      });
+
+      // +0.0 = -0.0
+      it("left positive zero float != right negative zero float", () => {
+        const myFloat = Type.float(-0.0);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(myFloat, Type.float(0.0), context),
+          "MatchError",
+          buildMatchErrorMsg(myFloat),
+        );
+      });
+    });
 
     // TODO: finish overhaul, remember about Elixir consistency tests
     // describe("float type", () => {
@@ -14418,6 +14685,25 @@ describe("Interpreter", () => {
 
         assert.equal(result, "Erlang_Aaa_Bbb");
       });
+
+      it("name with a char that isn't valid in a JS identifier", () => {
+        const alias = Type.atom("my-mod");
+        const result = Interpreter.moduleJsName(alias);
+
+        assert.equal(result, "Erlang$my$2d$mod");
+      });
+
+      it("Elixir names with an underscore and with a dot", () => {
+        assert.equal(
+          Interpreter.moduleJsName(Type.atom("Elixir.Aaa.Bbb_Ccc")),
+          "Elixir$Aaa$2e$Bbb_Ccc",
+        );
+
+        assert.equal(
+          Interpreter.moduleJsName(Type.atom("Elixir.Aaa.Bbb.Ccc")),
+          "Elixir_Aaa_Bbb_Ccc",
+        );
+      });
     });
 
     describe("JS string argument", () => {
@@ -14444,6 +14730,69 @@ describe("Interpreter", () => {
       it("multiple-segment Erlang module alias", () => {
         const result = Interpreter.moduleJsName("aaa_bbb");
         assert.equal(result, "Erlang_Aaa_Bbb");
+      });
+
+      it("Erlang module alias with a segment starting with a digit", () => {
+        const result = Interpreter.moduleJsName("aaa1_2bb");
+        assert.equal(result, "Erlang_Aaa1_2bb");
+      });
+
+      it("name with a char that isn't valid in a JS identifier", () => {
+        assert.equal(Interpreter.moduleJsName("my-mod"), "Erlang$my$2d$mod");
+      });
+
+      it("Erlang names with an underscore and with a dot", () => {
+        assert.equal(Interpreter.moduleJsName("a_b"), "Erlang_A_B");
+        assert.equal(Interpreter.moduleJsName("a.b"), "Erlang$a$2e$b");
+      });
+
+      it("Elixir names with an underscore and with a dot", () => {
+        assert.equal(
+          Interpreter.moduleJsName("Elixir.Aaa.Bbb_Ccc"),
+          "Elixir$Aaa$2e$Bbb_Ccc",
+        );
+        assert.equal(
+          Interpreter.moduleJsName("Elixir.Aaa.Bbb.Ccc"),
+          "Elixir_Aaa_Bbb_Ccc",
+        );
+      });
+
+      it("Erlang name with an uppercase letter", () => {
+        assert.equal(Interpreter.moduleJsName("Aaa"), "Erlang$Aaa");
+      });
+
+      it("Erlang names with an empty segment between underscores", () => {
+        assert.equal(Interpreter.moduleJsName("a__b"), "Erlang$a__b");
+        assert.equal(Interpreter.moduleJsName("_a"), "Erlang$_a");
+        assert.equal(Interpreter.moduleJsName("a_"), "Erlang$a_");
+      });
+
+      it("Erlang name shaped like an Elixir name", () => {
+        assert.equal(
+          Interpreter.moduleJsName("Elixir_Aaa"),
+          "Erlang$Elixir_Aaa",
+        );
+      });
+
+      it("Elixir name with a lowercase segment", () => {
+        assert.equal(Interpreter.moduleJsName("Elixir.aaa"), "Elixir$aaa");
+      });
+
+      it("non-ASCII names", () => {
+        assert.equal(Interpreter.moduleJsName("ßx"), "Erlang$$df$x");
+        assert.equal(Interpreter.moduleJsName("ǆx"), "Erlang$$1c6$x");
+      });
+
+      it("name with a code point outside the Basic Multilingual Plane", () => {
+        assert.equal(Interpreter.moduleJsName("a😀"), "Erlang$a$1f600$");
+      });
+
+      it("name with a trailing newline", () => {
+        assert.equal(Interpreter.moduleJsName("aaa\n"), "Erlang$aaa$a$");
+      });
+
+      it("empty name", () => {
+        assert.equal(Interpreter.moduleJsName(""), "Erlang$");
       });
     });
   });

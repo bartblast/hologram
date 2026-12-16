@@ -1155,19 +1155,6 @@ export default class Interpreter {
     );
   }
 
-  static inspectModuleJsName(moduleJsName) {
-    if (moduleJsName.startsWith("Elixir_")) {
-      return moduleJsName.slice(7).replaceAll("_", ".");
-    }
-
-    if (moduleJsName === "Erlang") {
-      return ":erlang";
-    }
-
-    // Starts with "Erlang_"
-    return ":" + moduleJsName.slice(7).toLowerCase();
-  }
-
   // Converts an integer (a BigInt) to a JS number the way the BEAM converts an integer to a
   // float: below 2^64 with one rounding, above it by folding its 64-bit digits from the most
   // significant one, rounding at each step, as erts big_to_double does. That can differ from
@@ -1278,7 +1265,8 @@ export default class Interpreter {
         return $.#areFunctionsEqual(left, right, true);
 
       case "float":
-        return Type.floatToNumber(left) === Type.floatToNumber(right);
+        // Since OTP 27, 0.0 and -0.0 are different terms, while JS === treats them as one.
+        return Object.is(Type.floatToNumber(left), Type.floatToNumber(right));
 
       case "pid":
         return $.#areIdentifiersEqual(left, right);
@@ -1484,20 +1472,34 @@ export default class Interpreter {
   }
 
   // Based on: Hologram.Compiler.Encoder.encode_as_class_name/1
+  // Gives every module a distinct name that is a valid JS identifier, the same one the server
+  // computes.
   static moduleJsName(alias) {
-    const aliasStr = Type.isAtom(alias) ? Type.atomToString(alias) : alias;
+    const name = Type.isAtom(alias) ? Type.atomToString(alias) : alias;
 
-    if (aliasStr === "erlang") {
+    if (name === "erlang") {
       return "Erlang";
     }
 
-    let segments = aliasStr.split(/[._]/);
+    if (name.startsWith("Elixir.")) {
+      const rest = name.slice(7);
 
-    if (segments[0] !== "Elixir") {
-      segments.unshift("Erlang");
+      if (/^[A-Z][A-Za-z0-9]*(\.[A-Z][A-Za-z0-9]*)*$/.test(rest)) {
+        return "Elixir_" + rest.replaceAll(".", "_");
+      }
+
+      return "Elixir$" + Interpreter.#escapeModuleName(rest);
     }
 
-    return segments.map((segment) => Utils.capitalize(segment)).join("_");
+    if (/^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(name)) {
+      const segments = name
+        .split("_")
+        .map((segment) => segment[0].toUpperCase() + segment.slice(1));
+
+      return "Erlang_" + segments.join("_");
+    }
+
+    return "Erlang$" + Interpreter.#escapeModuleName(name);
   }
 
   static moduleProxy(alias) {
@@ -2747,6 +2749,15 @@ export default class Interpreter {
     return Type.isAnonymousFunction(fun) && argsArray.length === fun.arity;
   }
 
+  // The atom text of a capture's module as the encoder and the runtime store
+  // it: an Erlang module with a leading colon, an Elixir one without its
+  // "Elixir." prefix.
+  static #capturedModuleAtomText(capturedModule) {
+    return capturedModule.startsWith(":")
+      ? capturedModule.slice(1)
+      : `Elixir.${capturedModule}`;
+  }
+
   // With exact set, numbers compare in map key order: an integer precedes
   // any float, and -0.0 precedes 0.0. Otherwise integers and floats compare
   // by value, so 1 equals 1.0 and -0.0 equals 0.0.
@@ -2760,7 +2771,7 @@ export default class Interpreter {
 
     switch (Type.typeOf(term1)) {
       case "anonymous_function":
-        return Interpreter.#compareFunctions(term1, term2);
+        return Interpreter.#compareFunctions(term1, term2, exact);
 
       case "atom":
         return StringOrder.compare(
@@ -2822,21 +2833,62 @@ export default class Interpreter {
     return boolean1 ? 1 : -1;
   }
 
-  // Ordering two different functions is #2434, so only the same closure or
-  // strictly equal captures compare, as 0.
-  static #compareFunctions(function1, function2) {
-    if (
-      function1 === function2 ||
-      Interpreter.isStrictlyEqual(function1, function2)
-    ) {
+  // Compiled funs compare the BEAM's way: by module, index, oldUniq, env
+  // length and then env items. Arity follows from the first three.
+  static #compareCompiledFunctions(function1, function2, exact) {
+    return (
+      StringOrder.compare(
+        Type.atomToString(function1.context.module),
+        Type.atomToString(function2.context.module),
+      ) ||
+      Interpreter.#compareNumberValues(function1.index, function2.index) ||
+      Interpreter.#compareNumberValues(function1.oldUniq, function2.oldUniq) ||
+      Interpreter.#compareNumberValues(
+        function1.env.length,
+        function2.env.length,
+      ) ||
+      Interpreter.#compareArrays(function1.env, function2.env, exact)
+    );
+  }
+
+  // Every compiled fun precedes every closure, which precedes every capture,
+  // since the BEAM puts local funs before external ones. Closures order by
+  // creation, and captures by module atom text, function name and arity, then
+  // by the module as stored, so that only equal captures compare 0.
+  static #compareFunctions(function1, function2, exact) {
+    if (function1 === function2) {
       return 0;
     }
 
-    const message = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
-      function1,
-    )} and ${Interpreter.inspect(function2)}`;
+    const kindOrder = Interpreter.#compareNumberValues(
+      Interpreter.#functionKindOrder(function1),
+      Interpreter.#functionKindOrder(function2),
+    );
 
-    throw new HologramInterpreterError(message);
+    if (kindOrder !== 0) {
+      return kindOrder;
+    }
+
+    if (function1.lambda !== null) {
+      return Interpreter.#compareCompiledFunctions(function1, function2, exact);
+    }
+
+    if (function1.capturedModule === null) {
+      return Interpreter.#compareNumberValues(function1.uniq, function2.uniq);
+    }
+
+    return (
+      StringOrder.compare(
+        Interpreter.#capturedModuleAtomText(function1.capturedModule),
+        Interpreter.#capturedModuleAtomText(function2.capturedModule),
+      ) ||
+      StringOrder.compare(
+        function1.capturedFunction,
+        function2.capturedFunction,
+      ) ||
+      Interpreter.#compareNumberValues(function1.arity, function2.arity) ||
+      StringOrder.compare(function1.capturedModule, function2.capturedModule)
+    );
   }
 
   // Compares two arrays of the same length from the last item to the first.
@@ -2921,8 +2973,7 @@ export default class Interpreter {
   // only when the map is itself (part of) a key.
   // Keys are ordered only as far as the result needs: the smallest key that
   // only one map has decides, and with none, the values of the smallest key
-  // whose values differ. So keys that can't be ordered yet, like two functions
-  // (#2434), raise only when they decide.
+  // whose values differ.
   // Inside a small map used as a key, the BEAM walks atom keys in atom table
   // order, while here they come in text order.
   static #compareMaps(map1, map2, exact) {
@@ -2981,31 +3032,11 @@ export default class Interpreter {
   }
 
   // Compares the values of [key, value1, value2] entries whose keys share a
-  // type, walking the keys in order. Keys that can't be ordered yet, like two
-  // functions (#2434), still compare when the values that differ all differ the
-  // same way.
+  // type, walking the keys in order.
   static #compareMapValuesInKeyOrder(entries, exact) {
-    let sortedEntries;
+    entries.sort(([key1], [key2]) => Interpreter.#compare(key1, key2, true));
 
-    try {
-      sortedEntries = entries.sort(([key1], [key2]) =>
-        Interpreter.#compare(key1, key2, true),
-      );
-    } catch (error) {
-      const valueOrders = entries
-        .map(([, value1, value2]) =>
-          Interpreter.#compare(value1, value2, exact),
-        )
-        .filter((valueOrder) => valueOrder !== 0);
-
-      if (valueOrders.every((valueOrder) => valueOrder === valueOrders[0])) {
-        return valueOrders[0] ?? 0;
-      }
-
-      throw error;
-    }
-
-    for (const [, value1, value2] of sortedEntries) {
+    for (const [, value1, value2] of entries) {
       const valueOrder = Interpreter.#compare(value1, value2, exact);
 
       if (valueOrder !== 0) {
@@ -3201,6 +3232,20 @@ export default class Interpreter {
     return comprehensionContext;
   }
 
+  // Keeps ASCII letters, digits and underscores, and writes every other code
+  // point as its lowercase hex number between two dollar signs.
+  static #escapeModuleName(name) {
+    let result = "";
+
+    for (const char of name) {
+      result += /^[A-Za-z0-9_]$/.test(char)
+        ? char
+        : "$" + char.codePointAt(0).toString(16) + "$";
+    }
+
+    return result;
+  }
+
   // SYNC/ASYNC PAIR: When modifying this function, also update #asyncEvaluateCatchClauses().
   // Spells printable text the way a string or charlist literal does: the
   // characters that stand for themselves as they are, the rest as escapes.
@@ -3364,6 +3409,13 @@ export default class Interpreter {
     }
 
     return false;
+  }
+
+  // A compiled fun ranks 0, a closure 1 and a capture 2.
+  static #functionKindOrder(fun) {
+    if (fun.lambda !== null) return 0;
+
+    return fun.capturedModule === null ? 1 : 2;
   }
 
   // Groups entries whose first item is a key by the key's type, lowest type
@@ -3753,12 +3805,18 @@ export default class Interpreter {
 
       if (Type.isVariablePattern(segmentValue)) {
         const decodedChunk = Bitstring.decodeSegmentChunk(segment, chunk);
-        Interpreter.matchOperator(
-          decodedChunk,
-          segmentValue,
-          context,
-          raiseMatchError,
-        );
+
+        // A variable bound earlier in the pattern fails to match a different value.
+        if (
+          Interpreter.matchOperator(
+            decodedChunk,
+            segmentValue,
+            context,
+            raiseMatchError,
+          ) === false
+        ) {
+          return false;
+        }
       } else if (Type.isMatchPlaceholder(segmentValue)) {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns
@@ -3998,9 +4056,9 @@ export default class Interpreter {
 
   // Takes the [key, order, value] entries of keys that only one map has, all
   // of one type, and gives the order of the smallest key, or 0 when every key
-  // has an exactly equal one in the other map. Keys that encode differently can
-  // still be exactly equal, like two captures of one function, so those pair up
-  // and go to sharedEntries as [key, value1, value2].
+  // has an exactly equal one in the other map. Keys that encode differently
+  // but are exactly equal pair up and go to sharedEntries as
+  // [key, value1, value2].
   static #pairUnsharedMapKeys(entries, sharedEntries) {
     if (entries.every(([, order]) => order === entries[0][1])) {
       return entries[0][1];

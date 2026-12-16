@@ -288,6 +288,41 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       assert_runs_like_beam(source, calls, tmp_dir)
     end
 
+    test "order of compiled funs", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_order).
+      -export([lt/2, lt_aa/2, lt_ab/1, lt_ba/1, lt_af/2, lt_fa/2, keys/2, sort/1]).
+      lt(F, G) -> F < G.
+      lt_aa(X, Y) -> a(X) < a(Y).
+      lt_ab(X) -> a(X) < b().
+      lt_ba(X) -> b() < a(X).
+      lt_af(X, F) -> a(X) < F.
+      lt_fa(F, X) -> F < a(X).
+      keys(X, Y) -> \#{a(X) => x} < \#{a(Y) => x}.
+      sort(F) -> [T || {_, T} <- lists:sort([{F, c}, {b(), b}, {a(2), a2}, {a(1), a1}])].
+      a(X) -> fun(Y) -> {X, Y} end.
+      b() -> fun() -> ok end.
+      """
+
+      reverse = &:lists.reverse/1
+
+      calls = [
+        {:lt_aa, [1, 2]},
+        {:lt_aa, [2, 1]},
+        {:lt_ab, [9]},
+        {:lt_ba, [1]},
+        {:lt_af, [1, reverse]},
+        {:lt_fa, [reverse, 1]},
+        {:lt, [reverse, &:lists.sort/1]},
+        {:lt, [&Enum.map/2, &:lists.map/2]},
+        {:lt_aa, [1, 1.0]},
+        {:keys, [1, 1.0]},
+        {:sort, [reverse]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
     test "calling a term that isn't a fun", %{tmp_dir: tmp_dir} do
       source = """
       -module(funs_test_badfun).
