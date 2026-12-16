@@ -20,8 +20,8 @@ defmodule Hologram.Test.TermGenerator do
 
   @max_bits 64
 
-  # The most times a nonempty_improper_list/2 tail is drawn while it comes out a list, after which
-  # the list is kept.
+  # The most times a nonempty_improper_list/2 tail is drawn while it comes out a list. After that
+  # the list is kept when the tail type admits only lists, and the call is dropped otherwise.
   @max_tail_draws 20
 
   # Maps stay out of term() draws until #1821 (comparing maps with other terms on the client) is
@@ -79,7 +79,10 @@ defmodule Hologram.Test.TermGenerator do
           draw_call(clause_gens, arity, wrong_args?, state)
         end)
 
-      {:ok, Enum.uniq(calls)}
+      case Enum.reject(calls, &(&1 == :dropped)) do
+        [] when count > 0 -> {:unsupported, :improper_tail}
+        kept -> {:ok, Enum.uniq(kept)}
+      end
     end
   end
 
@@ -550,11 +553,21 @@ defmodule Hologram.Test.TermGenerator do
   defp integer_value({:op, _anno, operator, left, right}),
     do: apply(:erlang, operator, [integer_value(left), integer_value(right)])
 
+  # A call whose improper list tail kept coming out a list is dropped, as its args would be out of
+  # the spec.
   defp draw_call(clauses, arity, wrong_args?, state) do
     {gens, picked_state} = pick(clauses, state)
     {args, args_state} = Enum.map_reduce(gens, picked_state, &draw(&1, @max_depth, &2))
     {roll, rolled_state} = uniform(10, args_state)
 
+    if Map.get(rolled_state, :tail_exhausted?, false) do
+      {:dropped, Map.delete(rolled_state, :tail_exhausted?)}
+    else
+      draw_valid_call(args, arity, wrong_args?, roll, rolled_state)
+    end
+  end
+
+  defp draw_valid_call(args, arity, wrong_args?, roll, rolled_state) do
     if wrong_args? and arity > 0 and roll == 1 do
       {index, index_state} = uniform(arity, rolled_state)
       {wrong_arg, wrong_arg_state} = draw(:term, @max_depth, index_state)
@@ -728,14 +741,28 @@ defmodule Hologram.Test.TermGenerator do
   end
 
   # A list tail would make the list proper, so the tail is drawn again, up to `draws` times. A tail
-  # type holding only lists keeps the last draw.
+  # type holding only lists keeps the last draw. Any other tail type marks the state, so the call
+  # gets dropped.
   defp draw_improper_tail(gen, length, depth, state, draws) do
     {tail, tail_state} = draw_tail({:always, gen}, length, depth, state)
 
-    if is_list(tail) and draws > 1,
-      do: draw_improper_tail(gen, length, depth, tail_state, draws - 1),
-      else: {tail, tail_state}
+    cond do
+      not is_list(tail) -> {tail, tail_state}
+      draws > 1 -> draw_improper_tail(gen, length, depth, tail_state, draws - 1)
+      lists_only?(gen) -> {tail, tail_state}
+      true -> {tail, Map.put(tail_state, :tail_exhausted?, true)}
+    end
   end
+
+  defp lists_only?({:list, _element_gen, _min, _tail}), do: true
+
+  defp lists_only?(:iolist), do: true
+
+  defp lists_only?({:literal, value}), do: is_list(value)
+
+  defp lists_only?({:one_of, gens}), do: Enum.all?(gens, &lists_only?/1)
+
+  defp lists_only?(_gen), do: false
 
   # Mostly -20..20, so values like list lengths and counts stay small, with an occasional draw from
   # the whole range, capped at about 2^64 past the bounds.

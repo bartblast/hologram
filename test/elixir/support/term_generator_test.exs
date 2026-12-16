@@ -553,6 +553,27 @@ defmodule Hologram.Test.TermGeneratorTest do
     assert generate_args(binary, {:point, 1}, 10, 2284) == {:unsupported, :record}
   end
 
+  test "a call whose improper list tail keeps coming out a list is dropped" do
+    source = """
+    -module(term_generator_test_tails).
+    -export([tails/1]).
+    -spec tails(nonempty_improper_list(integer(), [] | [a] | [b] | [c] | [d] | stop)) -> ok.
+    tails(_) -> ok.
+    """
+
+    binary = compile_erlang(source, [:debug_info])
+
+    {:ok, calls} = generate_args(binary, {:tails, 1}, 500, 2284, wrong_args: false)
+
+    assert Enum.all?(calls, fn [list] -> improper?(list) end)
+  end
+
+  defp improper?([]), do: false
+
+  defp improper?([_head | tail]), do: improper?(tail)
+
+  defp improper?(_tail), do: true
+
   test "a spec clause past the type node budget is unsupported, not expanded" do
     {time, result} =
       :timer.tc(fn -> generate_args(:erl_parse, {:normalise, 1}, 50, 2284) end, :millisecond)
