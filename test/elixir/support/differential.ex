@@ -488,16 +488,21 @@ defmodule Hologram.Test.Differential do
   defp only_filter(only), do: &(&1 in only)
 
   # Checked against all the exports, so a mistyped entry raises rather than quietly running less.
+  # module_info/0,1 never run, so naming one raises too.
   defp validate_only!(nil, _beam_file), do: :ok
 
   defp validate_only!(only, beam_file) do
-    case Enum.reject(only, &MapSet.member?(beam_file.exports, &1)) do
+    case Enum.reject(
+           only,
+           &(MapSet.member?(beam_file.exports, &1) and not match?({:module_info, _arity}, &1))
+         ) do
       [] ->
         :ok
 
       unknown ->
         raise ArgumentError,
-              "the :only entries #{inspect(unknown)} aren't exports of #{inspect(beam_file.module)}"
+              "the :only entries #{inspect(unknown)} aren't exports of #{inspect(beam_file.module)} " <>
+                "other than module_info/0,1"
     end
   end
 
