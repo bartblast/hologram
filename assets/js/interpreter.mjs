@@ -2055,6 +2055,18 @@ export default class Interpreter {
     context.stacktrace = $.boxStacktrace(error);
   }
 
+  // The pattern a bitstring generator uses to step over an element its own pattern doesn't match,
+  // built the way OTP's v3_core skip_segments builds it: each segment keeps its type, size and unit
+  // with its value replaced by a wildcard, a float segment skips as an integer of the same size, a
+  // string or binary literal skips its bit width, and a unicode string literal skips one code point
+  // per character. When this pattern doesn't match either, the generator stops, as on the BEAM.
+  static #bitstringGeneratorSkipPattern(segments, restSegment) {
+    return Type.bitstringPattern([
+      ...segments.flatMap((segment) => Interpreter.#skipSegments(segment)),
+      restSegment,
+    ]);
+  }
+
   // Recomputes against the actual arguments which parts of a clause head
   // matched - the marking the server's blame does, which no build-time
   // rendering can carry, since it depends on the call.
@@ -3487,6 +3499,54 @@ export default class Interpreter {
     moduleProxy[key] = fun;
   }
 
+  // The skip pattern segments that step over what the given generator pattern segment matches.
+  static #skipSegments(segment) {
+    const value = segment.value;
+    const placeholder = Type.matchPlaceholder();
+    const isUnsized = segment.size === null;
+
+    // A unicode string literal matches one code point per character.
+    if (
+      value.type === "string" &&
+      isUnsized &&
+      ["utf8", "utf16", "utf32"].includes(segment.type)
+    ) {
+      return Array.from(value.value, () =>
+        Type.bitstringSegment(placeholder, {type: segment.type}),
+      );
+    }
+
+    if (
+      (value.type === "string" || value.type === "bitstring") &&
+      isUnsized &&
+      (segment.type === "binary" || segment.type === "bitstring")
+    ) {
+      const bitCount = Bitstring.calculateBitCount(
+        Bitstring.fromSegments([segment]),
+      );
+
+      return [
+        Type.bitstringSegment(placeholder, {
+          type: "bitstring",
+          size: Type.integer(bitCount),
+        }),
+      ];
+    }
+
+    if (segment.type === "float") {
+      return [
+        {
+          ...segment,
+          value: placeholder,
+          type: "integer",
+          size: isUnsized ? Type.integer(64) : segment.size,
+        },
+      ];
+    }
+
+    return [{...segment, value: placeholder}];
+  }
+
   // What the message of an UndefinedFunctionError adds for the given function,
   // or null for a function that gets no hint.
   static #undefinedFunctionHint(functionName, arity) {
@@ -3544,13 +3604,25 @@ export default class Interpreter {
         restSegment,
       ]);
 
+      const skipPattern = Interpreter.#bitstringGeneratorSkipPattern(
+        qualifier.match.segments,
+        restSegment,
+      );
+
       let remaining = source;
 
       while (true) {
         const contextClone = Interpreter.cloneContext(context);
 
         if (!Interpreter.isMatched(prefixPattern, remaining, contextClone)) {
-          break;
+          const skipContext = Interpreter.cloneContext(context);
+
+          if (!Interpreter.isMatched(skipPattern, remaining, skipContext)) {
+            break;
+          }
+
+          remaining = skipContext.vars.__matched__["$rest"];
+          continue;
         }
 
         remaining = contextClone.vars.__matched__["$rest"];
@@ -3642,13 +3714,25 @@ export default class Interpreter {
         restSegment,
       ]);
 
+      const skipPattern = Interpreter.#bitstringGeneratorSkipPattern(
+        qualifier.match.segments,
+        restSegment,
+      );
+
       let remaining = source;
 
       while (true) {
         const contextClone = Interpreter.cloneContext(context);
 
         if (!Interpreter.isMatched(prefixPattern, remaining, contextClone)) {
-          break;
+          const skipContext = Interpreter.cloneContext(context);
+
+          if (!Interpreter.isMatched(skipPattern, remaining, skipContext)) {
+            break;
+          }
+
+          remaining = skipContext.vars.__matched__["$rest"];
+          continue;
         }
 
         remaining = contextClone.vars.__matched__["$rest"];
