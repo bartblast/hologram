@@ -3169,7 +3169,8 @@ export default class Interpreter {
         return $.#handleMatchFail(right, raiseMatchError);
       }
 
-      if (chunkOffset + chunkBitCount > rightBitCount) {
+      // A negative size, like a pinned -1, never matches, as on the BEAM.
+      if (chunkBitCount < 0 || chunkOffset + chunkBitCount > rightBitCount) {
         return $.#handleMatchFail(right, raiseMatchError);
       }
 

@@ -4254,6 +4254,32 @@ describe("Interpreter", () => {
         assertBoxedStrictEqual(result, expected);
       });
 
+      it("stops at an element whose pinned float size is negative", () => {
+        // s = -1
+        // for <<x::float-size(^s) <- <<1, 2, 3, 4>>>>, do: x
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.variablePattern("x"), {
+              type: "float",
+              size: Type.integer(-1),
+            }),
+          ]),
+          body: (_context) => Bitstring.fromBytes([1, 2, 3, 4]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          false,
+          (context) => context.vars.x,
+          context,
+        );
+
+        assert.deepStrictEqual(result, Type.list());
+      });
+
       it("stops when the bits left are too few to skip", () => {
         // for <<1::8, y::8 <- <<1, 5, 2, 6, 1, 7, 2>>>>, do: y
 
@@ -9170,6 +9196,31 @@ describe("Interpreter", () => {
       });
 
       // <<"ab"::binary-size(2), rest::binary>> = "abc"
+      // s = -1
+      // <<x::size(^s), rest::bits>> = <<1, 2>>
+      it("segment with a negative size doesn't match", () => {
+        const myBitstring = Bitstring.fromBytes([1, 2]);
+
+        assertBoxedError(
+          () =>
+            Interpreter.matchOperator(
+              myBitstring,
+              Type.bitstringPattern([
+                Type.bitstringSegment(Type.variablePattern("x"), {
+                  type: "integer",
+                  size: Type.integer(-1),
+                }),
+                Type.bitstringSegment(Type.variablePattern("rest"), {
+                  type: "bitstring",
+                }),
+              ]),
+              context,
+            ),
+          "MatchError",
+          buildMatchErrorMsg(myBitstring),
+        );
+      });
+
       it("sized binary segment takes its size in bytes", () => {
         const myBitstring = Type.bitstring("abc");
 
