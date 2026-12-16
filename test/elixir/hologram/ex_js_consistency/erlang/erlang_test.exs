@@ -6499,6 +6499,120 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "is_record/3" do
+    test "tuple of the given size with the given tag" do
+      assert :erlang.is_record({:point, 1}, :point, 2) == true
+    end
+
+    test "tuple of another size" do
+      assert :erlang.is_record({:point, 1}, :point, 3) == false
+    end
+
+    test "tuple with another tag" do
+      assert :erlang.is_record({:point, 1}, :line, 2) == false
+    end
+
+    test "negative size" do
+      assert :erlang.is_record({:point, 1}, :point, -2) == false
+    end
+
+    test "empty tuple with size 0" do
+      assert :erlang.is_record({}, :point, 0) == false
+    end
+
+    test "largest small integer size" do
+      size = wrap_term(Integer.pow(2, 59) - 1)
+      assert :erlang.is_record({:point, 1}, :point, size) == false
+    end
+
+    test "smallest small integer size" do
+      size = wrap_term(-Integer.pow(2, 59))
+      assert :erlang.is_record({:point, 1}, :point, size) == false
+    end
+
+    # OTP 28 has no native records and raises badarg for an atom third argument.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "atom name with a tuple" do
+        assert :erlang.is_record({:point, 1}, :nr, :point) == false
+      end
+
+      test "exported native record with the given module and name" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, true, x: 1, y: 2)
+        assert :erlang.is_record(record, :nr, :point) == true
+      end
+
+      test "non-exported native record with the given module and name" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, false, x: 1, y: 2)
+        assert :erlang.is_record(record, :nr, :point) == true
+      end
+
+      test "native record from another module" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, true, x: 1, y: 2)
+        assert :erlang.is_record(record, :other, :point) == false
+      end
+
+      test "native record with another name" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, true, x: 1, y: 2)
+        assert :erlang.is_record(record, :nr, :line) == false
+      end
+
+      test "native record with an integer size" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, true, x: 1, y: 2)
+        assert :erlang.is_record(record, :nr, 3) == false
+      end
+    end
+
+    test "raises ArgumentError if the size is above the small integer range" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :is_record, [{:point, 1}, :point, Integer.pow(2, 59)]}
+    end
+
+    test "raises ArgumentError if the size is below the small integer range" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :is_record, [{:point, 1}, :point, -Integer.pow(2, 59) - 1]}
+    end
+
+    test "raises ArgumentError if the second argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an atom"),
+                   {:erlang, :is_record, [{:point, 1}, 1, 2]}
+    end
+
+    test "raises ArgumentError if the third argument is not an atom or an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not an integer"),
+                   {:erlang, :is_record, [{:point, 1}, :point, 2.0]}
+    end
+
+    test "raises ArgumentError if both the second and third arguments are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([{2, "not an atom"}, {3, "not an integer"}]),
+                   {:erlang, :is_record, [{:point, 1}, 1, 2.0]}
+    end
+
+    # OTP's error formatter blames an atom third argument too.
+    test "raises ArgumentError if the second argument is not an atom and the third is an atom" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([{2, "not an atom"}, {3, "not an integer"}]),
+                   {:erlang, :is_record, [{:point, 1}, 1, :point]}
+    end
+
+    test "error frame carries args and error_info" do
+      module_or_tag = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.is_record({:point, 1}, module_or_tag, 2)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :is_record, [{:point, 1}, 1, 2], @erts_info}
+    end
+  end
+
   describe "is_reference/1" do
     test "reference" do
       assert :erlang.is_reference(make_ref()) == true

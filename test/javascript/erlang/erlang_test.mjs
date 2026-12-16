@@ -15,6 +15,7 @@ import {
   buildBadFunctionErrorMsg,
   buildBadMapErrorMsg,
   buildKeyErrorMsg,
+  buildMultiArgumentErrorMsg,
   buildUndefinedFunctionErrorMsg,
   contextFixture,
   defineRuntimeGlobals,
@@ -10752,6 +10753,153 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("is_record", Type.list([term, Type.integer(1)])),
+      ]);
+    });
+  });
+
+  describe("is_record/3", () => {
+    const is_record = Erlang["is_record/3"];
+    const point = Type.tuple([Type.atom("point"), Type.integer(1)]);
+
+    it("tuple of the given size with the given tag", () => {
+      assertBoxedTrue(is_record(point, Type.atom("point"), Type.integer(2)));
+    });
+
+    it("tuple of another size", () => {
+      assertBoxedFalse(is_record(point, Type.atom("point"), Type.integer(3)));
+    });
+
+    it("tuple with another tag", () => {
+      assertBoxedFalse(is_record(point, Type.atom("line"), Type.integer(2)));
+    });
+
+    it("negative size", () => {
+      assertBoxedFalse(is_record(point, Type.atom("point"), Type.integer(-2)));
+    });
+
+    it("empty tuple with size 0", () => {
+      assertBoxedFalse(
+        is_record(Type.tuple([]), Type.atom("point"), Type.integer(0)),
+      );
+    });
+
+    it("largest small integer size", () => {
+      const size = Type.integer(2n ** 59n - 1n);
+      assertBoxedFalse(is_record(point, Type.atom("point"), size));
+    });
+
+    it("smallest small integer size", () => {
+      const size = Type.integer(-(2n ** 59n));
+      assertBoxedFalse(is_record(point, Type.atom("point"), size));
+    });
+
+    it("atom name with a tuple", () => {
+      assertBoxedFalse(is_record(point, Type.atom("nr"), Type.atom("point")));
+    });
+
+    it("exported native record with the given module and name", () => {
+      assertBoxedTrue(
+        is_record(nativeRecordFixture(), Type.atom("nr"), Type.atom("point")),
+      );
+    });
+
+    it("non-exported native record with the given module and name", () => {
+      const record = nativeRecordFixture(undefined, {isExported: false});
+      assertBoxedTrue(is_record(record, Type.atom("nr"), Type.atom("point")));
+    });
+
+    it("native record from another module", () => {
+      assertBoxedFalse(
+        is_record(
+          nativeRecordFixture(),
+          Type.atom("other"),
+          Type.atom("point"),
+        ),
+      );
+    });
+
+    it("native record with another name", () => {
+      assertBoxedFalse(
+        is_record(nativeRecordFixture(), Type.atom("nr"), Type.atom("line")),
+      );
+    });
+
+    it("native record with an integer size", () => {
+      assertBoxedFalse(
+        is_record(nativeRecordFixture(), Type.atom("nr"), Type.integer(3)),
+      );
+    });
+
+    it("raises ArgumentError if the size is above the small integer range", () => {
+      assertBoxedError(
+        () => is_record(point, Type.atom("point"), Type.integer(2n ** 59n)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the size is below the small integer range", () => {
+      assertBoxedError(
+        () =>
+          is_record(point, Type.atom("point"), Type.integer(-(2n ** 59n) - 1n)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not an atom", () => {
+      assertBoxedError(
+        () => is_record(point, Type.integer(1), Type.integer(2)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the third argument is not an atom or an integer", () => {
+      assertBoxedError(
+        () => is_record(point, Type.atom("point"), Type.float(2.0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if both the second and third arguments are invalid", () => {
+      assertBoxedError(
+        () => is_record(point, Type.integer(1), Type.float(2.0)),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "not an atom"],
+          [3, "not an integer"],
+        ]),
+      );
+    });
+
+    // OTP's error formatter blames an atom third argument too.
+    it("raises ArgumentError if the second argument is not an atom and the third is an atom", () => {
+      assertBoxedError(
+        () => is_record(point, Type.integer(1), Type.atom("point")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "not an atom"],
+          [3, "not an integer"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        Erlang["is_record/3"](point, Type.integer(1), Type.integer(2));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "is_record",
+          Type.list([point, Type.integer(1), Type.integer(2)]),
+        ),
       ]);
     });
   });
