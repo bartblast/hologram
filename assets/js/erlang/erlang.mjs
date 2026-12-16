@@ -2736,11 +2736,18 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return Type.pid(
-      "client",
-      [Number(matches[1]), Number(matches[2]), Number(matches[3])],
-      "client",
-    );
+    const localIncarnationId = Number(matches[1]);
+    const pidInfo = ERTS.nodeTable.getNodeAndCreation(localIncarnationId);
+
+    if (pidInfo === null) {
+      raiseBadarg();
+    }
+
+    return Type.pid(pidInfo.node, [
+      Number(matches[2]),
+      Number(matches[3]),
+      pidInfo.creation,
+    ]);
   },
   // End list_to_pid/1
   // Deps: []
@@ -3014,7 +3021,14 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "pid_to_list", [pid]);
     }
 
-    const pidText = `<${pid.segments.join(".")}>`;
+    const [id, serial, creation] = pid.segments;
+
+    const localIncarnationId = ERTS.nodeTable.getLocalIncarnationId(
+      pid.node,
+      creation,
+    );
+
+    const pidText = `<${localIncarnationId}.${id}.${serial}>`;
 
     return Bitstring.toCodepoints(Type.bitstring(pidText));
   },

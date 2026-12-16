@@ -2,6 +2,7 @@
 
 import Bitstring from "./bitstring.mjs";
 import ERTS from "./erts.mjs";
+import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Interpreter from "./interpreter.mjs";
 import Serializer from "./serializer.mjs";
 import Type from "./type.mjs";
@@ -53,13 +54,21 @@ export default class Deserializer {
     );
   }
 
+  // A PID or port is written as its node and its numbers: [id, serial, creation] for a PID,
+  // [id, creation] for a port. Text in any other form, like the three-part form with an origin
+  // that earlier releases wrote, is refused instead of misread.
   static #deserializeBoxedIdentifier(identifierType, serialized) {
     const parts = serialized.split(Serializer.DELIMITER);
+
+    if (parts.length !== 2) {
+      throw new HologramRuntimeError(
+        `can't deserialize ${identifierType}: expected node and segments, got: ${serialized}`,
+      );
+    }
 
     return Type[identifierType](
       parts[0],
       parts[1].split(",").map((segment) => parseInt(segment)),
-      parts[2],
     );
   }
 

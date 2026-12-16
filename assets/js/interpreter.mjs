@@ -926,13 +926,13 @@ export default class Interpreter {
         return Interpreter.#inspectFloat(term, opts);
 
       case "pid":
-        return `#PID<${term.segments.join(".")}>`;
+        return Interpreter.#inspectPid(term, opts);
 
       case "reference":
         return Interpreter.#inspectReference(term, opts);
 
       case "port":
-        return `#Port<${term.segments.join(".")}>`;
+        return Interpreter.#inspectPort(term, opts);
 
       default:
         return Interpreter.#inspectUnboxed(term);
@@ -1970,9 +1970,8 @@ export default class Interpreter {
 
   static #areIdentifiersEqual(identifier1, identifier2) {
     return (
-      $.#areIntegerArraysEqual(identifier1.segments, identifier2.segments) &&
-      identifier1.origin === identifier2.origin &&
-      identifier1.node === identifier2.node
+      identifier1.node === identifier2.node &&
+      $.#areIntegerArraysEqual(identifier1.segments, identifier2.segments)
     );
   }
 
@@ -2549,29 +2548,30 @@ export default class Interpreter {
     return isNegativeZero1 ? -1 : 1;
   }
 
-  // Segments compare from the last to the first, then the node name and the
-  // origin decide, so pids compare as 0 only when all of them match.
+  // As on the BEAM: the serial, then the id, then the node name, then the
+  // creation. Segments hold [id, serial, creation].
   static #comparePids(pid1, pid2) {
+    const [id1, serial1, creation1] = pid1.segments;
+    const [id2, serial2, creation2] = pid2.segments;
+
     return (
-      Interpreter.#compareIntegerArraysFromLast(pid1.segments, pid2.segments) ||
+      Interpreter.#compareNumberValues(serial1, serial2) ||
+      Interpreter.#compareNumberValues(id1, id2) ||
       StringOrder.compare(pid1.node, pid2.node) ||
-      StringOrder.compare(pid1.origin, pid2.origin)
+      Interpreter.#compareNumberValues(creation1, creation2)
     );
   }
 
-  // The node name decides first, then the segments from the last to the first:
-  // a decoded port holds [id, creation], which gives the BEAM's creation, id
-  // order, and a port the server sent holds the printed [0, id], which gives id
-  // order. The origin decides last, so ports compare as 0 only when all of
-  // them match.
+  // As on the BEAM: the node name, then the creation, then the id. Segments
+  // hold [id, creation].
   static #comparePorts(port1, port2) {
+    const [id1, creation1] = port1.segments;
+    const [id2, creation2] = port2.segments;
+
     return (
       StringOrder.compare(port1.node, port2.node) ||
-      Interpreter.#compareIntegerArraysFromLast(
-        port1.segments,
-        port2.segments,
-      ) ||
-      StringOrder.compare(port1.origin, port2.origin)
+      Interpreter.#compareNumberValues(creation1, creation2) ||
+      Interpreter.#compareNumberValues(id1, id2)
     );
   }
 
@@ -3003,6 +3003,28 @@ export default class Interpreter {
   }
 
   // Deps: [:maps.get/2]
+  static #inspectPid(term, _opts) {
+    const [id, serial, creation] = term.segments;
+
+    const localIncarnationId = NodeTable.getLocalIncarnationId(
+      term.node,
+      creation,
+    );
+
+    return `#PID<${localIncarnationId}.${id}.${serial}>`;
+  }
+
+  static #inspectPort(term, _opts) {
+    const [id, creation] = term.segments;
+
+    const localIncarnationId = NodeTable.getLocalIncarnationId(
+      term.node,
+      creation,
+    );
+
+    return `#Port<${localIncarnationId}.${id}>`;
+  }
+
   static #inspectRange(term, opts) {
     const first = Erlang_Maps["get/2"](Type.atom("first"), term);
     const last = Erlang_Maps["get/2"](Type.atom("last"), term);

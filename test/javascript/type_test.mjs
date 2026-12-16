@@ -660,67 +660,43 @@ describe("Type", () => {
     });
 
     it("encodes boxed pid value as map key", () => {
-      const pid = Type.pid("my_node@my_host", [0, 11, 222], "server");
+      const pid = Type.pid("my_node@my_host", [11, 222, 3]);
       const result = Type.encodeMapKey(pid);
 
-      assert.equal(result, "pid(server,0.11.222,my_node@my_host)");
+      assert.equal(result, "pid(11.222.3,my_node@my_host)");
     });
 
-    it("encodes boxed pid values that differ in a segment, the node or the origin as different map keys", () => {
-      const pid = Type.pid("my_node@my_host", [0, 11, 222], "server");
-      const pidOtherSegment = Type.pid(
-        "my_node@my_host",
-        [0, 11, 223],
-        "server",
-      );
-      const pidOtherNode = Type.pid(
-        "other_node@my_host",
-        [0, 11, 222],
-        "server",
-      );
-      const pidOtherOrigin = Type.pid(
-        "my_node@my_host",
-        [0, 11, 222],
-        "client",
-      );
+    it("encodes boxed pid values that differ in a segment or the node as different map keys", () => {
+      const pid = Type.pid("my_node@my_host", [11, 222, 3]);
+      const pidOtherSegment = Type.pid("my_node@my_host", [11, 222, 4]);
+      const pidOtherNode = Type.pid("other_node@my_host", [11, 222, 3]);
 
-      assert.equal(
-        Type.encodeMapKey(pid),
-        "pid(server,0.11.222,my_node@my_host)",
-      );
+      assert.equal(Type.encodeMapKey(pid), "pid(11.222.3,my_node@my_host)");
 
       assert.equal(
         Type.encodeMapKey(pidOtherSegment),
-        "pid(server,0.11.223,my_node@my_host)",
+        "pid(11.222.4,my_node@my_host)",
       );
 
       assert.equal(
         Type.encodeMapKey(pidOtherNode),
-        "pid(server,0.11.222,other_node@my_host)",
-      );
-
-      assert.equal(
-        Type.encodeMapKey(pidOtherOrigin),
-        "pid(client,0.11.222,my_node@my_host)",
+        "pid(11.222.3,other_node@my_host)",
       );
     });
 
     it("encodes boxed port value as map key", () => {
-      const port = Type.port("my_node@my_host", [0, 11], "server");
+      const port = Type.port("my_node@my_host", [11, 3]);
       const result = Type.encodeMapKey(port);
 
-      assert.equal(result, "port(server,0.11,my_node@my_host)");
+      assert.equal(result, "port(11.3,my_node@my_host)");
     });
 
     it("encodes a boxed pid and a boxed port with the same fields as different map keys", () => {
-      const pid = Type.pid("my_node@my_host", [0, 11], "server");
-      const port = Type.port("my_node@my_host", [0, 11], "server");
+      const pid = Type.pid("my_node@my_host", [11, 3]);
+      const port = Type.port("my_node@my_host", [11, 3]);
 
-      assert.equal(Type.encodeMapKey(pid), "pid(server,0.11,my_node@my_host)");
-      assert.equal(
-        Type.encodeMapKey(port),
-        "port(server,0.11,my_node@my_host)",
-      );
+      assert.equal(Type.encodeMapKey(pid), "pid(11.3,my_node@my_host)");
+      assert.equal(Type.encodeMapKey(port), "port(11.3,my_node@my_host)");
     });
 
     it("reference type", () => {
@@ -1672,8 +1648,8 @@ describe("Type", () => {
     });
 
     it("keeps different pid keys apart", () => {
-      const pid1 = Type.pid("my_node@my_host", [0, 11, 222], "server");
-      const pid2 = Type.pid("my_node@my_host", [0, 11, 223], "server");
+      const pid1 = Type.pid("my_node@my_host", [11, 222, 3]);
+      const pid2 = Type.pid("my_node@my_host", [11, 222, 4]);
 
       const inputData = [
         [pid1, Type.integer(1)],
@@ -1681,8 +1657,8 @@ describe("Type", () => {
       ];
 
       const expectedData = {
-        "pid(server,0.11.222,my_node@my_host)": [pid1, Type.integer(1)],
-        "pid(server,0.11.223,my_node@my_host)": [pid2, Type.integer(2)],
+        "pid(11.222.3,my_node@my_host)": [pid1, Type.integer(1)],
+        "pid(11.222.4,my_node@my_host)": [pid2, Type.integer(2)],
       };
 
       const expected = {type: "map", data: expectedData};
@@ -1788,26 +1764,24 @@ describe("Type", () => {
   });
 
   it("pid()", () => {
-    const result = Type.pid("my_node@my_host", [0, 11, 222], "client");
+    const result = Type.pid("my_node@my_host", [11, 222, 3]);
 
     const expected = {
       type: "pid",
       node: "my_node@my_host",
-      origin: "client",
-      segments: [0, 11, 222],
+      segments: [11, 222, 3],
     };
 
     assert.deepStrictEqual(result, expected);
   });
 
   it("port()", () => {
-    const result = Type.port("nonode@nohost", [0, 11], "client");
+    const result = Type.port("nonode@nohost", [11, 3]);
 
     const expected = {
       type: "port",
       node: "nonode@nohost",
-      segments: [0, 11],
-      origin: "client",
+      segments: [11, 3],
     };
 
     assert.deepStrictEqual(result, expected);
@@ -1875,7 +1849,7 @@ describe("Type", () => {
       Type.integer(1),
     ]);
 
-    const owner = Type.pid("client", [0, 0, 1], "client");
+    const owner = Type.pid(NodeTable.CLIENT_NODE, [1, 0, 0]);
     const ref = Type.reference(NodeTable.CLIENT_NODE, 0, [3, 2, 1]);
 
     it("without pid (defaults to nil)", () => {
@@ -1894,7 +1868,7 @@ describe("Type", () => {
     });
 
     it("with pid", () => {
-      const pid = Type.pid("client", [0, 0, 2], "client");
+      const pid = Type.pid("client", [0, 0, 2]);
       const result = Type.taskStruct(mfa, owner, ref, pid);
 
       assert.deepStrictEqual(

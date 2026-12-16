@@ -19,7 +19,7 @@ export default class ERTS {
   static #initPid = null;
   static get INIT_PID() {
     if (!$.#initPid) {
-      $.#initPid = Type.pid(NodeTable.CLIENT_NODE, [0, 0, 0], "client");
+      $.#initPid = Type.pid(NodeTable.CLIENT_NODE, [0, 0, 0]);
     }
     return $.#initPid;
   }
