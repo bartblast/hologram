@@ -1853,12 +1853,6 @@ export default class Interpreter {
     throw error;
   }
 
-  // TODO: delete once every raise site builds a field-bearing struct instead
-  // of an eager message.
-  static raiseFunctionClauseErrorMsg(message) {
-    Interpreter.raiseError("FunctionClauseError", message);
-  }
-
   static raiseMatchError(term) {
     Interpreter.#raiseFieldBearingError("MatchError", [
       [Type.atom("term"), term],

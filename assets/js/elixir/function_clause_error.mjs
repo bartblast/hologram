@@ -88,13 +88,6 @@ const Elixir_FunctionClauseError = {
 
   // Deps: [Exception.format_mfa/3]
   "message/1": (struct) => {
-    // TODO: drop once no raise site builds an eager message.
-    const message = Type.mapGet(struct, Type.atom("message"));
-
-    if (message !== undefined) {
-      return message;
-    }
-
     const functionTerm = Type.mapGet(struct, Type.atom("function"));
 
     if (Type.isNil(functionTerm)) {

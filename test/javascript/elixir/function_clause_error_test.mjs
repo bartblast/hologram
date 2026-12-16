@@ -198,12 +198,6 @@ describe("Elixir_FunctionClauseError", () => {
   });
 
   describe("message/1", () => {
-    it("returns the eager message when the struct carries one", () => {
-      const struct = Type.errorStruct("FunctionClauseError", "my message");
-
-      assert.equal(message(struct), "my message");
-    });
-
     it("names no function when the struct has none", () => {
       const struct = Type.struct("FunctionClauseError", [
         [Type.atom("__exception__"), Type.boolean(true)],

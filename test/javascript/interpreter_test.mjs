@@ -16251,14 +16251,6 @@ describe("Interpreter", () => {
     });
   });
 
-  it("raiseFunctionClauseErrorMsg()", () => {
-    assertBoxedError(
-      () => Interpreter.raiseFunctionClauseErrorMsg("my_message"),
-      "FunctionClauseError",
-      "my_message",
-    );
-  });
-
   it("raiseMatchError()", () => {
     const term = Type.atom("abc");
 
