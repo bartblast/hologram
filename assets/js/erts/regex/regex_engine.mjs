@@ -143,9 +143,8 @@ export default class RegexEngine {
   }
 
   // Compiles a PCRE2 pattern from a JS string, converting error positions
-  // from UTF-16 indices to UTF-8 byte offsets. PCRE2 reports some errors at
-  // a position past the end of the pattern, and each unit past the end counts
-  // as one byte.
+  // from UTF-16 indices to UTF-8 byte offsets. Each unit of a position past
+  // the end of the pattern counts as one byte.
   static compileText(text, opts) {
     const compiled = $.compile(text, opts);
 

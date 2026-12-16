@@ -160,9 +160,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:error, {~c"missing closing parenthesis", 3}}
     end
 
-    test "returns error position past the end of the pattern as byte offset in unicode mode" do
+    test "returns error position at the end of the pattern as byte offset in unicode mode" do
       assert :re.compile("é\\x{9", [:unicode]) ==
-               {:error, {~c"non-hex character in \\x{} (closing brace missing?)", 7}}
+               {:error, {~c"non-hex character in \\x{} (closing brace missing?)", 6}}
     end
 
     test "returns a UTF-8 error tuple for invalid UTF-8 binary in unicode mode" do

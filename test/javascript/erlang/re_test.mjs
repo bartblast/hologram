@@ -335,7 +335,7 @@ describe("Erlang_Re", () => {
       assertCompileErrorTuple(result, "missing closing parenthesis", 3);
     });
 
-    it("returns error position past the end of the pattern as byte offset in unicode mode", () => {
+    it("returns error position at the end of the pattern as byte offset in unicode mode", () => {
       const result = compileWithOpts(Type.bitstring("é\\x{9"), [
         Type.atom("unicode"),
       ]);
@@ -343,7 +343,7 @@ describe("Erlang_Re", () => {
       assertCompileErrorTuple(
         result,
         "non-hex character in \\x{} (closing brace missing?)",
-        7,
+        6,
       );
     });
 
