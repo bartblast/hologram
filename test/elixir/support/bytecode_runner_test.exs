@@ -324,6 +324,19 @@ defmodule Hologram.Test.BytecodeRunnerTest do
            ]
   end
 
+  test "function_exported/3 reports a stubbed import the client lacks as absent", %{
+    tmp_dir: tmp_dir
+  } do
+    source = """
+    -module(bytecode_runner_test_exported).
+    -export([usort/1, exported/0]).
+    usort(X) -> lists:usort(X).
+    exported() -> erlang:function_exported(lists, usort, 1).
+    """
+
+    assert run_js(compile_erlang(source), [{:exported, []}], tmp_dir) == [{:ok, false}]
+  end
+
   # lists has no local call to a C function without a client port, so a handcrafted lists module
   # makes one, to lists:keysearch/3.
   test "an import on the code path gives missing without being loaded", %{tmp_dir: tmp_dir} do

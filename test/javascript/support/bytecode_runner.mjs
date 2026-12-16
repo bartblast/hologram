@@ -88,8 +88,11 @@ export class MissingFunction extends Error {
 // function the client lacks raises undef rather than ReferenceError, then puts a stub throwing
 // MissingFunction in place of each [module, function, arity] import the module global lacks.
 // Checked with `in`, since reading a missing function from a module proxy raises
-// UndefinedFunctionError. A stub is exported, so apply/3 reaches it too.
+// UndefinedFunctionError. A stub is exported, so apply/3 reaches it too, but function_exported/3
+// reports it as absent, as on a client without the function.
 export function installMissingImportStubs(modules, stubbedImports) {
+  const stubbedKeys = new Set();
+
   for (const module of modules) {
     Interpreter.maybeInitModuleProxy(
       module,
@@ -108,8 +111,34 @@ export function installMissingImportStubs(modules, stubbedImports) {
       };
 
       moduleGlobal.__exports__?.add(key);
+      stubbedKeys.add(`${module}:${key}`);
     }
   }
+
+  if (stubbedKeys.size > 0) {
+    hideStubsFromFunctionExported(stubbedKeys);
+  }
+}
+
+function hideStubsFromFunctionExported(stubbedKeys) {
+  const erlang = globalThis[Interpreter.moduleJsName("erlang")];
+  const functionExported = erlang["function_exported/3"];
+
+  erlang["function_exported/3"] = (module, functionName, arity) => {
+    if (
+      Type.isAtom(module) &&
+      Type.isAtom(functionName) &&
+      Type.isInteger(arity)
+    ) {
+      const key = `${Type.atomToString(module)}:${Type.atomToString(functionName)}/${Type.integerToBigInt(arity)}`;
+
+      if (stubbedKeys.has(key)) {
+        return Type.boolean(false);
+      }
+    }
+
+    return functionExported(module, functionName, arity);
+  };
 }
 
 function callResult(moduleProxy, name, args) {
