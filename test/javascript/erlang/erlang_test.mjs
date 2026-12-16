@@ -2422,8 +2422,8 @@ describe("Erlang", () => {
       });
 
       // The BEAM keeps the caller at the call's line, as its frame stands
-      // there. The x86 BEAM keeps the frame the caller returns to as well,
-      // and Hologram follows it.
+      // there. The BEAM's interpreter keeps the frame the caller returns to
+      // as well, and Hologram follows it.
       it("keeps the frame the caller returns to when a tail call hid the caller", () => {
         const fun = syncFunFixture(["a", "b"], (_context) => Type.atom("ok"));
 

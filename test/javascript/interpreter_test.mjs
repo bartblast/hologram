@@ -2555,7 +2555,8 @@ describe("Interpreter", () => {
       );
     });
 
-    // The x86 BEAM keeps the frame the caller returns to as well, and Hologram follows it.
+    // The BEAM's interpreter keeps the frame the caller returns to as well, and Hologram
+    // follows it.
     it("keeps the caller's frame and the one it returns to when the call fails", () => {
       CallStack.push(buildFrame("my_outermost_fun"));
       CallStack.push(buildFrame("my_outer_fun"));

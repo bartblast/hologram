@@ -482,8 +482,8 @@ export default class Interpreter {
   // Calls the fun in bytecode-compiled code's tail fun call, made of call_fun or call_fun2
   // followed by deallocate and return, which the BEAM drops the caller's frame on. The fun runs
   // with that frame hidden. When the fun can't take the args, the BEAM instead keeps that frame,
-  // at the call's line. The x86 JIT also keeps the frame below it, the one the caller returns
-  // to, while the ARM JIT drops it. Hologram follows x86.
+  // at the call's line, and the BEAM's interpreter also keeps the frame below it, the one the
+  // caller returns to. Hologram follows the interpreter, which the ARM JIT differs from here.
   static callFunLast(fun, argsArray) {
     if (!Interpreter.#canCallFun(fun, argsArray)) {
       Interpreter.raiseFunCallError(fun, argsArray);
