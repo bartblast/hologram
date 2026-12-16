@@ -219,16 +219,12 @@ defmodule HologramFeatureTests.TypesTest do
                       end
     end
 
+    # The browser numbers the server's node 1, as it does for references.
     feature "server origin", %{session: session} do
-      expected =
-        "0.11.222"
-        |> pid()
-        |> inspect()
-
       session
       |> visit(TypesPage)
       |> click(css("button[id='pid (server origin)']"))
-      |> assert_text(css("#result"), expected)
+      |> assert_text(css("#result"), "#PID<1.11.222>")
     end
   end
 
