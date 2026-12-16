@@ -17,6 +17,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
     [
       :bs_create_bin,
       {:test, :bs_get_binary2},
+      {:test, :bs_get_float2},
       {:test, :bs_get_integer2},
       :bs_get_position,
       :bs_get_tail,
@@ -135,6 +136,23 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
        "const v = n < 0 ? null : Bitstring.matchIntegerChecked(#{match_context}, n, " <>
        "#{:signed in flag_list}, #{little?(flags)}); if (v === null) #{jump} #{dst} = v;}",
      new_context}
+  end
+
+  # A float of 0 bits matches and gives 0.0. One of 16, 32 or 64 bits matches unless it is an
+  # infinity or NaN, and any other size fails.
+  def encode(
+        {:test, :bs_get_float2, {:f, label}, _live, [match_context, size, unit, flags], dst},
+        context
+      )
+      when label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {size, size_context} = Context.operand(match_context_context, size)
+    {dst, dst_context} = Context.operand(size_context, dst)
+    {jump, new_context} = Context.jump(dst_context, label)
+
+    {"{const n = Bitstring.matchSize(#{match_context}, #{size}, #{unit}); " <>
+       "const v = n < 0 ? null : Bitstring.matchFloat(#{match_context}, n, #{little?(flags)}); " <>
+       "if (v === null) #{jump} #{dst} = v;}", new_context}
   end
 
   # Size all takes the rest, and fails unless its bit count is a multiple of the unit.

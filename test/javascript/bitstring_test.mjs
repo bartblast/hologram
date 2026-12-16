@@ -7030,6 +7030,142 @@ describe("Bitstring", () => {
     });
   });
 
+  describe("matchFloat()", () => {
+    const data = Bitstring.fromBytes([
+      0x3f, 0xf8, 0, 0, 0, 0, 0, 0, 0xc0, 0x10, 0, 0, 0x3e, 0, 0x07,
+    ]);
+
+    const nonFinite = [
+      ["16-bit infinity", [0x7c, 0x00]],
+      ["16-bit -infinity", [0xfc, 0x00]],
+      ["16-bit NaN", [0x7c, 0x01]],
+      ["32-bit infinity", [0x7f, 0x80, 0, 0]],
+      ["32-bit -infinity", [0xff, 0x80, 0, 0]],
+      ["32-bit NaN", [0x7f, 0xc0, 0, 0]],
+      ["64-bit infinity", [0x7f, 0xf0, 0, 0, 0, 0, 0, 0]],
+      ["64-bit -infinity", [0xff, 0xf0, 0, 0, 0, 0, 0, 0]],
+      ["64-bit NaN", [0x7f, 0xf8, 0, 0, 0, 0, 0, 0]],
+    ];
+
+    it("0 bits", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 5;
+
+      const result = Bitstring.matchFloat(context, 0, false);
+
+      assert.deepStrictEqual(result, Type.float(0));
+      assert.strictEqual(context.offset, 5);
+    });
+
+    it("16 bits, big-endian", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 96;
+
+      const result = Bitstring.matchFloat(context, 16, false);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+      assert.strictEqual(context.offset, 112);
+    });
+
+    it("16 bits, little-endian", () => {
+      const context = Bitstring.startMatch(Bitstring.fromBytes([0x00, 0x3e]));
+
+      const result = Bitstring.matchFloat(context, 16, true);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("32 bits, big-endian", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 64;
+
+      const result = Bitstring.matchFloat(context, 32, false);
+
+      assert.deepStrictEqual(result, Type.float(-2.25));
+      assert.strictEqual(context.offset, 96);
+    });
+
+    it("32 bits, little-endian", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0, 0, 0x10, 0xc0]),
+      );
+
+      const result = Bitstring.matchFloat(context, 32, true);
+
+      assert.deepStrictEqual(result, Type.float(-2.25));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("64 bits, big-endian", () => {
+      const context = Bitstring.startMatch(data);
+
+      const result = Bitstring.matchFloat(context, 64, false);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+      assert.strictEqual(context.offset, 64);
+    });
+
+    it("64 bits, little-endian", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0, 0, 0, 0, 0, 0, 0xf8, 0x3f]),
+      );
+
+      const result = Bitstring.matchFloat(context, 64, true);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+      assert.strictEqual(context.offset, 64);
+    });
+
+    it("unaligned", () => {
+      // 1.5 as a 64-bit float, after 3 zero bits.
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x07, 0xff, 0, 0, 0, 0, 0, 0, 0]),
+      );
+
+      context.offset = 3;
+
+      const result = Bitstring.matchFloat(context, 64, false);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+      assert.strictEqual(context.offset, 67);
+    });
+
+    it("8 bits", () => {
+      const context = Bitstring.startMatch(data);
+
+      assert.isNull(Bitstring.matchFloat(context, 8, false));
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("24 bits", () => {
+      const context = Bitstring.startMatch(data);
+
+      assert.isNull(Bitstring.matchFloat(context, 24, false));
+      assert.strictEqual(context.offset, 0);
+    });
+
+    for (const [name, bytes] of nonFinite) {
+      it(`${name}, big-endian`, () => {
+        const context = Bitstring.startMatch(
+          Bitstring.fromBytes([...bytes, 7]),
+        );
+
+        assert.isNull(Bitstring.matchFloat(context, bytes.length * 8, false));
+        assert.strictEqual(context.offset, 0);
+      });
+
+      it(`${name}, little-endian`, () => {
+        const context = Bitstring.startMatch(
+          Bitstring.fromBytes([...bytes].reverse()),
+        );
+
+        assert.isNull(Bitstring.matchFloat(context, bytes.length * 8, true));
+        assert.strictEqual(context.offset, 0);
+      });
+    }
+  });
+
   describe("matchInteger()", () => {
     const data = Bitstring.fromBytes([
       0xa5, 0x3c, 0xf0, 0x0f, 0x81, 0x7e, 0xc3, 0x5a, 0x99, 0x66, 0xff, 0x01,
@@ -8655,6 +8791,51 @@ describe("Bitstring", () => {
       });
 
       describe("16-bit", () => {
+        it("infinity, positive", () => {
+          const bitstring = {
+            type: "bitstring",
+            text: null,
+            bytes: new Uint8Array([124, 0]),
+            leftoverBitCount: 0,
+            hex: null,
+          };
+
+          const result = Bitstring.toFloat(bitstring, "big");
+          const expected = Type.float(Infinity);
+
+          assert.deepStrictEqual(result, expected);
+        });
+
+        it("infinity, negative", () => {
+          const bitstring = {
+            type: "bitstring",
+            text: null,
+            bytes: new Uint8Array([252, 0]),
+            leftoverBitCount: 0,
+            hex: null,
+          };
+
+          const result = Bitstring.toFloat(bitstring, "big");
+          const expected = Type.float(-Infinity);
+
+          assert.deepStrictEqual(result, expected);
+        });
+
+        it("NaN", () => {
+          const bitstring = {
+            type: "bitstring",
+            text: null,
+            bytes: new Uint8Array([126, 0]),
+            leftoverBitCount: 0,
+            hex: null,
+          };
+
+          const result = Bitstring.toFloat(bitstring, "big");
+          const expected = Type.float(NaN);
+
+          assert.deepStrictEqual(result, expected);
+        });
+
         it("non-zero, normalized number", () => {
           const bitstring = {
             type: "bitstring",
@@ -8813,6 +8994,51 @@ describe("Bitstring", () => {
       });
 
       describe("16-bit", () => {
+        it("infinity, positive", () => {
+          const bitstring = {
+            type: "bitstring",
+            text: null,
+            bytes: new Uint8Array([0, 124]),
+            leftoverBitCount: 0,
+            hex: null,
+          };
+
+          const result = Bitstring.toFloat(bitstring, "little");
+          const expected = Type.float(Infinity);
+
+          assert.deepStrictEqual(result, expected);
+        });
+
+        it("infinity, negative", () => {
+          const bitstring = {
+            type: "bitstring",
+            text: null,
+            bytes: new Uint8Array([0, 252]),
+            leftoverBitCount: 0,
+            hex: null,
+          };
+
+          const result = Bitstring.toFloat(bitstring, "little");
+          const expected = Type.float(-Infinity);
+
+          assert.deepStrictEqual(result, expected);
+        });
+
+        it("NaN", () => {
+          const bitstring = {
+            type: "bitstring",
+            text: null,
+            bytes: new Uint8Array([0, 126]),
+            leftoverBitCount: 0,
+            hex: null,
+          };
+
+          const result = Bitstring.toFloat(bitstring, "little");
+          const expected = Type.float(NaN);
+
+          assert.deepStrictEqual(result, expected);
+        });
+
         it("non-zero, normalized number", () => {
           const bitstring = {
             type: "bitstring",

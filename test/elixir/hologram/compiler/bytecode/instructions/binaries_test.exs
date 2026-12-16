@@ -46,6 +46,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
     assert Enum.all?(keys, &(&1 in used)), "#{inspect(keys)} not all in #{inspect(used)}"
   end
 
+  defp reverse_bytes(binary) do
+    binary
+    |> :binary.bin_to_list()
+    |> Enum.reverse()
+    |> :binary.list_to_bin()
+  end
+
   defp assert_segment_types(binary, types) do
     used =
       for function <- BeamFile.read(binary).functions,
@@ -417,6 +424,41 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
                  "x0 = v;}\n"
     end
 
+    test "bs_get_float2 with a register size and a literal size and the little flag" do
+      js =
+        compile(
+          [
+            {:test, :bs_get_float2, {:f, 3}, 2,
+             [{:tr, {:x, 1}, :any}, {:x, 0}, 1, {:field_flags, []}], {:x, 2}},
+            {:test, :bs_get_float2, {:f, 3}, 2,
+             [{:x, 1}, {:integer, 64}, 1, {:field_flags, [:little]}], {:x, 2}}
+          ],
+          2
+        )
+
+      assert js =~ "\nconst c0 = Type.integer(64n);\n"
+
+      assert js =~
+               "\n{const n = Bitstring.matchSize(x1, x0, 1); " <>
+                 "const v = n < 0 ? null : Bitstring.matchFloat(x1, n, false); " <>
+                 "if (v === null) {label = 3; continue body;} x2 = v;}\n" <>
+                 "{const n = Bitstring.matchSize(x1, c0, 1); " <>
+                 "const v = n < 0 ? null : Bitstring.matchFloat(x1, n, true); " <>
+                 "if (v === null) {label = 3; continue body;} x2 = v;}\n"
+    end
+
+    test "bs_get_float2 failing to the func_info label with Dst in the size register" do
+      body = [
+        {:test, :bs_get_float2, {:f, 1}, 2, [{:x, 1}, {:x, 0}, 1, {:field_flags, []}], {:x, 0}}
+      ]
+
+      assert compile(body, 2) =~
+               "\n{const n = Bitstring.matchSize(x1, x0, 1); " <>
+                 "const v = n < 0 ? null : Bitstring.matchFloat(x1, n, false); " <>
+                 ~s/if (v === null) return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null); / <>
+                 "x0 = v;}\n"
+    end
+
     test "bs_get_binary2 with a register size and a literal size" do
       js =
         compile(
@@ -504,6 +546,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       for instruction <- [
             {:test, :bs_get_integer2, {:f, 0}, 2, [{:x, 1}, {:x, 0}, 1, flags], {:x, 2}},
             {:test, :bs_get_binary2, {:f, 0}, 2, [{:x, 1}, {:x, 0}, 8, flags], {:x, 2}},
+            {:test, :bs_get_float2, {:f, 0}, 2, [{:x, 1}, {:x, 0}, 1, flags], {:x, 2}},
             {:test, :bs_get_binary2, {:f, 0}, 2, [{:x, 1}, {:atom, :all}, 8, flags], {:x, 2}},
             {:test, :bs_skip_bits2, {:f, 0}, [{:x, 1}, {:x, 0}, 1, flags]},
             {:test, :bs_skip_bits2, {:f, 0}, [{:x, 1}, {:atom, :all}, 1, flags]}
@@ -962,6 +1005,92 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
             {:ul, [n, <<0::3, 0xFB, -1::size(n - 8), 1::2>>]},
             {:ul, [n, <<0::3, 0::size(n - 1), 1::1>>]}
           ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    # A float of 0 bits gives 0.0, one of 16, 32 or 64 bits matches unless it is an infinity or
+    # NaN, and any other size fails. v's miss rebuilds x0 and jumps to function_clause, g's jumps
+    # there straight, and both must leave the argument registers as they were.
+    test "float matches", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_get_float).
+      -export([f/2, l/2, u/2, x64/1, x5/1, s/1, v/1, wv/1, g/1, wg/1]).
+      f(N, B) -> case B of <<X:N/float, R/bits>> -> {X, R}; _ -> no end.
+      l(N, B) -> case B of <<X:N/float-little, R/bits>> -> {X, R}; _ -> no end.
+      u(N, B) -> case B of <<_:3, X:N/float, R/bits>> -> {X, R}; _ -> no end.
+      x64(B) -> case B of <<X:64/float>> -> X; _ -> no end.
+      x5(B) -> case B of <<X:5/float, _/bits>> -> X; _ -> no end.
+      s(B) -> case B of <<_:32/float, R/bits>> -> R; _ -> no end.
+      v(<<X:32/float, R/bits>>) -> {X, R}.
+      wv(B) -> try v(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      g([<<X:32/float, R/bits>> | _]) -> {X, R}.
+      wg(B) -> try g(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [{:test, :bs_get_float2}])
+
+      data = <<1.5::float-64, 7, 2::3>>
+      half = <<0x3E, 0x00>>
+
+      # Infinity, -infinity and NaN, plus a 16-bit NaN with only the lowest fraction bit set.
+      special = [
+        <<0x7C00::16>>,
+        <<0xFC00::16>>,
+        <<0x7E00::16>>,
+        <<0x7C01::16>>,
+        <<0x7F800000::32>>,
+        <<0xFF800000::32>>,
+        <<0x7FC00000::32>>,
+        <<0x7FF0000000000000::64>>,
+        <<0xFFF0000000000000::64>>,
+        <<0x7FF8000000000000::64>>
+      ]
+
+      calls =
+        [
+          {:f, [0, data]},
+          {:f, [0, <<>>]},
+          {:f, [16, half]},
+          {:f, [16, <<0x80, 0, 1>>]},
+          {:f, [32, <<-2.25::float-32, 1::3>>]},
+          {:f, [64, data]},
+          {:f, [8, data]},
+          {:f, [24, data]},
+          {:f, [-1, data]},
+          {:f, [:a, data]},
+          {:f, [128, data]},
+          {:f, [64, :a]},
+          {:l, [16, <<0x00, 0x3E>>]},
+          {:l, [32, <<-2.25::float-little-32>>]},
+          {:l, [64, <<1.5::float-little-64, 3>>]},
+          {:u, [16, <<0::3, half::bits, 5::5>>]},
+          {:u, [32, <<0::3, -2.25::float-32, 1::1>>]},
+          {:u, [64, <<0::3, data::bits>>]},
+          {:x64, [<<1.5::float-64>>]},
+          {:x64, [data]},
+          {:x64, [<<0x7FF0000000000000::64>>]},
+          {:x5, [data]},
+          {:s, [<<-2.25::float-32, 1::2>>]},
+          {:s, [<<0x7F800000::32, 1::2>>]},
+          {:s, [<<0x7FC00000::32>>]},
+          {:v, [<<-2.25::float-32, 1::2>>]},
+          {:wv, [<<0x7F800000::32, 1::2>>]},
+          {:wv, [<<1, 2>>]},
+          {:g, [[<<-2.25::float-32, 1::2>>]]},
+          {:wg, [[<<0x7FC00000::32>>, :a]]},
+          {:wg, [[<<1>>]]}
+        ] ++
+          for(
+            bits <- special,
+            {name, bin} <- [
+              f: bits,
+              l: reverse_bytes(bits),
+              u: <<0::3, bits::bits>>
+            ],
+            do: {name, [bit_size(bits), <<bin::bits, 9>>]}
+          )
 
       assert_runs_like_beam(source, calls, tmp_dir)
     end

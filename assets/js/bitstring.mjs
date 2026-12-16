@@ -840,6 +840,31 @@ export default class Bitstring {
     return $.#readUnsignedBits(context.bytes, offset, bitCount) === value;
   }
 
+  // Reads the next bitCount bits of a match context as a float term and moves past them. 0 bits
+  // give 0.0 and leave the position. Any size but 0, 16, 32 or 64 bits, or an infinity or NaN,
+  // gives null and leaves the position, as the BEAM's float match fails on them. The caller has
+  // already checked that the bits are there.
+  static matchFloat(context, bitCount, isLittle) {
+    if (bitCount === 0) {
+      return Type.float(0);
+    }
+
+    if (bitCount !== 16 && bitCount !== 32 && bitCount !== 64) {
+      return null;
+    }
+
+    const chunk = $.takeChunk(context.bitstring, context.offset, bitCount);
+    const value = $.#decodeFloat($.toBytes(chunk), isLittle);
+
+    if (!Number.isFinite(value)) {
+      return null;
+    }
+
+    context.offset += bitCount;
+
+    return Type.float(value);
+  }
+
   // Reads the next bitCount bits of a match context as an integer term and moves past them.
   // Little-endian reads whose size isn't a multiple of 8 take the slow path, which follows the
   // BEAM's rules for the leftover bits.
@@ -1125,30 +1150,7 @@ export default class Bitstring {
   static toFloat(bitstring, endianness) {
     $.maybeSetBytesFromText(bitstring);
 
-    const bytes = bitstring.bytes;
-    const byteCount = bytes.length;
-    const isLittleEndian = endianness === "little";
-
-    let result;
-
-    if (byteCount === 8) {
-      // 64-bit float
-      const buffer = new ArrayBuffer(8);
-      const view = new Uint8Array(buffer);
-      view.set(bytes);
-      result = new DataView(buffer).getFloat64(0, isLittleEndian);
-    } else if (byteCount === 4) {
-      // 32-bit float
-      const buffer = new ArrayBuffer(4);
-      const view = new Uint8Array(buffer);
-      view.set(bytes);
-      result = new DataView(buffer).getFloat32(0, isLittleEndian);
-    } else {
-      // 16-bit float - needs manual conversion as JavaScript doesn't natively support Float16
-      result = $.#decodeFloat16(bytes, isLittleEndian);
-    }
-
-    return Type.float(result);
+    return Type.float($.#decodeFloat(bitstring.bytes, endianness === "little"));
   }
 
   static toInteger(bitstring, signedness, endianness) {
@@ -1707,6 +1709,26 @@ export default class Bitstring {
     };
   }
 
+  // Decodes 8, 4 or 2 bytes as a float, a JS number.
+  static #decodeFloat(bytes, isLittleEndian) {
+    const byteCount = bytes.length;
+
+    if (byteCount === 8) {
+      const buffer = new ArrayBuffer(8);
+      new Uint8Array(buffer).set(bytes);
+      return new DataView(buffer).getFloat64(0, isLittleEndian);
+    }
+
+    if (byteCount === 4) {
+      const buffer = new ArrayBuffer(4);
+      new Uint8Array(buffer).set(bytes);
+      return new DataView(buffer).getFloat32(0, isLittleEndian);
+    }
+
+    // JavaScript has no native 16-bit float, so it is decoded by hand.
+    return $.#decodeFloat16(bytes, isLittleEndian);
+  }
+
   static #decodeFloat16(bytes, isLittleEndian) {
     const byte1 = isLittleEndian ? bytes[1] : bytes[0];
     const byte2 = isLittleEndian ? bytes[0] : bytes[1];
@@ -1716,6 +1738,10 @@ export default class Bitstring {
     const fraction = ((byte1 & 0x03) << 8) | byte2;
 
     // Handle special cases
+    if (exponent === 31) {
+      return fraction === 0 ? sign * Infinity : NaN;
+    }
+
     if (exponent === 0) {
       if (fraction === 0) {
         return sign * 0; // Signed zero
