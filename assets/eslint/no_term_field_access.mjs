@@ -10,6 +10,7 @@
 // Fields whose names are specific to the term storage. Fun, PID, port and reference fields
 // (node, segments, arity, ...) are too generic to report as field accesses.
 const BANNED_FIELDS = new Set([
+  "bitOffset",
   "bytes",
   "cellHead",
   "cellTail",

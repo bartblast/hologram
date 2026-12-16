@@ -320,6 +320,7 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes: resultBytes,
+      bitOffset: 0,
       leftoverBitCount: resultLeftoverBitCount,
       hex: null,
     };
@@ -429,6 +430,7 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes,
+      bitOffset: 0,
       leftoverBitCount,
       hex: null,
     };
@@ -444,6 +446,7 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes: uint8Bytes,
+      bitOffset: 0,
       leftoverBitCount,
       hex: null,
     };
@@ -526,6 +529,7 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes: new Uint8Array(buffer),
+      bitOffset: 0,
       leftoverBitCount: 0,
       hex: null,
     };
@@ -540,6 +544,7 @@ export default class Bitstring {
         type: "bitstring",
         text: String.fromCodePoint(Number(value)),
         bytes: null,
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -569,6 +574,7 @@ export default class Bitstring {
         type: "bitstring",
         text: valueStr,
         bytes: null,
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -587,6 +593,7 @@ export default class Bitstring {
         type: "bitstring",
         text: valueStr,
         bytes: null,
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -601,6 +608,7 @@ export default class Bitstring {
         type: "bitstring",
         text: null,
         bytes: sourceBytes.subarray(0, completeBytes),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -628,6 +636,7 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes,
+      bitOffset: 0,
       leftoverBitCount: leftoverBits,
       hex: null,
     };
@@ -638,6 +647,7 @@ export default class Bitstring {
       type: "bitstring",
       text,
       bytes: null,
+      bitOffset: 0,
       leftoverBitCount: 0,
       hex: null,
     };
@@ -999,6 +1009,7 @@ export default class Bitstring {
           startByteIndex,
           startByteIndex + resultByteCount,
         ),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -1042,6 +1053,7 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes: resultBytes,
+      bitOffset: 0,
       leftoverBitCount: resultLeftoverBits,
       hex: null,
     };
@@ -1609,6 +1621,7 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes: resultBytes,
+      bitOffset: 0,
       leftoverBitCount: 0,
       hex: null,
     };
@@ -1660,6 +1673,7 @@ export default class Bitstring {
         type: "bitstring",
         text: null,
         bytes: bytesArray,
+        bitOffset: 0,
         leftoverBitCount: leftoverBits,
         hex: null,
       };
@@ -1670,6 +1684,7 @@ export default class Bitstring {
         type: "bitstring",
         text: null,
         bytes: bytesArray,
+        bitOffset: 0,
         leftoverBitCount: leftoverBits,
         hex: null,
       };
@@ -1680,6 +1695,7 @@ export default class Bitstring {
         type: "bitstring",
         text: null,
         bytes: bytesArray,
+        bitOffset: 0,
         leftoverBitCount: leftoverBits,
         hex: null,
       };
@@ -1729,6 +1745,7 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes: bytesArray,
+      bitOffset: 0,
       leftoverBitCount: leftoverBits,
       hex: null,
     };
@@ -1766,6 +1783,7 @@ export default class Bitstring {
         type: "bitstring",
         text: null,
         bytes: bytesArray,
+        bitOffset: 0,
         leftoverBitCount: leftoverBits,
         hex: null,
       };
@@ -1799,6 +1817,7 @@ export default class Bitstring {
         type: "bitstring",
         text: null,
         bytes: bytesArray,
+        bitOffset: 0,
         leftoverBitCount: leftoverBits,
         hex: null,
       };
@@ -1862,6 +1881,7 @@ export default class Bitstring {
       type: "bitstring",
       text: null,
       bytes: bytesArray,
+      bitOffset: 0,
       leftoverBitCount: leftoverBits,
       hex: null,
     };
