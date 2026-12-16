@@ -6,6 +6,7 @@ import {
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
+import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -16,6 +17,153 @@ defineRuntimeGlobals();
 // Always update both together.
 
 describe("Erlang_Erts_Internal", () => {
+  describe("binary_to_integer/2", () => {
+    const binaryToInteger = Erlang_Erts_Internal["binary_to_integer/2"];
+    const badarg = Type.atom("badarg");
+
+    const call = (text, base) =>
+      binaryToInteger(Type.bitstring(text), Type.integer(base));
+
+    it("base 10", () => {
+      assert.deepStrictEqual(call("123", 10), Type.integer(123));
+    });
+
+    it("base 2", () => {
+      assert.deepStrictEqual(call("101", 2), Type.integer(5));
+    });
+
+    it("base 8", () => {
+      assert.deepStrictEqual(call("17", 8), Type.integer(15));
+    });
+
+    it("base 16 lower case", () => {
+      assert.deepStrictEqual(call("ff", 16), Type.integer(255));
+    });
+
+    it("base 16 upper case", () => {
+      assert.deepStrictEqual(call("FF", 16), Type.integer(255));
+    });
+
+    it("base 36 mixed case", () => {
+      assert.deepStrictEqual(call("zZ", 36), Type.integer(1295));
+    });
+
+    it("odd base", () => {
+      assert.deepStrictEqual(call("212", 3), Type.integer(23));
+    });
+
+    it("leading plus sign", () => {
+      assert.deepStrictEqual(call("+12", 10), Type.integer(12));
+    });
+
+    it("leading minus sign", () => {
+      assert.deepStrictEqual(call("-12", 10), Type.integer(-12));
+    });
+
+    it("negative zero", () => {
+      assert.deepStrictEqual(call("-0", 10), Type.integer(0));
+    });
+
+    it("leading zeros", () => {
+      assert.deepStrictEqual(call("007", 10), Type.integer(7));
+    });
+
+    // The BEAM returns big for the next four cases, so they have no Elixir consistency test.
+
+    it("30-digit decimal", () => {
+      assert.deepStrictEqual(
+        call("123456789012345678901234567890", 10),
+        Type.integer(123456789012345678901234567890n),
+      );
+    });
+
+    it("big base 16 number", () => {
+      assert.deepStrictEqual(
+        call("f".repeat(18), 16),
+        Type.integer(4722366482869645213695n),
+      );
+    });
+
+    it("big base 36 number", () => {
+      assert.deepStrictEqual(
+        call("z".repeat(16), 36),
+        Type.integer(7958661109946400884391935n),
+      );
+    });
+
+    it("big negative number", () => {
+      assert.deepStrictEqual(
+        call("-576460752303423488", 10),
+        Type.integer(-576460752303423488n),
+      );
+    });
+
+    it("invalid digit for the base", () => {
+      assert.deepStrictEqual(call("12a", 10), badarg);
+    });
+
+    it("empty binary", () => {
+      assert.deepStrictEqual(call("", 10), badarg);
+    });
+
+    it("sign without digits", () => {
+      assert.deepStrictEqual(call("+", 10), badarg);
+    });
+
+    it("space", () => {
+      assert.deepStrictEqual(call(" 1", 10), badarg);
+    });
+
+    it("underscore", () => {
+      assert.deepStrictEqual(call("1_0", 10), badarg);
+    });
+
+    it("0x prefix in base 16", () => {
+      assert.deepStrictEqual(call("0x1", 16), badarg);
+    });
+
+    it("non-ASCII character", () => {
+      assert.deepStrictEqual(call("é", 10), badarg);
+    });
+
+    it("invalid UTF-8 byte", () => {
+      const binary = Bitstring.fromBytes([255]);
+
+      assert.deepStrictEqual(binaryToInteger(binary, Type.integer(36)), badarg);
+    });
+
+    it("not a binary", () => {
+      assert.deepStrictEqual(
+        binaryToInteger(Type.atom("a"), Type.integer(10)),
+        badarg,
+      );
+    });
+
+    it("non-byte bitstring", () => {
+      const bitstring = Type.bitstring([0, 0, 0, 1]);
+
+      assert.deepStrictEqual(
+        binaryToInteger(bitstring, Type.integer(10)),
+        badarg,
+      );
+    });
+
+    it("base 1", () => {
+      assert.deepStrictEqual(call("1", 1), badarg);
+    });
+
+    it("base 37", () => {
+      assert.deepStrictEqual(call("1", 37), badarg);
+    });
+
+    it("float base", () => {
+      assert.deepStrictEqual(
+        binaryToInteger(Type.bitstring("1"), Type.float(2.0)),
+        badarg,
+      );
+    });
+  });
+
   describe("cmp_term/2", () => {
     const cmpTerm = Erlang_Erts_Internal["cmp_term/2"];
 

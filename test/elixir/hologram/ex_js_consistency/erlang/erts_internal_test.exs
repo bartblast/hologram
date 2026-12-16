@@ -9,6 +9,104 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
   @moduletag :consistency
 
+  describe "binary_to_integer/2" do
+    test "base 10" do
+      assert :erts_internal.binary_to_integer("123", 10) == 123
+    end
+
+    test "base 2" do
+      assert :erts_internal.binary_to_integer("101", 2) == 5
+    end
+
+    test "base 8" do
+      assert :erts_internal.binary_to_integer("17", 8) == 15
+    end
+
+    test "base 16 lower case" do
+      assert :erts_internal.binary_to_integer("ff", 16) == 255
+    end
+
+    test "base 16 upper case" do
+      assert :erts_internal.binary_to_integer("FF", 16) == 255
+    end
+
+    test "base 36 mixed case" do
+      assert :erts_internal.binary_to_integer("zZ", 36) == 1295
+    end
+
+    test "odd base" do
+      assert :erts_internal.binary_to_integer("212", 3) == 23
+    end
+
+    test "leading plus sign" do
+      assert :erts_internal.binary_to_integer("+12", 10) == 12
+    end
+
+    test "leading minus sign" do
+      assert :erts_internal.binary_to_integer("-12", 10) == -12
+    end
+
+    test "negative zero" do
+      assert :erts_internal.binary_to_integer("-0", 10) == 0
+    end
+
+    test "leading zeros" do
+      assert :erts_internal.binary_to_integer("007", 10) == 7
+    end
+
+    test "invalid digit for the base" do
+      assert :erts_internal.binary_to_integer("12a", 10) == :badarg
+    end
+
+    test "empty binary" do
+      assert :erts_internal.binary_to_integer("", 10) == :badarg
+    end
+
+    test "sign without digits" do
+      assert :erts_internal.binary_to_integer("+", 10) == :badarg
+    end
+
+    test "space" do
+      assert :erts_internal.binary_to_integer(" 1", 10) == :badarg
+    end
+
+    test "underscore" do
+      assert :erts_internal.binary_to_integer("1_0", 10) == :badarg
+    end
+
+    test "0x prefix in base 16" do
+      assert :erts_internal.binary_to_integer("0x1", 16) == :badarg
+    end
+
+    test "non-ASCII character" do
+      assert :erts_internal.binary_to_integer("é", 10) == :badarg
+    end
+
+    test "invalid UTF-8 byte" do
+      assert :erts_internal.binary_to_integer(<<255>>, 36) == :badarg
+    end
+
+    test "not a binary" do
+      assert :erts_internal.binary_to_integer(:a, 10) == :badarg
+    end
+
+    test "non-byte bitstring" do
+      assert :erts_internal.binary_to_integer(<<1::4>>, 10) == :badarg
+    end
+
+    test "base 1" do
+      assert :erts_internal.binary_to_integer("1", 1) == :badarg
+    end
+
+    test "base 37" do
+      assert :erts_internal.binary_to_integer("1", 37) == :badarg
+    end
+
+    test "float base" do
+      assert :erts_internal.binary_to_integer("1", 2.0) == :badarg
+    end
+  end
+
   describe "cmp_term/2" do
     test "equal terms" do
       assert :erts_internal.cmp_term({1, [:a]}, {1, [:a]}) == 0

@@ -1,5 +1,6 @@
 "use strict";
 
+import Bitstring from "../bitstring.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -8,6 +9,88 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Erts_Internal = {
+  // Start binary_to_integer/2
+  "binary_to_integer/2": (binary, base) => {
+    // Never returns big: the client parses integers of any size exactly.
+    const badarg = Type.atom("badarg");
+
+    if (!Type.isBinary(binary) || !Type.isInteger(base)) {
+      return badarg;
+    }
+
+    const baseValue = Type.integerToBigInt(base);
+
+    if (baseValue < 2n || baseValue > 36n) {
+      return badarg;
+    }
+
+    const baseNum = Number(baseValue);
+    const bytes = Bitstring.toBytes(binary);
+
+    const digitValue = (byte) => {
+      if (byte >= 48 && byte <= 57) {
+        return byte - 48;
+      }
+
+      if (byte >= 97 && byte <= 122) {
+        return byte - 87;
+      }
+
+      if (byte >= 65 && byte <= 90) {
+        return byte - 55;
+      }
+
+      return 36;
+    };
+
+    const isNegative = bytes[0] === 45;
+    const digitsStart = isNegative || bytes[0] === 43 ? 1 : 0;
+
+    if (digitsStart === bytes.length) {
+      return badarg;
+    }
+
+    let digits = "";
+
+    for (let i = digitsStart; i < bytes.length; ++i) {
+      if (digitValue(bytes[i]) >= baseNum) {
+        return badarg;
+      }
+
+      digits += String.fromCharCode(bytes[i]);
+    }
+
+    let value;
+
+    if (baseNum === 10) {
+      value = BigInt(digits);
+    } else if (baseNum === 2 || baseNum === 8 || baseNum === 16) {
+      const prefix = {2: "0b", 8: "0o", 16: "0x"}[baseNum];
+      value = BigInt(prefix + digits);
+    } else {
+      // The largest chunk whose value parseInt() still parses exactly.
+      let chunkLength = 1;
+
+      while (baseNum ** (chunkLength + 1) <= Number.MAX_SAFE_INTEGER) {
+        ++chunkLength;
+      }
+
+      value = 0n;
+
+      for (let i = 0; i < digits.length; i += chunkLength) {
+        const chunk = digits.slice(i, i + chunkLength);
+
+        value =
+          value * baseValue ** BigInt(chunk.length) +
+          BigInt(parseInt(chunk, baseNum));
+      }
+    }
+
+    return Type.integer(isNegative ? -value : value);
+  },
+  // End binary_to_integer/2
+  // Deps: []
+
   // Start cmp_term/2
   "cmp_term/2": (term1, term2) => {
     return Type.integer(Interpreter.compareTermsExactly(term1, term2));
