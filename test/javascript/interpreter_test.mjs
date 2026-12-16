@@ -388,11 +388,13 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(framesAfterAwait, [
           {
             module: "Aaa.Bbb",
+            moduleIsAtom: false,
             function: "-my_fun/0-fun-0-",
             arityOrArgs: 1,
             file: null,
             line: 11,
             errorInfo: null,
+            hidden: false,
           },
         ]);
 
@@ -1896,11 +1898,13 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(framesDuringCall, [
         {
           module: "Aaa.Bbb",
+          moduleIsAtom: false,
           function: null,
           arityOrArgs: 1,
           file: null,
           line: null,
           errorInfo: null,
+          hidden: false,
         },
       ]);
 
@@ -2447,6 +2451,169 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("catchError()", () => {
+    const frame = (functionName, line) => ({
+      module: "my_module",
+      function: functionName,
+      arityOrArgs: 1,
+      file: "my_module.erl",
+      line: line,
+      errorInfo: null,
+    });
+
+    let caller, callee, catcher;
+
+    beforeEach(() => {
+      CallStack.reset();
+
+      caller = frame("caller", 1);
+      catcher = frame("catcher", 2);
+      callee = frame("callee", 3);
+
+      CallStack.push(caller);
+      CallStack.push(catcher);
+      CallStack.push(callee);
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("replaces the live frame of the catching function with a copy", () => {
+      const error = new HologramBoxedError(Type.atom("my_reason"));
+      CallStack.pop();
+
+      Interpreter.catchError(error);
+
+      const [calleeEntry, catcherEntry, callerEntry] = error.stacktrace;
+
+      assert.strictEqual(calleeEntry, callee);
+      assert.strictEqual(callerEntry, caller);
+      assert.notStrictEqual(catcherEntry, catcher);
+      assert.deepStrictEqual(catcherEntry, catcher);
+
+      catcher.line = 9;
+
+      assert.equal(catcherEntry.line, 2);
+    });
+
+    it("leaves the trace as it is when the call stack is empty", () => {
+      const error = new HologramBoxedError(Type.atom("my_reason"));
+      const stacktrace = error.stacktrace;
+
+      CallStack.reset();
+      Interpreter.catchError(error);
+
+      assert.strictEqual(error.stacktrace, stacktrace);
+      assert.deepStrictEqual(error.stacktrace, [callee, catcher, caller]);
+      assert.strictEqual(error.stacktrace[1], catcher);
+    });
+
+    it("leaves a trace that doesn't hold the live frame as it is", () => {
+      const error = new HologramBoxedError(Type.atom("my_reason"));
+      const raisingFrame = {...callee};
+      error.stacktrace = [raisingFrame, caller];
+      CallStack.pop();
+
+      Interpreter.catchError(error);
+
+      assert.deepStrictEqual(error.stacktrace, [raisingFrame, caller]);
+      assert.strictEqual(error.stacktrace[0], raisingFrame);
+      assert.strictEqual(error.stacktrace[1], caller);
+    });
+
+    it("leaves a boxed stacktrace as it is", () => {
+      const error = new HologramBoxedError(Type.atom("my_reason"));
+      const stacktrace = Type.list([CallStack.boxFrame(catcher)]);
+      error.stacktrace = stacktrace;
+      CallStack.pop();
+
+      Interpreter.catchError(error);
+
+      assert.strictEqual(error.stacktrace, stacktrace);
+    });
+
+    it("returns the error", () => {
+      const error = new HologramBoxedError(Type.atom("my_reason"));
+      CallStack.pop();
+
+      assert.strictEqual(Interpreter.catchError(error), error);
+    });
+  });
+
+  describe("catchValue()", () => {
+    const frame = {
+      module: "my_module",
+      function: "my_fun",
+      arityOrArgs: 1,
+      file: "my_module.erl",
+      line: 2,
+      errorInfo: null,
+    };
+
+    beforeEach(() => {
+      CallStack.reset();
+      CallStack.push(frame);
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("throw gives the value", () => {
+      const error = new HologramBoxedError(
+        Type.atom("my_value"),
+        Type.atom("throw"),
+      );
+
+      assert.deepStrictEqual(
+        Interpreter.catchValue(error),
+        Type.atom("my_value"),
+      );
+    });
+
+    it("exit gives {'EXIT', Reason}", () => {
+      const error = new HologramBoxedError(
+        Type.atom("my_reason"),
+        Type.atom("exit"),
+      );
+
+      assert.deepStrictEqual(
+        Interpreter.catchValue(error),
+        Type.tuple([Type.atom("EXIT"), Type.atom("my_reason")]),
+      );
+    });
+
+    it("error gives {'EXIT', {Reason, Stacktrace}}", () => {
+      const error = new HologramBoxedError(Type.atom("my_reason"));
+
+      assert.deepStrictEqual(
+        Interpreter.catchValue(error),
+        Type.tuple([
+          Type.atom("EXIT"),
+          Type.tuple([
+            Type.atom("my_reason"),
+            Type.list([CallStack.boxFrame(frame)]),
+          ]),
+        ]),
+      );
+    });
+
+    it("error with a boxed stacktrace keeps it", () => {
+      const error = new HologramBoxedError(Type.atom("my_reason"));
+      const stacktrace = Type.list([Type.atom("my_frame")]);
+      error.stacktrace = stacktrace;
+
+      assert.deepStrictEqual(
+        Interpreter.catchValue(error),
+        Type.tuple([
+          Type.atom("EXIT"),
+          Type.tuple([Type.atom("my_reason"), stacktrace]),
+        ]),
+      );
+    });
+  });
+
   describe("compareTerms()", () => {
     describe("different types", () => {
       it("first term smaller than second term", () => {
@@ -2465,6 +2632,104 @@ describe("Interpreter", () => {
         );
 
         assert.equal(result, 1);
+      });
+
+      it("function > atom", () => {
+        const result = Interpreter.compareTerms(
+          Type.anonymousFunction(0, [], contextFixture()),
+          Type.atom("abc"),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("function > reference", () => {
+        const result = Interpreter.compareTerms(
+          Type.anonymousFunction(0, [], contextFixture()),
+          Type.reference("my_node@my_host", 1, [3, 2, 1]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("port > function", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [0, 11]),
+          Type.anonymousFunction(0, [], contextFixture()),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("reference > integer", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [3, 2, 1]),
+          Type.integer(123),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("port < pid", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [0, 11]),
+          Type.pid("my_node@my_host", [0, 11, 0]),
+        );
+
+        assert.equal(result, -1);
+      });
+    });
+
+    describe("anonymous function type", () => {
+      it("equal captures", () => {
+        const result = Interpreter.compareTerms(
+          Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
+          Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("the same local function", () => {
+        const fun = Type.anonymousFunction(0, [], contextFixture());
+        const result = Interpreter.compareTerms(fun, fun);
+
+        assert.equal(result, 0);
+      });
+
+      it("raises for different captures", () => {
+        const fun1 = Type.functionCapture(
+          "MyModule",
+          "my_fun_1",
+          2,
+          [],
+          contextFixture(),
+        );
+
+        const fun2 = Type.functionCapture(
+          "MyModule",
+          "my_fun_2",
+          2,
+          [],
+          contextFixture(),
+        );
+
+        assert.throw(
+          () => Interpreter.compareTerms(fun1, fun2),
+          HologramInterpreterError,
+          "Comparing two functions isn't supported yet, got: &MyModule.my_fun_1/2 and &MyModule.my_fun_2/2",
+        );
+      });
+
+      it("raises for two local functions", () => {
+        const fun1 = Type.anonymousFunction(0, [], contextFixture());
+        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+        assert.throw(
+          () => Interpreter.compareTerms(fun1, fun2),
+          HologramInterpreterError,
+          `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(fun1)} and ${Interpreter.inspect(fun2)}`,
+        );
       });
     });
 
@@ -2667,6 +2932,446 @@ describe("Interpreter", () => {
       });
     });
 
+    describe("map type", () => {
+      it("empty map == empty map", () => {
+        const result = Interpreter.compareTerms(Type.map(), Type.map());
+
+        assert.equal(result, 0);
+      });
+
+      it("map == map", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.atom("b"), Type.integer(2)],
+            [Type.atom("a"), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("smaller map < bigger map", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.atom("b"), Type.integer(2)]]),
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("bigger map > smaller map", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(1)],
+          ]),
+          Type.map([[Type.atom("b"), Type.integer(2)]]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("size decides before keys that can't be ordered", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+            [Type.atom("c"), Type.integer(3)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("size decides before keys that can't be ordered, reversed", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+            [Type.atom("c"), Type.integer(3)],
+          ]),
+          Type.map([
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+          ]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("the same map with keys that can't be ordered", () => {
+        const map = Type.map([
+          [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+          [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+        ]);
+
+        const result = Interpreter.compareTerms(map, map);
+
+        assert.equal(result, 0);
+      });
+
+      it("equal maps with keys that can't be ordered", () => {
+        const fun1 = Type.anonymousFunction(0, [], contextFixture());
+        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [fun1, Type.integer(1)],
+            [fun2, Type.integer(2)],
+          ]),
+          Type.map([
+            [fun2, Type.float(2.0)],
+            [fun1, Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("a key of a lower type decides before keys that can't be ordered", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("a key of a lower type decides before keys that can't be ordered, reversed", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+          ]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("values of a lower type key decide before keys that can't be ordered", () => {
+        const fun1 = Type.anonymousFunction(0, [], contextFixture());
+        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [fun1, Type.integer(1)],
+            [fun2, Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.atom("a"), Type.integer(2)],
+            [fun1, Type.integer(2)],
+            [fun2, Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("keys of a lower type that only one map has decide without being ordered", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+          ]),
+          Type.map([
+            [Type.tuple([Type.atom("a")]), Type.integer(1)],
+            [Type.tuple([Type.atom("b")]), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("values that differ the same way decide under keys that can't be ordered", () => {
+        const fun1 = Type.anonymousFunction(0, [], contextFixture());
+        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [fun1, Type.integer(1)],
+            [fun2, Type.integer(2)],
+          ]),
+          Type.map([
+            [fun1, Type.integer(1)],
+            [fun2, Type.integer(3)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("equal captures built separately as keys", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [
+              Type.functionCapture(
+                "MyModule",
+                "my_fun",
+                1,
+                [],
+                contextFixture(),
+              ),
+              Type.integer(1),
+            ],
+          ]),
+          Type.map([
+            [
+              Type.functionCapture(
+                "MyModule",
+                "my_fun",
+                1,
+                [],
+                contextFixture(),
+              ),
+              Type.integer(1),
+            ],
+          ]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("values decide under equal captures built separately as keys", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [
+              Type.functionCapture(
+                "MyModule",
+                "my_fun",
+                1,
+                [],
+                contextFixture(),
+              ),
+              Type.integer(2),
+            ],
+          ]),
+          Type.map([
+            [
+              Type.functionCapture(
+                "MyModule",
+                "my_fun",
+                1,
+                [],
+                contextFixture(),
+              ),
+              Type.integer(1),
+            ],
+          ]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("raises when keys that can't be ordered decide", () => {
+        const fun1 = Type.anonymousFunction(0, [], contextFixture());
+        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+        assert.throw(
+          () =>
+            Interpreter.compareTerms(
+              Type.map([
+                [fun1, Type.integer(1)],
+                [fun2, Type.integer(2)],
+              ]),
+              Type.map([
+                [fun1, Type.integer(2)],
+                [fun2, Type.integer(1)],
+              ]),
+            ),
+          HologramInterpreterError,
+          "Comparing two functions isn't supported yet",
+        );
+      });
+
+      it("keys decide", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.map([[Type.atom("b"), Type.integer(1)]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("keys decide, reversed", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.atom("b"), Type.integer(1)]]),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("first differing key decides over values", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(2)],
+            [Type.atom("b"), Type.integer(1)],
+          ]),
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("c"), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("values decide in key order", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.atom("b"), Type.integer(1)],
+            [Type.atom("a"), Type.integer(2)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("values compare loosely", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.map([[Type.atom("a"), Type.float(1.0)]]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("integer key < float key with the same value", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.integer(1), Type.atom("a")]]),
+          Type.map([[Type.float(1.0), Type.atom("a")]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("integer key < float key with a smaller value", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.integer(2), Type.atom("a")]]),
+          Type.map([[Type.float(1.0), Type.atom("a")]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("float key > integer key", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.float(1.0), Type.atom("a")]]),
+          Type.map([[Type.integer(2), Type.atom("a")]]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("-0.0 key < 0.0 key", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.float(-0.0), Type.atom("a")]]),
+          Type.map([[Type.float(0.0), Type.atom("a")]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("0.0 key > -0.0 key", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.float(0.0), Type.atom("a")]]),
+          Type.map([[Type.float(-0.0), Type.atom("a")]]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("integer inside a key < float inside a key", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.tuple([Type.integer(1)]), Type.atom("a")]]),
+          Type.map([[Type.tuple([Type.float(1.0)]), Type.atom("a")]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("values inside a map key compare exactly", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.map([[Type.atom("a"), Type.integer(1)]]), Type.atom("x")],
+          ]),
+          Type.map([
+            [Type.map([[Type.atom("a"), Type.float(1.0)]]), Type.atom("x")],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("tuple < map", () => {
+        const result = Interpreter.compareTerms(
+          Type.tuple([Type.integer(1)]),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("map < list", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.list([Type.integer(1)]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("map nested in a tuple", () => {
+        const result = Interpreter.compareTerms(
+          Type.tuple([
+            Type.integer(1),
+            Type.map([[Type.atom("a"), Type.integer(1)]]),
+          ]),
+          Type.tuple([
+            Type.integer(1),
+            Type.map([[Type.atom("b"), Type.integer(1)]]),
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("map nested in a list", () => {
+        const result = Interpreter.compareTerms(
+          Type.list([Type.map([[Type.atom("b"), Type.integer(1)]])]),
+          Type.list([Type.map([[Type.atom("a"), Type.integer(1)]])]),
+        );
+
+        assert.equal(result, 1);
+      });
+    });
+
     describe("number types (float or integer)", () => {
       it("float == float", () => {
         const result = Interpreter.compareTerms(
@@ -2863,6 +3568,244 @@ describe("Interpreter", () => {
         const result = Interpreter.compareTerms(
           Type.pid("my_node@my_host", [0, 11, 111]),
           Type.pid("my_node@my_host", [1, 11, 111]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("node decides when the segments are equal", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid("aaa@my_host", [0, 11, 0]),
+          Type.pid("bbb@my_host", [0, 11, 0]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("segments decide over the node", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid("bbb@my_host", [0, 10, 0]),
+          Type.pid("aaa@my_host", [0, 11, 0]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("origin decides when the segments and node are equal", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid("my_node@my_host", [0, 11, 0], "client"),
+          Type.pid("my_node@my_host", [0, 11, 0], "server"),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("boxed atom node", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid(Type.atom("my_node@my_host"), [0, 11, 0]),
+          Type.pid("my_node@my_host", [0, 11, 0]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("boxed atom node decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid(Type.atom("aaa@my_host"), [0, 11, 0]),
+          Type.pid("bbb@my_host", [0, 11, 0]),
+        );
+
+        assert.equal(result, -1);
+      });
+    });
+
+    describe("port type", () => {
+      it("port == port", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [0, 11]),
+          Type.port("my_node@my_host", [0, 11]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("node decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("aaa@my_host", [0, 12]),
+          Type.port("bbb@my_host", [0, 11]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("node decides, reversed", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("bbb@my_host", [0, 11]),
+          Type.port("aaa@my_host", [0, 12]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("last segment decides over the first", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [1, 11]),
+          Type.port("my_node@my_host", [0, 12]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("first segment decides when the last ones are equal", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [1, 11]),
+          Type.port("my_node@my_host", [0, 11]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("BigInt id == number id", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [5n, 1]),
+          Type.port("my_node@my_host", [5, 1]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("BigInt id < number id", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [5n, 1]),
+          Type.port("my_node@my_host", [6, 1]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("origin decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [0, 11], "client"),
+          Type.port("my_node@my_host", [0, 11], "server"),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("boxed atom node", () => {
+        const result = Interpreter.compareTerms(
+          Type.port(Type.atom("my_node@my_host"), [0, 11]),
+          Type.port("my_node@my_host", [0, 11]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("boxed atom node decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.port(Type.atom("aaa@my_host"), [0, 12]),
+          Type.port("bbb@my_host", [0, 11]),
+        );
+
+        assert.equal(result, -1);
+      });
+    });
+
+    describe("reference type", () => {
+      it("reference == reference", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [3, 2, 1]),
+          Type.reference("my_node@my_host", 1, [3, 2, 1]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("node decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("aaa@my_host", 2, [4, 4, 4]),
+          Type.reference("bbb@my_host", 1, [3, 3, 3]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("node decides, reversed", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("bbb@my_host", 1, [3, 3, 3]),
+          Type.reference("aaa@my_host", 2, [4, 4, 4]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("creation decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [4, 4, 4]),
+          Type.reference("my_node@my_host", 2, [3, 3, 3]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("a missing high word counts as 0", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [9, 9, 9]),
+          Type.reference("my_node@my_host", 1, [1, 1, 1, 1]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("a missing high word counts as 0, so lower words decide", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [9, 9, 9]),
+          Type.reference("my_node@my_host", 1, [1, 1, 1, 0]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("zero-padded id words == the same id words", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [5]),
+          Type.reference("my_node@my_host", 1, [5, 0, 0]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("most significant word decides over lower ones", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [9, 9, 1]),
+          Type.reference("my_node@my_host", 1, [1, 1, 2]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("least significant word decides when the others are equal", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [2, 1, 1]),
+          Type.reference("my_node@my_host", 1, [1, 1, 1]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("boxed atom node", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference(Type.atom("my_node@my_host"), 1, [3, 2, 1]),
+          Type.reference("my_node@my_host", 1, [3, 2, 1]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("boxed atom node decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference(Type.atom("aaa@my_host"), 2, [4, 4, 4]),
+          Type.reference("bbb@my_host", 1, [3, 3, 3]),
         );
 
         assert.equal(result, -1);
@@ -4994,11 +5937,13 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(framesDuringCall, [
           {
             module: "aaa_bbb",
+            moduleIsAtom: true,
             function: "my_fun_b",
             arityOrArgs: 2,
             file: null,
             line: null,
             errorInfo: null,
+            hidden: false,
           },
         ]);
 
@@ -5376,12 +6321,16 @@ describe("Interpreter", () => {
     describe("frame tracking", () => {
       const myFunGFrame = {
         module: "Aaa.Bbb",
+        moduleIsAtom: false,
         function: "my_fun_g",
         arityOrArgs: 0,
         file: null,
         line: null,
         errorInfo: null,
       };
+
+      // The frame as the wrapper pushes it, still live on the call stack.
+      const myFunGLiveFrame = {...myFunGFrame, hidden: false};
 
       beforeEach(() => {
         CallStack.reset();
@@ -5408,7 +6357,7 @@ describe("Interpreter", () => {
 
         globalThis.Elixir_Aaa_Bbb["my_fun_g/0"]();
 
-        assert.deepStrictEqual(framesDuringCall, [myFunGFrame]);
+        assert.deepStrictEqual(framesDuringCall, [myFunGLiveFrame]);
       });
 
       it("pops the frame when the function returns", () => {
@@ -5521,11 +6470,11 @@ describe("Interpreter", () => {
 
         const resultPromise = globalThis.Elixir_Aaa_Bbb["my_fun_g/0"]();
 
-        assert.deepStrictEqual(CallStack.snapshot(), [myFunGFrame]);
+        assert.deepStrictEqual(CallStack.snapshot(), [myFunGLiveFrame]);
 
         await resultPromise;
 
-        assert.deepStrictEqual(framesAfterAwait, [myFunGFrame]);
+        assert.deepStrictEqual(framesAfterAwait, [myFunGLiveFrame]);
         assert.deepStrictEqual(CallStack.snapshot(), []);
       });
 
@@ -5868,11 +6817,13 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(framesDuringCall, [
           {
             module: "Aaa.Bbb",
+            moduleIsAtom: false,
             function: "my_fun_c",
             arityOrArgs: 0,
             file: "lib/aaa/bbb.ex",
             line: 12,
             errorInfo: null,
+            hidden: false,
           },
         ]);
 
@@ -5997,11 +6948,13 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(framesDuringCall, [
           {
             module: "aaa_bbb",
+            moduleIsAtom: true,
             function: "my_fun_b",
             arityOrArgs: 2,
             file: null,
             line: null,
             errorInfo: null,
+            hidden: false,
           },
         ]);
 
@@ -6027,11 +6980,13 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(framesDuringCall, [
           {
             module: "aaa_bbb",
+            moduleIsAtom: true,
             function: "my_fun_h",
             arityOrArgs: 0,
             file: null,
             line: null,
             errorInfo: null,
+            hidden: false,
           },
         ]);
 
@@ -6232,16 +7187,144 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(framesDuringCall, [
           {
             module: "MyModuleExName",
+            moduleIsAtom: false,
             function: "my_defined_fun",
             arityOrArgs: 3,
             file: null,
             line: null,
             errorInfo: null,
+            hidden: false,
           },
         ]);
 
         assert.deepStrictEqual(CallStack.snapshot(), []);
       });
+    });
+  });
+
+  describe("defineNativeRecord()", () => {
+    const fieldNames = [Type.atom("x"), Type.atom("y")];
+    const defaults = [Type.integer(0n), undefined];
+
+    it("registers the entry and returns it", () => {
+      const entry = Interpreter.defineNativeRecord(
+        "define_native_record_test_1",
+        "point",
+        true,
+        fieldNames,
+        defaults,
+      );
+
+      assert.strictEqual(
+        Interpreter.nativeRecordEntry("define_native_record_test_1", "point"),
+        entry,
+      );
+
+      const record = Type.nativeRecord(entry.definition, [
+        Type.integer(1n),
+        Type.integer(2n),
+      ]);
+
+      assert.deepStrictEqual(
+        Type.nativeRecordModule(record),
+        Type.atom("define_native_record_test_1"),
+      );
+
+      assert.deepStrictEqual(Type.nativeRecordName(record), Type.atom("point"));
+      assert.isTrue(Type.nativeRecordIsExported(record));
+      assert.deepStrictEqual(Type.nativeRecordFieldNames(record), fieldNames);
+      assert.deepStrictEqual(entry.defaults, defaults);
+    });
+
+    it("unexported record", () => {
+      const entry = Interpreter.defineNativeRecord(
+        "define_native_record_test_2",
+        "point",
+        false,
+        fieldNames,
+        defaults,
+      );
+
+      assert.isFalse(entry.definition.isExported);
+    });
+
+    it("record without fields", () => {
+      const entry = Interpreter.defineNativeRecord(
+        "define_native_record_test_3",
+        "empty",
+        true,
+        [],
+        [],
+      );
+
+      assert.deepStrictEqual(entry.definition.fieldNames, []);
+      assert.deepStrictEqual(entry.defaults, []);
+    });
+
+    it("defining a record again replaces its entry", () => {
+      Interpreter.defineNativeRecord(
+        "define_native_record_test_4",
+        "point",
+        true,
+        fieldNames,
+        defaults,
+      );
+
+      const entry = Interpreter.defineNativeRecord(
+        "define_native_record_test_4",
+        "point",
+        false,
+        [Type.atom("z")],
+        [undefined],
+      );
+
+      assert.strictEqual(
+        Interpreter.nativeRecordEntry("define_native_record_test_4", "point"),
+        entry,
+      );
+
+      assert.deepStrictEqual(entry.definition.fieldNames, [Type.atom("z")]);
+    });
+
+    it("keeps two records of one module separate", () => {
+      const point = Interpreter.defineNativeRecord(
+        "define_native_record_test_5",
+        "point",
+        true,
+        fieldNames,
+        defaults,
+      );
+
+      const empty = Interpreter.defineNativeRecord(
+        "define_native_record_test_5",
+        "empty",
+        true,
+        [],
+        [],
+      );
+
+      assert.strictEqual(
+        Interpreter.nativeRecordEntry("define_native_record_test_5", "point"),
+        point,
+      );
+
+      assert.strictEqual(
+        Interpreter.nativeRecordEntry("define_native_record_test_5", "empty"),
+        empty,
+      );
+    });
+
+    it("the entry is frozen", () => {
+      const entry = Interpreter.defineNativeRecord(
+        "define_native_record_test_6",
+        "point",
+        true,
+        fieldNames,
+        defaults,
+      );
+
+      assert.isTrue(Object.isFrozen(entry));
+      assert.isTrue(Object.isFrozen(entry.defaults));
     });
   });
 
@@ -7242,6 +8325,33 @@ describe("Interpreter", () => {
       assert.strictEqual(
         Interpreter.integerToDouble(integer),
         -1.329227995784916e36,
+      );
+    });
+
+    it("largest integer below 2^1024 rounds up to infinity", () => {
+      assert.strictEqual(
+        Interpreter.integerToDouble(2n ** 1024n - 1n),
+        Infinity,
+      );
+    });
+
+    it("largest double as an integer", () => {
+      const largest = 2n ** 1024n - 2n ** 971n;
+
+      assert.strictEqual(
+        Interpreter.integerToDouble(largest),
+        Number.MAX_VALUE,
+      );
+    });
+
+    it("2^1024", () => {
+      assert.strictEqual(Interpreter.integerToDouble(2n ** 1024n), Infinity);
+    });
+
+    it("huge integer", () => {
+      assert.strictEqual(
+        Interpreter.integerToDouble(-(1n << 2097152n)),
+        -Infinity,
       );
     });
 
@@ -8548,6 +9658,62 @@ describe("Interpreter", () => {
   //
   // left and right args are not stored in temporary variables but used directly in matchOperator() call,
   // to make the test as close as possible to real behaviour in which the matchOperator() call is encoded as a whole.
+  describe("markTailCall()", () => {
+    const buildFrame = () => ({
+      module: "my_module",
+      function: "my_fun",
+      arityOrArgs: 1,
+      file: null,
+      line: null,
+      errorInfo: null,
+      hidden: false,
+    });
+
+    beforeEach(() => {
+      CallStack.reset();
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("records the location of the tail call and hides the frame", () => {
+      const frame = buildFrame();
+      CallStack.push(frame);
+
+      Interpreter.markTailCall("my_module.erl", 22);
+
+      assert.deepStrictEqual(frame, {
+        ...buildFrame(),
+        file: "my_module.erl",
+        line: 22,
+        hidden: true,
+      });
+
+      assert.deepStrictEqual(CallStack.snapshot(), []);
+    });
+
+    it("only hides the frame when no location is given", () => {
+      const frame = {...buildFrame(), file: "my_module.erl", line: 7};
+      CallStack.push(frame);
+
+      Interpreter.markTailCall();
+
+      assert.deepStrictEqual(frame, {
+        ...buildFrame(),
+        file: "my_module.erl",
+        line: 7,
+        hidden: true,
+      });
+    });
+
+    it("does nothing when no frame is being tracked", () => {
+      Interpreter.markTailCall("my_module.erl", 22);
+
+      assert.deepStrictEqual(CallStack.snapshot(), []);
+    });
+  });
+
   describe("matchOperator()", () => {
     const varsWithEmptyMatchedValues = {a: Type.integer(9), __matched__: {}};
 
@@ -12992,6 +14158,33 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("nativeRecordEntry()", () => {
+    beforeEach(() => {
+      Interpreter.defineNativeRecord(
+        "native_record_entry_test",
+        "point",
+        true,
+        [Type.atom("x")],
+        [undefined],
+      );
+    });
+
+    it("unknown module", () => {
+      assert.isUndefined(
+        Interpreter.nativeRecordEntry(
+          "native_record_entry_test_other",
+          "point",
+        ),
+      );
+    });
+
+    it("unknown record name", () => {
+      assert.isUndefined(
+        Interpreter.nativeRecordEntry("native_record_entry_test", "other"),
+      );
+    });
+  });
+
   it("normalizeError()", () => {
     const result = Interpreter.normalizeError(Type.atom("badarg"));
 
@@ -13547,6 +14740,165 @@ describe("Interpreter", () => {
         boxedErrorMessage(caught),
         "(BadMapError) expected a map, got:\n\n    :b\n",
       );
+    });
+  });
+
+  describe("raiseFromCaller()", () => {
+    const buildFrame = (module, functionName, hidden = false) => ({
+      module,
+      function: functionName,
+      arityOrArgs: 1,
+      file: null,
+      line: null,
+      errorInfo: null,
+      hidden,
+    });
+
+    const raise = (kind, value) => {
+      try {
+        Interpreter.raiseFromCaller(kind, value);
+      } catch (error) {
+        return error;
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    beforeEach(() => {
+      CallStack.reset();
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("raises the value with the given kind", () => {
+      for (const kind of ["exit", "throw"]) {
+        const error = raise(kind, Type.atom("my_value"));
+
+        assert.instanceOf(error, HologramBoxedError);
+        assert.deepStrictEqual(error.kind, Type.atom(kind));
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.deepStrictEqual(error.value, Type.atom("my_value"));
+      }
+    });
+
+    it("leaves out the function's own frames", () => {
+      const callerFrame = buildFrame("my_module", "my_fun");
+
+      CallStack.push(callerFrame);
+      CallStack.push(buildFrame("erlang", "exit"));
+
+      const error = raise("exit", Type.atom("my_reason"));
+
+      assert.deepStrictEqual(error.stacktrace, [callerFrame]);
+      assert.include(error.message, "my_module.my_fun/1");
+      assert.notInclude(error.message, "erlang.exit/1");
+    });
+
+    it("leaves a caller that a tail call hid out of the trace", () => {
+      const outerFrame = buildFrame("my_module", "my_outer_fun");
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+
+      CallStack.push(outerFrame);
+      CallStack.push(callerFrame);
+      CallStack.push(buildFrame("erlang", "throw"));
+
+      const error = raise("throw", Type.atom("my_value"));
+
+      assert.deepStrictEqual(error.stacktrace, [outerFrame]);
+      assert.isTrue(callerFrame.hidden);
+    });
+
+    it("raises with an empty trace when no frame is being tracked", () => {
+      assert.deepStrictEqual(
+        raise("exit", Type.atom("my_reason")).stacktrace,
+        [],
+      );
+    });
+  });
+
+  describe("raiseFunctionClause()", () => {
+    const args = [Type.atom("a"), Type.atom("b")];
+
+    const raisingFrame = {
+      module: "Elixir.MyModule",
+      moduleIsAtom: true,
+      function: "my_fun",
+      arityOrArgs: Type.list(args),
+      file: "lib/my_module.ex",
+      line: 7,
+      errorInfo: null,
+    };
+
+    beforeEach(() => {
+      CallStack.reset();
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("replaces the function's own frame with one holding the args and the head line", () => {
+      const callerFrame = {
+        module: "lists",
+        function: "map",
+        arityOrArgs: 2,
+        file: "lists.erl",
+        line: 11,
+        errorInfo: null,
+      };
+
+      const ownFrame = {
+        module: "Elixir.MyModule",
+        function: "my_fun",
+        arityOrArgs: 2,
+        file: "lib/my_module.ex",
+        line: 9,
+        errorInfo: null,
+      };
+
+      CallStack.push(callerFrame);
+      CallStack.push(ownFrame);
+
+      let caught;
+
+      try {
+        Interpreter.raiseFunctionClause(
+          "Elixir.MyModule",
+          "my_fun",
+          args,
+          "lib/my_module.ex",
+          7,
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      assert.deepStrictEqual(caught.kind, Type.atom("error"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
+      assert.deepStrictEqual(caught.stacktrace, [raisingFrame, callerFrame]);
+    });
+
+    it("gives a trace of the raising frame alone when no frame is tracked", () => {
+      let caught;
+
+      try {
+        Interpreter.raiseFunctionClause(
+          "Elixir.MyModule",
+          "my_fun",
+          args,
+          "lib/my_module.ex",
+          7,
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
+      assert.deepStrictEqual(caught.stacktrace, [raisingFrame]);
     });
   });
 
@@ -14233,6 +15585,178 @@ describe("Interpreter", () => {
     );
   });
 
+  describe("rawRaise()", () => {
+    const frame = {
+      module: "my_module",
+      function: "my_fun",
+      arityOrArgs: 1,
+      file: "my_module.erl",
+      line: 2,
+      errorInfo: null,
+    };
+
+    let error;
+
+    beforeEach(() => {
+      CallStack.reset();
+      CallStack.push(frame);
+      error = new HologramBoxedError(
+        Type.atom("my_reason"),
+        Type.atom("throw"),
+      );
+      CallStack.reset();
+    });
+
+    const raised = (fun) => {
+      try {
+        fun();
+      } catch (thrown) {
+        return thrown;
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    it("raises the caught error itself when the class and reason are the same", () => {
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      const value = error.value;
+      const stacktrace = error.stacktrace;
+
+      const thrown = raised(() =>
+        Interpreter.rawRaise(Type.atom("throw"), value, error),
+      );
+
+      assert.strictEqual(thrown, error);
+      assert.strictEqual(thrown.stacktrace, stacktrace);
+    });
+
+    it("raises a new error with the caught stacktrace when the reason changed", () => {
+      const thrown = raised(() =>
+        Interpreter.rawRaise(Type.atom("throw"), Type.atom("other"), error),
+      );
+
+      assert.notStrictEqual(thrown, error);
+      assert.instanceOf(thrown, HologramBoxedError);
+      assert.deepStrictEqual(thrown.kind, Type.atom("throw"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(thrown.value, Type.atom("other"));
+      assert.notStrictEqual(thrown.stacktrace, error.stacktrace);
+      assert.deepStrictEqual(thrown.stacktrace, [frame]);
+      assert.strictEqual(thrown.stacktrace[0], error.stacktrace[0]);
+    });
+
+    it("raises a new error when the class changed", () => {
+      const thrown = raised(() =>
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        Interpreter.rawRaise(Type.atom("exit"), error.value, error),
+      );
+
+      assert.notStrictEqual(thrown, error);
+      assert.deepStrictEqual(thrown.kind, Type.atom("exit"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(thrown.value, Type.atom("my_reason"));
+      assert.deepStrictEqual(thrown.stacktrace, [frame]);
+    });
+
+    it("renders the message of a new error with the caught stacktrace", () => {
+      const thrown = raised(() =>
+        Interpreter.rawRaise(Type.atom("exit"), Type.atom("other"), error),
+      );
+
+      assert.include(thrown.message, "my_module.erl:2:");
+    });
+
+    it("raises a new error for an equal reason that isn't the same term", () => {
+      const thrown = raised(() =>
+        Interpreter.rawRaise(Type.atom("throw"), Type.atom("my_reason"), error),
+      );
+
+      assert.notStrictEqual(thrown, error);
+      assert.deepStrictEqual(thrown.kind, error.kind);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(thrown.value, error.value);
+      assert.deepStrictEqual(thrown.stacktrace, error.stacktrace);
+    });
+
+    it("derives an error's struct against the caught stacktrace", () => {
+      const map = Type.map([[Type.atom("a"), Type.integer(1)]]);
+
+      error.stacktrace = [
+        {
+          ...frame,
+          module: "maps",
+          function: "get",
+          arityOrArgs: Type.list([Type.atom("b"), map]),
+        },
+      ];
+
+      const thrown = raised(() =>
+        Interpreter.rawRaise(
+          Type.atom("error"),
+          Type.tuple([Type.atom("badkey"), Type.atom("b")]),
+          error,
+        ),
+      );
+
+      assert.deepStrictEqual(thrown.kind, Type.atom("error"));
+      assert.deepStrictEqual(
+        Type.mapGet(thrown.struct, Type.atom("term")),
+        map,
+      );
+    });
+
+    it("keeps a boxed stacktrace", () => {
+      const stacktrace = Type.list([CallStack.boxFrame(frame)]);
+      error.stacktrace = stacktrace;
+
+      const thrown = raised(() =>
+        Interpreter.rawRaise(Type.atom("exit"), Type.atom("other"), error),
+      );
+
+      assert.strictEqual(thrown.stacktrace, stacktrace);
+    });
+
+    it("derives an error's struct against a boxed stacktrace", () => {
+      const map = Type.map([[Type.atom("a"), Type.integer(1)]]);
+
+      error.stacktrace = Type.list([
+        CallStack.boxFrame({
+          ...frame,
+          module: "maps",
+          function: "get",
+          arityOrArgs: Type.list([Type.atom("b"), map]),
+        }),
+      ]);
+
+      const thrown = raised(() =>
+        Interpreter.rawRaise(
+          Type.atom("error"),
+          Type.tuple([Type.atom("badkey"), Type.atom("b")]),
+          error,
+        ),
+      );
+
+      assert.deepStrictEqual(
+        Type.mapGet(thrown.struct, Type.atom("term")),
+        map,
+      );
+    });
+
+    it("returns badarg for a class other than error, exit or throw", () => {
+      assert.deepStrictEqual(
+        Interpreter.rawRaise(Type.atom("other"), Type.atom("other"), error),
+        Type.atom("badarg"),
+      );
+    });
+
+    it("returns badarg for a class that isn't an atom", () => {
+      assert.deepStrictEqual(
+        Interpreter.rawRaise(Type.integer(1), Type.atom("other"), error),
+        Type.atom("badarg"),
+      );
+    });
+  });
+
   describe("registerJsBindings()", () => {
     const $1 = {name: "import_1"};
     const $2 = {name: "import_2"};
@@ -14294,6 +15818,57 @@ describe("Interpreter", () => {
       );
 
       assert.isDefined(globalThis.Elixir_Aaa_Bbb["my_fun/0"]);
+    });
+  });
+
+  describe("reraise()", () => {
+    const frame = {
+      module: "my_module",
+      function: "my_fun",
+      arityOrArgs: 1,
+      file: "my_module.erl",
+      line: 2,
+      errorInfo: null,
+    };
+
+    let error;
+
+    beforeEach(() => {
+      CallStack.reset();
+      CallStack.push(frame);
+      error = new HologramBoxedError(Type.atom("my_reason"), Type.atom("exit"));
+      CallStack.reset();
+    });
+
+    const raised = (fun) => {
+      try {
+        fun();
+      } catch (thrown) {
+        return thrown;
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    it("raises the caught error itself when the reason is the same", () => {
+      const stacktrace = error.stacktrace;
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      const thrown = raised(() => Interpreter.reraise(error, error.value));
+
+      assert.strictEqual(thrown, error);
+      assert.strictEqual(thrown.stacktrace, stacktrace);
+    });
+
+    it("raises the reason with the caught class and stacktrace when it changed", () => {
+      const thrown = raised(() =>
+        Interpreter.reraise(error, Type.atom("other")),
+      );
+
+      assert.notStrictEqual(thrown, error);
+      assert.deepStrictEqual(thrown.kind, Type.atom("exit"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(thrown.value, Type.atom("other"));
+      assert.deepStrictEqual(thrown.stacktrace, [frame]);
     });
   });
 

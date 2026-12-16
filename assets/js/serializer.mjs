@@ -54,7 +54,7 @@ export default class Serializer {
         case "integer":
           return `i${Type.integerToBigInt(value)}`;
 
-        // An improper list holds its last tail as the last item of its data.
+        // listToArray gives an improper list's last tail as the last item.
         case "list":
           return Type.isImproperList(value)
             ? {t: "il", d: Type.listToArray(value)}
