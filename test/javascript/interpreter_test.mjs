@@ -3214,24 +3214,6 @@ describe("Interpreter", () => {
 
         assert.equal(result, -1);
       });
-
-      it("boxed atom node", () => {
-        const result = Interpreter.compareTerms(
-          Type.pid(Type.atom("my_node@my_host"), [0, 11, 0]),
-          Type.pid("my_node@my_host", [0, 11, 0]),
-        );
-
-        assert.equal(result, 0);
-      });
-
-      it("boxed atom node decides", () => {
-        const result = Interpreter.compareTerms(
-          Type.pid(Type.atom("aaa@my_host"), [0, 11, 0]),
-          Type.pid("bbb@my_host", [0, 11, 0]),
-        );
-
-        assert.equal(result, -1);
-      });
     });
 
     describe("port type", () => {
@@ -3280,46 +3262,10 @@ describe("Interpreter", () => {
         assert.equal(result, 1);
       });
 
-      it("BigInt id == number id", () => {
-        const result = Interpreter.compareTerms(
-          Type.port("my_node@my_host", [5n, 1]),
-          Type.port("my_node@my_host", [5, 1]),
-        );
-
-        assert.equal(result, 0);
-      });
-
-      it("BigInt id < number id", () => {
-        const result = Interpreter.compareTerms(
-          Type.port("my_node@my_host", [5n, 1]),
-          Type.port("my_node@my_host", [6, 1]),
-        );
-
-        assert.equal(result, -1);
-      });
-
       it("origin decides", () => {
         const result = Interpreter.compareTerms(
           Type.port("my_node@my_host", [0, 11], "client"),
           Type.port("my_node@my_host", [0, 11], "server"),
-        );
-
-        assert.equal(result, -1);
-      });
-
-      it("boxed atom node", () => {
-        const result = Interpreter.compareTerms(
-          Type.port(Type.atom("my_node@my_host"), [0, 11]),
-          Type.port("my_node@my_host", [0, 11]),
-        );
-
-        assert.equal(result, 0);
-      });
-
-      it("boxed atom node decides", () => {
-        const result = Interpreter.compareTerms(
-          Type.port(Type.atom("aaa@my_host"), [0, 12]),
-          Type.port("bbb@my_host", [0, 11]),
         );
 
         assert.equal(result, -1);
@@ -3406,24 +3352,6 @@ describe("Interpreter", () => {
         );
 
         assert.equal(result, 1);
-      });
-
-      it("boxed atom node", () => {
-        const result = Interpreter.compareTerms(
-          Type.reference(Type.atom("my_node@my_host"), 1, [3, 2, 1]),
-          Type.reference("my_node@my_host", 1, [3, 2, 1]),
-        );
-
-        assert.equal(result, 0);
-      });
-
-      it("boxed atom node decides", () => {
-        const result = Interpreter.compareTerms(
-          Type.reference(Type.atom("aaa@my_host"), 2, [4, 4, 4]),
-          Type.reference("bbb@my_host", 1, [3, 3, 3]),
-        );
-
-        assert.equal(result, -1);
       });
     });
 

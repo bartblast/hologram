@@ -3410,6 +3410,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_term, [binary]}
     end
 
+    test "decodes the same NEWER_REFERENCE_EXT twice into equal references" do
+      binary =
+        <<131, 90, 0, 3, 119, 13, "nonode@nohost", 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0,
+          3>>
+
+      assert :erlang.binary_to_term(binary) === :erlang.binary_to_term(binary)
+    end
+
+    test "raises ArgumentError for NEWER_REFERENCE_EXT with a non-atom node" do
+      # NEWER_REFERENCE_EXT (90), Len=1, Node=SMALL_INTEGER_EXT 1 (not an
+      # atom), Creation=0 (4 bytes), ID=1
+      binary = <<131, 90, 0, 1, 97, 1, 0, 0, 0, 0, 0, 0, 0, 1>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
     # === PIDs ===
 
     test "decodes PID_EXT" do
@@ -3430,6 +3448,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.binary_to_term(binary)
 
       assert is_pid(result)
+    end
+
+    test "decodes the same NEW_PID_EXT twice into equal PIDs" do
+      binary = <<131, 88, 119, 13, "nonode@nohost", 0, 0, 0, 100, 0, 0, 0, 50, 0, 0, 0, 0>>
+
+      assert :erlang.binary_to_term(binary) === :erlang.binary_to_term(binary)
+    end
+
+    test "raises ArgumentError for NEW_PID_EXT with a non-atom node" do
+      # NEW_PID_EXT (88), Node=SMALL_INTEGER_EXT 1 (not an atom), ID=1,
+      # Serial=2, Creation=3
+      binary = <<131, 88, 97, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
     end
 
     # === ports ===
@@ -3459,6 +3493,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.binary_to_term(binary)
 
       assert is_port(result)
+    end
+
+    test "decodes the same V4_PORT_EXT twice into equal ports" do
+      binary = <<131, 120, 119, 13, "nonode@nohost", 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0>>
+
+      assert :erlang.binary_to_term(binary) === :erlang.binary_to_term(binary)
+    end
+
+    test "raises ArgumentError for V4_PORT_EXT with a non-atom node" do
+      # V4_PORT_EXT (120), Node=SMALL_INTEGER_EXT 1 (not an atom), ID=5
+      # (8 bytes), Creation=0 (4 bytes)
+      binary = <<131, 120, 97, 1, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
     end
 
     # === exports (function captures) ===

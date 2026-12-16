@@ -2339,7 +2339,6 @@ export default class Interpreter {
   }
 
   // Compares two arrays of the same length from the last item to the first.
-  // Items compare by value, since a decoded port can hold a BigInt id.
   static #compareIntegerArraysFromLast(array1, array2) {
     for (let i = array1.length - 1; i >= 0; --i) {
       const itemOrder = Interpreter.#compareNumberValues(array1[i], array2[i]);
@@ -2555,10 +2554,7 @@ export default class Interpreter {
   static #comparePids(pid1, pid2) {
     return (
       Interpreter.#compareIntegerArraysFromLast(pid1.segments, pid2.segments) ||
-      StringOrder.compare(
-        Interpreter.#nodeName(pid1),
-        Interpreter.#nodeName(pid2),
-      ) ||
+      StringOrder.compare(pid1.node, pid2.node) ||
       StringOrder.compare(pid1.origin, pid2.origin)
     );
   }
@@ -2570,10 +2566,7 @@ export default class Interpreter {
   // them match.
   static #comparePorts(port1, port2) {
     return (
-      StringOrder.compare(
-        Interpreter.#nodeName(port1),
-        Interpreter.#nodeName(port2),
-      ) ||
+      StringOrder.compare(port1.node, port2.node) ||
       Interpreter.#compareIntegerArraysFromLast(
         port1.segments,
         port2.segments,
@@ -2586,10 +2579,7 @@ export default class Interpreter {
   // the most significant (the last) to the least. A missing word counts as 0,
   // so [5] and [5, 0, 0] are the same id.
   static #compareReferences(ref1, ref2) {
-    const nodeOrder = StringOrder.compare(
-      Interpreter.#nodeName(ref1),
-      Interpreter.#nodeName(ref2),
-    );
+    const nodeOrder = StringOrder.compare(ref1.node, ref2.node);
 
     if (nodeOrder !== 0) {
       return nodeOrder;
@@ -3365,14 +3355,6 @@ export default class Interpreter {
     }
 
     return moduleProxy;
-  }
-
-  // A decoded pid, port or reference holds its node as a boxed atom, any
-  // other one as a string.
-  static #nodeName(identifier) {
-    const node = identifier.node;
-
-    return typeof node === "string" ? node : node.value;
   }
 
   // Takes the [key, order, value] entries of keys that only one map has, all

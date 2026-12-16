@@ -4512,7 +4512,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 1);
         assert.deepStrictEqual(result.idWords, [42]);
       });
@@ -4537,7 +4537,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 3);
         assert.deepStrictEqual(result.idWords, [456]);
       });
@@ -4560,7 +4560,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 0);
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
       });
@@ -4585,7 +4585,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 1);
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
       });
@@ -4608,7 +4608,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 0);
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
       });
@@ -4631,7 +4631,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 0);
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
       });
@@ -4678,6 +4678,43 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
+      it("decodes the same NEWER_REFERENCE_EXT twice into equal references", async () => {
+        const binary = Bitstring.fromBytes([
+          131, 90, 0, 3, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111,
+          104, 111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
+        ]);
+
+        const result1 = await binary_to_term(binary);
+        const result2 = await binary_to_term(binary);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result1, result2));
+      });
+
+      it("decodes NEWER_REFERENCE_EXT into a reference equal to the one the server sends", async () => {
+        const binary = Bitstring.fromBytes([
+          131, 90, 0, 3, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111,
+          104, 111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
+        ]);
+
+        const result = await binary_to_term(binary);
+        const expected = Type.reference("nonode@nohost", 0, [1, 2, 3]);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+      });
+
+      it("raises ArgumentError for NEWER_REFERENCE_EXT with a non-atom node", async () => {
+        // NEWER_REFERENCE_EXT (90), Len=1, Node=SMALL_INTEGER_EXT 1 (not an
+        // atom), Creation=0 (4 bytes), ID=1
+        const binary = Bitstring.fromBytes([
+          131, 90, 0, 1, 97, 1, 0, 0, 0, 0, 0, 0, 0, 1,
+        ]);
+
+        await assertBoxedErrorAsync(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
     });
 
     describe("PIDs", () => {
@@ -4697,7 +4734,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "pid");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [100, 50, 0]);
       });
 
@@ -4717,8 +4754,33 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "pid");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [100, 50, 0]);
+      });
+      it("decodes the same NEW_PID_EXT twice into equal PIDs", async () => {
+        const binary = Bitstring.fromBytes([
+          131, 88, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+          111, 115, 116, 0, 0, 0, 100, 0, 0, 0, 50, 0, 0, 0, 0,
+        ]);
+
+        const result1 = await binary_to_term(binary);
+        const result2 = await binary_to_term(binary);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result1, result2));
+      });
+
+      it("raises ArgumentError for NEW_PID_EXT with a non-atom node", async () => {
+        // NEW_PID_EXT (88), Node=SMALL_INTEGER_EXT 1 (not an atom), ID=1,
+        // Serial=2, Creation=3
+        const binary = Bitstring.fromBytes([
+          131, 88, 97, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
+        ]);
+
+        await assertBoxedErrorAsync(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
       });
     });
 
@@ -4739,7 +4801,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "port");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [5, 0]);
       });
 
@@ -4759,7 +4821,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "port");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [5, 0]);
       });
 
@@ -4770,7 +4832,7 @@ describe("Erlang", () => {
         // 119 - SMALL_ATOM_UTF8_EXT
         // 13 - node name length
         // "nonode@nohost" - node name
-        // ID (8 bytes as BigUint64), Creation (4 bytes)
+        // ID (8 bytes), Creation (4 bytes)
         const binary = Bitstring.fromBytes([
           131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
           111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0,
@@ -4779,8 +4841,33 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(result.type, "port");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
-        assert.deepStrictEqual(result.segments, [5n, 0]);
+        assert.strictEqual(result.node, "nonode@nohost");
+        assert.deepStrictEqual(result.segments, [5, 0]);
+      });
+      it("decodes the same V4_PORT_EXT twice into equal ports", async () => {
+        const binary = Bitstring.fromBytes([
+          131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+          111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0,
+        ]);
+
+        const result1 = await binary_to_term(binary);
+        const result2 = await binary_to_term(binary);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result1, result2));
+      });
+
+      it("raises ArgumentError for V4_PORT_EXT with a non-atom node", async () => {
+        // V4_PORT_EXT (120), Node=SMALL_INTEGER_EXT 1 (not an atom), ID=5
+        // (8 bytes), Creation=0 (4 bytes)
+        const binary = Bitstring.fromBytes([
+          131, 120, 97, 1, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0,
+        ]);
+
+        await assertBoxedErrorAsync(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
       });
     });
 
