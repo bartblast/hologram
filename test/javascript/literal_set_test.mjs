@@ -156,6 +156,20 @@ describe("LiteralSet", () => {
       assert.isFalse(literalSet([Type.float(1.0)]).has(Type.integer(1)));
     });
 
+    it("tells negative zero from positive zero", () => {
+      const set = literalSet([Type.float(-0.0), Type.float(1.0)]);
+
+      assert.isFalse(set.has(Type.float(0.0)));
+      assert.isTrue(set.has(Type.float(-0.0)));
+    });
+
+    it("tells positive zero from negative zero", () => {
+      const set = literalSet([Type.float(0.0), Type.float(1.0)]);
+
+      assert.isFalse(set.has(Type.float(-0.0)));
+      assert.isTrue(set.has(Type.float(0.0)));
+    });
+
     it("tells apart bitstrings that differ only in their bit count", () => {
       // Both are stored as the single byte 0b10100000
       const set = literalSet([Type.bitstring([1, 0, 1])]);
