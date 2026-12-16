@@ -15,6 +15,7 @@ import {
   buildErlangErrorMsg,
   buildFunctionClauseErrorMsg,
   buildMatchErrorMsg,
+  buildMultiArgumentErrorMsg,
   callsInOrder,
   catchAsync,
   contextFixture,
@@ -3061,6 +3062,35 @@ describe("Erlang_Lists", () => {
       );
     });
 
+    it("raises ArgumentError for both an out of range index and an improper list", () => {
+      assertBoxedError(
+        () =>
+          keyfind(
+            Type.integer(1),
+            Type.integer(0),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
+          ),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "out of range"],
+          [3, "not a proper list"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError only for the improper list if the index is not a small integer", () => {
+      assertBoxedError(
+        () =>
+          keyfind(
+            Type.integer(1),
+            Type.integer(2n ** 59n),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -3225,6 +3255,35 @@ describe("Erlang_Lists", () => {
         () => keymember(Type.integer(1), Type.integer(2n ** 59n), Type.list()),
         "ArgumentError",
         "argument error",
+      );
+    });
+
+    it("raises ArgumentError for both an out of range index and an improper list", () => {
+      assertBoxedError(
+        () =>
+          keymember(
+            Type.integer(1),
+            Type.integer(0),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
+          ),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "out of range"],
+          [3, "not a proper list"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError only for the improper list if the index is not a small integer", () => {
+      assertBoxedError(
+        () =>
+          keymember(
+            Type.integer(1),
+            Type.integer(2n ** 59n),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
       );
     });
 
@@ -3582,6 +3641,35 @@ describe("Erlang_Lists", () => {
         () => keysearch(Type.integer(1), Type.integer(2n ** 59n), Type.list()),
         "ArgumentError",
         "argument error",
+      );
+    });
+
+    it("raises ArgumentError for both an out of range index and an improper list", () => {
+      assertBoxedError(
+        () =>
+          keysearch(
+            Type.integer(1),
+            Type.integer(0),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
+          ),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "out of range"],
+          [3, "not a proper list"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError only for the improper list if the index is not a small integer", () => {
+      assertBoxedError(
+        () =>
+          keysearch(
+            Type.integer(1),
+            Type.integer(2n ** 59n),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
       );
     });
 

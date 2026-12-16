@@ -1163,6 +1163,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ListsTest do
       end
     end
 
+    test "raises ArgumentError for both an out of range index and an improper list" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {2, "out of range"},
+                     {3, "not a proper list"}
+                   ]),
+                   fn ->
+                     :lists.keyfind(1, 0, [{1} | :t])
+                   end
+    end
+
+    test "raises ArgumentError only for the improper list if the index is not a small integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   fn ->
+                     :lists.keyfind(1, 576_460_752_303_423_488, [{1} | :t])
+                   end
+    end
+
     test "error frame carries args and error_info" do
       index = wrap_term(:xyz)
 
@@ -1251,6 +1270,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ListsTest do
       assert_error ArgumentError, "argument error", fn ->
         :lists.keymember(1, 576_460_752_303_423_488, [])
       end
+    end
+
+    test "raises ArgumentError for both an out of range index and an improper list" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {2, "out of range"},
+                     {3, "not a proper list"}
+                   ]),
+                   fn ->
+                     :lists.keymember(1, 0, [{1} | :t])
+                   end
+    end
+
+    test "raises ArgumentError only for the improper list if the index is not a small integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   fn ->
+                     :lists.keymember(1, 576_460_752_303_423_488, [{1} | :t])
+                   end
     end
 
     test "error frame carries args and error_info" do
@@ -1458,6 +1496,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ListsTest do
       assert_error ArgumentError, "argument error", fn ->
         :lists.keysearch(1, 576_460_752_303_423_488, [])
       end
+    end
+
+    test "raises ArgumentError for both an out of range index and an improper list" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {2, "out of range"},
+                     {3, "not a proper list"}
+                   ]),
+                   fn ->
+                     :lists.keysearch(1, 0, [{1} | :t])
+                   end
+    end
+
+    test "raises ArgumentError only for the improper list if the index is not a small integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   fn ->
+                     :lists.keysearch(1, 576_460_752_303_423_488, [{1} | :t])
+                   end
     end
 
     test "raises ArgumentError if the third argument (tuples) is not a list" do
