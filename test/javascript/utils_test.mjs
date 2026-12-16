@@ -162,6 +162,31 @@ describe("Utils", () => {
         "a\u{1F600}b",
       );
     });
+
+    it("writes negative zero as -0.0", () => {
+      assert.equal(Utils.stringifyWellFormed(-0), "-0.0");
+    });
+
+    it("writes negative zero as -0.0, at any depth", () => {
+      assert.equal(
+        Utils.stringifyWellFormed({a: [-0], b: 0, c: {d: -0}}),
+        '{"a":[-0.0],"b":0,"c":{"d":-0.0}}',
+      );
+    });
+
+    it("keeps a string spelling the negative zero marker's escaped text", () => {
+      assert.equal(
+        Utils.stringifyWellFormed({a: "\\ud800-0", b: -0}),
+        '{"a":"\\\\ud800-0","b":-0.0}',
+      );
+    });
+
+    it("keeps a string holding the negative zero marker's characters as a string", () => {
+      assert.equal(
+        Utils.stringifyWellFormed({a: "\uD800-0", b: -0}),
+        '{"a":"�-0","b":-0.0}',
+      );
+    });
   });
 
   // IMPORTANT!
