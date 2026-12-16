@@ -375,6 +375,35 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     assert run_js(compile_erlang(source), [{:exported, []}], tmp_dir) == [{:ok, false}]
   end
 
+  test "a stub hides from function_exported/3 no function whose module and name join the same way",
+       %{tmp_dir: tmp_dir} do
+    stubbed =
+      compile_erlang("-module('bytecode_runner_test:joined').\n-export([c/0]).\nc() -> ok.")
+
+    {:module, _module} =
+      :code.load_binary(:"bytecode_runner_test:joined", ~c"joined.beam", stubbed)
+
+    source = """
+    -module(bytecode_runner_test_joiner).
+    -export([exported/0]).
+    exported() -> erlang:function_exported(bytecode_runner_test, 'joined:c', 0).
+    """
+
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test", "joined:c", 0, () => Type.atom("ok"));
+    """
+
+    try do
+      assert run_js(compile_erlang(source), [{:exported, []}], tmp_dir,
+               setup_js: setup_js,
+               missing: [{:"bytecode_runner_test:joined", :c, 0}]
+             ) == [{:ok, true}]
+    after
+      :code.purge(:"bytecode_runner_test:joined")
+      :code.delete(:"bytecode_runner_test:joined")
+    end
+  end
+
   test "an import on the code path gives missing without being loaded", %{tmp_dir: tmp_dir} do
     code_dir = Path.join(tmp_dir, "code")
     code_path = String.to_charlist(code_dir)

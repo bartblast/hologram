@@ -96,7 +96,8 @@ export function installMissingImportStubs(
   stubbedImports,
   absentImports = [],
 ) {
-  const stubbedKeys = new Set();
+  // Function/arity keys by module, since a module or function name can hold a colon.
+  const stubbedKeys = new Map();
 
   for (const module of modules) {
     Interpreter.maybeInitModuleProxy(
@@ -116,7 +117,11 @@ export function installMissingImportStubs(
       };
 
       moduleGlobal.__exports__?.add(key);
-      stubbedKeys.add(`${module}:${key}`);
+      if (!stubbedKeys.has(module)) {
+        stubbedKeys.set(module, new Set());
+      }
+
+      stubbedKeys.get(module).add(key);
     }
   }
 
@@ -158,9 +163,9 @@ function hideStubsFromFunctionExported(stubbedKeys) {
       Type.isAtom(functionName) &&
       Type.isInteger(arity)
     ) {
-      const key = `${Type.atomToString(module)}:${Type.atomToString(functionName)}/${Type.integerToBigInt(arity)}`;
+      const key = `${Type.atomToString(functionName)}/${Type.integerToBigInt(arity)}`;
 
-      if (stubbedKeys.has(key)) {
+      if (stubbedKeys.get(Type.atomToString(module))?.has(key)) {
         return Type.boolean(false);
       }
     }
