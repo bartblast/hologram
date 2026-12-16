@@ -1381,6 +1381,49 @@ describe("Interpreter", () => {
 
       assert.deepStrictEqual(Interpreter.asyncDotOperator(left, key), value);
     });
+
+    it("raises undef for a module the client doesn't have", async () => {
+      let error;
+
+      try {
+        await Interpreter.asyncDotOperator(
+          Type.atom("nomod"),
+          Type.atom("my_fun"),
+        );
+      } catch (thrown) {
+        error = thrown;
+      }
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(error.value, Type.atom("undef"));
+
+      assert.deepStrictEqual(
+        Erlang["hd/1"](Interpreter.boxStacktrace(error)),
+        Type.tuple([
+          Type.atom("nomod"),
+          Type.atom("my_fun"),
+          Type.list(),
+          Type.list(),
+        ]),
+      );
+    });
+
+    it("raises BadMapError for nil", async () => {
+      await assertBoxedErrorAsync(
+        () => Interpreter.asyncDotOperator(Type.nil(), Type.atom("my_fun")),
+        "BadMapError",
+        "expected a map, got:\n\n    nil\n",
+      );
+    });
+
+    it("raises BadMapError for a boolean", async () => {
+      await assertBoxedErrorAsync(
+        () =>
+          Interpreter.asyncDotOperator(Type.boolean(true), Type.atom("my_fun")),
+        "BadMapError",
+        "expected a map, got:\n\n    true\n",
+      );
+    });
   });
 
   describe("asyncTry()", () => {
@@ -7854,6 +7897,45 @@ describe("Interpreter", () => {
       const result = Interpreter.dotOperator(left, key);
 
       assert.deepStrictEqual(result, value);
+    });
+
+    it("raises undef for a module the client doesn't have", () => {
+      let error;
+
+      try {
+        Interpreter.dotOperator(Type.atom("nomod"), Type.atom("my_fun"));
+      } catch (thrown) {
+        error = thrown;
+      }
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(error.value, Type.atom("undef"));
+
+      assert.deepStrictEqual(
+        Erlang["hd/1"](Interpreter.boxStacktrace(error)),
+        Type.tuple([
+          Type.atom("nomod"),
+          Type.atom("my_fun"),
+          Type.list(),
+          Type.list(),
+        ]),
+      );
+    });
+
+    it("raises BadMapError for nil", () => {
+      assertBoxedError(
+        () => Interpreter.dotOperator(Type.nil(), Type.atom("my_fun")),
+        "BadMapError",
+        "expected a map, got:\n\n    nil\n",
+      );
+    });
+
+    it("raises BadMapError for a boolean", () => {
+      assertBoxedError(
+        () => Interpreter.dotOperator(Type.boolean(true), Type.atom("my_fun")),
+        "BadMapError",
+        "expected a map, got:\n\n    true\n",
+      );
     });
   });
 
@@ -14987,6 +15069,92 @@ describe("Interpreter", () => {
     const result = Interpreter.moduleExName(alias);
 
     assert.equal(result, name);
+  });
+
+  describe("missingModule()", () => {
+    const raised = (fun) => {
+      try {
+        fun();
+      } catch (thrown) {
+        return thrown;
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    beforeEach(() => {
+      delete globalThis.Erlang_Nomod;
+      CallStack.reset();
+    });
+
+    afterEach(() => CallStack.reset());
+
+    it("gives functions that raise undef with the module, function and args in the top frame", () => {
+      const args = [Type.integer(1), Type.integer(2)];
+      const fun = Interpreter.missingModule("nomod")["my_fun/2"];
+      const error = raised(() => fun(...args));
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(error.value, Type.atom("undef"));
+
+      assert.deepStrictEqual(
+        Erlang["hd/1"](Interpreter.boxStacktrace(error)),
+        Type.tuple([
+          Type.atom("nomod"),
+          Type.atom("my_fun"),
+          Type.list(args),
+          Type.list(),
+        ]),
+      );
+    });
+
+    it("gives the module is not available message", () => {
+      assertBoxedError(
+        () =>
+          Interpreter.missingModule("Elixir.Aaa.Nomod")["my_fun/1"](
+            Type.integer(1),
+          ),
+        "UndefinedFunctionError",
+        "function Aaa.Nomod.my_fun/1 is undefined (module Aaa.Nomod is not available)",
+      );
+    });
+
+    it("names the function a waiting call reads", () => {
+      const fun = Interpreter.missingModule("nomod")["my_fun@async/1"];
+      const error = raised(() => fun(Type.integer(1)));
+
+      assert.deepStrictEqual(
+        Erlang["hd/1"](Interpreter.boxStacktrace(error)),
+        Type.tuple([
+          Type.atom("nomod"),
+          Type.atom("my_fun"),
+          Type.list([Type.integer(1)]),
+          Type.list(),
+        ]),
+      );
+    });
+
+    it("returns the same proxy for the same module", () => {
+      assert.strictEqual(
+        Interpreter.missingModule("nomod"),
+        Interpreter.missingModule("nomod"),
+      );
+    });
+
+    it("leaves the module absent", () => {
+      Interpreter.missingModule("nomod");
+
+      assert.isUndefined(globalThis.Erlang_Nomod);
+
+      assert.deepStrictEqual(
+        Erlang["function_exported/3"](
+          Type.atom("nomod"),
+          Type.atom("module_info"),
+          Type.integer(0),
+        ),
+        Type.boolean(false),
+      );
+    });
   });
 
   describe("moduleJsName()", () => {

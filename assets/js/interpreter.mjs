@@ -80,6 +80,41 @@ export default class Interpreter {
   // Clause heads of manually ported functions, keyed by "Module.function/arity".
   static #functionClauseHeads = {};
 
+  // The proxies a call to a module the client doesn't have reads its functions from, by the
+  // module's atom text (see missingModule()).
+  static #missingModules = new Map();
+
+  // The handler of every module proxy, including a missing module's (see missingModule()).
+  static #moduleProxyHandler = {
+    get(target, functionArityStr) {
+      if (functionArityStr in target) {
+        return target[functionArityStr];
+      }
+
+      const key = String(functionArityStr);
+      const separatorIndex = key.lastIndexOf("/");
+
+      // A missing function raises when it's called, not when it's read, so the raise carries the
+      // args, which are evaluated before it, as on the BEAM. A waiting call names the function the
+      // way the plain call does.
+      if (separatorIndex >= 0 && /^\d+$/.test(key.slice(separatorIndex + 1))) {
+        const functionName = key
+          .slice(0, separatorIndex)
+          .replace(/@async$/, "");
+
+        return (...args) =>
+          Interpreter.raiseUndefinedFunctionError(
+            target.__exModule__,
+            functionName,
+            args,
+          );
+      }
+
+      // Any other key names no function, so there are no args to carry.
+      Interpreter.raiseUndefinedFunctionError(target.__exModule__, key, []);
+    },
+  };
+
   // The native record definitions compiled modules register, as a Map of module atom text to a Map
   // of record name atom text to entry (see defineNativeRecord()). Nested rather than keyed by one
   // joined string, since atom text can hold any separator.
@@ -1025,10 +1060,10 @@ export default class Interpreter {
 
   // Deps: [:maps.get/2]
   static dotOperator(left, right) {
-    // if left argument is a boxed atom, treat the operator as a remote function call
-    if (Type.isAtom(left)) {
+    // if left argument is a module, treat the operator as a remote function call
+    if (Interpreter.#isDotOperatorModule(left)) {
       const functionArityStr = `${Type.atomToString(right)}/0`;
-      return Interpreter.moduleProxy(left)[functionArityStr]();
+      return Interpreter.#dotOperatorModuleProxy(left)[functionArityStr]();
     }
 
     // otherwise treat the operator as map key access
@@ -1039,8 +1074,8 @@ export default class Interpreter {
   // version when it has one. The caller awaits the result.
   // Deps: [:maps.get/2]
   static asyncDotOperator(left, right) {
-    if (Type.isAtom(left)) {
-      const moduleProxy = Interpreter.moduleProxy(left);
+    if (Interpreter.#isDotOperatorModule(left)) {
+      const moduleProxy = Interpreter.#dotOperatorModuleProxy(left);
       const functionNameStr = Type.atomToString(right);
       const asyncFunctionArityStr = `${functionNameStr}@async/0`;
 
@@ -1541,40 +1576,7 @@ export default class Interpreter {
     moduleType = "elixir",
   ) {
     if (!globalThis[moduleJsName]) {
-      const handler = {
-        get(target, functionArityStr) {
-          if (functionArityStr in target) {
-            return target[functionArityStr];
-          }
-
-          const key = String(functionArityStr);
-          const separatorIndex = key.lastIndexOf("/");
-
-          // A missing function raises when it's called, not when it's read, so the raise carries
-          // the args, which are evaluated before it, as on the BEAM. A waiting call names the
-          // function the way the plain call does.
-          if (
-            separatorIndex >= 0 &&
-            /^\d+$/.test(key.slice(separatorIndex + 1))
-          ) {
-            const functionName = key
-              .slice(0, separatorIndex)
-              .replace(/@async$/, "");
-
-            return (...args) =>
-              Interpreter.raiseUndefinedFunctionError(
-                target.__exModule__,
-                functionName,
-                args,
-              );
-          }
-
-          // Any other key names no function, so there are no args to carry.
-          Interpreter.raiseUndefinedFunctionError(target.__exModule__, key, []);
-        },
-      };
-
-      const moduleProxy = new Proxy({}, handler);
+      const moduleProxy = new Proxy({}, Interpreter.#moduleProxyHandler);
 
       globalThis[moduleJsName] = moduleProxy;
 
@@ -1587,6 +1589,26 @@ export default class Interpreter {
       moduleProxy.__jsBindings__ = new Map();
       moduleProxy.__jsName__ = moduleJsName;
     }
+  }
+
+  // Returns the proxy a call to a module the client doesn't have reads its functions from, so the
+  // call raises undef with its args, as on the BEAM. The proxy never becomes the module's global,
+  // so the module stays absent to moduleProxy() and everything that asks it, which gives the
+  // "module is not available" message, and a script that defines the module later still gets a
+  // real proxy from maybeInitModuleProxy().
+  static missingModule(moduleAtomText) {
+    let moduleProxy = Interpreter.#missingModules.get(moduleAtomText);
+
+    if (!moduleProxy) {
+      moduleProxy = new Proxy(
+        {__exModule__: Type.atom(moduleAtomText)},
+        Interpreter.#moduleProxyHandler,
+      );
+
+      Interpreter.#missingModules.set(moduleAtomText, moduleProxy);
+    }
+
+    return moduleProxy;
   }
 
   static moduleExName(alias) {
@@ -2015,9 +2037,10 @@ export default class Interpreter {
   // match and which normalizes to UndefinedFunctionError for rescue. args is a JS array of terms.
   // The missing function never ran, so its frame, carrying the args as on the BEAM, goes in front
   // of its caller's, and a caller that tail-called it stays hidden. The struct's message/1 works
-  // out why the call failed by asking whether the module exports module_info/0, which every module
-  // on the client does (see :erlang.function_exported/3). The hint a missing reflection or struct
-  // function gets is added when the struct is derived (see #addUndefinedFunctionHint()).
+  // out why the call failed by asking whether the module exports module_info/0, which a module the
+  // client has does, while one it doesn't have gives "is not available" (see
+  // :erlang.function_exported/3). The hint a missing reflection or struct function gets is added
+  // when the struct is derived (see #addUndefinedFunctionHint()).
   static raiseUndefinedFunctionError(module, functionName, args) {
     const error = new HologramBoxedError(Type.atom("undef"));
 
@@ -3392,6 +3415,15 @@ export default class Interpreter {
     return comprehensionContext;
   }
 
+  // The proxy of the module a dot operator calls a function of, which is a missing module's when
+  // the client doesn't have the module (see missingModule()).
+  static #dotOperatorModuleProxy(module) {
+    return (
+      Interpreter.moduleProxy(module) ??
+      Interpreter.missingModule(Type.atomToString(module))
+    );
+  }
+
   // Keeps ASCII letters, digits and underscores, and writes every other code
   // point as its lowercase hex number between two dollar signs.
   static #escapeModuleName(name) {
@@ -3849,6 +3881,12 @@ export default class Interpreter {
     }
 
     return true;
+  }
+
+  // Whether the left side of a dot operator names a module. nil, true and false don't, so mod.fun
+  // raises badmap on them, as compiled Elixir does.
+  static #isDotOperatorModule(term) {
+    return Type.isAtom(term) && !Type.isNil(term) && !Type.isBoolean(term);
   }
 
   // Mirrors List.ascii_printable?/1 on a proper, nonempty list: 7..13 are the
