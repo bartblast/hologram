@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
+import Erlang_Erts_Internal from "../erlang/erts_internal.mjs";
 import Erlang_Maps from "../erlang/maps.mjs";
 import Erlang_Os from "../erlang/os.mjs";
 import ERTS from "../erts.mjs";
@@ -63,48 +64,58 @@ const Erlang = {
 
   // Start */2
   "*/2": (left, right) => {
+    if (Type.isInteger(left) && Type.isInteger(right)) {
+      return Type.integerMultiply(left, right);
+    }
+
     if (!Type.isNumber(left) || !Type.isNumber(right)) {
       Interpreter.raiseBifError("badarith", "erlang", "*", [left, right]);
     }
 
-    const [type, leftValue, rightValue] = Type.maybeNormalizeNumberTerms(
+    // At least one of the numbers is a float, so the result is a float
+    const [, leftValue, rightValue] = Type.maybeNormalizeNumberTerms(
       left,
       right,
     );
 
-    if (type === "float") {
-      return Type.float(
-        Type.floatToNumber(leftValue) * Type.floatToNumber(rightValue),
-      );
+    const result =
+      Type.floatToNumber(leftValue) * Type.floatToNumber(rightValue);
+
+    // A non-finite operand always gives a non-finite result here.
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "erlang", "*", [left, right]);
     }
 
-    return Type.integer(
-      Type.integerToBigInt(leftValue) * Type.integerToBigInt(rightValue),
-    );
+    return Type.float(result);
   },
   // End */2
   // Deps: []
 
   // Start +/2
   "+/2": (left, right) => {
+    if (Type.isInteger(left) && Type.isInteger(right)) {
+      return Type.integerAdd(left, right);
+    }
+
     if (!Type.isNumber(left) || !Type.isNumber(right)) {
       Interpreter.raiseBifError("badarith", "erlang", "+", [left, right]);
     }
 
-    const [type, leftValue, rightValue] = Type.maybeNormalizeNumberTerms(
+    // At least one of the numbers is a float, so the result is a float
+    const [, leftValue, rightValue] = Type.maybeNormalizeNumberTerms(
       left,
       right,
     );
 
-    if (type === "float") {
-      return Type.float(
-        Type.floatToNumber(leftValue) + Type.floatToNumber(rightValue),
-      );
+    const result =
+      Type.floatToNumber(leftValue) + Type.floatToNumber(rightValue);
+
+    // A non-finite operand always gives a non-finite result here.
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "erlang", "+", [left, right]);
     }
 
-    return Type.integer(
-      Type.integerToBigInt(leftValue) + Type.integerToBigInt(rightValue),
-    );
+    return Type.float(result);
   },
   // End +/2
   // Deps: []
@@ -130,11 +141,19 @@ const Erlang = {
       return right;
     }
 
-    const data = Type.listToArray(left).concat(
-      Type.isList(right) ? Type.listToArray(right) : [right],
-    );
+    if (Type.isEmptyList(right)) {
+      return left;
+    }
 
-    return Type.isProperList(right) ? Type.list(data) : Type.improperList(data);
+    // Cons left's items onto right, so the result shares right as its tail, like the BEAM.
+    const items = Type.listToArray(left);
+    let result = right;
+
+    for (let i = items.length - 1; i >= 0; --i) {
+      result = Type.cons(items[i], result);
+    }
+
+    return result;
   },
   // End ++/2
   // Deps: []
@@ -147,56 +166,177 @@ const Erlang = {
 
     return Type.isFloat(number)
       ? Type.float(-Type.floatToNumber(number))
-      : Type.integer(-Type.integerToBigInt(number));
+      : Type.integerNegate(number);
   },
   // End -/1
   // Deps: []
 
   // Start -/2
   "-/2": (left, right) => {
+    if (Type.isInteger(left) && Type.isInteger(right)) {
+      return Type.integerSubtract(left, right);
+    }
+
     if (!Type.isNumber(left) || !Type.isNumber(right)) {
       Interpreter.raiseBifError("badarith", "erlang", "-", [left, right]);
     }
 
-    const [type, leftValue, rightValue] = Type.maybeNormalizeNumberTerms(
+    // At least one of the numbers is a float, so the result is a float
+    const [, leftValue, rightValue] = Type.maybeNormalizeNumberTerms(
       left,
       right,
     );
 
-    if (type === "float") {
-      return Type.float(
-        Type.floatToNumber(leftValue) - Type.floatToNumber(rightValue),
-      );
+    const result =
+      Type.floatToNumber(leftValue) - Type.floatToNumber(rightValue);
+
+    // A non-finite operand always gives a non-finite result here.
+    if (!Number.isFinite(result)) {
+      Interpreter.raiseBifError("badarith", "erlang", "-", [left, right]);
     }
 
-    return Type.integer(
-      Type.integerToBigInt(leftValue) - Type.integerToBigInt(rightValue),
-    );
+    return Type.float(result);
   },
   // End -/2
   // Deps: []
 
-  // TODO: optimize
-  // This implementation is slow, i.e. O(m * n),
-  // where m = Enum.count(left), n = Enum.count(right).
   // Start --/2
   "--/2": (left, right) => {
     if (!Type.isProperList(left) || !Type.isProperList(right)) {
       Interpreter.raiseBifError("badarg", "erlang", "--", [left, right]);
     }
 
-    const result = Utils.shallowCloneArray(Type.listToArray(left));
+    // Like the BEAM (erl_bif_lists.c), a short list on either side is scanned linearly,
+    // and two long lists turn the right one into a multiset. The BEAM's threshold is 16,
+    // but measured in V8 the multiset already wins above 8 items.
+    const threshold = 8;
+    const leftLength = Type.listLength(left);
+    const rightLength = Type.listLength(right);
 
-    for (const rightElem of Type.listItems(right)) {
-      for (let i = 0; i < result.length; ++i) {
-        if (Interpreter.isStrictlyEqual(rightElem, result[i])) {
-          result.splice(i, 1);
-          break;
+    if (leftLength === 0 || rightLength === 0) {
+      return left;
+    }
+
+    if (leftLength <= threshold) {
+      // Each right item removes the first left item it matches that no earlier right item removed.
+      const leftItems = Type.listToArray(left);
+      const removed = new Array(leftLength).fill(false);
+      let removedCount = 0;
+      let lastRemovedIdx = -1;
+
+      for (const item of Type.listItems(right)) {
+        for (let i = 0; i < leftLength; ++i) {
+          if (!removed[i] && Interpreter.isStrictlyEqual(leftItems[i], item)) {
+            removed[i] = true;
+            ++removedCount;
+            if (i > lastRemovedIdx) lastRemovedIdx = i;
+            break;
+          }
         }
+
+        if (removedCount === leftLength) return Type.list();
+      }
+
+      // The rest of left after the last removal is shared, not copied.
+      let result = Type.listDrop(left, lastRemovedIdx + 1);
+
+      for (let i = lastRemovedIdx; i >= 0; --i) {
+        if (!removed[i]) result = Type.cons(leftItems[i], result);
+      }
+
+      return result;
+    }
+
+    // Dropping each left item that matches a still pending right item removes, for each
+    // right item, its first occurrence in left, since =:= is an equivalence.
+    const kept = [];
+    let rest = left;
+
+    if (rightLength <= threshold) {
+      const pending = Type.listToArray(right);
+
+      while (pending.length > 0 && !Type.isEmptyList(rest)) {
+        const item = Type.listHead(rest);
+        const idx = pending.findIndex((pendingItem) =>
+          Interpreter.isStrictlyEqual(pendingItem, item),
+        );
+
+        if (idx === -1) {
+          kept.push(item);
+        } else {
+          pending.splice(idx, 1);
+        }
+
+        rest = Type.listTail(rest);
+      }
+    } else {
+      // The multiset maps a term's encoded map key to a bucket of [term, count] entries.
+      // Strictly equal terms share a key, and a bucket is matched with =:=, so two
+      // unequal terms sharing a key can't change the result.
+      const pending = new Map();
+      let pendingCount = rightLength;
+
+      for (const item of Type.listItems(right)) {
+        const key = Type.encodeMapKey(item);
+        const bucket = pending.get(key);
+
+        if (bucket === undefined) {
+          pending.set(key, [[item, 1]]);
+          continue;
+        }
+
+        let entry;
+
+        for (const candidate of bucket) {
+          if (Interpreter.isStrictlyEqual(candidate[0], item)) {
+            entry = candidate;
+            break;
+          }
+        }
+
+        if (entry === undefined) {
+          bucket.push([item, 1]);
+        } else {
+          ++entry[1];
+        }
+      }
+
+      while (pendingCount > 0 && !Type.isEmptyList(rest)) {
+        const item = Type.listHead(rest);
+        const bucket = pending.get(Type.encodeMapKey(item));
+        let entry;
+
+        if (bucket !== undefined) {
+          for (const candidate of bucket) {
+            if (
+              candidate[1] > 0 &&
+              Interpreter.isStrictlyEqual(candidate[0], item)
+            ) {
+              entry = candidate;
+              break;
+            }
+          }
+        }
+
+        if (entry === undefined) {
+          kept.push(item);
+        } else {
+          --entry[1];
+          --pendingCount;
+        }
+
+        rest = Type.listTail(rest);
       }
     }
 
-    return Type.list(result);
+    // Once nothing is pending, the rest of left is shared, not copied.
+    let result = rest;
+
+    for (let i = kept.length - 1; i >= 0; --i) {
+      result = Type.cons(kept[i], result);
+    }
+
+    return result;
   },
   // End --/2
   // Deps: []
@@ -221,7 +361,18 @@ const Erlang = {
       ? Type.floatToNumber(right)
       : Type.integerToNumber(right);
 
-    return Type.float(leftNum / rightNum);
+    const result = leftNum / rightNum;
+
+    // The operands are checked too, since e.g. 1 / Infinity is 0.
+    if (
+      !Number.isFinite(leftNum) ||
+      !Number.isFinite(rightNum) ||
+      !Number.isFinite(result)
+    ) {
+      Interpreter.raiseBifError("badarith", "erlang", "/", [left, right]);
+    }
+
+    return Type.float(result);
   },
   // End //2
   // Deps: []
@@ -235,6 +386,10 @@ const Erlang = {
 
   // Start </2
   "</2": (left, right) => {
+    if (Type.isInteger(left) && Type.isInteger(right)) {
+      return Type.boolean(Type.numberValue(left) < Type.numberValue(right));
+    }
+
     return Type.boolean(Interpreter.compareTerms(left, right) === -1);
   },
   // End </2
@@ -256,6 +411,10 @@ const Erlang = {
 
   // Start =</2
   "=</2": (left, right) => {
+    if (Type.isInteger(left) && Type.isInteger(right)) {
+      return Type.boolean(Type.numberValue(left) <= Type.numberValue(right));
+    }
+
     return Type.boolean(Interpreter.compareTerms(left, right) <= 0);
   },
   // End =</2
@@ -270,6 +429,10 @@ const Erlang = {
 
   // Start >/2
   ">/2": (left, right) => {
+    if (Type.isInteger(left) && Type.isInteger(right)) {
+      return Type.boolean(Type.numberValue(left) > Type.numberValue(right));
+    }
+
     return Type.boolean(Interpreter.compareTerms(left, right) === 1);
   },
   // End >/2
@@ -277,6 +440,10 @@ const Erlang = {
 
   // Start >=/2
   ">=/2": (left, right) => {
+    if (Type.isInteger(left) && Type.isInteger(right)) {
+      return Type.boolean(Type.numberValue(left) >= Type.numberValue(right));
+    }
+
     return Type.boolean(Interpreter.compareTerms(left, right) >= 0);
   },
   // End >=/2
@@ -287,8 +454,7 @@ const Erlang = {
     if (Type.isFloat(number)) {
       return Type.float(Math.abs(Type.floatToNumber(number)));
     } else if (Type.isInteger(number)) {
-      const value = Type.integerToBigInt(number);
-      return Type.integer(value < 0n ? -value : value);
+      return Type.integerAbs(number);
     }
 
     Interpreter.raiseBifError("badarg", "erlang", "abs", [number]);
@@ -464,9 +630,7 @@ const Erlang = {
       ]);
     }
 
-    return Type.integer(
-      Type.integerToBigInt(integer1) & Type.integerToBigInt(integer2),
-    );
+    return Type.integerBand(integer1, integer2);
   },
   // End band/2
   // Deps: []
@@ -634,7 +798,13 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return Type.float(Number(text));
+    const value = Number(text);
+
+    if (!Number.isFinite(value)) {
+      raiseBadarg();
+    }
+
+    return Type.float(value);
   },
   // End binary_to_float/1
   // Deps: []
@@ -660,52 +830,19 @@ const Erlang = {
 
   // Start binary_to_integer/2
   "binary_to_integer/2": (binary, base) => {
-    const raiseBadarg = () => {
+    const result = Erlang_Erts_Internal["binary_to_integer/2"](binary, base);
+
+    if (Type.isAtom(result)) {
       Interpreter.raiseBifError("badarg", "erlang", "binary_to_integer", [
         binary,
         base,
       ]);
-    };
-
-    if (!Type.isBinary(binary)) {
-      raiseBadarg();
     }
 
-    if (
-      !Type.isInteger(base) ||
-      Type.integerToBigInt(base) < 2n ||
-      Type.integerToBigInt(base) > 36n
-    ) {
-      raiseBadarg();
-    }
-
-    const text = Bitstring.toText(binary);
-    const baseNum = Type.integerToNumber(base);
-
-    let validPattern;
-
-    // Validate the text representation based on the base
-    if (baseNum <= 10) {
-      const maxDigit = String(baseNum - 1);
-      validPattern = new RegExp(`^[+-]?[0-${maxDigit}]+$`);
-    } else {
-      const maxLetter = String.fromCharCode(65 + baseNum - 11); // A=10, B=11, etc.
-      validPattern = new RegExp(`^[+-]?[0-9A-${maxLetter}]+$`, "i");
-    }
-
-    if (!validPattern.test(text)) {
-      raiseBadarg();
-    }
-
-    // For base 10, use BigInt directly to avoid precision loss
-    // For other bases, use parseInt which handles the base conversion
-    const result =
-      baseNum === 10 ? BigInt(text) : BigInt(parseInt(text, baseNum));
-
-    return Type.integer(result);
+    return result;
   },
   // End binary_to_integer/2
-  // Deps: []
+  // Deps: [:erts_internal.binary_to_integer/2]
 
   // Start binary_to_list/1
   "binary_to_list/1": (binary) => {
@@ -1128,15 +1265,8 @@ const Erlang = {
         return {term: tailResult.term, newOffset: currentOffset};
       }
 
-      // If tail is a list, merge it to preserve proper list semantics
-      if (Type.isList(tailResult.term)) {
-        const merged = elements.concat(Type.listToArray(tailResult.term));
-
-        return Type.isProperList(tailResult.term)
-          ? {term: Type.list(merged), newOffset: currentOffset}
-          : {term: Type.improperList(merged), newOffset: currentOffset};
-      }
-
+      // A list tail gives the BEAM's term by itself: improperList([1, [2]])
+      // is the proper list [1, 2].
       elements.push(tailResult.term);
 
       return {
@@ -1537,7 +1667,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "bnot", [integer]);
     }
 
-    return Type.integer(~Type.integerToBigInt(integer));
+    return Type.integerBnot(integer);
   },
   // End bnot/1
   // Deps: []
@@ -1551,9 +1681,7 @@ const Erlang = {
       ]);
     }
 
-    return Type.integer(
-      Type.integerToBigInt(integer1) | Type.integerToBigInt(integer2),
-    );
+    return Type.integerBor(integer1, integer2);
   },
   // End bor/2
   // Deps: []
@@ -1564,15 +1692,8 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "bsl", [integer, shift]);
     }
 
-    const integerValue = Type.integerToBigInt(integer);
-    const shiftValue = Type.integerToBigInt(shift);
-
-    if (shiftValue < 0n) {
-      // Erlang's bsl with negative shift is equivalent to bsr with positive shift
-      return Type.integer(integerValue >> -shiftValue);
-    } else {
-      return Type.integer(integerValue << shiftValue);
-    }
+    // A negative shift shifts the other way, like bsr/2 with the positive shift
+    return Type.integerBsl(integer, shift);
   },
   // End bsl/2
   // Deps: []
@@ -1583,15 +1704,8 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "bsr", [integer, shift]);
     }
 
-    const integerValue = Type.integerToBigInt(integer);
-    const shiftValue = Type.integerToBigInt(shift);
-
-    if (shiftValue < 0n) {
-      // Erlang's bsr with negative shift is equivalent to bsl with positive shift
-      return Type.integer(integerValue << -shiftValue);
-    } else {
-      return Type.integer(integerValue >> shiftValue);
-    }
+    // A negative shift shifts the other way, like bsl/2 with the positive shift
+    return Type.integerBsr(integer, shift);
   },
   // End bsr/2
   // Deps: []
@@ -1605,9 +1719,7 @@ const Erlang = {
       ]);
     }
 
-    return Type.integer(
-      Type.integerToBigInt(integer1) ^ Type.integerToBigInt(integer2),
-    );
+    return Type.integerBxor(integer1, integer2);
   },
   // End bxor/2
   // Deps: []
@@ -1740,7 +1852,7 @@ const Erlang = {
     if (
       !Type.isInteger(integer1) ||
       !Type.isInteger(integer2) ||
-      Type.integerToBigInt(integer2) === 0n
+      Type.integerToNumber(integer2) === 0
     ) {
       Interpreter.raiseBifError("badarith", "erlang", "div", [
         integer1,
@@ -1748,10 +1860,8 @@ const Erlang = {
       ]);
     }
 
-    // JavaScript's / operator on BigInt truncates toward zero, like Erlang's div
-    return Type.integer(
-      Type.integerToBigInt(integer1) / Type.integerToBigInt(integer2),
-    );
+    // Truncates toward zero, like Erlang's div
+    return Type.integerDiv(integer1, integer2);
   },
   // End div/2
   // Deps: []
@@ -1871,7 +1981,11 @@ const Erlang = {
   // Start float/1
   "float/1": (number) => {
     if (Type.isInteger(number)) {
-      return Type.float(Type.integerToNumber(number));
+      const value = Type.integerToNumber(number);
+
+      if (Number.isFinite(value)) {
+        return Type.float(value);
+      }
     } else if (Type.isFloat(number)) {
       return number;
     }
@@ -2617,15 +2731,18 @@ const Erlang = {
     const chunks = [];
 
     const collect = (list) => {
-      const data = Type.listToArray(list);
-      const len = data.length;
       const isProper = Type.isProperList(list);
-      const elemCount = isProper ? len : len - 1;
+      let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
 
-      for (let i = 0; i < elemCount; i++) {
-        const item = data[i];
-
-        if (Type.isInteger(item)) {
+      for (const item of Type.listItems(list)) {
+        // An improper list's tail is never a list, so only a binary is allowed there.
+        if (headsLeft-- === 0) {
+          if (Type.isBinary(item)) {
+            chunks.push(item);
+          } else {
+            raiseBadarg();
+          }
+        } else if (Type.isInteger(item)) {
           const value = Type.integerToBigInt(item);
 
           if (value < 0n || value > 255n) {
@@ -2644,18 +2761,6 @@ const Erlang = {
           chunks.push(item);
         } else if (Type.isList(item)) {
           collect(item);
-        } else {
-          raiseBadarg();
-        }
-      }
-
-      if (!isProper) {
-        const tail = data[len - 1];
-
-        if (Type.isBinary(tail)) {
-          chunks.push(tail);
-        } else if (Type.isList(tail)) {
-          collect(tail);
         } else {
           raiseBadarg();
         }
@@ -2717,7 +2822,13 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return Type.float(Number(text));
+    const value = Number(text);
+
+    if (!Number.isFinite(value)) {
+      raiseBadarg();
+    }
+
+    return Type.float(value);
   },
   // End list_to_float/1
   // Deps: []
@@ -3229,7 +3340,7 @@ const Erlang = {
     if (
       !Type.isInteger(integer1) ||
       !Type.isInteger(integer2) ||
-      Type.integerToBigInt(integer2) === 0n
+      Type.integerToNumber(integer2) === 0
     ) {
       Interpreter.raiseBifError("badarith", "erlang", "rem", [
         integer1,
@@ -3237,11 +3348,8 @@ const Erlang = {
       ]);
     }
 
-    // JavaScript's % operator on BigInt has the same sign behavior as Erlang's rem
-    // The result has the same sign as the dividend (integer1)
-    return Type.integer(
-      Type.integerToBigInt(integer1) % Type.integerToBigInt(integer2),
-    );
+    // The result has the same sign as the dividend (integer1), like Erlang's rem
+    return Type.integerRem(integer1, integer2);
   },
   // End rem/2
   // Deps: []

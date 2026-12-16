@@ -22,7 +22,9 @@ describe("Erlang_Persistent_Term", () => {
     const get = Erlang_Persistent_Term["get/2"];
 
     it("key exists", () => {
-      const encodedKey = "tuple(atom(persistent_term),atom(my_key))";
+      const encodedKey = Type.encodeMapKey(
+        Type.tuple([Type.atom("persistent_term"), Type.atom("my_key")]),
+      );
       const value = Type.integer(123);
       MemoryStorage.put(encodedKey, value);
 

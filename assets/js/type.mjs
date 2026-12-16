@@ -5,7 +5,11 @@ import ERTS from "./erts.mjs";
 import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import Interpreter from "./interpreter.mjs";
 import Serializer from "./serializer.mjs";
-import Utils from "./utils.mjs";
+
+// The import cycle type -> persistent_map -> key_order/key_hash -> type is safe because no
+// top-level code in persistent_map/ calls Type. Keep it that way: no module this file imports,
+// directly or not, may call Type.map() while loading.
+import PersistentMap from "./persistent_map/persistent_map.mjs";
 
 const TERM_TYPES = new Set([
   "anonymous_function",
@@ -21,6 +25,58 @@ const TERM_TYPES = new Set([
   "reference",
   "tuple",
 ]);
+
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+
+// A list cell. A non-empty list is a chain of cells: cellTail is the next cell, EMPTY_LIST, or
+// for an improper list any non-list term (its last tail). itemCount is what listLength returns
+// (the heads, plus 1 for an improper tail) and isProper tells whether the chain ends in
+// EMPTY_LIST. Both are cached so listLength, isProperList and isImproperList stay O(1).
+class ListCell {
+  constructor(cellHead, cellTail, itemCount, isProper) {
+    this.type = "list";
+    this.cellHead = cellHead;
+    this.cellTail = cellTail;
+    this.itemCount = itemCount;
+    this.isProper = isProper;
+  }
+}
+
+// The only empty list. Not frozen, so every list keeps one object shape.
+const EMPTY_LIST = new ListCell(null, null, 0, true);
+
+// A single-pass iterator over a list's items: each head, then an improper list's tail last.
+class ListItemsIterator {
+  constructor(list) {
+    this.current = list;
+  }
+
+  next() {
+    const current = this.current;
+
+    if (current === null) {
+      return {value: undefined, done: true};
+    }
+
+    if (!Type.isList(current)) {
+      this.current = null;
+      return {value: current, done: false};
+    }
+
+    if (current.itemCount === 0) {
+      this.current = null;
+      return {value: undefined, done: true};
+    }
+
+    this.current = current.cellTail;
+    return {value: current.cellHead, done: false};
+  }
+
+  [Symbol.iterator]() {
+    return this;
+  }
+}
 
 export default class Type {
   static actionStruct(data = {}) {
@@ -134,8 +190,9 @@ export default class Type {
     );
   }
 
+  // Returns a distinct map term with the same entries.
   static cloneMap(map) {
-    return {type: "map", data: Utils.shallowCloneObject(map.data)};
+    return {type: "map", data: map.data};
   }
 
   static commandStruct(data = {}) {
@@ -255,35 +312,34 @@ export default class Type {
 
   // Returns the list [head | tail]. A list tail gets the head in front, so [1 | [2 | 3]] is
   // [1, 2 | 3]; any other tail makes the improper list [head | tail].
+  // The new list shares the tail, so it's O(1).
   static cons(head, tail) {
     if (Type.isList(tail)) {
-      if (tail.data.length === 0) {
-        return Type.list([head]);
-      }
-
-      return {
-        type: "list",
-        data: [head, ...tail.data],
-        isProper: tail.isProper,
-      };
+      return new ListCell(head, tail, tail.itemCount + 1, tail.isProper);
     }
 
-    return Type.improperList([head, tail]);
+    return new ListCell(head, tail, 2, false);
   }
 
   static consPattern(head, tail) {
     return {type: "cons_pattern", head: head, tail: tail};
   }
 
+  // The string a term keys by in JS objects, Maps and Sets: two terms get the same string exactly
+  // when they are the same map key on the BEAM.
   static encodeMapKey(term) {
-    switch (term.type) {
+    switch (Type.typeOf(term)) {
       case "anonymous_function":
         return Type.#encodeAnonymousFunctionTypeMapKey(term);
 
       case "atom":
+        return Type.#encodeAtomTypeMapKey(term);
+
       case "float":
+        return Type.#encodeFloatTypeMapKey(term);
+
       case "integer":
-        return Type.#encodePrimitiveTypeMapKey(term);
+        return Type.#encodeIntegerTypeMapKey(term);
 
       case "bitstring":
         return Bitstring.encodeMapKey(term);
@@ -359,25 +415,213 @@ export default class Type {
       );
     }
 
-    return {type: "list", data: data, isProper: false};
+    // A list as the last item is the rest of the list, as on the BEAM: [1 | [2]] is [1, 2].
+    let result = data[data.length - 1];
+
+    for (let i = data.length - 2; i >= 0; --i) {
+      result = Type.cons(data[i], result);
+    }
+
+    return result;
   }
 
+  // An integer term is a JS number inside the safe integer range (never -0) and a BigInt
+  // outside it, so two equal integers are ===. Takes a number, a BigInt or a numeric string.
   static integer(value) {
+    if (typeof value === "number" && Number.isSafeInteger(value)) {
+      return value + 0;
+    }
+
     if (typeof value !== "bigint") {
       value = BigInt(value);
     }
 
-    return {type: "integer", value: value};
+    return Type.#integerFromBigInt(value);
+  }
+
+  // The integer arithmetic helpers below take integer terms (callers check Type.isInteger first)
+  // and return an integer term. Two numbers stay on number arithmetic while the result is a safe
+  // integer: if the true result is safe, the number operation computes it exactly, and if it isn't,
+  // the rounded result is at least 2^53 in magnitude and fails the check, so BigInt redoes it.
+
+  static integerAbs(integer) {
+    if (typeof integer === "number") {
+      return Math.abs(integer);
+    }
+
+    return Type.#integerFromBigInt(integer < 0n ? -integer : integer);
+  }
+
+  static integerAdd(left, right) {
+    if (typeof left === "number" && typeof right === "number") {
+      const result = left + right;
+
+      if (Number.isSafeInteger(result)) {
+        return result + 0;
+      }
+    }
+
+    return Type.#integerFromBigInt(BigInt(left) + BigInt(right));
+  }
+
+  // JS number bitwise operators work on 32-bit signed integers, so two numbers take them only
+  // when both fit in 32 bits. Everything else goes through BigInt.
+  static integerBand(left, right) {
+    if (Type.#isInt32(left) && Type.#isInt32(right)) {
+      return left & right;
+    }
+
+    return Type.#integerFromBigInt(BigInt(left) & BigInt(right));
+  }
+
+  static integerBnot(integer) {
+    if (typeof integer === "number") {
+      // -integer - 1 is ~integer for any integer, not only 32-bit ones
+      const result = -integer - 1;
+
+      if (Number.isSafeInteger(result)) {
+        return result;
+      }
+    }
+
+    return Type.#integerFromBigInt(~BigInt(integer));
+  }
+
+  static integerBor(left, right) {
+    if (Type.#isInt32(left) && Type.#isInt32(right)) {
+      return left | right;
+    }
+
+    return Type.#integerFromBigInt(BigInt(left) | BigInt(right));
+  }
+
+  // Shifts left by shift bits, or right when shift is negative, like Erlang's bsl.
+  static integerBsl(integer, shift) {
+    if (typeof shift === "number") {
+      if (shift < 0) {
+        return Type.integerBsr(integer, -shift);
+      }
+
+      if (typeof integer === "number" && shift <= 53) {
+        // Multiplying by a power of 2 is exact, so a safe result is the true one
+        const result = integer * 2 ** shift;
+
+        if (Number.isSafeInteger(result)) {
+          return result + 0;
+        }
+      }
+    }
+
+    return Type.#integerShiftAsBigInt(integer, shift);
+  }
+
+  // Shifts right by shift bits, rounding toward negative infinity, or left when shift is negative,
+  // like Erlang's bsr.
+  static integerBsr(integer, shift) {
+    if (typeof shift === "number") {
+      if (shift < 0) {
+        return Type.integerBsl(integer, -shift);
+      }
+
+      if (typeof integer === "number") {
+        // Dividing by a power of 2 is exact. Past 53 bits every safe integer shifts out entirely.
+        if (shift <= 53) {
+          return Math.floor(integer / 2 ** shift) + 0;
+        }
+
+        return integer < 0 ? -1 : 0;
+      }
+    }
+
+    return Type.#integerShiftAsBigInt(integer, -shift);
+  }
+
+  static integerBxor(left, right) {
+    if (Type.#isInt32(left) && Type.#isInt32(right)) {
+      return left ^ right;
+    }
+
+    return Type.#integerFromBigInt(BigInt(left) ^ BigInt(right));
+  }
+
+  // Truncates toward zero, like Erlang's div. The divisor must not be zero (callers check).
+  static integerDiv(dividend, divisor) {
+    if (typeof dividend === "number" && typeof divisor === "number") {
+      // % is exact, so dividend - remainder is an exact multiple of divisor and the division is exact
+      return (dividend - (dividend % divisor)) / divisor + 0;
+    }
+
+    return Type.#integerFromBigInt(BigInt(dividend) / BigInt(divisor));
+  }
+
+  static integerMultiply(left, right) {
+    if (typeof left === "number" && typeof right === "number") {
+      const result = left * right;
+
+      if (Number.isSafeInteger(result)) {
+        return result + 0;
+      }
+    }
+
+    return Type.#integerFromBigInt(BigInt(left) * BigInt(right));
+  }
+
+  static integerNegate(integer) {
+    if (typeof integer === "number") {
+      return 0 - integer;
+    }
+
+    return Type.#integerFromBigInt(-integer);
+  }
+
+  // The result has the sign of the dividend, like Erlang's rem. The divisor must not be zero
+  // (callers check).
+  static integerRem(dividend, divisor) {
+    if (typeof dividend === "number" && typeof divisor === "number") {
+      return (dividend % divisor) + 0;
+    }
+
+    return Type.#integerFromBigInt(BigInt(dividend) % BigInt(divisor));
+  }
+
+  static integerSubtract(left, right) {
+    if (typeof left === "number" && typeof right === "number") {
+      const result = left - right;
+
+      if (Number.isSafeInteger(result)) {
+        return result + 0;
+      }
+    }
+
+    return Type.#integerFromBigInt(BigInt(left) - BigInt(right));
   }
 
   // Returns the integer as a BigInt, for BigInt arithmetic.
+  // Also reads a float term's value as it is, for callers that pass one unchecked.
   static integerToBigInt(integer) {
+    if (typeof integer === "bigint") {
+      return integer;
+    }
+
+    if (typeof integer === "number") {
+      return BigInt(integer);
+    }
+
     return integer.value;
   }
 
   // Returns the integer as a JS number, for indexes, sizes and Math. Beyond 2^53 it loses
   // precision, but comparing against a small constant, e.g. integerToNumber(x) === 1, stays exact.
+  // Also reads a float term's value, for callers that pass one unchecked.
   static integerToNumber(integer) {
+    if (typeof integer === "number") {
+      return integer;
+    }
+
+    if (typeof integer === "bigint") {
+      return Number(integer);
+    }
+
     return Number(integer.value);
   }
 
@@ -416,9 +660,18 @@ export default class Type {
       return false;
     }
 
-    return term.data.every(
-      (elem) => Type.isInteger(elem) && Bitstring.validateCodePoint(elem.value),
-    );
+    for (let cell = term; cell.itemCount > 0; cell = cell.cellTail) {
+      const elem = cell.cellHead;
+
+      if (
+        !Type.isInteger(elem) ||
+        !Bitstring.validateCodePoint(Type.integerToNumber(elem))
+      ) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   // TODO: check if the pattern is in the ERTS binary patterns registry
@@ -442,7 +695,7 @@ export default class Type {
   }
 
   static isEmptyList(term) {
-    return Type.isList(term) && term.data.length === 0;
+    return Type.isList(term) && term.itemCount === 0;
   }
 
   static isFalse(term) {
@@ -461,21 +714,33 @@ export default class Type {
     return Type.isList(term) && term.isProper === false;
   }
 
+  // Only canonical integers: a non-integer number or a BigInt inside the safe range isn't a term.
   static isInteger(term) {
-    return term.type === "integer";
+    return (
+      (typeof term === "number" && Number.isSafeInteger(term)) ||
+      (typeof term === "bigint" &&
+        (term < MIN_SAFE_BIGINT || term > MAX_SAFE_BIGINT))
+    );
   }
 
   static isKeywordList(term) {
-    if (!Type.isList(term)) {
+    if (!Type.isProperList(term)) {
       return false;
     }
 
-    return term.data.every(
-      (item) =>
-        Type.isTuple(item) &&
-        item.data.length === 2 &&
-        Type.isAtom(item.data[0]),
-    );
+    for (let cell = term; cell.itemCount > 0; cell = cell.cellTail) {
+      const item = cell.cellHead;
+
+      if (
+        !Type.isTuple(item) ||
+        item.data.length !== 2 ||
+        !Type.isAtom(item.data[0])
+      ) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   static isList(term) {
@@ -573,8 +838,15 @@ export default class Type {
     return term.type === "variable_pattern";
   }
 
+  // Builds the cells from the array's end. The list doesn't keep the array.
   static list(data = []) {
-    return {type: "list", data: data, isProper: true};
+    let result = EMPTY_LIST;
+
+    for (let i = data.length - 1; i >= 0; --i) {
+      result = new ListCell(data[i], result, result.itemCount + 1, true);
+    }
+
+    return result;
   }
 
   static keywordList(data = []) {
@@ -583,127 +855,140 @@ export default class Type {
 
   // Returns what is left after count cells: the list itself for 0, the empty list or the
   // improper tail after every head. Dropping more than the heads is the caller's bug.
+  // It follows count cells, so it's O(count) and shares the rest with the list.
   static listDrop(list, count) {
-    if (count === 0) {
-      return list;
+    let result = list;
+
+    for (let i = 0; i < count; ++i) {
+      result = result.cellTail;
     }
 
-    const length = list.data.length;
-
-    if (list.isProper) {
-      return Type.list(list.data.slice(count));
-    }
-
-    if (count === length - 1) {
-      return list.data[length - 1];
-    }
-
-    return Type.improperList(list.data.slice(count));
+    return result;
   }
 
   // Returns the first element of a non-empty list. On an empty list it's the caller's bug.
   static listHead(list) {
-    return list.data[0];
+    return list.cellHead;
   }
 
   // Returns a single-pass iterator over the items listToArray gives: an improper list
   // yields its tail last. Use it to walk a whole list instead of repeated listTail.
   static listItems(list) {
-    return list.data.values();
+    return new ListItemsIterator(list);
   }
 
   // Returns the number of items listToArray gives (an improper list counts its tail).
   static listLength(list) {
-    return list.data.length;
+    return list.itemCount;
   }
 
   // Returns the rest after the head, the way tl/1 does: a proper list, the tail term of a
   // 2-item improper list, or an improper list of the rest. On an empty list it's the caller's
-  // bug. It copies today, so walk lists with listItems and skip cells with listDrop.
+  // bug. It's O(1) and returns the same object the list was built on.
   static listTail(list) {
-    return Type.listDrop(list, 1);
+    return list.cellTail;
   }
 
   // Returns the items as an array, an improper list as its heads then its tail.
-  // The array may be the list's own storage, so callers must not mutate it.
+  // It builds a new array on every call, so ask once.
   static listToArray(list) {
-    return list.data;
+    const result = new Array(list.itemCount);
+    let cell = list;
+    let i = 0;
+
+    for (; Type.isList(cell); cell = cell.cellTail) {
+      if (cell.itemCount === 0) {
+        return result;
+      }
+
+      result[i++] = cell.cellHead;
+    }
+
+    result[i] = cell;
+
+    return result;
   }
 
+  // A later duplicate key wins. Always returns a new map term.
   static map(data = []) {
-    const hashTableWithMetadata = data.reduce((acc, [key, value]) => {
-      acc[Type.encodeMapKey(key)] = [key, value];
-      return acc;
-    }, {});
+    let persistentMap = PersistentMap.empty();
 
-    return {type: "map", data: hashTableWithMetadata};
+    for (const [key, value] of data) {
+      persistentMap = PersistentMap.put(persistentMap, key, value);
+    }
+
+    return {type: "map", data: persistentMap};
   }
 
   // Returns a new map without the key, leaving the given map unchanged.
   // A missing key returns the given map itself.
   static mapDelete(map, key) {
-    const encodedKey = Type.encodeMapKey(key);
-
-    if (!(encodedKey in map.data)) {
-      return map;
-    }
-
-    const newMap = Type.cloneMap(map);
-    delete newMap.data[encodedKey];
-
-    return newMap;
+    return Type.#wrapPersistentMap(map, PersistentMap.delete(map.data, key));
   }
 
-  // Returns the [key, value] pairs as an array, in no particular order.
-  // The pairs may be the map's own storage, so callers must not mutate them.
+  // Returns new [key, value] pairs in the map's iteration order (see PersistentMap).
   static mapEntries(map) {
-    return Object.values(map.data);
-  }
-
-  // Returns the [key, value] pair stored under the key, or undefined when the key is missing.
-  // The stored key can differ exactly from the given one, like 0.0 and -0.0 (#1309).
-  // The pair may be the map's own storage, so callers must not mutate it.
-  static mapEntry(map, key) {
-    return map.data[Type.encodeMapKey(key)];
+    return PersistentMap.entries(map.data);
   }
 
   // Returns the value under the key, or undefined when the key is missing.
   static mapGet(map, key) {
-    return map.data[Type.encodeMapKey(key)]?.[1];
+    return PersistentMap.get(map.data, key);
   }
 
   // Returns true when the map has the key.
   static mapHas(map, key) {
-    return Type.encodeMapKey(key) in map.data;
+    return PersistentMap.has(map.data, key);
   }
 
-  // Returns the keys as an array, in no particular order.
+  // Returns the keys in the map's iteration order (see PersistentMap). The array may be the
+  // map's own storage, so callers must never change it: no sort, push, reverse, splice or index
+  // write.
   static mapKeys(map) {
-    return Object.values(map.data).map(([key, _value]) => key);
+    return PersistentMap.keys(map.data);
   }
 
-  // Returns a new map with the keys of both maps, map2 winning on shared keys.
-  // Both given maps are left unchanged.
+  // Returns a map with the keys of both maps, map2 winning on shared keys. Both given maps are
+  // left unchanged. When the result holds the same entries as one of them, that map itself is
+  // returned: map1 for an empty map2 or when map1 already holds every entry of map2, map2 for an
+  // empty map1.
   static mapMerge(map1, map2) {
-    return {type: "map", data: {...map1.data, ...map2.data}};
+    if (PersistentMap.size(map2.data) === 0) {
+      return map1;
+    }
+
+    if (PersistentMap.size(map1.data) === 0) {
+      return map2;
+    }
+
+    let persistentMap = map1.data;
+
+    for (const [key, value] of PersistentMap.entries(map2.data)) {
+      persistentMap = PersistentMap.put(persistentMap, key, value);
+    }
+
+    return Type.#wrapPersistentMap(map1, persistentMap);
   }
 
   // Returns a new map with the key set to the value, leaving the given map unchanged.
+  // When the key already holds the same value object, returns the given map itself.
   static mapPut(map, key, value) {
-    const newMap = Type.cloneMap(map);
-    newMap.data[Type.encodeMapKey(key)] = [key, value];
-
-    return newMap;
+    return Type.#wrapPersistentMap(
+      map,
+      PersistentMap.put(map.data, key, value),
+    );
   }
 
   // Returns the number of keys.
   static mapSize(map) {
-    return Object.keys(map.data).length;
+    return PersistentMap.size(map.data);
   }
 
-  // Returns the values as an array, in no particular order.
+  // Returns the values in the map's iteration order (see PersistentMap). The array may be the
+  // map's own storage, so callers must never change it: no sort, push, reverse, splice or index
+  // write.
   static mapValues(map) {
-    return Object.values(map.data).map(([_key, value]) => value);
+    return PersistentMap.values(map.data);
   }
 
   static matchPattern(left, right) {
@@ -721,13 +1006,13 @@ export default class Type {
     let value1, value2;
 
     if (type === "float" && Type.isInteger(term1)) {
-      value1 = Type.float(Number(term1.value));
+      value1 = Type.float(Type.integerToNumber(term1));
     } else {
       value1 = term1;
     }
 
     if (type === "float" && Type.isInteger(term2)) {
-      value2 = Type.float(Number(term2.value));
+      value2 = Type.float(Type.integerToNumber(term2));
     } else {
       value2 = term2;
     }
@@ -836,7 +1121,7 @@ export default class Type {
   // and loose == between number terms (JS orders and loosely compares numbers and BigInts
   // exactly across both). Never use it for === or arithmetic, where the two kinds don't mix.
   static numberValue(term) {
-    return term.value;
+    return Type.isInteger(term) ? term : term.value;
   }
 
   static pid(node, segments, origin = "server") {
@@ -911,8 +1196,13 @@ export default class Type {
   }
 
   // Returns the term's type name, e.g. "atom" or "tuple", for switch statements that dispatch
-  // on it, or undefined for anything that is not a term (null, JS values, pattern nodes).
+  // on it, or undefined for anything that is not a term (null, JS values that aren't canonical
+  // integers, pattern nodes). Integers are raw JS numbers and BigInts, see integer().
   static typeOf(value) {
+    if (Type.isInteger(value)) {
+      return "integer";
+    }
+
     const type = value?.type;
 
     return TERM_TYPES.has(type) ? type : undefined;
@@ -954,13 +1244,38 @@ export default class Type {
     return "anonymous_function(" + anonymousFunction.uniq + ")";
   }
 
-  // An improper list holds its tail as the last item of its data, so it is labelled apart from the
-  // proper list holding the same items: [1, 2 | 3] and [1, 2, 3] are two keys.
-  static #encodeEnumTypeMapKey(term) {
-    const itemsStr = term.data.map((item) => Type.encodeMapKey(item)).join(",");
-    const label = term.isProper === false ? "improper_list" : term.type;
+  // The name carries its length, like a bitstring's text (see Bitstring.encodeMapKey()), so a name
+  // holding a comma or a parenthesis can't run into the next item of a list or tuple key: {:a, :b}
+  // and {:"a),atom(b"} are two keys.
+  static #encodeAtomTypeMapKey(term) {
+    return `a${term.value.length}:${term.value}`;
+  }
 
-    return label + "(" + itemsStr + ")";
+  // An improper list's items end with its tail, so it is labelled apart from the proper list
+  // holding the same items: [1, 2 | 3] and [1, 2, 3] are two keys.
+  static #encodeEnumTypeMapKey(term) {
+    if (term.type === "tuple") {
+      const itemsStr = term.data
+        .map((item) => Type.encodeMapKey(item))
+        .join(",");
+
+      return "tuple(" + itemsStr + ")";
+    }
+
+    const itemStrs = [];
+
+    for (const item of Type.listItems(term)) {
+      itemStrs.push(Type.encodeMapKey(item));
+    }
+
+    const label = term.isProper === false ? "improper_list" : "list";
+
+    return label + "(" + itemStrs.join(",") + ")";
+  }
+
+  // -0.0 and 0.0 are two keys on the BEAM, but both print as "0".
+  static #encodeFloatTypeMapKey(term) {
+    return `float(${Object.is(term.value, -0) ? "-0" : term.value})`;
   }
 
   // The node goes last, so whatever characters it holds can't shift the origin or the segments.
@@ -968,10 +1283,20 @@ export default class Type {
     return `${term.type}(${term.origin},${term.segments.join(".")},${term.node})`;
   }
 
+  static #encodeIntegerTypeMapKey(term) {
+    return `integer(${term})`;
+  }
+
+  // Two equal maps iterate in the same order today, as a flat map is sorted by KeyOrder and a
+  // trie's layout depends only on its keys. Sorting the encoded entries keeps the result right
+  // should that order ever depend on how the map was built.
   static #encodeMapTypeMapKey(map) {
-    const itemsStr = Object.keys(map.data)
+    const itemsStr = Type.mapEntries(map)
+      .map(
+        ([key, value]) =>
+          Type.encodeMapKey(key) + ":" + Type.encodeMapKey(value),
+      )
       .sort()
-      .map((key) => key + ":" + Type.encodeMapKey(map.data[key][1]))
       .join(",");
 
     return "map(" + itemsStr + ")";
@@ -996,10 +1321,6 @@ export default class Type {
     return "native_record(" + definitionStr + "," + valuesStr + ")";
   }
 
-  static #encodePrimitiveTypeMapKey(term) {
-    return `${term.type}(${term.value})`;
-  }
-
   static #encodeReferenceTypeMapKey(term) {
     const localIncarnationId = ERTS.nodeTable.getLocalIncarnationId(
       term.node,
@@ -1011,5 +1332,34 @@ export default class Type {
 
   static #getOption(options, key) {
     return typeof options[key] !== "undefined" ? options[key] : null;
+  }
+
+  static #integerFromBigInt(value) {
+    return value >= MIN_SAFE_BIGINT && value <= MAX_SAFE_BIGINT
+      ? Number(value)
+      : value;
+  }
+
+  // Shifts left by shift bits, or right when shift is negative, on BigInts.
+  static #integerShiftAsBigInt(integer, shift) {
+    const integerValue = BigInt(integer);
+    const shiftValue = BigInt(shift);
+
+    return Type.#integerFromBigInt(
+      shiftValue < 0n
+        ? integerValue >> -shiftValue
+        : integerValue << shiftValue,
+    );
+  }
+
+  static #isInt32(integer) {
+    return typeof integer === "number" && (integer | 0) === integer;
+  }
+
+  // The given map itself when the persistent map came back unchanged, otherwise a new map term.
+  static #wrapPersistentMap(map, persistentMap) {
+    return persistentMap === map.data
+      ? map
+      : {type: "map", data: persistentMap};
   }
 }
