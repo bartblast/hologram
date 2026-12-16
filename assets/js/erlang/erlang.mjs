@@ -184,37 +184,136 @@ const Erlang = {
   // End -/2
   // Deps: []
 
-  // TODO: optimize
-  // This implementation is slow, i.e. O(m * n),
-  // where m = Enum.count(left), n = Enum.count(right).
   // Start --/2
   "--/2": (left, right) => {
     if (!Type.isProperList(left) || !Type.isProperList(right)) {
       Interpreter.raiseBifError("badarg", "erlang", "--", [left, right]);
     }
 
+    // Like the BEAM (erl_bif_lists.c), a short list on either side is scanned linearly,
+    // and two long lists turn the right one into a multiset. The BEAM's threshold is 16,
+    // but measured in V8 the multiset already wins above 8 items.
+    const threshold = 8;
+    const leftLength = Type.listLength(left);
+    const rightLength = Type.listLength(right);
+
+    if (leftLength === 0 || rightLength === 0) {
+      return left;
+    }
+
+    if (leftLength <= threshold) {
+      // Each right item removes the first left item it matches that no earlier right item removed.
+      const leftItems = Type.listToArray(left);
+      const removed = new Array(leftLength).fill(false);
+      let removedCount = 0;
+      let lastRemovedIdx = -1;
+
+      for (const item of Type.listItems(right)) {
+        for (let i = 0; i < leftLength; ++i) {
+          if (!removed[i] && Interpreter.isStrictlyEqual(leftItems[i], item)) {
+            removed[i] = true;
+            ++removedCount;
+            if (i > lastRemovedIdx) lastRemovedIdx = i;
+            break;
+          }
+        }
+
+        if (removedCount === leftLength) return Type.list();
+      }
+
+      // The rest of left after the last removal is shared, not copied.
+      let result = Type.listDrop(left, lastRemovedIdx + 1);
+
+      for (let i = lastRemovedIdx; i >= 0; --i) {
+        if (!removed[i]) result = Type.cons(leftItems[i], result);
+      }
+
+      return result;
+    }
+
     // Dropping each left item that matches a still pending right item removes, for each
     // right item, its first occurrence in left, since =:= is an equivalence.
-    const pending = Type.listToArray(right);
     const kept = [];
     let rest = left;
 
-    while (pending.length > 0 && !Type.isEmptyList(rest)) {
-      const item = Type.listHead(rest);
-      const idx = pending.findIndex((pendingItem) =>
-        Interpreter.isStrictlyEqual(pendingItem, item),
-      );
+    if (rightLength <= threshold) {
+      const pending = Type.listToArray(right);
 
-      if (idx === -1) {
-        kept.push(item);
-      } else {
-        pending.splice(idx, 1);
+      while (pending.length > 0 && !Type.isEmptyList(rest)) {
+        const item = Type.listHead(rest);
+        const idx = pending.findIndex((pendingItem) =>
+          Interpreter.isStrictlyEqual(pendingItem, item),
+        );
+
+        if (idx === -1) {
+          kept.push(item);
+        } else {
+          pending.splice(idx, 1);
+        }
+
+        rest = Type.listTail(rest);
+      }
+    } else {
+      // The multiset maps a term's encoded map key to a bucket of [term, count] entries.
+      // Strictly equal terms share a key, and a bucket is matched with =:=, so two
+      // unequal terms sharing a key can't change the result.
+      const pending = new Map();
+      let pendingCount = rightLength;
+
+      for (const item of Type.listItems(right)) {
+        const key = Type.encodeMapKey(item);
+        const bucket = pending.get(key);
+
+        if (bucket === undefined) {
+          pending.set(key, [[item, 1]]);
+          continue;
+        }
+
+        let entry;
+
+        for (const candidate of bucket) {
+          if (Interpreter.isStrictlyEqual(candidate[0], item)) {
+            entry = candidate;
+            break;
+          }
+        }
+
+        if (entry === undefined) {
+          bucket.push([item, 1]);
+        } else {
+          ++entry[1];
+        }
       }
 
-      rest = Type.listTail(rest);
+      while (pendingCount > 0 && !Type.isEmptyList(rest)) {
+        const item = Type.listHead(rest);
+        const bucket = pending.get(Type.encodeMapKey(item));
+        let entry;
+
+        if (bucket !== undefined) {
+          for (const candidate of bucket) {
+            if (
+              candidate[1] > 0 &&
+              Interpreter.isStrictlyEqual(candidate[0], item)
+            ) {
+              entry = candidate;
+              break;
+            }
+          }
+        }
+
+        if (entry === undefined) {
+          kept.push(item);
+        } else {
+          --entry[1];
+          --pendingCount;
+        }
+
+        rest = Type.listTail(rest);
+      }
     }
 
-    // The rest of left after the last removal is shared, not copied.
+    // Once nothing is pending, the rest of left is shared, not copied.
     let result = rest;
 
     for (let i = kept.length - 1; i >= 0; --i) {
