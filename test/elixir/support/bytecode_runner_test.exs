@@ -266,6 +266,20 @@ defmodule Hologram.Test.BytecodeRunnerTest do
            ) == [{:crash, "unclassifiable thrown value"}, {:ok, :a}]
   end
 
+  test "a result JSON can't serialize crashes its call only", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {
+      if (x0.value === "bad") return {type: "atom", value: 1n};
+      return x0;
+    });
+    """
+
+    assert [{:crash, "unserializable result: TypeError: " <> _message}, {:ok, :a}] =
+             run_js(compile_erlang(@identity_source), [{:id, [:bad]}, {:id, [:a]}], tmp_dir,
+               setup_js: setup_js
+             )
+  end
+
   test "a boxed error that can't be encoded crashes its call only", %{tmp_dir: tmp_dir} do
     setup_js = """
     Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {

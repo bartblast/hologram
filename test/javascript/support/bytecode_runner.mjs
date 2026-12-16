@@ -174,7 +174,19 @@ export function runCalls(module, calls) {
 
   for (const [name, args] of calls) {
     console.log(
-      RESULT_MARKER + JSON.stringify(callResult(moduleProxy, name, args)),
+      RESULT_MARKER + resultJson(callResult(moduleProxy, name, args)),
     );
+  }
+}
+
+// A result can hold a value JSON can't serialize, like a BigInt in a malformed term, so such a
+// result crashes its call only, leaving the later calls running.
+function resultJson(result) {
+  try {
+    return JSON.stringify(result);
+  } catch (error) {
+    return JSON.stringify({
+      crash: `unserializable result: ${crashText(error)}`,
+    });
   }
 }
