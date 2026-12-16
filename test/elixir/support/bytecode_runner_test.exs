@@ -225,6 +225,24 @@ defmodule Hologram.Test.BytecodeRunnerTest do
            ) == [{:crash, "unformattable thrown value"}, {:ok, :a}]
   end
 
+  test "assert_runs_like_beam/4 flunks on a function_clause error that names no function", %{
+    tmp_dir: tmp_dir
+  } do
+    source = """
+    -module(bytecode_runner_test_bare_clause).
+    -export([nth/1]).
+    nth(List) -> lists:nth(1, List).
+    """
+
+    setup_js = """
+    Interpreter.defineErlangFunction("lists", "nth", 2, (n, list) => Erlang["error/1"](Type.atom("function_clause")));
+    """
+
+    assert_raise ExUnit.AssertionError, ~r/gave \{:error, :error, :function_clause\} on JS/, fn ->
+      assert_runs_like_beam(source, [{:nth, [[]]}], tmp_dir, setup_js: setup_js)
+    end
+  end
+
   test "a thrown value whose class can't be checked crashes its call only", %{tmp_dir: tmp_dir} do
     setup_js = """
     Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {

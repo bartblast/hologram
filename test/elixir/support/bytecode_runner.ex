@@ -188,8 +188,9 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @doc """
   Compiles the Erlang source once, runs the calls on the BEAM and on the JS runtime, and asserts
-  each call gives the same result by `Hologram.Test.Differential.compare/2`. A call that reached a
-  function missing on the client fails too, so a test can't pass without running its calls.
+  each call gives the same result by `Hologram.Test.Differential.compare/3`. A function_clause
+  error on JS has to name the function that raised it, as compiled code does. A call that reached
+  a function missing on the client fails too, so a test can't pass without running its calls.
   """
   @spec assert_runs_like_beam(String.t(), [{atom, [term]}], Path.t(), keyword) :: :ok
   def assert_runs_like_beam(source, calls, tmp_dir, opts \\ []) do
@@ -200,7 +201,7 @@ defmodule Hologram.Test.BytecodeRunner do
     [calls, beam_results, js_results]
     |> Enum.zip()
     |> Enum.each(fn {call, beam_result, js_result} ->
-      case Differential.compare(beam_result, js_result) do
+      case Differential.compare(beam_result, js_result, bare_function_clause: false) do
         :same ->
           :ok
 

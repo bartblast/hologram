@@ -65,16 +65,28 @@ defmodule Hologram.Test.Differential do
   a function missing on the client is skipped, and a JS crash is always different.
 
   A different result holds both sides in their compared form, without the stacktrace.
-  """
-  @spec compare(BytecodeRunner.result_with_stacktrace(), BytecodeRunner.js_result()) ::
-          comparison
-  def compare(_beam_result, {:missing, mfa}), do: {:skipped, {:missing, mfa}}
 
-  def compare(beam_result, js_result) do
+  ## Options
+
+    * `:bare_function_clause` - whether a function_clause error on JS that names no function, as
+      hand-written runtime functions raise it, matches any BEAM function_clause error (default:
+      `true`). Pass `false` when every function that can raise it is compiled, since compiled code
+      names the function.
+  """
+  @spec compare(BytecodeRunner.result_with_stacktrace(), BytecodeRunner.js_result(), keyword) ::
+          comparison
+  def compare(beam_result, js_result, opts \\ [])
+
+  def compare(_beam_result, {:missing, mfa}, _opts), do: {:skipped, {:missing, mfa}}
+
+  def compare(beam_result, js_result, opts) do
     beam = beam_form(beam_result)
     js = js_form(js_result)
+    bare_function_clause? = Keyword.get(opts, :bare_function_clause, true)
 
-    if same?(beam, js), do: :same, else: {:different, beam, js}
+    if same?(beam, js, bare_function_clause?),
+      do: :same,
+      else: {:different, beam, js}
   end
 
   defp beam_form({:ok, value}), do: {:ok, value}
@@ -125,19 +137,21 @@ defmodule Hologram.Test.Differential do
   # A bare function_clause on JS, raised as a term, names no function to compare.
   defp same?(
          {:error, :error, {:function_clause, _module, _function, _args}},
-         {:error, :error, :function_clause}
+         {:error, :error, :function_clause},
+         bare_function_clause?
        ),
-       do: true
+       do: bare_function_clause?
 
   # The BEAM frame or the JS error can carry the arity alone, in place of the args.
   defp same?(
          {:error, :error, {:function_clause, module, function, beam_args}},
-         {:error, :error, {:function_clause, module, function, js_args}}
+         {:error, :error, {:function_clause, module, function, js_args}},
+         _bare_function_clause?
        )
        when is_integer(beam_args) or is_integer(js_args),
        do: arity(beam_args) == arity(js_args)
 
-  defp same?(beam, js), do: beam_opaque(beam) === js_opaque(js)
+  defp same?(beam, js, _bare_function_clause?), do: beam_opaque(beam) === js_opaque(js)
 
   defp arity(args) when is_list(args), do: length(args)
 
@@ -225,7 +239,7 @@ defmodule Hologram.Test.Differential do
   @doc """
   Runs the module's exported functions on the BEAM and, compiled by the bytecode compiler, on the
   JS runtime, with args generated from their specs by `Hologram.Test.TermGenerator`, and compares
-  each call's results with `compare/2`. Takes a module, whose BEAM file is read from the code
+  each call's results with `compare/3`. Takes a module, whose BEAM file is read from the code
   path, or a BEAM binary with debug info.
 
   Skips the functions `compilable/2` skips and those the generator can't build args for, and drops

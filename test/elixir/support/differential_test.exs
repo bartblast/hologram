@@ -92,6 +92,14 @@ defmodule Hologram.Test.DifferentialTest do
     assert compare_errors([{:clause_bare, [[]]}], tmp_dir, @errors_setup_js) == [:same]
   end
 
+  test "a bare function_clause on JS is different when bare ones aren't allowed" do
+    beam = {:error, :error, :function_clause, [{:lists, :last, [[]], []}]}
+    js = {:error, :error, :function_clause}
+
+    assert compare(beam, js, bare_function_clause: false) ==
+             {:different, {:error, :error, {:function_clause, :lists, :last, [[]]}}, js}
+  end
+
   test "a FunctionClauseError with only a message is a bare function_clause" do
     beam = {:error, :error, :function_clause, [{:lists, :last, [[]], []}]}
     js = {:error, :error, %{__struct__: FunctionClauseError, __exception__: true, message: "x"}}
