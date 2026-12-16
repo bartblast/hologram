@@ -244,10 +244,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CollectionsTest do
                  "x0 = v0;\nx1 = v1;\n}\n"
     end
 
-    test "get_map_elements with the fail label at the func_info label raises FunctionClauseError" do
+    test "get_map_elements with the fail label at the func_info label raises function_clause" do
       assert compile([{:get_map_elements, {:f, 1}, {:x, 0}, {:list, [{:atom, :a}, {:x, 1}]}}]) =~
                "\nif (v0 === undefined) " <>
-                 ~s/return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]);\n/
+                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/
     end
 
     test "has_map_fields with one key" do
@@ -272,9 +272,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CollectionsTest do
                "\ncase 2:\n{label = 3; continue body;}\n"
     end
 
-    test "is_record with the fail label at the func_info label raises FunctionClauseError" do
+    test "is_record with the fail label at the func_info label raises function_clause" do
       assert compile([{:test, :is_record, {:f, 1}, {:x, 0}}]) =~
-               ~s/\nreturn Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]);\n/
+               ~s/\nreturn Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/
     end
   end
 

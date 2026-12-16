@@ -95,21 +95,19 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @doc """
   Compiles the Erlang source once, runs the calls on the BEAM and on the JS runtime, and asserts
-  each call gives the same result: equal values (`===`), a function_clause error matched by a
-  FunctionClauseError for the same function, or any other error with the same kind, reason and
+  each call gives the same result: equal values (`===`), or errors with the same kind, reason and
   error_info map of the top stacktrace frame (nil when it has none).
   """
   @spec assert_runs_like_beam(String.t(), [{atom, [term]}], Path.t(), keyword) :: :ok
   def assert_runs_like_beam(source, calls, tmp_dir, opts \\ []) do
     binary = compile_erlang(source)
-    {:ok, {module, _chunks}} = :beam_lib.chunks(binary, [])
     beam_results = run_beam_with_error_info(binary, calls)
     js_results = run_js_with_error_info(binary, calls, tmp_dir, opts)
 
     [calls, beam_results, js_results]
     |> Enum.zip()
     |> Enum.each(fn {call, beam_result, js_result} ->
-      assert_same_result(module, call, beam_result, js_result)
+      assert_same_result(call, beam_result, js_result)
     end)
   end
 
@@ -176,7 +174,6 @@ defmodule Hologram.Test.BytecodeRunner do
   defp top_frame_error_info(_stacktrace), do: nil
 
   defp assert_same_result(
-         _module,
          call,
          {{:ok, beam_value} = beam_result, nil},
          {js_result, _js_error_info}
@@ -185,23 +182,7 @@ defmodule Hologram.Test.BytecodeRunner do
            "#{inspect(call)} gave #{inspect(js_result)} on JS and #{inspect(beam_result)} on the BEAM"
   end
 
-  defp assert_same_result(
-         module,
-         {name, args} = call,
-         {{:error, :error, :function_clause}, _beam_error_info},
-         {js_result, _js_error_info}
-       ) do
-    arity = length(args)
-
-    assert match?(
-             {:error, :error,
-              %FunctionClauseError{module: ^module, function: ^name, arity: ^arity}},
-             js_result
-           ),
-           "#{inspect(call)} gave #{inspect(js_result)} on JS and a function_clause error on the BEAM"
-  end
-
-  defp assert_same_result(_module, call, beam_result_with_error_info, js_result_with_error_info) do
+  defp assert_same_result(call, beam_result_with_error_info, js_result_with_error_info) do
     assert js_result_with_error_info === beam_result_with_error_info,
            "#{inspect(call)} gave #{inspect(js_result_with_error_info)} on JS and " <>
              "#{inspect(beam_result_with_error_info)} on the BEAM (result, error_info)"

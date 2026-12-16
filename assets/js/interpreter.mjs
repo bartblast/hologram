@@ -162,6 +162,88 @@ export default class Interpreter {
       : Type.list(error.stacktrace.map(CallStack.boxFrame));
   }
 
+  // Takes the error a compiled function's catch block caught, before its handler runs. The error's
+  // trace shares the call stack's frames, and the catching function's frame is still live: the
+  // calls its handler makes move the frame's line, which would change the trace a rethrow or
+  // build_stacktrace gives. So that frame is replaced in the trace by a copy of it as it is now.
+  // A trace given to :erlang.raise/3 is already boxed and stays as it is. Returns the error.
+  static catchError(error) {
+    const stacktrace = error.stacktrace;
+
+    if (Array.isArray(stacktrace)) {
+      const frame = CallStack.peek();
+      const index = frame === undefined ? -1 : stacktrace.indexOf(frame);
+
+      if (index !== -1) {
+        stacktrace[index] = {...frame};
+      }
+    }
+
+    return error;
+  }
+
+  // The value a compiled catch expression gives for the error it caught, as
+  // on the BEAM: a throw gives its value, an exit {'EXIT', Reason} and an
+  // error {'EXIT', {Reason, Stacktrace}}.
+  static catchValue(error) {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const value = error.value;
+    const kind = Type.atomToString(error.kind);
+
+    if (kind === "throw") {
+      return value;
+    }
+
+    const reason =
+      kind === "exit"
+        ? value
+        : Type.tuple([value, Interpreter.boxStacktrace(error)]);
+
+    return Type.tuple([Type.atom("EXIT"), reason]);
+  }
+
+  // Raises the given reason with the given class and the stacktrace of the
+  // error a compiled handler caught, as the raw_raise instruction does. The
+  // caught error itself is raised again when neither the class nor the reason
+  // changed, which keeps its derived struct and message. With a class other
+  // than error, exit or throw nothing is raised and badarg is returned, as
+  // :erlang.raise/3 does.
+  static rawRaise(kind, value, error) {
+    if (
+      !Type.isAtom(kind) ||
+      !["error", "exit", "throw"].includes(Type.atomToString(kind))
+    ) {
+      return Type.atom("badarg");
+    }
+
+    if (
+      Type.atomToString(kind) === Type.atomToString(error.kind) &&
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      value === error.value
+    ) {
+      throw error;
+    }
+
+    const newError = new HologramBoxedError(value, kind);
+    const stacktrace = error.stacktrace;
+
+    newError.stacktrace = Array.isArray(stacktrace)
+      ? stacktrace.slice()
+      : stacktrace;
+
+    // The struct and message may read the raising frame, and the message shows
+    // the stacktrace, so they re-derive against the one it now carries.
+    newError.rederive(Interpreter.boxStacktrace(newError));
+
+    throw newError;
+  }
+
+  // Raises the given reason again with the class and stacktrace of the error a
+  // compiled handler caught, as the bif raise instruction does.
+  static reraise(error, value) {
+    Interpreter.rawRaise(error.kind, value, error);
+  }
+
   static buildContext(data = {}) {
     const {module, stacktrace, vars} = data;
     const context = {module: null, stacktrace: null, vars: {}};
@@ -333,11 +415,13 @@ export default class Interpreter {
 
       frame = {
         module: definingModule,
+        moduleIsAtom: false,
         function: fun.name,
         arityOrArgs: fun.arity,
         file: ERTS.moduleMetadata[definingModule]?.file ?? null,
         line: null,
         errorInfo: null,
+        hidden: false,
       };
 
       CallStack.push(frame);
@@ -681,6 +765,7 @@ export default class Interpreter {
     globalThis[moduleJsName][`${functionName}@async/${arity}`] =
       Interpreter.#buildFrameTrackingWrapper(
         moduleExName,
+        true,
         functionName,
         arity,
         null,
@@ -791,6 +876,7 @@ export default class Interpreter {
 
     const wrapper = Interpreter.#buildFrameTrackingWrapper(
       moduleExName,
+      true,
       functionName,
       arity,
       null,
@@ -839,6 +925,7 @@ export default class Interpreter {
 
     const wrapper = Interpreter.#buildFrameTrackingWrapper(
       moduleExName,
+      false,
       functionName,
       arity,
       null,
@@ -1598,6 +1685,31 @@ export default class Interpreter {
     Erlang["error/1"](errorStruct);
   }
 
+  // Raises a throw or an exit from throw/1 or exit/1, whose kind is also the
+  // function's name. The BEAM shows no frame of theirs, so the trace starts at
+  // their caller.
+  static raiseFromCaller(kind, value) {
+    const error = new HologramBoxedError(value, Type.atom(kind));
+    const frames = error.stacktrace;
+
+    let callerIndex = 0;
+
+    while (
+      callerIndex < frames.length &&
+      frames[callerIndex].module === "erlang" &&
+      frames[callerIndex].function === kind
+    ) {
+      ++callerIndex;
+    }
+
+    if (callerIndex > 0) {
+      error.stacktrace = frames.slice(callerIndex);
+      error.rederive(Interpreter.boxStacktrace(error));
+    }
+
+    throw error;
+  }
+
   // Raises the reason attributed to the caller: the port function's own
   // dispatch frame is dropped from the trace, mirroring the BIFs that the
   // BEAM reports without a frame of their own (e.g. maps:get/3).
@@ -1607,6 +1719,34 @@ export default class Interpreter {
 
     error.stacktrace = error.stacktrace.slice(1);
     error.rederive(Type.list(error.stacktrace.map(CallStack.boxFrame)));
+
+    throw error;
+  }
+
+  // Raises function_clause from a function compiled from BEAM bytecode, as the
+  // BEAM does: the raw reason is the atom and the raising frame carries the
+  // args with the file and line of the function head. That frame stands in
+  // place of the function's own, which its wrapper pushed (with stacktraces off
+  // there is no frame, and the trace holds only the raising one). The module is
+  // the atom text the wrapper registers, like "lists" or "Elixir.Foo".
+  static raiseFunctionClause(module, functionName, args, file, line) {
+    const error = new HologramBoxedError(Type.atom("function_clause"));
+
+    const raisingFrame = {
+      module,
+      moduleIsAtom: true,
+      function: functionName,
+      arityOrArgs: Type.list(args),
+      file,
+      line,
+      errorInfo: null,
+    };
+
+    error.stacktrace = [raisingFrame, ...error.stacktrace.slice(1)];
+
+    // The FunctionClauseError the struct normalizes to is built from the
+    // raising frame, which the constructor didn't have yet.
+    error.rederive(Interpreter.boxStacktrace(error));
 
     throw error;
   }
@@ -1812,6 +1952,22 @@ export default class Interpreter {
     if (frame) {
       frame.file = file;
       frame.line = line;
+    }
+  }
+
+  // Like setFrameLocation(), before a tail call that the BEAM makes without
+  // keeping the caller's frame, so the frame is also hidden from traces until
+  // the function returns. The location is written only when given.
+  static markTailCall(file, line) {
+    const frame = CallStack.peek();
+
+    if (frame) {
+      if (line !== undefined) {
+        frame.file = file;
+        frame.line = line;
+      }
+
+      frame.hidden = true;
     }
   }
 
@@ -2413,6 +2569,7 @@ export default class Interpreter {
   ) {
     return Interpreter.#buildFrameTrackingWrapper(
       moduleExName,
+      false,
       functionName,
       arity,
       file,
@@ -2480,9 +2637,12 @@ export default class Interpreter {
 
   // Wraps a function so each invocation pushes its frame onto the shadow call
   // stack and pops it when the invocation exits, on every exit path - return,
-  // raise, or async settlement.
+  // raise, or async settlement. moduleIsAtom is true when module is the full
+  // atom text, as for Erlang functions, and false for an Elixir module's name
+  // without its prefix.
   static #buildFrameTrackingWrapper(
     module,
+    moduleIsAtom,
     functionName,
     arityOrArgs,
     file,
@@ -2498,11 +2658,13 @@ export default class Interpreter {
       if (popsFrameOnExit) {
         CallStack.push({
           module,
+          moduleIsAtom,
           function: functionName,
           arityOrArgs,
           file,
           line: null,
           errorInfo: null,
+          hidden: false,
         });
       }
 

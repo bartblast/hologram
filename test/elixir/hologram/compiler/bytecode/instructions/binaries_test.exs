@@ -169,13 +169,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
                  "{label = 3; continue body;} }\n"
     end
 
-    test "bs_create_bin with a fail label at the func_info label raises FunctionClauseError" do
+    test "bs_create_bin with a fail label at the func_info label raises function_clause" do
       body = [create_bin({:f, 1}, [[{:atom, :integer}, 1, 1, nil, {:x, 0}, {:integer, 8}]])]
 
       assert compile(body) =~
                ~s/try { x0 = Bitstring.build([["integer", 1, 1, false, x0, c0]]); } / <>
                  "catch (error) { if (!(error instanceof HologramBoxedError)) throw error; " <>
-                 ~s/return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]); }\n/
+                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null); }\n/
     end
   end
 

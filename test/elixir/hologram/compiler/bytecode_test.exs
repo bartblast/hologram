@@ -252,7 +252,7 @@ defmodule Hologram.Compiler.BytecodeTest do
     beam_file = %{@beam_file | functions: [function(body)]}
 
     assert compile(beam_file, [AnyTest, Basic]) =~
-             "if (!(x0 < x1)) return Interpreter.raiseFunctionClauseError(\"m\", \"g\", 0, []);\n// any test\n"
+             "if (!(x0 < x1)) return Interpreter.raiseFunctionClause(\"m\", \"g\", [], null, null);\n// any test\n"
   end
 
   describe "families" do
