@@ -638,7 +638,7 @@ const Erlang_Lists = {
     if (
       !Type.isInteger(index) ||
       Type.integerToBigInt(index) < 1n ||
-      !Type.isProperList(tuples)
+      !Type.isList(tuples)
     ) {
       Interpreter.raiseBifError("badarg", "lists", "keyfind", [
         value,
@@ -648,8 +648,20 @@ const Erlang_Lists = {
     }
 
     const indexNum = Type.integerToNumber(index);
+    const isProper = Type.isProperList(tuples);
+    let headsLeft = Type.listLength(tuples) - (isProper ? 0 : 1);
 
     for (const tuple of Type.listItems(tuples)) {
+      // The BEAM returns a match found before an improper tail,
+      // and raises once it reaches the tail.
+      if (headsLeft-- === 0) {
+        Interpreter.raiseBifError("badarg", "lists", "keyfind", [
+          value,
+          index,
+          tuples,
+        ]);
+      }
+
       if (Type.isTuple(tuple)) {
         if (
           Type.tupleSize(tuple) >= indexNum &&

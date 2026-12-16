@@ -2986,6 +2986,31 @@ describe("Erlang_Lists", () => {
       );
     });
 
+    it("returns the tuple if a matching tuple comes before the improper tail of the third argument (tuples)", () => {
+      const tuple = Type.tuple([Type.atom("a"), Type.integer(1)]);
+      const tuples = Type.improperList([tuple, Type.atom("b")]);
+
+      const result = keyfind(Type.atom("a"), Type.integer(1), tuples);
+
+      assert.strictEqual(result, tuple);
+    });
+
+    it("raises ArgumentError if the only matching tuple is the improper tail of the third argument (tuples)", () => {
+      assertBoxedError(
+        () =>
+          keyfind(
+            Type.atom("a"),
+            Type.integer(1),
+            Type.improperList([
+              Type.tuple([Type.atom("b"), Type.integer(1)]),
+              Type.tuple([Type.atom("a"), Type.integer(1)]),
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -3071,6 +3096,31 @@ describe("Erlang_Lists", () => {
               Type.integer(1),
               Type.integer(2),
               Type.integer(3),
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("returns true if a matching tuple comes before the improper tail of the third argument (tuples)", () => {
+      const tuple = Type.tuple([Type.atom("a"), Type.integer(1)]);
+      const tuples = Type.improperList([tuple, Type.atom("b")]);
+
+      const result = keymember(Type.atom("a"), Type.integer(1), tuples);
+
+      assertBoxedTrue(result);
+    });
+
+    it("raises ArgumentError if the only matching tuple is the improper tail of the third argument (tuples)", () => {
+      assertBoxedError(
+        () =>
+          keymember(
+            Type.atom("a"),
+            Type.integer(1),
+            Type.improperList([
+              Type.tuple([Type.atom("b"), Type.integer(1)]),
+              Type.tuple([Type.atom("a"), Type.integer(1)]),
             ]),
           ),
         "ArgumentError",
