@@ -4225,6 +4225,32 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(result, expected);
       });
 
+      it("skips by the width of a pinned value its binary segment can't build", () => {
+        // x = <<1::3>>
+        // for <<^x::binary, y <- <<1, 2, 3, 4>>>>, do: y
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.bitstring([0, 0, 1]), {type: "binary"}),
+            Type.bitstringSegment(Type.variablePattern("y"), {
+              type: "integer",
+            }),
+          ]),
+          body: (_context) => Bitstring.fromBytes([1, 2, 3, 4]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          false,
+          (context) => context.vars.y,
+          context,
+        );
+
+        assert.deepStrictEqual(result, Type.list());
+      });
+
       it("skips an element whose pinned size doesn't fit", () => {
         // s = 1
         // for <<x::binary-size(^s), 0 <- <<?a, 0, ?b, 1, ?c, 0>>>>, do: x

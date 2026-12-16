@@ -3584,9 +3584,12 @@ export default class Interpreter {
       isUnsized &&
       (segment.type === "binary" || segment.type === "bitstring")
     ) {
-      const bitCount = Bitstring.calculateBitCount(
-        Bitstring.fromSegments([segment]),
-      );
+      // Read from the value, not built: a pinned value the segment can't build, like a binary
+      // segment's non-byte bitstring, raises in fromSegments() but only fails the match on the BEAM.
+      const bitCount =
+        value.type === "bitstring"
+          ? Bitstring.calculateBitCount(value)
+          : 8 * Bitstring.calculateTextByteCount(value.value);
 
       return [
         Type.bitstringSegment(placeholder, {

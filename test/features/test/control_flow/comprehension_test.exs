@@ -27,6 +27,7 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
   # - bitstring generator: skips an element by a utf8 segment's code point width
   # - bitstring generator: skips a float segment by its default size
   # - bitstring generator: skips an element whose pinned value doesn't match
+  # - bitstring generator: skips by the width of a pinned value its binary segment can't build
   # - bitstring generator: skips an element whose pinned size doesn't fit
   # - bitstring generator: stops when the bits left are too few to skip
   # - bitstring generator: stops at an element that can't be skipped

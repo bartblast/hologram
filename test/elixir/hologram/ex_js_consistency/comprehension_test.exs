@@ -131,6 +131,14 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
       assert result == [5, 7]
     end
 
+    test "skips by the width of a pinned value its binary segment can't build" do
+      x = wrap_term(<<1::3>>)
+
+      result = for <<^x::binary, (y <- <<1, 2, 3, 4>>)>>, do: y
+
+      assert result == []
+    end
+
     test "skips an element whose pinned size doesn't fit" do
       s = 1
 
