@@ -62,7 +62,8 @@ defmodule Hologram.Test.Differential do
   Erlang reasons are: the exception structs the JS runtime raises in place of a reason are mapped
   back to it, and a function_clause error compares the module, function and args of the function
   that raised it, or its arity when JS has no args. Messages aren't compared. A call that reached
-  a function missing on the client is skipped, and a JS crash is always different.
+  a function missing on the client is skipped, unless the BEAM raised undef for that function
+  too, and a JS crash is always different.
 
   A different result holds both sides in their compared form, without the stacktrace.
 
@@ -76,6 +77,20 @@ defmodule Hologram.Test.Differential do
   @spec compare(BytecodeRunner.result_with_stacktrace(), BytecodeRunner.js_result(), keyword) ::
           comparison
   def compare(beam_result, js_result, opts \\ [])
+
+  # A function the BEAM couldn't call either, like one in a BEAM file that fails to load, is
+  # compared as undef on both sides rather than skipped.
+  def compare(
+        {:error, :error, :undef, [{module, name, args, _location} | _frames]} = beam_result,
+        {:missing, {module, name, arity}},
+        opts
+      )
+      when (is_list(args) and length(args) == arity) or args == arity do
+    js_result =
+      {:error, :error, %UndefinedFunctionError{module: module, function: name, arity: arity}}
+
+    compare(beam_result, js_result, opts)
+  end
 
   def compare(_beam_result, {:missing, mfa}, _opts), do: {:skipped, {:missing, mfa}}
 

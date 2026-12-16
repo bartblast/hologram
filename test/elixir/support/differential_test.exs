@@ -161,6 +161,19 @@ defmodule Hologram.Test.DifferentialTest do
              compare({:ok, self()}, {:ok, {:js_term, :port, "#Port<0.1>"}})
   end
 
+  test "a call reaching a function the BEAM couldn't call either is compared as undef" do
+    beam = {:error, :error, :undef, [{:lists, :usort, [[1]], []}]}
+
+    assert compare(beam, {:missing, {:lists, :usort, 1}}) == :same
+  end
+
+  test "a call reaching a missing function is skipped when the BEAM raised undef for another one" do
+    beam = {:error, :error, :undef, [{:lists, :sort, [[1]], []}]}
+
+    assert compare(beam, {:missing, {:lists, :usort, 1}}) ==
+             {:skipped, {:missing, {:lists, :usort, 1}}}
+  end
+
   test "a call reaching a missing function is skipped" do
     assert compare({:ok, [1]}, {:missing, {:lists, :usort, 1}}) ==
              {:skipped, {:missing, {:lists, :usort, 1}}}
