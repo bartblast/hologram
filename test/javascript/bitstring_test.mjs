@@ -14,6 +14,44 @@ import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
+// A bitstring holding the bits of the given bytes (the last one holding leftoverBitCount bits when
+// that isn't 0), starting at bit bitOffset of its first byte, the way a part shares the bytes of
+// the bitstring it was taken from. The bits around them are set to 1.
+function bitstringView(bytes, bitOffset, leftoverBitCount = 0) {
+  const bitCount =
+    8 * bytes.length - (leftoverBitCount === 0 ? 0 : 8 - leftoverBitCount);
+
+  const viewBytes = new Uint8Array(Math.ceil((bitOffset + bitCount) / 8));
+  viewBytes.fill(0xff);
+
+  for (let i = 0; i < bitCount; i++) {
+    const bit = (bytes[Math.floor(i / 8)] >>> (7 - (i % 8))) & 1;
+    const j = bitOffset + i;
+
+    if (bit === 0) {
+      viewBytes[Math.floor(j / 8)] &= ~(0x80 >>> (j % 8));
+    }
+  }
+
+  return {
+    type: "bitstring",
+    text: null,
+    bytes: viewBytes,
+    bitOffset,
+    leftoverBitCount,
+    hex: null,
+  };
+}
+
+function assertSameBits(bitstring, expected) {
+  assert.deepStrictEqual(
+    Bitstring.toBytes(bitstring),
+    Bitstring.toBytes(expected),
+  );
+
+  assert.strictEqual(bitstring.leftoverBitCount, expected.leftoverBitCount);
+}
+
 describe("Bitstring", () => {
   describe("build()", () => {
     const atomA = Type.atom("a");
@@ -655,11 +693,11 @@ describe("Bitstring", () => {
   });
 
   describe("byteCount()", () => {
-    it("bitstring made from text, without building its bytes", () => {
+    it("bitstring made from text fills its bytes", () => {
       const bitstring = Bitstring.fromText("aż");
 
       assert.strictEqual(Bitstring.byteCount(bitstring), 3);
-      assert.isNull(bitstring.bytes);
+      assert.deepStrictEqual(bitstring.bytes, new Uint8Array([97, 197, 188]));
     });
 
     it("bitstring made from bytes", () => {
@@ -675,6 +713,45 @@ describe("Bitstring", () => {
     it("empty bitstring", () => {
       assert.strictEqual(Bitstring.byteCount(Bitstring.fromText("")), 0);
       assert.strictEqual(Bitstring.byteCount(Bitstring.fromBytes([])), 0);
+    });
+
+    describe("view not starting at bit 0", () => {
+      const testByteCount = (bytes, bitOffset, leftoverBitCount, expected) => {
+        const bitstring = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array(bytes),
+          bitOffset,
+          leftoverBitCount,
+          hex: null,
+        };
+
+        const viewBytes = bitstring.bytes;
+
+        assert.strictEqual(Bitstring.byteCount(bitstring), expected);
+        assert.strictEqual(bitstring.bytes, viewBytes);
+        assert.strictEqual(bitstring.bitOffset, bitOffset);
+      };
+
+      it("offset 1, without leftover bits, spanning 2 bytes", () => {
+        testByteCount([1, 2], 1, 0, 1);
+      });
+
+      it("offset 1, with leftover bits, spanning 1 byte", () => {
+        testByteCount([0xff], 1, 7, 1);
+      });
+
+      it("offset 1, with leftover bits, spanning 3 bytes", () => {
+        testByteCount([1, 2, 3], 1, 3, 3);
+      });
+
+      it("offset 7, without leftover bits, spanning 3 bytes", () => {
+        testByteCount([1, 2, 3], 7, 0, 2);
+      });
+
+      it("offset 7, with leftover bits, spanning 3 bytes", () => {
+        testByteCount([1, 2, 3], 7, 3, 2);
+      });
     });
   });
 
@@ -757,6 +834,52 @@ describe("Bitstring", () => {
       };
 
       assert.equal(Bitstring.calculateBitCount(bitstring), 72);
+    });
+
+    it("fills the bytes of a bitstring made from text", () => {
+      const bitstring = Bitstring.fromText("aż");
+
+      assert.equal(Bitstring.calculateBitCount(bitstring), 24);
+      assert.deepStrictEqual(bitstring.bytes, new Uint8Array([97, 197, 188]));
+    });
+
+    describe("view not starting at bit 0", () => {
+      const testBitCount = (bytes, bitOffset, leftoverBitCount, expected) => {
+        const bitstring = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array(bytes),
+          bitOffset,
+          leftoverBitCount,
+          hex: null,
+        };
+
+        const viewBytes = bitstring.bytes;
+
+        assert.strictEqual(Bitstring.calculateBitCount(bitstring), expected);
+        assert.strictEqual(bitstring.bytes, viewBytes);
+        assert.strictEqual(bitstring.bitOffset, bitOffset);
+      };
+
+      it("offset 1, without leftover bits, spanning 2 bytes", () => {
+        testBitCount([1, 2], 1, 0, 8);
+      });
+
+      it("offset 1, with leftover bits, spanning 1 byte", () => {
+        testBitCount([0xff], 1, 7, 7);
+      });
+
+      it("offset 1, with leftover bits, spanning 3 bytes", () => {
+        testBitCount([1, 2, 3], 1, 3, 19);
+      });
+
+      it("offset 7, without leftover bits, spanning 3 bytes", () => {
+        testBitCount([1, 2, 3], 7, 0, 16);
+      });
+
+      it("offset 7, with leftover bits, spanning 3 bytes", () => {
+        testBitCount([1, 2, 3], 7, 3, 11);
+      });
     });
   });
 
@@ -1073,6 +1196,20 @@ describe("Bitstring", () => {
 
         assert.equal(result, -1);
       });
+    });
+
+    it("view not starting at bit 0", () => {
+      const view = bitstringView([0xab, 0xf8], 3, 5);
+
+      assert.strictEqual(
+        Bitstring.compare(view, Bitstring.fromBytes([0xab, 0xf8], 5)),
+        0,
+      );
+
+      assert.strictEqual(
+        Bitstring.compare(view, Bitstring.fromBytes([0xac], 0)),
+        -1,
+      );
     });
   });
 
@@ -1901,6 +2038,31 @@ describe("Bitstring", () => {
         assert.deepStrictEqual(result, expected);
       });
     });
+
+    describe("views not starting at bit 0", () => {
+      it("without leftover bits", () => {
+        const result = Bitstring.concat([
+          bitstringView([0xab], 3),
+          bitstringView([0xcd, 0xef], 5),
+        ]);
+
+        assertSameBits(result, Bitstring.fromBytes([0xab, 0xcd, 0xef]));
+      });
+
+      it("with leftover bits", () => {
+        const result = Bitstring.concat([
+          bitstringView([0xab, 0xf8], 3, 5),
+          bitstringView([0x01], 6),
+        ]);
+
+        const expected = Bitstring.concat([
+          Bitstring.fromBytes([0xab, 0xf8], 5),
+          Bitstring.fromBytes([0x01]),
+        ]);
+
+        assertSameBits(result, expected);
+      });
+    });
   });
 
   describe("decodeSegmentChunk()", () => {
@@ -2063,6 +2225,20 @@ describe("Bitstring", () => {
         expectedMessage,
       );
     });
+
+    describe("utf8 segment type", () => {
+      it("view not starting at bit 0", () => {
+        const chunk = bitstringView([0xc5, 0xbc], 2);
+
+        const segment = Type.bitstringSegment(Type.variablePattern("value"), {
+          type: "utf8",
+        });
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(0x17c));
+      });
+    });
   });
 
   describe("decodeUtf8CodePoint()", () => {
@@ -2126,7 +2302,19 @@ describe("Bitstring", () => {
 
       const result = Bitstring.encodeMapKey(bitstring);
 
-      assert.equal(result, "b5013467");
+      assert.equal(result, "b5013460");
+    });
+
+    it("view not starting at bit 0 that is not a valid string", () => {
+      const result = Bitstring.encodeMapKey(bitstringView([0xab, 0xf8], 3, 5));
+
+      assert.equal(result, "b5abf8");
+    });
+
+    it("view not starting at bit 0 that is a valid string", () => {
+      const result = Bitstring.encodeMapKey(bitstringView([97], 3));
+
+      assert.equal(result, "s1:a");
     });
 
     it("string", () => {
@@ -6877,6 +7065,13 @@ describe("Bitstring", () => {
 
       assert.equal(Bitstring.indexOfBytes(textSubject, pattern, 0), 3);
     });
+
+    it("views not starting at bit 0", () => {
+      const view = bitstringView([97, 255, 98, 255, 98], 5);
+      const pattern = bitstringView([255, 98], 1);
+
+      assert.equal(Bitstring.indexOfBytes(view, pattern, 2), 3);
+    });
   });
 
   describe("isEmpty()", () => {
@@ -7065,6 +7260,14 @@ describe("Bitstring", () => {
         const bitstring = Bitstring.fromBytes([255]);
         assert.isFalse(Bitstring.isText(bitstring));
       });
+    });
+
+    it("view not starting at bit 0", () => {
+      const view = bitstringView([97, 98], 3);
+
+      assert.isTrue(Bitstring.isText(view));
+      assert.strictEqual(Bitstring.toText(view), "ab");
+      assert.isFalse(Bitstring.isText(bitstringView([97, 255], 3)));
     });
   });
 
@@ -7270,6 +7473,18 @@ describe("Bitstring", () => {
 
       assert.isTrue(Bitstring.matchEquals(context, 31, 2142711462));
       assert.strictEqual(context.offset, 38);
+    });
+
+    it("view not starting at bit 0 isn't aligned", () => {
+      const view = bitstringView([0xa5, 0x3c, 0xf0], 3);
+      const viewBytes = view.bytes;
+      const context = Bitstring.startMatch(view);
+      context.offset = 3;
+
+      assert.isTrue(Bitstring.matchEquals(context, 13, 0x053c));
+      assert.isTrue(Bitstring.matchEquals(context, 8, 0xf0));
+      assert.strictEqual(view.bytes, viewBytes);
+      assert.strictEqual(view.bitOffset, 3);
     });
   });
 
@@ -7597,6 +7812,65 @@ describe("Bitstring", () => {
       assert.deepStrictEqual(result, Type.integer(0xbcc3n));
       assert.strictEqual(context.offset, 24);
     });
+
+    describe("view not starting at bit 0", () => {
+      const viewOfData = () =>
+        bitstringView([0xa5, 0x3c, 0xf0, 0x0f, 0x81, 0x7e], 3);
+
+      it("big-endian, isn't aligned", () => {
+        const view = viewOfData();
+        const viewBytes = view.bytes;
+        const context = Bitstring.startMatch(view);
+        context.offset = 4;
+
+        const result = Bitstring.matchInteger(context, 12, false, false);
+
+        assert.deepStrictEqual(result, Type.integer(0x53cn));
+        assert.strictEqual(context.offset, 16);
+        assert.strictEqual(view.bytes, viewBytes);
+        assert.strictEqual(view.bitOffset, 3);
+      });
+
+      it("little-endian, isn't aligned", () => {
+        const view = viewOfData();
+        const viewBytes = view.bytes;
+        const context = Bitstring.startMatch(view);
+
+        const result = Bitstring.matchInteger(context, 16, true, true);
+
+        assert.deepStrictEqual(result, Type.integer(0x3ca5n));
+        assert.strictEqual(context.offset, 16);
+        assert.strictEqual(view.bytes, viewBytes);
+        assert.strictEqual(view.bitOffset, 3);
+      });
+
+      it("over 32 bits", () => {
+        const context = Bitstring.startMatch(viewOfData());
+        context.offset = 4;
+
+        const result = Bitstring.matchInteger(context, 40, false, false);
+
+        assert.deepStrictEqual(result, Type.integer(0x53cf00f817n));
+        assert.strictEqual(context.offset, 44);
+      });
+
+      it("after the source was aligned during the match", () => {
+        const view = viewOfData();
+        const context = Bitstring.startMatch(view);
+        const contextBytes = context.bytes;
+
+        // Takes a part of the source, which aligns it
+        Bitstring.matchBitstring(context, 4);
+
+        assert.strictEqual(view.bitOffset, 0);
+
+        const result = Bitstring.matchInteger(context, 12, false, false);
+
+        assert.deepStrictEqual(result, Type.integer(0x53cn));
+        assert.strictEqual(context.bytes, contextBytes);
+        assert.strictEqual(context.bytesBitOffset, 3);
+      });
+    });
   });
 
   describe("matchTail()", () => {
@@ -7797,6 +8071,24 @@ describe("Bitstring", () => {
 
       assert.isNull(Bitstring.resolveSegmentSize(segment));
     });
+
+    it("calculates size for binary segment with decoded bitstring value starting with a byte order mark", () => {
+      const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 97]);
+      Bitstring.toText(bitstring);
+
+      const segment = Type.bitstringSegment(bitstring, {type: "binary"});
+
+      assert.equal(Bitstring.resolveSegmentSize(segment), 4);
+    });
+
+    it("calculates size for binary segment with bitstring value not starting at bit 0", () => {
+      const view = bitstringView([97, 98, 99], 5);
+      const viewBytes = view.bytes;
+      const segment = Type.bitstringSegment(view, {type: "binary"});
+
+      assert.equal(Bitstring.resolveSegmentSize(segment), 3);
+      assert.strictEqual(view.bytes, viewBytes);
+    });
   });
 
   describe("resolveSegmentUnit()", () => {
@@ -7856,7 +8148,19 @@ describe("Bitstring", () => {
 
       const result = Bitstring.serialize(bitstring);
 
-      assert.equal(result, "b5013467");
+      assert.equal(result, "b5013460");
+    });
+
+    it("view not starting at bit 0 that is not a valid string", () => {
+      const result = Bitstring.serialize(bitstringView([0xab, 0xf8], 3, 5));
+
+      assert.equal(result, "b5abf8");
+    });
+
+    it("view not starting at bit 0 that is a valid string", () => {
+      const result = Bitstring.serialize(bitstringView([97], 3));
+
+      assert.equal(result, "sa");
     });
 
     it("string", () => {
@@ -7971,6 +8275,20 @@ describe("Bitstring", () => {
 
     it("non-bitstring", () => {
       assert.isNull(Bitstring.startMatch(Type.atom("abc")));
+    });
+
+    it("view not starting at bit 0 isn't aligned", () => {
+      const view = bitstringView([0xab, 0xf8], 3, 5);
+      const viewBytes = view.bytes;
+      const context = Bitstring.startMatch(view);
+
+      assert.strictEqual(context.bitstring, view);
+      assert.strictEqual(context.bytes, viewBytes);
+      assert.strictEqual(context.bytesBitOffset, 3);
+      assert.strictEqual(context.bitCount, 13);
+      assert.strictEqual(context.offset, 0);
+      assert.strictEqual(view.bytes, viewBytes);
+      assert.strictEqual(view.bitOffset, 3);
     });
   });
 
@@ -8464,6 +8782,22 @@ describe("Bitstring", () => {
         });
       });
     });
+
+    it("view not starting at bit 0", () => {
+      const result = Bitstring.takeChunk(
+        bitstringView([0xab, 0xcd, 0xef], 3),
+        4,
+        12,
+      );
+
+      const expected = Bitstring.takeChunk(
+        Bitstring.fromBytes([0xab, 0xcd, 0xef]),
+        4,
+        12,
+      );
+
+      assertSameBits(result, expected);
+    });
   });
 
   describe("toBytes()", () => {
@@ -8489,6 +8823,100 @@ describe("Bitstring", () => {
         Bitstring.toBytes(bitstring),
         new Uint8Array([0b10100000]),
       );
+    });
+
+    describe("view not starting at bit 0 or with trailing bits set", () => {
+      it("without leftover bits gives the shifted bytes", () => {
+        const bitstring = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array([0b10110101, 0b01100000]),
+          bitOffset: 3,
+          leftoverBitCount: 0,
+          hex: null,
+        };
+
+        assert.deepStrictEqual(
+          Bitstring.toBytes(bitstring),
+          new Uint8Array([0b10101011]),
+        );
+      });
+
+      it("with leftover bits gives the shifted, masked bytes", () => {
+        const bitstring = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array([0b10110101, 0b01111111]),
+          bitOffset: 3,
+          leftoverBitCount: 5,
+          hex: null,
+        };
+
+        assert.deepStrictEqual(
+          Bitstring.toBytes(bitstring),
+          new Uint8Array([0b10101011, 0b11111000]),
+        );
+      });
+
+      it("trailing bits set at bit offset 0 get masked", () => {
+        const bitstring = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array([0xff, 0xff]),
+          bitOffset: 0,
+          leftoverBitCount: 3,
+          hex: null,
+        };
+
+        assert.deepStrictEqual(
+          Bitstring.toBytes(bitstring),
+          new Uint8Array([0xff, 0b11100000]),
+        );
+      });
+
+      it("caches the aligned bytes on the term", () => {
+        const bitstring = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array([0b10110101, 0b01100000]),
+          bitOffset: 3,
+          leftoverBitCount: 0,
+          hex: null,
+        };
+
+        const result = Bitstring.toBytes(bitstring);
+
+        assert.strictEqual(bitstring.bytes, result);
+        assert.strictEqual(bitstring.bitOffset, 0);
+        assert.strictEqual(Bitstring.toBytes(bitstring), result);
+      });
+
+      it("doesn't change the bytes the view was built on", () => {
+        const sourceBytes = new Uint8Array([0b10110101, 0b01111111, 0xff]);
+
+        const bitstring = {
+          type: "bitstring",
+          text: null,
+          bytes: sourceBytes.subarray(0, 2),
+          bitOffset: 3,
+          leftoverBitCount: 5,
+          hex: null,
+        };
+
+        Bitstring.toBytes(bitstring);
+
+        assert.deepStrictEqual(
+          sourceBytes,
+          new Uint8Array([0b10110101, 0b01111111, 0xff]),
+        );
+      });
+    });
+
+    it("bitstring with leftover bits and trailing bits not set returns its own bytes", () => {
+      const bytes = new Uint8Array([1, 0b10100000]);
+      const bitstring = Bitstring.fromBytes(bytes, 3);
+
+      assert.strictEqual(Bitstring.toBytes(bitstring), bytes);
     });
   });
 
@@ -8890,6 +9318,12 @@ describe("Bitstring", () => {
           assert.deepStrictEqual(result, expected);
         });
       });
+    });
+
+    it("view not starting at bit 0", () => {
+      const view = bitstringView([0x3f, 0xc0, 0x00, 0x00], 4);
+
+      assert.deepStrictEqual(Bitstring.toFloat(view, "big"), Type.float(1.5));
     });
   });
 
@@ -9587,6 +10021,26 @@ describe("Bitstring", () => {
         });
       });
     });
+
+    describe("view not starting at bit 0", () => {
+      it("without leftover bits", () => {
+        const view = bitstringView([0xab], 3);
+
+        assert.deepStrictEqual(
+          Bitstring.toInteger(view, "signed", "big"),
+          Type.integer(-85n),
+        );
+      });
+
+      it("with leftover bits", () => {
+        const view = bitstringView([0xab, 0xf8], 3, 5);
+
+        assert.deepStrictEqual(
+          Bitstring.toInteger(view, "unsigned", "big"),
+          Type.integer(0x157fn),
+        );
+      });
+    });
   });
 
   it("toText()", () => {
@@ -9715,6 +10169,42 @@ describe("Bitstring", () => {
           "A",
         ]);
       });
+    });
+
+    it("view not starting at bit 0", () => {
+      const view = bitstringView([97, 255, 98], 5);
+
+      assert.deepStrictEqual(Bitstring.toUtf8Runs(view), [
+        "a",
+        new Uint8Array([255]),
+        "b",
+      ]);
+    });
+  });
+
+  describe("utf8SegmentBitCount()", () => {
+    it("valid sequence", () => {
+      const bitstring = Bitstring.fromBytes([97, 0xc5, 0xbc]);
+
+      assert.strictEqual(Bitstring.utf8SegmentBitCount(bitstring, 8), 16);
+    });
+
+    it("invalid sequence", () => {
+      const bitstring = Bitstring.fromBytes([97, 0xc5, 0x41]);
+
+      assert.isNull(Bitstring.utf8SegmentBitCount(bitstring, 8));
+    });
+
+    it("too few bits left", () => {
+      const bitstring = Bitstring.fromBytes([97, 0xc5]);
+
+      assert.isNull(Bitstring.utf8SegmentBitCount(bitstring, 8));
+    });
+
+    it("view not starting at bit 0, sequence not on a byte boundary", () => {
+      const view = bitstringView([0b00011000, 0b10110111, 0b10000000], 3, 3);
+
+      assert.strictEqual(Bitstring.utf8SegmentBitCount(view, 3), 16);
     });
   });
 

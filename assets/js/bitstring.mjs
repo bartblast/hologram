@@ -12,12 +12,36 @@ class MatchContext {
   constructor(bitstring) {
     // The source term, returned as is by a tail taken from position 0.
     this.bitstring = bitstring;
-    this.bytes = Bitstring.toBytes(bitstring);
+    // The source's bytes and the bit they start at, read in place and never aligned. The context
+    // keeps its own reference, since toBytes() may later replace the source's bytes with an aligned
+    // copy.
+    Bitstring.maybeSetBytesFromText(bitstring);
+    this.bytes = bitstring.bytes;
+    this.bytesBitOffset = bitstring.bitOffset;
     this.bitCount = Bitstring.calculateBitCount(bitstring);
     this.offset = 0;
   }
 }
 
+// A bitstring term is {type: "bitstring", text, bytes, bitOffset, leftoverBitCount, hex}:
+//
+//   text: the decoded string, false when the bytes aren't valid UTF-8, null when not decoded yet
+//   bytes: null while only the text is set, otherwise a Uint8Array holding the bits, which start at
+//     bit bitOffset of bytes[0] (0 is the most significant bit) and span exactly
+//     ceil((bitOffset + bitCount) / 8) bytes. The array may be shared with other bitstrings, as a
+//     subarray of their bytes, so it is never changed.
+//   bitOffset: 0 to 7. Always 0 while bytes is null and for a bitstring with no bits, whose bytes
+//     is an empty array.
+//   leftoverBitCount: the bit count modulo 8
+//   hex: the hex form of the aligned bytes, null when not built yet
+//
+// The bytes are aligned when bitOffset is 0 and the bits after the last bit of the last byte are
+// 0. Everything that reads the bytes by index reads them through toBytes(), which aligns them,
+// except the match context's bit reader. The length readers never align.
+//
+// The text is set by fromText(), fromSegmentWithStringValue() and fromSegmentWithIntegerValue(),
+// with bytes null, and by maybeSetTextFromBytes() and #serializableText(), which decode toBytes().
+// So a bitstring whose text is a string has bitOffset 0 and null or aligned bytes.
 export default class Bitstring {
   // Lazy for the same reason ERTS.INIT_PID is: bitstring and erts import one another, so reading
   // ERTS here at class-initializer time reads it before it exists whenever a bundle's import
@@ -84,13 +108,16 @@ export default class Bitstring {
     return $.concat(segments.map((segment) => $.#buildSegment(segment)));
   }
 
-  // The number of bytes toBytes() returns: the bit count divided by 8, rounded up. Builds no bytes.
+  // The number of bytes toBytes() returns: the bit count divided by 8, rounded up. Never aligns the
+  // bytes.
   static byteCount(bitstring) {
-    if (bitstring.bytes !== null) {
+    $.maybeSetBytesFromText(bitstring);
+
+    if (bitstring.bitOffset === 0) {
       return bitstring.bytes.length;
     }
 
-    return $.calculateTextByteCount(bitstring.text);
+    return Math.ceil($.calculateBitCount(bitstring) / 8);
   }
 
   // The text if it is already decoded and valid UTF-8, null otherwise (not decoded yet, or not
@@ -100,17 +127,15 @@ export default class Bitstring {
     return typeof bitstring.text === "string" ? bitstring.text : null;
   }
 
+  // Never aligns the bytes.
   static calculateBitCount(bitstring) {
-    if (bitstring.bytes !== null) {
-      const completeByteCount =
-        bitstring.leftoverBitCount === 0
-          ? bitstring.bytes.length
-          : bitstring.bytes.length - 1;
+    $.maybeSetBytesFromText(bitstring);
 
-      return 8 * completeByteCount + bitstring.leftoverBitCount;
-    }
+    const bitOffset = bitstring.bitOffset;
+    const unusedBitCount =
+      (8 - ((bitOffset + bitstring.leftoverBitCount) % 8)) % 8;
 
-    return 8 * $.calculateTextByteCount(bitstring.text);
+    return 8 * bitstring.bytes.length - bitOffset - unusedBitCount;
   }
 
   static calculateSegmentBitCount(segment) {
@@ -147,12 +172,8 @@ export default class Bitstring {
       // If both are text-based but different, fall through to byte comparison
     }
 
-    // Ensure both bitstrings have bytes representation
-    $.maybeSetBytesFromText(bitstring1);
-    $.maybeSetBytesFromText(bitstring2);
-
-    const bytes1 = bitstring1.bytes;
-    const bytes2 = bitstring2.bytes;
+    const bytes1 = $.toBytes(bitstring1);
+    const bytes2 = $.toBytes(bitstring2);
     const leftover1 = bitstring1.leftoverBitCount;
     const leftover2 = bitstring2.leftoverBitCount;
 
@@ -271,7 +292,7 @@ export default class Bitstring {
       return $.fromText(text);
     }
 
-    bitstrings.forEach((bs) => $.maybeSetBytesFromText(bs));
+    bitstrings.forEach((bs) => $.toBytes(bs));
 
     // Fast path: no bitstrings with leftover bits
     if (bitstrings.every((bs) => bs.leftoverBitCount === 0)) {
@@ -347,9 +368,7 @@ export default class Bitstring {
       // The chunk holds exactly the sequence measured by utf8SegmentBitCount(),
       // so it decodes to the one code point the segment matched.
       case "utf8":
-        $.maybeSetBytesFromText(chunk);
-
-        return Type.integer($.#decoder.decode(chunk.bytes).codePointAt(0));
+        return Type.integer($.#decoder.decode($.toBytes(chunk)).codePointAt(0));
 
       default:
         throw new HologramInterpreterError(
@@ -691,11 +710,8 @@ export default class Bitstring {
   // Returns the first byte index at or after fromByte where the pattern's bytes occur in the
   // bitstring's bytes, or -1 when they don't. Both are binaries and the pattern isn't empty.
   static indexOfBytes(bitstring, pattern, fromByte) {
-    $.maybeSetBytesFromText(bitstring);
-    $.maybeSetBytesFromText(pattern);
-
-    const bytes = bitstring.bytes;
-    const patternBytes = pattern.bytes;
+    const bytes = $.toBytes(bitstring);
+    const patternBytes = $.toBytes(pattern);
     const lastStart = bytes.length - patternBytes.length;
 
     for (let i = fromByte; i <= lastStart; i++) {
@@ -713,6 +729,8 @@ export default class Bitstring {
     return -1;
   }
 
+  // A bitstring with no bits has empty bytes whatever part it was taken from, so this never needs
+  // the bit count.
   static isEmpty(bitstring) {
     return bitstring.text === "" || bitstring.bytes?.length === 0;
   }
@@ -844,7 +862,13 @@ export default class Bitstring {
     const offset = context.offset;
     context.offset = offset + bitCount;
 
-    return $.#readUnsignedBits(context.bytes, offset, bitCount) === value;
+    return (
+      $.#readUnsignedBits(
+        context.bytes,
+        context.bytesBitOffset + offset,
+        bitCount,
+      ) === value
+    );
   }
 
   // Reads the next bitCount bits of a match context as an integer term and moves past them.
@@ -862,16 +886,18 @@ export default class Bitstring {
       );
     }
 
+    const bitOffset = context.bytesBitOffset + offset;
     let value;
 
     if (isLittle) {
       value = 0;
 
       for (let i = bitCount - 8; i >= 0; i -= 8) {
-        value = value * 256 + $.#readUnsignedBits(context.bytes, offset + i, 8);
+        value =
+          value * 256 + $.#readUnsignedBits(context.bytes, bitOffset + i, 8);
       }
     } else {
-      value = $.#readUnsignedBits(context.bytes, offset, bitCount);
+      value = $.#readUnsignedBits(context.bytes, bitOffset, bitCount);
     }
 
     if (isSigned && bitCount > 0 && value >= 2 ** (bitCount - 1)) {
@@ -895,10 +921,8 @@ export default class Bitstring {
 
   static maybeResolveHex(bitstring) {
     if (bitstring.hex === null) {
-      $.maybeSetBytesFromText(bitstring);
-
       let hex = "";
-      const bytes = bitstring.bytes;
+      const bytes = $.toBytes(bitstring);
 
       for (let i = 0; i < bytes.length; i++) {
         hex += bytes[i].toString(16).padStart(2, "0");
@@ -917,7 +941,7 @@ export default class Bitstring {
   static maybeSetTextFromBytes(bitstring) {
     if (bitstring.text === null) {
       try {
-        bitstring.text = $.#decoder.decode(bitstring.bytes);
+        bitstring.text = $.#decoder.decode($.toBytes(bitstring));
       } catch {
         bitstring.text = false;
       }
@@ -937,13 +961,7 @@ export default class Bitstring {
         }
 
         // bitstring
-        // Text is false once the bytes failed to decode, so only a string takes it.
-        if (typeof segment.value.text === "string") {
-          return $.calculateTextByteCount(segment.value.text);
-        }
-
-        // bitstring
-        return segment.value.bytes.length;
+        return $.byteCount(segment.value);
 
       case "float":
         return 64;
@@ -993,7 +1011,7 @@ export default class Bitstring {
       return bitstring;
     }
 
-    $.maybeSetBytesFromText(bitstring);
+    const bytes = $.toBytes(bitstring);
 
     const startByteIndex = Math.floor(chunkOffset / 8);
     const startBitOffset = chunkOffset % 8;
@@ -1005,10 +1023,7 @@ export default class Bitstring {
       return {
         type: "bitstring",
         text: null,
-        bytes: bitstring.bytes.subarray(
-          startByteIndex,
-          startByteIndex + resultByteCount,
-        ),
+        bytes: bytes.subarray(startByteIndex, startByteIndex + resultByteCount),
         bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
@@ -1021,10 +1036,7 @@ export default class Bitstring {
       // Byte-aligned with leftover bits
 
       resultBytes.set(
-        bitstring.bytes.subarray(
-          startByteIndex,
-          startByteIndex + resultByteCount,
-        ),
+        bytes.subarray(startByteIndex, startByteIndex + resultByteCount),
       );
 
       resultBytes[resultByteCount - 1] &= 0xff << (8 - resultLeftoverBits);
@@ -1033,7 +1045,6 @@ export default class Bitstring {
 
       const rightShift = 8 - startBitOffset;
       const leftShift = startBitOffset;
-      const bytes = bitstring.bytes; // Local reference to array performance optimization
 
       for (let i = 0; i < resultByteCount; i++) {
         const firstByte = bytes[startByteIndex + i];
@@ -1059,10 +1070,24 @@ export default class Bitstring {
     };
   }
 
-  // The bytes, built from the text first if needed. Callers never mutate the array: it is the
-  // bitstring's own storage.
+  // The aligned bytes: built from the text first if needed, and when the bits don't start at bit 0
+  // or the bits after the last one aren't 0, replaced by an aligned copy cached on the term, so a
+  // bitstring is copied at most once. Callers never change the array: it is the bitstring's own
+  // storage and may be shared with other bitstrings.
   static toBytes(bitstring) {
     $.maybeSetBytesFromText(bitstring);
+
+    const bytes = bitstring.bytes;
+    const leftoverBitCount = bitstring.leftoverBitCount;
+
+    if (
+      bitstring.bitOffset !== 0 ||
+      (leftoverBitCount !== 0 &&
+        (bytes[bytes.length - 1] & (0xff >>> leftoverBitCount)) !== 0)
+    ) {
+      bitstring.bytes = $.#alignedBytes(bitstring);
+      bitstring.bitOffset = 0;
+    }
 
     return bitstring.bytes;
   }
@@ -1073,9 +1098,7 @@ export default class Bitstring {
   }
 
   static toFloat(bitstring, endianness) {
-    $.maybeSetBytesFromText(bitstring);
-
-    const bytes = bitstring.bytes;
+    const bytes = $.toBytes(bitstring);
     const byteCount = bytes.length;
     const isLittleEndian = endianness === "little";
 
@@ -1102,9 +1125,8 @@ export default class Bitstring {
   }
 
   static toInteger(bitstring, signedness, endianness) {
-    $.maybeSetBytesFromText(bitstring);
-
-    const bytes = bitstring.bytes;
+    // The private helpers below read bitstring.bytes, aligned here.
+    const bytes = $.toBytes(bitstring);
     const byteCount = bytes.length;
 
     if (byteCount === 0) {
@@ -1156,9 +1178,7 @@ export default class Bitstring {
   // position, a prefix from the set followed by at least one more byte goes into the byte run
   // together with that byte, the way Elixir's casing tables pass such pairs through.
   static toUtf8Runs(bitstring, swallowPrefixes = null) {
-    $.maybeSetBytesFromText(bitstring);
-
-    const bytes = bitstring.bytes;
+    const bytes = $.toBytes(bitstring);
     const runs = [];
 
     let text = "";
@@ -1220,9 +1240,10 @@ export default class Bitstring {
     }
 
     const leaderChunk = $.takeChunk(bitstring, bitOffset, 8);
-    $.maybeSetBytesFromText(leaderChunk);
 
-    const sequenceByteCount = $.getUtf8SequenceLength(leaderChunk.bytes[0]);
+    const sequenceByteCount = $.getUtf8SequenceLength(
+      $.toBytes(leaderChunk)[0],
+    );
 
     if (sequenceByteCount === false) {
       return null;
@@ -1235,12 +1256,11 @@ export default class Bitstring {
     }
 
     const sequenceChunk = $.takeChunk(bitstring, bitOffset, sequenceBitCount);
-    $.maybeSetBytesFromText(sequenceChunk);
 
     try {
       // The decoder is fatal, so it rejects everything the leader byte alone
       // can't rule out.
-      $.#decoder.decode(sequenceChunk.bytes);
+      $.#decoder.decode($.toBytes(sequenceChunk));
     } catch {
       return null;
     }
@@ -1284,6 +1304,36 @@ export default class Bitstring {
       case "utf32":
         return $.#validateSegmentWithUtfType(segment, index);
     }
+  }
+
+  // An aligned copy of the bitstring's bits: shifted to start at bit 0, with the bits after the
+  // last one set to 0.
+  static #alignedBytes(bitstring) {
+    const bytes = bitstring.bytes; // Local reference to array performance optimization
+    const bitOffset = bitstring.bitOffset;
+    const leftoverBitCount = bitstring.leftoverBitCount;
+    const resultByteCount = Math.ceil($.calculateBitCount(bitstring) / 8);
+
+    let resultBytes;
+
+    if (bitOffset === 0) {
+      resultBytes = bytes.slice(0, resultByteCount);
+    } else {
+      const rightShift = 8 - bitOffset;
+      resultBytes = new Uint8Array(resultByteCount);
+
+      // Reading past the end gives undefined, which >>> treats as 0
+      for (let i = 0; i < resultByteCount; i++) {
+        resultBytes[i] =
+          ((bytes[i] << bitOffset) | (bytes[i + 1] >>> rightShift)) & 0xff;
+      }
+    }
+
+    if (leftoverBitCount > 0) {
+      resultBytes[resultByteCount - 1] &= 0xff << (8 - leftoverBitCount);
+    }
+
+    return resultBytes;
   }
 
   static #appendBitstringAtByteBoundary(resultBytes, byteOffset, bitstring) {
@@ -1888,7 +1938,9 @@ export default class Bitstring {
   }
 
   // Whether the bitstring starts with a byte order mark, in its text or in its bytes. The text of a
-  // bitstring built from bytes has already lost the mark, so the bytes are checked as well.
+  // bitstring built from bytes has already lost the mark, so the bytes are checked as well. Only
+  // called on a bitstring whose text is a string, so its bytes are null or aligned (see the comment
+  // above the class).
   static #bytesStartWithByteOrderMark(bitstring) {
     const bytes = bitstring.bytes;
 
@@ -2047,8 +2099,7 @@ export default class Bitstring {
     }
 
     if (!bitstring.text.isWellFormed()) {
-      $.maybeSetBytesFromText(bitstring);
-      bitstring.text = $.#decoder.decode(bitstring.bytes);
+      bitstring.text = $.#decoder.decode($.toBytes(bitstring));
     }
 
     return bitstring.text;
