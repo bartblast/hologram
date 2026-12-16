@@ -453,8 +453,8 @@ defmodule Hologram.Test.DifferentialTest do
     caller = spawn(fn -> run_module(binary, tmp_dir, only: [{:loop, 1}], calls: 1) end)
     worker = await_loop_worker(50)
 
-    Process.exit(caller, :kill)
     worker_monitor = Process.monitor(worker)
+    Process.exit(caller, :kill)
 
     assert_receive {:DOWN, ^worker_monitor, :process, ^worker, :killed}, 500
   end
