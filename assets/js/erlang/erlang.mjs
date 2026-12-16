@@ -479,10 +479,12 @@ const Erlang = {
   // Start apply/2
   "apply/2": (fun, args) => {
     // The BEAM shows no frame of apply's own once it has called the fun, but
-    // keeps the caller's when apply fails, even after a tail call.
+    // keeps the caller's when apply fails, even after a tail call, and with it
+    // the frame the caller returns to, like a failed tail fun call.
     if (!Type.isAnonymousFunction(fun)) {
       ERTS.callStack.revealApplyCaller();
-      Interpreter.raiseBadFunctionError(fun);
+      ERTS.callStack.hideErlangFrame("apply");
+      Interpreter.raiseFunCallError(fun, []);
     }
 
     if (!Type.isProperList(args)) {
@@ -495,7 +497,7 @@ const Erlang = {
     if (argsArray.length !== fun.arity) {
       ERTS.callStack.revealApplyCaller();
       ERTS.callStack.hideErlangFrame("apply");
-      Interpreter.raiseBadArityError(fun, argsArray);
+      Interpreter.raiseFunCallError(fun, argsArray);
     }
 
     ERTS.callStack.hideErlangFrame("apply");
@@ -509,7 +511,8 @@ const Erlang = {
   "apply@async/2": async (fun, args) => {
     if (!Type.isAnonymousFunction(fun)) {
       ERTS.callStack.revealApplyCaller();
-      Interpreter.raiseBadFunctionError(fun);
+      ERTS.callStack.hideErlangFrame("apply");
+      Interpreter.raiseFunCallError(fun, []);
     }
 
     if (!Type.isProperList(args)) {
@@ -522,7 +525,7 @@ const Erlang = {
     if (argsArray.length !== fun.arity) {
       ERTS.callStack.revealApplyCaller();
       ERTS.callStack.hideErlangFrame("apply");
-      Interpreter.raiseBadArityError(fun, argsArray);
+      Interpreter.raiseFunCallError(fun, argsArray);
     }
 
     ERTS.callStack.hideErlangFrame("apply");
@@ -2392,9 +2395,17 @@ const Erlang = {
       return Type.boolean(false);
     }
 
-    const functionArityStr = `${Type.atomToString(functionName)}/${Type.integerToBigInt(arity)}`;
+    const name = Type.atomToString(functionName);
+    const arityValue = Type.integerToBigInt(arity);
 
-    return Type.boolean(moduleProxy.__exports__.has(functionArityStr));
+    // Every loaded BEAM module exports module_info/0 and module_info/1,
+    // so they're reported for every module on the client too.
+    // Calling them on the client still raises undef.
+    if (name === "module_info" && (arityValue === 0n || arityValue === 1n)) {
+      return Type.boolean(true);
+    }
+
+    return Type.boolean(moduleProxy.__exports__.has(`${name}/${arityValue}`));
   },
   // End function_exported/3
   // Deps: []
@@ -3144,7 +3155,7 @@ const Erlang = {
   // Start map_size/1
   "map_size/1": (map) => {
     if (!Type.isMap(map)) {
-      Interpreter.raiseBadMapError(map);
+      Interpreter.raiseBifError(["badmap", map], "erlang", "map_size", [map]);
     }
 
     return Type.integer(Type.mapSize(map));

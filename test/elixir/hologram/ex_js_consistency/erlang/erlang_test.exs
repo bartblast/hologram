@@ -5876,6 +5876,38 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.function_exported(NonExistentModule, :foo, 1) == false
     end
 
+    # module_info
+
+    test "returns true for module_info/0 in Erlang module" do
+      assert :erlang.function_exported(:erlang, :module_info, 0) == true
+    end
+
+    test "returns true for module_info/1 in Erlang module" do
+      assert :erlang.function_exported(:erlang, :module_info, 1) == true
+    end
+
+    test "returns true for module_info/0 in Elixir module" do
+      Code.ensure_loaded!(Module2)
+
+      assert :erlang.function_exported(Module2, :module_info, 0) == true
+    end
+
+    test "returns true for module_info/1 in Elixir module" do
+      Code.ensure_loaded!(Module2)
+
+      assert :erlang.function_exported(Module2, :module_info, 1) == true
+    end
+
+    test "returns false for module_info with other arity" do
+      Code.ensure_loaded!(Module2)
+
+      assert :erlang.function_exported(Module2, :module_info, 2) == false
+    end
+
+    test "returns false for module_info/0 in non-existing module" do
+      assert :erlang.function_exported(NonExistentModule, :module_info, 0) == false
+    end
+
     # Arity edge cases
 
     test "returns true for arity 0" do

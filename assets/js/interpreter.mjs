@@ -96,7 +96,7 @@ export default class Interpreter {
   // rebuilt their pages, so their copies can be stale (see releaseScriptCopies()).
   static #releasedScripts = new Set();
 
-  // The reflection functions, which a missing one gets a hint for in raiseUndefinedFunctionError().
+  // The reflection functions, which a missing one gets a hint for in #undefinedFunctionHint().
   // Keep in sync with Hologram.Compiler.DynamicCallSites.reflection_functions/0.
   static #REFLECTION_FUNCTIONS = new Set([
     "__changeset__/0",
@@ -105,7 +105,7 @@ export default class Interpreter {
   ]);
 
   // The functions every struct type has, which a missing one gets a hint of its own for in
-  // raiseUndefinedFunctionError().
+  // #undefinedFunctionHint().
   static #STRUCT_FUNCTIONS = new Set(["__struct__/0", "__struct__/1"]);
 
   // Deps: [:lists.keyfind/3]
@@ -135,7 +135,10 @@ export default class Interpreter {
       stacktrace,
     );
 
-    return Type.tupleGet(result, 0);
+    return Interpreter.#addUndefinedFunctionHint(
+      reason,
+      Type.tupleGet(result, 0),
+    );
   }
 
   // Boxes the stacktrace carried on an error. A trace given to :erlang.raise/3
@@ -309,8 +312,8 @@ export default class Interpreter {
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
   // each time Hologram.Compiler.Encoder's implementation changes.
   static callAnonymousFunction(fun, argsArray) {
-    if (argsArray.length !== fun.arity) {
-      Interpreter.raiseBadArityError(fun, argsArray);
+    if (!Interpreter.#canCallFun(fun, argsArray)) {
+      Interpreter.raiseFunCallError(fun, argsArray);
     }
 
     // A compiled fun's lambda pushes its own frame.
@@ -330,8 +333,8 @@ export default class Interpreter {
   // calls that function's waiting version, so it needs no waiting body of its own. The caller
   // awaits the result.
   static asyncCallAnonymousFunction(fun, argsArray) {
-    if (argsArray.length !== fun.arity) {
-      Interpreter.raiseBadArityError(fun, argsArray);
+    if (!Interpreter.#canCallFun(fun, argsArray)) {
+      Interpreter.raiseFunCallError(fun, argsArray);
     }
 
     // A compiled fun has no waiting version, so its lambda runs here too.
@@ -470,11 +473,23 @@ export default class Interpreter {
 
   // Calls the fun in bytecode-compiled code's call_fun and call_fun2. Compiled code can't wait,
   // and even a compiled fun can return a promise when it reaches a waiting function through
-  // apply/3 or an external call, so every fun goes through callAnonymousFunctionSync().
+  // apply/3 or an external call, so every fun goes through callAnonymousFunctionSync(), which
+  // also raises badfun for a term that isn't a fun.
   static callFun(fun, argsArray) {
-    if (!Type.isAnonymousFunction(fun)) {
-      Interpreter.raiseBadFunctionError(fun);
+    return Interpreter.callAnonymousFunctionSync(fun, argsArray);
+  }
+
+  // Calls the fun in bytecode-compiled code's tail fun call, made of call_fun or call_fun2
+  // followed by deallocate and return, which the BEAM drops the caller's frame on. The fun runs
+  // with that frame hidden. When the fun can't take the args, the BEAM instead keeps that frame,
+  // at the call's line, and the BEAM's interpreter also keeps the frame below it, the one the
+  // caller returns to. Hologram follows the interpreter, which the ARM JIT differs from here.
+  static callFunLast(fun, argsArray) {
+    if (!Interpreter.#canCallFun(fun, argsArray)) {
+      Interpreter.raiseFunCallError(fun, argsArray);
     }
+
+    Interpreter.markTailCall();
 
     return Interpreter.callAnonymousFunctionSync(fun, argsArray);
   }
@@ -495,7 +510,7 @@ export default class Interpreter {
     const moduleProxy = Interpreter.#namedFunctionModuleProxy(
       module,
       functionNameStr,
-      arity,
+      argsArray,
       functionArityStr,
       context,
     );
@@ -516,7 +531,7 @@ export default class Interpreter {
     const moduleProxy = Interpreter.#namedFunctionModuleProxy(
       module,
       functionNameStr,
-      arity,
+      argsArray,
       functionArityStr,
       context,
     );
@@ -1410,14 +1425,30 @@ export default class Interpreter {
             return target[functionArityStr];
           }
 
-          const [functionName, arity] = functionArityStr.split("/");
+          const key = String(functionArityStr);
+          const separatorIndex = key.lastIndexOf("/");
 
-          // A waiting call names the function the way the plain call does.
-          Interpreter.raiseUndefinedFunctionError(
-            target.__exModule__,
-            functionName.replace(/@async$/, ""),
-            Number(arity),
-          );
+          // A missing function raises when it's called, not when it's read, so the raise carries
+          // the args, which are evaluated before it, as on the BEAM. A waiting call names the
+          // function the way the plain call does.
+          if (
+            separatorIndex >= 0 &&
+            /^\d+$/.test(key.slice(separatorIndex + 1))
+          ) {
+            const functionName = key
+              .slice(0, separatorIndex)
+              .replace(/@async$/, "");
+
+            return (...args) =>
+              Interpreter.raiseUndefinedFunctionError(
+                target.__exModule__,
+                functionName,
+                args,
+              );
+          }
+
+          // Any other key names no function, so there are no args to carry.
+          Interpreter.raiseUndefinedFunctionError(target.__exModule__, key, []);
         },
       };
 
@@ -1488,34 +1519,34 @@ export default class Interpreter {
   // the raising frame's args and error_info.
   // Deps: [Exception.normalize/3]
   static normalizeError(reason, stacktrace = Type.list()) {
-    return Elixir_Exception["normalize/3"](
+    const struct = Elixir_Exception["normalize/3"](
       Type.atom("error"),
       reason,
       stacktrace,
     );
+
+    return Interpreter.#addUndefinedFunctionHint(reason, struct);
   }
 
   static raiseArgumentError(message) {
     Interpreter.raiseError("ArgumentError", message);
   }
 
+  // The next three raise the BEAM's raw reasons, which catch clauses match, and which normalize
+  // to BadArityError, BadFunctionError and BadMapError for rescue. args is a JS array of terms.
   static raiseBadArityError(fun, args) {
-    Interpreter.#raiseFieldBearingError("BadArityError", [
-      [Type.atom("args"), Type.list(args)],
-      [Type.atom("function"), fun],
+    Interpreter.#raiseFromRunningFunction([
+      "badarity",
+      Type.tuple([fun, Type.list(args)]),
     ]);
   }
 
   static raiseBadFunctionError(term) {
-    Interpreter.#raiseFieldBearingError("BadFunctionError", [
-      [Type.atom("term"), term],
-    ]);
+    Interpreter.#raiseFromRunningFunction(["badfun", term]);
   }
 
   static raiseBadMapError(term) {
-    Interpreter.#raiseFieldBearingError("BadMapError", [
-      [Type.atom("term"), term],
-    ]);
+    Interpreter.#raiseFromRunningFunction(["badmap", term]);
   }
 
   // Raises the reason attributed the way OTP BIFs report it: the raising
@@ -1713,6 +1744,16 @@ export default class Interpreter {
     throw error;
   }
 
+  // Raises badfun when fun isn't a fun, else badarity: the error of a call of fun with the args
+  // (a JS array of terms) that #canCallFun() rejects.
+  static raiseFunCallError(fun, argsArray) {
+    if (Type.isAnonymousFunction(fun)) {
+      Interpreter.raiseBadArityError(fun, argsArray);
+    } else {
+      Interpreter.raiseBadFunctionError(fun);
+    }
+  }
+
   // Raises function_clause from a function compiled from BEAM bytecode, as the
   // BEAM does: the raw reason is the atom and the raising frame carries the
   // args with the file and line of the function head. That frame stands in
@@ -1848,50 +1889,33 @@ export default class Interpreter {
     ]);
   }
 
-  // Raises the way the BEAM reports a call to a function that isn't there. The
-  // reason is stated rather than left for the struct's message/1 callback to
-  // work out, since the callback asks the module whether it exports
-  // module_info/0, which a client module proxy never does.
-  // A missing reflection function gets a hint. A call that names the module
-  // reaches it like any other function, but a call on a module the code does
-  // not name ships it only for the types the page can see, and only when the
-  // compiler detects the call (see Hologram.Compiler.DynamicCallGate), so the
-  // message says what makes such a call detectable. A missing struct function
-  // gets a hint of its own: it is in no bundle, and loads with its type's
-  // chunks, so the message says what loads those. The hint follows the text
-  // the struct's message/1 callback derives, kept as the eager message.
-  static raiseUndefinedFunctionError(
-    module,
-    functionName,
-    arity,
-    isModuleAvailable = true,
-  ) {
-    const reason = isModuleAvailable
-      ? "function not exported"
-      : "module could not be loaded";
+  // Raises undef, the BEAM's reason for a call to a function that isn't there, which catch clauses
+  // match and which normalizes to UndefinedFunctionError for rescue. args is a JS array of terms.
+  // The missing function never ran, so its frame, carrying the args as on the BEAM, goes in front
+  // of its caller's, and a caller that tail-called it stays hidden. The struct's message/1 works
+  // out why the call failed by asking whether the module exports module_info/0, which every module
+  // on the client does (see :erlang.function_exported/3). The hint a missing reflection or struct
+  // function gets is added when the struct is derived (see #addUndefinedFunctionHint()).
+  static raiseUndefinedFunctionError(module, functionName, args) {
+    const error = new HologramBoxedError(Type.atom("undef"));
 
-    const fields = [
-      [Type.atom("arity"), Type.integer(arity)],
-      [Type.atom("function"), Type.atom(functionName)],
-      [Type.atom("message"), Type.nil()],
-      [Type.atom("module"), module],
-      [Type.atom("reason"), Type.atom(reason)],
-    ];
+    const raisingFrame = {
+      module: Type.atomToString(module),
+      moduleIsAtom: true,
+      function: functionName,
+      arityOrArgs: Type.list(args),
+      file: null,
+      line: null,
+      errorInfo: null,
+    };
 
-    const hint = Interpreter.#undefinedFunctionHint(functionName, arity);
+    error.stacktrace = [raisingFrame, ...error.stacktrace];
 
-    if (hint !== null) {
-      const struct = Type.struct("UndefinedFunctionError", [
-        [Type.atom("__exception__"), Type.boolean(true)],
-        ...fields,
-      ]);
+    // The UndefinedFunctionError the reason normalizes to is built from the
+    // raising frame, which the constructor didn't have yet.
+    error.rederive(Interpreter.boxStacktrace(error));
 
-      const message = `${Interpreter.resolveErrorMessage(struct)}. ${hint}`;
-
-      fields[2] = [Type.atom("message"), Type.bitstring(message)];
-    }
-
-    Interpreter.#raiseFieldBearingError("UndefinedFunctionError", fields);
+    throw error;
   }
 
   static raiseWithClauseError(term) {
@@ -2530,6 +2554,47 @@ export default class Interpreter {
     ]);
   }
 
+  // Adds the hint a missing function gets (see #undefinedFunctionHint()) to the
+  // UndefinedFunctionError a raw undef reason normalizes or blames to, as an
+  // eager message following the text the struct's message/1 callback derives.
+  // Any other struct is given back as it is.
+  static #addUndefinedFunctionHint(reason, struct) {
+    if (
+      !Type.isAtom(reason) ||
+      Type.atomToString(reason) !== "undef" ||
+      !Type.isStruct(struct, "UndefinedFunctionError")
+    ) {
+      return struct;
+    }
+
+    const functionName = Type.mapGet(struct, Type.atom("function"));
+    const arity = Type.mapGet(struct, Type.atom("arity"));
+    const message = Type.mapGet(struct, Type.atom("message"));
+
+    if (
+      (message !== undefined && !Type.isNil(message)) ||
+      !Type.isAtom(functionName) ||
+      !Type.isInteger(arity)
+    ) {
+      return struct;
+    }
+
+    const hint = Interpreter.#undefinedFunctionHint(
+      Type.atomToString(functionName),
+      Type.integerToNumber(arity),
+    );
+
+    if (hint === null) {
+      return struct;
+    }
+
+    return Type.mapPut(
+      struct,
+      Type.atom("message"),
+      Type.bitstring(`${Interpreter.resolveErrorMessage(struct)}. ${hint}`),
+    );
+  }
+
   // Boxes the unboxed reason shorthand the raise helpers accept: a string for
   // an atom reason or a [tag, term] array for a tagged tuple reason.
   static #boxErrorReason(reason) {
@@ -2677,6 +2742,11 @@ export default class Interpreter {
         }
       }
     };
+  }
+
+  // Whether fun is a fun that takes the given number of args.
+  static #canCallFun(fun, argsArray) {
+    return Type.isAnonymousFunction(fun) && argsArray.length === fun.arity;
   }
 
   // The atom text of a capture's module as the encoder and the runtime store
@@ -3946,19 +4016,14 @@ export default class Interpreter {
   static #namedFunctionModuleProxy(
     module,
     functionNameStr,
-    arity,
+    args,
     functionArityStr,
     context,
   ) {
     const moduleProxy = Interpreter.moduleProxy(module);
 
     if (typeof moduleProxy === "undefined") {
-      Interpreter.raiseUndefinedFunctionError(
-        module,
-        functionNameStr,
-        arity,
-        false,
-      );
+      Interpreter.raiseUndefinedFunctionError(module, functionNameStr, args);
     }
 
     // A context with no module, like a function capture's, is no module's own code, so no private
@@ -3968,7 +4033,7 @@ export default class Interpreter {
       !moduleProxy.__exports__.has(functionArityStr) &&
       (context.module === null || !Interpreter.isEqual(module, context.module))
     ) {
-      Interpreter.raiseUndefinedFunctionError(module, functionNameStr, arity);
+      Interpreter.raiseUndefinedFunctionError(module, functionNameStr, args);
     }
 
     return moduleProxy;
@@ -4046,6 +4111,21 @@ export default class Interpreter {
     Erlang["error/1"](struct);
   }
 
+  // Raises the reason from the function running, with a copy of its frame on top of the error's
+  // stacktrace, the way :erlang.error/1 puts it there: the function may rescue the error and
+  // carry on, recording other lines on its live frame. The reason is given unboxed, like
+  // raiseBifError()'s.
+  static #raiseFromRunningFunction(reason) {
+    const error = new HologramBoxedError(Interpreter.#boxErrorReason(reason));
+    const [runningFrame, ...outerFrames] = error.stacktrace;
+
+    if (runningFrame) {
+      error.stacktrace = [{...runningFrame}, ...outerFrames];
+    }
+
+    throw error;
+  }
+
   // Runs the raise and puts the given line on the raising frame of the error
   // it throws, for constructs that raise from the function they sit in, on
   // their own line - which is the line the BEAM reports. The captured frames
@@ -4103,6 +4183,13 @@ export default class Interpreter {
 
   // What the message of an UndefinedFunctionError adds for the given function,
   // or null for a function that gets no hint.
+  // A missing reflection function gets a hint. A call that names the module
+  // reaches it like any other function, but a call on a module the code does
+  // not name ships it only for the types the page can see, and only when the
+  // compiler detects the call (see Hologram.Compiler.DynamicCallGate), so the
+  // message says what makes such a call detectable. A missing struct function
+  // gets a hint of its own: it is in no bundle, and loads with its type's
+  // chunks, so the message says what loads those.
   static #undefinedFunctionHint(functionName, arity) {
     const key = `${functionName}/${arity}`;
 
