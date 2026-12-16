@@ -248,7 +248,7 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   # The local functions the module's instructions refer to and the module doesn't define, as
-  # {module, name, arity} anywhere in an instruction. The compiled code calls them through the
+  # {module, name, arity} anywhere in an instruction outside a literal. The compiled code calls them through the
   # module global, like the functions the BEAM implements in C.
   defp absent_local_calls(%BeamFile{module: module, functions: functions}) do
     defined = MapSet.new(functions, &{&1.name, &1.arity})
@@ -262,6 +262,9 @@ defmodule Hologram.Test.BytecodeRunner do
   defp local_refs({module, name, arity} = ref, module, acc)
        when is_atom(name) and is_integer(arity),
        do: [ref | acc]
+
+  # A literal is data, so a {module, name, arity} tuple in it refers to nothing.
+  defp local_refs({:literal, _term}, _module, acc), do: acc
 
   defp local_refs(term, module, acc) when is_tuple(term),
     do: local_refs(Tuple.to_list(term), module, acc)

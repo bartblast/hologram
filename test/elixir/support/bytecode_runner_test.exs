@@ -332,6 +332,33 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              [{:missing, {:lists, :keysearch, 3}}]
   end
 
+  test "a literal that looks like a missing local function installs no stub for it", %{
+    tmp_dir: tmp_dir
+  } do
+    beam_file = %BeamFile{
+      module: :lists,
+      exports: MapSet.new([{:caller, 0}]),
+      functions: [
+        %{
+          name: :caller,
+          arity: 0,
+          entry: 2,
+          fail: 1,
+          location: nil,
+          body: [{:move, {:literal, {:lists, :usort, 1}}, {:x, 0}}, :return]
+        }
+      ]
+    }
+
+    # Without a stub, the direct call finds no function, rather than one that reports missing.
+    assert [{:ok, {:lists, :usort, 1}}, usort_result] =
+             run_js(beam_file, [{:caller, []}, {:usort, [[1]]}], tmp_dir,
+               families: [Instructions.Calls, Instructions.Moves]
+             )
+
+    refute match?({:missing, _mfa}, usort_result)
+  end
+
   test "a stub for a module the client lacks leaves its other functions raising undef", %{
     tmp_dir: tmp_dir
   } do
