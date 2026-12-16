@@ -61,7 +61,8 @@ defmodule Hologram.Test.Differential do
   `{:js_term, type, _text}` of the same type on JS. Errors are the same when their kinds and
   Erlang reasons are: the exception structs the JS runtime raises in place of a reason are mapped
   back to it, and a function_clause error compares the module, function and args of the function
-  that raised it, or its arity when JS has no args. Messages aren't compared. A call that reached
+  that raised it, or its arity when JS has no args. An undef error compares the module, function
+  and arity of the function it names, when both sides name one. Messages aren't compared. A call that reached
   a function missing on the client is skipped, unless the BEAM raised undef for that function
   too, and a JS crash is always different.
 
@@ -112,6 +113,9 @@ defmodule Hologram.Test.Differential do
     {:error, :error, {:function_clause, module, function, args}}
   end
 
+  defp beam_form({:error, :error, :undef, [{module, function, args, _location} | _frames]}),
+    do: {:error, :error, {:undef, module, function, arity(args)}}
+
   defp beam_form({:error, kind, reason, _stacktrace}), do: {:error, kind, reason}
 
   defp js_form({:error, :error, value}), do: {:error, :error, reason(value)}
@@ -128,6 +132,11 @@ defmodule Hologram.Test.Differential do
 
   defp reason(%FunctionClauseError{module: module, function: function, args: args}),
     do: {:function_clause, module, function, args}
+
+  defp reason(%UndefinedFunctionError{module: module, function: function, arity: arity})
+       when is_atom(module) and not is_nil(module) and is_atom(function) and
+              not is_nil(function) and is_integer(arity),
+       do: {:undef, module, function, arity}
 
   defp reason(%UndefinedFunctionError{}), do: :undef
 
@@ -165,6 +174,21 @@ defmodule Hologram.Test.Differential do
        )
        when is_integer(beam_args) or is_integer(js_args),
        do: arity(beam_args) == arity(js_args)
+
+  # An undef error compares the function it names when both sides name one.
+  defp same?(
+         {:error, :error, {:undef, _module, _function, _arity}},
+         {:error, :error, :undef},
+         _bare_function_clause?
+       ),
+       do: true
+
+  defp same?(
+         {:error, :error, :undef},
+         {:error, :error, {:undef, _module, _function, _arity}},
+         _bare_function_clause?
+       ),
+       do: true
 
   defp same?(beam, js, _bare_function_clause?), do: beam_opaque(beam) === js_opaque(js)
 

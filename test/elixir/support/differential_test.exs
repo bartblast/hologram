@@ -167,6 +167,26 @@ defmodule Hologram.Test.DifferentialTest do
     assert compare(beam, {:missing, {:lists, :usort, 1}}) == :same
   end
 
+  test "undef errors naming different functions are different" do
+    beam = {:error, :error, :undef, [{:missing_a, :h, [], []}]}
+    js = {:error, :error, %UndefinedFunctionError{module: :missing_b, function: :h, arity: 0}}
+
+    assert compare(beam, js) ==
+             {:different, {:error, :error, {:undef, :missing_a, :h, 0}},
+              {:error, :error, {:undef, :missing_b, :h, 0}}}
+  end
+
+  test "an undef error naming a function matches one that names none" do
+    beam = {:error, :error, :undef, [{:missing_a, :h, [1], []}]}
+
+    assert compare(beam, {:error, :error, %UndefinedFunctionError{}}) == :same
+
+    assert compare(
+             {:error, :error, :undef, []},
+             {:error, :error, %UndefinedFunctionError{module: :m, function: :h, arity: 0}}
+           ) == :same
+  end
+
   test "a call reaching a missing function is skipped when the BEAM raised undef for another one" do
     beam = {:error, :error, :undef, [{:lists, :sort, [[1]], []}]}
 
