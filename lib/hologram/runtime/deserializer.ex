@@ -10,7 +10,8 @@ defmodule Hologram.Runtime.Deserializer do
   alias Hologram.NativeRecord
   alias Hologram.Runtime.ClientTerm
 
-  # This is added only to make String.to_existing_atom/1 recognize atoms related to client DOM events
+  # This is added only to make String.to_existing_atom/1 recognize atoms that client DOM events
+  # and JS interop native values can hold but the server code may never create
   @atoms_whitelist [
     # change event, select event
     :value,
@@ -63,7 +64,18 @@ defmodule Hologram.Runtime.Deserializer do
     :mouse,
     :pen,
     :touch,
-    :pointer_type
+    :pointer_type,
+
+    # JS interop native values
+    :bigint,
+    :function,
+    :infinity,
+    :nan,
+    :neg_infinity,
+    :number,
+    :object,
+    :symbol,
+    :undefined
   ]
 
   # Can't use control characters in 0x00-0x1F (0-31) range
@@ -77,7 +89,7 @@ defmodule Hologram.Runtime.Deserializer do
   @stored_versions [4]
 
   @doc """
-  Returns the atoms whitelist related to client DOM events. 
+  Returns the atoms whitelist related to client DOM events and JS interop native values.
   """
   @spec atoms_whitelist :: list(atom)
   def atoms_whitelist, do: @atoms_whitelist

@@ -38,6 +38,22 @@ defmodule Hologram.Runtime.DeserializerTest do
     name
   end
 
+  test "atoms_whitelist/0 has the atoms of JS interop native values" do
+    native_value_atoms = [
+      :bigint,
+      :function,
+      :infinity,
+      :nan,
+      :neg_infinity,
+      :number,
+      :object,
+      :symbol,
+      :undefined
+    ]
+
+    assert native_value_atoms -- atoms_whitelist() == []
+  end
+
   describe "deserialize/1, names that don't exist" do
     test "refuses an atom" do
       json = ~s'[4,"a#{missing_name("deserializer_missing_")}"]'

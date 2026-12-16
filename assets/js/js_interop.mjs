@@ -18,9 +18,15 @@ export default class JsInterop {
         return Type.boolean(value);
 
       case "number":
-        return Number.isInteger(value)
-          ? Type.integer(value)
-          : Type.float(value);
+        if (Number.isInteger(value)) {
+          return Type.integer(value);
+        }
+
+        if (!Number.isFinite(value)) {
+          return $.#boxNonFiniteNumber(value);
+        }
+
+        return Type.float(value);
 
       case "string":
         return Type.bitstring(value);
@@ -72,6 +78,22 @@ export default class JsInterop {
     }
 
     return $.box(value);
+  }
+
+  // Float terms can't hold NaN or infinity, so these box as native values
+  // that unbox back to the original JS number.
+  static #boxNonFiniteNumber(value) {
+    let name;
+
+    if (Number.isNaN(value)) {
+      name = "nan";
+    } else if (value > 0) {
+      name = "infinity";
+    } else {
+      name = "neg_infinity";
+    }
+
+    return Type.nativeValueStruct("number", Type.atom(name));
   }
 
   static #boxOpaqueNativeValue(value) {

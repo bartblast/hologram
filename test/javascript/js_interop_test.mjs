@@ -102,6 +102,48 @@ describe("JsInterop", () => {
         assert.deepStrictEqual(result, expected);
       });
 
+      it("NaN -> Hologram.JS.NativeValue struct with :nan value", () => {
+        const result = JsInterop.boxActionParam(NaN);
+        const expected = Type.nativeValueStruct("number", Type.atom("nan"));
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("Infinity -> Hologram.JS.NativeValue struct with :infinity value", () => {
+        const result = JsInterop.boxActionParam(Infinity);
+
+        const expected = Type.nativeValueStruct(
+          "number",
+          Type.atom("infinity"),
+        );
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("-Infinity -> Hologram.JS.NativeValue struct with :neg_infinity value", () => {
+        const result = JsInterop.boxActionParam(-Infinity);
+
+        const expected = Type.nativeValueStruct(
+          "number",
+          Type.atom("neg_infinity"),
+        );
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("NaN nested in a plain object -> Hologram.JS.NativeValue struct in a map", () => {
+        const result = JsInterop.boxActionParam({value: NaN});
+
+        const expected = Type.map([
+          [
+            Type.atom("value"),
+            Type.nativeValueStruct("number", Type.atom("nan")),
+          ],
+        ]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
       it("string -> bitstring", () => {
         const result = JsInterop.boxActionParam("hello");
         const expected = Type.bitstring("hello");

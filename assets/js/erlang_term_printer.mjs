@@ -1254,7 +1254,9 @@ export default class ErlangTermPrinter {
   static #writeFloat(float) {
     const value = Type.floatToNumber(float);
 
-    // The BEAM has no Infinity or NaN, which reach this only from JavaScript.
+    // No float term holds Infinity or NaN: JS interop boxes them as native
+    // values, and arithmetic and float segments refuse them. This only keeps a
+    // value from a runtime bug printable.
     if (!Number.isFinite(value)) {
       return String(value);
     }
