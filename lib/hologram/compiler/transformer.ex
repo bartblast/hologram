@@ -633,13 +633,19 @@ defmodule Hologram.Compiler.Transformer do
         %IR.FloatType{} ->
           [{:type, :float} | modifiers]
 
-        %IR.StringType{} ->
-          [{:type, :utf8} | modifiers]
+        %IR.StringType{value: value} ->
+          [{:type, string_literal_segment_type(value)} | modifiers]
 
         _value ->
           [{:type, :integer} | modifiers]
       end
     end
+  end
+
+  # A literal with bytes that aren't valid UTF-8 can't be a utf8 segment, so the BEAM splices its
+  # bytes in as a binary.
+  defp string_literal_segment_type(value) do
+    if String.valid?(value), do: :utf8, else: :binary
   end
 
   defp transform_anonymous_function_clause(

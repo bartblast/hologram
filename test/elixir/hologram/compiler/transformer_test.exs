@@ -1190,6 +1190,13 @@ defmodule Hologram.Compiler.TransformerTest do
                transform(ast, %Context{})
     end
 
+    test "default type for string literal that isn't valid UTF-8" do
+      ast = ast("<<\"\\xFF\">>")
+
+      assert %IR.BitstringType{segments: [%IR.BitstringSegment{modifiers: [type: :binary]}]} =
+               transform(ast, %Context{})
+    end
+
     test "default type for variable" do
       ast = ast("<<xyz>>")
 
