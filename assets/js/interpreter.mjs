@@ -109,27 +109,6 @@ export default class Interpreter {
     return Type.isTuple(keyfindRes) ? keyfindRes.data[1] : defaultValue;
   }
 
-  // TODO: Remove when structural comparison is fully implemented.
-  // See: https://hexdocs.pm/elixir/main/Kernel.html#module-structural-comparison
-  // and :erlang.</2, :erlang.>/2 and similar
-  static assertStructuralComparisonSupportedType(term) {
-    if (
-      !Type.isAtom(term) &&
-      !Type.isBitstring(term) &&
-      !Type.isFloat(term) &&
-      !Type.isInteger(term) &&
-      !Type.isList(term) &&
-      !Type.isPid(term) &&
-      !Type.isTuple(term)
-    ) {
-      const message = `Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: ${Interpreter.inspect(
-        term,
-      )}`;
-
-      throw new HologramInterpreterError(message);
-    }
-  }
-
   // Turns an :error reason into the exception struct in its display form,
   // mirroring Elixir's Exception.blame/3: the reason is normalized and the
   // exception module's blame/2 callback refines the struct against the
@@ -460,42 +439,8 @@ export default class Interpreter {
   }
 
   // Implements structural comparison, see: https://hexdocs.pm/elixir/main/Kernel.html#module-structural-comparison
-  // TODO: support comparing the remaining types: anonymous function, map, port, reference
   static compareTerms(term1, term2) {
-    Interpreter.assertStructuralComparisonSupportedType(term1);
-    Interpreter.assertStructuralComparisonSupportedType(term2);
-
-    const term1TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term1);
-    const term2TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term2);
-
-    if (term1TypeOrder !== term2TypeOrder) {
-      return term1TypeOrder < term2TypeOrder ? -1 : 1;
-    }
-
-    switch (term1.type) {
-      case "atom":
-        return StringOrder.compare(term1.value, term2.value);
-
-      case "float":
-      case "integer":
-        return term1.value == term2.value
-          ? 0
-          : term1.value < term2.value
-            ? -1
-            : 1;
-
-      case "bitstring":
-        return Bitstring.compare(term1, term2);
-
-      case "list":
-        return Interpreter.#compareLists(term1, term2);
-
-      case "pid":
-        return Interpreter.#comparePids(term1, term2);
-
-      case "tuple":
-        return Interpreter.#compareTuples(term1, term2);
-    }
+    return Interpreter.#compare(term1, term2, false);
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncComprehension().
@@ -2329,11 +2274,89 @@ export default class Interpreter {
     };
   }
 
+  // With exact set, numbers compare in map key order: an integer precedes
+  // any float, and -0.0 precedes 0.0. Otherwise integers and floats compare
+  // by value, so 1 equals 1.0 and -0.0 equals 0.0.
+  static #compare(term1, term2, exact) {
+    const term1TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term1);
+    const term2TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term2);
+
+    if (term1TypeOrder !== term2TypeOrder) {
+      return term1TypeOrder < term2TypeOrder ? -1 : 1;
+    }
+
+    switch (term1.type) {
+      case "anonymous_function":
+        return Interpreter.#compareFunctions(term1, term2);
+
+      case "atom":
+        return StringOrder.compare(term1.value, term2.value);
+
+      case "float":
+      case "integer":
+        return exact
+          ? Interpreter.#compareNumbersExactly(term1, term2)
+          : Interpreter.#compareNumberValues(term1.value, term2.value);
+
+      case "bitstring":
+        return Bitstring.compare(term1, term2);
+
+      case "list":
+        return Interpreter.#compareLists(term1, term2, exact);
+
+      case "map":
+        return Interpreter.#compareMaps(term1, term2, exact);
+
+      case "pid":
+        return Interpreter.#comparePids(term1, term2);
+
+      case "port":
+        return Interpreter.#comparePorts(term1, term2);
+
+      case "reference":
+        return Interpreter.#compareReferences(term1, term2);
+
+      case "tuple":
+        return Interpreter.#compareTuples(term1, term2, exact);
+    }
+  }
+
+  // Ordering two different functions is #2434, so only the same closure or
+  // strictly equal captures compare, as 0.
+  static #compareFunctions(function1, function2) {
+    if (
+      function1 === function2 ||
+      Interpreter.isStrictlyEqual(function1, function2)
+    ) {
+      return 0;
+    }
+
+    const message = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
+      function1,
+    )} and ${Interpreter.inspect(function2)}`;
+
+    throw new HologramInterpreterError(message);
+  }
+
+  // Compares two arrays of the same length from the last item to the first.
+  // Items compare by value, since a decoded port can hold a BigInt id.
+  static #compareIntegerArraysFromLast(array1, array2) {
+    for (let i = array1.length - 1; i >= 0; --i) {
+      const itemOrder = Interpreter.#compareNumberValues(array1[i], array2[i]);
+
+      if (itemOrder !== 0) {
+        return itemOrder;
+      }
+    }
+
+    return 0;
+  }
+
   // Lists compare element by element. When the shared elements are equal,
   // the tails decide: a proper list's tail is the empty list, an improper
   // list's tail is its last stored item, and elements remaining in the
   // longer list form a nonempty list tail.
-  static #compareLists(list1, list2) {
+  static #compareLists(list1, list2, exact) {
     const elementCount1 = list1.isProper
       ? list1.data.length
       : list1.data.length - 1;
@@ -2345,7 +2368,11 @@ export default class Interpreter {
     const sharedCount = Math.min(elementCount1, elementCount2);
 
     for (let i = 0; i < sharedCount; ++i) {
-      const itemOrder = Interpreter.compareTerms(list1.data[i], list2.data[i]);
+      const itemOrder = Interpreter.#compare(
+        list1.data[i],
+        list2.data[i],
+        exact,
+      );
 
       if (itemOrder !== 0) {
         return itemOrder;
@@ -2362,48 +2389,243 @@ export default class Interpreter {
       const tail1 = list1.isProper ? Type.list() : list1.data.at(-1);
       const tail2 = list2.isProper ? Type.list() : list2.data.at(-1);
 
-      return Interpreter.compareTerms(tail1, tail2);
+      return Interpreter.#compare(tail1, tail2, exact);
     }
 
     if (exhausted1) {
       // The empty tail precedes any nonempty list remainder
       if (list1.isProper) return -1;
 
-      return Interpreter.compareTerms(
+      return Interpreter.#compare(
         list1.data.at(-1),
         Interpreter.#listRemainder(list2, sharedCount),
+        exact,
       );
     }
 
     if (list2.isProper) return 1;
 
-    return Interpreter.compareTerms(
+    return Interpreter.#compare(
       Interpreter.#listRemainder(list1, sharedCount),
       list2.data.at(-1),
+      exact,
     );
   }
 
-  static #comparePids(pid1, pid2) {
-    for (let i = 2; i >= 0; --i) {
-      if (pid1.segments[i] === pid2.segments[i]) {
-        continue;
-      }
+  // Maps compare by size first, then by their keys and then by their values,
+  // both walked in key order. Keys always compare exactly, so 1 precedes 1.0
+  // and a map with key 1 precedes one with key 1.0. Values compare exactly
+  // only when the map is itself (part of) a key.
+  // Keys are ordered only as far as the result needs: the smallest key that
+  // only one map has decides, and with none, the values of the smallest key
+  // whose values differ. So keys that can't be ordered yet, like two functions
+  // (#2434), raise only when they decide.
+  // Inside a small map used as a key, the BEAM walks atom keys in atom table
+  // order, while here they come in text order.
+  static #compareMaps(map1, map2, exact) {
+    if (map1 === map2) {
+      return 0;
+    }
 
-      return pid1.segments[i] < pid2.segments[i] ? -1 : 1;
+    const encodedKeys1 = Object.keys(map1.data);
+    const encodedKeys2 = Object.keys(map2.data);
+
+    if (encodedKeys1.length !== encodedKeys2.length) {
+      return encodedKeys1.length < encodedKeys2.length ? -1 : 1;
+    }
+
+    // [key, order, value] for each key only one map has, with the order the
+    // result gets when that key is the smallest of them.
+    const unsharedEntries = [];
+
+    // [key, value1, value2] for each key both maps have.
+    const sharedEntries = [];
+
+    // The encoded keys of sharedEntries, so the second loop doesn't compare
+    // their keys again.
+    const sharedEncodedKeys = new Set();
+
+    // Keys that encode the same can still differ exactly, like -0.0 and 0.0
+    // (#1309), so they count as shared only when they are exactly equal.
+    for (const encodedKey of encodedKeys1) {
+      const [key1, value1] = map1.data[encodedKey];
+      const entry2 = map2.data[encodedKey];
+
+      if (entry2 && Interpreter.#compare(key1, entry2[0], true) === 0) {
+        sharedEncodedKeys.add(encodedKey);
+        sharedEntries.push([key1, value1, entry2[1]]);
+      } else {
+        unsharedEntries.push([key1, -1, value1]);
+      }
+    }
+
+    for (const encodedKey of encodedKeys2) {
+      if (!sharedEncodedKeys.has(encodedKey)) {
+        const [key2, value2] = map2.data[encodedKey];
+
+        unsharedEntries.push([key2, 1, value2]);
+      }
+    }
+
+    for (const group of Interpreter.#groupByKeyTypeOrder(unsharedEntries)) {
+      const keyOrder = Interpreter.#pairUnsharedMapKeys(group, sharedEntries);
+
+      if (keyOrder !== 0) {
+        return keyOrder;
+      }
+    }
+
+    for (const group of Interpreter.#groupByKeyTypeOrder(sharedEntries)) {
+      const valueOrder = Interpreter.#compareMapValuesInKeyOrder(group, exact);
+
+      if (valueOrder !== 0) {
+        return valueOrder;
+      }
     }
 
     return 0;
   }
 
-  static #compareTuples(tuple1, tuple2) {
+  // Compares the values of [key, value1, value2] entries whose keys share a
+  // type, walking the keys in order. Keys that can't be ordered yet, like two
+  // functions (#2434), still compare when the values that differ all differ the
+  // same way.
+  static #compareMapValuesInKeyOrder(entries, exact) {
+    let sortedEntries;
+
+    try {
+      sortedEntries = entries.sort(([key1], [key2]) =>
+        Interpreter.#compare(key1, key2, true),
+      );
+    } catch (error) {
+      const valueOrders = entries
+        .map(([, value1, value2]) =>
+          Interpreter.#compare(value1, value2, exact),
+        )
+        .filter((valueOrder) => valueOrder !== 0);
+
+      if (valueOrders.every((valueOrder) => valueOrder === valueOrders[0])) {
+        return valueOrders[0] ?? 0;
+      }
+
+      throw error;
+    }
+
+    for (const [, value1, value2] of sortedEntries) {
+      const valueOrder = Interpreter.#compare(value1, value2, exact);
+
+      if (valueOrder !== 0) {
+        return valueOrder;
+      }
+    }
+
+    return 0;
+  }
+
+  static #compareNumberValues(value1, value2) {
+    return value1 == value2 ? 0 : value1 < value2 ? -1 : 1;
+  }
+
+  static #compareNumbersExactly(number1, number2) {
+    if (number1.type !== number2.type) {
+      return Type.isInteger(number1) ? -1 : 1;
+    }
+
+    const valueOrder = Interpreter.#compareNumberValues(
+      number1.value,
+      number2.value,
+    );
+
+    if (valueOrder !== 0 || Type.isInteger(number1)) {
+      return valueOrder;
+    }
+
+    const isNegativeZero1 = Object.is(number1.value, -0);
+    const isNegativeZero2 = Object.is(number2.value, -0);
+
+    if (isNegativeZero1 === isNegativeZero2) {
+      return 0;
+    }
+
+    return isNegativeZero1 ? -1 : 1;
+  }
+
+  // Segments compare from the last to the first, then the node name and the
+  // origin decide, so pids compare as 0 only when all of them match.
+  static #comparePids(pid1, pid2) {
+    return (
+      Interpreter.#compareIntegerArraysFromLast(pid1.segments, pid2.segments) ||
+      StringOrder.compare(
+        Interpreter.#nodeName(pid1),
+        Interpreter.#nodeName(pid2),
+      ) ||
+      StringOrder.compare(pid1.origin, pid2.origin)
+    );
+  }
+
+  // The node name decides first, then the segments from the last to the first:
+  // a decoded port holds [id, creation], which gives the BEAM's creation, id
+  // order, and a port the server sent holds the printed [0, id], which gives id
+  // order. The origin decides last, so ports compare as 0 only when all of
+  // them match.
+  static #comparePorts(port1, port2) {
+    return (
+      StringOrder.compare(
+        Interpreter.#nodeName(port1),
+        Interpreter.#nodeName(port2),
+      ) ||
+      Interpreter.#compareIntegerArraysFromLast(
+        port1.segments,
+        port2.segments,
+      ) ||
+      StringOrder.compare(port1.origin, port2.origin)
+    );
+  }
+
+  // As on the BEAM: the node name, then the creation, then the id words from
+  // the most significant (the last) to the least. A missing word counts as 0,
+  // so [5] and [5, 0, 0] are the same id.
+  static #compareReferences(ref1, ref2) {
+    const nodeOrder = StringOrder.compare(
+      Interpreter.#nodeName(ref1),
+      Interpreter.#nodeName(ref2),
+    );
+
+    if (nodeOrder !== 0) {
+      return nodeOrder;
+    }
+
+    const creationOrder = Interpreter.#compareNumberValues(
+      ref1.creation,
+      ref2.creation,
+    );
+
+    if (creationOrder !== 0) {
+      return creationOrder;
+    }
+
+    const length = Math.max(ref1.idWords.length, ref2.idWords.length);
+    const padWords = (words) => [
+      ...words,
+      ...Array(length - words.length).fill(0),
+    ];
+
+    return Interpreter.#compareIntegerArraysFromLast(
+      padWords(ref1.idWords),
+      padWords(ref2.idWords),
+    );
+  }
+
+  static #compareTuples(tuple1, tuple2, exact) {
     if (tuple1.data.length !== tuple2.data.length) {
       return tuple1.data.length < tuple2.data.length ? -1 : 1;
     }
 
     for (let i = 0; i < tuple1.data.length; ++i) {
-      const itemOrder = Interpreter.compareTerms(
+      const itemOrder = Interpreter.#compare(
         tuple1.data[i],
         tuple2.data[i],
+        exact,
       );
 
       if (itemOrder !== 0) {
@@ -2583,6 +2805,26 @@ export default class Interpreter {
     }
 
     return false;
+  }
+
+  // Groups entries whose first item is a key by the key's type, lowest type
+  // first, since keys of different types order by type alone.
+  static #groupByKeyTypeOrder(entries) {
+    const groups = new Map();
+
+    for (const entry of entries) {
+      const typeOrder = Interpreter.getStructuralComparisonTypeOrder(entry[0]);
+
+      if (groups.has(typeOrder)) {
+        groups.get(typeOrder).push(entry);
+      } else {
+        groups.set(typeOrder, [entry]);
+      }
+    }
+
+    return [...groups.keys()]
+      .sort((typeOrder1, typeOrder2) => typeOrder1 - typeOrder2)
+      .map((typeOrder) => groups.get(typeOrder));
   }
 
   static #inspectAnonymousFunction(term, _opts) {
@@ -3123,6 +3365,54 @@ export default class Interpreter {
     }
 
     return moduleProxy;
+  }
+
+  // A decoded pid, port or reference holds its node as a boxed atom, any
+  // other one as a string.
+  static #nodeName(identifier) {
+    const node = identifier.node;
+
+    return typeof node === "string" ? node : node.value;
+  }
+
+  // Takes the [key, order, value] entries of keys that only one map has, all
+  // of one type, and gives the order of the smallest key, or 0 when every key
+  // has an exactly equal one in the other map. Keys that encode differently can
+  // still be exactly equal, like two captures of one function, so those pair up
+  // and go to sharedEntries as [key, value1, value2].
+  static #pairUnsharedMapKeys(entries, sharedEntries) {
+    if (entries.every(([, order]) => order === entries[0][1])) {
+      return entries[0][1];
+    }
+
+    entries.sort(([key1], [key2]) => Interpreter.#compare(key1, key2, true));
+
+    let runStart = 0;
+
+    for (let i = 1; i <= entries.length; ++i) {
+      if (
+        i < entries.length &&
+        Interpreter.#compare(entries[i][0], entries[runStart][0], true) === 0
+      ) {
+        continue;
+      }
+
+      const run = entries.slice(runStart, i);
+      const fromMap1 = run.filter(([, order]) => order === -1);
+      const fromMap2 = run.filter(([, order]) => order === 1);
+
+      if (fromMap1.length !== fromMap2.length) {
+        return fromMap1.length > fromMap2.length ? -1 : 1;
+      }
+
+      fromMap1.forEach(([key, , value1], index) =>
+        sharedEntries.push([key, value1, fromMap2[index][2]]),
+      );
+
+      runStart = i;
+    }
+
+    return 0;
   }
 
   static #raiseCondClauseError() {

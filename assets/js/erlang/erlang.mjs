@@ -220,17 +220,10 @@ const Erlang = {
 
   // Start =</2
   "=</2": (left, right) => {
-    Interpreter.assertStructuralComparisonSupportedType(left);
-    Interpreter.assertStructuralComparisonSupportedType(right);
-
-    const result =
-      Type.isTrue(Erlang["==/2"](left, right)) ||
-      Type.isTrue(Erlang["</2"](left, right));
-
-    return Type.boolean(result);
+    return Type.boolean(Interpreter.compareTerms(left, right) <= 0);
   },
   // End =</2
-  // Deps: [:erlang.</2, :erlang.==/2]
+  // Deps: []
 
   // Start ==/2
   "==/2": (left, right) => {
@@ -248,17 +241,10 @@ const Erlang = {
 
   // Start >=/2
   ">=/2": (left, right) => {
-    Interpreter.assertStructuralComparisonSupportedType(left);
-    Interpreter.assertStructuralComparisonSupportedType(right);
-
-    const result =
-      Type.isTrue(Erlang["==/2"](left, right)) ||
-      Type.isTrue(Erlang[">/2"](left, right));
-
-    return Type.boolean(result);
+    return Type.boolean(Interpreter.compareTerms(left, right) >= 0);
   },
   // End >=/2
-  // Deps: [:erlang.==/2, :erlang.>/2]
+  // Deps: []
 
   // Start abs/1
   "abs/1": (number) => {
@@ -2907,7 +2893,6 @@ const Erlang = {
   // End map_size/1
   // Deps: []
 
-  // TODO: test
   // Start max/2
   "max/2": (term1, term2) => {
     switch (Interpreter.compareTerms(term1, term2)) {
@@ -2924,7 +2909,6 @@ const Erlang = {
   // End max/2
   // Deps: []
 
-  // TODO: test
   // Start min/2
   "min/2": (term1, term2) => {
     switch (Interpreter.compareTerms(term1, term2)) {
