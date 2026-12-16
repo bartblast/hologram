@@ -80,6 +80,8 @@ const mapB1 = Type.map([[atomB, integer1]]);
 
 const mapWithFloatKey = Type.map([[float1, atomX]]);
 const mapWithIntegerKey = Type.map([[integer1, atomX]]);
+const mapWithNegativeZeroKey = Type.map([[Type.float(-0.0), integer1]]);
+const mapWithPositiveZeroKey = Type.map([[Type.float(0.0), integer1]]);
 
 const nestedListWithFloat = Type.list([listWithFloat]);
 const nestedListWithInteger = Type.list([listWithInteger]);
@@ -941,29 +943,51 @@ describe("Erlang", () => {
       assertBoxedFalse(testedFun(tuple3, tuple2));
     });
 
-    it("throws a not yet implemented error when the left argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+    it("map == map", () => {
+      assertBoxedFalse(testedFun(mapA1B2, mapA1B2));
+    });
+
+    it("map < map", () => {
+      assertBoxedTrue(testedFun(mapA1, mapB1));
+    });
+
+    it("map > map", () => {
+      assertBoxedFalse(testedFun(mapB1, mapA1));
+    });
+
+    it("integer < map (always)", () => {
+      assertBoxedTrue(testedFun(integer1, mapA1));
+    });
+
+    it("atom < function (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+
+      assertBoxedTrue(testedFun(atomA, fun1));
+    });
+
+    it("reference < function (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
+
+      assertBoxedTrue(testedFun(reference, fun1));
+    });
+
+    it("throws a not yet implemented error when comparing two different functions", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+      const expectedMessage = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
+        fun1,
+      )} and ${Interpreter.inspect(fun2)}`;
 
       assert.throw(
-        () => testedFun(mapA1B2, integer1),
+        () => testedFun(fun1, fun2),
         HologramInterpreterError,
         expectedMessage,
       );
     });
 
-    it("throws a not yet implemented error when the right argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
-
-      assert.throw(
-        () => testedFun(integer1, mapA1B2),
-        HologramInterpreterError,
-        expectedMessage,
-      );
-    });
-
-    // TODO: reference, function, port, map, bitstring
+    // TODO: port, bitstring
   });
 
   describe("=/=/2", () => {
@@ -1321,23 +1345,60 @@ describe("Erlang", () => {
       assertBoxedFalse(testedFun(tuple3, tuple2));
     });
 
-    it("throws a not yet implemented error when the left argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+    it("map == map", () => {
+      assertBoxedTrue(testedFun(mapA1B2, mapA1B2));
+    });
 
-      assert.throw(
-        () => testedFun(mapA1B2, integer1),
-        HologramInterpreterError,
-        expectedMessage,
+    it("map < map", () => {
+      assertBoxedTrue(testedFun(mapA1, mapB1));
+    });
+
+    it("map > map", () => {
+      assertBoxedFalse(testedFun(mapB1, mapA1));
+    });
+
+    it("integer < map (always)", () => {
+      assertBoxedTrue(testedFun(integer1, mapA1));
+    });
+
+    it("map with a -0.0 key =< map with a 0.0 key", () => {
+      assertBoxedTrue(
+        testedFun(mapWithNegativeZeroKey, mapWithPositiveZeroKey),
       );
     });
 
-    it("throws a not yet implemented error when the right argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+    it("equal tuples holding a map with keys that can't be ordered", () => {
+      const map = Type.map([
+        [Type.anonymousFunction(0, [], contextFixture()), integer1],
+        [Type.anonymousFunction(0, [], contextFixture()), integer2],
+      ]);
+
+      assertBoxedTrue(testedFun(Type.tuple([map]), Type.tuple([map])));
+    });
+
+    it("atom =< function (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+
+      assertBoxedTrue(testedFun(atomA, fun1));
+    });
+
+    it("reference =< function (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
+
+      assertBoxedTrue(testedFun(reference, fun1));
+    });
+
+    it("throws a not yet implemented error when comparing two different functions", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+      const expectedMessage = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
+        fun1,
+      )} and ${Interpreter.inspect(fun2)}`;
 
       assert.throw(
-        () => testedFun(integer1, mapA1B2),
+        () => testedFun(fun1, fun2),
         HologramInterpreterError,
         expectedMessage,
       );
@@ -1347,7 +1408,7 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(listWithInteger, listWithFloat));
     });
 
-    // TODO: reference, function, port, map, bitstring
+    // TODO: port, bitstring
   });
 
   describe("==/2", () => {
@@ -1607,29 +1668,51 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(tuple3, tuple2));
     });
 
-    it("throws a not yet implemented error when the left argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+    it("map == map", () => {
+      assertBoxedFalse(testedFun(mapA1B2, mapA1B2));
+    });
+
+    it("map < map", () => {
+      assertBoxedFalse(testedFun(mapA1, mapB1));
+    });
+
+    it("map > map", () => {
+      assertBoxedTrue(testedFun(mapB1, mapA1));
+    });
+
+    it("integer < map (always)", () => {
+      assertBoxedFalse(testedFun(integer1, mapA1));
+    });
+
+    it("function > atom (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+
+      assertBoxedTrue(testedFun(fun1, atomA));
+    });
+
+    it("function > reference (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
+
+      assertBoxedTrue(testedFun(fun1, reference));
+    });
+
+    it("throws a not yet implemented error when comparing two different functions", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+      const expectedMessage = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
+        fun1,
+      )} and ${Interpreter.inspect(fun2)}`;
 
       assert.throw(
-        () => testedFun(mapA1B2, integer1),
+        () => testedFun(fun1, fun2),
         HologramInterpreterError,
         expectedMessage,
       );
     });
 
-    it("throws a not yet implemented error when the right argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
-
-      assert.throw(
-        () => testedFun(integer1, mapA1B2),
-        HologramInterpreterError,
-        expectedMessage,
-      );
-    });
-
-    // TODO: reference, function, port, map, bitstring
+    // TODO: port, bitstring
   });
 
   describe(">=/2", () => {
@@ -1743,23 +1826,60 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(tuple3, tuple2));
     });
 
-    it("throws a not yet implemented error when the left argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+    it("map == map", () => {
+      assertBoxedTrue(testedFun(mapA1B2, mapA1B2));
+    });
 
-      assert.throw(
-        () => testedFun(mapA1B2, integer1),
-        HologramInterpreterError,
-        expectedMessage,
+    it("map < map", () => {
+      assertBoxedFalse(testedFun(mapA1, mapB1));
+    });
+
+    it("map > map", () => {
+      assertBoxedTrue(testedFun(mapB1, mapA1));
+    });
+
+    it("integer < map (always)", () => {
+      assertBoxedFalse(testedFun(integer1, mapA1));
+    });
+
+    it("map with a -0.0 key >= map with a 0.0 key", () => {
+      assertBoxedFalse(
+        testedFun(mapWithNegativeZeroKey, mapWithPositiveZeroKey),
       );
     });
 
-    it("throws a not yet implemented error when the right argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, pids and tuples, got: %{a: 1, b: 2}";
+    it("equal tuples holding a map with keys that can't be ordered", () => {
+      const map = Type.map([
+        [Type.anonymousFunction(0, [], contextFixture()), integer1],
+        [Type.anonymousFunction(0, [], contextFixture()), integer2],
+      ]);
+
+      assertBoxedTrue(testedFun(Type.tuple([map]), Type.tuple([map])));
+    });
+
+    it("function >= atom (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+
+      assertBoxedTrue(testedFun(fun1, atomA));
+    });
+
+    it("function >= reference (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
+
+      assertBoxedTrue(testedFun(fun1, reference));
+    });
+
+    it("throws a not yet implemented error when comparing two different functions", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+      const expectedMessage = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
+        fun1,
+      )} and ${Interpreter.inspect(fun2)}`;
 
       assert.throw(
-        () => testedFun(integer1, mapA1B2),
+        () => testedFun(fun1, fun2),
         HologramInterpreterError,
         expectedMessage,
       );
@@ -1769,7 +1889,7 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(listWithInteger, listWithFloat));
     });
 
-    // TODO: reference, function, port, map, bitstring
+    // TODO: port, bitstring
   });
 
   describe("abs/1", () => {
@@ -11130,6 +11250,62 @@ describe("Erlang", () => {
         "BadMapError",
         buildBadMapErrorMsg(Type.atom("abc")),
       );
+    });
+  });
+
+  describe("max/2", () => {
+    const testedFun = Erlang["max/2"];
+
+    it("returns the first term when it is larger", () => {
+      assert.equal(testedFun(integer2, integer1), integer2);
+    });
+
+    it("returns the second term when it is larger", () => {
+      assert.equal(testedFun(integer1, integer2), integer2);
+    });
+
+    it("returns the first term when the terms are equal", () => {
+      assert.equal(testedFun(integer1, float1), integer1);
+    });
+
+    it("returns the larger term of different types", () => {
+      assert.equal(testedFun(atomA, integer1), atomA);
+    });
+
+    it("returns the larger map", () => {
+      assert.equal(testedFun(mapA1, mapB1), mapB1);
+    });
+
+    it("returns the first map when the maps are equal", () => {
+      assert.equal(testedFun(mapA1, mapA1Float), mapA1);
+    });
+  });
+
+  describe("min/2", () => {
+    const testedFun = Erlang["min/2"];
+
+    it("returns the first term when it is smaller", () => {
+      assert.equal(testedFun(integer1, integer2), integer1);
+    });
+
+    it("returns the second term when it is smaller", () => {
+      assert.equal(testedFun(integer2, integer1), integer1);
+    });
+
+    it("returns the first term when the terms are equal", () => {
+      assert.equal(testedFun(integer1, float1), integer1);
+    });
+
+    it("returns the smaller term of different types", () => {
+      assert.equal(testedFun(atomA, integer1), integer1);
+    });
+
+    it("returns the smaller map", () => {
+      assert.equal(testedFun(mapB1, mapA1), mapA1);
+    });
+
+    it("returns the first map when the maps are equal", () => {
+      assert.equal(testedFun(mapA1, mapA1Float), mapA1);
     });
   });
 
