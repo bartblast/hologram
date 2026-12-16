@@ -90,9 +90,11 @@ export default class HologramBoxedError extends Error {
   // Re-derives the normalized struct, its blamed counterpart and the display
   // message using the given boxed stacktrace. Both derivations may depend on
   // the raising frame's args and error_info, which :erlang.error/3 attaches
-  // only after construction.
+  // only after construction. A throw or an exit has no struct, but its message
+  // shows the stacktrace, which may have been replaced since construction.
   rederive(boxedStacktrace) {
     if (Type.atomToString(this.kind) !== "error") {
+      this.message = $.#report(this);
       return;
     }
 

@@ -461,9 +461,8 @@ const Erlang_Erl_Stdlib_Errors = {
   // helper. The domain-error set lists the functions whose clauses report a
   // number outside the function's domain; every other math function falls to
   // the catch-all clauses keyed by argument count, so unknown functions never
-  // reach a function clause error here. The fmod spec is omitted - the
-  // function has no client port, so only its zero-divisor case would diverge
-  // from the catch-all.
+  // reach a function clause error here. The fmod clause comes before the
+  // catch-all clauses, so fmod with any other argument count falls to them.
   // Start _format_math_error/2
   "_format_math_error/2": (fun, argsOrArity) => {
     const mustBeNumber = Erlang_Erl_Stdlib_Errors["_must_be_number/1"];
@@ -483,6 +482,21 @@ const Erlang_Erl_Stdlib_Errors = {
       "log10",
       "sqrt",
     ];
+
+    if (funName === "fmod" && args?.length === 2) {
+      const fragments = [mustBeNumber(args[0]), mustBeNumber(args[1])];
+
+      if (fragments[0] !== "" || fragments[1] !== "") {
+        return fragments;
+      }
+
+      // Erlang's Arg2 == 0 is true for 0, 0.0 and -0.0.
+      const isZeroDivisor = Type.isInteger(args[1])
+        ? Type.integerToBigInt(args[1]) === 0n
+        : Type.floatToNumber(args[1]) === 0;
+
+      return isZeroDivisor ? ["", "domain_error"] : [];
+    }
 
     if (domainErrorFuns.includes(funName)) {
       if (args?.length !== 1) {

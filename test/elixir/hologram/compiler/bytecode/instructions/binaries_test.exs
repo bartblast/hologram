@@ -198,13 +198,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
                  "{label = 3; continue body;} }\n"
     end
 
-    test "bs_create_bin with a fail label at the func_info label raises FunctionClauseError" do
+    test "bs_create_bin with a fail label at the func_info label raises function_clause" do
       body = [create_bin({:f, 1}, [[{:atom, :integer}, 1, 1, nil, {:x, 0}, {:integer, 8}]])]
 
       assert compile(body) =~
                ~s/try { x0 = Bitstring.build([["integer", 1, 1, false, x0, c0]]); } / <>
                  "catch (error) { if (!(error instanceof HologramBoxedError)) throw error; " <>
-                 ~s/return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]); }\n/
+                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null); }\n/
     end
 
     test "bs_start_match3 with a local fail label" do
@@ -216,7 +216,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
     test "bs_start_match3 failing to the func_info label writes Dst only on success" do
       assert compile([{:test, :bs_start_match3, {:f, 1}, 1, [x: 0], {:x, 0}}]) =~
                "\n{const c = Bitstring.startMatch(x0); " <>
-                 ~s/if (c === null) return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]); / <>
+                 ~s/if (c === null) return Interpreter.raiseFunctionClause("m", "f", [x0], null, null); / <>
                  "x0 = c;}\n"
     end
 
@@ -347,7 +347,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
     test "bs_match failing to the func_info label raises FunctionClauseError" do
       js = compile([bs_match({:f, 1}, [{:ensure_exactly, 8}, {:"=:=", nil, 8, 1}])], 2)
 
-      raise_js = ~s/return Interpreter.raiseFunctionClauseError("m", "f", 2, [x0, x1]);/
+      raise_js = ~s/return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null);/
 
       assert js =~
                "\nif (x1.bitCount - x1.offset !== 8) #{raise_js}\n" <>
@@ -767,19 +767,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
     test "no matching clause raises FunctionClauseError with the argument", %{tmp_dir: tmp_dir} do
       source = """
       -module(binaries_test_match_no_clause).
-      -export([e/1]).
+      -export([e/1, w/1]).
       e(<<X:3/binary, Y:2/bits, _/bits>>) -> {X, Y}.
+      w(B) -> try e(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
       """
 
       calls = [{:e, [<<1, 2, 3, 4>>]}, {:e, [<<1, 2, 3>>]}, {:e, [:a]}]
+      arg_calls = [{:w, [<<1, 2, 3>>]}, {:w, [:a]}]
 
-      assert_runs_like_beam(source, calls, tmp_dir)
-
-      assert [
-               {:ok, {<<1, 2, 3>>, <<0::2>>}},
-               {:error, :error, %FunctionClauseError{args: [<<1, 2, 3>>]}},
-               {:error, :error, %FunctionClauseError{args: [:a]}}
-             ] = run_js(compile_erlang(source), calls, tmp_dir)
+      assert_runs_like_beam(source, calls ++ arg_calls, tmp_dir)
     end
 
     test "a match context passed to local calls", %{tmp_dir: tmp_dir} do

@@ -188,6 +188,109 @@ defmodule Hologram.Compiler.Bytecode.BeamFileTest do
              ]
     end
 
+    test "module without records", %{beam_file: beam_file} do
+      assert beam_file.records == []
+    end
+
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "exported and unexported records, in definition order" do
+        beam_file =
+          """
+          -module(beam_file_fixture).
+          -export_record([point]).
+          -record #point{x = 0, y}.
+          -record #empty{}.
+          -record #pair{a, b}.
+          """
+          |> compile_erlang()
+          |> read()
+
+        assert beam_file.records == [
+                 %{name: :point, exported?: true, fields: [x: {:default, 0}, y: :none]},
+                 %{name: :empty, exported?: false, fields: []},
+                 %{name: :pair, exported?: false, fields: [a: :none, b: :none]}
+               ]
+      end
+
+      # Atoms past index 15 take two bytes, integers past one byte a byte count and the bytes,
+      # integers past 8 bytes a nested byte count.
+      test "defaults held in the Recs chunk" do
+        beam_file =
+          """
+          -module(beam_file_fixture).
+          -record #r{a = 7, b = 300, c = -1, d = 100000000000000000000000000000,
+                     e = -100000000000000000000000000000, f = foo, g = none, h = [], i,
+                     j1, j2, j3, j4, j5, j6, j7, k = bar}.
+          """
+          |> compile_erlang()
+          |> read()
+
+        assert [%{name: :r, fields: fields}] = beam_file.records
+
+        assert fields == [
+                 a: {:default, 7},
+                 b: {:default, 300},
+                 c: {:default, -1},
+                 d: {:default, 100_000_000_000_000_000_000_000_000_000},
+                 e: {:default, -100_000_000_000_000_000_000_000_000_000},
+                 f: {:default, :foo},
+                 g: {:default, :none},
+                 h: {:default, []},
+                 i: :none,
+                 j1: :none,
+                 j2: :none,
+                 j3: :none,
+                 j4: :none,
+                 j5: :none,
+                 j6: :none,
+                 j7: :none,
+                 k: {:default, :bar}
+               ]
+      end
+
+      test "defaults held in the literal table" do
+        beam_file =
+          """
+          -module(beam_file_fixture).
+          -record #r{a = 1.5, b = {1, 2}, c = <<"bin">>, d = \#{k => 1}, e = "str", f = [1, 2],
+                     g = -0.0}.
+          """
+          |> compile_erlang()
+          |> read()
+
+        assert [%{name: :r, fields: fields}] = beam_file.records
+
+        # Strict, so a lost sign on -0.0 fails.
+        assert fields === [
+                 a: {:default, 1.5},
+                 b: {:default, {1, 2}},
+                 c: {:default, "bin"},
+                 d: {:default, %{k: 1}},
+                 e: {:default, ~c"str"},
+                 f: {:default, [1, 2]},
+                 g: {:default, -0.0}
+               ]
+      end
+
+      test "default held in a compressed literal table" do
+        binary =
+          compile_erlang(
+            """
+            -module(beam_file_fixture).
+            -record #r{a = {1, 2}}.
+            """,
+            [:compressed_literals]
+          )
+
+        {:ok, {_module, [{~c"LitT", <<size::32, _rest::binary>>}]}} =
+          :beam_lib.chunks(binary, [~c"LitT"])
+
+        assert size > 0
+
+        assert [%{name: :r, fields: [a: {:default, {1, 2}}]}] = read(binary).records
+      end
+    end
+
     test "binary that isn't a BEAM file" do
       assert_raise ArgumentError, ~s'invalid BEAM file: {:not_a_beam_file, "abc"}', fn ->
         read("abc")
@@ -300,17 +403,133 @@ defmodule Hologram.Compiler.Bytecode.BeamFileTest do
       end
     end
 
-    test "compact term with a nested length" do
-      assert_raise ArgumentError, ~r"nested length", fn ->
-        decode_line_table(<<0::size(3 * 32), 1::32, 0::32, 0xF9>>, [])
-      end
-    end
-
     test "compact term other than a line or a file switch" do
       assert_raise ArgumentError,
                    "unexpected compact term in the Line chunk: tag 0, value 0",
                    fn ->
                      decode_line_table(<<0::size(3 * 32), 1::32, 0::32, 0>>, [])
+                   end
+    end
+  end
+
+  describe "decode_records/3" do
+    @atoms [
+      {1, :beam_file_fixture},
+      {2, :module_info},
+      {3, :erlang},
+      {4, :get_module_info},
+      {5, :a},
+      {6, :b},
+      {7, :point},
+      {8, true},
+      {9, :x},
+      {10, :y}
+    ]
+
+    test "record with a default and a field without one" do
+      chunk = <<0::32, 1::32, 2::32, 5, 114, 130, 23, 64, 146, 1, 162, 0>>
+
+      assert decode_records(chunk, @atoms, {}) == [
+               %{name: :point, exported?: true, fields: [x: {:default, 0}, y: :none]}
+             ]
+    end
+
+    # Integers past 8 bytes: a nested byte count (13 - 9 = 4), then the bytes.
+    test "bignum defaults" do
+      chunk =
+        <<0::32, 1::32, 2::32, 5, 114, 130, 23, 64, 146, 249, 64, 1, 67, 30, 15, 174, 109, 114,
+          23, 202, 160, 0, 0, 0, 162, 249, 64, 254, 188, 225, 240, 81, 146, 141, 232, 53, 96, 0,
+          0, 0>>
+
+      assert decode_records(chunk, @atoms, {}) == [
+               %{
+                 name: :point,
+                 exported?: true,
+                 fields: [
+                   x: {:default, 100_000_000_000_000_000_000_000_000_000},
+                   y: {:default, -100_000_000_000_000_000_000_000_000_000}
+                 ]
+               }
+             ]
+    end
+
+    test "literal default" do
+      chunk = <<0::32, 1::32, 1::32, 5, 114, 130, 23, 32, 146, 71, 16>>
+
+      assert decode_records(chunk, @atoms, {:other, 1.5}) == [
+               %{name: :point, exported?: true, fields: [x: {:default, 1.5}]}
+             ]
+    end
+
+    test "unsupported version" do
+      assert_raise ArgumentError, "unsupported Recs chunk version 1", fn ->
+        decode_records(<<1::32, 0::32, 0::32>>, @atoms, {})
+      end
+    end
+
+    test "truncated header" do
+      assert_raise ArgumentError, "truncated Recs chunk: 8 bytes, the header needs 12", fn ->
+        decode_records(<<0::32, 1::32>>, @atoms, {})
+      end
+    end
+
+    test "record name atom index missing from the atom table" do
+      chunk = <<0::32, 1::32, 0::32, 5, 178, 130, 23, 0>>
+
+      assert_raise ArgumentError,
+                   "atom index 11 in the Recs chunk is not in the atom table",
+                   fn ->
+                     decode_records(chunk, @atoms, {})
+                   end
+    end
+
+    test "default atom index missing from the atom table" do
+      chunk = <<0::32, 1::32, 1::32, 5, 114, 130, 23, 32, 146, 178>>
+
+      assert_raise ArgumentError,
+                   "atom index 11 in the Recs chunk is not in the atom table",
+                   fn ->
+                     decode_records(chunk, @atoms, {})
+                   end
+    end
+
+    test "unexpected default" do
+      chunk = <<0::32, 1::32, 1::32, 5, 114, 130, 23, 32, 146, 3>>
+
+      assert_raise ArgumentError,
+                   "unexpected compact term in the Recs chunk: tag 3, value 0",
+                   fn ->
+                     decode_records(chunk, @atoms, {})
+                   end
+    end
+
+    test "unexpected field list" do
+      chunk = <<0::32, 1::32, 0::32, 5, 114, 130, 0>>
+
+      assert_raise ArgumentError,
+                   "unexpected compact term in the Recs chunk: tag 0, value 0",
+                   fn ->
+                     decode_records(chunk, @atoms, {})
+                   end
+    end
+
+    test "unexpected field list length" do
+      chunk = <<0::32, 1::32, 0::32, 5, 114, 130, 23, 3>>
+
+      assert_raise ArgumentError,
+                   "unexpected compact term in the Recs chunk: tag 3, value 0",
+                   fn ->
+                     decode_records(chunk, @atoms, {})
+                   end
+    end
+
+    test "unexpected literal index" do
+      chunk = <<0::32, 1::32, 1::32, 5, 114, 130, 23, 32, 146, 71, 3>>
+
+      assert_raise ArgumentError,
+                   "unexpected compact term in the Recs chunk: tag 3, value 0",
+                   fn ->
+                     decode_records(chunk, @atoms, {1.5})
                    end
     end
   end
