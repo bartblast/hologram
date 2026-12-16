@@ -9,6 +9,10 @@ export default class Utils {
   // 2^128 - 1 in base62, the largest number 22 of its digits may write that 16 bytes hold.
   static #MAX_ENTITY_ID = "7n42DGM5Tflk9n8mt7Fhc7";
 
+  // What stringifyWellFormed/1 writes in place of -0, and how JSON spells it, quotes included.
+  static #NEGATIVE_ZERO_MARKER = "\uD800-0";
+  static #NEGATIVE_ZERO_MARKER_JSON = '"\\ud800-0"';
+
   // The millisecond and counter of the last UUIDv7 bytes uuidv7/0 or entityId/0 were built on.
   static #uuidv7LastMs = -1;
   static #uuidv7Counter = 0;
@@ -144,14 +148,29 @@ export default class Utils {
   // For a body the server has to parse. JSON escapes a lone surrogate, half of a pair, and the
   // server's parser refuses the whole body for it, so each one goes out as U+FFFD, which is what
   // its bytes already are. Only values are read: a key here is a name from the model.
+  // JSON.stringify writes -0 as 0, which the server reads as the integer 0, so -0 goes out as
+  // -0.0. The replacer swaps it for a marker string holding a lone surrogate, which JSON writes
+  // escaped, and the marker is then put back as -0.0. No user string can spell it: each one is
+  // made well-formed first, and a backslash a user string holds comes out doubled.
   static stringifyWellFormed(value) {
-    return JSON.stringify(value, (_key, item) => {
+    let hasNegativeZero = false;
+
+    const json = JSON.stringify(value, (_key, item) => {
       if (typeof item === "bigint") {
         return item.toString();
       }
 
+      if (Object.is(item, -0)) {
+        hasNegativeZero = true;
+        return Utils.#NEGATIVE_ZERO_MARKER;
+      }
+
       return typeof item === "string" ? item.toWellFormed() : item;
     });
+
+    return hasNegativeZero
+      ? json.replaceAll(Utils.#NEGATIVE_ZERO_MARKER_JSON, "-0.0")
+      : json;
   }
 
   // Keeps the first of the items the comparator considers equal. The comparator can be
