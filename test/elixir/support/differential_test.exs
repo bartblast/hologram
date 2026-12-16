@@ -176,6 +176,22 @@ defmodule Hologram.Test.DifferentialTest do
               {:error, :error, {:undef, :missing_b, :h, 0}}}
   end
 
+  test "a raised tuple shaped like an undef or function_clause error matches no such error" do
+    undef_js =
+      {:error, :error, %UndefinedFunctionError{module: :missing_a, function: :h, arity: 0}}
+
+    assert {:different, _beam, _js} =
+             compare({:error, :error, {:undef, :missing_a, :h, 0}, []}, undef_js)
+
+    clause_beam = {:error, :error, :function_clause, [{:lists, :last, [[]], []}]}
+
+    assert {:different, _beam, _js} =
+             compare(clause_beam, {:error, :error, {:function_clause, :lists, :last, [[]]}})
+
+    literal = {:error, :error, {:undef, :missing_a, :h, 0}}
+    assert compare({:error, :error, {:undef, :missing_a, :h, 0}, []}, literal) == :same
+  end
+
   test "an undef error naming a function matches one that names none" do
     beam = {:error, :error, :undef, [{:missing_a, :h, [1], []}]}
 

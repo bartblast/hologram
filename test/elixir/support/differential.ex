@@ -25,6 +25,10 @@ defmodule Hologram.Test.Differential do
   # Stands in for a pid, port, ref or fun on both sides, whose text isn't compared.
   @opaque_marker __MODULE__.Opaque
 
+  # Wraps a raised reason shaped like the function_clause and undef forms derived from a stacktrace
+  # or an exception struct, so the two never compare equal.
+  @literal_marker __MODULE__.Literal
+
   @opaque_types [:anonymous_function, :pid, :port, :reference]
 
   @type comparison ::
@@ -62,7 +66,8 @@ defmodule Hologram.Test.Differential do
   Erlang reasons are: the exception structs the JS runtime raises in place of a reason are mapped
   back to it, and a function_clause error compares the module, function and args of the function
   that raised it, or its arity when JS has no args. An undef error compares the module, function
-  and arity of the function it names, when both sides name one. Messages aren't compared. A call that reached
+  and arity of the function it names, when both sides name one, and a raised term shaped like
+  either form never matches it. Messages aren't compared. A call that reached
   a function missing on the client is skipped, unless the BEAM raised undef for that function
   too, and a JS crash is always different.
 
@@ -116,7 +121,7 @@ defmodule Hologram.Test.Differential do
   defp beam_form({:error, :error, :undef, [{module, function, args, _location} | _frames]}),
     do: {:error, :error, {:undef, module, function, arity(args)}}
 
-  defp beam_form({:error, kind, reason, _stacktrace}), do: {:error, kind, reason}
+  defp beam_form({:error, kind, reason, _stacktrace}), do: {:error, kind, literal(reason)}
 
   defp js_form({:error, :error, value}), do: {:error, :error, reason(value)}
 
@@ -156,7 +161,13 @@ defmodule Hologram.Test.Differential do
 
   defp reason(%ArgumentError{}), do: :badarg
 
-  defp reason(value), do: value
+  defp reason(value), do: literal(value)
+
+  defp literal({tag, _module, _function, _args_or_arity} = reason)
+       when tag in [:function_clause, :undef],
+       do: {@literal_marker, reason}
+
+  defp literal(reason), do: reason
 
   # A bare function_clause on JS, raised as a term, names no function to compare.
   defp same?(
