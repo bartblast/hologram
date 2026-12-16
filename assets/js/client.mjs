@@ -119,9 +119,16 @@ export default class Client {
 
       const encodedKey = encodeURIComponent(key.value);
 
-      const rawValue = Type.isBitstring(value)
-        ? Bitstring.toText(value)
-        : value.value.toString();
+      let rawValue;
+
+      if (Type.isBitstring(value)) {
+        rawValue = Bitstring.toText(value);
+      } else if (Object.is(value.value, -0)) {
+        // JS prints -0 as "0", which the server would read as 0.0.
+        rawValue = "-0";
+      } else {
+        rawValue = value.value.toString();
+      }
 
       const encodedValue = encodeURIComponent(rawValue);
 
