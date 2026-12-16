@@ -5820,18 +5820,10 @@ export default class Renderer {
   }
 
   // Enum.min/1 over the keys, in term order. Equal keys of different types, like 1 and 1.0, give
-  // the integer, which sorts first among map keys on the BEAM. compareTerms doesn't compare every
-  // type yet, and a key it can't compare leaves the first key standing rather than raising in
-  // place of the StateError.
+  // the integer, which sorts first among map keys on the BEAM.
   static #smallestStateKey(keys) {
     return keys.reduce((min, candidate) => {
-      let order;
-
-      try {
-        order = Interpreter.compareTerms(candidate, min);
-      } catch {
-        return min;
-      }
+      const order = Interpreter.compareTerms(candidate, min);
 
       return order < 0 || (order === 0 && Type.isInteger(candidate))
         ? candidate
