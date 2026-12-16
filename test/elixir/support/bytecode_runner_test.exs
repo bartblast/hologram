@@ -241,6 +241,44 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     end
   end
 
+  test "assert_runs_like_beam/4 flunks on a call reaching a stub the BEAM can't call either", %{
+    tmp_dir: tmp_dir
+  } do
+    # A module whose on_load fails lists h/0 in its BEAM file, but the BEAM can't call it.
+    failing =
+      compile_erlang("""
+      -module(bytecode_runner_test_failing_load).
+      -export([h/0]).
+      -on_load(init/0).
+      init() -> error.
+      h() -> ok.
+      """)
+
+    code_dir = Path.join(tmp_dir, "code")
+    code_path = String.to_charlist(code_dir)
+    File.mkdir_p!(code_dir)
+
+    code_dir
+    |> Path.join("bytecode_runner_test_failing_load.beam")
+    |> File.write!(failing)
+
+    source = """
+    -module(bytecode_runner_test_stubbed_undef).
+    -export([f/0]).
+    f() -> bytecode_runner_test_failing_load:h().
+    """
+
+    assert :code.add_patha(code_path) == true
+
+    try do
+      assert_raise ExUnit.AssertionError, ~r/didn't run on JS: \{:missing/, fn ->
+        assert_runs_like_beam(source, [{:f, []}], tmp_dir)
+      end
+    after
+      :code.del_path(code_path)
+    end
+  end
+
   test "compile_erlang/2 returns the binary when the options ask for warnings" do
     assert {:ok, {:bytecode_runner_test_identity, _chunks}} =
              @identity_source

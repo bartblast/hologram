@@ -211,12 +211,14 @@ defmodule Hologram.Test.BytecodeRunner do
     [calls, beam_results, js_results]
     |> Enum.zip()
     |> Enum.each(fn {call, beam_result, js_result} ->
+      # Checked before comparing, since compare/3 matches a missing function with a BEAM undef.
+      if match?({:missing, _mfa}, js_result) do
+        flunk("#{inspect(call)} didn't run on JS: #{inspect(js_result)}")
+      end
+
       case Differential.compare(beam_result, js_result, bare_function_clause: false) do
         :same ->
           :ok
-
-        {:skipped, reason} ->
-          flunk("#{inspect(call)} didn't run on JS: #{inspect(reason)}")
 
         {:different, beam, js} ->
           flunk("#{inspect(call)} gave #{inspect(js)} on JS and #{inspect(beam)} on the BEAM")
