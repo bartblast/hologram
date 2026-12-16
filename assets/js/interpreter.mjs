@@ -1096,6 +1096,11 @@ export default class Interpreter {
       return Number(integer);
     }
 
+    // No integer this big fits in a double, so skip folding its digits
+    if (abs >= 2n ** 1024n) {
+      return integer < 0n ? -Infinity : Infinity;
+    }
+
     const digits = [];
 
     for (let rest = abs; rest > 0n; rest >>= 64n) {

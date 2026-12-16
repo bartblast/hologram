@@ -7255,6 +7255,34 @@ describe("Interpreter", () => {
         -Infinity,
       );
     });
+
+    it("2^1024 is too big for a double", () => {
+      assert.strictEqual(Interpreter.integerToDouble(1n << 1024n), Infinity);
+    });
+
+    it("largest integer below 2^1024 rounds to Infinity", () => {
+      assert.strictEqual(
+        Interpreter.integerToDouble((1n << 1024n) - 1n),
+        Infinity,
+      );
+    });
+
+    it("largest double", () => {
+      const integer = (1n << 1024n) - (1n << 971n);
+
+      assert.strictEqual(
+        Interpreter.integerToDouble(integer),
+        Number.MAX_VALUE,
+      );
+    });
+
+    // Folding all of its digits would take far longer than the test timeout
+    it("returns Infinity right away for a huge integer", () => {
+      assert.strictEqual(
+        Interpreter.integerToDouble(1n << 8_000_000n),
+        Infinity,
+      );
+    });
   });
 
   describe("isEqual()", () => {
