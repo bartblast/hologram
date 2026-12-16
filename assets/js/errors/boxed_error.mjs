@@ -157,7 +157,9 @@ export default class HologramBoxedError extends Error {
   // raised instead of what the exception would have said about itself. A derivation error is the
   // fault that stopped the refining, named so it isn't swallowed.
   #takeRawForm(derivationError = null) {
-    this.struct = Type.isStruct(this.value) ? this.value : null;
+    this.struct = Type.isStruct(this.value)
+      ? this.value
+      : $.#structOfRawReason(this.value);
     this.blamedStruct = this.struct;
 
     this.type =
@@ -174,6 +176,49 @@ export default class HologramBoxedError extends Error {
 
     this.text = `${Interpreter.inspect(this.value)}${fault}`;
     this.message = $.#report(this);
+  }
+
+  // The exception struct Exception.normalize/3 gives the raw reasons the runtime raises in place
+  // of a struct, built here without running Elixir, so rescue still catches them while a message
+  // is being derived, as it did when they were raised as structs. Any other reason gives null.
+  static #structOfRawReason(reason) {
+    if (
+      !Type.isTuple(reason) ||
+      Type.tupleSize(reason) !== 2 ||
+      !Type.isAtom(Type.tupleGet(reason, 0))
+    ) {
+      return null;
+    }
+
+    const term = Type.tupleGet(reason, 1);
+
+    switch (Type.atomToString(Type.tupleGet(reason, 0))) {
+      case "badarity":
+        if (!Type.isTuple(term) || Type.tupleSize(term) !== 2) {
+          return null;
+        }
+
+        return $.#exceptionStruct("BadArityError", [
+          ["args", Type.tupleGet(term, 1)],
+          ["function", Type.tupleGet(term, 0)],
+        ]);
+
+      case "badfun":
+        return $.#exceptionStruct("BadFunctionError", [["term", term]]);
+
+      case "badmap":
+        return $.#exceptionStruct("BadMapError", [["term", term]]);
+
+      default:
+        return null;
+    }
+  }
+
+  static #exceptionStruct(aliasStr, fields) {
+    return Type.struct(aliasStr, [
+      [Type.atom("__exception__"), Type.boolean(true)],
+      ...fields.map(([name, value]) => [Type.atom(name), value]),
+    ]);
   }
 }
 

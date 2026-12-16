@@ -264,6 +264,16 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(result, Type.atom("raised"));
     });
 
+    it("raises BadFunctionError for a term that isn't a fun", () => {
+      const term = Type.integer(1);
+
+      assertBoxedError(
+        () => Interpreter.asyncCallAnonymousFunction(term, [Type.integer(1)]),
+        "BadFunctionError",
+        buildBadFunctionErrorMsg(term),
+      );
+    });
+
     it("raises BadArityError when a closure gets the wrong number of args", () => {
       const fun = Type.anonymousFunction(
         1,
@@ -1842,6 +1852,16 @@ describe("Interpreter", () => {
       const result = Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
 
       assert.deepStrictEqual(result, Type.tuple([Type.integer(1)]));
+    });
+
+    it("raises BadFunctionError for a term that isn't a fun", () => {
+      const term = Type.integer(1);
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunction(term, [Type.integer(1)]),
+        "BadFunctionError",
+        buildBadFunctionErrorMsg(term),
+      );
     });
 
     it("raises BadArityError when a compiled fun gets the wrong number of args", () => {
@@ -13246,6 +13266,25 @@ describe("Interpreter", () => {
         buildBadArityErrorMsg(fun, args),
       );
     });
+
+    it("raises the raw badarity reason", () => {
+      const fun = buildFun(1);
+      const args = [Type.integer(9), Type.integer(8)];
+
+      let caught;
+
+      try {
+        Interpreter.raiseBadArityError(fun, args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        caught.value,
+        Type.tuple([Type.atom("badarity"), Type.tuple([fun, Type.list(args)])]),
+      );
+    });
   });
 
   it("raiseBadFunctionError()", () => {
@@ -13262,16 +13301,45 @@ describe("Interpreter", () => {
     assert.deepStrictEqual(
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
-      Type.struct("BadFunctionError", [
-        [Type.atom("__exception__"), Type.boolean(true)],
-        [Type.atom("term"), term],
-      ]),
+      Type.tuple([Type.atom("badfun"), term]),
     );
 
     assert.equal(
       boxedErrorMessage(caught),
       "(BadFunctionError) expected a function, got: :abc",
     );
+  });
+
+  // The function may rescue the error and carry on, recording other lines on its live frame,
+  // which must not move the line the error reports.
+  it("raiseBadMapError() puts a copy of the running function's frame on the error", () => {
+    const frame = {
+      module: "MyModule",
+      moduleIsAtom: false,
+      function: "my_fun",
+      arityOrArgs: 1,
+      file: "lib/my_module.ex",
+      line: 11,
+      errorInfo: null,
+      hidden: false,
+    };
+
+    CallStack.reset();
+    CallStack.push(frame);
+
+    let caught;
+
+    try {
+      Interpreter.raiseBadMapError(Type.atom("abc"));
+    } catch (e) {
+      caught = e;
+    } finally {
+      CallStack.reset();
+    }
+
+    frame.line = 12;
+
+    assert.deepStrictEqual(caught.stacktrace, [{...frame, line: 11}]);
   });
 
   it("raiseBadMapError()", () => {
@@ -13288,10 +13356,7 @@ describe("Interpreter", () => {
     assert.deepStrictEqual(
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       caught.value,
-      Type.struct("BadMapError", [
-        [Type.atom("__exception__"), Type.boolean(true)],
-        [Type.atom("term"), term],
-      ]),
+      Type.tuple([Type.atom("badmap"), term]),
     );
 
     assert.equal(

@@ -647,6 +647,23 @@ function defineElixirExceptionModule() {
         );
       }
 
+      if (isTaggedTuple("badarity")) {
+        const [fun, args] = Type.tupleToArray(Type.tupleGet(reason, 1));
+
+        return Type.struct("BadArityError", [
+          [Type.atom("__exception__"), Type.boolean(true)],
+          [Type.atom("args"), args],
+          [Type.atom("function"), fun],
+        ]);
+      }
+
+      if (isTaggedTuple("badfun")) {
+        return Type.struct("BadFunctionError", [
+          [Type.atom("__exception__"), Type.boolean(true)],
+          [Type.atom("term"), Type.tupleGet(reason, 1)],
+        ]);
+      }
+
       if (isTaggedTuple("badmap")) {
         return Type.struct("BadMapError", [
           [Type.atom("__exception__"), Type.boolean(true)],

@@ -322,6 +322,10 @@ export default class Interpreter {
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
   // each time Hologram.Compiler.Encoder's implementation changes.
   static callAnonymousFunction(fun, argsArray) {
+    if (!Type.isAnonymousFunction(fun)) {
+      Interpreter.raiseBadFunctionError(fun);
+    }
+
     if (argsArray.length !== fun.arity) {
       Interpreter.raiseBadArityError(fun, argsArray);
     }
@@ -343,6 +347,10 @@ export default class Interpreter {
   // calls that function's waiting version, so it needs no waiting body of its own. The caller
   // awaits the result.
   static asyncCallAnonymousFunction(fun, argsArray) {
+    if (!Type.isAnonymousFunction(fun)) {
+      Interpreter.raiseBadFunctionError(fun);
+    }
+
     if (argsArray.length !== fun.arity) {
       Interpreter.raiseBadArityError(fun, argsArray);
     }
@@ -483,12 +491,9 @@ export default class Interpreter {
 
   // Calls the fun in bytecode-compiled code's call_fun and call_fun2. Compiled code can't wait,
   // and even a compiled fun can return a promise when it reaches a waiting function through
-  // apply/3 or an external call, so every fun goes through callAnonymousFunctionSync().
+  // apply/3 or an external call, so every fun goes through callAnonymousFunctionSync(), which
+  // also raises badfun for a term that isn't a fun.
   static callFun(fun, argsArray) {
-    if (!Type.isAnonymousFunction(fun)) {
-      Interpreter.raiseBadFunctionError(fun);
-    }
-
     return Interpreter.callAnonymousFunctionSync(fun, argsArray);
   }
 
@@ -1509,23 +1514,21 @@ export default class Interpreter {
     Interpreter.raiseError("ArgumentError", message);
   }
 
+  // The next three raise the BEAM's raw reasons, which catch clauses match, and which normalize
+  // to BadArityError, BadFunctionError and BadMapError for rescue. args is a JS array of terms.
   static raiseBadArityError(fun, args) {
-    Interpreter.#raiseFieldBearingError("BadArityError", [
-      [Type.atom("args"), Type.list(args)],
-      [Type.atom("function"), fun],
+    Interpreter.#raiseFromRunningFunction([
+      "badarity",
+      Type.tuple([fun, Type.list(args)]),
     ]);
   }
 
   static raiseBadFunctionError(term) {
-    Interpreter.#raiseFieldBearingError("BadFunctionError", [
-      [Type.atom("term"), term],
-    ]);
+    Interpreter.#raiseFromRunningFunction(["badfun", term]);
   }
 
   static raiseBadMapError(term) {
-    Interpreter.#raiseFieldBearingError("BadMapError", [
-      [Type.atom("term"), term],
-    ]);
+    Interpreter.#raiseFromRunningFunction(["badmap", term]);
   }
 
   // Raises the reason attributed the way OTP BIFs report it: the raising
@@ -3651,6 +3654,21 @@ export default class Interpreter {
     ]);
 
     Erlang["error/1"](struct);
+  }
+
+  // Raises the reason from the function running, with a copy of its frame on top of the error's
+  // stacktrace, the way :erlang.error/1 puts it there: the function may rescue the error and
+  // carry on, recording other lines on its live frame. The reason is given unboxed, like
+  // raiseBifError()'s.
+  static #raiseFromRunningFunction(reason) {
+    const error = new HologramBoxedError(Interpreter.#boxErrorReason(reason));
+    const [runningFrame, ...outerFrames] = error.stacktrace;
+
+    if (runningFrame) {
+      error.stacktrace = [{...runningFrame}, ...outerFrames];
+    }
+
+    throw error;
   }
 
   // Runs the raise and puts the given line on the raising frame of the error

@@ -11548,6 +11548,20 @@ describe("Erlang", () => {
         buildBadMapErrorMsg(Type.atom("abc")),
       );
     });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        map_size(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("map_size", Type.list([Type.atom("abc")])),
+      ]);
+    });
   });
 
   describe("monotonic_time/0", () => {

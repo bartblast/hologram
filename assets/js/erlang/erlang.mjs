@@ -3047,7 +3047,7 @@ const Erlang = {
   // Start map_size/1
   "map_size/1": (map) => {
     if (!Type.isMap(map)) {
-      Interpreter.raiseBadMapError(map);
+      Interpreter.raiseBifError(["badmap", map], "erlang", "map_size", [map]);
     }
 
     return Type.integer(Type.mapSize(map));

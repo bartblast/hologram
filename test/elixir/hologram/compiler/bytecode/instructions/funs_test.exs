@@ -278,7 +278,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       calls = [{:call, [:foo, 1]}]
 
       assert run_beam(binary, calls) == [{:error, :error, {:badfun, :foo}}]
-      assert run_js(binary, calls, tmp_dir) == [{:error, :error, %BadFunctionError{term: :foo}}]
+      assert run_js(binary, calls, tmp_dir) == [{:error, :error, {:badfun, :foo}}]
     end
 
     test "calling a fun with the wrong number of args", %{tmp_dir: tmp_dir} do
@@ -296,7 +296,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       assert [{:error, :error, {:badarity, {fun, [1]}}}] = run_beam(binary, calls)
       assert is_function(fun, 2)
 
-      assert [{:error, :error, %BadArityError{args: [1]}}] = run_js(binary, calls, tmp_dir)
+      assert [{:error, :error, {:badarity, {{:js_term, :anonymous_function, _text}, [1]}}}] =
+               run_js(binary, calls, tmp_dir)
     end
   end
 end
