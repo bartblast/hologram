@@ -2414,6 +2414,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert to_string(result) == random_str
     end
 
+    test "keeps a leading byte order mark" do
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      result = :erlang.binary_to_atom(<<0xEF, 0xBB, 0xBF, "a">>, :utf8)
+
+      assert Atom.to_charlist(result) == [65_279, ?a]
+    end
+
     test "raises ArgumentError if the first argument is a non-binary bitstring" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a binary"),
@@ -2958,6 +2965,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       binary = :erlang.term_to_binary(:test)
 
       assert :erlang.binary_to_term(binary) == :test
+    end
+
+    test "keeps a leading byte order mark in a UTF-8 atom" do
+      # SMALL_ATOM_UTF8_EXT (tag 119) with the name <<0xEF, 0xBB, 0xBF, "a">>
+      binary = <<131, 119, 4, 0xEF, 0xBB, 0xBF, ?a>>
+
+      result = :erlang.binary_to_term(binary)
+
+      assert Atom.to_charlist(result) == [65_279, ?a]
     end
 
     test "decodes atom (ATOM_EXT)" do

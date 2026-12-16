@@ -1079,6 +1079,12 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
       assert x == 97
     end
 
+    test "byte order mark after a byte" do
+      <<"a", x::utf8>> = wrap_term(<<"a", 0xEF, 0xBB, 0xBF>>)
+
+      assert x == 65_279
+    end
+
     test "literal code point that doesn't match" do
       assert_error MatchError, build_match_error_msg("abc"), fn ->
         <<?z::utf8, _rest::binary>> = wrap_term("abc")
