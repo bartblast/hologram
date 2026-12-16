@@ -2018,6 +2018,49 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "and/2" do
+    test "true and true" do
+      assert apply(:erlang, :and, wrap_term([true, true])) == true
+    end
+
+    test "true and false" do
+      assert apply(:erlang, :and, wrap_term([true, false])) == false
+    end
+
+    test "false and true" do
+      assert apply(:erlang, :and, wrap_term([false, true])) == false
+    end
+
+    test "false and false" do
+      assert apply(:erlang, :and, wrap_term([false, false])) == false
+    end
+
+    test "raises ArgumentError if the first argument is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :and, [:abc, true]}
+    end
+
+    test "raises ArgumentError if the second argument is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :and, [true, :abc]}
+    end
+
+    test "raises ArgumentError if the first argument decides the result but the second is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :and, [false, 1]}
+    end
+
+    test "error frame carries args and error_info" do
+      module = wrap_term(:erlang)
+
+      top_frame =
+        try do
+          module.and(1, true)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :and, [1, true], @erts_info}
+    end
+  end
+
   describe "append_element/2" do
     test "appends an element to an empty tuple" do
       assert :erlang.append_element({}, 1) == {1}
@@ -6221,6 +6264,105 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "iolist_size/1" do
+    test "binary" do
+      iodata = wrap_term("abc")
+
+      assert :erlang.iolist_size(iodata) == 3
+    end
+
+    test "binary with multi-byte characters counts bytes" do
+      iodata = wrap_term("aé")
+
+      assert :erlang.iolist_size(iodata) == 3
+    end
+
+    test "empty list" do
+      iodata = wrap_term([])
+
+      assert :erlang.iolist_size(iodata) == 0
+    end
+
+    test "list of empty lists" do
+      iodata = wrap_term([[] | []])
+
+      assert :erlang.iolist_size(iodata) == 0
+    end
+
+    test "nested list with integers, binaries and a binary tail" do
+      iodata = wrap_term([1, [2, "ab" | "cd"]])
+
+      assert :erlang.iolist_size(iodata) == 6
+    end
+
+    test "binary improper tail" do
+      iodata = wrap_term([1 | "ab"])
+
+      assert :erlang.iolist_size(iodata) == 3
+    end
+
+    test "integers at the byte range bounds" do
+      iodata = wrap_term([0, 255])
+
+      assert :erlang.iolist_size(iodata) == 2
+    end
+
+    test "raises ArgumentError for an integer improper tail" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [[1 | 2]]}
+    end
+
+    test "raises ArgumentError for a non-binary bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [<<1::3>>]}
+    end
+
+    test "raises ArgumentError for a nested non-binary bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [["a", <<1::3>>]]}
+    end
+
+    test "raises ArgumentError for an integer above 255" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [[256]]}
+    end
+
+    test "raises ArgumentError for a negative integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [[-1]]}
+    end
+
+    test "raises ArgumentError for a float item" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [[1.0]]}
+    end
+
+    test "raises ArgumentError for an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [:a]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.iolist_size(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :iolist_size, [:abc], @erts_info}
+    end
+  end
+
   describe "iolist_to_binary/1" do
     test "returns a binary unchanged" do
       binary = <<1, 2, 3>>
@@ -7610,6 +7752,49 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :not, [1], @erts_info}
+    end
+  end
+
+  describe "or/2" do
+    test "true or true" do
+      assert apply(:erlang, :or, wrap_term([true, true])) == true
+    end
+
+    test "true or false" do
+      assert apply(:erlang, :or, wrap_term([true, false])) == true
+    end
+
+    test "false or true" do
+      assert apply(:erlang, :or, wrap_term([false, true])) == true
+    end
+
+    test "false or false" do
+      assert apply(:erlang, :or, wrap_term([false, false])) == false
+    end
+
+    test "raises ArgumentError if the first argument is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :or, [:abc, true]}
+    end
+
+    test "raises ArgumentError if the second argument is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :or, [true, :abc]}
+    end
+
+    test "raises ArgumentError if the first argument decides the result but the second is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :or, [true, 1]}
+    end
+
+    test "error frame carries args and error_info" do
+      module = wrap_term(:erlang)
+
+      top_frame =
+        try do
+          module.or(1, true)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :or, [1, true], @erts_info}
     end
   end
 

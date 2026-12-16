@@ -1129,15 +1129,56 @@ defmodule Hologram.ExJsConsistency.Erlang.ListsTest do
                    end
     end
 
-    test "returns the tuple if a matching tuple comes before the improper tail of the third argument (tuples)" do
-      assert :lists.keyfind(:a, 1, [{:a, 1} | :b]) == {:a, 1}
+    test "returns a matching tuple that comes before an improper tail" do
+      assert :lists.keyfind(1, 1, [{1} | :t]) == {1}
     end
 
-    test "raises ArgumentError if the only matching tuple is the improper tail of the third argument (tuples)" do
+    test "returns the first matching tuple when more tuples come before an improper tail" do
+      assert :lists.keyfind(1, 1, [{1}, {2} | :t]) == {1}
+    end
+
+    test "raises ArgumentError if no tuple before an improper tail matches" do
       assert_error ArgumentError,
                    build_argument_error_msg(3, "not a proper list"),
                    fn ->
-                     :lists.keyfind(:a, 1, [{:b, 1} | {:a, 1}])
+                     :lists.keyfind(2, 1, [{1} | :t])
+                   end
+    end
+
+    test "raises ArgumentError if only the improper tail is a matching tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   fn ->
+                     :lists.keyfind(1, 1, [{2} | {1}])
+                   end
+    end
+
+    test "accepts the largest small integer index" do
+      assert :lists.keyfind(1, 576_460_752_303_423_487, []) == false
+    end
+
+    test "raises ArgumentError if the second argument (index) is not a small integer" do
+      assert_error ArgumentError, "argument error", fn ->
+        :lists.keyfind(1, 576_460_752_303_423_488, [])
+      end
+    end
+
+    test "raises ArgumentError for both an out of range index and an improper list" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {2, "out of range"},
+                     {3, "not a proper list"}
+                   ]),
+                   fn ->
+                     :lists.keyfind(1, 0, [{1} | :t])
+                   end
+    end
+
+    test "raises ArgumentError only for the improper list if the index is not a small integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   fn ->
+                     :lists.keyfind(1, 576_460_752_303_423_488, [{1} | :t])
                    end
     end
 
@@ -1197,15 +1238,56 @@ defmodule Hologram.ExJsConsistency.Erlang.ListsTest do
                    end
     end
 
-    test "returns true if a matching tuple comes before the improper tail of the third argument (tuples)" do
-      assert :lists.keymember(:a, 1, [{:a, 1} | :b]) == true
+    test "returns true if a matching tuple comes before an improper tail" do
+      assert :lists.keymember(1, 1, [{1} | :t]) == true
     end
 
-    test "raises ArgumentError if the only matching tuple is the improper tail of the third argument (tuples)" do
+    test "returns true if more tuples follow a match before an improper tail" do
+      assert :lists.keymember(1, 1, [{1}, {2} | :t]) == true
+    end
+
+    test "raises ArgumentError if no tuple before an improper tail matches" do
       assert_error ArgumentError,
                    build_argument_error_msg(3, "not a proper list"),
                    fn ->
-                     :lists.keymember(:a, 1, [{:b, 1} | {:a, 1}])
+                     :lists.keymember(2, 1, [{1} | :t])
+                   end
+    end
+
+    test "raises ArgumentError if only the improper tail is a matching tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   fn ->
+                     :lists.keymember(1, 1, [{2} | {1}])
+                   end
+    end
+
+    test "accepts the largest small integer index" do
+      assert :lists.keymember(1, 576_460_752_303_423_487, []) == false
+    end
+
+    test "raises ArgumentError if the second argument (index) is not a small integer" do
+      assert_error ArgumentError, "argument error", fn ->
+        :lists.keymember(1, 576_460_752_303_423_488, [])
+      end
+    end
+
+    test "raises ArgumentError for both an out of range index and an improper list" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {2, "out of range"},
+                     {3, "not a proper list"}
+                   ]),
+                   fn ->
+                     :lists.keymember(1, 0, [{1} | :t])
+                   end
+    end
+
+    test "raises ArgumentError only for the improper list if the index is not a small integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   fn ->
+                     :lists.keymember(1, 576_460_752_303_423_488, [{1} | :t])
                    end
     end
 
@@ -1346,6 +1428,115 @@ defmodule Hologram.ExJsConsistency.Erlang.ListsTest do
       # which the client doesn't mirror.
       assert {:lists, :keyreplace3, [:a, 1, :abc, {}], location} = wrap_term(top_frame)
       assert location[:error_info] == nil
+    end
+  end
+
+  describe "keysearch/3" do
+    test "returns a value tuple wrapping the first tuple that fulfills the given conditions" do
+      assert :lists.keysearch(1, 1, [:a, {2}, {1, 2}, {1, 3}]) == {:value, {1, 2}}
+    end
+
+    test "matches the key at the given index" do
+      assert :lists.keysearch(1, 2, [{1}, {0, 1}]) == {:value, {0, 1}}
+    end
+
+    test "compares keys with ==" do
+      assert :lists.keysearch(1.0, 1, [{1}]) == {:value, {1}}
+    end
+
+    test "returns false if there is no tuple that fulfills the given conditions" do
+      assert :lists.keysearch(7, 3, [:abc, {7}]) == false
+    end
+
+    test "returns a value tuple if a matching tuple comes before an improper tail" do
+      assert :lists.keysearch(1, 1, [{1} | :t]) == {:value, {1}}
+    end
+
+    test "raises ArgumentError if no tuple before an improper tail matches" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   fn ->
+                     :lists.keysearch(2, 1, [{1} | :t])
+                   end
+    end
+
+    test "raises ArgumentError if the second argument (index) is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an integer"),
+                   fn ->
+                     :lists.keysearch(1, :a, [])
+                   end
+    end
+
+    test "raises ArgumentError if the second argument (index) is a float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an integer"),
+                   fn ->
+                     :lists.keysearch(1, 1.0, [])
+                   end
+    end
+
+    test "raises ArgumentError if the second argument (index) is 0" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   fn ->
+                     :lists.keysearch(1, 0, [])
+                   end
+    end
+
+    test "raises ArgumentError if the second argument (index) is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   fn ->
+                     :lists.keysearch(1, -1, [])
+                   end
+    end
+
+    test "raises ArgumentError if the second argument (index) is not a small integer" do
+      assert_error ArgumentError, "argument error", fn ->
+        :lists.keysearch(1, 576_460_752_303_423_488, [])
+      end
+    end
+
+    test "raises ArgumentError for both an out of range index and an improper list" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {2, "out of range"},
+                     {3, "not a proper list"}
+                   ]),
+                   fn ->
+                     :lists.keysearch(1, 0, [{1} | :t])
+                   end
+    end
+
+    test "raises ArgumentError only for the improper list if the index is not a small integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   fn ->
+                     :lists.keysearch(1, 576_460_752_303_423_488, [{1} | :t])
+                   end
+    end
+
+    test "raises ArgumentError if the third argument (tuples) is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a list"),
+                   fn ->
+                     :lists.keysearch(1, 1, :x)
+                   end
+    end
+
+    test "error frame carries args and error_info" do
+      index = wrap_term(:xyz)
+
+      top_frame =
+        try do
+          :lists.keysearch(:abc, index, [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:lists, :keysearch, [:abc, :xyz, []], [error_info: %{module: :erl_stdlib_errors}]}
     end
   end
 

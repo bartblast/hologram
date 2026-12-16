@@ -395,6 +395,7 @@ const Erlang_Erl_Erts_Errors = {
         return elementFragments(args[0], args[1]);
       }
 
+      case "iolist_size":
       case "iolist_to_binary":
         return ["not_iodata"];
 

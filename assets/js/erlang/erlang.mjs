@@ -462,6 +462,19 @@ const Erlang = {
   // End abs/1
   // Deps: []
 
+  // Start and/2
+  "and/2": (left, right) => {
+    if (!Type.isBoolean(left) || !Type.isBoolean(right)) {
+      Interpreter.raiseBifError("badarg", "erlang", "and", [left, right]);
+    }
+
+    return Type.boolean(
+      Type.atomToString(left) == "true" && Type.atomToString(right) == "true",
+    );
+  },
+  // End and/2
+  // Deps: []
+
   // Start append_element/2
   "append_element/2": (tuple, term) => {
     if (!Type.isTuple(tuple)) {
@@ -2540,6 +2553,62 @@ const Erlang = {
   // End integer_to_list/2
   // Deps: []
 
+  // Start iolist_size/1
+  "iolist_size/1": (term) => {
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "iolist_size", [term]);
+    };
+
+    if (Type.isBinary(term)) {
+      return Type.integer(Bitstring.toBytes(term).length);
+    }
+
+    if (!Type.isList(term)) {
+      raiseBadarg();
+    }
+
+    let size = 0;
+
+    // Nested lists wait on a stack instead of a recursive call, so a deeply nested iolist
+    // can't overflow the JS call stack. Order doesn't matter for a sum.
+    const pending = [term];
+
+    while (pending.length > 0) {
+      const list = pending.pop();
+      const isProper = Type.isProperList(list);
+      let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
+
+      for (const item of Type.listItems(list)) {
+        // An improper tail is never a list, so only a binary is valid there.
+        if (headsLeft-- === 0) {
+          if (!Type.isBinary(item)) {
+            raiseBadarg();
+          }
+
+          size += Bitstring.toBytes(item).length;
+        } else if (Type.isInteger(item)) {
+          const value = Type.integerToBigInt(item);
+
+          if (value < 0n || value > 255n) {
+            raiseBadarg();
+          }
+
+          size += 1;
+        } else if (Type.isBinary(item)) {
+          size += Bitstring.toBytes(item).length;
+        } else if (Type.isList(item)) {
+          pending.push(item);
+        } else {
+          raiseBadarg();
+        }
+      }
+    }
+
+    return Type.integer(size);
+  },
+  // End iolist_size/1
+  // Deps: []
+
   // Start iolist_to_binary/1
   "iolist_to_binary/1": (ioListOrBinary) => {
     const raiseBadarg = () => {
@@ -3254,6 +3323,19 @@ const Erlang = {
     return Type.boolean(Type.atomToString(term) == "true" ? false : true);
   },
   // End not/1
+  // Deps: []
+
+  // Start or/2
+  "or/2": (left, right) => {
+    if (!Type.isBoolean(left) || !Type.isBoolean(right)) {
+      Interpreter.raiseBifError("badarg", "erlang", "or", [left, right]);
+    }
+
+    return Type.boolean(
+      Type.atomToString(left) == "true" || Type.atomToString(right) == "true",
+    );
+  },
+  // End or/2
   // Deps: []
 
   // Start pid_to_list/1
