@@ -3976,6 +3976,44 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("compareTermsExactly()", () => {
+    it("integer before a float, even a smaller one", () => {
+      const result = Interpreter.compareTermsExactly(
+        Type.integer(2),
+        Type.float(1.0),
+      );
+
+      assert.equal(result, -1);
+    });
+
+    it("equal terms", () => {
+      const result = Interpreter.compareTermsExactly(
+        Type.integer(1),
+        Type.integer(1),
+      );
+
+      assert.equal(result, 0);
+    });
+
+    it("-0.0 before 0.0", () => {
+      const result = Interpreter.compareTermsExactly(
+        Type.float(-0.0),
+        Type.float(0.0),
+      );
+
+      assert.equal(result, -1);
+    });
+
+    it("compares nested items exactly", () => {
+      const result = Interpreter.compareTermsExactly(
+        Type.list([Type.integer(1)]),
+        Type.list([Type.float(1.0)]),
+      );
+
+      assert.equal(result, -1);
+    });
+  });
+
   describe("comprehension()", () => {
     let context, prevIntoFun, prevToListFun;
 
@@ -14174,6 +14212,23 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(
         caught.stacktrace[0].errorInfo,
         Type.map([[Type.atom("module"), Type.atom("erl_kernel_errors")]]),
+      );
+    });
+
+    it("names the erts formatter for erts_internal", () => {
+      const args = [Type.atom("abc")];
+
+      let caught;
+
+      try {
+        Interpreter.raiseBifError("badarg", "erts_internal", "map_next", args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        caught.stacktrace[0].errorInfo,
+        Type.map([[Type.atom("module"), Type.atom("erl_erts_errors")]]),
       );
     });
 
