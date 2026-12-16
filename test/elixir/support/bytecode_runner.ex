@@ -275,7 +275,12 @@ defmodule Hologram.Test.BytecodeRunner do
   # {module, name, arity} anywhere in an instruction outside a literal. The compiled code calls them through the
   # module global, like the functions the BEAM implements in C.
   defp absent_local_calls(%BeamFile{module: module, functions: functions}) do
-    defined = MapSet.new(functions, &{&1.name, &1.arity})
+    # A function the BEAM implements in C keeps its BEAM stub body, which the compiler drops.
+    defined =
+      for function <- functions,
+          not :erlang.is_builtin(module, function.name, function.arity),
+          into: MapSet.new(),
+          do: {function.name, function.arity}
 
     functions
     |> Enum.flat_map(&local_refs(&1.body, module, []))

@@ -431,6 +431,35 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              [{:missing, {:lists, :keysearch, 3}}]
   end
 
+  test "a local call to a C function with a BEAM stub body gives missing", %{tmp_dir: tmp_dir} do
+    beam_file = %BeamFile{
+      module: :lists,
+      exports: MapSet.new([{:caller, 3}]),
+      functions: [
+        %{
+          name: :caller,
+          arity: 3,
+          entry: 2,
+          fail: 1,
+          location: nil,
+          body: [{:call_only, 3, {:lists, :keysearch, 3}}]
+        },
+        %{
+          name: :keysearch,
+          arity: 3,
+          entry: 4,
+          fail: 3,
+          location: nil,
+          body: [{:move, {:atom, false}, {:x, 0}}, :return]
+        }
+      ]
+    }
+
+    assert run_js(beam_file, [{:caller, [:a, 1, []]}], tmp_dir,
+             families: [Instructions.Calls, Instructions.Moves]
+           ) == [{:missing, {:lists, :keysearch, 3}}]
+  end
+
   test "a literal that looks like a missing local function installs no stub for it", %{
     tmp_dir: tmp_dir
   } do
