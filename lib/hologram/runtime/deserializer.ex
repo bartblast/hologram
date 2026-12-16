@@ -96,7 +96,8 @@ defmodule Hologram.Runtime.Deserializer do
   Versions 1 to 4 are read. Version 4 writes a bitstring that is a valid string as the string
   itself, and any other bitstring as hex, the only form version 3 has. It also marks the plain
   JavaScript strings the format carries beside terms, like a reference's node name, with "j"
-  rather than version 3's "s".
+  rather than version 3's "s". It also reads a PID or port written as its node and the fields the
+  external term format writes for it, beside the older form that ends in an origin.
 
   This is the entry point for deserializing, which then deserializes nested structures recursively.
   """
@@ -151,6 +152,29 @@ defmodule Hologram.Runtime.Deserializer do
     deserialize_term(version, data, :storage)
   end
 
+  # A PID or port in the form the server writes since PIDs and ports follow the external term
+  # format: the node, then the fields, as "<node>\x7F<field>,<field>,...". Returns nil for any other
+  # form, like the older one with an origin as its third part.
+  defp decode_identifier_fields(data, field_count) do
+    case String.split(data, @delimiter) do
+      [node, fields_str] ->
+        fields =
+          fields_str
+          |> String.split(",")
+          |> Enum.map(&IntegerUtils.parse!/1)
+
+        if length(fields) != field_count do
+          raise ArgumentError,
+            message: "expected #{field_count} identifier fields, got: #{inspect(fields_str)}"
+        end
+
+        {node, fields}
+
+      _other_form ->
+        nil
+    end
+  end
+
   defp decode_identifier_segments(data) do
     [_node, segments_str, _origin] = String.split(data, @delimiter)
 
@@ -182,6 +206,57 @@ defmodule Hologram.Runtime.Deserializer do
   defp deserialize_module(elixir_module, :storage) do
     # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
     Module.concat([elixir_module])
+  end
+
+  # Builds the PID from the parts the client sends, in the Erlang external term format:
+  # - 131: VERSION_NUMBER (ETF version)
+  # - 88: NEW_PID_EXT tag
+  # - 119: SMALL_ATOM_UTF8_EXT tag
+  # - node_len::8: length of node name (8-bit unsigned)
+  # - node::binary: node name as UTF-8 bytes
+  # - id::32, serial::32, creation::32 (32-bit unsigned each)
+  # sobelow_skip ["Misc.BinToTerm"]
+  defp deserialize_pid(node, [id, serial, creation]) do
+    check_node_name!(node)
+    Enum.each([id, serial, creation], &check_field!(&1, 32))
+
+    binary =
+      <<131, 88, 119, byte_size(node)::8, node::binary, id::32, serial::32, creation::32>>
+
+    :erlang.binary_to_term(binary, [:safe])
+  end
+
+  # Builds the port from the parts the client sends, in the Erlang external term format:
+  # - 131: VERSION_NUMBER (ETF version)
+  # - 120: V4_PORT_EXT tag
+  # - 119: SMALL_ATOM_UTF8_EXT tag
+  # - node_len::8: length of node name (8-bit unsigned)
+  # - node::binary: node name as UTF-8 bytes
+  # - id::64: port id (64-bit unsigned)
+  # - creation::32: creation number (32-bit unsigned)
+  # sobelow_skip ["Misc.BinToTerm"]
+  defp deserialize_port(node, [id, creation]) do
+    check_node_name!(node)
+    check_field!(id, 64)
+    check_field!(creation, 32)
+
+    binary = <<131, 120, 119, byte_size(node)::8, node::binary, id::64, creation::32>>
+
+    :erlang.binary_to_term(binary, [:safe])
+  end
+
+  # A binary field keeps only the low bits of a number that doesn't fit, which would give another
+  # identifier, so such a number is refused.
+  defp check_field!(field, bits) do
+    if field < 0 or field >= Bitwise.bsl(1, bits) do
+      raise ArgumentError, message: "identifier field out of range: #{field}"
+    end
+  end
+
+  defp check_node_name!(node) do
+    if byte_size(node) > 255 do
+      raise ArgumentError, message: "node name too long: #{inspect(node)}"
+    end
   end
 
   # Builds the reference from the parts the client sends, in the Erlang external term format:
@@ -289,13 +364,25 @@ defmodule Hologram.Runtime.Deserializer do
   end
 
   defp deserialize_term(version, "o" <> data, _source) when version in [4, 3, 2] do
-    [major, minor] = decode_identifier_segments(data)
-    IEx.Helpers.port(major, minor)
+    case version == 4 && decode_identifier_fields(data, 2) do
+      {node, fields} ->
+        deserialize_port(node, fields)
+
+      _older_form ->
+        [major, minor] = decode_identifier_segments(data)
+        IEx.Helpers.port(major, minor)
+    end
   end
 
   defp deserialize_term(version, "p" <> data, _source) when version in [4, 3, 2] do
-    [x, y, z] = decode_identifier_segments(data)
-    IEx.Helpers.pid(x, y, z)
+    case version == 4 && decode_identifier_fields(data, 3) do
+      {node, fields} ->
+        deserialize_pid(node, fields)
+
+      _older_form ->
+        [x, y, z] = decode_identifier_segments(data)
+        IEx.Helpers.pid(x, y, z)
+    end
   end
 
   defp deserialize_term(4, "s" <> string, _source) do

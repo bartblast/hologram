@@ -11,7 +11,6 @@ defmodule Hologram.Compiler.Encoder do
       }
   end
 
-  alias Hologram.Commons.IntegerUtils
   alias Hologram.Commons.StringUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
@@ -673,8 +672,7 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   def encode_ir(%IR.PIDType{value: value}, context) do
-    segments = pid_segments(value)
-    encode_identifier(:pid, value, segments, context)
+    encode_identifier(:pid, value, pid_fields(value), context)
   end
 
   def encode_ir(%IR.PinOperator{variable: variable}, context) do
@@ -682,8 +680,7 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   def encode_ir(%IR.PortType{value: value}, context) do
-    segments = port_segments(value)
-    encode_identifier(:port, value, segments, context)
+    encode_identifier(:port, value, port_fields(value), context)
   end
 
   def encode_ir(%IR.ReferenceType{value: value}, context) do
@@ -954,45 +951,52 @@ defmodule Hologram.Compiler.Encoder do
     {atom_bytes, creation, parse_id_words(rest, len)}
   end
 
-  # See info about the internal structure of PIDs: https://stackoverflow.com/a/262179/13040586
+  # Parses NEW_PID_EXT, which term_to_binary/2 writes for every PID on the OTP versions Hologram
+  # supports:
+  # - 131: VERSION_NUMBER
+  # - 88: NEW_PID_EXT tag
+  # - 119: SMALL_ATOM_UTF8_EXT tag, node_len::8, node name bytes (minor_version: 2)
+  # - id::32, serial::32, creation::32
+  # See: https://www.erlang.org/doc/apps/erts/erl_ext_dist.html
   @doc """
-  Returns the three numbers that identify the given PID within its node, the segments the client
-  builds a PID from.
+  Returns the id, serial and creation of the given PID, the fields the external term format
+  writes for it next to its node, in that order. The client builds a PID from them.
 
   ## Examples
 
-      iex> pid_segments(pid("0.11.222"))
-      [0, 11, 222]
+      iex> pid_fields(pid("0.11.222"))
+      [11, 222, 0]
   """
-  @spec pid_segments(pid) :: [non_neg_integer]
-  def pid_segments(pid) do
-    pid
-    |> :erlang.pid_to_list()
-    |> List.delete_at(0)
-    |> List.delete_at(-1)
-    |> to_string()
-    |> String.split(".")
-    |> Enum.map(&IntegerUtils.parse!/1)
+  @spec pid_fields(pid) :: [non_neg_integer]
+  def pid_fields(pid) do
+    <<131, 88, 119, node_len::8, _node::binary-size(node_len), id::32, serial::32, creation::32>> =
+      :erlang.term_to_binary(pid, minor_version: 2)
+
+    [id, serial, creation]
   end
 
+  # Parses V4_PORT_EXT, which term_to_binary/2 writes for every port, even one with a small id, on
+  # the OTP versions Hologram supports:
+  # - 131: VERSION_NUMBER
+  # - 120: V4_PORT_EXT tag
+  # - 119: SMALL_ATOM_UTF8_EXT tag, node_len::8, node name bytes (minor_version: 2)
+  # - id::64, creation::32
+  # See: https://www.erlang.org/doc/apps/erts/erl_ext_dist.html
   @doc """
-  Returns the two numbers that identify the given port within its node, the segments the client
-  builds a port from.
+  Returns the id and creation of the given port, the fields the external term format writes for
+  it next to its node, in that order. The client builds a port from them.
 
   ## Examples
 
-      iex> port_segments(port("0.11"))
-      [0, 11]
+      iex> port_fields(port("0.11"))
+      [11, 0]
   """
-  @spec port_segments(port) :: [non_neg_integer]
-  def port_segments(port) do
-    port
-    |> :erlang.port_to_list()
-    |> Enum.drop(6)
-    |> List.delete_at(-1)
-    |> to_string()
-    |> String.split(".")
-    |> Enum.map(&IntegerUtils.parse!/1)
+  @spec port_fields(port) :: [non_neg_integer]
+  def port_fields(port) do
+    <<131, 120, 119, node_len::8, _node::binary-size(node_len), id::64, creation::32>> =
+      :erlang.term_to_binary(port, minor_version: 2)
+
+    [id, creation]
   end
 
   # The operands on the left side of a blamed and/or chain, each paired with its IR, in front of
@@ -1354,13 +1358,13 @@ defmodule Hologram.Compiler.Encoder do
     end
   end
 
-  defp encode_identifier(type, value, segments, context) do
+  defp encode_identifier(type, value, fields, context) do
     encoded_node = encode_as_string(node(value), true)
 
     integer_encoder = fn integer, _context -> to_string(integer) end
-    encoded_segments = encode_as_array(segments, context, integer_encoder)
+    encoded_fields = encode_as_array(fields, context, integer_encoder)
 
-    "Type.#{type}(#{encoded_node}, #{encoded_segments})"
+    "Type.#{type}(#{encoded_node}, #{encoded_fields})"
   end
 
   # One constant per literal set, named after the set's number, in the order of the numbers. A

@@ -390,11 +390,106 @@ defmodule Hologram.Runtime.DeserializerTest do
     end
 
     test "pid" do
+      data = "pnonode@nohost#{@delimiter}11,222,0"
+      assert deserialize(4, data) == pid("0.11.222")
+    end
+
+    test "pid of another node" do
+      pid = :erlang.binary_to_term(<<131, 88, 119, 6, "a@host", 11::32, 222::32, 3::32>>)
+
+      assert deserialize(4, "pa@host#{@delimiter}11,222,3") == pid
+    end
+
+    test "pid with the largest fields" do
+      max = 4_294_967_295
+
+      pid =
+        :erlang.binary_to_term(<<131, 88, 119, 6, "a@host", max::32, max::32, max::32>>)
+
+      assert deserialize(4, "pa@host#{@delimiter}#{max},#{max},#{max}") == pid
+    end
+
+    test "pid with a field that doesn't fit 32 bits" do
+      data = "pnonode@nohost#{@delimiter}11,4294967296,0"
+
+      assert_error ArgumentError, "identifier field out of range: 4294967296", fn ->
+        deserialize(4, data)
+      end
+    end
+
+    test "pid with a negative field" do
+      data = "pnonode@nohost#{@delimiter}-1,222,0"
+
+      assert_error ArgumentError, "identifier field out of range: -1", fn ->
+        deserialize(4, data)
+      end
+    end
+
+    test "pid with a node name over 255 bytes" do
+      node = String.duplicate("a", 256)
+
+      assert_error ArgumentError, "node name too long: #{inspect(node)}", fn ->
+        deserialize(4, "p#{node}#{@delimiter}11,222,0")
+      end
+    end
+
+    test "pid with a wrong number of fields" do
+      data = "pnonode@nohost#{@delimiter}11,222"
+
+      assert_error ArgumentError, ~s'expected 3 identifier fields, got: "11,222"', fn ->
+        deserialize(4, data)
+      end
+    end
+
+    test "pid in the older form that ends in an origin" do
       data = "pmy_node@my_host#{@delimiter}0,11,222#{@delimiter}server"
       assert deserialize(4, data) == pid("0.11.222")
     end
 
     test "port" do
+      data = "ononode@nohost#{@delimiter}11,0"
+      assert deserialize(4, data) == port("0.11")
+    end
+
+    test "port of another node with a 64-bit id" do
+      port = :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5_000_000_000::64, 3::32>>)
+
+      assert deserialize(4, "oa@host#{@delimiter}5000000000,3") == port
+    end
+
+    test "port with an id that doesn't fit 64 bits" do
+      data = "ononode@nohost#{@delimiter}18446744073709551616,0"
+
+      assert_error ArgumentError, "identifier field out of range: 18446744073709551616", fn ->
+        deserialize(4, data)
+      end
+    end
+
+    test "port with a creation that doesn't fit 32 bits" do
+      data = "ononode@nohost#{@delimiter}11,4294967296"
+
+      assert_error ArgumentError, "identifier field out of range: 4294967296", fn ->
+        deserialize(4, data)
+      end
+    end
+
+    test "port with a node name over 255 bytes" do
+      node = String.duplicate("a", 256)
+
+      assert_error ArgumentError, "node name too long: #{inspect(node)}", fn ->
+        deserialize(4, "o#{node}#{@delimiter}11,0")
+      end
+    end
+
+    test "port with a wrong number of fields" do
+      data = "ononode@nohost#{@delimiter}11,0,0"
+
+      assert_error ArgumentError, ~s'expected 2 identifier fields, got: "11,0,0"', fn ->
+        deserialize(4, data)
+      end
+    end
+
+    test "port in the older form that ends in an origin" do
       data = "omy_node@my_host#{@delimiter}0,11#{@delimiter}server"
       assert deserialize(4, data) == port("0.11")
     end

@@ -4081,7 +4081,7 @@ defmodule Hologram.Compiler.EncoderTest do
     # #PID<0.11.222>
     ir = %IR.PIDType{value: pid("0.11.222")}
 
-    assert encode_ir(ir) == ~s/Type.pid("nonode@nohost", [0, 11, 222])/
+    assert encode_ir(ir) == ~s/Type.pid("nonode@nohost", [11, 222, 0])/
   end
 
   test "pin operator" do
@@ -4094,7 +4094,7 @@ defmodule Hologram.Compiler.EncoderTest do
     # #Port<0.11>
     ir = %IR.PortType{value: port("0.11")}
 
-    assert encode_ir(ir) == ~s/Type.port("nonode@nohost", [0, 11])/
+    assert encode_ir(ir) == ~s/Type.port("nonode@nohost", [11, 0])/
   end
 
   describe "reference" do
@@ -6357,11 +6357,11 @@ defmodule Hologram.Compiler.EncoderTest do
     end
 
     test "pid" do
-      assert encode_term!(pid("0.11.222")) == ~s/Type.pid("nonode@nohost", [0, 11, 222])/
+      assert encode_term!(pid("0.11.222")) == ~s/Type.pid("nonode@nohost", [11, 222, 0])/
     end
 
     test "port" do
-      assert encode_term!(port("0.11")) == ~s/Type.port("nonode@nohost", [0, 11])/
+      assert encode_term!(port("0.11")) == ~s/Type.port("nonode@nohost", [11, 0])/
     end
 
     test "reference" do
@@ -6388,15 +6388,29 @@ defmodule Hologram.Compiler.EncoderTest do
     end
   end
 
-  describe "pid_segments/1" do
-    test "returns the three numbers identifying the PID within its node" do
-      assert pid_segments(pid("0.11.222")) == [0, 11, 222]
+  describe "pid_fields/1" do
+    test "local PID" do
+      assert pid_fields(pid("0.11.222")) == [11, 222, 0]
+    end
+
+    test "PID of another node" do
+      pid =
+        :erlang.binary_to_term(<<131, 88, 119, 6, "a@host", 11::32, 222::32, 3_000_000_000::32>>)
+
+      assert pid_fields(pid) == [11, 222, 3_000_000_000]
     end
   end
 
-  describe "port_segments/1" do
-    test "returns the two numbers identifying the port within its node" do
-      assert port_segments(port("0.11")) == [0, 11]
+  describe "port_fields/1" do
+    test "local port" do
+      assert port_fields(port("0.11")) == [11, 0]
+    end
+
+    test "port of another node with a 64-bit id" do
+      port =
+        :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5_000_000_000::64, 7::32>>)
+
+      assert port_fields(port) == [5_000_000_000, 7]
     end
   end
 
