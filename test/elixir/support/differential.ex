@@ -279,6 +279,7 @@ defmodule Hologram.Test.Differential do
     binary = object_code!(module_or_binary)
     module = BytecodeRunner.load_beam(binary)
     beam_file = BeamFile.read(binary)
+    validate_only!(opts[:only], beam_file)
     only = only_filter(opts[:only])
 
     {kept_beam_file, compile_skipped} = compilable(beam_file, opts[:families])
@@ -479,6 +480,20 @@ defmodule Hologram.Test.Differential do
   defp only_filter(nil), do: fn _function -> true end
 
   defp only_filter(only), do: &(&1 in only)
+
+  # Checked against all the exports, so a mistyped entry raises rather than quietly running less.
+  defp validate_only!(nil, _beam_file), do: :ok
+
+  defp validate_only!(only, beam_file) do
+    case Enum.reject(only, &MapSet.member?(beam_file.exports, &1)) do
+      [] ->
+        :ok
+
+      unknown ->
+        raise ArgumentError,
+              "the :only entries #{inspect(unknown)} aren't exports of #{inspect(beam_file.module)}"
+    end
+  end
 
   # The returned message when compiling the function alone raises Hologram.CompileError, else nil.
   # A local call to an absent function goes through the module global, so the function compiles

@@ -316,6 +316,12 @@ defmodule Hologram.Test.DifferentialTest do
     assert run.different == []
   end
 
+  test "a module run raises on an :only entry the module doesn't export", %{tmp_dir: tmp_dir} do
+    assert_raise ArgumentError, ~r/the :only entries \[id: 2\] aren't exports of/, fn ->
+      run_module(run_binary(), tmp_dir, only: [{:id, 1}, {:id, 2}])
+    end
+  end
+
   test "a module run raises on hand-picked args of another arity", %{tmp_dir: tmp_dir} do
     assert_raise ArgumentError, "the :args of id/1 hold [], which isn't 1 args", fn ->
       run_module(run_binary(), tmp_dir, only: [{:id, 1}], args: %{{:id, 1} => [[:a], []]})
