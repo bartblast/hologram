@@ -47,7 +47,8 @@ defmodule Hologram.Compiler.Bytecode do
     Instructions.Collections,
     Instructions.Binaries,
     Instructions.Exceptions,
-    Instructions.Funs
+    Instructions.Funs,
+    Instructions.Records
   ]
 
   @register_kinds [:x, :y, :fr]

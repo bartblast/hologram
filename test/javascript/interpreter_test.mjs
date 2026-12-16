@@ -8670,6 +8670,64 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("isNativeRecordAccessible()", () => {
+    const isNativeRecordAccessible = Interpreter.isNativeRecordAccessible;
+
+    it("exported record, no module", () => {
+      assert.isTrue(isNativeRecordAccessible(nativeRecordFixture(), null));
+    });
+
+    it("exported record of another module", () => {
+      assert.isTrue(isNativeRecordAccessible(nativeRecordFixture(), "other"));
+    });
+
+    it("unexported record, no module", () => {
+      const record = nativeRecordFixture(undefined, {isExported: false});
+      assert.isFalse(isNativeRecordAccessible(record, null));
+    });
+
+    it("unexported record of the given module", () => {
+      const record = nativeRecordFixture(undefined, {isExported: false});
+      assert.isTrue(isNativeRecordAccessible(record, "nr"));
+    });
+
+    it("unexported record of another module", () => {
+      const record = nativeRecordFixture(undefined, {isExported: false});
+      assert.isFalse(isNativeRecordAccessible(record, "other"));
+    });
+
+    it("tuple", () => {
+      const tuple = Type.tuple([Type.atom("point"), Type.integer(1)]);
+      assert.isFalse(isNativeRecordAccessible(tuple, null));
+    });
+  });
+
+  describe("isNativeRecordOf()", () => {
+    const isNativeRecordOf = Interpreter.isNativeRecordOf;
+
+    it("matching module and name", () => {
+      assert.isTrue(isNativeRecordOf(nativeRecordFixture(), "nr", "point"));
+    });
+
+    it("unexported record with matching module and name", () => {
+      const record = nativeRecordFixture(undefined, {isExported: false});
+      assert.isTrue(isNativeRecordOf(record, "nr", "point"));
+    });
+
+    it("another module", () => {
+      assert.isFalse(isNativeRecordOf(nativeRecordFixture(), "other", "point"));
+    });
+
+    it("another name", () => {
+      assert.isFalse(isNativeRecordOf(nativeRecordFixture(), "nr", "other"));
+    });
+
+    it("tuple", () => {
+      const tuple = Type.tuple([Type.atom("point"), Type.integer(1)]);
+      assert.isFalse(isNativeRecordOf(tuple, "nr", "point"));
+    });
+  });
+
   describe("isStrictlyEqual()", () => {
     const isStrictlyEqual = Interpreter.isStrictlyEqual;
 

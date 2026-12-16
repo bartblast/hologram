@@ -1220,6 +1220,27 @@ export default class Interpreter {
     return Interpreter.matchOperator(right, left, context, false) !== false;
   }
 
+  // Returns whether the term is a native record that code in the given module (atom text, or null
+  // for code outside the record's module) may access: an exported record, or one defined in that
+  // module.
+  static isNativeRecordAccessible(term, module) {
+    return (
+      Type.isNativeRecord(term) &&
+      (Type.nativeRecordIsExported(term) ||
+        (module !== null &&
+          Type.atomToString(Type.nativeRecordModule(term)) === module))
+    );
+  }
+
+  // Returns whether the term is a native record with the given module and name (atom texts).
+  static isNativeRecordOf(term, module, name) {
+    return (
+      Type.isNativeRecord(term) &&
+      Type.atomToString(Type.nativeRecordModule(term)) === module &&
+      Type.atomToString(Type.nativeRecordName(term)) === name
+    );
+  }
+
   static isStrictlyEqual(left, right) {
     const leftType = Type.typeOf(left);
 
