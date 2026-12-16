@@ -4177,7 +4177,7 @@ defmodule Hologram.Compiler.EncoderTest do
     # #PID<0.11.222>
     ir = %IR.PIDType{value: pid("0.11.222")}
 
-    assert encode_ir(ir) == ~s/Type.pid("nonode@nohost", [0, 11, 222])/
+    assert encode_ir(ir) == ~s/Type.pid("nonode@nohost", [11, 222, 0])/
   end
 
   test "pin operator" do
@@ -4190,7 +4190,7 @@ defmodule Hologram.Compiler.EncoderTest do
     # #Port<0.11>
     ir = %IR.PortType{value: port("0.11")}
 
-    assert encode_ir(ir) == ~s/Type.port("nonode@nohost", [0, 11])/
+    assert encode_ir(ir) == ~s/Type.port("nonode@nohost", [11, 0])/
   end
 
   describe "reference" do
@@ -6506,11 +6506,25 @@ defmodule Hologram.Compiler.EncoderTest do
     end
 
     test "pid" do
-      assert encode_term!(pid("0.11.222")) == ~s/Type.pid("nonode@nohost", [0, 11, 222])/
+      assert encode_term!(pid("0.11.222")) == ~s/Type.pid("nonode@nohost", [11, 222, 0])/
     end
 
     test "port" do
-      assert encode_term!(port("0.11")) == ~s/Type.port("nonode@nohost", [0, 11])/
+      assert encode_term!(port("0.11")) == ~s/Type.port("nonode@nohost", [11, 0])/
+    end
+
+    test "port with an id a JavaScript Number holds exactly" do
+      port =
+        :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 9_007_199_254_740_991::64, 7::32>>)
+
+      assert encode_term!(port) == ~s/Type.port("a@host", [9007199254740991, 7])/
+    end
+
+    test "port with an id over 2^53" do
+      port =
+        :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 9_007_199_254_740_993::64, 7::32>>)
+
+      assert encode_term!(port) == ~s/Type.port("a@host", [9007199254740993n, 7])/
     end
 
     test "reference" do
@@ -6535,17 +6549,66 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert parse_reference_binary(binary) == {"nonode@nohost", 0, [3, 2, 1]}
     end
-  end
 
-  describe "pid_segments/1" do
-    test "returns the three numbers identifying the PID within its node" do
-      assert pid_segments(pid("0.11.222")) == [0, 11, 222]
+    test "reference of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      reference =
+        :erlang.binary_to_term(
+          <<131, 90, 3::16, 118, byte_size(node)::16, node::binary, 7::32, 1::32, 2::32, 3::32>>
+        )
+
+      binary = :erlang.term_to_binary(reference, minor_version: 2)
+
+      assert parse_reference_binary(binary) == {node, 7, [1, 2, 3]}
     end
   end
 
-  describe "port_segments/1" do
-    test "returns the two numbers identifying the port within its node" do
-      assert port_segments(port("0.11")) == [0, 11]
+  describe "pid_fields/1" do
+    test "local PID" do
+      assert pid_fields(pid("0.11.222")) == [11, 222, 0]
+    end
+
+    test "PID of another node" do
+      pid =
+        :erlang.binary_to_term(<<131, 88, 119, 6, "a@host", 11::32, 222::32, 3_000_000_000::32>>)
+
+      assert pid_fields(pid) == [11, 222, 3_000_000_000]
+    end
+
+    test "PID of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      pid =
+        :erlang.binary_to_term(
+          <<131, 88, 118, byte_size(node)::16, node::binary, 11::32, 222::32, 3::32>>
+        )
+
+      assert pid_fields(pid) == [11, 222, 3]
+    end
+  end
+
+  describe "port_fields/1" do
+    test "local port" do
+      assert port_fields(port("0.11")) == [11, 0]
+    end
+
+    test "port of another node with a 64-bit id" do
+      port =
+        :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5_000_000_000::64, 7::32>>)
+
+      assert port_fields(port) == [5_000_000_000, 7]
+    end
+
+    test "port of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      port =
+        :erlang.binary_to_term(
+          <<131, 120, 118, byte_size(node)::16, node::binary, 11::64, 7::32>>
+        )
+
+      assert port_fields(port) == [11, 7]
     end
   end
 
