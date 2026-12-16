@@ -202,16 +202,17 @@ defmodule Hologram.Test.DifferentialTest do
   defp handcrafted_function(name, body),
     do: %{name: name, arity: 1, entry: 2, fail: 1, location: nil, body: body}
 
-  test "compilable/2 skips a function it can't compile and its local callers" do
+  test "compilable/2 skips a function it can't compile and its callers in the module" do
     module = :differential_test_handcrafted
 
     beam_file = %BeamFile{
       module: module,
-      exports: MapSet.new([{:f, 1}, {:g, 1}, {:h, 1}, {:k, 1}, {:module_info, 0}]),
+      exports: MapSet.new([{:f, 1}, {:g, 1}, {:h, 1}, {:j, 1}, {:k, 1}, {:module_info, 0}]),
       functions: [
         handcrafted_function(:f, [:made_up, :return]),
         handcrafted_function(:g, [{:call_only, 1, {module, :f, 1}}]),
         handcrafted_function(:h, [{:call_only, 1, {module, :g, 1}}]),
+        handcrafted_function(:j, [{:call_ext_only, 1, {:extfunc, module, :f, 1}}]),
         handcrafted_function(:k, [:return]),
         %{handcrafted_function(:module_info, [:return]) | arity: 0}
       ]
@@ -222,10 +223,11 @@ defmodule Hologram.Test.DifferentialTest do
     assert %{
              {:f, 1} => {:cant_compile, message},
              {:g, 1} => {:calls, {:f, 1}},
-             {:h, 1} => {:calls, {:g, 1}}
+             {:h, 1} => {:calls, {:g, 1}},
+             {:j, 1} => {:calls, {:f, 1}}
            } = skipped
 
-    assert map_size(skipped) == 3
+    assert map_size(skipped) == 4
     assert message =~ "made_up"
     assert Enum.map(kept.functions, & &1.name) == [:k]
     assert kept.exports == MapSet.new([{:k, 1}])

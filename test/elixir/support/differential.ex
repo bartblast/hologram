@@ -482,7 +482,8 @@ defmodule Hologram.Test.Differential do
   end
 
   # The local functions an instruction refers to, as a {module, name, arity} tuple anywhere in it:
-  # local calls, and later local funs. External calls are {:extfunc, module, name, arity}.
+  # local calls, and later local funs. External calls are {:extfunc, module, name, arity}, and
+  # count when they call the module's own function, since they reach it through the module global.
   defp local_refs(term, module, own) do
     term
     |> collect_local_refs(module, own, [])
@@ -494,6 +495,9 @@ defmodule Hologram.Test.Differential do
        when is_atom(name) and is_integer(arity) do
     if MapSet.member?(own, {name, arity}), do: [{name, arity} | acc], else: acc
   end
+
+  defp collect_local_refs({:extfunc, module, name, arity}, module, own, acc),
+    do: collect_local_refs({module, name, arity}, module, own, acc)
 
   defp collect_local_refs(term, module, own, acc) when is_tuple(term),
     do: collect_local_refs(Tuple.to_list(term), module, own, acc)
