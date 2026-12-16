@@ -2348,17 +2348,153 @@ describe("Bitstring", () => {
         );
       });
 
-      // Client-only: the BEAM runs some checks over all segments first, so for these segments it
-      // names segment 2.
-      it("raises for the first failing segment", () => {
-        assertConstructionError(
-          [
-            seg(Type.float(1.5), {type: "integer"}),
-            seg(Type.atom("y"), {type: "binary"}),
-          ],
-          "integer",
-          "expected an integer but got: 1.5",
-        );
+      // The BEAM checks sizes, utf8 and utf32 values, and the value types of unsized binary
+      // segments after the first one while working out the binary's size, before it writes and
+      // checks anything else.
+      describe("several failing segments", () => {
+        it("a later unsized binary segment's value type wins over an earlier value", () => {
+          assertConstructionError(
+            [
+              seg(Type.float(1.5), {type: "integer"}),
+              seg(Type.atom("y"), {type: "binary"}),
+            ],
+            "binary",
+            "expected a binary but got: :y",
+            "ArgumentError",
+            2,
+          );
+        });
+
+        it("a later size wins over an earlier value", () => {
+          assertConstructionError(
+            [
+              seg(Type.float(1.5), {type: "integer"}),
+              seg(Type.integer(1), {type: "integer", size: Type.integer(-8)}),
+            ],
+            "integer",
+            "expected a non-negative integer as size but got: -8",
+            "ArgumentError",
+            2,
+          );
+        });
+
+        it("a later utf8 value wins over an earlier value", () => {
+          assertConstructionError(
+            [
+              seg(Type.float(1.5), {type: "integer"}),
+              seg(Type.atom("a"), {type: "utf8"}),
+            ],
+            "utf8",
+            "expected a non-negative integer encodable as utf8 but got: :a",
+            "ArgumentError",
+            2,
+          );
+        });
+
+        it("a later utf32 code point wins over an earlier value", () => {
+          assertConstructionError(
+            [
+              seg(Type.float(1.5), {type: "integer"}),
+              seg(Type.integer(0xd800), {type: "utf32"}),
+            ],
+            "utf32",
+            "expected a non-negative integer encodable as utf32 but got: 55296",
+            "ArgumentError",
+            2,
+          );
+        });
+
+        it("an earlier value wins over a later utf16 value", () => {
+          assertConstructionError(
+            [
+              seg(Type.float(1.5), {type: "integer"}),
+              seg(Type.atom("a"), {type: "utf16"}),
+            ],
+            "integer",
+            "expected an integer but got: 1.5",
+            "ArgumentError",
+            1,
+          );
+        });
+
+        it("an earlier value wins over a later sized binary segment's value type", () => {
+          assertConstructionError(
+            [
+              seg(Type.float(1.5), {type: "integer"}),
+              seg(Type.atom("y"), {type: "binary", size: Type.integer(1)}),
+            ],
+            "integer",
+            "expected an integer but got: 1.5",
+            "ArgumentError",
+            1,
+          );
+        });
+
+        it("an earlier value wins over a later binary value not a multiple of the unit", () => {
+          assertConstructionError(
+            [
+              seg(Type.float(1.5), {type: "integer"}),
+              seg(Type.bitstring([0, 0, 0, 1]), {type: "binary"}),
+            ],
+            "integer",
+            "expected an integer but got: 1.5",
+            "ArgumentError",
+            1,
+          );
+        });
+
+        it("an earlier value wins over a later unsupported float size", () => {
+          assertConstructionError(
+            [
+              seg(Type.float(1.5), {type: "integer"}),
+              seg(Type.float(1.0), {type: "float", size: Type.integer(8)}),
+            ],
+            "integer",
+            "expected an integer but got: 1.5",
+            "ArgumentError",
+            1,
+          );
+        });
+
+        it("a later size wins over the value type of an unsized binary first segment", () => {
+          assertConstructionError(
+            [
+              seg(Type.atom("y"), {type: "binary"}),
+              seg(Type.integer(1), {type: "integer", size: Type.integer(-8)}),
+            ],
+            "integer",
+            "expected a non-negative integer as size but got: -8",
+            "ArgumentError",
+            2,
+          );
+        });
+
+        it("the value type of an unsized binary first segment wins over a later value", () => {
+          assertConstructionError(
+            [
+              seg(Type.atom("y"), {type: "binary"}),
+              seg(Type.float(1.5), {type: "integer"}),
+            ],
+            "binary",
+            "expected a binary but got: :y",
+            "ArgumentError",
+            1,
+          );
+        });
+
+        it("an earlier failure found while sizing wins over a later one", () => {
+          assertConstructionError(
+            [
+              seg(Type.integer(1), {type: "integer"}),
+              seg(Type.atom("y"), {type: "binary"}),
+              seg(Type.integer(1), {type: "integer", size: Type.integer(-8)}),
+            ],
+            "binary",
+            "expected a binary but got: :y",
+            "ArgumentError",
+            2,
+          );
+        });
       });
     });
   });

@@ -429,11 +429,12 @@ export default class Bitstring {
     return $.fromBytes(bytes);
   }
 
-  // Like the BEAM, raises for the first segment it can't build, naming its 1-based position.
+  // Like the BEAM, raises for a segment it can't build, naming its 1-based position.
+  // #validateSegments() picks the segment the BEAM names when several fail.
   static fromSegments(segments) {
-    const bitstrings = segments.map((segment, index) => {
-      $.validateSegment(segment, index + 1);
+    $.#validateSegments(segments);
 
+    const bitstrings = segments.map((segment) => {
       switch (segment.value.type) {
         case "bitstring":
           return $.fromSegmentWithBitstringValue(segment);
@@ -1621,6 +1622,30 @@ export default class Bitstring {
     return segment.size.value >= limit;
   }
 
+  // A failure the BEAM finds while it works out the binary's size, before it writes any segment.
+  // Measured on OTP 29, that covers every size, the value of a utf8 or utf32 segment (not utf16),
+  // and the value type of a binary or bitstring segment without a size. The first segment is the
+  // exception: the BEAM appends the rest to an unsized first binary, so it checks that one's type
+  // when writing it.
+  static #isSizingFailure(segment, failure, offset) {
+    if (failure.tag === "size") {
+      return true;
+    }
+
+    switch (segment.type) {
+      case "binary":
+      case "bitstring":
+        return segment.size === null && failure.tag === "type" && offset > 0;
+
+      case "utf8":
+      case "utf32":
+        return true;
+
+      default:
+        return false;
+    }
+  }
+
   // A string literal segment value is a raw JS string, which the error shows as the binary it is.
   static #segmentFailure(segmentType, tag, value, reason = "badarg") {
     if (value.type === "string") {
@@ -1876,6 +1901,28 @@ export default class Bitstring {
     }
 
     return byteCount;
+  }
+
+  // The BEAM builds a binary in two passes, so with several failing segments it doesn't always
+  // name the first one. The first pass works out the size and stops at the first failure
+  // #isSizingFailure() accepts, in segment order. The second pass writes the segments and stops at
+  // the first failure left. Measured on OTP 29.
+  static #validateSegments(segments) {
+    const failures = segments.map((segment) => $.findSegmentFailure(segment));
+
+    let offset = failures.findIndex(
+      (failure, failureOffset) =>
+        failure !== null &&
+        $.#isSizingFailure(segments[failureOffset], failure, failureOffset),
+    );
+
+    if (offset === -1) {
+      offset = failures.findIndex((failure) => failure !== null);
+    }
+
+    if (offset !== -1) {
+      $.validateSegment(segments[offset], offset + 1);
+    }
   }
 }
 

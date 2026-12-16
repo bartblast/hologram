@@ -523,6 +523,88 @@ defmodule Hologram.ExJsConsistency.BitstringTest do
     end
   end
 
+  # The BEAM checks sizes, utf8 and utf32 values, and the value types of unsized binary segments
+  # after the first one while working out the binary's size, before it writes and checks anything
+  # else.
+  describe "several failing segments" do
+    test "a later unsized binary segment's value type wins over an earlier value" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 2 of type 'binary': expected a binary but got: :y",
+                   fn -> <<wrap_term(1.5)::integer, wrap_term(:y)::binary>> end
+    end
+
+    test "a later size wins over an earlier value" do
+      size = wrap_term(-8)
+
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 2 of type 'integer': expected a non-negative integer as size but got: -8",
+                   fn -> <<wrap_term(1.5)::integer, wrap_term(1)::integer-size(size)>> end
+    end
+
+    test "a later utf8 value wins over an earlier value" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 2 of type 'utf8': expected a non-negative integer encodable as utf8 but got: :a",
+                   fn -> <<wrap_term(1.5)::integer, wrap_term(:a)::utf8>> end
+    end
+
+    test "a later utf32 code point wins over an earlier value" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 2 of type 'utf32': expected a non-negative integer encodable as utf32 but got: 55296",
+                   fn -> <<wrap_term(1.5)::integer, wrap_term(0xD800)::utf32>> end
+    end
+
+    test "an earlier value wins over a later utf16 value" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'integer': expected an integer but got: 1.5",
+                   fn -> <<wrap_term(1.5)::integer, wrap_term(:a)::utf16>> end
+    end
+
+    test "an earlier value wins over a later sized binary segment's value type" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'integer': expected an integer but got: 1.5",
+                   fn -> <<wrap_term(1.5)::integer, wrap_term(:y)::binary-size(1)>> end
+    end
+
+    test "an earlier value wins over a later binary value not a multiple of the unit" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'integer': expected an integer but got: 1.5",
+                   fn -> <<wrap_term(1.5)::integer, wrap_term(<<1::4>>)::binary>> end
+    end
+
+    test "an earlier value wins over a later unsupported float size" do
+      float_size = wrap_term(8)
+
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'integer': expected an integer but got: 1.5",
+                   fn -> <<wrap_term(1.5)::integer, wrap_term(1.0)::float-size(float_size)>> end
+    end
+
+    test "a later size wins over the value type of an unsized binary first segment" do
+      size = wrap_term(-8)
+
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 2 of type 'integer': expected a non-negative integer as size but got: -8",
+                   fn -> <<wrap_term(:y)::binary, wrap_term(1)::integer-size(size)>> end
+    end
+
+    test "the value type of an unsized binary first segment wins over a later value" do
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'binary': expected a binary but got: :y",
+                   fn -> <<wrap_term(:y)::binary, wrap_term(1.5)::integer>> end
+    end
+
+    test "an earlier failure found while sizing wins over a later one" do
+      size = wrap_term(-8)
+
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 2 of type 'binary': expected a binary but got: :y",
+                   fn ->
+                     <<wrap_term(1)::integer, wrap_term(:y)::binary,
+                       wrap_term(1)::integer-size(size)>>
+                   end
+    end
+  end
+
   describe "signed signedness modifier" do
     test "with bitstring value" do
       assert_error ArgumentError,
