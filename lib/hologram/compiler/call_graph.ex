@@ -185,6 +185,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:binary, :matches, 3}, {:binary, :_parse_search_opts, 1}},
     {{:binary, :matches, 3}, {:binary, :compile_pattern, 1}},
     {{:binary, :matches, 3}, {:binary, :match, 3}},
+    {{:binary, :part, 2}, {:erlang, :binary_part, 3}},
     {{:binary, :replace, 3}, {:binary, :replace, 4}},
     {{:binary, :replace, 4}, {:binary, :compile_pattern, 1}},
     {{:binary, :replace, 4}, {:binary, :match, 3}},
