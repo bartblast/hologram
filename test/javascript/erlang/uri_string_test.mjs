@@ -607,6 +607,32 @@ describe("Erlang_Uri_String", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("character after IPv6 host returns invalid_uri", () => {
+      const uri = Type.bitstring("http://[::1]x/path");
+      const result = parse(uri);
+
+      const expected = Type.tuple([
+        Type.atom("error"),
+        Type.atom("invalid_uri"),
+        Type.charlist("x"),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("@ after IPv6 host after userinfo returns invalid_uri", () => {
+      const uri = Type.bitstring("http://u@[::1]@x");
+      const result = parse(uri);
+
+      const expected = Type.tuple([
+        Type.atom("error"),
+        Type.atom("invalid_uri"),
+        Type.charlist("@"),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     it("invalid host after userinfo returns invalid_uri", () => {
       const uri = Type.bitstring("http://u@h:abc");
       const result = parse(uri);

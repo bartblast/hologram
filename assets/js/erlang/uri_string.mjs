@@ -188,6 +188,12 @@ const Erlang_Uri_String = {
         const host = text.slice(1, closeBracketIndex);
         const afterHost = text.slice(closeBracketIndex + 1);
 
+        // Only a port or the end of the authority can follow the closing
+        // bracket.
+        if (afterHost !== "" && !/^[:/?#]/.test(afterHost)) {
+          return invalidUriCharError(afterHost);
+        }
+
         return parsePort(uri, userinfo, host, afterHost);
       }
 
