@@ -548,7 +548,7 @@ defmodule Hologram.Test.TermGeneratorTest do
       |> :merl.quote()
 
     {:ok, _module, binary} =
-      :compile.forms(forms, [:binary, debug_info: {NoRecordsDebugInfo, forms}])
+      :compile.noenv_forms(forms, [:binary, debug_info: {NoRecordsDebugInfo, forms}])
 
     assert generate_args(binary, {:point, 1}, 10, 2284) == {:unsupported, :record}
   end
