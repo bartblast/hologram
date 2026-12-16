@@ -7332,7 +7332,7 @@ describe("Interpreter", () => {
 
     describe("reference", () => {
       it("client node", () => {
-        const term = Type.reference(NodeTable.CLIENT_NODE, 4, [3, 2, 1]);
+        const term = Type.reference(NodeTable.CLIENT_NODE, 0, [3, 2, 1]);
         const result = Interpreter.inspect(term);
 
         assert.equal(result, "#Reference<0.1.2.3>");

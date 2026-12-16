@@ -703,7 +703,7 @@ describe("Type", () => {
       ERTS.nodeTable.reset();
 
       const node = ERTS.nodeTable.CLIENT_NODE;
-      const ref = Type.reference(node, 4, [3, 2, 1]);
+      const ref = Type.reference(node, 0, [3, 2, 1]);
       const result = Type.encodeMapKey(ref);
 
       assert.equal(result, "r0.1.2.3");
