@@ -369,36 +369,16 @@ describe("Type", () => {
     });
   });
 
-  describe("cloneMap()", () => {
-    it("creates a shallow clone of the map", () => {
-      const original = Type.map([
-        [Type.atom("a"), Type.integer(1)],
-        [Type.atom("b"), Type.integer(2)],
-      ]);
+  it("cloneMap()", () => {
+    const original = Type.map([
+      [Type.atom("a"), Type.integer(1)],
+      [Type.atom("b"), Type.integer(2)],
+    ]);
 
-      const cloned = Type.cloneMap(original);
+    const cloned = Type.cloneMap(original);
 
-      assert.deepStrictEqual(cloned, original);
-      assert.notEqual(cloned, original);
-      assert.notEqual(cloned.data, original.data);
-    });
-
-    it("modifications to the cloned map do not affect the original", () => {
-      const original = Type.map([
-        [Type.atom("a"), Type.integer(1)],
-        [Type.atom("b"), Type.integer(2)],
-      ]);
-
-      const cloned = Type.cloneMap(original);
-
-      cloned.data[Type.encodeMapKey(Type.atom("c"))] = [
-        Type.atom("c"),
-        Type.integer(3),
-      ];
-
-      assert.equal(Object.keys(original.data).length, 2);
-      assert.equal(Object.keys(cloned.data).length, 3);
-    });
+    assert.notStrictEqual(cloned, original);
+    assert.deepStrictEqual(Type.mapEntries(cloned), Type.mapEntries(original));
   });
 
   describe("commandStruct()", () => {
@@ -498,8 +478,8 @@ describe("Type", () => {
     });
 
     it("shares no default map between two structs", () => {
-      const [unready1, unready2] = [1, 2].map(
-        () => Type.componentMetadataStruct().data["atom(unready)"][1],
+      const [unready1, unready2] = [1, 2].map(() =>
+        Type.mapGet(Type.componentMetadataStruct(), Type.atom("unready")),
       );
 
       assert.notStrictEqual(unready1, unready2);
@@ -708,7 +688,7 @@ describe("Type", () => {
       const atom = Type.atom("abc");
       const result = Type.encodeMapKey(atom);
 
-      assert.equal(result, "atom(abc)");
+      assert.equal(result, "a3:abc");
     });
 
     it("encodes boxed bitstring value as map key", () => {
@@ -747,7 +727,7 @@ describe("Type", () => {
       const list = Type.list([Type.integer(1), Type.atom("b")]);
       const result = Type.encodeMapKey(list);
 
-      assert.equal(result, "list(integer(1),atom(b))");
+      assert.equal(result, "list(integer(1),a1:b)");
     });
 
     // A string holding a comma must not read as two strings, or the two lists below would share a
@@ -771,12 +751,11 @@ describe("Type", () => {
     // map holding both would keep one entry if they shared a key.
     it("encodes a proper and an improper list holding the same items as different map keys", () => {
       const items = [Type.integer(1), Type.integer(2), Type.integer(3)];
-      const map = Type.map([
-        [Type.list(items), Type.atom("proper")],
-        [Type.improperList(items), Type.atom("improper")],
-      ]);
 
-      assert.equal(Object.keys(map.data).length, 2);
+      assert.notEqual(
+        Type.encodeMapKey(Type.list(items)),
+        Type.encodeMapKey(Type.improperList(items)),
+      );
     });
 
     it("encodes a long boxed list value as map key", () => {
@@ -801,7 +780,15 @@ describe("Type", () => {
 
       const result = Type.encodeMapKey(map);
 
-      assert.equal(result, "map(atom(a):integer(1),atom(b):integer(2))");
+      assert.equal(result, "map(a1:a:integer(1),a1:b:integer(2))");
+    });
+
+    it("encodes two equal maps built in different orders the same way", () => {
+      const keys = Array.from({length: 33}, (_, i) => Type.integer(i));
+      const map1 = Type.map(keys.map((key) => [key, key]));
+      const map2 = Type.map(keys.toReversed().map((key) => [key, key]));
+
+      assert.equal(Type.encodeMapKey(map1), Type.encodeMapKey(map2));
     });
 
     it("encodes boxed pid value as map key", () => {
@@ -888,7 +875,7 @@ describe("Type", () => {
       const tuple = Type.tuple([Type.integer(1), Type.atom("b")]);
       const result = Type.encodeMapKey(tuple);
 
-      assert.equal(result, "tuple(integer(1),atom(b))");
+      assert.equal(result, "tuple(integer(1),a1:b)");
     });
 
     it("encodes boxed tuple values whose strings would join the same way as different map keys", () => {
@@ -905,11 +892,29 @@ describe("Type", () => {
         Type.bitstring("c"),
       ]);
 
-      assert.equal(Type.encodeMapKey(tuple1), "tuple(atom(room),s4:a,sb,s1:c)");
-      assert.equal(
-        Type.encodeMapKey(tuple2),
-        "tuple(atom(room),s1:a,s1:b,s1:c)",
-      );
+      assert.equal(Type.encodeMapKey(tuple1), "tuple(a4:room,s4:a,sb,s1:c)");
+      assert.equal(Type.encodeMapKey(tuple2), "tuple(a4:room,s1:a,s1:b,s1:c)");
+    });
+
+    // An atom name holding a comma or a parenthesis must not run into the next item, or {:a, :b}
+    // and {:"a),atom(b"} would share a key and a map holding both would keep one entry.
+    it("encodes boxed tuple values whose atom names would join the same way as different map keys", () => {
+      const tuple1 = Type.tuple([Type.atom("a"), Type.atom("b")]);
+      const tuple2 = Type.tuple([Type.atom("a),atom(b")]);
+
+      assert.notEqual(Type.encodeMapKey(tuple1), Type.encodeMapKey(tuple2));
+    });
+
+    it("encodes boxed list values whose atom names would join the same way as different map keys", () => {
+      const list1 = Type.list([Type.atom("a"), Type.atom("b")]);
+      const list2 = Type.list([Type.atom("a),atom(b")]);
+
+      assert.notEqual(Type.encodeMapKey(list1), Type.encodeMapKey(list2));
+    });
+
+    it("encodes boxed 0.0 and -0.0 values as different map keys", () => {
+      assert.equal(Type.encodeMapKey(Type.float(0.0)), "float(0)");
+      assert.equal(Type.encodeMapKey(Type.float(-0.0)), "float(-0)");
     });
 
     describe("native record", () => {
@@ -1099,14 +1104,11 @@ describe("Type", () => {
   it("errorStruct()", () => {
     const result = Type.errorStruct("Aaa.Bbb", "abc");
 
-    const expected = {
-      type: "map",
-      data: {
-        "atom(__exception__)": [Type.atom("__exception__"), Type.boolean(true)],
-        "atom(__struct__)": [Type.atom("__struct__"), Type.alias("Aaa.Bbb")],
-        "atom(message)": [Type.atom("message"), Type.bitstring("abc")],
-      },
-    };
+    const expected = Type.map([
+      [Type.atom("message"), Type.bitstring("abc")],
+      [Type.atom("__struct__"), Type.alias("Aaa.Bbb")],
+      [Type.atom("__exception__"), Type.boolean(true)],
+    ]);
 
     assert.deepStrictEqual(result, expected);
   });
@@ -3138,84 +3140,140 @@ describe("Type", () => {
       );
     });
 
-    it("returns empty boxed map value", () => {
-      const expected = {type: "map", data: {}};
-
-      assert.deepStrictEqual(Type.map(), expected);
+    it("empty map", () => {
+      assert.equal(Type.mapSize(Type.map()), 0);
+      assert.deepStrictEqual(Type.mapEntries(Type.map()), []);
     });
 
-    it("returns non-empty boxed map value", () => {
-      const inputData = [
-        [Type.atom("a"), Type.integer(1)],
-        [Type.atom("b"), Type.integer(2)],
-      ];
+    it("builds a new term each time, the empty map included", () => {
+      assert.notStrictEqual(Type.map(), Type.map());
+    });
 
-      const expectedData = {
-        "atom(a)": [Type.atom("a"), Type.integer(1)],
-        "atom(b)": [Type.atom("b"), Type.integer(2)],
-      };
+    it("lists the entries in key order whatever the input order", () => {
+      const map = Type.map([
+        [Type.float(2.0), Type.atom("v1")],
+        [Type.bitstring("b"), Type.atom("v2")],
+        [Type.integer(1), Type.atom("v3")],
+        [Type.bitstring("a"), Type.atom("v4")],
+      ]);
 
-      const expected = {type: "map", data: expectedData};
-
-      assert.deepStrictEqual(Type.map(inputData), expected);
+      // Keys 1, 2.0, "a", "b". The values tell them apart without the cache a binary key
+      // fills while the map sorts it.
+      assert.deepStrictEqual(Type.mapValues(map), [
+        Type.atom("v3"),
+        Type.atom("v1"),
+        Type.atom("v4"),
+        Type.atom("v2"),
+      ]);
     });
 
     it("if the same key appears more than once, the latter (right-most) value is used and the previous values are ignored", () => {
-      const inputData = [
+      const map = Type.map([
         [Type.atom("a"), Type.integer(1)],
         [Type.atom("b"), Type.integer(2)],
         [Type.atom("a"), Type.integer(3)],
         [Type.atom("b"), Type.integer(4)],
         [Type.atom("a"), Type.integer(5)],
         [Type.atom("b"), Type.integer(6)],
-      ];
+      ]);
 
-      const expectedData = {
-        "atom(a)": [Type.atom("a"), Type.integer(5)],
-        "atom(b)": [Type.atom("b"), Type.integer(6)],
-      };
-
-      const expected = {type: "map", data: expectedData};
-
-      assert.deepStrictEqual(Type.map(inputData), expected);
+      assert.deepStrictEqual(Type.mapEntries(map), [
+        [Type.atom("a"), Type.integer(5)],
+        [Type.atom("b"), Type.integer(6)],
+      ]);
     });
 
     it("keeps keys apart whose strings would join the same way", () => {
       const key1 = Type.list([Type.bitstring("yes,sir")]);
       const key2 = Type.list([Type.bitstring("yes"), Type.bitstring("ir")]);
 
-      const inputData = [
+      const map = Type.map([
         [key1, Type.integer(1)],
         [key2, Type.integer(2)],
-      ];
+      ]);
 
-      const expectedData = {
-        "list(s7:yes,sir)": [key1, Type.integer(1)],
-        "list(s3:yes,s2:ir)": [key2, Type.integer(2)],
-      };
+      assert.equal(Type.mapSize(map), 2);
+      assert.deepStrictEqual(Type.mapGet(map, key1), Type.integer(1));
+      assert.deepStrictEqual(Type.mapGet(map, key2), Type.integer(2));
+    });
 
-      const expected = {type: "map", data: expectedData};
+    it("keeps tuple keys apart whose atom names would join the same way", () => {
+      const key1 = Type.tuple([Type.atom("a"), Type.atom("b")]);
+      const key2 = Type.tuple([Type.atom("a),atom(b")]);
 
-      assert.deepStrictEqual(Type.map(inputData), expected);
+      const map = Type.map([
+        [key1, Type.integer(1)],
+        [key2, Type.integer(2)],
+      ]);
+
+      assert.equal(Type.mapSize(map), 2);
+      assert.deepStrictEqual(Type.mapGet(map, key1), Type.integer(1));
+      assert.deepStrictEqual(Type.mapGet(map, key2), Type.integer(2));
+    });
+
+    it("keeps 0.0 and -0.0 keys apart", () => {
+      const map = Type.map([
+        [Type.float(0.0), Type.integer(1)],
+        [Type.float(-0.0), Type.integer(2)],
+      ]);
+
+      assert.equal(Type.mapSize(map), 2);
+      assert.deepStrictEqual(
+        Type.mapGet(map, Type.float(0.0)),
+        Type.integer(1),
+      );
+
+      assert.deepStrictEqual(
+        Type.mapGet(map, Type.float(-0.0)),
+        Type.integer(2),
+      );
     });
 
     it("keeps different pid keys apart", () => {
       const pid1 = Type.pid("my_node@my_host", [0, 11, 222], "server");
       const pid2 = Type.pid("my_node@my_host", [0, 11, 223], "server");
 
-      const inputData = [
+      const map = Type.map([
         [pid1, Type.integer(1)],
         [pid2, Type.integer(2)],
-      ];
+      ]);
 
-      const expectedData = {
-        "pid(server,0.11.222,my_node@my_host)": [pid1, Type.integer(1)],
-        "pid(server,0.11.223,my_node@my_host)": [pid2, Type.integer(2)],
-      };
+      assert.equal(Type.mapSize(map), 2);
+      assert.deepStrictEqual(Type.mapGet(map, pid1), Type.integer(1));
+      assert.deepStrictEqual(Type.mapGet(map, pid2), Type.integer(2));
+    });
 
-      const expected = {type: "map", data: expectedData};
+    it("keeps a proper and an improper list holding the same items apart", () => {
+      const proper = Type.list([Type.integer(1), Type.integer(2)]);
+      const improper = Type.improperList([Type.integer(1), Type.integer(2)]);
 
-      assert.deepStrictEqual(Type.map(inputData), expected);
+      const map = Type.map([
+        [proper, Type.integer(1)],
+        [improper, Type.integer(2)],
+      ]);
+
+      assert.equal(Type.mapSize(map), 2);
+      assert.deepStrictEqual(Type.mapGet(map, proper), Type.integer(1));
+      assert.deepStrictEqual(Type.mapGet(map, improper), Type.integer(2));
+    });
+
+    it("keeps every key readable past 32 keys and back", () => {
+      const keys = Array.from({length: 33}, (_, i) => Type.integer(i));
+      const big = Type.map(keys.map((key) => [key, key]));
+      const small = Type.mapDelete(big, Type.integer(32));
+
+      assert.equal(Type.mapSize(big), 33);
+      assert.equal(Type.mapSize(small), 32);
+
+      for (const key of keys) {
+        assert.deepStrictEqual(Type.mapGet(big, key), key);
+      }
+
+      for (const key of keys.slice(0, 32)) {
+        assert.deepStrictEqual(Type.mapGet(small, key), key);
+      }
+
+      assert.isFalse(Type.mapHas(small, Type.integer(32)));
     });
   });
 
@@ -3259,7 +3317,7 @@ describe("Type", () => {
     });
 
     it("returns the same map for a missing key", () => {
-      assert.equal(Type.mapDelete(abMap, Type.atom("c")), abMap);
+      assert.strictEqual(Type.mapDelete(abMap, Type.atom("c")), abMap);
     });
   });
 
@@ -3276,30 +3334,6 @@ describe("Type", () => {
           [Type.atom("b"), Type.integer(2)],
         ],
       );
-    });
-  });
-
-  describe("mapEntry()", () => {
-    it("empty map", () => {
-      assert.isUndefined(Type.mapEntry(Type.map(), Type.atom("a")));
-    });
-
-    it("existing key", () => {
-      assert.deepStrictEqual(Type.mapEntry(abMap, Type.atom("b")), [
-        Type.atom("b"),
-        Type.integer(2),
-      ]);
-    });
-
-    it("missing key", () => {
-      assert.isUndefined(Type.mapEntry(abMap, Type.atom("c")));
-    });
-
-    it("gives the stored key, not the given one", () => {
-      const map = Type.map([[Type.float(-0.0), Type.atom("a")]]);
-      const [key] = Type.mapEntry(map, Type.float(0.0));
-
-      assert.isTrue(Object.is(Type.numberValue(key), -0));
     });
   });
 
@@ -3432,11 +3466,19 @@ describe("Type", () => {
     });
 
     it("empty first map", () => {
-      assert.deepStrictEqual(Type.mapMerge(Type.map(), abMap), abMap);
+      assert.strictEqual(Type.mapMerge(Type.map(), abMap), abMap);
     });
 
     it("empty second map", () => {
-      assert.deepStrictEqual(Type.mapMerge(abMap, Type.map()), abMap);
+      assert.strictEqual(Type.mapMerge(abMap, Type.map()), abMap);
+    });
+
+    it("returns the first map when it already holds every entry", () => {
+      const map2 = Type.map([
+        [Type.atom("b"), Type.mapGet(abMap, Type.atom("b"))],
+      ]);
+
+      assert.strictEqual(Type.mapMerge(abMap, map2), abMap);
     });
 
     it("leaves both given maps unchanged", () => {
@@ -3486,6 +3528,25 @@ describe("Type", () => {
 
       assert.deepStrictEqual(abMap, before);
     });
+
+    it("leaves an old map's entries as they were after a put", () => {
+      const updated = Type.mapPut(abMap, Type.atom("a"), Type.integer(10));
+
+      assert.deepStrictEqual(
+        Type.mapGet(updated, Type.atom("a")),
+        Type.integer(10),
+      );
+      assert.deepStrictEqual(
+        Type.mapGet(abMap, Type.atom("a")),
+        Type.integer(1),
+      );
+    });
+
+    it("returns the same map when the key already holds the same value object", () => {
+      const value = Type.mapGet(abMap, Type.atom("a"));
+
+      assert.strictEqual(Type.mapPut(abMap, Type.atom("a"), value), abMap);
+    });
   });
 
   describe("mapSize()", () => {
@@ -3504,7 +3565,7 @@ describe("Type", () => {
     });
 
     it("non-empty map", () => {
-      const values = Type.mapValues(abMap).sort((a, b) =>
+      const values = Type.mapValues(abMap).toSorted((a, b) =>
         a.value < b.value ? -1 : 1,
       );
 
@@ -3841,16 +3902,11 @@ describe("Type", () => {
 
     const result = Type.struct("Aaa.Bbb", data);
 
-    const expectedData = {
-      "atom(__struct__)": [
-        Type.atom("__struct__"),
-        Type.atom("Elixir.Aaa.Bbb"),
-      ],
-      "atom(a)": [Type.atom("a"), Type.integer(1)],
-      "atom(b)": [Type.atom("b"), Type.integer(2)],
-    };
-
-    const expected = {type: "map", data: expectedData};
+    const expected = Type.map([
+      [Type.atom("b"), Type.integer(2)],
+      [Type.atom("__struct__"), Type.atom("Elixir.Aaa.Bbb")],
+      [Type.atom("a"), Type.integer(1)],
+    ]);
 
     assert.deepStrictEqual(result, expected);
   });

@@ -8030,9 +8030,11 @@ describe("Interpreter", () => {
     });
 
     describe("map", () => {
+      // The seeded atoms number __struct__ before __exception__ (see root_hooks.mjs), so the map
+      // lists them against their name order.
       const map = Type.map([
-        [Type.atom("b"), Type.integer(2)],
-        [Type.atom("a"), Type.integer(1)],
+        [Type.atom("__exception__"), Type.integer(1)],
+        [Type.atom("__struct__"), Type.integer(2)],
       ]);
 
       it("empty", () => {
@@ -8081,7 +8083,7 @@ describe("Interpreter", () => {
       it("sort_maps opt is not defined", () => {
         const result = Interpreter.inspect(map);
 
-        assert.equal(result, "%{b: 2, a: 1}");
+        assert.equal(result, "%{__struct__: 2, __exception__: 1}");
       });
 
       it("sort_maps opt is set to true", () => {
@@ -8094,7 +8096,7 @@ describe("Interpreter", () => {
 
         const result = Interpreter.inspect(map, opts);
 
-        assert.equal(result, "%{a: 1, b: 2}");
+        assert.equal(result, "%{__exception__: 1, __struct__: 2}");
       });
 
       it("sort_maps opt is set to false", () => {
@@ -8107,7 +8109,7 @@ describe("Interpreter", () => {
 
         const result = Interpreter.inspect(map, opts);
 
-        assert.equal(result, "%{b: 2, a: 1}");
+        assert.equal(result, "%{__struct__: 2, __exception__: 1}");
       });
 
       describe("structs", () => {

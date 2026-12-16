@@ -1412,6 +1412,14 @@ export function freeze(obj) {
   return Object.freeze(obj);
 }
 
+let freshAtomCount = 0;
+
+// An atom name no test has used, so AtomOrder numbers it when a test first uses it: after every
+// atom used before, whichever files ran first. Names with different prefixes sort by prefix.
+export function freshAtomName(prefix = "fresh_atom") {
+  return `${prefix}_${++freshAtomCount}`;
+}
+
 export function initComponentRegistryEntry(cid, module) {
   const entry = componentRegistryEntryFixture({module});
   ComponentRegistry.putEntry(cid, entry);

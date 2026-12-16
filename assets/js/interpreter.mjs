@@ -2864,25 +2864,19 @@ export default class Interpreter {
     // [key, value1, value2] for each key both maps have.
     const sharedEntries = [];
 
-    // The map2 keys of sharedEntries, so the second loop doesn't compare
-    // them again.
-    const sharedKeys2 = new Set();
-
-    // Keys that encode the same can still differ exactly, like -0.0 and 0.0
-    // (#1309), so they count as shared only when they are exactly equal.
+    // Map keys match exactly, so -0.0 and 0.0 are two keys.
     for (const [key1, value1] of Type.mapEntries(map1)) {
-      const entry2 = Type.mapEntry(map2, key1);
+      const value2 = Type.mapGet(map2, key1);
 
-      if (entry2 && Interpreter.#compare(key1, entry2[0], true) === 0) {
-        sharedKeys2.add(entry2[0]);
-        sharedEntries.push([key1, value1, entry2[1]]);
+      if (value2 !== undefined) {
+        sharedEntries.push([key1, value1, value2]);
       } else {
         unsharedEntries.push([key1, -1, value1]);
       }
     }
 
     for (const [key2, value2] of Type.mapEntries(map2)) {
-      if (!sharedKeys2.has(key2)) {
+      if (!Type.mapHas(map1, key2)) {
         unsharedEntries.push([key2, 1, value2]);
       }
     }

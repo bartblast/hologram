@@ -4793,6 +4793,50 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
+
+      it("decodes a map holding both 0.0 and -0.0 keys", async () => {
+        // :erlang.term_to_binary(%{0.0 => 1, -0.0 => 2})
+        const binary = Bitstring.fromBytes([
+          131, 116, 0, 0, 0, 2, 70, 128, 0, 0, 0, 0, 0, 0, 0, 97, 2, 70, 0, 0,
+          0, 0, 0, 0, 0, 0, 97, 1,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assert.equal(Type.mapSize(result), 2);
+
+        assertBoxedStrictEqual(
+          Type.mapGet(result, Type.float(0.0)),
+          Type.integer(1),
+        );
+
+        assertBoxedStrictEqual(
+          Type.mapGet(result, Type.float(-0.0)),
+          Type.integer(2),
+        );
+      });
+
+      it('decodes a map holding both {:a, :b} and {:"a),atom(b"} keys', async () => {
+        // :erlang.term_to_binary(%{{:a, :b} => 1, {:"a),atom(b"} => 2})
+        const binary = Bitstring.fromBytes([
+          131, 116, 0, 0, 0, 2, 104, 1, 119, 9, 97, 41, 44, 97, 116, 111, 109,
+          40, 98, 97, 2, 104, 2, 119, 1, 97, 119, 1, 98, 97, 1,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assert.equal(Type.mapSize(result), 2);
+
+        assertBoxedStrictEqual(
+          Type.mapGet(result, Type.tuple([Type.atom("a"), Type.atom("b")])),
+          Type.integer(1),
+        );
+
+        assertBoxedStrictEqual(
+          Type.mapGet(result, Type.tuple([Type.atom("a),atom(b")])),
+          Type.integer(2),
+        );
+      });
     });
 
     describe("floats", () => {

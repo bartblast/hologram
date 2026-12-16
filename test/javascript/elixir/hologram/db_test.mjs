@@ -2550,6 +2550,20 @@ describe("Elixir_Hologram_DB", () => {
         );
       });
 
+      it("names 0.0 and -0.0 as two names", () => {
+        assertBoxedError(
+          () =>
+            update(
+              Type.list([
+                pair(Type.float(0.0), Type.integer(1)),
+                pair(Type.float(-0.0), Type.integer(2)),
+              ]),
+            ),
+          "Hologram.MisuseError",
+          invalid("-0.0, 0.0"),
+        );
+      });
+
       it("takes the last value of a repeated name", () => {
         const title = Type.atom("title");
 

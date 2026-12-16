@@ -5,7 +5,11 @@ import ERTS from "./erts.mjs";
 import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import Interpreter from "./interpreter.mjs";
 import Serializer from "./serializer.mjs";
-import Utils from "./utils.mjs";
+
+// The import cycle type -> persistent_map -> key_order/key_hash -> type is safe because no
+// top-level code in persistent_map/ calls Type. Keep it that way: no module this file imports,
+// directly or not, may call Type.map() while loading.
+import PersistentMap from "./persistent_map/persistent_map.mjs";
 
 const TERM_TYPES = new Set([
   "anonymous_function",
@@ -186,8 +190,9 @@ export default class Type {
     );
   }
 
+  // Returns a distinct map term with the same entries.
   static cloneMap(map) {
-    return {type: "map", data: Utils.shallowCloneObject(map.data)};
+    return {type: "map", data: map.data};
   }
 
   static commandStruct(data = {}) {
@@ -320,15 +325,21 @@ export default class Type {
     return {type: "cons_pattern", head: head, tail: tail};
   }
 
+  // The string a term keys by in JS objects, Maps and Sets: two terms get the same string exactly
+  // when they are the same map key on the BEAM.
   static encodeMapKey(term) {
     switch (Type.typeOf(term)) {
       case "anonymous_function":
         return Type.#encodeAnonymousFunctionTypeMapKey(term);
 
       case "atom":
+        return Type.#encodeAtomTypeMapKey(term);
+
       case "float":
+        return Type.#encodeFloatTypeMapKey(term);
+
       case "integer":
-        return Type.#encodePrimitiveTypeMapKey(term);
+        return Type.#encodeIntegerTypeMapKey(term);
 
       case "bitstring":
         return Bitstring.encodeMapKey(term);
@@ -898,80 +909,86 @@ export default class Type {
     return result;
   }
 
+  // A later duplicate key wins. Always returns a new map term.
   static map(data = []) {
-    const hashTableWithMetadata = data.reduce((acc, [key, value]) => {
-      acc[Type.encodeMapKey(key)] = [key, value];
-      return acc;
-    }, {});
+    let persistentMap = PersistentMap.empty();
 
-    return {type: "map", data: hashTableWithMetadata};
+    for (const [key, value] of data) {
+      persistentMap = PersistentMap.put(persistentMap, key, value);
+    }
+
+    return {type: "map", data: persistentMap};
   }
 
   // Returns a new map without the key, leaving the given map unchanged.
   // A missing key returns the given map itself.
   static mapDelete(map, key) {
-    const encodedKey = Type.encodeMapKey(key);
-
-    if (!(encodedKey in map.data)) {
-      return map;
-    }
-
-    const newMap = Type.cloneMap(map);
-    delete newMap.data[encodedKey];
-
-    return newMap;
+    return Type.#wrapPersistentMap(map, PersistentMap.delete(map.data, key));
   }
 
-  // Returns the [key, value] pairs as an array, in no particular order.
-  // The pairs may be the map's own storage, so callers must not mutate them.
+  // Returns new [key, value] pairs in the map's iteration order (see PersistentMap).
   static mapEntries(map) {
-    return Object.values(map.data);
-  }
-
-  // Returns the [key, value] pair stored under the key, or undefined when the key is missing.
-  // The stored key can differ exactly from the given one, like 0.0 and -0.0 (#1309).
-  // The pair may be the map's own storage, so callers must not mutate it.
-  static mapEntry(map, key) {
-    return map.data[Type.encodeMapKey(key)];
+    return PersistentMap.entries(map.data);
   }
 
   // Returns the value under the key, or undefined when the key is missing.
   static mapGet(map, key) {
-    return map.data[Type.encodeMapKey(key)]?.[1];
+    return PersistentMap.get(map.data, key);
   }
 
   // Returns true when the map has the key.
   static mapHas(map, key) {
-    return Type.encodeMapKey(key) in map.data;
+    return PersistentMap.has(map.data, key);
   }
 
-  // Returns the keys as an array, in no particular order.
+  // Returns the keys in the map's iteration order (see PersistentMap). The array may be the
+  // map's own storage, so callers must never change it: no sort, push, reverse, splice or index
+  // write.
   static mapKeys(map) {
-    return Object.values(map.data).map(([key, _value]) => key);
+    return PersistentMap.keys(map.data);
   }
 
-  // Returns a new map with the keys of both maps, map2 winning on shared keys.
-  // Both given maps are left unchanged.
+  // Returns a map with the keys of both maps, map2 winning on shared keys. Both given maps are
+  // left unchanged. When the result holds the same entries as one of them, that map itself is
+  // returned: map1 for an empty map2 or when map1 already holds every entry of map2, map2 for an
+  // empty map1.
   static mapMerge(map1, map2) {
-    return {type: "map", data: {...map1.data, ...map2.data}};
+    if (PersistentMap.size(map2.data) === 0) {
+      return map1;
+    }
+
+    if (PersistentMap.size(map1.data) === 0) {
+      return map2;
+    }
+
+    let persistentMap = map1.data;
+
+    for (const [key, value] of PersistentMap.entries(map2.data)) {
+      persistentMap = PersistentMap.put(persistentMap, key, value);
+    }
+
+    return Type.#wrapPersistentMap(map1, persistentMap);
   }
 
   // Returns a new map with the key set to the value, leaving the given map unchanged.
+  // When the key already holds the same value object, returns the given map itself.
   static mapPut(map, key, value) {
-    const newMap = Type.cloneMap(map);
-    newMap.data[Type.encodeMapKey(key)] = [key, value];
-
-    return newMap;
+    return Type.#wrapPersistentMap(
+      map,
+      PersistentMap.put(map.data, key, value),
+    );
   }
 
   // Returns the number of keys.
   static mapSize(map) {
-    return Object.keys(map.data).length;
+    return PersistentMap.size(map.data);
   }
 
-  // Returns the values as an array, in no particular order.
+  // Returns the values in the map's iteration order (see PersistentMap). The array may be the
+  // map's own storage, so callers must never change it: no sort, push, reverse, splice or index
+  // write.
   static mapValues(map) {
-    return Object.values(map.data).map(([_key, value]) => value);
+    return PersistentMap.values(map.data);
   }
 
   static matchPattern(left, right) {
@@ -1210,6 +1227,13 @@ export default class Type {
     return "anonymous_function(" + anonymousFunction.uniq + ")";
   }
 
+  // The name carries its length, like a bitstring's text (see Bitstring.encodeMapKey()), so a name
+  // holding a comma or a parenthesis can't run into the next item of a list or tuple key: {:a, :b}
+  // and {:"a),atom(b"} are two keys.
+  static #encodeAtomTypeMapKey(term) {
+    return `a${term.value.length}:${term.value}`;
+  }
+
   // An improper list's items end with its tail, so it is labelled apart from the proper list
   // holding the same items: [1, 2 | 3] and [1, 2, 3] are two keys.
   static #encodeEnumTypeMapKey(term) {
@@ -1232,15 +1256,30 @@ export default class Type {
     return label + "(" + itemStrs.join(",") + ")";
   }
 
+  // -0.0 and 0.0 are two keys on the BEAM, but both print as "0".
+  static #encodeFloatTypeMapKey(term) {
+    return `float(${Object.is(term.value, -0) ? "-0" : term.value})`;
+  }
+
   // The node goes last, so whatever characters it holds can't shift the origin or the segments.
   static #encodeIdentifierTypeMapKey(term) {
     return `${term.type}(${term.origin},${term.segments.join(".")},${term.node})`;
   }
 
+  static #encodeIntegerTypeMapKey(term) {
+    return `integer(${term})`;
+  }
+
+  // Two equal maps iterate in the same order today, as a flat map is sorted by KeyOrder and a
+  // trie's layout depends only on its keys. Sorting the encoded entries keeps the result right
+  // should that order ever depend on how the map was built.
   static #encodeMapTypeMapKey(map) {
-    const itemsStr = Object.keys(map.data)
+    const itemsStr = Type.mapEntries(map)
+      .map(
+        ([key, value]) =>
+          Type.encodeMapKey(key) + ":" + Type.encodeMapKey(value),
+      )
       .sort()
-      .map((key) => key + ":" + Type.encodeMapKey(map.data[key][1]))
       .join(",");
 
     return "map(" + itemsStr + ")";
@@ -1263,14 +1302,6 @@ export default class Type {
       .join(",");
 
     return "native_record(" + definitionStr + "," + valuesStr + ")";
-  }
-
-  static #encodePrimitiveTypeMapKey(term) {
-    if (Type.isInteger(term)) {
-      return `integer(${term})`;
-    }
-
-    return `${term.type}(${term.value})`;
   }
 
   static #encodeReferenceTypeMapKey(term) {
@@ -1306,5 +1337,12 @@ export default class Type {
 
   static #isInt32(integer) {
     return typeof integer === "number" && (integer | 0) === integer;
+  }
+
+  // The given map itself when the persistent map came back unchanged, otherwise a new map term.
+  static #wrapPersistentMap(map, persistentMap) {
+    return persistentMap === map.data
+      ? map
+      : {type: "map", data: persistentMap};
   }
 }
