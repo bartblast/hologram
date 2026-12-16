@@ -264,6 +264,10 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeTest do
       assert :unicode.characters_to_list("全息图") == [?全, ?息, ?图]
     end
 
+    test "keeps a leading byte order mark" do
+      assert :unicode.characters_to_list(<<0xEF, 0xBB, 0xBF, "a">>) == [65_279, ?a]
+    end
+
     test "converts list of codepoints to list of codepoints" do
       input = [?a, ?b, ?c]
 

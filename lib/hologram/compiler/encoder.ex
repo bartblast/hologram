@@ -65,29 +65,45 @@ defmodule Hologram.Compiler.Encoder do
 
       iex> encode_as_class_name(:erlang)
       "Erlang"
-      
+
       iex> encode_as_class_name(:aaa_bbb)
-      "Erlang_Aaa_Bbb"      
+      "Erlang_Aaa_Bbb"
+
+      iex> encode_as_class_name(:"my-mod")
+      "Erlang$my$2d$mod"
   """
+  # Gives every module a distinct name that is a valid JS identifier, the same one the client
+  # computes. Interpreter.moduleJsName() in assets/js/interpreter.mjs must stay in step with it.
   @spec encode_as_class_name(module | atom) :: String.t()
   def encode_as_class_name(alias_atom)
 
   def encode_as_class_name(:erlang), do: "Erlang"
 
   def encode_as_class_name(alias_atom) do
-    module_segments =
-      alias_atom
-      |> to_string()
-      |> String.split([".", "_"])
+    name = Atom.to_string(alias_atom)
 
-    class_segments =
-      if hd(module_segments) == "Elixir" do
-        module_segments
-      else
-        ["Erlang" | module_segments]
-      end
+    case name do
+      "Elixir." <> rest ->
+        segments = String.split(rest, ".")
 
-    Enum.map_join(class_segments, "_", &:string.titlecase/1)
+        if Enum.all?(segments, &simple_elixir_segment?/1) do
+          "Elixir_" <> Enum.join(segments, "_")
+        else
+          "Elixir$" <> escape_module_name(rest)
+        end
+
+      <<first, _rest::binary>> when first in ?a..?z ->
+        segments = String.split(name, "_")
+
+        if Enum.all?(segments, &simple_erlang_segment?/1) do
+          "Erlang_" <> Enum.map_join(segments, "_", &capitalize_ascii/1)
+        else
+          "Erlang$" <> escape_module_name(name)
+        end
+
+      _name ->
+        "Erlang$" <> escape_module_name(name)
+    end
   end
 
   @doc """
@@ -171,11 +187,13 @@ defmodule Hologram.Compiler.Encoder do
     clause_context = %{context | arity: arity, async?: async?, copy?: async?, function: function}
     sets_context = %{clause_context | literal_sets?: true}
 
+    module_name_js = encode_as_string(module_name, true)
+
     try do
       clauses_js = encode_as_array(clauses, sets_context)
 
       function_js =
-        ~s/Interpreter.defineElixirFunction("#{module_name}", "#{function}", #{arity}, "#{visibility}", #{clauses_js});/
+        ~s/Interpreter.defineElixirFunction(#{module_name_js}, "#{function}", #{arity}, "#{visibility}", #{clauses_js});/
 
       plain_js = declare_literal_sets(function_js, clause_context)
 
@@ -188,7 +206,7 @@ defmodule Hologram.Compiler.Encoder do
           declare_literal_sets(
             function_js <>
               "\n" <>
-              ~s/Interpreter.defineElixirFunctionCopy("#{module_name}", "#{function}", #{arity}, "#{visibility}", #{copy_clauses_js});/,
+              ~s/Interpreter.defineElixirFunctionCopy(#{module_name_js}, "#{function}", #{arity}, "#{visibility}", #{copy_clauses_js});/,
             clause_context
           )
         end
@@ -231,7 +249,7 @@ defmodule Hologram.Compiler.Encoder do
     with_literal_sets(%{context | async?: false}, fn sets_context ->
       heads_js = encode_as_array(clauses, sets_context, &encode_clause_head/2)
 
-      ~s/Interpreter.defineFunctionClauseHeads("#{module_name}", "#{function}", #{arity}, "#{visibility}", #{heads_js});/
+      ~s/Interpreter.defineFunctionClauseHeads(#{encode_as_string(module_name, true)}, "#{function}", #{arity}, "#{visibility}", #{heads_js});/
     end)
   end
 
@@ -257,7 +275,7 @@ defmodule Hologram.Compiler.Encoder do
       js_code ->
         normalized_js_code = StringUtils.normalize_newlines(js_code)
 
-        ~s/Interpreter.defineAsyncErlangFunction("#{module}", "#{function}", #{arity}, #{normalized_js_code});/
+        ~s/Interpreter.defineAsyncErlangFunction(#{encode_as_string(module, true)}, "#{function}", #{arity}, #{normalized_js_code});/
     end
   end
 
@@ -282,9 +300,9 @@ defmodule Hologram.Compiler.Encoder do
     if js_code do
       normalized_js_code = StringUtils.normalize_newlines(js_code)
 
-      ~s/Interpreter.defineErlangFunction("#{module}", "#{function}", #{arity}, #{normalized_js_code});/
+      ~s/Interpreter.defineErlangFunction(#{encode_as_string(module, true)}, "#{function}", #{arity}, #{normalized_js_code});/
     else
-      ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "#{function}", #{arity});/
+      ~s/Interpreter.defineNotImplementedErlangFunction(#{encode_as_string(module, true)}, "#{function}", #{arity});/
     end
   end
 
@@ -868,7 +886,7 @@ defmodule Hologram.Compiler.Encoder do
         |> Enum.map(fn module -> {module, encode_module_metadata(module, module_metadata)} end)
         |> Enum.reject(fn {_module, metadata} -> metadata == "{}" end)
         |> Enum.map_join(", ", fn {module, metadata} ->
-          ~s/"#{Reflection.module_name(module)}": #{metadata}/
+          "#{encode_as_string(Reflection.module_name(module), true)}: #{metadata}"
         end)
       else
         ""
@@ -1002,6 +1020,11 @@ defmodule Hologram.Compiler.Encoder do
 
     [id, creation]
   end
+
+  defp capitalize_ascii(<<first, rest::binary>>) when first in ?a..?z,
+    do: <<first - 32, rest::binary>>
+
+  defp capitalize_ascii(segment), do: segment
 
   # The operands on the left side of a blamed and/or chain, each paired with its IR, in front of
   # the given ones. The walk follows the blame tree and takes the IR along with it, so it stops
@@ -1580,6 +1603,19 @@ defmodule Hologram.Compiler.Encoder do
     escape_matches(str, index + 1, rest, [escaped, run | acc])
   end
 
+  # Keeps ASCII letters, digits and underscores, and writes every other code point as its
+  # lowercase hex number between two dollar signs.
+  defp escape_module_name(name) do
+    for <<code_point::utf8 <- name>>, into: "" do
+      if code_point in ?a..?z or code_point in ?A..?Z or code_point in ?0..?9 or code_point == ?_ do
+        <<code_point>>
+      else
+        hex = Integer.to_string(code_point, 16)
+        "$" <> String.downcase(hex) <> "$"
+      end
+    end
+  end
+
   # Copies the stretches between the chars that have to be escaped rather than rebuilding the
   # text character by character: one native scan, and each stretch is a sub-binary that is never
   # copied until the result is assembled. Linear in the length of the text, where growing the
@@ -1758,6 +1794,22 @@ defmodule Hologram.Compiler.Encoder do
 
   defp short_circuit_operator(:andalso), do: " && "
   defp short_circuit_operator(:orelse), do: " || "
+
+  # A segment of [A-Z][A-Za-z0-9]*.
+  defp simple_elixir_segment?(<<first, rest::binary>>) when first in ?A..?Z do
+    for(<<char <- rest>>, do: char in ?a..?z or char in ?A..?Z or char in ?0..?9)
+    |> Enum.all?()
+  end
+
+  defp simple_elixir_segment?(_segment), do: false
+
+  # A segment of [a-z0-9]+.
+  defp simple_erlang_segment?(""), do: false
+
+  defp simple_erlang_segment?(segment) do
+    for(<<char <- segment>>, do: char in ?a..?z or char in ?0..?9)
+    |> Enum.all?()
+  end
 
   # Splits the node atom at the start of a PID, port or reference body in the external term
   # format into the node name and what follows it. term_to_binary/2 with minor_version: 2 writes

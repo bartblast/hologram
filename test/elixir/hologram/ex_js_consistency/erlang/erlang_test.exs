@@ -45,6 +45,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :*, [1, :a]}
     end
 
+    test "raises ArithmeticError if the float result overflows" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: 1.0e308 * 10.0",
+                   {:erlang, :*, [1.0e308, 10.0]}
+    end
+
+    test "raises ArithmeticError if the integer operand is too big for a float" do
+      big = Integer.pow(2, 1100)
+
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: #{big} * 1.0",
+                   {:erlang, :*, [big, 1.0]}
+    end
+
+    test "raises ArithmeticError if the integer operand is too big for a float and the other is 0.0" do
+      big = Integer.pow(2, 1100)
+
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: #{big} * 0.0",
+                   {:erlang, :*, [big, 0.0]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:a)
 
@@ -132,6 +154,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: 1 + :a",
                    {:erlang, :+, [1, :a]}
+    end
+
+    test "raises ArithmeticError if the float result overflows" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: 1.0e308 + 1.0e308",
+                   {:erlang, :+, [1.0e308, 1.0e308]}
+    end
+
+    test "raises ArithmeticError if the integer operand is too big for a float" do
+      big = Integer.pow(2, 1100)
+
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: #{big} + 0.0",
+                   {:erlang, :+, [big, 0.0]}
     end
 
     test "error frame carries args and error_info" do
@@ -280,6 +316,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :-, [1, :a]}
     end
 
+    test "raises ArithmeticError if the float result overflows" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: -1.0e308 - 1.0e308",
+                   {:erlang, :-, [-1.0e308, 1.0e308]}
+    end
+
+    test "raises ArithmeticError if the integer operand is too big for a float" do
+      big = Integer.pow(2, 1100)
+
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: 1.0 - #{big}",
+                   {:erlang, :-, [1.0, big]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:a)
 
@@ -382,6 +432,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: 1 / 0",
                    {:erlang, :/, [1, 0]}
+    end
+
+    test "raises ArithmeticError if the float result overflows" do
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: 1.0e308 / 1.0e-10",
+                   {:erlang, :/, [1.0e308, 1.0e-10]}
+    end
+
+    test "raises ArithmeticError if the dividend is too big for a float" do
+      big = Integer.pow(2, 1100)
+
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: #{big} / 1",
+                   {:erlang, :/, [big, 1]}
+    end
+
+    test "raises ArithmeticError if the divisor is too big for a float" do
+      big = Integer.pow(2, 1100)
+
+      assert_error ArithmeticError,
+                   "bad argument in arithmetic expression: 1 / #{big}",
+                   {:erlang, :/, [1, big]}
     end
 
     test "error frame carries args and error_info" do
@@ -867,6 +939,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang."=/="(1.0, 1.0) == false
     end
 
+    test "negative zero float == positive zero float" do
+      left = wrap_term(-0.0)
+      right = wrap_term(+0.0)
+
+      assert :erlang."=/="(left, right) == true
+    end
+
     test "float == integer" do
       assert :erlang."=/="(1.0, 1) == true
     end
@@ -995,6 +1074,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "float == float" do
       assert :erlang."=:="(1.0, 1.0) == true
+    end
+
+    test "negative zero float == positive zero float" do
+      left = wrap_term(-0.0)
+      right = wrap_term(+0.0)
+
+      assert :erlang."=:="(left, right) == false
     end
 
     test "float == integer" do
@@ -1336,6 +1422,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "float == float" do
       assert :erlang.==(1.0, 1.0) == true
+    end
+
+    test "negative zero float == positive zero float" do
+      left = wrap_term(-0.0)
+      right = wrap_term(+0.0)
+
+      assert :erlang.==(left, right) == true
     end
 
     test "float == integer" do
@@ -2425,6 +2518,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert to_string(result) == random_str
     end
 
+    test "keeps a leading byte order mark" do
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      result = :erlang.binary_to_atom(<<0xEF, 0xBB, 0xBF, "a">>, :utf8)
+
+      assert Atom.to_charlist(result) == [65_279, ?a]
+    end
+
     test "raises ArgumentError if the first argument is a non-binary bitstring" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a binary"),
@@ -2630,6 +2730,29 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a textual representation of a float"),
                    {:erlang, :binary_to_float, ["0x1.fp2"]}
+    end
+
+    test "positive text above the max float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :binary_to_float, ["1.0e400"]}
+    end
+
+    test "negative text above the max float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :binary_to_float, ["-1.0e400"]}
+    end
+
+    test "float that rounds past the max float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :binary_to_float, ["1.7976931348623159e308"]}
+    end
+
+    # Boundary check, passes without the overflow fix: the text just below overflow gives the max float.
+    test "float that rounds to the max float" do
+      assert :erlang.binary_to_float("1.7976931348623158e308") == 1.797_693_134_862_315_7e308
     end
 
     test "error frame carries args and error_info" do
@@ -2946,6 +3069,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       binary = :erlang.term_to_binary(:test)
 
       assert :erlang.binary_to_term(binary) == :test
+    end
+
+    test "keeps a leading byte order mark in a UTF-8 atom" do
+      # SMALL_ATOM_UTF8_EXT (tag 119) with the name <<0xEF, 0xBB, 0xBF, "a">>
+      binary = <<131, 119, 4, 0xEF, 0xBB, 0xBF, ?a>>
+
+      result = :erlang.binary_to_term(binary)
+
+      assert Atom.to_charlist(result) == [65_279, ?a]
     end
 
     test "decodes atom (ATOM_EXT)" do
@@ -4913,6 +5045,31 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :float, [:abc]}
     end
 
+    test "raises ArgumentError if a positive integer is too big for a float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:erlang, :float, [Integer.pow(2, 1100)]}
+    end
+
+    test "raises ArgumentError if a negative integer is too big for a float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:erlang, :float, [-Integer.pow(2, 1100)]}
+    end
+
+    test "raises ArgumentError if the integer rounds up past the max float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a number"),
+                   {:erlang, :float, [Integer.pow(2, 1024) - Integer.pow(2, 970)]}
+    end
+
+    # Boundary check, passes without the overflow fix.
+    test "returns the max float if the integer rounds down to it" do
+      integer = Integer.pow(2, 1024) - Integer.pow(2, 970) - 1
+
+      assert :erlang.float(integer) == 1.797_693_134_862_315_7e308
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:abc)
 
@@ -6741,6 +6898,29 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a textual representation of a float"),
                    {:erlang, :list_to_float, [[48, 120, 49, 46, 102, 112, 50]]}
+    end
+
+    test "positive text above the max float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [~c"1.0e400"]}
+    end
+
+    test "negative text above the max float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [~c"-1.0e400"]}
+    end
+
+    test "float that rounds past the max float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [~c"1.7976931348623159e308"]}
+    end
+
+    # Boundary check, passes without the overflow fix: the text just below overflow gives the max float.
+    test "float that rounds to the max float" do
+      assert :erlang.list_to_float(~c"1.7976931348623158e308") == 1.797_693_134_862_315_7e308
     end
 
     test "error frame carries args and error_info" do

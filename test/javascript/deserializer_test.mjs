@@ -181,6 +181,18 @@ describe("Deserializer", () => {
             testNestedDeserialization(term);
           });
         });
+
+        describe("negative zero", () => {
+          const term = Type.float(-0);
+
+          it("top-level", () => {
+            testTopLevelDeserialization(term);
+          });
+
+          it("nested", () => {
+            testNestedDeserialization(term);
+          });
+        });
       });
 
       describe("function", () => {
@@ -867,6 +879,12 @@ describe("Deserializer", () => {
           deserialize(serialized),
           Type.port("nonode@nohost", [11, 0]),
         );
+      });
+
+      it("float, negative zero", () => {
+        const serialized = '[4,"f-0.0"]';
+
+        assert.deepStrictEqual(deserialize(serialized), Type.float(-0));
       });
 
       it("improper list", () => {

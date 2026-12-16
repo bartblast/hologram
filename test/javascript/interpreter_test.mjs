@@ -723,6 +723,37 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("skips an element that doesn't match its pattern", async () => {
+      // for <<1::8, y::8 <- <<1, 5, 2, 6, 1, 7>>>>, do: y
+
+      const generator = {
+        type: "bitstring_generator",
+        match: Type.bitstringPattern([
+          Type.bitstringSegment(Type.integer(1), {
+            type: "integer",
+            size: Type.integer(8),
+          }),
+          Type.bitstringSegment(Type.variablePattern("y"), {
+            type: "integer",
+            size: Type.integer(8),
+          }),
+        ]),
+        body: async (_context) => Bitstring.fromBytes([1, 5, 2, 6, 1, 7]),
+      };
+
+      const result = await Interpreter.asyncComprehension(
+        [generator],
+        Type.list(),
+        false,
+        async (context) => context.vars.y,
+        context,
+      );
+
+      const expected = Type.list([Type.integer(5), Type.integer(7)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     it("awaits filters", async () => {
       const generator = {
         type: "generator",
@@ -3975,23 +4006,141 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(result, expected);
       });
 
-      it("stops iterating at the first non-matching prefix", () => {
-        // for <<1::8, x::8 <- <<1, 2, 3, 4>>>>, do: x
+      it("skips an element that doesn't match its pattern", () => {
+        // for <<1::8, y::8 <- <<1, 5, 2, 6, 1, 7>>>>, do: y
 
         const generator = {
           type: "bitstring_generator",
           match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.integer(1), {type: "integer"}),
+            Type.bitstringSegment(Type.integer(1), {
+              type: "integer",
+              size: Type.integer(8),
+            }),
+            Type.bitstringSegment(Type.variablePattern("y"), {
+              type: "integer",
+              size: Type.integer(8),
+            }),
+          ]),
+          body: (_context) => Bitstring.fromBytes([1, 5, 2, 6, 1, 7]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          false,
+          (context) => context.vars.y,
+          context,
+        );
+
+        const expected = Type.list([Type.integer(5), Type.integer(7)]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("skips an element by a string literal's byte width", () => {
+        // for <<"ab", x::8 <- "abXcdYabZ">>, do: x
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.string("ab"), {type: "binary"}),
             Type.bitstringSegment(Type.variablePattern("x"), {
               type: "integer",
+              size: Type.integer(8),
+            }),
+          ]),
+          body: (_context) => Type.bitstring("abXcdYabZ"),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          false,
+          (context) => context.vars.x,
+          context,
+        );
+
+        const expected = Type.list([Type.integer(88), Type.integer(90)]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("skips a utf8 string literal by its code points", () => {
+        // for <<"é"::utf8, x::8 <- <<"é", 1, ?a, 2, "é", 3>>>>, do: x
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.string("é"), {type: "utf8"}),
+            Type.bitstringSegment(Type.variablePattern("x"), {
+              type: "integer",
+              size: Type.integer(8),
+            }),
+          ]),
+          body: (_context) =>
+            Bitstring.fromBytes([0xc3, 0xa9, 1, 97, 2, 0xc3, 0xa9, 3]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          false,
+          (context) => context.vars.x,
+          context,
+        );
+
+        const expected = Type.list([Type.integer(1), Type.integer(3)]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("skips an element by a utf8 segment's code point width", () => {
+        // for <<?a::utf8, x::8 <- <<?a, 1, 0xC3, 0xA9, 2, ?a, 3>>>>, do: x
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.integer(97), {type: "utf8"}),
+            Type.bitstringSegment(Type.variablePattern("x"), {
+              type: "integer",
+              size: Type.integer(8),
+            }),
+          ]),
+          body: (_context) =>
+            Bitstring.fromBytes([97, 1, 0xc3, 0xa9, 2, 97, 3]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          false,
+          (context) => context.vars.x,
+          context,
+        );
+
+        const expected = Type.list([Type.integer(1), Type.integer(3)]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("skips a float segment by its default size", () => {
+        // for <<1.0::float, x::8 <- <<2.0::float, 1, 1.0::float, 2>>>>, do: x
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.float(1.0), {type: "float"}),
+            Type.bitstringSegment(Type.variablePattern("x"), {
+              type: "integer",
+              size: Type.integer(8),
             }),
           ]),
           body: (_context) =>
             Type.bitstring([
+              Type.bitstringSegment(Type.float(2.0), {type: "float"}),
               Type.bitstringSegment(Type.integer(1), {type: "integer"}),
+              Type.bitstringSegment(Type.float(1.0), {type: "float"}),
               Type.bitstringSegment(Type.integer(2), {type: "integer"}),
-              Type.bitstringSegment(Type.integer(3), {type: "integer"}),
-              Type.bitstringSegment(Type.integer(4), {type: "integer"}),
             ]),
         };
 
@@ -4004,6 +4153,150 @@ describe("Interpreter", () => {
         );
 
         const expected = Type.list([Type.integer(2)]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("skips an element whose pinned value doesn't match", () => {
+        // a = 1
+        // for <<^a::8, y::8 <- <<1, 5, 2, 6, 1, 7>>>>, do: y
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.integer(1), {
+              type: "integer",
+              size: Type.integer(8),
+            }),
+            Type.bitstringSegment(Type.variablePattern("y"), {
+              type: "integer",
+              size: Type.integer(8),
+            }),
+          ]),
+          body: (_context) => Bitstring.fromBytes([1, 5, 2, 6, 1, 7]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          false,
+          (context) => context.vars.y,
+          context,
+        );
+
+        const expected = Type.list([Type.integer(5), Type.integer(7)]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("skips an element whose pinned size doesn't fit", () => {
+        // s = 1
+        // for <<x::binary-size(^s), 0 <- <<?a, 0, ?b, 1, ?c, 0>>>>, do: x
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.variablePattern("x"), {
+              type: "binary",
+              size: Type.integer(1),
+            }),
+            Type.bitstringSegment(Type.integer(0), {type: "integer"}),
+          ]),
+          body: (_context) => Bitstring.fromBytes([97, 0, 98, 1, 99, 0]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          false,
+          (context) => context.vars.x,
+          context,
+        );
+
+        const expected = Type.list([Type.bitstring("a"), Type.bitstring("c")]);
+
+        assertBoxedStrictEqual(result, expected);
+      });
+
+      it("stops at an element whose pinned float size is negative", () => {
+        // s = -1
+        // for <<x::float-size(^s) <- <<1, 2, 3, 4>>>>, do: x
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.variablePattern("x"), {
+              type: "float",
+              size: Type.integer(-1),
+            }),
+          ]),
+          body: (_context) => Bitstring.fromBytes([1, 2, 3, 4]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          false,
+          (context) => context.vars.x,
+          context,
+        );
+
+        assert.deepStrictEqual(result, Type.list());
+      });
+
+      it("stops when the bits left are too few to skip", () => {
+        // for <<1::8, y::8 <- <<1, 5, 2, 6, 1, 7, 2>>>>, do: y
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.integer(1), {
+              type: "integer",
+              size: Type.integer(8),
+            }),
+            Type.bitstringSegment(Type.variablePattern("y"), {
+              type: "integer",
+              size: Type.integer(8),
+            }),
+          ]),
+          body: (_context) => Bitstring.fromBytes([1, 5, 2, 6, 1, 7, 2]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          false,
+          (context) => context.vars.y,
+          context,
+        );
+
+        const expected = Type.list([Type.integer(5), Type.integer(7)]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("stops at an element that can't be skipped", () => {
+        // for <<x::utf8, 0 <- <<?a, 0, ?b, 1, ?c, 0, 0xFF, 0, ?d, 0>>>>, do: x
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.variablePattern("x"), {type: "utf8"}),
+            Type.bitstringSegment(Type.integer(0), {type: "integer"}),
+          ]),
+          body: (_context) =>
+            Bitstring.fromBytes([97, 0, 98, 1, 99, 0, 0xff, 0, 100, 0]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          false,
+          (context) => context.vars.x,
+          context,
+        );
+
+        const expected = Type.list([Type.integer(97), Type.integer(99)]);
 
         assert.deepStrictEqual(result, expected);
       });
@@ -4943,6 +5236,82 @@ describe("Interpreter", () => {
       );
 
       assert.deepStrictEqual(result, Type.integer(6));
+    });
+
+    it("skips an element that doesn't match its pattern", () => {
+      // for <<1::8, y::8 <- <<1, 5, 2, 6, 1, 7>>>>, reduce: [] do
+      //   acc -> [y | acc]
+      // end
+
+      const generator = {
+        type: "bitstring_generator",
+        match: Type.bitstringPattern([
+          Type.bitstringSegment(Type.integer(1), {
+            type: "integer",
+            size: Type.integer(8),
+          }),
+          Type.bitstringSegment(Type.variablePattern("y"), {
+            type: "integer",
+            size: Type.integer(8),
+          }),
+        ]),
+        body: (_context) => Bitstring.fromBytes([1, 5, 2, 6, 1, 7]),
+      };
+
+      const clause = {
+        match: Type.variablePattern("acc"),
+        guards: [],
+        body: (context) =>
+          Interpreter.consOperator(context.vars.y, context.vars.acc),
+      };
+
+      const result = Interpreter.comprehensionReduce(
+        [generator],
+        Type.list(),
+        [clause],
+        context,
+      );
+
+      const expected = Type.list([Type.integer(7), Type.integer(5)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("skips an element whose pinned size doesn't fit", () => {
+      // s = 1
+      // for <<x::binary-size(^s), 0 <- <<?a, 0, ?b, 1, ?c, 0>>>>, reduce: [] do
+      //   acc -> [x | acc]
+      // end
+
+      const generator = {
+        type: "bitstring_generator",
+        match: Type.bitstringPattern([
+          Type.bitstringSegment(Type.variablePattern("x"), {
+            type: "binary",
+            size: Type.integer(1),
+          }),
+          Type.bitstringSegment(Type.integer(0), {type: "integer"}),
+        ]),
+        body: (_context) => Bitstring.fromBytes([97, 0, 98, 1, 99, 0]),
+      };
+
+      const clause = {
+        match: Type.variablePattern("acc"),
+        guards: [],
+        body: (context) =>
+          Interpreter.consOperator(context.vars.x, context.vars.acc),
+      };
+
+      const result = Interpreter.comprehensionReduce(
+        [generator],
+        Type.list(),
+        [clause],
+        context,
+      );
+
+      const expected = Type.list([Type.bitstring("c"), Type.bitstring("a")]);
+
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("accumulates over multiple enumerable generators", () => {
@@ -7406,23 +7775,6 @@ describe("Interpreter", () => {
     });
   });
 
-  describe("inspectModuleJsName()", () => {
-    it("inspects Elixir module name", () => {
-      const result = Interpreter.inspectModuleJsName("Elixir_Aaa_Bbb_Ccc");
-      assert.deepStrictEqual(result, "Aaa.Bbb.Ccc");
-    });
-
-    it("inspects 'Erlang' module name", () => {
-      const result = Interpreter.inspectModuleJsName("Erlang");
-      assert.deepStrictEqual(result, ":erlang");
-    });
-
-    it("inspects Erlang standard lib module name", () => {
-      const result = Interpreter.inspectModuleJsName("Erlang_Uri_String");
-      assert.deepStrictEqual(result, ":uri_string");
-    });
-  });
-
   describe("isEqual()", () => {
     // non-number == non-number
     it("returns true for a boxed non-number equal to another boxed non-number", () => {
@@ -7503,6 +7855,15 @@ describe("Interpreter", () => {
       const result = Interpreter.isEqual(left, right);
 
       assert.isFalse(result);
+    });
+
+    // -0.0 == 0.0
+    it("returns true for a boxed negative zero float compared to a boxed positive zero float", () => {
+      const left = Type.float(-0.0);
+      const right = Type.float(0.0);
+      const result = Interpreter.isEqual(left, right);
+
+      assert.isTrue(result);
     });
 
     // float == integer
@@ -7746,6 +8107,15 @@ describe("Interpreter", () => {
 
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
         });
+
+        it("lone byte order mark read as text", () => {
+          const left = Bitstring.fromBytes([0xef, 0xbb, 0xbf]);
+          Bitstring.toText(left);
+
+          const right = Type.bitstring("");
+
+          assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+        });
       });
 
       describe("not equal - different content", () => {
@@ -7787,6 +8157,15 @@ describe("Interpreter", () => {
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
         });
 
+        it("leading byte order mark read as text", () => {
+          const left = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 0x61]);
+          Bitstring.toText(left);
+
+          const right = Type.bitstring("a");
+
+          assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+        });
+
         it("leftover bits count is different", () => {
           const left = Bitstring.fromBytes([97, 98, 99]);
           left.leftoverBitCount = 2;
@@ -7812,6 +8191,18 @@ describe("Interpreter", () => {
         const float2 = Type.float(2.34);
 
         assert.isFalse(isStrictlyEqual(float1, float2));
+      });
+
+      it("negative zero vs positive zero", () => {
+        assert.isFalse(isStrictlyEqual(Type.float(-0.0), Type.float(0.0)));
+      });
+
+      it("positive zero vs negative zero", () => {
+        assert.isFalse(isStrictlyEqual(Type.float(0.0), Type.float(-0.0)));
+      });
+
+      it("negative zero vs negative zero", () => {
+        assert.isTrue(isStrictlyEqual(Type.float(-0.0), Type.float(-0.0)));
       });
     });
 
@@ -8148,6 +8539,13 @@ describe("Interpreter", () => {
       it("not equal", () => {
         const tuple1 = Type.tuple([Type.integer(1), Type.float(2.34)]);
         const tuple2 = Type.tuple([Type.integer(1), Type.float(3.45)]);
+
+        assert.isFalse(isStrictlyEqual(tuple1, tuple2));
+      });
+
+      it("negative zero float item vs positive zero float item", () => {
+        const tuple1 = Type.tuple([Type.float(-0.0)]);
+        const tuple2 = Type.tuple([Type.float(0.0)]);
 
         assert.isFalse(isStrictlyEqual(tuple1, tuple2));
       });
@@ -8735,6 +9133,58 @@ describe("Interpreter", () => {
         });
       });
 
+      const repeatedVarPattern = Type.tuple([
+        Type.variablePattern("x"),
+        Type.bitstringPattern([
+          Type.bitstringSegment(Type.variablePattern("x"), {type: "float"}),
+        ]),
+      ]);
+
+      const buildRepeatedVarTerm = (first, second) =>
+        Type.tuple([
+          Type.float(first),
+          Type.bitstring([
+            Type.bitstringSegment(Type.float(second), {type: "float"}),
+          ]),
+        ]);
+
+      // {x, <<x::float>>}, matched against {1.0, <<1.0::float>>} without raising
+      it("variable repeated in a segment, same value", () => {
+        const term = buildRepeatedVarTerm(1.0, 1.0);
+        const result = Interpreter.matchOperator(
+          term,
+          repeatedVarPattern,
+          context,
+          false,
+        );
+
+        assertBoxedStrictEqual(result, term);
+      });
+
+      // {x, <<x::float>>}, matched against {1.0, <<2.0::float>>} without raising
+      it("variable repeated in a segment, different value", () => {
+        const result = Interpreter.matchOperator(
+          buildRepeatedVarTerm(1.0, 2.0),
+          repeatedVarPattern,
+          context,
+          false,
+        );
+
+        assert.isFalse(result);
+      });
+
+      // {x, <<x::float>>}, matched against {0.0, <<-0.0::float>>} without raising
+      it("variable repeated in a segment, float zeros of different signs", () => {
+        const result = Interpreter.matchOperator(
+          buildRepeatedVarTerm(0.0, -0.0),
+          repeatedVarPattern,
+          context,
+          false,
+        );
+
+        assert.isFalse(result);
+      });
+
       // <<3, y::integer>> = <<1, 2>>
       it("first segment in left multi-segment bitstring doesn't match", () => {
         assertBoxedError(
@@ -8822,6 +9272,31 @@ describe("Interpreter", () => {
       });
 
       // <<"ab"::binary-size(2), rest::binary>> = "abc"
+      // s = -1
+      // <<x::size(^s), rest::bits>> = <<1, 2>>
+      it("segment with a negative size doesn't match", () => {
+        const myBitstring = Bitstring.fromBytes([1, 2]);
+
+        assertBoxedError(
+          () =>
+            Interpreter.matchOperator(
+              myBitstring,
+              Type.bitstringPattern([
+                Type.bitstringSegment(Type.variablePattern("x"), {
+                  type: "integer",
+                  size: Type.integer(-1),
+                }),
+                Type.bitstringSegment(Type.variablePattern("rest"), {
+                  type: "bitstring",
+                }),
+              ]),
+              context,
+            ),
+          "MatchError",
+          buildMatchErrorMsg(myBitstring),
+        );
+      });
+
       it("sized binary segment takes its size in bytes", () => {
         const myBitstring = Type.bitstring("abc");
 
@@ -9503,6 +9978,24 @@ describe("Interpreter", () => {
           Interpreter.updateVarsToMatchedValues(context);
 
           assert.deepStrictEqual(context.vars.x, Type.integer(97));
+        });
+
+        // <<"a", x::utf8>> = <<"a", 0xEF, 0xBB, 0xBF>>
+        it("byte order mark after a byte", () => {
+          const context = contextFixture();
+
+          Interpreter.matchOperator(
+            Bitstring.fromBytes([0x61, 0xef, 0xbb, 0xbf]),
+            Type.bitstringPattern([
+              Type.bitstringSegment(Type.string("a"), {type: "utf8"}),
+              Type.bitstringSegment(Type.variablePattern("x"), {type: "utf8"}),
+            ]),
+            context,
+          );
+
+          Interpreter.updateVarsToMatchedValues(context);
+
+          assert.deepStrictEqual(context.vars.x, Type.integer(65279));
         });
 
         // <<?z::utf8, rest::binary>> = "abc"
@@ -10714,6 +11207,42 @@ describe("Interpreter", () => {
     //     });
     //   });
     // });
+
+    describe("float zero", () => {
+      // -0.0 = -0.0
+      it("left negative zero float == right negative zero float", () => {
+        const result = Interpreter.matchOperator(
+          Type.float(-0.0),
+          Type.float(-0.0),
+          context,
+        );
+
+        assertBoxedStrictEqual(result, Type.float(-0.0));
+        assert.deepStrictEqual(context.vars, varsWithEmptyMatchedValues);
+      });
+
+      // -0.0 = 0.0
+      it("left negative zero float != right positive zero float", () => {
+        const myFloat = Type.float(0.0);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(myFloat, Type.float(-0.0), context),
+          "MatchError",
+          buildMatchErrorMsg(myFloat),
+        );
+      });
+
+      // +0.0 = -0.0
+      it("left positive zero float != right negative zero float", () => {
+        const myFloat = Type.float(-0.0);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(myFloat, Type.float(0.0), context),
+          "MatchError",
+          buildMatchErrorMsg(myFloat),
+        );
+      });
+    });
 
     // TODO: finish overhaul, remember about Elixir consistency tests
     // describe("float type", () => {
@@ -12674,6 +13203,25 @@ describe("Interpreter", () => {
 
         assert.equal(result, "Erlang_Aaa_Bbb");
       });
+
+      it("name with a char that isn't valid in a JS identifier", () => {
+        const alias = Type.atom("my-mod");
+        const result = Interpreter.moduleJsName(alias);
+
+        assert.equal(result, "Erlang$my$2d$mod");
+      });
+
+      it("Elixir names with an underscore and with a dot", () => {
+        assert.equal(
+          Interpreter.moduleJsName(Type.atom("Elixir.Aaa.Bbb_Ccc")),
+          "Elixir$Aaa$2e$Bbb_Ccc",
+        );
+
+        assert.equal(
+          Interpreter.moduleJsName(Type.atom("Elixir.Aaa.Bbb.Ccc")),
+          "Elixir_Aaa_Bbb_Ccc",
+        );
+      });
     });
 
     describe("JS string argument", () => {
@@ -12700,6 +13248,69 @@ describe("Interpreter", () => {
       it("multiple-segment Erlang module alias", () => {
         const result = Interpreter.moduleJsName("aaa_bbb");
         assert.equal(result, "Erlang_Aaa_Bbb");
+      });
+
+      it("Erlang module alias with a segment starting with a digit", () => {
+        const result = Interpreter.moduleJsName("aaa1_2bb");
+        assert.equal(result, "Erlang_Aaa1_2bb");
+      });
+
+      it("name with a char that isn't valid in a JS identifier", () => {
+        assert.equal(Interpreter.moduleJsName("my-mod"), "Erlang$my$2d$mod");
+      });
+
+      it("Erlang names with an underscore and with a dot", () => {
+        assert.equal(Interpreter.moduleJsName("a_b"), "Erlang_A_B");
+        assert.equal(Interpreter.moduleJsName("a.b"), "Erlang$a$2e$b");
+      });
+
+      it("Elixir names with an underscore and with a dot", () => {
+        assert.equal(
+          Interpreter.moduleJsName("Elixir.Aaa.Bbb_Ccc"),
+          "Elixir$Aaa$2e$Bbb_Ccc",
+        );
+        assert.equal(
+          Interpreter.moduleJsName("Elixir.Aaa.Bbb.Ccc"),
+          "Elixir_Aaa_Bbb_Ccc",
+        );
+      });
+
+      it("Erlang name with an uppercase letter", () => {
+        assert.equal(Interpreter.moduleJsName("Aaa"), "Erlang$Aaa");
+      });
+
+      it("Erlang names with an empty segment between underscores", () => {
+        assert.equal(Interpreter.moduleJsName("a__b"), "Erlang$a__b");
+        assert.equal(Interpreter.moduleJsName("_a"), "Erlang$_a");
+        assert.equal(Interpreter.moduleJsName("a_"), "Erlang$a_");
+      });
+
+      it("Erlang name shaped like an Elixir name", () => {
+        assert.equal(
+          Interpreter.moduleJsName("Elixir_Aaa"),
+          "Erlang$Elixir_Aaa",
+        );
+      });
+
+      it("Elixir name with a lowercase segment", () => {
+        assert.equal(Interpreter.moduleJsName("Elixir.aaa"), "Elixir$aaa");
+      });
+
+      it("non-ASCII names", () => {
+        assert.equal(Interpreter.moduleJsName("ßx"), "Erlang$$df$x");
+        assert.equal(Interpreter.moduleJsName("ǆx"), "Erlang$$1c6$x");
+      });
+
+      it("name with a code point outside the Basic Multilingual Plane", () => {
+        assert.equal(Interpreter.moduleJsName("a😀"), "Erlang$a$1f600$");
+      });
+
+      it("name with a trailing newline", () => {
+        assert.equal(Interpreter.moduleJsName("aaa\n"), "Erlang$aaa$a$");
+      });
+
+      it("empty name", () => {
+        assert.equal(Interpreter.moduleJsName(""), "Erlang$");
       });
     });
   });
