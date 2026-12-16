@@ -174,13 +174,15 @@ defmodule Hologram.Test.DifferentialTest do
   # Functions for module runs, each picked with :only.
   @run_source """
   -module(differential_test_run).
-  -export([id/1, ignore_pid/1, pair/1, anno/1, rev/1, grow/1, loop/1, die/1]).
+  -export([id/1, ignore_pid/1, pair/1, dyn/1, anno/1, rev/1, grow/1, loop/1, die/1]).
   -spec id(integer()) -> integer().
   id(X) -> X.
   -spec ignore_pid(pid()) -> ok.
   ignore_pid(_P) -> ok.
   -spec pair(integer()) -> [integer()].
   pair(X) -> [X, X].
+  -spec dyn(pair) -> term().
+  dyn(F) -> differential_test_run:F(1).
   -spec anno(integer()) -> term().
   anno(X) -> erl_anno:new(X).
   -spec rev([integer()]) -> [integer()].
@@ -334,6 +336,18 @@ defmodule Hologram.Test.DifferentialTest do
 
     assert %{{:pair, 1} => {:cant_compile, _message}} = run.skipped_functions
     assert run.passed > 0
+  end
+
+  test "a module run counts a dynamic call to an export it can't compile as missing", %{
+    tmp_dir: tmp_dir
+  } do
+    families = families() -- [Instructions.Collections]
+    run = run_module(run_binary(), tmp_dir, only: [{:pair, 1}, {:dyn, 1}], families: families)
+
+    assert %{{:pair, 1} => {:cant_compile, _message}} = run.skipped_functions
+    assert %{{:missing, {:differential_test_run, :pair, 1}} => count} = run.skipped_calls
+    assert count > 0
+    assert run.different == []
   end
 
   test "a module run counts the calls reaching a missing function", %{tmp_dir: tmp_dir} do

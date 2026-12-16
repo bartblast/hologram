@@ -98,6 +98,8 @@ defmodule Hologram.Test.BytecodeRunner do
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:js_args` - whether a `{:js, expression}` arg is JS, or a plain tuple like any other term
       (default: `true`)
+    * `:missing` - more `{module, function, arity}` functions the client lacks, stubbed like the
+      ones the module refers to, for calls that reach them dynamically (default: none)
     * `:timeout` - the milliseconds the node run may take (default: 30 000)
   """
   @spec run_js(binary | BeamFile.t(), [call], Path.t(), keyword) :: [js_result]
@@ -115,7 +117,8 @@ defmodule Hologram.Test.BytecodeRunner do
     beam_file = without_module_info(beam_file(binary_or_beam_file))
     module_js = Bytecode.compile(beam_file, Keyword.get(opts, :families, @families))
 
-    imports = beam_file.imports ++ absent_local_calls(beam_file)
+    imports =
+      beam_file.imports ++ absent_local_calls(beam_file) ++ Keyword.get(opts, :missing, [])
 
     import_modules =
       imports

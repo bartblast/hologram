@@ -305,7 +305,13 @@ defmodule Hologram.Test.Differential do
       |> Map.merge(unsupported)
 
     {beam_calls, beam_results, limited_calls} = run_beam_limited(module, calls)
-    js_results = run_js_calls(kept_beam_file, beam_calls, tmp_dir, opts)
+    # A kept function can still reach a removed export dynamically, which the BEAM runs and the
+    # client lacks.
+    removed_exports =
+      for {name, arity} <- MapSet.difference(beam_file.exports, kept_beam_file.exports),
+          do: {module, name, arity}
+
+    js_results = run_js_calls(kept_beam_file, beam_calls, tmp_dir, removed_exports, opts)
 
     compared =
       Enum.zip_with([beam_calls, beam_results, js_results], fn [call, beam_result, js_result] ->
@@ -422,9 +428,9 @@ defmodule Hologram.Test.Differential do
     end
   end
 
-  defp run_js_calls(_beam_file, [], _tmp_dir, _opts), do: []
+  defp run_js_calls(_beam_file, [], _tmp_dir, _removed_exports, _opts), do: []
 
-  defp run_js_calls(beam_file, calls, tmp_dir, opts),
+  defp run_js_calls(beam_file, calls, tmp_dir, removed_exports, opts),
     # The args are terms the BEAM gets too, so a {:js, expression} tuple among them is a plain
     # tuple, not JS.
     do:
@@ -432,7 +438,7 @@ defmodule Hologram.Test.Differential do
         beam_file,
         calls,
         tmp_dir,
-        [js_args: false] ++ Keyword.take(opts, [:families, :setup_js])
+        [js_args: false, missing: removed_exports] ++ Keyword.take(opts, [:families, :setup_js])
       )
 
   defp tally({call, _beam_result, _js_result, comparison}, run, known) do
