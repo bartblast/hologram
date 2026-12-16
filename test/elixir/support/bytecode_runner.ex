@@ -224,30 +224,48 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
-  Loads the BEAM binary and returns its module. Reloading a sticky module, like an OTP one, fails,
-  so a sticky module whose loaded code is this binary is left as it is, and raises for other code.
+  Loads the BEAM binary and returns its module. A module whose loaded code is this binary is left
+  as it is, and one whose BEAM file on the code path is this binary is loaded from there, so its
+  on_load function runs at most once. Reloading a sticky module, like an OTP one, fails, so this
+  raises for other code of a sticky module.
   """
   @spec load_beam(binary) :: module
   def load_beam(binary) do
     {:ok, {module, md5}} = :beam_lib.md5(binary)
 
-    # The VM reports a module as sticky only once it's loaded, so it's loaded from the code path
-    # first.
-    Code.ensure_loaded(module)
-    sticky? = :code.is_sticky(module)
-
     cond do
-      sticky? and module.module_info(:md5) == md5 ->
+      :code.is_loaded(module) != false and module.module_info(:md5) == md5 ->
         :ok
 
-      sticky? ->
-        raise ArgumentError, "can't load other code for the sticky module #{inspect(module)}"
+      :code.is_loaded(module) == false and code_path_md5(module) == md5 ->
+        {:module, ^module} = Code.ensure_loaded(module)
 
       true ->
-        {:module, ^module} = :code.load_binary(module, ~c"nofile", binary)
+        load_other_code(module, binary)
     end
 
     module
+  end
+
+  defp code_path_md5(module) do
+    with path when is_list(path) <- :code.which(module),
+         {:ok, {^module, md5}} <- :beam_lib.md5(path) do
+      md5
+    else
+      _not_found -> nil
+    end
+  end
+
+  defp load_other_code(module, binary) do
+    # The VM reports a module as sticky only once it's loaded, so it's loaded from the code path
+    # first.
+    Code.ensure_loaded(module)
+
+    if :code.is_sticky(module) do
+      raise ArgumentError, "can't load other code for the sticky module #{inspect(module)}"
+    end
+
+    {:module, ^module} = :code.load_binary(module, ~c"nofile", binary)
   end
 
   # The local functions the module's instructions refer to and the module doesn't define, as

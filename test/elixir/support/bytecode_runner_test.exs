@@ -485,6 +485,37 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     assert run_beam(binary, [{:from_list, [[2, 1, 2]]}]) == [{:ok, [1, 2]}]
   end
 
+  test "run_beam/2 runs the on_load function of a module on the code path once", %{
+    tmp_dir: tmp_dir
+  } do
+    binary =
+      compile_erlang("""
+      -module(bytecode_runner_test_on_load).
+      -export([f/0]).
+      -on_load(init/0).
+      init() -> bytecode_runner_test_on_load_probe ! on_load, ok.
+      f() -> a.
+      """)
+
+    tmp_dir
+    |> Path.join("bytecode_runner_test_on_load.beam")
+    |> File.write!(binary)
+
+    code_dir = String.to_charlist(tmp_dir)
+    assert :code.add_patha(code_dir) == true
+    Process.register(self(), :bytecode_runner_test_on_load_probe)
+
+    try do
+      assert run_beam(binary, [{:f, []}]) == [{:ok, :a}]
+      assert_received :on_load
+      refute_received :on_load
+    after
+      :code.purge(:bytecode_runner_test_on_load)
+      :code.delete(:bytecode_runner_test_on_load)
+      :code.del_path(code_dir)
+    end
+  end
+
   test "run_beam/2 refuses other code for a sticky module" do
     binary = compile_erlang("-module(ordsets).\n-export([f/0]).\nf() -> a.\n")
 
