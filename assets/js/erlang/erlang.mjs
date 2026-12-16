@@ -212,8 +212,14 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "/", [left, right]);
     }
 
-    const leftNum = Number(left.value);
-    const rightNum = Number(right.value);
+    const leftNum = Type.isInteger(left)
+      ? Interpreter.integerToDouble(left.value)
+      : left.value;
+
+    const rightNum = Type.isInteger(right)
+      ? Interpreter.integerToDouble(right.value)
+      : right.value;
+
     const result = leftNum / rightNum;
 
     // The operands are checked too, since e.g. 1 / Infinity is 0.
@@ -1850,7 +1856,7 @@ const Erlang = {
   // Start float/1
   "float/1": (number) => {
     if (Type.isInteger(number)) {
-      const value = Number(number.value);
+      const value = Interpreter.integerToDouble(number.value);
 
       if (Number.isFinite(value)) {
         return Type.float(value);

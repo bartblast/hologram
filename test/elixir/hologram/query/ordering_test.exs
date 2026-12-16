@@ -58,6 +58,12 @@ defmodule Hologram.Query.OrderingTest do
       assert widened(18_446_744_073_709_551_617, :float) === 18_446_744_073_709_551_616.0
     end
 
+    test "reads an integer of 2^64 or more the way the BEAM converts it to a float" do
+      integer = 2 ** 120 + 2 ** 67 + 1
+
+      assert widened(integer, :float) === 1.329_227_995_784_916e36
+    end
+
     test "reads the integer just past the largest float's digits as that float" do
       integer = trunc(1.7_976_931_348_623_157e308) + 1
 
