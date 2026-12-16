@@ -134,11 +134,25 @@ describe("Type", () => {
     });
   });
 
-  it("atom()", () => {
-    const result = Type.atom("test");
-    const expected = {type: "atom", value: "test"};
+  describe("atom()", () => {
+    it("returns an atom term", () => {
+      const result = Type.atom("test");
+      const expected = {type: "atom", value: "test"};
 
-    assert.deepStrictEqual(result, expected);
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("returns the same object for the same name", () => {
+      assert.strictEqual(Type.atom("test"), Type.atom("test"));
+    });
+
+    it("returns different objects for different names", () => {
+      assert.notStrictEqual(Type.atom("test_1"), Type.atom("test_2"));
+    });
+
+    it("returns a frozen object", () => {
+      assert.isTrue(Object.isFrozen(Type.atom("test")));
+    });
   });
 
   describe("atomToString()", () => {
@@ -320,6 +334,14 @@ describe("Type", () => {
       const expected = {type: "atom", value: "false"};
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("returns the shared true atom", () => {
+      assert.strictEqual(Type.boolean(true), Type.atom("true"));
+    });
+
+    it("returns the shared false atom", () => {
+      assert.strictEqual(Type.boolean(false), Type.atom("false"));
     });
   });
 
@@ -3868,7 +3890,7 @@ describe("Type", () => {
   });
 
   it("nil()", () => {
-    assert.deepStrictEqual(Type.nil(), Type.atom("nil"));
+    assert.strictEqual(Type.nil(), Type.atom("nil"));
   });
 
   describe("numberValue()", () => {

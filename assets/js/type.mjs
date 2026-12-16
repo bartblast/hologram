@@ -55,6 +55,11 @@ class ListCell {
 // The only empty list. Not frozen, so every list keeps one object shape.
 const EMPTY_LIST = new ListCell(null, null, 0, true);
 
+// Every atom term, by name. Type.atom() hands out the stored atom for a name it has seen, so two
+// atoms are equal exactly when they are the same object. The table never shrinks, like the BEAM's
+// atom table.
+const ATOMS = new Map();
+
 // A single-pass iterator over a list's items: each head, then an improper list's tail last.
 class ListItemsIterator {
   constructor(list) {
@@ -148,8 +153,16 @@ export default class Type {
     };
   }
 
+  // Returns the one atom term for the given name. It's frozen, since every holder shares it.
   static atom(value) {
-    return {type: "atom", value: value};
+    let atom = ATOMS.get(value);
+
+    if (atom === undefined) {
+      atom = Object.freeze({type: "atom", value: value});
+      ATOMS.set(value, atom);
+    }
+
+    return atom;
   }
 
   // Returns the atom's text, e.g. "Elixir.MyModule" for an alias.
@@ -190,6 +203,9 @@ export default class Type {
   }
 
   static boolean(value) {
+    if (value === true) return TRUE_ATOM;
+    if (value === false) return FALSE_ATOM;
+
     return Type.atom(value.toString());
   }
 
@@ -659,9 +675,7 @@ export default class Type {
   }
 
   static isBoolean(term) {
-    return (
-      term.type === "atom" && (term.value === "false" || term.value === "true")
-    );
+    return term === TRUE_ATOM || term === FALSE_ATOM;
   }
 
   static isCharlist(term) {
@@ -708,7 +722,7 @@ export default class Type {
   }
 
   static isFalse(term) {
-    return Type.isAtom(term) && term.value === "false";
+    return term === FALSE_ATOM;
   }
 
   static isFalsy(term) {
@@ -777,7 +791,7 @@ export default class Type {
   }
 
   static isNil(term) {
-    return term.type === "atom" && term.value === "nil";
+    return term === NIL_ATOM;
   }
 
   static isNumber(term) {
@@ -832,7 +846,7 @@ export default class Type {
   }
 
   static isTrue(term) {
-    return Type.isAtom(term) && term.value === "true";
+    return term === TRUE_ATOM;
   }
 
   static isTruthy(term) {
@@ -1123,7 +1137,7 @@ export default class Type {
   }
 
   static nil() {
-    return Type.atom("nil");
+    return NIL_ATOM;
   }
 
   // Returns an integer or float term's value as a JS number or BigInt, only for <, >, <=, >=
@@ -1372,3 +1386,9 @@ export default class Type {
       : {type: "map", data: persistentMap};
   }
 }
+
+// Module-level constants rather than private static fields: the bundle targets es2021, where
+// esbuild turns a static private field into a WeakMap lookup on every read.
+const TRUE_ATOM = Type.atom("true");
+const FALSE_ATOM = Type.atom("false");
+const NIL_ATOM = Type.atom("nil");

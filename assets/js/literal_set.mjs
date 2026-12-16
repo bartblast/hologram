@@ -5,10 +5,10 @@ import Interpreter from "./interpreter.mjs";
 import Type from "./type.mjs";
 
 // A fixed set of literal terms that answers membership the way strict equality would, one literal
-// at a time. Atoms, integers and floats are looked up by their value and binaries by their text,
-// so a lookup takes the same time whatever the size of the set. Negative zero gets a float key of
-// its own, since a JS Set treats it as 0 while 0.0 and -0.0 are different terms. Terms of any
-// other type are compared one by one.
+// at a time. Atoms are looked up as themselves, since each atom is one shared object, integers
+// and floats by their value and binaries by their text, so a lookup takes the same time whatever
+// the size of the set. Negative zero gets a float key of its own, since a JS Set treats it as 0
+// while 0.0 and -0.0 are different terms. Terms of any other type are compared one by one.
 //
 // The literals come from the given function, which runs once, on the first lookup.
 export default class LiteralSet {
@@ -35,7 +35,7 @@ export default class LiteralSet {
 
     switch (Type.typeOf(term)) {
       case "atom":
-        return this.#atoms.has(Type.atomToString(term));
+        return this.#atoms.has(term);
 
       case "bitstring":
         return this.#hasBitstring(term);
@@ -102,7 +102,7 @@ export default class LiteralSet {
     for (const literal of this.#build()) {
       switch (Type.typeOf(literal)) {
         case "atom":
-          this.#atoms.add(Type.atomToString(literal));
+          this.#atoms.add(literal);
           break;
 
         case "bitstring": {

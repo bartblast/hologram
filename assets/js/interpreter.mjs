@@ -1351,6 +1351,10 @@ export default class Interpreter {
   }
 
   static isStrictlyEqual(left, right) {
+    // The same term is always equal to itself (no term is NaN), and atoms are shared, so this
+    // settles every pair of equal atoms.
+    if (left === right) return true;
+
     const leftType = Type.typeOf(left);
 
     if (leftType !== Type.typeOf(right)) return false;
@@ -1358,7 +1362,7 @@ export default class Interpreter {
     // Cases ordered by expected frequency (most common first)
     switch (leftType) {
       case "atom":
-        return Type.atomToString(left) === Type.atomToString(right);
+        return false;
 
       case "map":
         return $.#areMapsStrictlyEqual(left, right);
@@ -2926,6 +2930,8 @@ export default class Interpreter {
         return Interpreter.#compareFunctions(term1, term2, exact);
 
       case "atom":
+        if (term1 === term2) return 0;
+
         return StringOrder.compare(
           Type.atomToString(term1),
           Type.atomToString(term2),

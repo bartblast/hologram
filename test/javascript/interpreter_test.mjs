@@ -16851,15 +16851,34 @@ describe("Interpreter", () => {
     });
 
     it("raises a new error for an equal reason that isn't the same term", () => {
+      const reason = Type.tuple([Type.atom("my_reason"), Type.integer(1)]);
+
+      CallStack.push(frame);
+      error = new HologramBoxedError(reason, Type.atom("throw"));
+      CallStack.reset();
+
       const thrown = raised(() =>
-        Interpreter.rawRaise(Type.atom("throw"), Type.atom("my_reason"), error),
+        Interpreter.rawRaise(
+          Type.atom("throw"),
+          Type.tuple([Type.atom("my_reason"), Type.integer(1)]),
+          error,
+        ),
       );
 
       assert.notStrictEqual(thrown, error);
       assert.deepStrictEqual(thrown.kind, error.kind);
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(thrown.value, error.value);
-      assert.deepStrictEqual(thrown.stacktrace, error.stacktrace);
+      assert.notStrictEqual(thrown.stacktrace, error.stacktrace);
+      assert.deepStrictEqual(thrown.stacktrace, [frame]);
+    });
+
+    it("raises the caught error itself for an equal atom reason, since atoms are shared", () => {
+      const thrown = raised(() =>
+        Interpreter.rawRaise(Type.atom("throw"), Type.atom("my_reason"), error),
+      );
+
+      assert.strictEqual(thrown, error);
     });
 
     it("derives an error's struct against the caught stacktrace", () => {
