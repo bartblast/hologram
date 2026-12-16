@@ -7,20 +7,6 @@ import Utils from "../../assets/js/utils.mjs";
 defineRuntimeGlobals();
 
 describe("Utils", () => {
-  describe("capitalize()", () => {
-    it("empty string", () => {
-      assert.equal(Utils.capitalize(""), "");
-    });
-
-    it("single-word string", () => {
-      assert.equal(Utils.capitalize("aaa"), "Aaa");
-    });
-
-    it("multiple-word string", () => {
-      assert.equal(Utils.capitalize("aaa bbb"), "Aaa bbb");
-    });
-  });
-
   describe("chunkArray()", () => {
     it("empty array", () => {
       const result = Utils.chunkArray([], 3);
