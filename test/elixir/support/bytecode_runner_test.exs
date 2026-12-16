@@ -280,6 +280,20 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              )
   end
 
+  test "a result Elixir can't decode crashes its call only", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {
+      if (x0.value === "bad") return {type: "atom", value: 1};
+      return x0;
+    });
+    """
+
+    assert [{:crash, "undecodable result: " <> _message}, {:ok, :a}] =
+             run_js(compile_erlang(@identity_source), [{:id, [:bad]}, {:id, [:a]}], tmp_dir,
+               setup_js: setup_js
+             )
+  end
+
   test "a boxed error that can't be encoded crashes its call only", %{tmp_dir: tmp_dir} do
     setup_js = """
     Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {
