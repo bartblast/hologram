@@ -1003,6 +1003,10 @@ export default class Bitstring {
     return null;
   }
 
+  // A part of the bitstring, as a view on the same bytes: it shares them with the bitstring (and
+  // with every other part taken from it) and starts at whatever bit the part starts at, so taking
+  // a part copies nothing. toBytes aligns a part into its own copy the first time something needs
+  // its bytes aligned. The bitstring itself isn't changed.
   static takeChunk(bitstring, chunkOffset, chunkSize) {
     const bitstringBitCount = $.calculateBitCount(bitstring);
 
@@ -1011,61 +1015,31 @@ export default class Bitstring {
       return bitstring;
     }
 
-    const bytes = $.toBytes(bitstring);
-
-    const startByteIndex = Math.floor(chunkOffset / 8);
-    const startBitOffset = chunkOffset % 8;
-    const resultByteCount = Math.ceil(chunkSize / 8);
-    const resultLeftoverBits = chunkSize % 8;
-
-    // Fast path: if byte-aligned and no leftover bits
-    if (startBitOffset === 0 && resultLeftoverBits === 0) {
+    // A bitstring with no bits has empty bytes and starts at bit 0
+    if (chunkSize === 0) {
       return {
         type: "bitstring",
         text: null,
-        bytes: bytes.subarray(startByteIndex, startByteIndex + resultByteCount),
+        bytes: new Uint8Array(0),
         bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
     }
 
-    const resultBytes = new Uint8Array(resultByteCount);
-
-    if (startBitOffset === 0) {
-      // Byte-aligned with leftover bits
-
-      resultBytes.set(
-        bytes.subarray(startByteIndex, startByteIndex + resultByteCount),
-      );
-
-      resultBytes[resultByteCount - 1] &= 0xff << (8 - resultLeftoverBits);
-    } else {
-      // Non-byte-aligned
-
-      const rightShift = 8 - startBitOffset;
-      const leftShift = startBitOffset;
-
-      for (let i = 0; i < resultByteCount; i++) {
-        const firstByte = bytes[startByteIndex + i];
-        const secondByte = bytes[startByteIndex + i + 1];
-
-        resultBytes[i] =
-          ((firstByte << leftShift) | (secondByte >>> rightShift)) & 0xff;
-      }
-
-      // Mask out extra bits in the last byte if we have leftover bits
-      if (resultLeftoverBits > 0) {
-        resultBytes[resultByteCount - 1] &= 0xff << (8 - resultLeftoverBits);
-      }
-    }
+    // calculateBitCount above filled the bytes from the text when needed.
+    // Math.floor/Math.ceil rather than bit shifts, since bit offsets can pass 2^31.
+    const startBit = bitstring.bitOffset + chunkOffset;
 
     return {
       type: "bitstring",
       text: null,
-      bytes: resultBytes,
-      bitOffset: 0,
-      leftoverBitCount: resultLeftoverBits,
+      bytes: bitstring.bytes.subarray(
+        Math.floor(startBit / 8),
+        Math.ceil((startBit + chunkSize) / 8),
+      ),
+      bitOffset: startBit % 8,
+      leftoverBitCount: chunkSize % 8,
       hex: null,
     };
   }

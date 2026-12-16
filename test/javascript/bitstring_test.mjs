@@ -2733,10 +2733,8 @@ describe("Bitstring", () => {
 
       const result = Bitstring.fromSegmentWithBitstringValue(segment);
 
-      const expected = Bitstring.fromBytes([0xaa, 0xb0]); // 10101010, 10110000
-      expected.leftoverBitCount = 4;
-
-      assert.deepStrictEqual(result, expected);
+      // 10101010, 10110000
+      assertSameBits(result, Bitstring.fromBytes([0xaa, 0xb0], 4));
     });
 
     it("binary segment with size, value with bytes", () => {
@@ -7338,7 +7336,8 @@ describe("Bitstring", () => {
 
       const result = Bitstring.matchBitstring(context, 16);
 
-      assert.deepStrictEqual(result, Bitstring.fromBytes([0x29, 0xe7]));
+      assert.strictEqual(result.bytes.buffer, bitstring.bytes.buffer);
+      assertSameBits(result, Bitstring.fromBytes([0x29, 0xe7]));
       assert.strictEqual(context.offset, 19);
     });
 
@@ -7859,11 +7858,12 @@ describe("Bitstring", () => {
         const context = Bitstring.startMatch(view);
         const contextBytes = context.bytes;
 
-        // Takes a part of the source, which aligns it
-        Bitstring.matchBitstring(context, 4);
+        // Something else reads the source's bytes, which aligns it
+        Bitstring.toBytes(view);
 
         assert.strictEqual(view.bitOffset, 0);
 
+        context.offset = 4;
         const result = Bitstring.matchInteger(context, 12, false, false);
 
         assert.deepStrictEqual(result, Type.integer(0x53cn));
@@ -7887,11 +7887,10 @@ describe("Bitstring", () => {
       const context = Bitstring.startMatch(bitstring);
       context.offset = 3;
 
-      assert.deepStrictEqual(
-        Bitstring.matchTail(context),
-        Bitstring.fromBytes([0x29, 0x80], 1),
-      );
+      const result = Bitstring.matchTail(context);
 
+      assert.strictEqual(result.bytes.buffer, bitstring.bytes.buffer);
+      assertSameBits(result, Bitstring.fromBytes([0x29, 0x80], 1));
       assert.strictEqual(context.offset, 3);
     });
 
@@ -8293,6 +8292,22 @@ describe("Bitstring", () => {
   });
 
   describe("takeChunk()", () => {
+    // Checks the part's bits, and that it is a view on the source's bytes
+    const assertPart = (part, source, expectedBytes, leftoverBitCount) => {
+      const expectedBitCount =
+        8 * expectedBytes.length -
+        (leftoverBitCount === 0 ? 0 : 8 - leftoverBitCount);
+
+      assert.strictEqual(part.bytes.buffer, source.bytes.buffer);
+      assert.strictEqual(Bitstring.calculateBitCount(part), expectedBitCount);
+      assert.strictEqual(part.leftoverBitCount, leftoverBitCount);
+
+      assert.deepStrictEqual(
+        Bitstring.toBytes(part),
+        new Uint8Array(expectedBytes),
+      );
+    };
+
     describe("take entire bitstring", () => {
       it("when text-based", () => {
         const original = {
@@ -8359,14 +8374,7 @@ describe("Bitstring", () => {
 
           const result = Bitstring.takeChunk(bitstring, 0, 1);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0x80]), // 10000000
-            bitOffset: 0,
-            leftoverBitCount: 1,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0x80], 1); // 10000000
         });
 
         it("taken from non-first byte", () => {
@@ -8381,14 +8389,7 @@ describe("Bitstring", () => {
 
           const result = Bitstring.takeChunk(bitstring, 8, 1);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0x80]), // 10000000
-            bitOffset: 0,
-            leftoverBitCount: 1,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0x80], 1); // 10000000
         });
       });
 
@@ -8405,14 +8406,7 @@ describe("Bitstring", () => {
 
           const result = Bitstring.takeChunk(bitstring, 8, 8);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([98]),
-            bitOffset: 0,
-            leftoverBitCount: 0,
-            hex: null,
-          });
+          assertPart(result, bitstring, [98], 0);
         });
 
         it("with leftover bits", () => {
@@ -8427,14 +8421,7 @@ describe("Bitstring", () => {
 
           const result = Bitstring.takeChunk(bitstring, 8, 4);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xb0]), // 10110000
-            bitOffset: 0,
-            leftoverBitCount: 4,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xb0], 4); // 10110000
         });
       });
 
@@ -8451,14 +8438,7 @@ describe("Bitstring", () => {
 
           const result = Bitstring.takeChunk(bitstring, 8, 16);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xbb, 0xcc]), // 10111011, 11001100
-            bitOffset: 0,
-            leftoverBitCount: 0,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xbb, 0xcc], 0); // 10111011, 11001100
         });
 
         it("with leftover bits", () => {
@@ -8473,14 +8453,7 @@ describe("Bitstring", () => {
 
           const result = Bitstring.takeChunk(bitstring, 8, 12);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xbb, 0xf0]), // 10111011, 11110000
-            bitOffset: 0,
-            leftoverBitCount: 4,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xbb, 0xf0], 4); // 10111011, 11110000
         });
       });
 
@@ -8497,14 +8470,7 @@ describe("Bitstring", () => {
 
           const result = Bitstring.takeChunk(bitstring, 8, 8);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xbb]), // 10111011
-            bitOffset: 0,
-            leftoverBitCount: 0,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xbb], 0); // 10111011
         });
 
         it("when there are leftover bits", () => {
@@ -8519,14 +8485,7 @@ describe("Bitstring", () => {
 
           const result = Bitstring.takeChunk(bitstring, 8, 4);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xb0]), // 10110000
-            bitOffset: 0,
-            leftoverBitCount: 4,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xb0], 4); // 10110000
         });
       });
 
@@ -8542,14 +8501,7 @@ describe("Bitstring", () => {
 
         const result = Bitstring.takeChunk(bitstring, 8, 8);
 
-        assert.deepStrictEqual(result, {
-          type: "bitstring",
-          text: null,
-          bytes: new Uint8Array([98]),
-          bitOffset: 0,
-          leftoverBitCount: 0,
-          hex: null,
-        });
+        assertPart(result, bitstring, [98], 0);
       });
     });
 
@@ -8589,14 +8541,7 @@ describe("Bitstring", () => {
 
           const result = Bitstring.takeChunk(bitstring, 4, 1);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0x80]), // 10000000
-            bitOffset: 0,
-            leftoverBitCount: 1,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0x80], 1); // 10000000
         });
 
         it("taken from non-first byte", () => {
@@ -8611,14 +8556,7 @@ describe("Bitstring", () => {
 
           const result = Bitstring.takeChunk(bitstring, 12, 1);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0x80]), // 10000000
-            bitOffset: 0,
-            leftoverBitCount: 1,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0x80], 1); // 10000000
         });
       });
 
@@ -8635,14 +8573,7 @@ describe("Bitstring", () => {
 
           const result = Bitstring.takeChunk(bitstring, 4, 8);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xab]), // 10101011
-            bitOffset: 0,
-            leftoverBitCount: 0,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xab], 0); // 10101011
         });
 
         it("with leftover bits", () => {
@@ -8657,14 +8588,7 @@ describe("Bitstring", () => {
 
           const result = Bitstring.takeChunk(bitstring, 6, 4);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xb0]), // 10110000
-            bitOffset: 0,
-            leftoverBitCount: 4,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xb0], 4); // 10110000
         });
       });
 
@@ -8681,14 +8605,7 @@ describe("Bitstring", () => {
 
           const result = Bitstring.takeChunk(bitstring, 4, 12);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xab, 0xb0]), // 10101011, 10110000
-            bitOffset: 0,
-            leftoverBitCount: 4,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xab, 0xb0], 4); // 10101011, 10110000
         });
 
         it("without leftover bits", () => {
@@ -8703,14 +8620,7 @@ describe("Bitstring", () => {
 
           const result = Bitstring.takeChunk(bitstring, 4, 16);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xab, 0xb5]), // 10101011, 10110101
-            bitOffset: 0,
-            leftoverBitCount: 0,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xab, 0xb5], 0); // 10101011, 10110101
         });
       });
 
@@ -8727,14 +8637,7 @@ describe("Bitstring", () => {
 
           const result = Bitstring.takeChunk(bitstring, 12, 4);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xb0]), // 10110000
-            bitOffset: 0,
-            leftoverBitCount: 4,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xb0], 4); // 10110000
         });
 
         it("when there are leftover bits", () => {
@@ -8749,14 +8652,7 @@ describe("Bitstring", () => {
 
           const result = Bitstring.takeChunk(bitstring, 10, 3);
 
-          assert.deepStrictEqual(result, {
-            type: "bitstring",
-            text: null,
-            bytes: new Uint8Array([0xa0]), // 10100000
-            bitOffset: 0,
-            leftoverBitCount: 3,
-            hex: null,
-          });
+          assertPart(result, bitstring, [0xa0], 3); // 10100000
         });
       });
 
@@ -8772,14 +8668,7 @@ describe("Bitstring", () => {
 
         const result = Bitstring.takeChunk(bitstring, 12, 8);
 
-        assert.deepStrictEqual(result, {
-          type: "bitstring",
-          text: null,
-          bytes: new Uint8Array([38]), // 00100110
-          bitOffset: 0,
-          leftoverBitCount: 0,
-          hex: null,
-        });
+        assertPart(result, bitstring, [38], 0); // 00100110
       });
     });
 
@@ -8797,6 +8686,76 @@ describe("Bitstring", () => {
       );
 
       assertSameBits(result, expected);
+    });
+
+    it("unaligned part shares the source's bytes and leaves them unchanged", () => {
+      const source = Bitstring.fromBytes([0xaa, 0xbb, 0xcc]); // 10101010, 10111011, 11001100
+      const sourceBytes = source.bytes;
+
+      const part = Bitstring.takeChunk(source, 4, 12);
+
+      assert.strictEqual(part.bytes.buffer, sourceBytes.buffer);
+      assert.strictEqual(part.bytes.byteOffset, 0);
+      assert.strictEqual(part.bytes.length, 2);
+      assert.strictEqual(part.bitOffset, 4);
+
+      // 10101011, 10110000
+      assert.deepStrictEqual(
+        Bitstring.toBytes(part),
+        new Uint8Array([0xab, 0xb0]),
+      );
+
+      assert.strictEqual(source.bytes, sourceBytes);
+      assert.strictEqual(source.bitOffset, 0);
+      assert.deepStrictEqual(sourceBytes, new Uint8Array([0xaa, 0xbb, 0xcc]));
+    });
+
+    it("byte-aligned part with leftover bits is a view", () => {
+      const source = Bitstring.fromBytes([0xaa, 0xbb, 0xcc]);
+      const part = Bitstring.takeChunk(source, 8, 4);
+
+      assert.strictEqual(part.bytes.buffer, source.bytes.buffer);
+      assert.strictEqual(part.bytes.byteOffset, 1);
+      assert.strictEqual(part.bytes.length, 1);
+      assert.strictEqual(part.bitOffset, 0);
+      assert.strictEqual(part.leftoverBitCount, 4);
+    });
+
+    it("part of a part points into the first bytes", () => {
+      // 10101010, 10111011, 11001100, 11011101
+      const source = Bitstring.fromBytes([0xaa, 0xbb, 0xcc, 0xdd]);
+
+      const part = Bitstring.takeChunk(source, 3, 26);
+      const partBytes = part.bytes;
+
+      // Bits 10 to 19 of the source: 1110111100
+      const partOfPart = Bitstring.takeChunk(part, 7, 10);
+
+      assert.strictEqual(partOfPart.bytes.buffer, source.bytes.buffer);
+      assert.strictEqual(partOfPart.bytes.byteOffset, 1);
+      assert.strictEqual(partOfPart.bytes.length, 2);
+      assert.strictEqual(partOfPart.bitOffset, 2);
+      assert.strictEqual(Bitstring.calculateBitCount(partOfPart), 10);
+
+      // 11101111, 00000000
+      assert.deepStrictEqual(
+        Bitstring.toBytes(partOfPart),
+        new Uint8Array([0xef, 0x00]),
+      );
+
+      assert.strictEqual(partOfPart.leftoverBitCount, 2);
+
+      assert.strictEqual(part.bytes, partBytes);
+      assert.strictEqual(part.bitOffset, 3);
+    });
+
+    it("zero-size part of a view at an unaligned offset", () => {
+      const part = Bitstring.takeChunk(bitstringView([0xab, 0xcd], 3), 5, 0);
+
+      assert.deepStrictEqual(part.bytes, new Uint8Array(0));
+      assert.strictEqual(part.bitOffset, 0);
+      assert.strictEqual(part.leftoverBitCount, 0);
+      assert.isTrue(Bitstring.isEmpty(part));
     });
   });
 
