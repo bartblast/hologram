@@ -243,6 +243,13 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     end
   end
 
+  test "compile_erlang/2 returns the binary when the options ask for warnings" do
+    assert {:ok, {:bytecode_runner_test_identity, _chunks}} =
+             @identity_source
+             |> compile_erlang([:return_warnings])
+             |> :beam_lib.chunks([])
+  end
+
   test "a thrown value whose class can't be checked crashes its call only", %{tmp_dir: tmp_dir} do
     setup_js = """
     Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {
