@@ -753,6 +753,33 @@ const Erlang_Lists = {
   // End keyreplace/4
   // Deps: []
 
+  // Start keysearch/3
+  "keysearch/3": (value, index, tuples) => {
+    let result;
+
+    try {
+      result = Erlang_Lists["keyfind/3"](value, index, tuples);
+    } catch (error) {
+      if (error.struct) {
+        // Re-raise with this function's own identity - the BEAM reports the
+        // called function's frame, not the delegate's.
+        Interpreter.raiseBifError("badarg", "lists", "keysearch", [
+          value,
+          index,
+          tuples,
+        ]);
+      }
+
+      throw error;
+    }
+
+    return Type.isTuple(result)
+      ? Type.tuple([Type.atom("value"), result])
+      : Type.boolean(false);
+  },
+  // End keysearch/3
+  // Deps: [:lists.keyfind/3]
+
   // Start keysort/2
   "keysort/2": (index, tuples) => {
     if (!Type.isInteger(index) || Type.integerToBigInt(index) <= 0n) {

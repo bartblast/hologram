@@ -1393,6 +1393,96 @@ defmodule Hologram.ExJsConsistency.Erlang.ListsTest do
     end
   end
 
+  describe "keysearch/3" do
+    test "returns a value tuple wrapping the first tuple that fulfills the given conditions" do
+      assert :lists.keysearch(1, 1, [:a, {2}, {1, 2}, {1, 3}]) == {:value, {1, 2}}
+    end
+
+    test "matches the key at the given index" do
+      assert :lists.keysearch(1, 2, [{1}, {0, 1}]) == {:value, {0, 1}}
+    end
+
+    test "compares keys with ==" do
+      assert :lists.keysearch(1.0, 1, [{1}]) == {:value, {1}}
+    end
+
+    test "returns false if there is no tuple that fulfills the given conditions" do
+      assert :lists.keysearch(7, 3, [:abc, {7}]) == false
+    end
+
+    test "returns a value tuple if a matching tuple comes before an improper tail" do
+      assert :lists.keysearch(1, 1, [{1} | :t]) == {:value, {1}}
+    end
+
+    test "raises ArgumentError if no tuple before an improper tail matches" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   fn ->
+                     :lists.keysearch(2, 1, [{1} | :t])
+                   end
+    end
+
+    test "raises ArgumentError if the second argument (index) is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an integer"),
+                   fn ->
+                     :lists.keysearch(1, :a, [])
+                   end
+    end
+
+    test "raises ArgumentError if the second argument (index) is a float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an integer"),
+                   fn ->
+                     :lists.keysearch(1, 1.0, [])
+                   end
+    end
+
+    test "raises ArgumentError if the second argument (index) is 0" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   fn ->
+                     :lists.keysearch(1, 0, [])
+                   end
+    end
+
+    test "raises ArgumentError if the second argument (index) is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   fn ->
+                     :lists.keysearch(1, -1, [])
+                   end
+    end
+
+    test "raises ArgumentError if the second argument (index) is not a small integer" do
+      assert_error ArgumentError, "argument error", fn ->
+        :lists.keysearch(1, 576_460_752_303_423_488, [])
+      end
+    end
+
+    test "raises ArgumentError if the third argument (tuples) is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a list"),
+                   fn ->
+                     :lists.keysearch(1, 1, :x)
+                   end
+    end
+
+    test "error frame carries args and error_info" do
+      index = wrap_term(:xyz)
+
+      top_frame =
+        try do
+          :lists.keysearch(:abc, index, [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:lists, :keysearch, [:abc, :xyz, []], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
   describe "keysort/2" do
     test "returns the empty list if the input is the empty list" do
       assert :lists.keysort(3, []) === []

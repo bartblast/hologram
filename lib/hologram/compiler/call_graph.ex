@@ -301,6 +301,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:lists, :flatten, 1}, {:lists, :_do_flatten, 2}},
     {{:lists, :flatten, 2}, {:lists, :_do_flatten, 2}},
     {{:lists, :keymember, 3}, {:lists, :keyfind, 3}},
+    {{:lists, :keysearch, 3}, {:lists, :keyfind, 3}},
     {{:lists, :keysort, 2}, {:erlang, :element, 2}},
     {{:lists, :seq, 2}, {:lists, :seq, 3}},
     {{:maps, :take, 2}, {:maps, :get, 3}},

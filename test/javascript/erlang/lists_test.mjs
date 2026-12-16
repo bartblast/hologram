@@ -3466,6 +3466,153 @@ describe("Erlang_Lists", () => {
     });
   });
 
+  describe("keysearch/3", () => {
+    const keysearch = Erlang_Lists["keysearch/3"];
+
+    it("returns a value tuple wrapping the first tuple that fulfills the given conditions", () => {
+      const tuple = Type.tuple([Type.integer(1), Type.integer(2)]);
+
+      const result = keysearch(
+        Type.integer(1),
+        Type.integer(1),
+        Type.list([
+          Type.atom("a"),
+          Type.tuple([Type.integer(2)]),
+          tuple,
+          Type.tuple([Type.integer(1), Type.integer(3)]),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Type.tuple([Type.atom("value"), tuple]));
+    });
+
+    it("matches the key at the given index", () => {
+      const tuple = Type.tuple([Type.integer(0), Type.integer(1)]);
+
+      const result = keysearch(
+        Type.integer(1),
+        Type.integer(2),
+        Type.list([Type.tuple([Type.integer(1)]), tuple]),
+      );
+
+      assert.deepStrictEqual(result, Type.tuple([Type.atom("value"), tuple]));
+    });
+
+    it("compares keys with ==", () => {
+      const tuple = Type.tuple([Type.integer(1)]);
+
+      const result = keysearch(
+        Type.float(1.0),
+        Type.integer(1),
+        Type.list([tuple]),
+      );
+
+      assert.deepStrictEqual(result, Type.tuple([Type.atom("value"), tuple]));
+    });
+
+    it("returns false if there is no tuple that fulfills the given conditions", () => {
+      const result = keysearch(
+        Type.integer(7),
+        Type.integer(3),
+        Type.list([Type.atom("abc"), Type.tuple([Type.integer(7)])]),
+      );
+
+      assertBoxedFalse(result);
+    });
+
+    it("returns a value tuple if a matching tuple comes before an improper tail", () => {
+      const tuple = Type.tuple([Type.integer(1)]);
+
+      const result = keysearch(
+        Type.integer(1),
+        Type.integer(1),
+        Type.improperList([tuple, Type.atom("t")]),
+      );
+
+      assert.deepStrictEqual(result, Type.tuple([Type.atom("value"), tuple]));
+    });
+
+    it("raises ArgumentError if no tuple before an improper tail matches", () => {
+      assertBoxedError(
+        () =>
+          keysearch(
+            Type.integer(2),
+            Type.integer(1),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument (index) is not an integer", () => {
+      assertBoxedError(
+        () => keysearch(Type.integer(1), Type.atom("a"), Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument (index) is a float", () => {
+      assertBoxedError(
+        () => keysearch(Type.integer(1), Type.float(1.0), Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument (index) is 0", () => {
+      assertBoxedError(
+        () => keysearch(Type.integer(1), Type.integer(0), Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument (index) is negative", () => {
+      assertBoxedError(
+        () => keysearch(Type.integer(1), Type.integer(-1), Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument (index) is not a small integer", () => {
+      assertBoxedError(
+        () => keysearch(Type.integer(1), Type.integer(2n ** 59n), Type.list()),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the third argument (tuples) is not a list", () => {
+      assertBoxedError(
+        () => keysearch(Type.integer(1), Type.integer(1), Type.atom("x")),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a list"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        keysearch(atomAbc, Type.atom("xyz"), emptyList);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame(
+          "lists",
+          "keysearch",
+          Type.list([atomAbc, Type.atom("xyz"), emptyList]),
+          stdlibErrorInfo(),
+        ),
+      ]);
+    });
+  });
+
   describe("keysort/2", () => {
     const keysort = Erlang_Lists["keysort/2"];
 
