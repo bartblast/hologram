@@ -1113,11 +1113,28 @@ describe("Type", () => {
     assert.deepStrictEqual(result, expected);
   });
 
-  it("float()", () => {
-    const result = Type.float(1.23);
-    const expected = {type: "float", value: 1.23};
+  describe("float()", () => {
+    it("returns a float term", () => {
+      const result = Type.float(1.23);
 
-    assert.deepStrictEqual(result, expected);
+      assert.isTrue(Type.isFloat(result));
+      assert.equal(Type.typeOf(result), "float");
+    });
+
+    it("keeps the number", () => {
+      assert.equal(Type.floatToNumber(Type.float(1.23)), 1.23);
+    });
+
+    it("keeps the sign of negative zero", () => {
+      assert.isTrue(Object.is(Type.floatToNumber(Type.float(-0)), -0));
+    });
+
+    it("a float with an integer value is not an integer", () => {
+      const result = Type.float(1);
+
+      assert.isFalse(Type.isInteger(result));
+      assert.notStrictEqual(result, 1);
+    });
   });
 
   describe("floatToNumber()", () => {
@@ -2262,14 +2279,26 @@ describe("Type", () => {
   });
 
   describe("isFloat()", () => {
-    it("returns true for boxed float value", () => {
+    it("returns true for float", () => {
       const result = Type.isFloat(Type.float(1.23));
       assert.isTrue(result);
     });
 
-    it("returns false for values of types other than boxed float", () => {
+    it("returns false for values of types other than float", () => {
       const result = Type.isFloat(Type.atom("abc"));
       assert.isFalse(result);
+    });
+
+    it("returns false for an integer", () => {
+      assert.isFalse(Type.isFloat(Type.integer(1)));
+    });
+
+    it("returns false for a plain object with a float type field", () => {
+      assert.isFalse(Type.isFloat({type: "float", value: 1}));
+    });
+
+    it("returns false for null", () => {
+      assert.isFalse(Type.isFloat(null));
     });
   });
 
