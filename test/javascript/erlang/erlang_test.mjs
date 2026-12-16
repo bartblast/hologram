@@ -405,6 +405,33 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("shares a proper right list as the tail of the result", () => {
+      const left = Type.list([Type.integer(1), Type.integer(2)]);
+      const right = Type.list([Type.integer(3), Type.integer(4)]);
+
+      const result = testedFun(left, right);
+
+      assert.strictEqual(Type.listDrop(result, 2), right);
+    });
+
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("shares an improper right list as the tail of the result", () => {
+      const left = Type.list([Type.integer(1), Type.integer(2)]);
+      const right = Type.improperList([Type.integer(3), Type.integer(4)]);
+
+      const result = testedFun(left, right);
+
+      assert.strictEqual(Type.listDrop(result, 2), right);
+    });
+
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("returns the left list itself when the right list is empty", () => {
+      const left = Type.list([Type.integer(1), Type.integer(2)]);
+
+      assert.strictEqual(testedFun(left, Type.list()), left);
+    });
+
     it("raises ArgumentError if the first argument is not a list", () => {
       assertBoxedError(
         () => testedFun(atomAbc, Type.list()),
@@ -587,6 +614,28 @@ describe("Erlang", () => {
       const right = Type.list([Type.integer(1), Type.integer(2)]);
 
       assert.deepStrictEqual(testedFun(left, right), left);
+    });
+
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("shares the rest of the left list after the last removal", () => {
+      const left = Type.list([
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+        Type.integer(4),
+        Type.integer(5),
+      ]);
+
+      const right = Type.list([Type.integer(3), Type.integer(1)]);
+
+      const result = testedFun(left, right);
+
+      assert.deepStrictEqual(
+        result,
+        Type.list([Type.integer(2), Type.integer(4), Type.integer(5)]),
+      );
+
+      assert.strictEqual(Type.listDrop(result, 1), Type.listDrop(left, 3));
     });
 
     it("second list is empty", () => {
@@ -9978,6 +10027,18 @@ describe("Erlang", () => {
       );
 
       assert.deepStrictEqual(result, Bitstring.fromBytes([1, 2, 3]));
+    });
+
+    it("nested improper list with binary tail inside a proper list", () => {
+      const result = list_to_binary(
+        Type.list([
+          Type.integer(1),
+          Type.improperList([Type.integer(2), Bitstring.fromBytes([3])]),
+          Type.integer(4),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 2, 3, 4]));
     });
 
     it("nested improper list with list tail", () => {

@@ -130,11 +130,19 @@ const Erlang = {
       return right;
     }
 
-    const data = Type.listToArray(left).concat(
-      Type.isList(right) ? Type.listToArray(right) : [right],
-    );
+    if (Type.isEmptyList(right)) {
+      return left;
+    }
 
-    return Type.isProperList(right) ? Type.list(data) : Type.improperList(data);
+    // Cons left's items onto right, so the result shares right as its tail, like the BEAM.
+    const items = Type.listToArray(left);
+    let result = right;
+
+    for (let i = items.length - 1; i >= 0; --i) {
+      result = Type.cons(items[i], result);
+    }
+
+    return result;
   },
   // End ++/2
   // Deps: []
@@ -185,18 +193,35 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "--", [left, right]);
     }
 
-    const result = Utils.shallowCloneArray(Type.listToArray(left));
+    // Dropping each left item that matches a still pending right item removes, for each
+    // right item, its first occurrence in left, since =:= is an equivalence.
+    const pending = Type.listToArray(right);
+    const kept = [];
+    let rest = left;
 
-    for (const rightElem of Type.listItems(right)) {
-      for (let i = 0; i < result.length; ++i) {
-        if (Interpreter.isStrictlyEqual(rightElem, result[i])) {
-          result.splice(i, 1);
-          break;
-        }
+    while (pending.length > 0 && !Type.isEmptyList(rest)) {
+      const item = Type.listHead(rest);
+      const idx = pending.findIndex((pendingItem) =>
+        Interpreter.isStrictlyEqual(pendingItem, item),
+      );
+
+      if (idx === -1) {
+        kept.push(item);
+      } else {
+        pending.splice(idx, 1);
       }
+
+      rest = Type.listTail(rest);
     }
 
-    return Type.list(result);
+    // The rest of left after the last removal is shared, not copied.
+    let result = rest;
+
+    for (let i = kept.length - 1; i >= 0; --i) {
+      result = Type.cons(kept[i], result);
+    }
+
+    return result;
   },
   // End --/2
   // Deps: []
@@ -2610,15 +2635,18 @@ const Erlang = {
     const chunks = [];
 
     const collect = (list) => {
-      const data = Type.listToArray(list);
-      const len = data.length;
       const isProper = Type.isProperList(list);
-      const elemCount = isProper ? len : len - 1;
+      let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
 
-      for (let i = 0; i < elemCount; i++) {
-        const item = data[i];
-
-        if (Type.isInteger(item)) {
+      for (const item of Type.listItems(list)) {
+        // An improper list's tail is never a list, so only a binary is allowed there.
+        if (headsLeft-- === 0) {
+          if (Type.isBinary(item)) {
+            chunks.push(item);
+          } else {
+            raiseBadarg();
+          }
+        } else if (Type.isInteger(item)) {
           const value = Type.integerToBigInt(item);
 
           if (value < 0n || value > 255n) {
@@ -2637,18 +2665,6 @@ const Erlang = {
           chunks.push(item);
         } else if (Type.isList(item)) {
           collect(item);
-        } else {
-          raiseBadarg();
-        }
-      }
-
-      if (!isProper) {
-        const tail = data[len - 1];
-
-        if (Type.isBinary(tail)) {
-          chunks.push(tail);
-        } else if (Type.isList(tail)) {
-          collect(tail);
         } else {
           raiseBadarg();
         }

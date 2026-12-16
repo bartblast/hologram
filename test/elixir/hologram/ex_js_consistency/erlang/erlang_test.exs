@@ -6297,6 +6297,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.list_to_binary([1 | <<2, 3>>]) == <<1, 2, 3>>
     end
 
+    test "nested improper list with binary tail inside a proper list" do
+      assert :erlang.list_to_binary([1, [2 | <<3>>], 4]) == <<1, 2, 3, 4>>
+    end
+
     test "nested improper list with list tail" do
       fragment = [<<"0">> | <<"1">>]
       iodata = [<<"2022">> | [45 | [fragment | [45 | fragment]]]]
