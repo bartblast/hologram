@@ -1181,13 +1181,17 @@ export default class Interpreter {
             return target[functionArityStr];
           }
 
-          const [functionName, arity] = functionArityStr.split("/");
+          // The arity separator is the last slash - operator function names such as
+          // "..//" contain slashes of their own.
+          const separatorIndex = functionArityStr.lastIndexOf("/");
+          const functionName = functionArityStr.slice(0, separatorIndex);
+          const arity = Number(functionArityStr.slice(separatorIndex + 1));
 
           // A waiting call names the function the way the plain call does.
           Interpreter.raiseUndefinedFunctionError(
             target.__exModule__,
             functionName.replace(/@async$/, ""),
-            Number(arity),
+            arity,
           );
         },
       };

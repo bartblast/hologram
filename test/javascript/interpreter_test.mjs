@@ -6555,6 +6555,22 @@ describe("Interpreter", () => {
         buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "my_fun_x", 5),
       );
     });
+
+    it("raises UndefinedFunctionError naming an undefined function with a slash in its name", () => {
+      assertBoxedError(
+        () => globalThis.Elixir_Aaa_Bbb["..///3"],
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "..//", 3),
+      );
+    });
+
+    it("raises UndefinedFunctionError naming an undefined function with a slash in its name when its async key is read", () => {
+      assertBoxedError(
+        () => globalThis.Elixir_Aaa_Bbb["..//@async/3"],
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "..//", 3),
+      );
+    });
   });
 
   describe("defineElixirFunctionCopy()", () => {
