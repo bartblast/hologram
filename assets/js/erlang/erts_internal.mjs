@@ -68,7 +68,7 @@ const Erlang_Erts_Internal = {
       const prefix = {2: "0b", 8: "0o", 16: "0x"}[baseNum];
       value = BigInt(prefix + digits);
     } else {
-      // The largest chunk whose value parseInt() still parses exactly.
+      // The largest chunk whose value still fits in a safe integer.
       let chunkLength = 1;
 
       while (baseNum ** (chunkLength + 1) <= Number.MAX_SAFE_INTEGER) {
@@ -82,7 +82,12 @@ const Erlang_Erts_Internal = {
 
         value =
           value * baseValue ** BigInt(chunk.length) +
-          BigInt(parseInt(chunk, baseNum));
+          BigInt(
+            [...chunk].reduce(
+              (acc, digit) => acc * baseNum + parseInt(digit, 36),
+              0,
+            ),
+          );
       }
     }
 
@@ -190,7 +195,7 @@ const Erlang_Erts_Internal = {
       const prefix = {2: "0b", 8: "0o", 16: "0x"}[baseNum];
       value = BigInt(prefix + digits);
     } else {
-      // The largest chunk whose value parseInt() still parses exactly.
+      // The largest chunk whose value still fits in a safe integer.
       let chunkLength = 1;
 
       while (baseNum ** (chunkLength + 1) <= Number.MAX_SAFE_INTEGER) {
@@ -204,7 +209,12 @@ const Erlang_Erts_Internal = {
 
         value =
           value * baseValue ** BigInt(chunk.length) +
-          BigInt(parseInt(chunk, baseNum));
+          BigInt(
+            [...chunk].reduce(
+              (acc, digit) => acc * baseNum + parseInt(digit, 36),
+              0,
+            ),
+          );
       }
     }
 
