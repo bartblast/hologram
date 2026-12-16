@@ -98,15 +98,43 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
       |> click(button("Catch struct throw"))
       |> assert_text(css("#result"), "{:caught, 1}")
     end
+
+    feature "raw undef reason", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Catch undef"))
+      |> assert_text(css("#result"), ":caught_undef")
+    end
+
+    feature "raw badfun reason", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Catch badfun"))
+      |> assert_text(css("#result"), "{:caught_badfun, :not_a_fun}")
+    end
+
+    feature "raw badarity reason", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Catch badarity"))
+      |> assert_text(css("#result"), "{:caught_badarity, [1, 2]}")
+    end
+
+    feature "raw badmap reason", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Catch badmap"))
+      |> assert_text(css("#result"), "{:caught_badmap, :not_a_map}")
+    end
   end
 
   describe "__STACKTRACE__" do
     # The line `raise "boom"` sits on in app/pages/control_flow/try_page.ex.
-    @raise_line 306
+    @raise_line 363
 
     # The line `raise "bang"` sits on in app/pages/control_flow/try_page.ex -
     # the raise site reraise has to preserve, not the clause re-raising it.
-    @reraise_line 228
+    @reraise_line 285
 
     feature "holds the frame the error was raised in", %{session: session} do
       expected =

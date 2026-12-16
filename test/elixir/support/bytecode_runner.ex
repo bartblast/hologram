@@ -106,12 +106,26 @@ defmodule Hologram.Test.BytecodeRunner do
   Compiles the Erlang source once, runs the calls on the BEAM and on the JS runtime, and asserts
   each call gives the same result: equal values (`===`), or errors with the same kind, reason and
   error_info map of the top stacktrace frame (nil when it has none). Takes the options of
-  `run_js/4`, and passes `:other_modules` to `run_beam/3` too.
+  `run_js/4`, and passes `:other_modules` to `run_beam/3` too. Also:
+
+    * `:beam_results` - a map of calls to the values they return, `{:ok, term}`, that stand in
+      for the BEAM's, for calls whose results differ between the BEAM's JITs (default: none)
   """
   @spec assert_runs_like_beam(String.t(), [{atom, [term]}], Path.t(), keyword) :: :ok
   def assert_runs_like_beam(source, calls, tmp_dir, opts \\ []) do
     binary = compile_erlang(source)
-    beam_results = run_beam_with_error_info(binary, calls, Keyword.take(opts, [:other_modules]))
+    overrides = Keyword.get(opts, :beam_results, %{})
+
+    beam_results =
+      binary
+      |> run_beam_with_error_info(calls, Keyword.take(opts, [:other_modules]))
+      |> Enum.zip_with(calls, fn beam_result, call ->
+        case overrides do
+          %{^call => result} -> {result, nil}
+          %{} -> beam_result
+        end
+      end)
+
     js_results = run_js_with_error_info(binary, calls, tmp_dir, opts)
 
     [calls, beam_results, js_results]
