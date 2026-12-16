@@ -905,6 +905,15 @@ describe("Type", () => {
       assert.notEqual(Type.encodeMapKey(tuple1), Type.encodeMapKey(tuple2));
     });
 
+    it("encodes a boxed tuple and a boxed list with the same items as different map keys", () => {
+      const items = [Type.integer(1), Type.atom("b")];
+
+      assert.notEqual(
+        Type.encodeMapKey(Type.tuple(items)),
+        Type.encodeMapKey(Type.list(items)),
+      );
+    });
+
     it("encodes boxed list values whose atom names would join the same way as different map keys", () => {
       const list1 = Type.list([Type.atom("a"), Type.atom("b")]);
       const list2 = Type.list([Type.atom("a),atom(b")]);
@@ -1179,7 +1188,7 @@ describe("Type", () => {
       assert.throw(
         () => Type.improperList([]),
         HologramInterpreterError,
-        "improper list must have at least 2 items, received [4,[]]",
+        "improper list must have at least 2 items, received 0",
       );
     });
 
@@ -1187,7 +1196,7 @@ describe("Type", () => {
       assert.throw(
         () => Type.improperList([Type.integer(1)]),
         HologramInterpreterError,
-        'improper list must have at least 2 items, received [4,["i1"]]',
+        "improper list must have at least 2 items, received 1",
       );
     });
 
@@ -2745,8 +2754,26 @@ describe("Type", () => {
       assert.isTrue(Type.isTuple(term));
     });
 
+    it("returns true if the term is an empty tuple", () => {
+      assert.isTrue(Type.isTuple(Type.tuple()));
+    });
+
     it("returns false if the term is not a tuple", () => {
       const term = Type.atom("abc");
+      assert.isFalse(Type.isTuple(term));
+    });
+
+    it("returns false if the term is a list", () => {
+      const term = Type.list([Type.integer(1), Type.integer(2)]);
+      assert.isFalse(Type.isTuple(term));
+    });
+
+    it("returns false if the term is an empty list", () => {
+      assert.isFalse(Type.isTuple(Type.list()));
+    });
+
+    it("returns false if the term is a map", () => {
+      const term = Type.map([[Type.atom("a"), Type.integer(1)]]);
       assert.isFalse(Type.isTuple(term));
     });
   });
@@ -3957,16 +3984,14 @@ describe("Type", () => {
     it("non-empty", () => {
       const data = [Type.integer(1), Type.integer(2)];
       const result = Type.tuple(data);
-      const expected = {type: "tuple", data: data};
 
-      assert.deepStrictEqual(result, expected);
+      assert.strictEqual(result, data);
     });
 
     it("empty", () => {
       const result = Type.tuple();
-      const expected = {type: "tuple", data: []};
 
-      assert.deepStrictEqual(result, expected);
+      assert.deepStrictEqual(result, []);
     });
   });
 
@@ -4080,6 +4105,10 @@ describe("Type", () => {
       assert.equal(Type.typeOf(term), "reference");
     });
 
+    it("empty tuple", () => {
+      assert.equal(Type.typeOf(Type.tuple()), "tuple");
+    });
+
     it("tuple", () => {
       assert.equal(Type.typeOf(Type.tuple([Type.integer(1)])), "tuple");
     });
@@ -4116,8 +4145,8 @@ describe("Type", () => {
       assert.isUndefined(Type.typeOf(Infinity));
     });
 
-    it("JS array", () => {
-      assert.isUndefined(Type.typeOf([Type.atom("abc")]));
+    it("plain JS array is a tuple", () => {
+      assert.equal(Type.typeOf([Type.atom("abc")]), "tuple");
     });
 
     it("plain object", () => {

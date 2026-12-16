@@ -55,7 +55,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Collections do
   end
 
   # The hint (copy, reuse or inplace) is ignored, since no term is changed in place. The indexes
-  # are 1-based. slice/0 copies, as tupleToArray/1 may return the tuple's own storage.
+  # are 1-based. slice/0 copies, as tupleToArray/1 returns the tuple itself.
   def encode({:update_record, _hint, _size, src, dst, {:list, updates}}, context) do
     {src, src_context} = Context.operand(context, src)
 
