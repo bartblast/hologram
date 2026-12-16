@@ -9528,6 +9528,24 @@ describe("Interpreter", () => {
           assert.deepStrictEqual(context.vars.x, Type.integer(97));
         });
 
+        // <<"a", x::utf8>> = <<"a", 0xEF, 0xBB, 0xBF>>
+        it("byte order mark after a byte", () => {
+          const context = contextFixture();
+
+          Interpreter.matchOperator(
+            Bitstring.fromBytes([0x61, 0xef, 0xbb, 0xbf]),
+            Type.bitstringPattern([
+              Type.bitstringSegment(Type.string("a"), {type: "utf8"}),
+              Type.bitstringSegment(Type.variablePattern("x"), {type: "utf8"}),
+            ]),
+            context,
+          );
+
+          Interpreter.updateVarsToMatchedValues(context);
+
+          assert.deepStrictEqual(context.vars.x, Type.integer(65279));
+        });
+
         // <<?z::utf8, rest::binary>> = "abc"
         it("literal code point that doesn't match", () => {
           const myBitstring = Type.bitstring("abc");

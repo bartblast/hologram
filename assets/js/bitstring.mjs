@@ -947,8 +947,9 @@ export default class Bitstring {
 
   // Splits a binary into runs, in order: a string for each maximal run of valid UTF-8 characters
   // and a Uint8Array for each maximal run of bytes where no valid sequence starts. Invalid bytes are
-  // skipped one at a time, the way the BEAM's String functions walk a binary. The text is built
-  // from code points rather than with the shared decoder.
+  // skipped one at a time, the way the BEAM's String functions walk a binary, so the text is
+  // built from code points: the shared decoder is fatal and rejects the whole input at the first
+  // invalid byte.
   //
   // swallowPrefixes is an optional Set of lowercase hex strings of 1-3 bytes. At an invalid
   // position, a prefix from the set followed by at least one more byte goes into the byte run
