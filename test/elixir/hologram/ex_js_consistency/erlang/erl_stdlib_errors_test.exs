@@ -492,6 +492,34 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a number"}
     end
 
+    test "math fmod: zero divisor is outside the domain" do
+      for divisor <- [0, 0.0, -0.0] do
+        stacktrace = [{:math, :fmod, [5, divisor], @error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+                 2 => "is outside the domain for this function"
+               }
+      end
+    end
+
+    test "math fmod: nonzero divisor gives no fragments" do
+      stacktrace = [{:math, :fmod, [5, 2.0], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "math fmod: first argument not a number" do
+      stacktrace = [{:math, :fmod, [:a, 0], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a number"}
+    end
+
+    test "math fmod: second argument not a number" do
+      stacktrace = [{:math, :fmod, [5, :a], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{2 => "not a number"}
+    end
+
     test "math log: domain error" do
       stacktrace = [{:math, :log, [0], @error_info}]
 

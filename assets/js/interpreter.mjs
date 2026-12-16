@@ -24,7 +24,11 @@ const NO_MATCH = Symbol("NO_MATCH");
 // modules name erl_erts_errors, kernel modules name erl_kernel_errors, and the rest are stdlib
 // modules naming erl_stdlib_errors. Only the modules that depart from the stdlib default are
 // listed - a raise site whose module names a different formatter states it at the site.
-const BIF_FORMAT_MODULES = {erlang: "erl_erts_errors", os: "erl_kernel_errors"};
+const BIF_FORMAT_MODULES = {
+  erlang: "erl_erts_errors",
+  erts_internal: "erl_erts_errors",
+  os: "erl_kernel_errors",
+};
 
 // Atoms whose names match render without asking Elixir how to - see #inspectAtomAs().
 // ALIAS_REGEX mirrors Macro's valid_alias?/1: "Elixir" followed by dot-separated segments,
@@ -76,6 +80,11 @@ export default class Interpreter {
   // Clause heads of manually ported functions, keyed by "Module.function/arity".
   static #functionClauseHeads = {};
 
+  // The native record definitions compiled modules register, as a Map of module atom text to a Map
+  // of record name atom text to entry (see defineNativeRecord()). Nested rather than keyed by one
+  // joined string, since atom text can hold any separator.
+  static #nativeRecords = new Map();
+
   // For each module proxy, the digests of the scripts that defined a waiting copy of each of its
   // functions, by the copy's key, with null for a copy defined outside a script, like the
   // runtime's. A page script holds only the copies its own waiting code reaches, so another page's
@@ -110,28 +119,6 @@ export default class Interpreter {
     return Type.isTuple(keyfindRes)
       ? Type.tupleGet(keyfindRes, 1)
       : defaultValue;
-  }
-
-  // TODO: Remove when structural comparison is fully implemented.
-  // See: https://hexdocs.pm/elixir/main/Kernel.html#module-structural-comparison
-  // and :erlang.</2, :erlang.>/2 and similar
-  static assertStructuralComparisonSupportedType(term) {
-    if (
-      !Type.isAtom(term) &&
-      !Type.isBitstring(term) &&
-      !Type.isFloat(term) &&
-      !Type.isInteger(term) &&
-      !Type.isList(term) &&
-      !Type.isNativeRecord(term) &&
-      !Type.isPid(term) &&
-      !Type.isTuple(term)
-    ) {
-      const message = `Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: ${Interpreter.inspect(
-        term,
-      )}`;
-
-      throw new HologramInterpreterError(message);
-    }
   }
 
   // Turns an :error reason into the exception struct in its display form,
@@ -589,48 +576,14 @@ export default class Interpreter {
   }
 
   // Implements structural comparison, see: https://hexdocs.pm/elixir/main/Kernel.html#module-structural-comparison
-  // TODO: support comparing the remaining types: anonymous function, map, port, reference
   static compareTerms(term1, term2) {
-    Interpreter.assertStructuralComparisonSupportedType(term1);
-    Interpreter.assertStructuralComparisonSupportedType(term2);
+    return Interpreter.#compare(term1, term2, false);
+  }
 
-    const term1TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term1);
-    const term2TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term2);
-
-    if (term1TypeOrder !== term2TypeOrder) {
-      return term1TypeOrder < term2TypeOrder ? -1 : 1;
-    }
-
-    switch (Type.typeOf(term1)) {
-      case "atom":
-        return StringOrder.compare(
-          Type.atomToString(term1),
-          Type.atomToString(term2),
-        );
-
-      case "float":
-      case "integer": {
-        const value1 = Type.numberValue(term1);
-        const value2 = Type.numberValue(term2);
-
-        return value1 == value2 ? 0 : value1 < value2 ? -1 : 1;
-      }
-
-      case "bitstring":
-        return Bitstring.compare(term1, term2);
-
-      case "list":
-        return Interpreter.#compareLists(term1, term2);
-
-      case "native_record":
-        return Interpreter.#compareNativeRecords(term1, term2);
-
-      case "pid":
-        return Interpreter.#comparePids(term1, term2);
-
-      case "tuple":
-        return Interpreter.#compareTuples(term1, term2);
-    }
+  // Implements exact term order, where an integer and a float that are equal in value still differ
+  // (an integer comes first), like :erts_internal.cmp_term/2 and map key order.
+  static compareTermsExactly(term1, term2) {
+    return Interpreter.#compare(term1, term2, true);
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncComprehension().
@@ -963,6 +916,34 @@ export default class Interpreter {
     }
   }
 
+  // Registers a native record definition of a compiled module and returns its entry:
+  // {definition, defaults}, where definition is built by Type.nativeRecordDefinition() and defaults
+  // has a term, or undefined for a field without one, per field in declaration order. The module and
+  // name are atom texts (JS strings), fieldNames atom terms in declaration order. Defining a record
+  // again replaces its entry, as a reloaded module redefines its records.
+  static defineNativeRecord(module, name, isExported, fieldNames, defaults) {
+    const entry = Object.freeze({
+      definition: Type.nativeRecordDefinition(
+        Type.atom(module),
+        Type.atom(name),
+        isExported,
+        fieldNames,
+      ),
+      defaults: Object.freeze([...defaults]),
+    });
+
+    let moduleRecords = Interpreter.#nativeRecords.get(module);
+
+    if (moduleRecords === undefined) {
+      moduleRecords = new Map();
+      Interpreter.#nativeRecords.set(module, moduleRecords);
+    }
+
+    moduleRecords.set(name, entry);
+
+    return entry;
+  }
+
   static defineNotImplementedErlangFunction(moduleExName, functionName, arity) {
     const moduleJsName = Interpreter.moduleJsName(moduleExName);
 
@@ -1283,7 +1264,8 @@ export default class Interpreter {
         return $.#areListsStrictlyEqual(left, right);
 
       case "integer":
-        return Type.integerToBigInt(left) === Type.integerToBigInt(right);
+        // Canonical integers make loose == exact across a number and a BigInt
+        return Type.numberValue(left) == Type.numberValue(right);
 
       case "tuple":
         return $.#areCollectionsItemsStrictlyEqual(
@@ -1519,6 +1501,12 @@ export default class Interpreter {
 
   static moduleProxy(alias) {
     return globalThis[Interpreter.moduleJsName(alias)];
+  }
+
+  // Returns the entry defineNativeRecord() registered for the given module and record name (atom
+  // texts), or undefined when there is none.
+  static nativeRecordEntry(module, name) {
+    return Interpreter.#nativeRecords.get(module)?.get(name);
   }
 
   // Turns an :error reason into its exception struct, mirroring Elixir's
@@ -2770,10 +2758,66 @@ export default class Interpreter {
     return Type.isAnonymousFunction(fun) && argsArray.length === fun.arity;
   }
 
+  // With exact set, numbers compare in map key order: an integer precedes
+  // any float, and -0.0 precedes 0.0. Otherwise integers and floats compare
+  // by value, so 1 equals 1.0 and -0.0 equals 0.0.
+  static #compare(term1, term2, exact) {
+    const term1TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term1);
+    const term2TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term2);
+
+    if (term1TypeOrder !== term2TypeOrder) {
+      return term1TypeOrder < term2TypeOrder ? -1 : 1;
+    }
+
+    switch (Type.typeOf(term1)) {
+      case "anonymous_function":
+        return Interpreter.#compareFunctions(term1, term2);
+
+      case "atom":
+        return StringOrder.compare(
+          Type.atomToString(term1),
+          Type.atomToString(term2),
+        );
+
+      case "float":
+      case "integer":
+        return exact
+          ? Interpreter.#compareNumbersExactly(term1, term2)
+          : Interpreter.#compareNumberValues(
+              Type.numberValue(term1),
+              Type.numberValue(term2),
+            );
+
+      case "bitstring":
+        return Bitstring.compare(term1, term2);
+
+      case "list":
+        return Interpreter.#compareLists(term1, term2, exact);
+
+      case "map":
+        return Interpreter.#compareMaps(term1, term2, exact);
+
+      case "native_record":
+        return Interpreter.#compareNativeRecords(term1, term2, exact);
+
+      case "pid":
+        return Interpreter.#comparePids(term1, term2);
+
+      case "port":
+        return Interpreter.#comparePorts(term1, term2);
+
+      case "reference":
+        return Interpreter.#compareReferences(term1, term2);
+
+      case "tuple":
+        return Interpreter.#compareTuples(term1, term2, exact);
+    }
+  }
+
   // Compares two arrays of terms of the same length item by item.
-  static #compareArrays(items1, items2) {
+  static #compareArrays(items1, items2, exact) {
     for (let i = 0; i < items1.length; ++i) {
-      const itemOrder = Interpreter.compareTerms(items1[i], items2[i]);
+      const itemOrder = Interpreter.#compare(items1[i], items2[i], exact);
 
       if (itemOrder !== 0) {
         return itemOrder;
@@ -2789,11 +2833,42 @@ export default class Interpreter {
     return boolean1 ? 1 : -1;
   }
 
+  // Ordering two different functions is #2434, so only the same closure or
+  // strictly equal captures compare, as 0.
+  static #compareFunctions(function1, function2) {
+    if (
+      function1 === function2 ||
+      Interpreter.isStrictlyEqual(function1, function2)
+    ) {
+      return 0;
+    }
+
+    const message = `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(
+      function1,
+    )} and ${Interpreter.inspect(function2)}`;
+
+    throw new HologramInterpreterError(message);
+  }
+
+  // Compares two arrays of the same length from the last item to the first.
+  // Items compare by value, since a decoded port can hold a BigInt id.
+  static #compareIntegerArraysFromLast(array1, array2) {
+    for (let i = array1.length - 1; i >= 0; --i) {
+      const itemOrder = Interpreter.#compareNumberValues(array1[i], array2[i]);
+
+      if (itemOrder !== 0) {
+        return itemOrder;
+      }
+    }
+
+    return 0;
+  }
+
   // Lists compare element by element. When the shared elements are equal,
   // the tails decide: a proper list's tail is the empty list, an improper
   // list's tail is the last item Type.listItems gives for it, and elements
   // remaining in the longer list form a nonempty list tail.
-  static #compareLists(list1, list2) {
+  static #compareLists(list1, list2, exact) {
     const isProper1 = Type.isProperList(list1);
     const isProper2 = Type.isProperList(list2);
 
@@ -2806,9 +2881,10 @@ export default class Interpreter {
     const items2 = Type.listItems(list2);
 
     for (let i = 0; i < sharedCount; ++i) {
-      const itemOrder = Interpreter.compareTerms(
+      const itemOrder = Interpreter.#compare(
         Interpreter.#nextListItem(items1),
         Interpreter.#nextListItem(items2),
+        exact,
       );
 
       if (itemOrder !== 0) {
@@ -2827,38 +2903,143 @@ export default class Interpreter {
       const tail1 = isProper1 ? Type.list() : Interpreter.#nextListItem(items1);
       const tail2 = isProper2 ? Type.list() : Interpreter.#nextListItem(items2);
 
-      return Interpreter.compareTerms(tail1, tail2);
+      return Interpreter.#compare(tail1, tail2, exact);
     }
 
     if (exhausted1) {
       // The empty tail precedes any nonempty list remainder
       if (isProper1) return -1;
 
-      return Interpreter.compareTerms(
+      return Interpreter.#compare(
         Interpreter.#nextListItem(items1),
         Type.listDrop(list2, sharedCount),
+        exact,
       );
     }
 
     if (isProper2) return 1;
 
-    return Interpreter.compareTerms(
+    return Interpreter.#compare(
       Type.listDrop(list1, sharedCount),
       Interpreter.#nextListItem(items2),
+      exact,
     );
+  }
+
+  // Maps compare by size first, then by their keys and then by their values,
+  // both walked in key order. Keys always compare exactly, so 1 precedes 1.0
+  // and a map with key 1 precedes one with key 1.0. Values compare exactly
+  // only when the map is itself (part of) a key.
+  // Keys are ordered only as far as the result needs: the smallest key that
+  // only one map has decides, and with none, the values of the smallest key
+  // whose values differ. So keys that can't be ordered yet, like two functions
+  // (#2434), raise only when they decide.
+  // Inside a small map used as a key, the BEAM walks atom keys in atom table
+  // order, while here they come in text order.
+  static #compareMaps(map1, map2, exact) {
+    if (map1 === map2) {
+      return 0;
+    }
+
+    const size1 = Type.mapSize(map1);
+    const size2 = Type.mapSize(map2);
+
+    if (size1 !== size2) {
+      return size1 < size2 ? -1 : 1;
+    }
+
+    // [key, order, value] for each key only one map has, with the order the
+    // result gets when that key is the smallest of them.
+    const unsharedEntries = [];
+
+    // [key, value1, value2] for each key both maps have.
+    const sharedEntries = [];
+
+    // Map keys match exactly, so -0.0 and 0.0 are two keys.
+    for (const [key1, value1] of Type.mapEntries(map1)) {
+      const value2 = Type.mapGet(map2, key1);
+
+      if (value2 !== undefined) {
+        sharedEntries.push([key1, value1, value2]);
+      } else {
+        unsharedEntries.push([key1, -1, value1]);
+      }
+    }
+
+    for (const [key2, value2] of Type.mapEntries(map2)) {
+      if (!Type.mapHas(map1, key2)) {
+        unsharedEntries.push([key2, 1, value2]);
+      }
+    }
+
+    for (const group of Interpreter.#groupByKeyTypeOrder(unsharedEntries)) {
+      const keyOrder = Interpreter.#pairUnsharedMapKeys(group, sharedEntries);
+
+      if (keyOrder !== 0) {
+        return keyOrder;
+      }
+    }
+
+    for (const group of Interpreter.#groupByKeyTypeOrder(sharedEntries)) {
+      const valueOrder = Interpreter.#compareMapValuesInKeyOrder(group, exact);
+
+      if (valueOrder !== 0) {
+        return valueOrder;
+      }
+    }
+
+    return 0;
+  }
+
+  // Compares the values of [key, value1, value2] entries whose keys share a
+  // type, walking the keys in order. Keys that can't be ordered yet, like two
+  // functions (#2434), still compare when the values that differ all differ the
+  // same way.
+  static #compareMapValuesInKeyOrder(entries, exact) {
+    let sortedEntries;
+
+    try {
+      sortedEntries = entries.sort(([key1], [key2]) =>
+        Interpreter.#compare(key1, key2, true),
+      );
+    } catch (error) {
+      const valueOrders = entries
+        .map(([, value1, value2]) =>
+          Interpreter.#compare(value1, value2, exact),
+        )
+        .filter((valueOrder) => valueOrder !== 0);
+
+      if (valueOrders.every((valueOrder) => valueOrder === valueOrders[0])) {
+        return valueOrders[0] ?? 0;
+      }
+
+      throw error;
+    }
+
+    for (const [, value1, value2] of sortedEntries) {
+      const valueOrder = Interpreter.#compare(value1, value2, exact);
+
+      if (valueOrder !== 0) {
+        return valueOrder;
+      }
+    }
+
+    return 0;
   }
 
   // Native records compare by module, then name, then export (not exported first), then field
   // count, then field names and then values, both in declaration order, the BEAM's order.
-  static #compareNativeRecords(record1, record2) {
+  static #compareNativeRecords(record1, record2, exact) {
     const order =
-      Interpreter.compareTerms(
+      Interpreter.#compare(
         Type.nativeRecordModule(record1),
         Type.nativeRecordModule(record2),
+        exact,
       ) ||
-      Interpreter.compareTerms(
+      Interpreter.#compare(
         Type.nativeRecordName(record1),
         Type.nativeRecordName(record2),
+        exact,
       ) ||
       Interpreter.#compareBooleans(
         Type.nativeRecordIsExported(record1),
@@ -2877,27 +3058,112 @@ export default class Interpreter {
     }
 
     return (
-      Interpreter.#compareArrays(fieldNames1, fieldNames2) ||
+      Interpreter.#compareArrays(fieldNames1, fieldNames2, exact) ||
       Interpreter.#compareArrays(
         Type.nativeRecordValues(record1),
         Type.nativeRecordValues(record2),
+        exact,
       )
     );
   }
 
-  static #comparePids(pid1, pid2) {
-    for (let i = 2; i >= 0; --i) {
-      if (pid1.segments[i] === pid2.segments[i]) {
-        continue;
-      }
-
-      return pid1.segments[i] < pid2.segments[i] ? -1 : 1;
-    }
-
-    return 0;
+  static #compareNumberValues(value1, value2) {
+    return value1 == value2 ? 0 : value1 < value2 ? -1 : 1;
   }
 
-  static #compareTuples(tuple1, tuple2) {
+  static #compareNumbersExactly(number1, number2) {
+    const isInteger1 = Type.isInteger(number1);
+
+    if (isInteger1 !== Type.isInteger(number2)) {
+      return isInteger1 ? -1 : 1;
+    }
+
+    const value1 = Type.numberValue(number1);
+    const value2 = Type.numberValue(number2);
+
+    const valueOrder = Interpreter.#compareNumberValues(value1, value2);
+
+    if (valueOrder !== 0 || isInteger1) {
+      return valueOrder;
+    }
+
+    const isNegativeZero1 = Object.is(value1, -0);
+    const isNegativeZero2 = Object.is(value2, -0);
+
+    if (isNegativeZero1 === isNegativeZero2) {
+      return 0;
+    }
+
+    return isNegativeZero1 ? -1 : 1;
+  }
+
+  // Segments compare from the last to the first, then the node name and the
+  // origin decide, so pids compare as 0 only when all of them match.
+  static #comparePids(pid1, pid2) {
+    return (
+      Interpreter.#compareIntegerArraysFromLast(pid1.segments, pid2.segments) ||
+      StringOrder.compare(
+        Interpreter.#nodeName(pid1),
+        Interpreter.#nodeName(pid2),
+      ) ||
+      StringOrder.compare(pid1.origin, pid2.origin)
+    );
+  }
+
+  // The node name decides first, then the segments from the last to the first:
+  // a decoded port holds [id, creation], which gives the BEAM's creation, id
+  // order, and a port the server sent holds the printed [0, id], which gives id
+  // order. The origin decides last, so ports compare as 0 only when all of
+  // them match.
+  static #comparePorts(port1, port2) {
+    return (
+      StringOrder.compare(
+        Interpreter.#nodeName(port1),
+        Interpreter.#nodeName(port2),
+      ) ||
+      Interpreter.#compareIntegerArraysFromLast(
+        port1.segments,
+        port2.segments,
+      ) ||
+      StringOrder.compare(port1.origin, port2.origin)
+    );
+  }
+
+  // As on the BEAM: the node name, then the creation, then the id words from
+  // the most significant (the last) to the least. A missing word counts as 0,
+  // so [5] and [5, 0, 0] are the same id.
+  static #compareReferences(ref1, ref2) {
+    const nodeOrder = StringOrder.compare(
+      Interpreter.#nodeName(ref1),
+      Interpreter.#nodeName(ref2),
+    );
+
+    if (nodeOrder !== 0) {
+      return nodeOrder;
+    }
+
+    const creationOrder = Interpreter.#compareNumberValues(
+      ref1.creation,
+      ref2.creation,
+    );
+
+    if (creationOrder !== 0) {
+      return creationOrder;
+    }
+
+    const length = Math.max(ref1.idWords.length, ref2.idWords.length);
+    const padWords = (words) => [
+      ...words,
+      ...Array(length - words.length).fill(0),
+    ];
+
+    return Interpreter.#compareIntegerArraysFromLast(
+      padWords(ref1.idWords),
+      padWords(ref2.idWords),
+    );
+  }
+
+  static #compareTuples(tuple1, tuple2, exact) {
     const size1 = Type.tupleSize(tuple1);
     const size2 = Type.tupleSize(tuple2);
 
@@ -2908,6 +3174,7 @@ export default class Interpreter {
     return Interpreter.#compareArrays(
       Type.tupleToArray(tuple1),
       Type.tupleToArray(tuple2),
+      exact,
     );
   }
 
@@ -3108,6 +3375,26 @@ export default class Interpreter {
     }
 
     return false;
+  }
+
+  // Groups entries whose first item is a key by the key's type, lowest type
+  // first, since keys of different types order by type alone.
+  static #groupByKeyTypeOrder(entries) {
+    const groups = new Map();
+
+    for (const entry of entries) {
+      const typeOrder = Interpreter.getStructuralComparisonTypeOrder(entry[0]);
+
+      if (groups.has(typeOrder)) {
+        groups.get(typeOrder).push(entry);
+      } else {
+        groups.set(typeOrder, [entry]);
+      }
+    }
+
+    return [...groups.keys()]
+      .sort((typeOrder1, typeOrder2) => typeOrder1 - typeOrder2)
+      .map((typeOrder) => groups.get(typeOrder));
   }
 
   static #inspectAnonymousFunction(term, _opts) {
@@ -3665,7 +3952,7 @@ export default class Interpreter {
   }
 
   static #matchVariablePattern(right, left, context, raiseMatchError) {
-    if (context.vars.__matched__[left.name]) {
+    if (Object.hasOwn(context.vars.__matched__, left.name)) {
       if (
         !Interpreter.isStrictlyEqual(context.vars.__matched__[left.name], right)
       ) {
@@ -3710,6 +3997,54 @@ export default class Interpreter {
   static #nextListItem(items) {
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
     return items.next().value;
+  }
+
+  // A decoded pid, port or reference holds its node as a boxed atom, any
+  // other one as a string.
+  static #nodeName(identifier) {
+    const node = identifier.node;
+
+    return typeof node === "string" ? node : Type.atomToString(node);
+  }
+
+  // Takes the [key, order, value] entries of keys that only one map has, all
+  // of one type, and gives the order of the smallest key, or 0 when every key
+  // has an exactly equal one in the other map. Keys that encode differently can
+  // still be exactly equal, like two captures of one function, so those pair up
+  // and go to sharedEntries as [key, value1, value2].
+  static #pairUnsharedMapKeys(entries, sharedEntries) {
+    if (entries.every(([, order]) => order === entries[0][1])) {
+      return entries[0][1];
+    }
+
+    entries.sort(([key1], [key2]) => Interpreter.#compare(key1, key2, true));
+
+    let runStart = 0;
+
+    for (let i = 1; i <= entries.length; ++i) {
+      if (
+        i < entries.length &&
+        Interpreter.#compare(entries[i][0], entries[runStart][0], true) === 0
+      ) {
+        continue;
+      }
+
+      const run = entries.slice(runStart, i);
+      const fromMap1 = run.filter(([, order]) => order === -1);
+      const fromMap2 = run.filter(([, order]) => order === 1);
+
+      if (fromMap1.length !== fromMap2.length) {
+        return fromMap1.length > fromMap2.length ? -1 : 1;
+      }
+
+      fromMap1.forEach(([key, , value1], index) =>
+        sharedEntries.push([key, value1, fromMap2[index][2]]),
+      );
+
+      runStart = i;
+    }
+
+    return 0;
   }
 
   static #raiseCondClauseError() {

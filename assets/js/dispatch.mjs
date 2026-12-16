@@ -70,12 +70,13 @@ export default class Dispatch {
         Type.atom("action"),
       );
 
-      const name = actionName
-        ? actionName
-        : Interpreter.accessKeywordListElement(
-            specKeywordList,
-            Type.atom("command"),
-          );
+      const name =
+        actionName !== null
+          ? actionName
+          : Interpreter.accessKeywordListElement(
+              specKeywordList,
+              Type.atom("command"),
+            );
 
       return name === null || Type.isNil(name);
     }
@@ -114,12 +115,13 @@ export default class Dispatch {
       Type.atom("action"),
     );
 
-    const name = actionName
-      ? actionName
-      : Interpreter.accessKeywordListElement(
-          specKeywordList,
-          Type.atom("command"),
-        );
+    const name =
+      actionName !== null
+        ? actionName
+        : Interpreter.accessKeywordListElement(
+            specKeywordList,
+            Type.atom("command"),
+          );
 
     const params = Erlang_Maps["put/3"](
       Type.atom("event"),
@@ -143,7 +145,7 @@ export default class Dispatch {
       Type.integer(0),
     );
 
-    if (actionName) {
+    if (actionName !== null) {
       return Type.actionStruct({
         name: name,
         params: params,

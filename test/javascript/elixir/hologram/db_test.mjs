@@ -2550,6 +2550,20 @@ describe("Elixir_Hologram_DB", () => {
         );
       });
 
+      it("names 0.0 and -0.0 as two names", () => {
+        assertBoxedError(
+          () =>
+            update(
+              Type.list([
+                pair(Type.float(0.0), Type.integer(1)),
+                pair(Type.float(-0.0), Type.integer(2)),
+              ]),
+            ),
+          "Hologram.MisuseError",
+          invalid("-0.0, 0.0"),
+        );
+      });
+
       it("takes the last value of a repeated name", () => {
         const title = Type.atom("title");
 
@@ -3778,7 +3792,8 @@ describe("Elixir_Hologram_DB", () => {
       assert.equal(Batches.current().writes.length, before + 2);
     });
 
-    // More edges than the engine can spread into one call.
+    // More edges than the engine can spread into one call. Building and sending them takes
+    // over 2s on slow CI runners, so the test gets a longer time limit.
     it("raises the error for an update of any number of edges", () => {
       const added = addRelationship(
         held(),
@@ -3817,7 +3832,7 @@ describe("Elixir_Hologram_DB", () => {
         /too big to send/,
       );
       assert.deepStrictEqual(Batches.current().writes, before);
-    });
+    }).timeout(10_000);
 
     it("refuses a write over the limit the app set below the server's", () => {
       const {writes} = Batches.current();

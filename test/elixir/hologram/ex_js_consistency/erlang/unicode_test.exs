@@ -732,6 +732,139 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeTest do
     end
   end
 
+  describe "characters_to_list/2" do
+    test "empty list" do
+      assert :unicode.characters_to_list([], :unicode) == []
+    end
+
+    test "valid UTF-8 binary" do
+      assert :unicode.characters_to_list("全息图", :utf8) == [0x5168, 0x606F, 0x56FE]
+    end
+
+    test "list consed onto a list of code points" do
+      assert :unicode.characters_to_list([?a | ~c"bc"], :utf8) == ~c"abc"
+    end
+
+    test "improper list with a binary tail" do
+      assert :unicode.characters_to_list([?a | "b"], :utf8) == ~c"ab"
+    end
+
+    test "UTF-8 sequence split across binaries" do
+      assert :unicode.characters_to_list([<<97, 0xE2>>, <<0x82, 0xAC>>], :utf8) == [97, 0x20AC]
+    end
+
+    test "binary starting with a byte order mark" do
+      assert :unicode.characters_to_list(<<0xEF, 0xBB, 0xBF, 97>>, :utf8) == [0xFEFF, 97]
+    end
+
+    test "4-byte code point" do
+      assert :unicode.characters_to_list(["😀"], :utf8) == [0x1F600]
+    end
+
+    test "code point too big" do
+      assert :unicode.characters_to_list(["abc", 0x110000, "x"], :utf8) ==
+               {:error, ~c"abc", [0x110000, "x"]}
+    end
+
+    test "integer outside the small range stops the shape check" do
+      input = [2 ** 59, :foo]
+
+      assert :unicode.characters_to_list(input, :utf8) == {:error, [], input}
+    end
+
+    test "invalid byte in a binary" do
+      assert :unicode.characters_to_list(<<97, 255, 98>>, :utf8) == {:error, [97], <<255, 98>>}
+    end
+
+    test "list holding exactly one binary with an invalid byte" do
+      assert :unicode.characters_to_list([<<97, 255, 98>>], :utf8) ==
+               {:error, [97], [<<255, 98>>]}
+    end
+
+    test "invalid byte in a later binary" do
+      assert :unicode.characters_to_list(["ab", <<99, 255, 100>>], :utf8) ==
+               {:error, ~c"abc", [<<255, 100>>]}
+    end
+
+    test "invalid byte in a nested binary" do
+      input = ["ab", [<<99, 255, 100>>, "e"], "f"]
+
+      assert :unicode.characters_to_list(input, :utf8) ==
+               {:error, ~c"abc", [[<<255, 100>>, "e"], "f"]}
+    end
+
+    test "binary ending mid-sequence" do
+      assert :unicode.characters_to_list(<<97, 0xE2, 0x82>>, :utf8) ==
+               {:incomplete, [97], <<0xE2, 0x82>>}
+    end
+
+    test "binary ending in a lead followed by a byte that isn't a continuation" do
+      assert :unicode.characters_to_list(<<0xE0, 0x41>>, :utf8) == {:error, [], <<0xE0, 0x41>>}
+    end
+
+    test "list holding one binary ending in a lead followed by a byte that isn't a continuation" do
+      assert :unicode.characters_to_list([<<0xE0, 0x41>>], :utf8) ==
+               {:error, [], <<0xE0, 0x41>>}
+    end
+
+    test "deeply nested list" do
+      input = Enum.reduce(1..100_000, [97], fn _i, acc -> [acc] end)
+
+      assert :unicode.characters_to_list(input, :utf8) == [97]
+    end
+
+    test "latin1 binary" do
+      assert :unicode.characters_to_list(<<97, 0xE9>>, :latin1) == [97, 233]
+    end
+
+    test "latin1 list with a binary and a code point above 255" do
+      assert :unicode.characters_to_list([<<97, 0xE9>>, 300], :latin1) ==
+               {:error, [97, 233], [300]}
+    end
+
+    test "raises ArgumentError for input that isn't a list or a bitstring" do
+      expected_msg = build_argument_error_msg(1, "not valid character data (an iodata term)")
+
+      input = wrap_term(:foo)
+
+      assert_error ArgumentError, expected_msg, fn ->
+        :unicode.characters_to_list(input, :utf8)
+      end
+    end
+
+    test "raises ArgumentError for a non-binary bitstring" do
+      expected_msg = build_argument_error_msg(1, "not valid character data (an iodata term)")
+
+      input = wrap_term(<<1::1, 0::1, 1::1>>)
+
+      assert_error ArgumentError, expected_msg, fn ->
+        :unicode.characters_to_list(input, :utf8)
+      end
+    end
+
+    test "raises ArgumentError for an improper list whose tail isn't a binary" do
+      expected_msg = build_argument_error_msg(1, "not valid character data (an iodata term)")
+
+      assert_error ArgumentError, expected_msg, fn ->
+        :unicode.characters_to_list([?a | wrap_term(?b)], :utf8)
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      chardata = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :unicode.characters_to_list(chardata, :utf8)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {:unicode, :characters_to_list, [:abc, :utf8], location} = wrap_term(top_frame)
+      assert location[:error_info] == %{module: :erl_stdlib_errors}
+    end
+  end
+
   describe "characters_to_nfc_binary/1" do
     test "normalizes combining characters to NFC" do
       assert :unicode.characters_to_nfc_binary("a\u030a") == "å"
