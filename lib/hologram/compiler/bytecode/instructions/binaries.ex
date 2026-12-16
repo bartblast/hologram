@@ -1,9 +1,9 @@
 defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
   @moduledoc false
 
-  # Binary construction (#2281) and matching (#2425, UTF matching #2473). A match context is a mutable runtime object
-  # that lives only in registers and local call args, and a match position is a plain JS number,
-  # so neither is a term.
+  # Binary construction (#2281) and matching (#2425, UTF matching #2473). A match context is a
+  # mutable runtime object that lives only in registers and local call args, and a match position
+  # is a plain JS number, so neither is a term.
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
