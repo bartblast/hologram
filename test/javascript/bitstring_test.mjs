@@ -9876,6 +9876,48 @@ describe("Bitstring", () => {
       });
     });
 
+    describe("over 8 bytes, with leading zero bytes", () => {
+      const bitstring = Bitstring.fromBytes([
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02,
+      ]);
+
+      it("unsigned, big-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "unsigned", "big");
+        assert.deepStrictEqual(result, Type.integer(258n));
+      });
+
+      it("unsigned, little-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "unsigned", "little");
+        assert.deepStrictEqual(result, Type.integer(0x0201n << 56n));
+      });
+    });
+
+    describe("over 8 bytes, all zero", () => {
+      const bitstring = Bitstring.fromBytes(new Uint8Array(9));
+
+      it("unsigned, big-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "unsigned", "big");
+        assert.deepStrictEqual(result, Type.integer(0n));
+      });
+
+      it("signed, little-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "signed", "little");
+        assert.deepStrictEqual(result, Type.integer(0n));
+      });
+    });
+
+    describe("over 8 bytes, with leading zero bytes and leftover bits", () => {
+      const bitstring = Bitstring.fromBytes(
+        [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x30],
+        4,
+      );
+
+      it("unsigned, big-endian", () => {
+        const result = Bitstring.toInteger(bitstring, "unsigned", "big");
+        assert.deepStrictEqual(result, Type.integer(3n));
+      });
+    });
+
     describe("over 8 bytes, with leftover bits", () => {
       const bitstring = Bitstring.fromBytes(
         [0xf1, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x80],

@@ -1547,16 +1547,26 @@ export default class Bitstring {
 
   // The first byteCount bytes as an unsigned BigInt, through one hex string, so the work stays
   // linear in the byte count where shifting byte by byte would be quadratic.
+  // Leading zero bytes are skipped first, so an all-zero or mostly-zero input allocates no digits
+  // for them.
   static #bytesToBigInt(bytes, byteCount, isLittleEndian) {
-    if (byteCount === 0) {
+    // Position i in most-significant-first order.
+    const byteAt = (i) => bytes[isLittleEndian ? byteCount - 1 - i : i];
+
+    let start = 0;
+
+    while (start < byteCount && byteAt(start) === 0) {
+      start++;
+    }
+
+    if (start === byteCount) {
       return 0n;
     }
 
-    const digits = new Array(byteCount);
+    const digits = new Array(byteCount - start);
 
-    for (let i = 0; i < byteCount; i++) {
-      const byte = bytes[isLittleEndian ? byteCount - 1 - i : i];
-      digits[i] = byte.toString(16).padStart(2, "0");
+    for (let i = start; i < byteCount; i++) {
+      digits[i - start] = byteAt(i).toString(16).padStart(2, "0");
     }
 
     return BigInt("0x" + digits.join(""));
