@@ -2569,6 +2569,30 @@ describe("Type", () => {
     });
   });
 
+  describe("mapEntry()", () => {
+    it("empty map", () => {
+      assert.isUndefined(Type.mapEntry(Type.map(), Type.atom("a")));
+    });
+
+    it("existing key", () => {
+      assert.deepStrictEqual(Type.mapEntry(abMap, Type.atom("b")), [
+        Type.atom("b"),
+        Type.integer(2),
+      ]);
+    });
+
+    it("missing key", () => {
+      assert.isUndefined(Type.mapEntry(abMap, Type.atom("c")));
+    });
+
+    it("gives the stored key, not the given one", () => {
+      const map = Type.map([[Type.float(-0.0), Type.atom("a")]]);
+      const [key] = Type.mapEntry(map, Type.float(0.0));
+
+      assert.isTrue(Object.is(Type.numberValue(key), -0));
+    });
+  });
+
   describe("mapGet()", () => {
     it("empty map", () => {
       assert.isUndefined(Type.mapGet(Type.map(), Type.atom("a")));

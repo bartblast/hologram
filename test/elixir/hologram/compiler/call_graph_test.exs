@@ -2550,7 +2550,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert is_list(result)
       assert {{:binary, :match, 2}, {:binary, :match, 3}} in result
-      assert {{:erlang, :"=<", 2}, {:erlang, :==, 2}} in result
+      assert {{:erlang, :atom_to_binary, 1}, {:erlang, :atom_to_binary, 2}} in result
     end
 
     # Ported functions are JavaScript, so no IR analysis finds the calls between
