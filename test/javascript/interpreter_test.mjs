@@ -8790,6 +8790,314 @@ describe("Interpreter", () => {
         );
       });
 
+      // <<_value::float-size(64)>> = <<0x7FF0000000000000::64>>
+      it("float segment with infinity bits at 64 bits", () => {
+        const right = Type.bitstring([
+          Type.bitstringSegment(Type.integer(0x7ff0000000000000n), {
+            type: "integer",
+            size: Type.integer(64),
+          }),
+        ]);
+
+        const left = Type.bitstringPattern([
+          Type.bitstringSegment(Type.variablePattern("value"), {
+            type: "float",
+            size: Type.integer(64),
+          }),
+        ]);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(right, left, context),
+          "MatchError",
+          buildMatchErrorMsg(right),
+        );
+      });
+
+      // <<_value::float-size(32)>> = <<0x7F800000::32>>
+      it("float segment with infinity bits at 32 bits", () => {
+        const right = Type.bitstring([
+          Type.bitstringSegment(Type.integer(0x7f800000), {
+            type: "integer",
+            size: Type.integer(32),
+          }),
+        ]);
+
+        const left = Type.bitstringPattern([
+          Type.bitstringSegment(Type.variablePattern("value"), {
+            type: "float",
+            size: Type.integer(32),
+          }),
+        ]);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(right, left, context),
+          "MatchError",
+          buildMatchErrorMsg(right),
+        );
+      });
+
+      // <<_value::float-size(16)>> = <<0x7C00::16>>
+      it("float segment with infinity bits at 16 bits", () => {
+        const right = Type.bitstring([
+          Type.bitstringSegment(Type.integer(0x7c00), {
+            type: "integer",
+            size: Type.integer(16),
+          }),
+        ]);
+
+        const left = Type.bitstringPattern([
+          Type.bitstringSegment(Type.variablePattern("value"), {
+            type: "float",
+            size: Type.integer(16),
+          }),
+        ]);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(right, left, context),
+          "MatchError",
+          buildMatchErrorMsg(right),
+        );
+      });
+
+      // <<_value::float-size(16)>> = <<0xFC00::16>>
+      it("float segment with negative infinity bits at 16 bits", () => {
+        const right = Type.bitstring([
+          Type.bitstringSegment(Type.integer(0xfc00), {
+            type: "integer",
+            size: Type.integer(16),
+          }),
+        ]);
+
+        const left = Type.bitstringPattern([
+          Type.bitstringSegment(Type.variablePattern("value"), {
+            type: "float",
+            size: Type.integer(16),
+          }),
+        ]);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(right, left, context),
+          "MatchError",
+          buildMatchErrorMsg(right),
+        );
+      });
+
+      // <<_value::float-size(32)>> = <<0x7FC00000::32>>
+      it("float segment with NaN bits at 32 bits", () => {
+        const right = Type.bitstring([
+          Type.bitstringSegment(Type.integer(0x7fc00000), {
+            type: "integer",
+            size: Type.integer(32),
+          }),
+        ]);
+
+        const left = Type.bitstringPattern([
+          Type.bitstringSegment(Type.variablePattern("value"), {
+            type: "float",
+            size: Type.integer(32),
+          }),
+        ]);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(right, left, context),
+          "MatchError",
+          buildMatchErrorMsg(right),
+        );
+      });
+
+      // <<_value::float-size(16)>> = <<0x7E00::16>>
+      it("float segment with NaN bits at 16 bits", () => {
+        const right = Type.bitstring([
+          Type.bitstringSegment(Type.integer(0x7e00), {
+            type: "integer",
+            size: Type.integer(16),
+          }),
+        ]);
+
+        const left = Type.bitstringPattern([
+          Type.bitstringSegment(Type.variablePattern("value"), {
+            type: "float",
+            size: Type.integer(16),
+          }),
+        ]);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(right, left, context),
+          "MatchError",
+          buildMatchErrorMsg(right),
+        );
+      });
+
+      // <<_::float-size(32)>> = <<0x7F800000::32>>
+      it("match placeholder float segment with infinity bits at 32 bits", () => {
+        const right = Type.bitstring([
+          Type.bitstringSegment(Type.integer(0x7f800000), {
+            type: "integer",
+            size: Type.integer(32),
+          }),
+        ]);
+
+        const left = Type.bitstringPattern([
+          Type.bitstringSegment(Type.matchPlaceholder(), {
+            type: "float",
+            size: Type.integer(32),
+          }),
+        ]);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(right, left, context),
+          "MatchError",
+          buildMatchErrorMsg(right),
+        );
+      });
+
+      // <<_::float-size(32)>> = <<0x7F800000::32>>, without raising a match error
+      it("float segment with infinity bits doesn't match when not raising", () => {
+        const right = Type.bitstring([
+          Type.bitstringSegment(Type.integer(0x7f800000), {
+            type: "integer",
+            size: Type.integer(32),
+          }),
+        ]);
+
+        const left = Type.bitstringPattern([
+          Type.bitstringSegment(Type.matchPlaceholder(), {
+            type: "float",
+            size: Type.integer(32),
+          }),
+        ]);
+
+        assert.isFalse(Interpreter.isMatched(left, right, context));
+      });
+
+      // <<value::float-size(16)>> = <<0x7BFF::16>>
+      it("16-bit float segment with the largest finite float", () => {
+        const right = Type.bitstring([
+          Type.bitstringSegment(Type.integer(0x7bff), {
+            type: "integer",
+            size: Type.integer(16),
+          }),
+        ]);
+
+        const left = Type.bitstringPattern([
+          Type.bitstringSegment(Type.variablePattern("value"), {
+            type: "float",
+            size: Type.integer(16),
+          }),
+        ]);
+
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assertBoxedStrictEqual(result, right);
+
+        assert.deepStrictEqual(context.vars, {
+          a: Type.integer(9),
+          __matched__: {value: Type.float(65504.0)},
+        });
+      });
+
+      // <<value::float-size(0)>> = <<>>
+      it("float segment of size 0", () => {
+        const right = Type.bitstring("");
+
+        const left = Type.bitstringPattern([
+          Type.bitstringSegment(Type.variablePattern("value"), {
+            type: "float",
+            size: Type.integer(0),
+          }),
+        ]);
+
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assertBoxedStrictEqual(result, right);
+
+        assert.deepStrictEqual(context.vars, {
+          a: Type.integer(9),
+          __matched__: {value: Type.float(+0.0)},
+        });
+
+        assert.isFalse(Object.is(context.vars.__matched__.value.value, -0));
+      });
+
+      // <<+0.0::float-size(0)>> = <<>>
+      it("literal +0.0 float segment of size 0", () => {
+        const right = Type.bitstring("");
+
+        const left = Type.bitstringPattern([
+          Type.bitstringSegment(Type.float(+0.0), {
+            type: "float",
+            size: Type.integer(0),
+          }),
+        ]);
+
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assertBoxedStrictEqual(result, right);
+      });
+
+      // <<1.5::float-size(0)>> = <<>>
+      it("literal 1.5 float segment of size 0", () => {
+        const right = Type.bitstring("");
+
+        const left = Type.bitstringPattern([
+          Type.bitstringSegment(Type.float(1.5), {
+            type: "float",
+            size: Type.integer(0),
+          }),
+        ]);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(right, left, context),
+          "MatchError",
+          buildMatchErrorMsg(right),
+        );
+      });
+
+      // <<_::float-size(0)>> = <<>>
+      it("match placeholder float segment of size 0", () => {
+        const right = Type.bitstring("");
+
+        const left = Type.bitstringPattern([
+          Type.bitstringSegment(Type.matchPlaceholder(), {
+            type: "float",
+            size: Type.integer(0),
+          }),
+        ]);
+
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assertBoxedStrictEqual(result, right);
+      });
+
+      // <<value::float-size(0), rest::binary>> = "ab"
+      it("float segment of size 0 followed by another segment", () => {
+        const right = Type.bitstring("ab");
+
+        const left = Type.bitstringPattern([
+          Type.bitstringSegment(Type.variablePattern("value"), {
+            type: "float",
+            size: Type.integer(0),
+          }),
+          Type.bitstringSegment(Type.variablePattern("rest"), {
+            type: "binary",
+          }),
+        ]);
+
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assertBoxedStrictEqual(result, right);
+
+        assert.deepStrictEqual(
+          context.vars.__matched__.value,
+          Type.float(+0.0),
+        );
+
+        assertBoxedStrictEqual(
+          context.vars.__matched__.rest,
+          Type.bitstring("ab"),
+        );
+      });
+
       it("multiple literal integer segments", () => {
         const result = Interpreter.matchOperator(
           Type.bitstring([

@@ -3150,6 +3150,7 @@ export default class Interpreter {
 
       if (
         segment.type === "float" &&
+        chunkBitCount !== 0 &&
         chunkBitCount !== 16 &&
         chunkBitCount !== 32 &&
         chunkBitCount !== 64
@@ -3163,8 +3164,22 @@ export default class Interpreter {
 
       const chunk = Bitstring.takeChunk(right, chunkOffset, chunkBitCount);
 
+      // A float segment matches only bits that decode to a float, whatever
+      // its value is: NaN and infinity bits never match, as on the BEAM.
+      let decodedFloat = null;
+
+      if (segmentType === "float") {
+        decodedFloat = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        if (decodedFloat === null) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
+      }
+
       if (segment.value.type === "variable_pattern") {
-        const decodedChunk = Bitstring.decodeSegmentChunk(segment, chunk);
+        const decodedChunk =
+          decodedFloat ?? Bitstring.decodeSegmentChunk(segment, chunk);
+
         Interpreter.matchOperator(
           decodedChunk,
           segment.value,
@@ -3183,9 +3198,7 @@ export default class Interpreter {
           return $.#handleMatchFail(right, raiseMatchError);
         }
 
-        const decodedChunk = Bitstring.decodeSegmentChunk(segment, chunk);
-
-        if (!Object.is(decodedChunk.value, segment.value.value)) {
+        if (!Object.is(decodedFloat.value, segment.value.value)) {
           return $.#handleMatchFail(right, raiseMatchError);
         }
       } else {
