@@ -354,6 +354,12 @@ defmodule Hologram.Test.DifferentialTest do
     end
   end
 
+  test "a module run raises on an :args key the module doesn't export", %{tmp_dir: tmp_dir} do
+    assert_raise ArgumentError, ~r/the :args keys \[id: 2\] aren't exports of/, fn ->
+      run_module(run_binary(), tmp_dir, only: [{:id, 1}], args: %{{:id, 2} => [[1, 2]]})
+    end
+  end
+
   test "a module run raises on an :only entry for module_info", %{tmp_dir: tmp_dir} do
     assert_raise ArgumentError, ~r/the :only entries \[module_info: 0\] aren't exports/, fn ->
       run_module(run_binary(), tmp_dir, only: [{:id, 1}, {:module_info, 0}])

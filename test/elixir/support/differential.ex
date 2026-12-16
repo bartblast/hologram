@@ -270,7 +270,7 @@ defmodule Hologram.Test.Differential do
     * `:families` - the instruction families to compile with (default: the real ones)
     * `:only` - the `{name, arity}` functions to run (default: every export)
     * `:args` - a map of `{name, arity}` to arg lists added to the generated ones, raising for a
-      list of another length. A function the generator can't build args for runs only these
+      list of another length or a function the module doesn't export. A function the generator can't build args for runs only these
     * `:known` - a map of `{name, arity}` to the issue of a known difference, like `"#1821"`. The
       function's differences are reported as known, except JS crashes, which stay different
     * `:skipped` - the `name: arity` functions the run may skip, checked by
@@ -295,6 +295,7 @@ defmodule Hologram.Test.Differential do
     module = BytecodeRunner.load_beam(binary)
     beam_file = BeamFile.read(binary)
     validate_only!(opts[:only], beam_file)
+    validate_args!(opts[:args], beam_file)
     only = only_filter(opts[:only])
 
     {kept_beam_file, compile_skipped} = compilable(beam_file, opts[:families])
@@ -506,9 +507,14 @@ defmodule Hologram.Test.Differential do
   # module_info/0,1 never run, so naming one raises too.
   defp validate_only!(nil, _beam_file), do: :ok
 
-  defp validate_only!(only, beam_file) do
+  defp validate_only!(only, beam_file), do: validate_functions!(only, ":only entries", beam_file)
+
+  defp validate_args!(args, beam_file),
+    do: validate_functions!(Map.keys(args), ":args keys", beam_file)
+
+  defp validate_functions!(functions, what, beam_file) do
     case Enum.reject(
-           only,
+           functions,
            &(MapSet.member?(beam_file.exports, &1) and not match?({:module_info, _arity}, &1))
          ) do
       [] ->
@@ -516,7 +522,7 @@ defmodule Hologram.Test.Differential do
 
       unknown ->
         raise ArgumentError,
-              "the :only entries #{inspect(unknown)} aren't exports of #{inspect(beam_file.module)} " <>
+              "the #{what} #{inspect(unknown)} aren't exports of #{inspect(beam_file.module)} " <>
                 "other than module_info/0,1"
     end
   end
