@@ -503,13 +503,13 @@ export default class Type {
     let value1, value2;
 
     if (type === "float" && Type.isInteger(term1)) {
-      value1 = Type.float(Number(term1.value));
+      value1 = Type.float(Interpreter.integerToDouble(term1.value));
     } else {
       value1 = term1;
     }
 
     if (type === "float" && Type.isInteger(term2)) {
-      value2 = Type.float(Number(term2.value));
+      value2 = Type.float(Interpreter.integerToDouble(term2.value));
     } else {
       value2 = term2;
     }
