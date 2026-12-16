@@ -641,10 +641,11 @@ const Erlang_Unicode = {
       );
     };
 
-    // Converts a single codepoint integer to a UTF-8 encoded binary.
+    // Converts a single codepoint integer to a UTF-8 encoded binary. The BEAM keeps surrogates
+    // here, which a utf8 segment rejects, so this builds the bits without segment validation.
     const convertCodepointToBinary = (codepoint) => {
       const segment = Type.bitstringSegment(codepoint, {type: "utf8"});
-      return Bitstring.fromSegments([segment]);
+      return Bitstring.fromSegmentWithIntegerValue(segment);
     };
 
     // Creates an error tuple: {:error, normalized_so_far, rest}

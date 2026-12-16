@@ -4189,6 +4189,32 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(result, expected);
       });
 
+      it("skips by the width of a pinned value its binary segment can't build", () => {
+        // x = <<1::3>>
+        // for <<^x::binary, y <- <<1, 2, 3, 4>>>>, do: y
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.bitstring([0, 0, 1]), {type: "binary"}),
+            Type.bitstringSegment(Type.variablePattern("y"), {
+              type: "integer",
+            }),
+          ]),
+          body: (_context) => Bitstring.fromBytes([1, 2, 3, 4]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          false,
+          (context) => context.vars.y,
+          context,
+        );
+
+        assert.deepStrictEqual(result, Type.list());
+      });
+
       it("skips an element whose pinned size doesn't fit", () => {
         // s = 1
         // for <<x::binary-size(^s), 0 <- <<?a, 0, ?b, 1, ?c, 0>>>>, do: x
@@ -9714,6 +9740,88 @@ describe("Interpreter", () => {
         assert.isFalse(result);
       });
 
+      describe("pinned value the BEAM can't build into the segment", () => {
+        const matchPinned = (right, segmentValue, opts) =>
+          Interpreter.matchOperator(
+            right,
+            Type.bitstringPattern([Type.bitstringSegment(segmentValue, opts)]),
+            context,
+            false,
+          );
+
+        // x = 1.5; <<^x::integer>>, matched against <<1>> without raising
+        it("float value in an integer segment", () => {
+          const result = matchPinned(
+            Bitstring.fromBytes([1]),
+            Type.float(1.5),
+            {
+              type: "integer",
+            },
+          );
+
+          assert.isFalse(result);
+        });
+
+        // x = "abc"; <<^x::float>>, matched against <<0::64>> without raising
+        it("binary value in a float segment", () => {
+          const result = matchPinned(
+            Bitstring.fromBytes([0, 0, 0, 0, 0, 0, 0, 0]),
+            Type.bitstring("abc"),
+            {type: "float"},
+          );
+
+          assert.isFalse(result);
+        });
+
+        // x = :a; <<^x::utf8>>, matched against "a" without raising
+        it("atom value in a utf8 segment", () => {
+          const result = matchPinned(Type.bitstring("a"), Type.atom("a"), {
+            type: "utf8",
+          });
+
+          assert.isFalse(result);
+        });
+
+        // x = 2 ** 1100; <<^x::float>>, matched against <<0::64>> without raising
+        it("integer too big for a double in a float segment", () => {
+          const result = matchPinned(
+            Bitstring.fromBytes([0, 0, 0, 0, 0, 0, 0, 0]),
+            Type.integer(2n ** 1100n),
+            {type: "float"},
+          );
+
+          assert.isFalse(result);
+        });
+
+        // n = -1; <<^x::integer-size(^n)>> with x = 1, matched against <<1>> without raising
+        it("negative size", () => {
+          const result = matchPinned(
+            Bitstring.fromBytes([1]),
+            Type.integer(1),
+            {
+              type: "integer",
+              size: Type.integer(-1),
+            },
+          );
+
+          assert.isFalse(result);
+        });
+
+        // n = 2 ** 60; <<^x::integer-size(^n)>> with x = 1, matched against <<1>> without raising
+        it("size too large to build", () => {
+          const result = matchPinned(
+            Bitstring.fromBytes([1]),
+            Type.integer(1),
+            {
+              type: "integer",
+              size: Type.integer(2n ** 60n),
+            },
+          );
+
+          assert.isFalse(result);
+        });
+      });
+
       // <<3, y::integer>> = <<1, 2>>
       it("first segment in left multi-segment bitstring doesn't match", () => {
         assertBoxedError(
@@ -14308,6 +14416,29 @@ describe("Interpreter", () => {
       assert.equal(
         boxedErrorMessage(caught),
         "(ArgumentError) construction of binary failed: segment 2 of type 'float': expected one of the supported sizes 16, 32, or 64 but got: 24",
+      );
+    });
+
+    it("raises the given reason", () => {
+      let caught;
+
+      try {
+        Interpreter.raiseBitstringConstructionError(
+          1,
+          "integer",
+          "size",
+          Type.integer(1n << 59n),
+          "system_limit",
+        );
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.value, Type.atom("system_limit"));
+
+      assert.equal(
+        boxedErrorMessage(caught),
+        "(SystemLimitError) construction of binary failed: segment 1 of type 'integer': the size 576460752303423488 is too large",
       );
     });
   });

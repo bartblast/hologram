@@ -11280,6 +11280,20 @@ describe("Erlang", () => {
       );
     });
 
+    it("a list that contains a surrogate", () => {
+      const list = Type.list([
+        Type.integer(60),
+        Type.integer(0xd800),
+        Type.integer(46),
+      ]);
+
+      assertBoxedError(
+        () => fun(list),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a pid"),
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -11448,6 +11462,21 @@ describe("Erlang", () => {
       const list = Type.list([
         Type.integer(36),  // $
         Type.integer(255),
+        Type.integer(82),  // R
+      ]);
+
+      assertBoxedError(
+        () => list_to_ref(list),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a reference"),
+      );
+    });
+
+    it("a list that contains a surrogate", () => {
+      // prettier-ignore
+      const list = Type.list([
+        Type.integer(36),  // $
+        Type.integer(0xd800),
         Type.integer(82),  // R
       ]);
 
