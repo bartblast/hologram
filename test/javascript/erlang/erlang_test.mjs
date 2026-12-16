@@ -4478,6 +4478,52 @@ describe("Erlang", () => {
         );
       });
 
+      it("decodes LIST_EXT with proper list tail (LIST_EXT)", async () => {
+        // LIST_EXT (108) [1 | tail] with tail = LIST_EXT [2]
+        const binary = Bitstring.fromBytes([
+          131, 108, 0, 0, 0, 1, 97, 1, 108, 0, 0, 0, 1, 97, 2, 106,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.list([Type.integer(1), Type.integer(2)]),
+        );
+      });
+
+      it("decodes LIST_EXT with proper list tail (STRING_EXT)", async () => {
+        // LIST_EXT (108) [1 | tail] with tail = STRING_EXT [2, 3]
+        const binary = Bitstring.fromBytes([
+          131, 108, 0, 0, 0, 1, 97, 1, 107, 0, 2, 2, 3,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.list([Type.integer(1), Type.integer(2), Type.integer(3)]),
+        );
+      });
+
+      it("decodes LIST_EXT with improper list tail", async () => {
+        // LIST_EXT (108) [1 | tail] with tail = LIST_EXT [2 | 3]
+        const binary = Bitstring.fromBytes([
+          131, 108, 0, 0, 0, 1, 97, 1, 108, 0, 0, 0, 1, 97, 2, 97, 3,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.improperList([
+            Type.integer(1),
+            Type.integer(2),
+            Type.integer(3),
+          ]),
+        );
+      });
+
       it("decodes LIST_EXT with length 0 and non-list tail to the tail term", async () => {
         // LIST_EXT (108) with length 0 and SMALL_INTEGER_EXT (97) 1 as tail
         // OTP collapses this to the integer 1.

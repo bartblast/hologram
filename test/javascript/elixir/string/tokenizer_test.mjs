@@ -305,7 +305,7 @@ describe("Elixir_String_Tokenizer", () => {
 
       // The prefix matches the server. The suffix explanation is simplified - it lists the
       // characters without their script names (see the module comment).
-      const [prefix, suffix] = Type.listToArray(message);
+      const [prefix, suffix] = Type.tupleToArray(message);
 
       assert.deepStrictEqual(
         prefix,

@@ -22,6 +22,55 @@ const TERM_TYPES = new Set([
   "tuple",
 ]);
 
+// A list cell. A non-empty list is a chain of cells: cellTail is the next cell, EMPTY_LIST, or
+// for an improper list any non-list term (its last tail). itemCount is what listLength returns
+// (the heads, plus 1 for an improper tail) and isProper tells whether the chain ends in
+// EMPTY_LIST. Both are cached so listLength, isProperList and isImproperList stay O(1).
+class ListCell {
+  constructor(cellHead, cellTail, itemCount, isProper) {
+    this.type = "list";
+    this.cellHead = cellHead;
+    this.cellTail = cellTail;
+    this.itemCount = itemCount;
+    this.isProper = isProper;
+  }
+}
+
+// The only empty list. Not frozen, so every list keeps one object shape.
+const EMPTY_LIST = new ListCell(null, null, 0, true);
+
+// A single-pass iterator over a list's items: each head, then an improper list's tail last.
+class ListItemsIterator {
+  constructor(list) {
+    this.current = list;
+  }
+
+  next() {
+    const current = this.current;
+
+    if (current === null) {
+      return {value: undefined, done: true};
+    }
+
+    if (!Type.isList(current)) {
+      this.current = null;
+      return {value: current, done: false};
+    }
+
+    if (current.itemCount === 0) {
+      this.current = null;
+      return {value: undefined, done: true};
+    }
+
+    this.current = current.cellTail;
+    return {value: current.cellHead, done: false};
+  }
+
+  [Symbol.iterator]() {
+    return this;
+  }
+}
+
 export default class Type {
   static actionStruct(data = {}) {
     let {name, params, target, delay} = data;
@@ -255,20 +304,13 @@ export default class Type {
 
   // Returns the list [head | tail]. A list tail gets the head in front, so [1 | [2 | 3]] is
   // [1, 2 | 3]; any other tail makes the improper list [head | tail].
+  // The new list shares the tail, so it's O(1).
   static cons(head, tail) {
     if (Type.isList(tail)) {
-      if (tail.data.length === 0) {
-        return Type.list([head]);
-      }
-
-      return {
-        type: "list",
-        data: [head, ...tail.data],
-        isProper: tail.isProper,
-      };
+      return new ListCell(head, tail, tail.itemCount + 1, tail.isProper);
     }
 
-    return Type.improperList([head, tail]);
+    return new ListCell(head, tail, 2, false);
   }
 
   static consPattern(head, tail) {
@@ -359,7 +401,14 @@ export default class Type {
       );
     }
 
-    return {type: "list", data: data, isProper: false};
+    // A list as the last item is the rest of the list, as on the BEAM: [1 | [2]] is [1, 2].
+    let result = data[data.length - 1];
+
+    for (let i = data.length - 2; i >= 0; --i) {
+      result = Type.cons(data[i], result);
+    }
+
+    return result;
   }
 
   static integer(value) {
@@ -416,9 +465,15 @@ export default class Type {
       return false;
     }
 
-    return term.data.every(
-      (elem) => Type.isInteger(elem) && Bitstring.validateCodePoint(elem.value),
-    );
+    for (let cell = term; cell.itemCount > 0; cell = cell.cellTail) {
+      const elem = cell.cellHead;
+
+      if (!Type.isInteger(elem) || !Bitstring.validateCodePoint(elem.value)) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   // TODO: check if the pattern is in the ERTS binary patterns registry
@@ -442,7 +497,7 @@ export default class Type {
   }
 
   static isEmptyList(term) {
-    return Type.isList(term) && term.data.length === 0;
+    return Type.isList(term) && term.itemCount === 0;
   }
 
   static isFalse(term) {
@@ -466,16 +521,23 @@ export default class Type {
   }
 
   static isKeywordList(term) {
-    if (!Type.isList(term)) {
+    if (!Type.isProperList(term)) {
       return false;
     }
 
-    return term.data.every(
-      (item) =>
-        Type.isTuple(item) &&
-        item.data.length === 2 &&
-        Type.isAtom(item.data[0]),
-    );
+    for (let cell = term; cell.itemCount > 0; cell = cell.cellTail) {
+      const item = cell.cellHead;
+
+      if (
+        !Type.isTuple(item) ||
+        item.data.length !== 2 ||
+        !Type.isAtom(item.data[0])
+      ) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   static isList(term) {
@@ -573,8 +635,15 @@ export default class Type {
     return term.type === "variable_pattern";
   }
 
+  // Builds the cells from the array's end. The list doesn't keep the array.
   static list(data = []) {
-    return {type: "list", data: data, isProper: true};
+    let result = EMPTY_LIST;
+
+    for (let i = data.length - 1; i >= 0; --i) {
+      result = new ListCell(data[i], result, result.itemCount + 1, true);
+    }
+
+    return result;
   }
 
   static keywordList(data = []) {
@@ -583,51 +652,58 @@ export default class Type {
 
   // Returns what is left after count cells: the list itself for 0, the empty list or the
   // improper tail after every head. Dropping more than the heads is the caller's bug.
+  // It follows count cells, so it's O(count) and shares the rest with the list.
   static listDrop(list, count) {
-    if (count === 0) {
-      return list;
+    let result = list;
+
+    for (let i = 0; i < count; ++i) {
+      result = result.cellTail;
     }
 
-    const length = list.data.length;
-
-    if (list.isProper) {
-      return Type.list(list.data.slice(count));
-    }
-
-    if (count === length - 1) {
-      return list.data[length - 1];
-    }
-
-    return Type.improperList(list.data.slice(count));
+    return result;
   }
 
   // Returns the first element of a non-empty list. On an empty list it's the caller's bug.
   static listHead(list) {
-    return list.data[0];
+    return list.cellHead;
   }
 
   // Returns a single-pass iterator over the items listToArray gives: an improper list
   // yields its tail last. Use it to walk a whole list instead of repeated listTail.
   static listItems(list) {
-    return list.data.values();
+    return new ListItemsIterator(list);
   }
 
   // Returns the number of items listToArray gives (an improper list counts its tail).
   static listLength(list) {
-    return list.data.length;
+    return list.itemCount;
   }
 
   // Returns the rest after the head, the way tl/1 does: a proper list, the tail term of a
   // 2-item improper list, or an improper list of the rest. On an empty list it's the caller's
-  // bug. It copies today, so walk lists with listItems and skip cells with listDrop.
+  // bug. It's O(1) and returns the same object the list was built on.
   static listTail(list) {
-    return Type.listDrop(list, 1);
+    return list.cellTail;
   }
 
   // Returns the items as an array, an improper list as its heads then its tail.
-  // The array may be the list's own storage, so callers must not mutate it.
+  // It builds a new array on every call, so ask once.
   static listToArray(list) {
-    return list.data;
+    const result = new Array(list.itemCount);
+    let cell = list;
+    let i = 0;
+
+    for (; Type.isList(cell); cell = cell.cellTail) {
+      if (cell.itemCount === 0) {
+        return result;
+      }
+
+      result[i++] = cell.cellHead;
+    }
+
+    result[i] = cell;
+
+    return result;
   }
 
   static map(data = []) {
@@ -937,13 +1013,26 @@ export default class Type {
     return "anonymous_function(" + anonymousFunction.uniq + ")";
   }
 
-  // An improper list holds its tail as the last item of its data, so it is labelled apart from the
-  // proper list holding the same items: [1, 2 | 3] and [1, 2, 3] are two keys.
+  // An improper list's items end with its tail, so it is labelled apart from the proper list
+  // holding the same items: [1, 2 | 3] and [1, 2, 3] are two keys.
   static #encodeEnumTypeMapKey(term) {
-    const itemsStr = term.data.map((item) => Type.encodeMapKey(item)).join(",");
-    const label = term.isProper === false ? "improper_list" : term.type;
+    if (term.type === "tuple") {
+      const itemsStr = term.data
+        .map((item) => Type.encodeMapKey(item))
+        .join(",");
 
-    return label + "(" + itemsStr + ")";
+      return "tuple(" + itemsStr + ")";
+    }
+
+    const itemStrs = [];
+
+    for (const item of Type.listItems(term)) {
+      itemStrs.push(Type.encodeMapKey(item));
+    }
+
+    const label = term.isProper === false ? "improper_list" : "list";
+
+    return label + "(" + itemStrs.join(",") + ")";
   }
 
   // The node goes last, so whatever characters it holds can't shift the origin or the segments.
