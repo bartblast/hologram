@@ -8834,6 +8834,13 @@ describe("Interpreter", () => {
 
         assert.isFalse(isStrictlyEqual(float1, float2));
       });
+
+      // JS interop can box NaN, which no BEAM float can hold.
+      it("NaN isn't equal to itself", () => {
+        const float = Type.float(NaN);
+
+        assert.isFalse(isStrictlyEqual(float, float));
+      });
     });
 
     describe("functions", () => {

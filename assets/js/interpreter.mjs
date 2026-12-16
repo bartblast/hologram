@@ -1221,9 +1221,9 @@ export default class Interpreter {
   }
 
   static isStrictlyEqual(left, right) {
-    // The same term is always equal to itself (no term is NaN), and atoms are shared, so this
-    // settles every pair of equal atoms.
-    if (left === right) return true;
+    // The same term is always equal to itself, except a float holding NaN, which JS interop can box.
+    // Atoms are shared, so this settles every pair of equal atoms.
+    if (left === right && !Type.isFloat(left)) return true;
 
     const leftType = Type.typeOf(left);
 
