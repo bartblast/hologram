@@ -7202,6 +7202,132 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("defineNativeRecord()", () => {
+    const fieldNames = [Type.atom("x"), Type.atom("y")];
+    const defaults = [Type.integer(0n), undefined];
+
+    it("registers the entry and returns it", () => {
+      const entry = Interpreter.defineNativeRecord(
+        "define_native_record_test_1",
+        "point",
+        true,
+        fieldNames,
+        defaults,
+      );
+
+      assert.strictEqual(
+        Interpreter.nativeRecordEntry("define_native_record_test_1", "point"),
+        entry,
+      );
+
+      const record = Type.nativeRecord(entry.definition, [
+        Type.integer(1n),
+        Type.integer(2n),
+      ]);
+
+      assert.deepStrictEqual(
+        Type.nativeRecordModule(record),
+        Type.atom("define_native_record_test_1"),
+      );
+
+      assert.deepStrictEqual(Type.nativeRecordName(record), Type.atom("point"));
+      assert.isTrue(Type.nativeRecordIsExported(record));
+      assert.deepStrictEqual(Type.nativeRecordFieldNames(record), fieldNames);
+      assert.deepStrictEqual(entry.defaults, defaults);
+    });
+
+    it("unexported record", () => {
+      const entry = Interpreter.defineNativeRecord(
+        "define_native_record_test_2",
+        "point",
+        false,
+        fieldNames,
+        defaults,
+      );
+
+      assert.isFalse(entry.definition.isExported);
+    });
+
+    it("record without fields", () => {
+      const entry = Interpreter.defineNativeRecord(
+        "define_native_record_test_3",
+        "empty",
+        true,
+        [],
+        [],
+      );
+
+      assert.deepStrictEqual(entry.definition.fieldNames, []);
+      assert.deepStrictEqual(entry.defaults, []);
+    });
+
+    it("defining a record again replaces its entry", () => {
+      Interpreter.defineNativeRecord(
+        "define_native_record_test_4",
+        "point",
+        true,
+        fieldNames,
+        defaults,
+      );
+
+      const entry = Interpreter.defineNativeRecord(
+        "define_native_record_test_4",
+        "point",
+        false,
+        [Type.atom("z")],
+        [undefined],
+      );
+
+      assert.strictEqual(
+        Interpreter.nativeRecordEntry("define_native_record_test_4", "point"),
+        entry,
+      );
+
+      assert.deepStrictEqual(entry.definition.fieldNames, [Type.atom("z")]);
+    });
+
+    it("keeps two records of one module separate", () => {
+      const point = Interpreter.defineNativeRecord(
+        "define_native_record_test_5",
+        "point",
+        true,
+        fieldNames,
+        defaults,
+      );
+
+      const empty = Interpreter.defineNativeRecord(
+        "define_native_record_test_5",
+        "empty",
+        true,
+        [],
+        [],
+      );
+
+      assert.strictEqual(
+        Interpreter.nativeRecordEntry("define_native_record_test_5", "point"),
+        point,
+      );
+
+      assert.strictEqual(
+        Interpreter.nativeRecordEntry("define_native_record_test_5", "empty"),
+        empty,
+      );
+    });
+
+    it("the entry is frozen", () => {
+      const entry = Interpreter.defineNativeRecord(
+        "define_native_record_test_6",
+        "point",
+        true,
+        fieldNames,
+        defaults,
+      );
+
+      assert.isTrue(Object.isFrozen(entry));
+      assert.isTrue(Object.isFrozen(entry.defaults));
+    });
+  });
+
   describe("defineNotImplementedErlangFunction()", () => {
     beforeEach(() => {
       Interpreter.defineNotImplementedErlangFunction("aaa_bbb", "my_fun_a", 2);
@@ -13967,6 +14093,33 @@ describe("Interpreter", () => {
       const result = Interpreter.moduleProxy(alias);
 
       assert.equal(result, Elixir_String_Chars);
+    });
+  });
+
+  describe("nativeRecordEntry()", () => {
+    beforeEach(() => {
+      Interpreter.defineNativeRecord(
+        "native_record_entry_test",
+        "point",
+        true,
+        [Type.atom("x")],
+        [undefined],
+      );
+    });
+
+    it("unknown module", () => {
+      assert.isUndefined(
+        Interpreter.nativeRecordEntry(
+          "native_record_entry_test_other",
+          "point",
+        ),
+      );
+    });
+
+    it("unknown record name", () => {
+      assert.isUndefined(
+        Interpreter.nativeRecordEntry("native_record_entry_test", "other"),
+      );
     });
   });
 

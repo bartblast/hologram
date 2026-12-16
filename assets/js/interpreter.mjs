@@ -76,6 +76,11 @@ export default class Interpreter {
   // Clause heads of manually ported functions, keyed by "Module.function/arity".
   static #functionClauseHeads = {};
 
+  // The native record definitions compiled modules register, as a Map of module atom text to a Map
+  // of record name atom text to entry (see defineNativeRecord()). Nested rather than keyed by one
+  // joined string, since atom text can hold any separator.
+  static #nativeRecords = new Map();
+
   // For each module proxy, the digests of the scripts that defined a waiting copy of each of its
   // functions, by the copy's key, with null for a copy defined outside a script, like the
   // runtime's. A page script holds only the copies its own waiting code reaches, so another page's
@@ -887,6 +892,34 @@ export default class Interpreter {
     }
   }
 
+  // Registers a native record definition of a compiled module and returns its entry:
+  // {definition, defaults}, where definition is built by Type.nativeRecordDefinition() and defaults
+  // has a term, or undefined for a field without one, per field in declaration order. The module and
+  // name are atom texts (JS strings), fieldNames atom terms in declaration order. Defining a record
+  // again replaces its entry, as a reloaded module redefines its records.
+  static defineNativeRecord(module, name, isExported, fieldNames, defaults) {
+    const entry = Object.freeze({
+      definition: Type.nativeRecordDefinition(
+        Type.atom(module),
+        Type.atom(name),
+        isExported,
+        fieldNames,
+      ),
+      defaults: Object.freeze([...defaults]),
+    });
+
+    let moduleRecords = Interpreter.#nativeRecords.get(module);
+
+    if (moduleRecords === undefined) {
+      moduleRecords = new Map();
+      Interpreter.#nativeRecords.set(module, moduleRecords);
+    }
+
+    moduleRecords.set(name, entry);
+
+    return entry;
+  }
+
   static defineNotImplementedErlangFunction(moduleExName, functionName, arity) {
     const moduleJsName = Interpreter.moduleJsName(moduleExName);
 
@@ -1427,6 +1460,12 @@ export default class Interpreter {
 
   static moduleProxy(alias) {
     return globalThis[Interpreter.moduleJsName(alias)];
+  }
+
+  // Returns the entry defineNativeRecord() registered for the given module and record name (atom
+  // texts), or undefined when there is none.
+  static nativeRecordEntry(module, name) {
+    return Interpreter.#nativeRecords.get(module)?.get(name);
   }
 
   // Turns an :error reason into its exception struct, mirroring Elixir's

@@ -109,13 +109,32 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              [{:ok, :replaced}]
   end
 
-  test "run_beam/2 gives values and caught errors" do
+  test "run_beam/3 gives values and caught errors" do
     binary = compile_erlang(@identity_source)
 
     assert run_beam(binary, [{:id, [:a]}, {:id, []}]) == [
              {:ok, :a},
              {:error, :error, :undef}
            ]
+  end
+
+  test "other modules are loaded on both sides", %{tmp_dir: tmp_dir} do
+    other_binary =
+      compile_erlang("""
+      -module(bytecode_runner_test_other).
+      -export([f/1]).
+      f(X) -> {other, X}.
+      """)
+
+    source = """
+    -module(bytecode_runner_test_calls_other).
+    -export([g/1]).
+    g(X) -> bytecode_runner_test_other:f(X).
+    """
+
+    assert_runs_like_beam(source, [{:g, [:a]}, {:g, [[1, 2]]}], tmp_dir,
+      other_modules: [other_binary]
+    )
   end
 
   test "instruction_keys/1 lists the instructions without module_info/0,1" do
@@ -209,7 +228,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       """
 
       assert_raise ExUnit.AssertionError,
-                   ~r/cause: \{1, :integer, :type, \{:js_term, :native_record, "#m:r\{a = 1\}"\}\}/,
+                   ~r/cause: \{1, :integer, :type, (\{:js_term, :native_record, ")?#m:r\{a = 1\}/,
                    fn ->
                      assert_runs_like_beam(@errors_source, [{:fail, [:badarg]}], tmp_dir,
                        setup_js: setup_js
@@ -226,6 +245,86 @@ defmodule Hologram.Test.BytecodeRunnerTest do
 
       assert_raise ExUnit.AssertionError, ~r/format_bs_fail/, fn ->
         assert_runs_like_beam(@errors_source, [{:fail, [:badarg]}], tmp_dir, setup_js: setup_js)
+      end
+    end
+  end
+
+  if String.to_integer(System.otp_release()) >= 29 do
+    describe "native records" do
+      test "round-trip through a compiled identity function", %{tmp_dir: tmp_dir} do
+        module = :bytecode_runner_test_records
+        point = :records.create(module, :point, [x: 1, y: -2.5], %{is_exported: true})
+        hidden = :records.create(module, :hidden, [a: "abc"], %{is_exported: false})
+        empty = :records.create(module, :empty, [], %{is_exported: true})
+        outer = :records.create(module, :outer, [inner: point, tag: :t], %{is_exported: false})
+
+        values = [point, hidden, empty, [point, 1, hidden], %{key: point, other: [empty]}, outer]
+
+        assert_runs_like_beam(@identity_source, Enum.map(values, &{:id, [&1]}), tmp_dir)
+      end
+
+      # erlc and Elixir never make a record a BEAM literal, Core Erlang does.
+      test "a record literal gives the same record on the BEAM and on JS", %{tmp_dir: tmp_dir} do
+        module = :bytecode_runner_test_record_literal
+        point = :records.create(module, :point, [x: 1, y: {2, :a}], %{is_exported: true})
+
+        fun_name = :cerl.c_fname(:f, 0)
+        body = :cerl.abstract(point)
+        fun = :cerl.c_fun([], body)
+        module_name = :cerl.c_atom(module)
+        core_module = :cerl.c_module(module_name, [fun_name], [], [{fun_name, fun}])
+
+        {:ok, ^module, binary} = :compile.forms(core_module, [:from_core, :binary])
+
+        assert run_beam(binary, [{:f, []}]) == [{:ok, point}]
+        assert run_js(binary, [{:f, []}], tmp_dir) == [{:ok, point}]
+      end
+
+      test "a record built from the registered definition and defaults", %{tmp_dir: tmp_dir} do
+        module = :bytecode_runner_test_record_entry
+
+        source = """
+        -module(bytecode_runner_test_record_entry).
+        -export([id/1]).
+        -export_record([point]).
+        -record #point{x = 0, y}.
+        id(X) -> X.
+        """
+
+        record_js = """
+        (() => {
+          const entry = Interpreter.nativeRecordEntry("bytecode_runner_test_record_entry", "point");
+          return Type.nativeRecord(entry.definition, [entry.defaults[0], Type.integer(5n)]);
+        })()\
+        """
+
+        assert run_js(compile_erlang(source), [{:id, [{:js, record_js}]}], tmp_dir) == [
+                 {:ok, :records.create(module, :point, [x: 0, y: 5], %{is_exported: true})}
+               ]
+      end
+
+      test "records of other modules are registered on the client", %{tmp_dir: tmp_dir} do
+        module = :bytecode_runner_test_other_records
+
+        other_binary =
+          compile_erlang("""
+          -module(bytecode_runner_test_other_records).
+          -export([]).
+          -record #point{x = 0, y}.
+          """)
+
+        record_js = """
+        (() => {
+          const entry = Interpreter.nativeRecordEntry("bytecode_runner_test_other_records", "point");
+          return Type.nativeRecord(entry.definition, [entry.defaults[0], Type.integer(5n)]);
+        })()\
+        """
+
+        assert run_js(compile_erlang(@identity_source), [{:id, [{:js, record_js}]}], tmp_dir,
+                 other_modules: [other_binary]
+               ) == [
+                 {:ok, :records.create(module, :point, [x: 0, y: 5], %{is_exported: false})}
+               ]
       end
     end
   end
