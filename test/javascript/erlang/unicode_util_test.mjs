@@ -3,6 +3,7 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedStrictEqual,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
@@ -294,6 +295,81 @@ describe("Erlang_Unicode_Util", () => {
         const result = cp(input);
 
         assert.deepStrictEqual(result, Type.list());
+      });
+
+      it("flattens nested lists followed by a binary", () => {
+        const input = Type.list([
+          Type.list([Type.integer(97)]),
+          Type.list([Type.integer(98)]),
+          Type.bitstring("c"),
+        ]);
+
+        const result = cp(input);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.improperList([
+            Type.integer(97),
+            Type.integer(98),
+            Type.bitstring("c"),
+          ]),
+        );
+      });
+
+      it("flattens a nested list followed by a nested improper list", () => {
+        const input = Type.list([
+          Type.list([Type.integer(97)]),
+          Type.improperList([Type.integer(98), Type.bitstring("c")]),
+        ]);
+
+        const result = cp(input);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.improperList([
+            Type.integer(97),
+            Type.integer(98),
+            Type.bitstring("c"),
+          ]),
+        );
+      });
+
+      it("flattens a doubly nested list followed by a binary", () => {
+        const input = Type.list([
+          Type.list([Type.integer(97), Type.list([Type.integer(98)])]),
+          Type.bitstring("c"),
+        ]);
+
+        const result = cp(input);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.improperList([
+            Type.integer(97),
+            Type.integer(98),
+            Type.bitstring("c"),
+          ]),
+        );
+      });
+
+      it("flattens nested lists of several integers followed by a binary", () => {
+        const input = Type.list([
+          Type.list([Type.integer(97), Type.integer(98)]),
+          Type.list([Type.integer(99)]),
+          Type.bitstring("d"),
+        ]);
+
+        const result = cp(input);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.improperList([
+            Type.integer(97),
+            Type.integer(98),
+            Type.integer(99),
+            Type.bitstring("d"),
+          ]),
+        );
       });
     });
 

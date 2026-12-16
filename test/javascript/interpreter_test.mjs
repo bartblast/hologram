@@ -7240,6 +7240,132 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("defineNativeRecord()", () => {
+    const fieldNames = [Type.atom("x"), Type.atom("y")];
+    const defaults = [Type.integer(0n), undefined];
+
+    it("registers the entry and returns it", () => {
+      const entry = Interpreter.defineNativeRecord(
+        "define_native_record_test_1",
+        "point",
+        true,
+        fieldNames,
+        defaults,
+      );
+
+      assert.strictEqual(
+        Interpreter.nativeRecordEntry("define_native_record_test_1", "point"),
+        entry,
+      );
+
+      const record = Type.nativeRecord(entry.definition, [
+        Type.integer(1n),
+        Type.integer(2n),
+      ]);
+
+      assert.deepStrictEqual(
+        Type.nativeRecordModule(record),
+        Type.atom("define_native_record_test_1"),
+      );
+
+      assert.deepStrictEqual(Type.nativeRecordName(record), Type.atom("point"));
+      assert.isTrue(Type.nativeRecordIsExported(record));
+      assert.deepStrictEqual(Type.nativeRecordFieldNames(record), fieldNames);
+      assert.deepStrictEqual(entry.defaults, defaults);
+    });
+
+    it("unexported record", () => {
+      const entry = Interpreter.defineNativeRecord(
+        "define_native_record_test_2",
+        "point",
+        false,
+        fieldNames,
+        defaults,
+      );
+
+      assert.isFalse(entry.definition.isExported);
+    });
+
+    it("record without fields", () => {
+      const entry = Interpreter.defineNativeRecord(
+        "define_native_record_test_3",
+        "empty",
+        true,
+        [],
+        [],
+      );
+
+      assert.deepStrictEqual(entry.definition.fieldNames, []);
+      assert.deepStrictEqual(entry.defaults, []);
+    });
+
+    it("defining a record again replaces its entry", () => {
+      Interpreter.defineNativeRecord(
+        "define_native_record_test_4",
+        "point",
+        true,
+        fieldNames,
+        defaults,
+      );
+
+      const entry = Interpreter.defineNativeRecord(
+        "define_native_record_test_4",
+        "point",
+        false,
+        [Type.atom("z")],
+        [undefined],
+      );
+
+      assert.strictEqual(
+        Interpreter.nativeRecordEntry("define_native_record_test_4", "point"),
+        entry,
+      );
+
+      assert.deepStrictEqual(entry.definition.fieldNames, [Type.atom("z")]);
+    });
+
+    it("keeps two records of one module separate", () => {
+      const point = Interpreter.defineNativeRecord(
+        "define_native_record_test_5",
+        "point",
+        true,
+        fieldNames,
+        defaults,
+      );
+
+      const empty = Interpreter.defineNativeRecord(
+        "define_native_record_test_5",
+        "empty",
+        true,
+        [],
+        [],
+      );
+
+      assert.strictEqual(
+        Interpreter.nativeRecordEntry("define_native_record_test_5", "point"),
+        point,
+      );
+
+      assert.strictEqual(
+        Interpreter.nativeRecordEntry("define_native_record_test_5", "empty"),
+        empty,
+      );
+    });
+
+    it("the entry is frozen", () => {
+      const entry = Interpreter.defineNativeRecord(
+        "define_native_record_test_6",
+        "point",
+        true,
+        fieldNames,
+        defaults,
+      );
+
+      assert.isTrue(Object.isFrozen(entry));
+      assert.isTrue(Object.isFrozen(entry.defaults));
+    });
+  });
+
   describe("defineNotImplementedErlangFunction()", () => {
     beforeEach(() => {
       Interpreter.defineNotImplementedErlangFunction("aaa_bbb", "my_fun_a", 2);
@@ -7942,9 +8068,11 @@ describe("Interpreter", () => {
     });
 
     describe("map", () => {
+      // The seeded atoms number __struct__ before __exception__ (see root_hooks.mjs), so the map
+      // lists them against their name order.
       const map = Type.map([
-        [Type.atom("b"), Type.integer(2)],
-        [Type.atom("a"), Type.integer(1)],
+        [Type.atom("__exception__"), Type.integer(1)],
+        [Type.atom("__struct__"), Type.integer(2)],
       ]);
 
       it("empty", () => {
@@ -7993,7 +8121,7 @@ describe("Interpreter", () => {
       it("sort_maps opt is not defined", () => {
         const result = Interpreter.inspect(map);
 
-        assert.equal(result, "%{b: 2, a: 1}");
+        assert.equal(result, "%{__struct__: 2, __exception__: 1}");
       });
 
       it("sort_maps opt is set to true", () => {
@@ -8006,7 +8134,7 @@ describe("Interpreter", () => {
 
         const result = Interpreter.inspect(map, opts);
 
-        assert.equal(result, "%{a: 1, b: 2}");
+        assert.equal(result, "%{__exception__: 1, __struct__: 2}");
       });
 
       it("sort_maps opt is set to false", () => {
@@ -8019,7 +8147,7 @@ describe("Interpreter", () => {
 
         const result = Interpreter.inspect(map, opts);
 
-        assert.equal(result, "%{b: 2, a: 1}");
+        assert.equal(result, "%{__struct__: 2, __exception__: 1}");
       });
 
       describe("structs", () => {
@@ -8956,6 +9084,32 @@ describe("Interpreter", () => {
         const integer2 = Type.integer(234);
 
         assert.isFalse(isStrictlyEqual(integer1, integer2));
+      });
+
+      it("equal, past 2^53", () => {
+        const integer1 = Type.integer(2n ** 60n);
+        const integer2 = Type.integer(2n ** 60n);
+
+        assert.isTrue(isStrictlyEqual(integer1, integer2));
+      });
+
+      it("not equal, past 2^53", () => {
+        const integer1 = Type.integer(2n ** 60n);
+        const integer2 = Type.integer(2n ** 60n + 1n);
+
+        assert.isFalse(isStrictlyEqual(integer1, integer2));
+      });
+
+      it("not equal, number and BigInt on both sides of 2^53", () => {
+        const integer1 = Type.integer(2 ** 53 - 1);
+        const integer2 = Type.integer(2n ** 53n);
+
+        assert.isFalse(isStrictlyEqual(integer1, integer2));
+        assert.isFalse(isStrictlyEqual(integer2, integer1));
+      });
+
+      it("integer and float of the same value", () => {
+        assert.isFalse(isStrictlyEqual(Type.integer(1), Type.float(1.0)));
       });
     });
 
@@ -13668,6 +13822,42 @@ describe("Interpreter", () => {
         );
       });
 
+      // [x, x] = [0, 1]
+      it("multiple variables with the same name being matched to zero and a different value", () => {
+        const left = Type.list([
+          Type.variablePattern("x"),
+          Type.variablePattern("x"),
+        ]);
+
+        const right = Type.list([Type.integer(0), Type.integer(1)]);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(right, left, context),
+          "MatchError",
+          buildMatchErrorMsg(right),
+        );
+      });
+
+      // [x, x] = [0, 0]
+      it("multiple variables with the same name being matched to zero twice", () => {
+        const left = Type.list([
+          Type.variablePattern("x"),
+          Type.variablePattern("x"),
+        ]);
+
+        const right = Type.list([Type.integer(0), Type.integer(0)]);
+
+        const result = Interpreter.matchOperator(right, left, context);
+        assert.deepStrictEqual(result, right);
+
+        assert.deepStrictEqual(context.vars, {
+          a: Type.integer(9),
+          __matched__: {
+            x: Type.integer(0),
+          },
+        });
+      });
+
       // [x, x] = [%{a: 1}, %{a: 1, b: 2}]
       it("multiple variables with the same name being matched to a map and its superset", () => {
         const left = Type.list([
@@ -14005,6 +14195,33 @@ describe("Interpreter", () => {
       const result = Interpreter.moduleProxy(alias);
 
       assert.equal(result, Elixir_String_Chars);
+    });
+  });
+
+  describe("nativeRecordEntry()", () => {
+    beforeEach(() => {
+      Interpreter.defineNativeRecord(
+        "native_record_entry_test",
+        "point",
+        true,
+        [Type.atom("x")],
+        [undefined],
+      );
+    });
+
+    it("unknown module", () => {
+      assert.isUndefined(
+        Interpreter.nativeRecordEntry(
+          "native_record_entry_test_other",
+          "point",
+        ),
+      );
+    });
+
+    it("unknown record name", () => {
+      assert.isUndefined(
+        Interpreter.nativeRecordEntry("native_record_entry_test", "other"),
+      );
     });
   });
 

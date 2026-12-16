@@ -14,6 +14,10 @@ bitstring as hex and marked a plain JavaScript string with "s".
 Unreleased: an improper list is written with the "il" tag, its last tail as the last item.
 Unreleased: a native record is written with the "nr" tag, its fields as name-value pairs in
 declaration order.
+Unreleased: integers are JavaScript numbers and BigInts, so a plain JavaScript safe integer number
+is written with the "i" prefix instead of as a raw JSON number, and a plain BigInt past 2^53 with
+the "i" prefix instead of "n" (client) or being refused (server). A reference keeps its creation
+and id words as raw JSON numbers.
 */
 
 export default class Serializer {
@@ -26,7 +30,14 @@ export default class Serializer {
   static DELIMITER = "\x7F";
 
   static serialize(term, destination = "server") {
-    const serialized = JSON.stringify(term, (key, value) => {
+    // Objects whose number children are written as raw JSON numbers, not integer terms.
+    const rawHolders = new WeakSet();
+
+    const serialized = JSON.stringify(term, function (key, value) {
+      if (typeof value === "number" && rawHolders.has(this)) {
+        return value;
+      }
+
       switch (Type.typeOf(value)) {
         case "anonymous_function":
           return $.#serializeBoxedFunction(value, destination);
@@ -43,7 +54,7 @@ export default class Serializer {
         case "integer":
           return `i${Type.integerToBigInt(value)}`;
 
-        // An improper list holds its last tail as the last item of its data.
+        // listToArray gives an improper list's last tail as the last item.
         case "list":
           return Type.isImproperList(value)
             ? {t: "il", d: Type.listToArray(value)}
@@ -73,8 +84,22 @@ export default class Serializer {
         case "port":
           return $.#serializeBoxedIdentifier("port", "o", value, destination);
 
-        case "reference":
-          return {t: "r", n: value.node, c: value.creation, i: value.idWords};
+        // The creation and the id words are raw numbers, the node goes through the replacer.
+        // The id words are copied, so the term's own array never lands in rawHolders.
+        case "reference": {
+          const idWords = [...value.idWords];
+          const payload = {
+            t: "r",
+            n: value.node,
+            c: value.creation,
+            i: idWords,
+          };
+
+          rawHolders.add(payload);
+          rawHolders.add(idWords);
+
+          return payload;
+        }
 
         case "tuple":
           return {t: "t", d: Type.tupleToArray(value)};
@@ -86,8 +111,9 @@ export default class Serializer {
         return value;
       }
 
-      // A query term a page snapshot holds can carry either as a filter's value. The server reads
-      // no plain JavaScript value of these kinds, so one bound there stays refused below.
+      // A query term a page snapshot holds can carry either as a filter's value. A BigInt past 2^53
+      // is an integer term, written above. The server reads no plain JavaScript value of these
+      // kinds, so one bound there stays refused below.
       if (destination === "client") {
         if (valueType === "bigint") {
           return `n${value}`;

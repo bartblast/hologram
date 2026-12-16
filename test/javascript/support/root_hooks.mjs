@@ -1,5 +1,27 @@
 "use strict";
 
+import AtomOrder from "../../../assets/js/persistent_map/atom_order.mjs";
+
+// The client numbers atoms by when it first compares them (see AtomOrder), and a flat map sorts its
+// top-level atom keys by those numbers. Numbering these atoms here, before any test file loads,
+// gives them the same order whether a test runs alone or in the full run, where files that ran
+// before would have numbered them in another order. A test that asserts an order coming from a map
+// with two or more atom keys uses only atoms on this list: add to the list rather than reshaping
+// the test.
+const SEEDED_ATOMS = [
+  "__struct__",
+  "__exception__",
+  ..."abcdefghijklmnopqrstuvwxyz",
+  "calendar",
+  "day",
+  "month",
+  "year",
+];
+
+for (const name of SEEDED_ATOMS) {
+  AtomOrder.number(name);
+}
+
 // The real timer functions, kept before the wrappers below take their place on globalThis.
 const REAL_TIMERS = {
   clearInterval: globalThis.clearInterval,

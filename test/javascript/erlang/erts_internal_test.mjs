@@ -452,13 +452,16 @@ describe("Erlang_Erts_Internal", () => {
         ]),
       );
 
-    const buildBigChain = () =>
-      Array.from({length: 40}, (_, index) =>
-        Type.integer(index + 1),
-      ).reduceRight(
+    const buildBigChain = (
+      keys = Array.from({length: 40}, (_, index) => Type.integer(index + 1)),
+    ) =>
+      keys.reduceRight(
         (next, integer) => Type.tuple([integer, integer, next]),
         none,
       );
+
+    // Maps of more than 32 keys iterate in hash order, not key order.
+    const bigMapKeys = () => Type.mapEntries(buildBigMap()).map(([key]) => key);
 
     const assertArgumentError = (path, mapArg, acc) =>
       assertBoxedError(
@@ -582,7 +585,7 @@ describe("Erlang_Erts_Internal", () => {
     it("integer path over a map of more than 32 keys in iterator mode", () => {
       const result = mapNext(Type.integer(0), buildBigMap(), iterator);
 
-      assert.deepStrictEqual(result, buildBigChain());
+      assert.deepStrictEqual(result, buildBigChain(bigMapKeys()));
     });
 
     // JS-only: on the BEAM, maps of more than 32 keys use other integer paths and return continuations.
@@ -590,9 +593,7 @@ describe("Erlang_Erts_Internal", () => {
       const result = mapNext(Type.integer(0), buildBigMap(), Type.list());
 
       const expected = Type.list(
-        Array.from({length: 40}, (_, index) =>
-          Type.tuple([Type.integer(index + 1), Type.integer(index + 1)]),
-        ),
+        bigMapKeys().map((key) => Type.tuple([key, key])),
       );
 
       assert.deepStrictEqual(result, expected);

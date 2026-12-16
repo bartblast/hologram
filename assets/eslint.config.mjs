@@ -91,12 +91,6 @@ export default [
       "assets/js/type.mjs",
       "test/javascript/bitstring_test.mjs",
       "test/javascript/type_test.mjs",
-
-      // Skip list
-      // No issue yet: persistent map
-      "assets/js/persistent_map/hash_map.mjs",
-      "assets/js/persistent_map/key_hash.mjs",
-      "assets/js/persistent_map/key_order.mjs",
     ],
     rules: {"hologram/no-term-field-access": "error"},
   },

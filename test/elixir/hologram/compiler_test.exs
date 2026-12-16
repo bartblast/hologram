@@ -8562,23 +8562,22 @@ defmodule Hologram.CompilerTest do
       expected =
         normalize_newlines("""
         (left, right) => {
+            if (Type.isInteger(left) && Type.isInteger(right)) {
+              return Type.integerAdd(left, right);
+            }
+
             if (!Type.isNumber(left) || !Type.isNumber(right)) {
               Interpreter.raiseBifError("badarith", "erlang", "+", [left, right]);
             }
 
-            const [type, leftValue, rightValue] = Type.maybeNormalizeNumberTerms(
+            // At least one of the numbers is a float, so the result is a float
+            const [, leftValue, rightValue] = Type.maybeNormalizeNumberTerms(
               left,
               right,
             );
 
-            if (type === "float") {
-              return Type.float(
-                Type.floatToNumber(leftValue) + Type.floatToNumber(rightValue),
-              );
-            }
-
-            return Type.integer(
-              Type.integerToBigInt(leftValue) + Type.integerToBigInt(rightValue),
+            return Type.float(
+              Type.floatToNumber(leftValue) + Type.floatToNumber(rightValue),
             );
           }\
         """)

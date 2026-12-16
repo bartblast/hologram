@@ -2,7 +2,6 @@
 
 import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
 
-import AtomOrder from "../../../assets/js/persistent_map/atom_order.mjs";
 import FlatMap from "../../../assets/js/persistent_map/flat_map.mjs";
 import HashMap, {
   CollisionNode,
@@ -106,10 +105,6 @@ function mixedKeys() {
 }
 
 describe("HashMap", () => {
-  beforeEach(() => {
-    AtomOrder.reset();
-  });
-
   describe("delete()", () => {
     it("removes each of a few hundred mixed keys one by one", () => {
       const keys = mixedKeys();
@@ -499,9 +494,14 @@ describe("HashMap", () => {
       assert.strictEqual(HashMap.put(map, integer(1), value), map);
     });
 
+    // Equal integers are the same JS value, so the value is a tuple, which can be a separate object.
     it("returns a new map when putting an equal but separate value", () => {
-      const oldMap = fromIntegers(10);
-      const value = integer(10);
+      const oldMap = HashMap.put(
+        fromIntegers(10),
+        integer(1),
+        tuple([atom("a")]),
+      );
+      const value = tuple([atom("a")]);
 
       const newMap = HashMap.put(oldMap, integer(1), value);
 

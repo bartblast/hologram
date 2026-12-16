@@ -112,9 +112,12 @@ export default class HashMap {
         node = slot;
         shift += HashMap.#BITS_PER_LEVEL;
       } else if (slot instanceof Leaf) {
-        return slot.hash === hash && KeyOrder.compare(slot.key, key) === 0
-          ? slot.value
-          : undefined;
+        if (slot.hash !== hash || KeyOrder.compare(slot.key, key) !== 0) {
+          return undefined;
+        }
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        return slot.value;
       } else {
         // A collision node is only reached when all 32 bits of the hash match.
         const index = FlatMap.indexOf(slot, key);
@@ -301,6 +304,7 @@ export default class HashMap {
       return new CollisionNode(
         leafA.hash,
         [first.key, second.key],
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         [first.value, second.value],
       );
     }
@@ -371,6 +375,7 @@ export default class HashMap {
       );
     } else if (slot instanceof Leaf) {
       if (slot.hash === hash && KeyOrder.compare(slot.key, key) === 0) {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newSlot = slot.value === value ? slot : new Leaf(hash, slot.key, value);
       } else {
         result.added = true;
@@ -426,6 +431,7 @@ export default class HashMap {
       if (slot instanceof TrieNode) {
         index = HashMap.#walk(slot, result, index, pick);
       } else if (slot instanceof Leaf) {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         result[index++] = pick(slot.key, slot.value);
       } else {
         for (let i = 0; i < slot.keys.length; ++i) {

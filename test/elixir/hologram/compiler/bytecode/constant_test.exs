@@ -108,4 +108,32 @@ defmodule Hologram.Compiler.Bytecode.ConstantTest do
       end
     end
   end
+
+  if String.to_integer(System.otp_release()) >= 29 do
+    describe "encode/1, native records" do
+      # Field order not alphabetical on purpose: the values follow the declaration order.
+      test "exported record with nested values" do
+        inner = :records.create(:nr, :inner, [a: 1], %{is_exported: true})
+        record = :records.create(:nr, :point, [y: [inner], x: {:ok, "b"}], %{is_exported: true})
+
+        assert encode(record) ==
+                 ~s/Type.nativeRecord(Type.nativeRecordDefinition(Type.atom("nr"), Type.atom("point"), true, [Type.atom("y"), Type.atom("x")]), [Type.list([Type.nativeRecord(Type.nativeRecordDefinition(Type.atom("nr"), Type.atom("inner"), true, [Type.atom("a")]), [Type.integer(1n)])]), Type.tuple([Type.atom("ok"), Type.bitstring("b")])])/
+      end
+
+      test "unexported record" do
+        record =
+          :records.create(Hologram.Test.ConstantRecord, :point, [x: 1], %{is_exported: false})
+
+        assert encode(record) ==
+                 ~s/Type.nativeRecord(Type.nativeRecordDefinition(Type.atom("Elixir.Hologram.Test.ConstantRecord"), Type.atom("point"), false, [Type.atom("x")]), [Type.integer(1n)])/
+      end
+
+      test "empty record" do
+        record = :records.create(:nr, :empty, [], %{is_exported: true})
+
+        assert encode(record) ==
+                 ~s/Type.nativeRecord(Type.nativeRecordDefinition(Type.atom("nr"), Type.atom("empty"), true, []), [])/
+      end
+    end
+  end
 end

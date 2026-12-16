@@ -185,6 +185,13 @@ describe("Erlang", () => {
       assert.deepStrictEqual(testedFun(integer2, integer3), integer6);
     });
 
+    it("integer * integer crossing 2^53", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(94906267), Type.integer(94906267)),
+        Type.integer(94906267n * 94906267n),
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not a number", () => {
       assertBoxedError(
         () => testedFun(atomA, integer1),
@@ -283,6 +290,13 @@ describe("Erlang", () => {
 
     it("integer + integer", () => {
       assert.deepStrictEqual(testedFun(integer1, integer2), integer3);
+    });
+
+    it("integer + integer crossing 2^53", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(2 ** 53 - 1), integer1),
+        Type.integer(2n ** 53n),
+      );
     });
 
     it("raises ArithmeticError if the first argument is not a number", () => {
@@ -459,6 +473,13 @@ describe("Erlang", () => {
       assert.deepStrictEqual(testedFun(Type.integer(-123)), Type.integer(123));
     });
 
+    it("integer at -2^53", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(-(2n ** 53n))),
+        Type.integer(2n ** 53n),
+      );
+    });
+
     it("0.0 (float)", () => {
       assert.deepStrictEqual(testedFun(Type.float(0.0)), Type.float(-0.0));
     });
@@ -511,6 +532,13 @@ describe("Erlang", () => {
 
     it("integer - integer", () => {
       assert.deepStrictEqual(testedFun(integer3, integer2), integer1);
+    });
+
+    it("integer - integer crossing -2^53", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(-(2 ** 53 - 1)), integer1),
+        Type.integer(-(2n ** 53n)),
+      );
     });
 
     it("raises ArithmeticError if the first argument is not a number", () => {
@@ -873,6 +901,35 @@ describe("Erlang", () => {
 
   describe("</2", () => {
     const testedFun = Erlang["</2"];
+
+    describe("integers on both sides of 2^53", () => {
+      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
+        );
+      });
+
+      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
+        );
+      });
+
+      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+        assertBoxedTrue(
+          testedFun(
+            Type.integer(-(2n ** 53n)),
+            Type.integer(Number.MIN_SAFE_INTEGER),
+          ),
+        );
+      });
+
+      it("equal BigInts", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
+        );
+      });
+    });
 
     it("atom == atom", () => {
       assertBoxedFalse(testedFun(atomA, atomA));
@@ -1280,6 +1337,35 @@ describe("Erlang", () => {
   describe("=</2", () => {
     const testedFun = Erlang["=</2"];
 
+    describe("integers on both sides of 2^53", () => {
+      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
+        );
+      });
+
+      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
+        );
+      });
+
+      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+        assertBoxedTrue(
+          testedFun(
+            Type.integer(-(2n ** 53n)),
+            Type.integer(Number.MIN_SAFE_INTEGER),
+          ),
+        );
+      });
+
+      it("equal BigInts", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
+        );
+      });
+    });
+
     it("atom == atom", () => {
       assertBoxedTrue(testedFun(atomA, atomA));
     });
@@ -1603,6 +1689,35 @@ describe("Erlang", () => {
   describe(">/2", () => {
     const testedFun = Erlang[">/2"];
 
+    describe("integers on both sides of 2^53", () => {
+      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
+        );
+      });
+
+      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
+        );
+      });
+
+      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+        assertBoxedFalse(
+          testedFun(
+            Type.integer(-(2n ** 53n)),
+            Type.integer(Number.MIN_SAFE_INTEGER),
+          ),
+        );
+      });
+
+      it("equal BigInts", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
+        );
+      });
+    });
+
     it("atom == atom", () => {
       assertBoxedFalse(testedFun(atomA, atomA));
     });
@@ -1760,6 +1875,35 @@ describe("Erlang", () => {
 
   describe(">=/2", () => {
     const testedFun = Erlang[">=/2"];
+
+    describe("integers on both sides of 2^53", () => {
+      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
+        );
+      });
+
+      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
+        );
+      });
+
+      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+        assertBoxedFalse(
+          testedFun(
+            Type.integer(-(2n ** 53n)),
+            Type.integer(Number.MIN_SAFE_INTEGER),
+          ),
+        );
+      });
+
+      it("equal BigInts", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
+        );
+      });
+    });
 
     it("atom == atom", () => {
       assertBoxedTrue(testedFun(atomA, atomA));
@@ -1960,6 +2104,13 @@ describe("Erlang", () => {
 
     it("zero integer", () => {
       assert.deepStrictEqual(testedFun(Type.integer(0)), Type.integer(0));
+    });
+
+    it("integer at -2^53", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(-(2n ** 53n))),
+        Type.integer(2n ** 53n),
+      );
     });
 
     it("large positive integer", () => {
@@ -2843,6 +2994,16 @@ describe("Erlang", () => {
       const result = testedFun(left, right);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("result crossing JS Number.MAX_SAFE_INTEGER", () => {
+      // (2 ** 60 + 5) band (2 ** 61 + 3) == 1
+      const result = testedFun(
+        Type.integer(2n ** 60n + 5n),
+        Type.integer(2n ** 61n + 3n),
+      );
+
+      assert.deepStrictEqual(result, integer1);
     });
 
     it("raises ArithmeticError if the first argument is not an integer", () => {
@@ -4516,6 +4677,52 @@ describe("Erlang", () => {
         );
       });
 
+      it("decodes LIST_EXT with proper list tail (LIST_EXT)", async () => {
+        // LIST_EXT (108) [1 | tail] with tail = LIST_EXT [2]
+        const binary = Bitstring.fromBytes([
+          131, 108, 0, 0, 0, 1, 97, 1, 108, 0, 0, 0, 1, 97, 2, 106,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.list([Type.integer(1), Type.integer(2)]),
+        );
+      });
+
+      it("decodes LIST_EXT with proper list tail (STRING_EXT)", async () => {
+        // LIST_EXT (108) [1 | tail] with tail = STRING_EXT [2, 3]
+        const binary = Bitstring.fromBytes([
+          131, 108, 0, 0, 0, 1, 97, 1, 107, 0, 2, 2, 3,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.list([Type.integer(1), Type.integer(2), Type.integer(3)]),
+        );
+      });
+
+      it("decodes LIST_EXT with improper list tail", async () => {
+        // LIST_EXT (108) [1 | tail] with tail = LIST_EXT [2 | 3]
+        const binary = Bitstring.fromBytes([
+          131, 108, 0, 0, 0, 1, 97, 1, 108, 0, 0, 0, 1, 97, 2, 97, 3,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.improperList([
+            Type.integer(1),
+            Type.integer(2),
+            Type.integer(3),
+          ]),
+        );
+      });
+
       it("decodes LIST_EXT with length 0 and non-list tail to the tail term", async () => {
         // LIST_EXT (108) with length 0 and SMALL_INTEGER_EXT (97) 1 as tail
         // OTP collapses this to the integer 1.
@@ -4622,6 +4829,50 @@ describe("Erlang", () => {
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("decodes a map holding both 0.0 and -0.0 keys", async () => {
+        // :erlang.term_to_binary(%{0.0 => 1, -0.0 => 2})
+        const binary = Bitstring.fromBytes([
+          131, 116, 0, 0, 0, 2, 70, 128, 0, 0, 0, 0, 0, 0, 0, 97, 2, 70, 0, 0,
+          0, 0, 0, 0, 0, 0, 97, 1,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assert.equal(Type.mapSize(result), 2);
+
+        assertBoxedStrictEqual(
+          Type.mapGet(result, Type.float(0.0)),
+          Type.integer(1),
+        );
+
+        assertBoxedStrictEqual(
+          Type.mapGet(result, Type.float(-0.0)),
+          Type.integer(2),
+        );
+      });
+
+      it('decodes a map holding both {:a, :b} and {:"a),atom(b"} keys', async () => {
+        // :erlang.term_to_binary(%{{:a, :b} => 1, {:"a),atom(b"} => 2})
+        const binary = Bitstring.fromBytes([
+          131, 116, 0, 0, 0, 2, 104, 1, 119, 9, 97, 41, 44, 97, 116, 111, 109,
+          40, 98, 97, 2, 104, 2, 119, 1, 97, 119, 1, 98, 97, 1,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assert.equal(Type.mapSize(result), 2);
+
+        assertBoxedStrictEqual(
+          Type.mapGet(result, Type.tuple([Type.atom("a"), Type.atom("b")])),
+          Type.integer(1),
+        );
+
+        assertBoxedStrictEqual(
+          Type.mapGet(result, Type.tuple([Type.atom("a),atom(b")])),
+          Type.integer(2),
         );
       });
     });
@@ -5529,6 +5780,13 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(9_007_199_254_740_991n));
     });
 
+    it("result crossing JS Number.MIN_SAFE_INTEGER", () => {
+      // bnot Number.MAX_SAFE_INTEGER == -(2 ** 53)
+      const result = testedFun(Type.integer(2 ** 53 - 1));
+
+      assert.deepStrictEqual(result, Type.integer(-(2n ** 53n)));
+    });
+
     it("raises ArithmeticError if the argument is not an integer", () => {
       assertBoxedError(
         () => testedFun(float2),
@@ -5637,6 +5895,19 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("arguments crossing JS Number.MAX_SAFE_INTEGER", () => {
+      // 2 ** 52 bor (2 ** 52 - 1) == Number.MAX_SAFE_INTEGER, 2 ** 53 bor -1 == -1
+      assert.deepStrictEqual(
+        bor(Type.integer(2 ** 52), Type.integer(2 ** 52 - 1)),
+        Type.integer(2 ** 53 - 1),
+      );
+
+      assert.deepStrictEqual(
+        bor(Type.integer(2n ** 53n), Type.integer(-1)),
+        Type.integer(-1),
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not an integer", () => {
       assertBoxedError(
         () => bor(float1, integer2),
@@ -5739,6 +6010,13 @@ describe("Erlang", () => {
       );
     });
 
+    it("result crossing JS Number.MAX_SAFE_INTEGER", () => {
+      // 2 ** 52 + 1 bsl 1 == 2 ** 53 + 2
+      const result = testedFun(Type.integer(2 ** 52 + 1), Type.integer(1));
+
+      assert.deepStrictEqual(result, Type.integer(2n ** 53n + 2n));
+    });
+
     it("raises ArithmeticError if the first argument is not an integer", () => {
       assertBoxedError(
         () => testedFun(Type.float(1.0), Type.integer(2)),
@@ -5839,6 +6117,13 @@ describe("Erlang", () => {
         testedFun(Type.integer(-18_014_398_509_481_984n), Type.integer(1)),
         Type.integer(-9_007_199_254_740_992n),
       );
+    });
+
+    it("result crossing JS Number.MAX_SAFE_INTEGER", () => {
+      // 2 ** 53 bsr 1 == 2 ** 52
+      const result = testedFun(Type.integer(2n ** 53n), Type.integer(1));
+
+      assert.deepStrictEqual(result, Type.integer(2 ** 52));
     });
 
     it("raises ArithmeticError if the first argument is not an integer", () => {
@@ -5959,6 +6244,13 @@ describe("Erlang", () => {
       const result = testedFun(left, right);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("arguments crossing JS Number.MIN_SAFE_INTEGER", () => {
+      // Number.MAX_SAFE_INTEGER bxor -1 == -(2 ** 53)
+      const result = testedFun(Type.integer(2 ** 53 - 1), Type.integer(-1));
+
+      assert.deepStrictEqual(result, Type.integer(-(2n ** 53n)));
     });
 
     it("raises ArithmeticError if the first argument is not an integer", () => {
@@ -6534,6 +6826,18 @@ describe("Erlang", () => {
       const result = testedFun(Type.integer(12), Type.integer(4));
 
       assert.deepStrictEqual(result, Type.integer(3));
+    });
+
+    it("divides a big integer into the safe range", () => {
+      const result = testedFun(Type.integer(2n ** 54n), Type.integer(4));
+
+      assert.deepStrictEqual(result, Type.integer(2n ** 52n));
+    });
+
+    it("divides the max safe integer exactly", () => {
+      const result = testedFun(Type.integer(2 ** 53 - 1), Type.integer(2));
+
+      assert.deepStrictEqual(result, Type.integer(2n ** 52n - 1n));
     });
 
     it("truncates toward zero for positive result", () => {
@@ -12378,6 +12682,12 @@ describe("Erlang", () => {
       const result = testedFun(Type.integer(-10), Type.integer(-3));
 
       assert.deepStrictEqual(result, Type.integer(-1));
+    });
+
+    it("returns remainder of a big integer", () => {
+      const result = testedFun(Type.integer(2n ** 60n + 5n), Type.integer(8));
+
+      assert.deepStrictEqual(result, Type.integer(5));
     });
 
     it("returns 0 when dividend is evenly divisible", () => {
