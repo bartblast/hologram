@@ -544,8 +544,20 @@ defmodule Hologram.Test.Differential do
 
   defp validate_only!(only, beam_file), do: validate_functions!(only, ":only entries", beam_file)
 
-  defp validate_args!(args, beam_file),
-    do: validate_functions!(Map.keys(args), ":args keys", beam_file)
+  # Every override is checked, also one of a function :only leaves out or the run skips, so a bad
+  # one raises the same way whichever functions run.
+  defp validate_args!(args, beam_file) do
+    validate_functions!(Map.keys(args), ":args keys", beam_file)
+
+    for {{_name, arity} = function, arg_lists} <- args,
+        bad_args = Enum.find(arg_lists, &(length(&1) != arity)) do
+      raise ArgumentError,
+            "the :args of #{format_function(function)} hold #{inspect(bad_args)}, " <>
+              "which isn't #{arity} args"
+    end
+
+    :ok
+  end
 
   defp validate_functions!(functions, what, beam_file) do
     case Enum.reject(
@@ -616,18 +628,8 @@ defmodule Hologram.Test.Differential do
       else: close_skipped(Map.merge(skipped, newly_skipped), deps)
   end
 
-  defp function_calls(binary, {name, arity} = function, opts) do
+  defp function_calls(binary, {name, _arity} = function, opts) do
     extra_args = Map.get(opts[:args], function, [])
-
-    case Enum.find(extra_args, &(length(&1) != arity)) do
-      nil ->
-        :ok
-
-      bad_args ->
-        raise ArgumentError,
-              "the :args of #{format_function(function)} hold #{inspect(bad_args)}, " <>
-                "which isn't #{arity} args"
-    end
 
     generated = TermGenerator.generate_args(binary, function, opts[:calls], opts[:seed])
 
