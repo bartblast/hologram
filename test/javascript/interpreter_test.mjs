@@ -2633,6 +2633,104 @@ describe("Interpreter", () => {
 
         assert.equal(result, 1);
       });
+
+      it("function > atom", () => {
+        const result = Interpreter.compareTerms(
+          Type.anonymousFunction(0, [], contextFixture()),
+          Type.atom("abc"),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("function > reference", () => {
+        const result = Interpreter.compareTerms(
+          Type.anonymousFunction(0, [], contextFixture()),
+          Type.reference("my_node@my_host", 1, [3, 2, 1]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("port > function", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [0, 11]),
+          Type.anonymousFunction(0, [], contextFixture()),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("reference > integer", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [3, 2, 1]),
+          Type.integer(123),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("port < pid", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [0, 11]),
+          Type.pid("my_node@my_host", [0, 11, 0]),
+        );
+
+        assert.equal(result, -1);
+      });
+    });
+
+    describe("anonymous function type", () => {
+      it("equal captures", () => {
+        const result = Interpreter.compareTerms(
+          Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
+          Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("the same local function", () => {
+        const fun = Type.anonymousFunction(0, [], contextFixture());
+        const result = Interpreter.compareTerms(fun, fun);
+
+        assert.equal(result, 0);
+      });
+
+      it("raises for different captures", () => {
+        const fun1 = Type.functionCapture(
+          "MyModule",
+          "my_fun_1",
+          2,
+          [],
+          contextFixture(),
+        );
+
+        const fun2 = Type.functionCapture(
+          "MyModule",
+          "my_fun_2",
+          2,
+          [],
+          contextFixture(),
+        );
+
+        assert.throw(
+          () => Interpreter.compareTerms(fun1, fun2),
+          HologramInterpreterError,
+          "Comparing two functions isn't supported yet, got: &MyModule.my_fun_1/2 and &MyModule.my_fun_2/2",
+        );
+      });
+
+      it("raises for two local functions", () => {
+        const fun1 = Type.anonymousFunction(0, [], contextFixture());
+        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+        assert.throw(
+          () => Interpreter.compareTerms(fun1, fun2),
+          HologramInterpreterError,
+          `Comparing two functions isn't supported yet, got: ${Interpreter.inspect(fun1)} and ${Interpreter.inspect(fun2)}`,
+        );
+      });
     });
 
     describe("atom type", () => {
@@ -2834,6 +2932,446 @@ describe("Interpreter", () => {
       });
     });
 
+    describe("map type", () => {
+      it("empty map == empty map", () => {
+        const result = Interpreter.compareTerms(Type.map(), Type.map());
+
+        assert.equal(result, 0);
+      });
+
+      it("map == map", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.atom("b"), Type.integer(2)],
+            [Type.atom("a"), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("smaller map < bigger map", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.atom("b"), Type.integer(2)]]),
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("bigger map > smaller map", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(1)],
+          ]),
+          Type.map([[Type.atom("b"), Type.integer(2)]]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("size decides before keys that can't be ordered", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+            [Type.atom("c"), Type.integer(3)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("size decides before keys that can't be ordered, reversed", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+            [Type.atom("c"), Type.integer(3)],
+          ]),
+          Type.map([
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+          ]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("the same map with keys that can't be ordered", () => {
+        const map = Type.map([
+          [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+          [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+        ]);
+
+        const result = Interpreter.compareTerms(map, map);
+
+        assert.equal(result, 0);
+      });
+
+      it("equal maps with keys that can't be ordered", () => {
+        const fun1 = Type.anonymousFunction(0, [], contextFixture());
+        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [fun1, Type.integer(1)],
+            [fun2, Type.integer(2)],
+          ]),
+          Type.map([
+            [fun2, Type.float(2.0)],
+            [fun1, Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("a key of a lower type decides before keys that can't be ordered", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("a key of a lower type decides before keys that can't be ordered, reversed", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+          ]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("values of a lower type key decide before keys that can't be ordered", () => {
+        const fun1 = Type.anonymousFunction(0, [], contextFixture());
+        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [fun1, Type.integer(1)],
+            [fun2, Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.atom("a"), Type.integer(2)],
+            [fun1, Type.integer(2)],
+            [fun2, Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("keys of a lower type that only one map has decide without being ordered", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+          ]),
+          Type.map([
+            [Type.tuple([Type.atom("a")]), Type.integer(1)],
+            [Type.tuple([Type.atom("b")]), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("values that differ the same way decide under keys that can't be ordered", () => {
+        const fun1 = Type.anonymousFunction(0, [], contextFixture());
+        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [fun1, Type.integer(1)],
+            [fun2, Type.integer(2)],
+          ]),
+          Type.map([
+            [fun1, Type.integer(1)],
+            [fun2, Type.integer(3)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("equal captures built separately as keys", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [
+              Type.functionCapture(
+                "MyModule",
+                "my_fun",
+                1,
+                [],
+                contextFixture(),
+              ),
+              Type.integer(1),
+            ],
+          ]),
+          Type.map([
+            [
+              Type.functionCapture(
+                "MyModule",
+                "my_fun",
+                1,
+                [],
+                contextFixture(),
+              ),
+              Type.integer(1),
+            ],
+          ]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("values decide under equal captures built separately as keys", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [
+              Type.functionCapture(
+                "MyModule",
+                "my_fun",
+                1,
+                [],
+                contextFixture(),
+              ),
+              Type.integer(2),
+            ],
+          ]),
+          Type.map([
+            [
+              Type.functionCapture(
+                "MyModule",
+                "my_fun",
+                1,
+                [],
+                contextFixture(),
+              ),
+              Type.integer(1),
+            ],
+          ]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("raises when keys that can't be ordered decide", () => {
+        const fun1 = Type.anonymousFunction(0, [], contextFixture());
+        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+
+        assert.throw(
+          () =>
+            Interpreter.compareTerms(
+              Type.map([
+                [fun1, Type.integer(1)],
+                [fun2, Type.integer(2)],
+              ]),
+              Type.map([
+                [fun1, Type.integer(2)],
+                [fun2, Type.integer(1)],
+              ]),
+            ),
+          HologramInterpreterError,
+          "Comparing two functions isn't supported yet",
+        );
+      });
+
+      it("keys decide", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.map([[Type.atom("b"), Type.integer(1)]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("keys decide, reversed", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.atom("b"), Type.integer(1)]]),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("first differing key decides over values", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(2)],
+            [Type.atom("b"), Type.integer(1)],
+          ]),
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("c"), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("values decide in key order", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.atom("b"), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.atom("b"), Type.integer(1)],
+            [Type.atom("a"), Type.integer(2)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("values compare loosely", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.map([[Type.atom("a"), Type.float(1.0)]]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("integer key < float key with the same value", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.integer(1), Type.atom("a")]]),
+          Type.map([[Type.float(1.0), Type.atom("a")]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("integer key < float key with a smaller value", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.integer(2), Type.atom("a")]]),
+          Type.map([[Type.float(1.0), Type.atom("a")]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("float key > integer key", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.float(1.0), Type.atom("a")]]),
+          Type.map([[Type.integer(2), Type.atom("a")]]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("-0.0 key < 0.0 key", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.float(-0.0), Type.atom("a")]]),
+          Type.map([[Type.float(0.0), Type.atom("a")]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("0.0 key > -0.0 key", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.float(0.0), Type.atom("a")]]),
+          Type.map([[Type.float(-0.0), Type.atom("a")]]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("integer inside a key < float inside a key", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.tuple([Type.integer(1)]), Type.atom("a")]]),
+          Type.map([[Type.tuple([Type.float(1.0)]), Type.atom("a")]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("values inside a map key compare exactly", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.map([[Type.atom("a"), Type.integer(1)]]), Type.atom("x")],
+          ]),
+          Type.map([
+            [Type.map([[Type.atom("a"), Type.float(1.0)]]), Type.atom("x")],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("tuple < map", () => {
+        const result = Interpreter.compareTerms(
+          Type.tuple([Type.integer(1)]),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("map < list", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.list([Type.integer(1)]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("map nested in a tuple", () => {
+        const result = Interpreter.compareTerms(
+          Type.tuple([
+            Type.integer(1),
+            Type.map([[Type.atom("a"), Type.integer(1)]]),
+          ]),
+          Type.tuple([
+            Type.integer(1),
+            Type.map([[Type.atom("b"), Type.integer(1)]]),
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("map nested in a list", () => {
+        const result = Interpreter.compareTerms(
+          Type.list([Type.map([[Type.atom("b"), Type.integer(1)]])]),
+          Type.list([Type.map([[Type.atom("a"), Type.integer(1)]])]),
+        );
+
+        assert.equal(result, 1);
+      });
+    });
+
     describe("number types (float or integer)", () => {
       it("float == float", () => {
         const result = Interpreter.compareTerms(
@@ -3030,6 +3568,244 @@ describe("Interpreter", () => {
         const result = Interpreter.compareTerms(
           Type.pid("my_node@my_host", [0, 11, 111]),
           Type.pid("my_node@my_host", [1, 11, 111]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("node decides when the segments are equal", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid("aaa@my_host", [0, 11, 0]),
+          Type.pid("bbb@my_host", [0, 11, 0]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("segments decide over the node", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid("bbb@my_host", [0, 10, 0]),
+          Type.pid("aaa@my_host", [0, 11, 0]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("origin decides when the segments and node are equal", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid("my_node@my_host", [0, 11, 0], "client"),
+          Type.pid("my_node@my_host", [0, 11, 0], "server"),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("boxed atom node", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid(Type.atom("my_node@my_host"), [0, 11, 0]),
+          Type.pid("my_node@my_host", [0, 11, 0]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("boxed atom node decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.pid(Type.atom("aaa@my_host"), [0, 11, 0]),
+          Type.pid("bbb@my_host", [0, 11, 0]),
+        );
+
+        assert.equal(result, -1);
+      });
+    });
+
+    describe("port type", () => {
+      it("port == port", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [0, 11]),
+          Type.port("my_node@my_host", [0, 11]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("node decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("aaa@my_host", [0, 12]),
+          Type.port("bbb@my_host", [0, 11]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("node decides, reversed", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("bbb@my_host", [0, 11]),
+          Type.port("aaa@my_host", [0, 12]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("last segment decides over the first", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [1, 11]),
+          Type.port("my_node@my_host", [0, 12]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("first segment decides when the last ones are equal", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [1, 11]),
+          Type.port("my_node@my_host", [0, 11]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("BigInt id == number id", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [5n, 1]),
+          Type.port("my_node@my_host", [5, 1]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("BigInt id < number id", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [5n, 1]),
+          Type.port("my_node@my_host", [6, 1]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("origin decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.port("my_node@my_host", [0, 11], "client"),
+          Type.port("my_node@my_host", [0, 11], "server"),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("boxed atom node", () => {
+        const result = Interpreter.compareTerms(
+          Type.port(Type.atom("my_node@my_host"), [0, 11]),
+          Type.port("my_node@my_host", [0, 11]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("boxed atom node decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.port(Type.atom("aaa@my_host"), [0, 12]),
+          Type.port("bbb@my_host", [0, 11]),
+        );
+
+        assert.equal(result, -1);
+      });
+    });
+
+    describe("reference type", () => {
+      it("reference == reference", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [3, 2, 1]),
+          Type.reference("my_node@my_host", 1, [3, 2, 1]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("node decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("aaa@my_host", 2, [4, 4, 4]),
+          Type.reference("bbb@my_host", 1, [3, 3, 3]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("node decides, reversed", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("bbb@my_host", 1, [3, 3, 3]),
+          Type.reference("aaa@my_host", 2, [4, 4, 4]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("creation decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [4, 4, 4]),
+          Type.reference("my_node@my_host", 2, [3, 3, 3]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("a missing high word counts as 0", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [9, 9, 9]),
+          Type.reference("my_node@my_host", 1, [1, 1, 1, 1]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("a missing high word counts as 0, so lower words decide", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [9, 9, 9]),
+          Type.reference("my_node@my_host", 1, [1, 1, 1, 0]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("zero-padded id words == the same id words", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [5]),
+          Type.reference("my_node@my_host", 1, [5, 0, 0]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("most significant word decides over lower ones", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [9, 9, 1]),
+          Type.reference("my_node@my_host", 1, [1, 1, 2]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("least significant word decides when the others are equal", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference("my_node@my_host", 1, [2, 1, 1]),
+          Type.reference("my_node@my_host", 1, [1, 1, 1]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("boxed atom node", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference(Type.atom("my_node@my_host"), 1, [3, 2, 1]),
+          Type.reference("my_node@my_host", 1, [3, 2, 1]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("boxed atom node decides", () => {
+        const result = Interpreter.compareTerms(
+          Type.reference(Type.atom("aaa@my_host"), 2, [4, 4, 4]),
+          Type.reference("bbb@my_host", 1, [3, 3, 3]),
         );
 
         assert.equal(result, -1);

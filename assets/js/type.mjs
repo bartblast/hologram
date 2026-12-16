@@ -660,6 +660,13 @@ export default class Type {
     return Object.values(map.data);
   }
 
+  // Returns the [key, value] pair stored under the key, or undefined when the key is missing.
+  // The stored key can differ exactly from the given one, like 0.0 and -0.0 (#1309).
+  // The pair may be the map's own storage, so callers must not mutate it.
+  static mapEntry(map, key) {
+    return map.data[Type.encodeMapKey(key)];
+  }
+
   // Returns the value under the key, or undefined when the key is missing.
   static mapGet(map, key) {
     return map.data[Type.encodeMapKey(key)]?.[1];
