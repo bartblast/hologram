@@ -158,6 +158,34 @@ describe("Erlang", () => {
       );
     });
 
+    it("raises ArithmeticError if the float result overflows", () => {
+      assertBoxedError(
+        () => testedFun(Type.float(1.0e308), Type.float(10.0)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression: 1.0e308 * 10.0",
+      );
+    });
+
+    it("raises ArithmeticError if the integer operand is too big for a float", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(big, Type.float(1.0)),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: ${big.value} * 1.0`,
+      );
+    });
+
+    it("raises ArithmeticError if the integer operand is too big for a float and the other is 0.0", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(big, Type.float(0.0)),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: ${big.value} * 0.0`,
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -255,6 +283,24 @@ describe("Erlang", () => {
         () => testedFun(integer1, atomA),
         "ArithmeticError",
         "bad argument in arithmetic expression: 1 + :a",
+      );
+    });
+
+    it("raises ArithmeticError if the float result overflows", () => {
+      assertBoxedError(
+        () => testedFun(Type.float(1.0e308), Type.float(1.0e308)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression: 1.0e308 + 1.0e308",
+      );
+    });
+
+    it("raises ArithmeticError if the integer operand is too big for a float", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(big, Type.float(0.0)),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: ${big.value} + 0.0`,
       );
     });
 
@@ -486,6 +532,24 @@ describe("Erlang", () => {
       );
     });
 
+    it("raises ArithmeticError if the float result overflows", () => {
+      assertBoxedError(
+        () => testedFun(Type.float(-1.0e308), Type.float(1.0e308)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression: -1.0e308 - 1.0e308",
+      );
+    });
+
+    it("raises ArithmeticError if the integer operand is too big for a float", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(Type.float(1.0), big),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: 1.0 - ${big.value}`,
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -664,6 +728,34 @@ describe("Erlang", () => {
         () => testedFun(Type.integer(1), Type.integer(0)),
         "ArithmeticError",
         "bad argument in arithmetic expression: 1 / 0",
+      );
+    });
+
+    it("raises ArithmeticError if the float result overflows", () => {
+      assertBoxedError(
+        () => testedFun(Type.float(1.0e308), Type.float(1.0e-10)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression: 1.0e308 / 1.0e-10",
+      );
+    });
+
+    it("raises ArithmeticError if the dividend is too big for a float", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(big, Type.integer(1)),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: ${big.value} / 1`,
+      );
+    });
+
+    it("raises ArithmeticError if the divisor is too big for a float", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(Type.integer(1), big),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: 1 / ${big.value}`,
       );
     });
 
@@ -1001,6 +1093,10 @@ describe("Erlang", () => {
       assertBoxedFalse(testedFun(float1, float1));
     });
 
+    it("negative zero float == positive zero float", () => {
+      assertBoxedTrue(testedFun(Type.float(-0.0), Type.float(0.0)));
+    });
+
     it("float == integer", () => {
       assertBoxedTrue(testedFun(float1, integer1));
     });
@@ -1121,6 +1217,10 @@ describe("Erlang", () => {
 
     it("float == float", () => {
       assertBoxedTrue(testedFun(float1, float1));
+    });
+
+    it("negative zero float == positive zero float", () => {
+      assertBoxedFalse(testedFun(Type.float(-0.0), Type.float(0.0)));
     });
 
     it("float == integer", () => {
@@ -1420,6 +1520,10 @@ describe("Erlang", () => {
 
     it("float == float", () => {
       assertBoxedTrue(testedFun(float1, float1));
+    });
+
+    it("negative zero float == positive zero float", () => {
+      assertBoxedTrue(testedFun(Type.float(-0.0), Type.float(0.0)));
     });
 
     it("float == integer", () => {
@@ -3180,6 +3284,44 @@ describe("Erlang", () => {
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a textual representation of a float"),
       );
+    });
+
+    it("positive text above the max float", () => {
+      const input = Type.bitstring("1.0e400");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("negative text above the max float", () => {
+      const input = Type.bitstring("-1.0e400");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("float that rounds past the max float", () => {
+      const input = Type.bitstring("1.7976931348623159e308");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the overflow fix: the text just below overflow gives the max float.
+    it("float that rounds to the max float", () => {
+      const input = Type.bitstring("1.7976931348623158e308");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.7976931348623157e308));
     });
 
     it("error frame carries args and error_info", () => {
@@ -6765,6 +6907,37 @@ describe("Erlang", () => {
       );
     });
 
+    it("raises ArgumentError if a positive integer is too big for a float", () => {
+      assertBoxedError(
+        () => float(Type.integer(1n << 1100n)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    it("raises ArgumentError if a negative integer is too big for a float", () => {
+      assertBoxedError(
+        () => float(Type.integer(-(1n << 1100n))),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    it("raises ArgumentError if the integer rounds up past the max float", () => {
+      assertBoxedError(
+        () => float(Type.integer((1n << 1024n) - (1n << 970n))),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    // Boundary check, passes without the overflow fix.
+    it("returns the max float if the integer rounds down to it", () => {
+      const result = float(Type.integer((1n << 1024n) - (1n << 970n) - 1n));
+
+      assert.deepStrictEqual(result, Type.float(1.7976931348623157e308));
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -10202,6 +10375,44 @@ describe("Erlang", () => {
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a textual representation of a float"),
       );
+    });
+
+    it("positive text above the max float", () => {
+      const input = Type.charlist("1.0e400");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("negative text above the max float", () => {
+      const input = Type.charlist("-1.0e400");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("float that rounds past the max float", () => {
+      const input = Type.charlist("1.7976931348623159e308");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the overflow fix: the text just below overflow gives the max float.
+    it("float that rounds to the max float", () => {
+      const input = Type.charlist("1.7976931348623158e308");
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.7976931348623157e308));
     });
 
     it("error frame carries args and error_info", () => {

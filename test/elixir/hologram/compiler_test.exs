@@ -8573,7 +8573,16 @@ defmodule Hologram.CompilerTest do
 
             const result = leftValue.value + rightValue.value;
 
-            return type === "float" ? Type.float(result) : Type.integer(result);
+            if (type === "float") {
+              // A non-finite operand always gives a non-finite result here.
+              if (!Number.isFinite(result)) {
+                Interpreter.raiseBifError("badarith", "erlang", "+", [left, right]);
+              }
+
+              return Type.float(result);
+            }
+
+            return Type.integer(result);
           }\
         """)
 

@@ -391,11 +391,11 @@ export default class Bitstring {
           return $.fromSegmentWithBitstringValue(segment);
 
         case "float":
-          return $.fromSegmentWithFloatValue(segment);
+          return $.fromSegmentWithFloatValue(segment, index + 1);
 
         case "integer":
           return segment.type === "float"
-            ? $.#fromFloatSegmentWithIntegerValue(segment, index + 1)
+            ? $.fromSegmentWithFloatValue(segment, index + 1)
             : $.fromSegmentWithIntegerValue(segment);
 
         case "string":
@@ -415,7 +415,8 @@ export default class Bitstring {
     return $.takeChunk(segment.value, 0, $.calculateSegmentBitCount(segment));
   }
 
-  static fromSegmentWithFloatValue(segment) {
+  // The index is the segment's 1-based position in the bitstring, which the error names.
+  static fromSegmentWithFloatValue(segment, index) {
     let value;
 
     if (segment.value.type === "float") {
@@ -423,6 +424,17 @@ export default class Bitstring {
     } else {
       // integer
       value = Number(segment.value.value);
+
+      // Like the BEAM, raise only for an integer too big for a double. An integer that fits a
+      // double but not a narrower segment gives infinity's bytes, the same as a float does.
+      if (!Number.isFinite(value)) {
+        Interpreter.raiseBitstringConstructionError(
+          index,
+          "float",
+          "no_float",
+          segment.value,
+        );
+      }
     }
 
     const isLittleEndian = $.#isLittleEndian(segment);
@@ -1223,21 +1235,6 @@ export default class Bitstring {
   // Expects a segment of 32 bits or less with a safe integer value.
   // Bitwise ops convert the value to 32 bits, keeping its low 32 bits,
   // and only the low bitCount bits end up in the segment, so the result is exact.
-  // The BEAM writes an integer in a float segment as the float it converts to,
-  // and fails the construction when the integer is past the float range.
-  static #fromFloatSegmentWithIntegerValue(segment, index) {
-    if (!Number.isFinite(Number(segment.value.value))) {
-      Interpreter.raiseBitstringConstructionError(
-        index,
-        "float",
-        "no_float",
-        segment.value,
-      );
-    }
-
-    return $.fromSegmentWithFloatValue(segment);
-  }
-
   static #fromSegmentWithIntegerValueUpTo32Bits(segment) {
     const numberValue = Number(segment.value.value);
     const isLittleEndian = $.#isLittleEndian(segment);
@@ -1540,20 +1537,36 @@ export default class Bitstring {
     const signByte = value < 0 ? 0x80 : 0;
 
     // Calculate exponent
-    const exp = Math.floor(Math.log2(absValue));
-    const biasedExp = exp + 15;
+    let exp = Math.floor(Math.log2(absValue));
 
     // Calculate normalized fraction (remove hidden bit and scale to 10 bits)
     // Use precise multiplication to avoid rounding errors
     const significand = absValue * Math.pow(2, -exp);
-    const fraction = Math.round((significand - 1) * 0x400);
+    let fraction = Math.round((significand - 1) * 0x400);
 
-    // Combine high byte: sign + 5 bits of exponent + top 2 bits of fraction
-    const highByte =
-      signByte | ((biasedExp & 0x1f) << 2) | ((fraction >> 8) & 0x03);
+    // Rounding up can carry into the exponent, like 65520 rounding to 65536
+    if (fraction === 0x400) {
+      exp += 1;
+      fraction = 0;
+    }
 
-    // Low byte: bottom 8 bits of fraction
-    const lowByte = fraction & 0xff;
+    const biasedExp = exp + 15;
+
+    let highByte;
+    let lowByte;
+
+    if (biasedExp >= 0x1f) {
+      // Too big for 16 bits: write infinity, like the BEAM does
+      highByte = signByte | 0x7c;
+      lowByte = 0;
+    } else {
+      // Combine high byte: sign + 5 bits of exponent + top 2 bits of fraction
+      highByte =
+        signByte | ((biasedExp & 0x1f) << 2) | ((fraction >> 8) & 0x03);
+
+      // Low byte: bottom 8 bits of fraction
+      lowByte = fraction & 0xff;
+    }
 
     // Set bytes in proper order
     if (isLittleEndian) {

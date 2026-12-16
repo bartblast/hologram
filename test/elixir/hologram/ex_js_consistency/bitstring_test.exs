@@ -332,12 +332,52 @@ defmodule Hologram.ExJsConsistency.BitstringTest do
                <<192, 8, 0, 0, 0, 0, 0, 0>>
     end
 
-    test "with integer variable value too big for a float" do
-      value = 2 ** 1024
+    test "with positive integer value too big for a float" do
+      big = Integer.pow(2, 1100)
 
       assert_error ArgumentError,
-                   "construction of binary failed: segment 1 of type 'float': the value #{value} is outside the range expressible as a float",
-                   fn -> build_from_value_with_float_type_and_size_modifier(value, 64) end
+                   "construction of binary failed: segment 1 of type 'float': the value #{big} is outside the range expressible as a float",
+                   fn -> build_from_value_with_float_type_modifier(big) end
+    end
+
+    test "with negative integer value too big for a float" do
+      big = -Integer.pow(2, 1100)
+
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 1 of type 'float': the value #{big} is outside the range expressible as a float",
+                   fn -> build_from_value_with_float_type_modifier(big) end
+    end
+
+    test "with integer value too big for a float in a later segment" do
+      big = Integer.pow(2, 1100)
+
+      assert_error ArgumentError,
+                   "construction of binary failed: segment 2 of type 'float': the value #{big} is outside the range expressible as a float",
+                   fn -> <<1, wrap_term(big)::float>> end
+    end
+
+    # Boundary check, passes without the overflow fix: the integer fits a double, so the
+    # segment gets infinity's bytes, like a float too big for 32 bits does.
+    test "with integer value too big for 32 bits but not for a float" do
+      assert build_from_value_with_float_type_and_size_modifier(Integer.pow(2, 200), 32) ==
+               <<127, 128, 0, 0>>
+    end
+
+    test "with positive integer value too big for 16 bits" do
+      assert build_from_value_with_float_type_and_size_modifier(1_000_000_000, 16) == <<124, 0>>
+    end
+
+    test "with negative integer value too big for 16 bits" do
+      assert build_from_value_with_float_type_and_size_modifier(-1_000_000_000, 16) == <<252, 0>>
+    end
+
+    test "with float value that rounds up past the 16-bit range" do
+      assert build_from_value_with_float_type_and_size_modifier(65_520.0, 16) == <<124, 0>>
+    end
+
+    # Boundary check, passes without the overflow fix.
+    test "with float value that rounds down to the largest 16-bit float" do
+      assert build_from_value_with_float_type_and_size_modifier(65_519.0, 16) == <<123, 255>>
     end
 
     test "with string value consisting of a single ASCI character" do

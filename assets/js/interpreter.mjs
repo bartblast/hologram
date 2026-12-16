@@ -1031,7 +1031,8 @@ export default class Interpreter {
         return $.#areFunctionsEqual(left, right);
 
       case "float":
-        return left.value === right.value;
+        // Since OTP 27, 0.0 and -0.0 are different terms, while JS === treats them as one.
+        return Object.is(left.value, right.value);
 
       case "pid":
         return $.#areIdentifiersEqual(left, right);
