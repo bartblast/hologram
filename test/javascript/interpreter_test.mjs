@@ -15670,7 +15670,10 @@ describe("Interpreter", () => {
 
     it("raises a new error for an equal reason that isn't the same term", () => {
       const reason = Type.tuple([Type.atom("my_reason"), Type.integer(1)]);
+
+      CallStack.push(frame);
       error = new HologramBoxedError(reason, Type.atom("throw"));
+      CallStack.reset();
 
       const thrown = raised(() =>
         Interpreter.rawRaise(
@@ -15684,7 +15687,8 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(thrown.kind, error.kind);
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(thrown.value, error.value);
-      assert.deepStrictEqual(thrown.stacktrace, error.stacktrace);
+      assert.notStrictEqual(thrown.stacktrace, error.stacktrace);
+      assert.deepStrictEqual(thrown.stacktrace, [frame]);
     });
 
     it("raises the caught error itself for an equal atom reason, since atoms are shared", () => {
