@@ -1410,6 +1410,53 @@ describe("Bitstring", () => {
     });
   });
 
+  describe("findSegmentFailure()", () => {
+    it("valid segment", () => {
+      const segment = Type.bitstringSegment(Type.integer(1), {type: "integer"});
+
+      assert.isNull(Bitstring.findSegmentFailure(segment));
+    });
+
+    it("failing segment", () => {
+      const segment = Type.bitstringSegment(Type.float(1.5), {type: "integer"});
+
+      assert.deepStrictEqual(Bitstring.findSegmentFailure(segment), {
+        reason: "badarg",
+        segmentType: "integer",
+        tag: "type",
+        value: Type.float(1.5),
+      });
+    });
+
+    it("float segment with an atom size", () => {
+      const segment = Type.bitstringSegment(Type.float(1.5), {
+        type: "float",
+        size: Type.atom("a"),
+      });
+
+      assert.deepStrictEqual(Bitstring.findSegmentFailure(segment), {
+        reason: "badarg",
+        segmentType: "float",
+        tag: "size",
+        value: Type.atom("a"),
+      });
+    });
+
+    it("size too large", () => {
+      const segment = Type.bitstringSegment(Type.integer(1), {
+        type: "integer",
+        size: Type.integer(1n << 59n),
+      });
+
+      assert.deepStrictEqual(Bitstring.findSegmentFailure(segment), {
+        reason: "system_limit",
+        segmentType: "integer",
+        tag: "size",
+        value: Type.integer(1n << 59n),
+      });
+    });
+  });
+
   describe("fromBits()", () => {
     it("empty", () => {
       const result = Bitstring.fromBits([]);
@@ -8103,462 +8150,803 @@ describe("Bitstring", () => {
     });
   });
 
-  // TODO: implement consistency tests
   describe("validateSegment()", () => {
-    describe("binary segments", () => {
-      it("validates binary segment with byte-aligned bitstring value", () => {
+    const assertConstructionError = (segment, segmentType, detail) => {
+      assertBoxedError(
+        () => Bitstring.validateSegment(segment, 1),
+        "ArgumentError",
+        `construction of binary failed: segment 1 of type '${segmentType}': ${detail}`,
+      );
+    };
+
+    it("names the segment's index", () => {
+      const segment = Type.bitstringSegment(Type.float(1.5), {type: "integer"});
+
+      assertBoxedError(
+        () => Bitstring.validateSegment(segment, 3),
+        "ArgumentError",
+        "construction of binary failed: segment 3 of type 'integer': expected an integer but got: 1.5",
+      );
+    });
+
+    it("error frame carries the failure cause in its error_info", () => {
+      const segment = Type.bitstringSegment(Type.integer(170), {
+        type: "binary",
+      });
+
+      const enclosingFrame = {
+        module: "MyModule",
+        function: "my_fun",
+        arityOrArgs: 1,
+        file: "lib/my_module.ex",
+        line: 11,
+        errorInfo: null,
+      };
+
+      CallStack.reset();
+      CallStack.push(enclosingFrame);
+
+      let caught;
+
+      try {
+        Bitstring.validateSegment(segment, 1);
+      } catch (error) {
+        caught = error;
+      } finally {
+        CallStack.reset();
+      }
+
+      // The construction runs inline in the enclosing function's body, so
+      // the error_info decorates that function's own frame.
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          ...enclosingFrame,
+          errorInfo: Type.map([
+            [
+              Type.atom("cause"),
+              Type.tuple([
+                Type.integer(1),
+                Type.atom("binary"),
+                Type.atom("type"),
+                Type.integer(170),
+              ]),
+            ],
+            [Type.atom("function"), Type.atom("format_bs_fail")],
+            [Type.atom("module"), Type.atom("erl_erts_errors")],
+          ]),
+        },
+      ]);
+    });
+
+    describe("size", () => {
+      it("negative size on integer", () => {
+        const segment = Type.bitstringSegment(Type.integer(1), {
+          type: "integer",
+          size: Type.integer(-8),
+        });
+
+        assertConstructionError(
+          segment,
+          "integer",
+          "expected a non-negative integer as size but got: -8",
+        );
+      });
+      it("atom size on integer", () => {
+        const segment = Type.bitstringSegment(Type.integer(1), {
+          type: "integer",
+          size: Type.atom("a"),
+        });
+
+        assertConstructionError(
+          segment,
+          "integer",
+          "expected a non-negative integer as size but got: :a",
+        );
+      });
+      it("negative size on float", () => {
+        const segment = Type.bitstringSegment(Type.float(1.0), {
+          type: "float",
+          size: Type.integer(-8),
+        });
+
+        assertConstructionError(
+          segment,
+          "float",
+          "expected a non-negative integer as size but got: -8",
+        );
+      });
+      it("atom size on float", () => {
+        const segment = Type.bitstringSegment(Type.float(1.0), {
+          type: "float",
+          size: Type.atom("a"),
+        });
+
+        assertConstructionError(
+          segment,
+          "float",
+          "expected a non-negative integer as size but got: :a",
+        );
+      });
+      it("negative size on binary", () => {
         const segment = Type.bitstringSegment(Type.bitstring("abc"), {
           type: "binary",
+          size: Type.integer(-8),
+        });
+
+        assertConstructionError(
+          segment,
+          "binary",
+          "expected a non-negative integer as size but got: -8",
+        );
+      });
+      it("atom size on binary", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+          type: "binary",
+          size: Type.atom("a"),
+        });
+
+        assertConstructionError(
+          segment,
+          "binary",
+          "expected a non-negative integer as size but got: :a",
+        );
+      });
+      it("negative size on bitstring reports binary", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+          type: "bitstring",
+          size: Type.integer(-8),
+        });
+
+        assertConstructionError(
+          segment,
+          "binary",
+          "expected a non-negative integer as size but got: -8",
+        );
+      });
+      it("atom size on bitstring reports binary", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+          type: "bitstring",
+          size: Type.atom("a"),
+        });
+
+        assertConstructionError(
+          segment,
+          "binary",
+          "expected a non-negative integer as size but got: :a",
+        );
+      });
+      it("size error wins over a wrong-type value", () => {
+        const segment = Type.bitstringSegment(Type.float(1.5), {
+          type: "integer",
+          size: Type.integer(-8),
+        });
+
+        assertConstructionError(
+          segment,
+          "integer",
+          "expected a non-negative integer as size but got: -8",
+        );
+      });
+      it("size error wins over the float 16/32/64 rule", () => {
+        const segment = Type.bitstringSegment(Type.float(1.0), {
+          type: "float",
+          size: Type.integer(-8),
+        });
+
+        assertConstructionError(
+          segment,
+          "float",
+          "expected a non-negative integer as size but got: -8",
+        );
+      });
+
+      it("unit 1 size just below the limit", () => {
+        const segment = Type.bitstringSegment(Type.integer(1), {
+          type: "integer",
+          size: Type.integer((1n << 59n) - 1n),
         });
 
         assert.isTrue(Bitstring.validateSegment(segment, 1));
       });
 
-      it("rejects binary segment with non-byte-aligned bitstring value", () => {
-        const segment = Type.bitstringSegment(
-          {
-            type: "bitstring",
-            bytes: new Uint8Array([255]),
-            leftoverBitCount: 4,
-            hex: null,
-          },
-          {type: "binary"},
-        );
-
-        assertBoxedError(
-          () => Bitstring.validateSegment(segment, 1),
-          "ArgumentError",
-          "construction of binary failed: segment 1 of type 'binary': the size of the value <<15::size(4)>> is not a multiple of the unit for the segment",
-        );
-      });
-
-      it("validates binary segment with string value", () => {
-        const segment = Type.bitstringSegment(Type.string("abc"), {
-          type: "binary",
-        });
-
-        assert.isTrue(Bitstring.validateSegment(segment, 1));
-      });
-
-      it("rejects binary segment with float value", () => {
-        const segment = Type.bitstringSegment(Type.float(123.45), {
-          type: "binary",
+      it("unit 1 size at the limit", () => {
+        const segment = Type.bitstringSegment(Type.integer(1), {
+          type: "integer",
+          size: Type.integer(1n << 59n),
         });
 
         assertBoxedError(
           () => Bitstring.validateSegment(segment, 1),
-          "ArgumentError",
-          "construction of binary failed: segment 1 of type 'binary': expected a binary but got: 123.45",
+          "SystemLimitError",
+          "construction of binary failed: segment 1 of type 'integer': the size 576460752303423488 is too large",
         );
       });
 
-      it("rejects binary segment with integer value", () => {
-        const segment = Type.bitstringSegment(Type.integer(123), {
-          type: "binary",
+      it("unit 1 float size at the limit wins over the value and the 16/32/64 rule", () => {
+        const segment = Type.bitstringSegment(Type.atom("a"), {
+          type: "float",
+          size: Type.integer(1n << 59n),
         });
 
         assertBoxedError(
           () => Bitstring.validateSegment(segment, 1),
-          "ArgumentError",
-          "construction of binary failed: segment 1 of type 'binary': expected a binary but got: 123",
+          "SystemLimitError",
+          "construction of binary failed: segment 1 of type 'float': the size 576460752303423488 is too large",
         );
       });
 
-      it("error frame carries the failure cause in its error_info", () => {
-        const segment = Type.bitstringSegment(Type.integer(170), {
-          type: "binary",
+      it("unit 1 bitstring size at the limit reports binary", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+          type: "bitstring",
+          size: Type.integer(1n << 59n),
         });
 
-        const enclosingFrame = {
-          module: "MyModule",
-          function: "my_fun",
-          arityOrArgs: 1,
-          file: "lib/my_module.ex",
-          line: 11,
-          errorInfo: null,
-        };
+        assertBoxedError(
+          () => Bitstring.validateSegment(segment, 1),
+          "SystemLimitError",
+          "construction of binary failed: segment 1 of type 'binary': the size 576460752303423488 is too large",
+        );
+      });
 
-        CallStack.reset();
-        CallStack.push(enclosingFrame);
+      it("unit 8 size just below the limit", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+          type: "binary",
+          size: Type.integer((1n << 52n) - 1n),
+        });
 
-        let caught;
+        assertConstructionError(
+          segment,
+          "binary",
+          `the value "abc" is shorter than the size of the segment`,
+        );
+      });
 
-        try {
-          Bitstring.validateSegment(segment, 1);
-        } catch (error) {
-          caught = error;
-        } finally {
-          CallStack.reset();
-        }
+      it("unit 8 size at the limit", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+          type: "binary",
+          size: Type.integer(1n << 52n),
+        });
 
-        // The construction runs inline in the enclosing function's body, so
-        // the error_info decorates that function's own frame.
-        assert.deepStrictEqual(caught.stacktrace, [
-          {
-            ...enclosingFrame,
-            errorInfo: Type.map([
-              [
-                Type.atom("cause"),
-                Type.tuple([
-                  Type.integer(1),
-                  Type.atom("binary"),
-                  Type.atom("type"),
-                  Type.integer(170),
-                ]),
-              ],
-              [Type.atom("function"), Type.atom("format_bs_fail")],
-              [Type.atom("module"), Type.atom("erl_erts_errors")],
-            ]),
-          },
-        ]);
+        assertBoxedError(
+          () => Bitstring.validateSegment(segment, 1),
+          "SystemLimitError",
+          "construction of binary failed: segment 1 of type 'binary': the size 4503599627370496 is too large",
+        );
+      });
+
+      it("unit 1 integer size at the limit wins over the value", () => {
+        const segment = Type.bitstringSegment(Type.atom("a"), {
+          type: "integer",
+          size: Type.integer(1n << 59n),
+        });
+
+        assertBoxedError(
+          () => Bitstring.validateSegment(segment, 1),
+          "SystemLimitError",
+          "construction of binary failed: segment 1 of type 'integer': the size 576460752303423488 is too large",
+        );
+      });
+
+      it("unit 1 binary size at the limit", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+          type: "binary",
+          size: Type.integer(1n << 59n),
+          unit: 1n,
+        });
+
+        assertBoxedError(
+          () => Bitstring.validateSegment(segment, 1),
+          "SystemLimitError",
+          "construction of binary failed: segment 1 of type 'binary': the size 576460752303423488 is too large",
+        );
+      });
+
+      it("unit 8 size at the limit wins over the value", () => {
+        const segment = Type.bitstringSegment(Type.atom("a"), {
+          type: "binary",
+          size: Type.integer(1n << 52n),
+        });
+
+        assertBoxedError(
+          () => Bitstring.validateSegment(segment, 1),
+          "SystemLimitError",
+          "construction of binary failed: segment 1 of type 'binary': the size 4503599627370496 is too large",
+        );
+      });
+
+      it("unit 16 integer size at the limit", () => {
+        const segment = Type.bitstringSegment(Type.integer(1), {
+          type: "integer",
+          size: Type.integer(1n << 52n),
+          unit: 16n,
+        });
+
+        assertBoxedError(
+          () => Bitstring.validateSegment(segment, 1),
+          "SystemLimitError",
+          "construction of binary failed: segment 1 of type 'integer': the size 4503599627370496 is too large",
+        );
+      });
+
+      it("unit 256 binary size at the limit", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+          type: "binary",
+          size: Type.integer(1n << 52n),
+          unit: 256n,
+        });
+
+        assertBoxedError(
+          () => Bitstring.validateSegment(segment, 1),
+          "SystemLimitError",
+          "construction of binary failed: segment 1 of type 'binary': the size 4503599627370496 is too large",
+        );
       });
     });
 
-    describe("bitstring segments", () => {
-      it("validates bitstring segment with bitstring value", () => {
-        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
-          type: "bitstring",
+    describe("integer segments", () => {
+      it("integer value", () => {
+        const segment = Type.bitstringSegment(Type.integer(123), {
+          type: "integer",
         });
 
         assert.isTrue(Bitstring.validateSegment(segment, 1));
       });
-
-      it("rejects bitstring segment with float value", () => {
-        const segment = Type.bitstringSegment(Type.float(123.45), {
-          type: "bitstring",
+      it("float value", () => {
+        const segment = Type.bitstringSegment(Type.float(1.5), {
+          type: "integer",
         });
 
-        assertBoxedError(
-          () => Bitstring.validateSegment(segment, 1),
-          "ArgumentError",
-          "construction of binary failed: segment 1 of type 'binary': expected a binary but got: 123.45",
+        assertConstructionError(
+          segment,
+          "integer",
+          "expected an integer but got: 1.5",
         );
       });
-
-      it("rejects bitstring segment with integer value", () => {
-        const segment = Type.bitstringSegment(Type.integer(123), {
-          type: "bitstring",
-        });
-
-        assertBoxedError(
-          () => Bitstring.validateSegment(segment, 1),
-          "ArgumentError",
-          "construction of binary failed: segment 1 of type 'binary': expected a binary but got: 123",
-        );
-      });
-
-      it("rejects bitstring segment with size specified", () => {
+      it("bitstring value", () => {
         const segment = Type.bitstringSegment(Type.bitstring("abc"), {
-          type: "bitstring",
-          size: Type.integer(16),
+          type: "integer",
         });
 
-        assertBoxedError(
-          () => Bitstring.validateSegment(segment, 1),
-          "ArgumentError",
-          `construction of binary failed: segment 1 of type 'integer': expected an integer but got: "abc"`,
+        assertConstructionError(
+          segment,
+          "integer",
+          `expected an integer but got: "abc"`,
         );
       });
-
-      it("rejects bitstring segment with signedness specified", () => {
-        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
-          type: "bitstring",
-          signedness: "unsigned",
+      it("atom value", () => {
+        const segment = Type.bitstringSegment(Type.atom("a"), {
+          type: "integer",
         });
 
-        assertBoxedError(
-          () => Bitstring.validateSegment(segment, 1),
-          "ArgumentError",
-          `construction of binary failed: segment 1 of type 'integer': expected an integer but got: "abc"`,
+        assertConstructionError(
+          segment,
+          "integer",
+          "expected an integer but got: :a",
         );
       });
     });
 
     describe("float segments", () => {
-      it("validates float segment with float value", () => {
-        const segment = Type.bitstringSegment(Type.float(123.45), {
-          type: "float",
-        });
+      it("float value", () => {
+        const segment = Type.bitstringSegment(Type.float(1.5), {type: "float"});
 
         assert.isTrue(Bitstring.validateSegment(segment, 1));
       });
-
-      it("validates float segment with integer value", () => {
+      it("integer value", () => {
         const segment = Type.bitstringSegment(Type.integer(123), {
           type: "float",
         });
 
         assert.isTrue(Bitstring.validateSegment(segment, 1));
       });
-
-      it("validates float segment with variable pattern value", () => {
-        const segment = Type.bitstringSegment(Type.variablePattern("abc"), {
+      it("size 16", () => {
+        const segment = Type.bitstringSegment(Type.float(1.5), {
           type: "float",
+          size: Type.integer(16),
         });
 
         assert.isTrue(Bitstring.validateSegment(segment, 1));
       });
-
-      it("rejects float segment with bitstring value", () => {
-        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
-          type: "float",
-        });
-
-        assertBoxedError(
-          () => Bitstring.validateSegment(segment, 1),
-          "ArgumentError",
-          `construction of binary failed: segment 1 of type 'float': expected a float or an integer but got: "abc"`,
-        );
-      });
-
-      it("rejects float segment when unit is specified without size", () => {
-        const segment = Type.bitstringSegment(Type.float(123.45), {
-          type: "float",
-          unit: 2n,
-        });
-
-        assertBoxedError(
-          () => Bitstring.validateSegment(segment, 1),
-          "CompileError",
-          "integer and float types require a size specifier if the unit specifier is given",
-        );
-      });
-
-      it("validates float segment with valid bit size", () => {
-        const segment = Type.bitstringSegment(Type.float(123.45), {
+      it("size 32", () => {
+        const segment = Type.bitstringSegment(Type.float(1.5), {
           type: "float",
           size: Type.integer(32),
         });
 
         assert.isTrue(Bitstring.validateSegment(segment, 1));
       });
+      it("size 8 with unit 8", () => {
+        const segment = Type.bitstringSegment(Type.float(1.5), {
+          type: "float",
+          size: Type.integer(8),
+          unit: 8n,
+        });
 
-      it("rejects float segment with invalid bit size", () => {
-        const segment = Type.bitstringSegment(Type.float(123.45), {
+        assert.isTrue(Bitstring.validateSegment(segment, 1));
+      });
+      it("bitstring value", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+          type: "float",
+        });
+
+        assertConstructionError(
+          segment,
+          "float",
+          `expected a float or an integer but got: "abc"`,
+        );
+      });
+      it("atom value", () => {
+        const segment = Type.bitstringSegment(Type.atom("a"), {type: "float"});
+
+        assertConstructionError(
+          segment,
+          "float",
+          "expected a float or an integer but got: :a",
+        );
+      });
+      it("list value", () => {
+        const segment = Type.bitstringSegment(Type.list([Type.integer(1)]), {
+          type: "float",
+        });
+
+        assertConstructionError(
+          segment,
+          "float",
+          "expected a float or an integer but got: [1]",
+        );
+      });
+      it("size 0", () => {
+        const segment = Type.bitstringSegment(Type.float(1.5), {
+          type: "float",
+          size: Type.integer(0),
+        });
+
+        assertConstructionError(
+          segment,
+          "float",
+          "expected one of the supported sizes 16, 32, or 64 but got: 0",
+        );
+      });
+      it("size 8", () => {
+        const segment = Type.bitstringSegment(Type.float(1.5), {
+          type: "float",
+          size: Type.integer(8),
+        });
+
+        assertConstructionError(
+          segment,
+          "float",
+          "expected one of the supported sizes 16, 32, or 64 but got: 8",
+        );
+      });
+      it("size 24", () => {
+        const segment = Type.bitstringSegment(Type.float(1.5), {
           type: "float",
           size: Type.integer(24),
         });
 
-        assertBoxedError(
-          () => Bitstring.validateSegment(segment, 1),
-          "ArgumentError",
-          "construction of binary failed: segment 1 of type 'float': expected one of the supported sizes 16, 32, or 64 but got: 24",
+        assertConstructionError(
+          segment,
+          "float",
+          "expected one of the supported sizes 16, 32, or 64 but got: 24",
+        );
+      });
+      it("unsupported size wins over a wrong-type value", () => {
+        const segment = Type.bitstringSegment(Type.atom("a"), {
+          type: "float",
+          size: Type.integer(8),
+        });
+
+        assertConstructionError(
+          segment,
+          "float",
+          "expected one of the supported sizes 16, 32, or 64 but got: 8",
+        );
+      });
+      it("integer too big for a double", () => {
+        const big = 1n << 1100n;
+
+        const segment = Type.bitstringSegment(Type.integer(big), {
+          type: "float",
+        });
+
+        assertConstructionError(
+          segment,
+          "float",
+          `the value ${big} is outside the range expressible as a float`,
         );
       });
     });
 
-    describe("integer segments", () => {
-      it("validates integer segment with integer value", () => {
-        const segment = Type.bitstringSegment(Type.integer(123), {
-          type: "integer",
+    describe("binary segments", () => {
+      it("bitstring value", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+          type: "binary",
         });
 
         assert.isTrue(Bitstring.validateSegment(segment, 1));
       });
-
-      it("validates integer segment with variable pattern value", () => {
-        const segment = Type.bitstringSegment(Type.variablePattern("abc"), {
-          type: "integer",
+      it("string literal value", () => {
+        const segment = Type.bitstringSegment(Type.string("abc"), {
+          type: "binary",
         });
 
         assert.isTrue(Bitstring.validateSegment(segment, 1));
       });
+      it("value with leftover bits and unit 1", () => {
+        const segment = Type.bitstringSegment(
+          Bitstring.fromBits([0, 0, 0, 1]),
+          {type: "binary", unit: 1n},
+        );
 
-      it("rejects integer segment with float value", () => {
-        const segment = Type.bitstringSegment(Type.float(123.45), {
-          type: "integer",
+        assert.isTrue(Bitstring.validateSegment(segment, 1));
+      });
+      it("value with leftover bits and a size", () => {
+        const segment = Type.bitstringSegment(
+          Bitstring.fromBits([0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0]),
+          {type: "binary", size: Type.integer(1)},
+        );
+
+        assert.isTrue(Bitstring.validateSegment(segment, 1));
+      });
+      it("value as long as the size", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+          type: "binary",
+          size: Type.integer(3),
         });
 
-        assertBoxedError(
-          () => Bitstring.validateSegment(segment, 1),
-          "ArgumentError",
-          "construction of binary failed: segment 1 of type 'integer': expected an integer but got: 123.45",
+        assert.isTrue(Bitstring.validateSegment(segment, 1));
+      });
+      it("integer value", () => {
+        const segment = Type.bitstringSegment(Type.integer(1), {
+          type: "binary",
+        });
+
+        assertConstructionError(
+          segment,
+          "binary",
+          "expected a binary but got: 1",
+        );
+      });
+      it("float value", () => {
+        const segment = Type.bitstringSegment(Type.float(1.5), {
+          type: "binary",
+        });
+
+        assertConstructionError(
+          segment,
+          "binary",
+          "expected a binary but got: 1.5",
+        );
+      });
+      it("atom value", () => {
+        const segment = Type.bitstringSegment(Type.atom("a"), {type: "binary"});
+
+        assertConstructionError(
+          segment,
+          "binary",
+          "expected a binary but got: :a",
+        );
+      });
+      it("value with leftover bits", () => {
+        const segment = Type.bitstringSegment(
+          Bitstring.fromBits([0, 0, 0, 1]),
+          {type: "binary"},
+        );
+
+        assertConstructionError(
+          segment,
+          "binary",
+          "the size of the value <<1::size(4)>> is not a multiple of the unit for the segment",
+        );
+      });
+      it("value not a multiple of unit 16", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+          type: "binary",
+          unit: 16n,
+        });
+
+        assertConstructionError(
+          segment,
+          "binary",
+          `the size of the value "abc" is not a multiple of the unit for the segment`,
+        );
+      });
+      it("value shorter than the size", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+          type: "binary",
+          size: Type.integer(5),
+        });
+
+        assertConstructionError(
+          segment,
+          "binary",
+          `the value "abc" is shorter than the size of the segment`,
         );
       });
     });
 
-    describe("UTF segments", () => {
-      describe("utf8", () => {
-        it("validates utf8 segment with integer value", () => {
-          const segment = Type.bitstringSegment(Type.integer(97), {
-            type: "utf8",
-          });
-
-          assert.isTrue(Bitstring.validateSegment(segment, 1));
+    describe("bitstring segments", () => {
+      it("bitstring value", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+          type: "bitstring",
         });
 
-        it("rejects utf8 segment with float value", () => {
-          const segment = Type.bitstringSegment(Type.float(123.45), {
-            type: "utf8",
-          });
-
-          assertBoxedError(
-            () => Bitstring.validateSegment(segment, 1),
-            "ArgumentError",
-            "construction of binary failed: segment 1 of type 'utf8': expected a non-negative integer encodable as utf8 but got: 123.45",
-          );
-        });
-
-        it("rejects utf8 segment with size specified", () => {
-          const segment = Type.bitstringSegment(Type.integer(97), {
-            type: "utf8",
-            size: Type.integer(16),
-          });
-
-          assertBoxedError(
-            () => Bitstring.validateSegment(segment, 1),
-            "ArgumentError",
-            "construction of binary failed: segment 1 of type 'integer': expected an integer but got: 97",
-          );
-        });
-
-        it("rejects utf8 segment with unit specified", () => {
-          const segment = Type.bitstringSegment(Type.integer(97), {
-            type: "utf8",
-            unit: 2n,
-          });
-
-          assertBoxedError(
-            () => Bitstring.validateSegment(segment, 1),
-            "ArgumentError",
-            "construction of binary failed: segment 1 of type 'integer': expected an integer but got: 97",
-          );
-        });
-
-        it("rejects utf8 segment with signedness specified", () => {
-          const segment = Type.bitstringSegment(Type.integer(97), {
-            type: "utf8",
-            signedness: "unsigned",
-          });
-
-          assertBoxedError(
-            () => Bitstring.validateSegment(segment, 1),
-            "ArgumentError",
-            "construction of binary failed: segment 1 of type 'integer': expected an integer but got: 97",
-          );
-        });
+        assert.isTrue(Bitstring.validateSegment(segment, 1));
       });
+      it("value with leftover bits", () => {
+        const segment = Type.bitstringSegment(
+          Bitstring.fromBits([0, 0, 0, 1]),
+          {type: "bitstring"},
+        );
 
-      describe("utf16", () => {
-        it("validates utf16 segment with integer value", () => {
-          const segment = Type.bitstringSegment(Type.integer(97), {
-            type: "utf16",
-          });
-
-          assert.isTrue(Bitstring.validateSegment(segment, 1));
-        });
-
-        it("rejects utf16 segment with float value", () => {
-          const segment = Type.bitstringSegment(Type.float(123.45), {
-            type: "utf16",
-          });
-
-          assertBoxedError(
-            () => Bitstring.validateSegment(segment, 1),
-            "ArgumentError",
-            "construction of binary failed: segment 1 of type 'utf16': expected a non-negative integer encodable as utf16 but got: 123.45",
-          );
-        });
-
-        it("rejects utf16 segment with size specified", () => {
-          const segment = Type.bitstringSegment(Type.integer(97), {
-            type: "utf16",
-            size: Type.integer(16),
-          });
-
-          assertBoxedError(
-            () => Bitstring.validateSegment(segment, 1),
-            "ArgumentError",
-            "construction of binary failed: segment 1 of type 'integer': expected an integer but got: 97",
-          );
-        });
-
-        it("rejects utf16 segment with unit specified", () => {
-          const segment = Type.bitstringSegment(Type.integer(97), {
-            type: "utf16",
-            unit: 2n,
-          });
-
-          assertBoxedError(
-            () => Bitstring.validateSegment(segment, 1),
-            "ArgumentError",
-            "construction of binary failed: segment 1 of type 'integer': expected an integer but got: 97",
-          );
-        });
-
-        it("rejects utf16 segment with signedness specified", () => {
-          const segment = Type.bitstringSegment(Type.integer(97), {
-            type: "utf16",
-            signedness: "unsigned",
-          });
-
-          assertBoxedError(
-            () => Bitstring.validateSegment(segment, 1),
-            "ArgumentError",
-            "construction of binary failed: segment 1 of type 'integer': expected an integer but got: 97",
-          );
-        });
+        assert.isTrue(Bitstring.validateSegment(segment, 1));
       });
-
-      describe("utf32", () => {
-        it("validates utf32 segment with integer value", () => {
-          const segment = Type.bitstringSegment(Type.integer(97), {
-            type: "utf32",
-          });
-
-          assert.isTrue(Bitstring.validateSegment(segment, 1));
+      it("size", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+          type: "bitstring",
+          size: Type.integer(8),
         });
 
-        it("rejects utf32 segment with float value", () => {
-          const segment = Type.bitstringSegment(Type.float(123.45), {
-            type: "utf32",
-          });
-
-          assertBoxedError(
-            () => Bitstring.validateSegment(segment, 1),
-            "ArgumentError",
-            "construction of binary failed: segment 1 of type 'utf32': expected a non-negative integer encodable as utf32 but got: 123.45",
-          );
+        assert.isTrue(Bitstring.validateSegment(segment, 1));
+      });
+      it("integer value", () => {
+        const segment = Type.bitstringSegment(Type.integer(1), {
+          type: "bitstring",
         });
 
-        it("rejects utf32 segment with size specified", () => {
-          const segment = Type.bitstringSegment(Type.integer(97), {
-            type: "utf32",
-            size: Type.integer(16),
-          });
-
-          assertBoxedError(
-            () => Bitstring.validateSegment(segment, 1),
-            "ArgumentError",
-            "construction of binary failed: segment 1 of type 'integer': expected an integer but got: 97",
-          );
+        assertConstructionError(
+          segment,
+          "binary",
+          "expected a binary but got: 1",
+        );
+      });
+      it("float value", () => {
+        const segment = Type.bitstringSegment(Type.float(1.5), {
+          type: "bitstring",
         });
 
-        it("rejects utf32 segment with unit specified", () => {
-          const segment = Type.bitstringSegment(Type.integer(97), {
-            type: "utf32",
-            unit: 2n,
-          });
-
-          assertBoxedError(
-            () => Bitstring.validateSegment(segment, 1),
-            "ArgumentError",
-            "construction of binary failed: segment 1 of type 'integer': expected an integer but got: 97",
-          );
+        assertConstructionError(
+          segment,
+          "binary",
+          "expected a binary but got: 1.5",
+        );
+      });
+      it("atom value", () => {
+        const segment = Type.bitstringSegment(Type.atom("a"), {
+          type: "bitstring",
         });
 
-        it("rejects utf32 segment with signedness specified", () => {
-          const segment = Type.bitstringSegment(Type.integer(97), {
-            type: "utf32",
-            signedness: "unsigned",
-          });
-
-          assertBoxedError(
-            () => Bitstring.validateSegment(segment, 1),
-            "ArgumentError",
-            "construction of binary failed: segment 1 of type 'integer': expected an integer but got: 97",
-          );
+        assertConstructionError(
+          segment,
+          "binary",
+          "expected a binary but got: :a",
+        );
+      });
+      it("value shorter than the size", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("abc"), {
+          type: "bitstring",
+          size: Type.integer(32),
         });
+
+        assertConstructionError(
+          segment,
+          "binary",
+          `the value "abc" is shorter than the size of the segment`,
+        );
+      });
+    });
+
+    describe("utf8 segments", () => {
+      it("integer code point", () => {
+        const segment = Type.bitstringSegment(Type.integer(97), {type: "utf8"});
+
+        assert.isTrue(Bitstring.validateSegment(segment, 1));
+      });
+      it("string literal", () => {
+        const segment = Type.bitstringSegment(Type.string("abc"), {
+          type: "utf8",
+        });
+
+        assert.isTrue(Bitstring.validateSegment(segment, 1));
+      });
+      it("atom value", () => {
+        const segment = Type.bitstringSegment(Type.atom("a"), {type: "utf8"});
+
+        assertConstructionError(
+          segment,
+          "utf8",
+          "expected a non-negative integer encodable as utf8 but got: :a",
+        );
+      });
+      it("float value", () => {
+        const segment = Type.bitstringSegment(Type.float(1.5), {type: "utf8"});
+
+        assertConstructionError(
+          segment,
+          "utf8",
+          "expected a non-negative integer encodable as utf8 but got: 1.5",
+        );
+      });
+      it("runtime bitstring value", () => {
+        const segment = Type.bitstringSegment(Type.bitstring("a"), {
+          type: "utf8",
+        });
+
+        assertConstructionError(
+          segment,
+          "utf8",
+          `expected a non-negative integer encodable as utf8 but got: "a"`,
+        );
+      });
+      it("negative integer", () => {
+        const segment = Type.bitstringSegment(Type.integer(-1), {type: "utf8"});
+
+        assertConstructionError(
+          segment,
+          "utf8",
+          "expected a non-negative integer encodable as utf8 but got: -1",
+        );
+      });
+      it("integer above the last code point", () => {
+        const segment = Type.bitstringSegment(Type.integer(0x110000), {
+          type: "utf8",
+        });
+
+        assertConstructionError(
+          segment,
+          "utf8",
+          "expected a non-negative integer encodable as utf8 but got: 1114112",
+        );
+      });
+      it("surrogate", () => {
+        const segment = Type.bitstringSegment(Type.integer(0xd800), {
+          type: "utf8",
+        });
+
+        assertConstructionError(
+          segment,
+          "utf8",
+          "expected a non-negative integer encodable as utf8 but got: 55296",
+        );
+      });
+    });
+
+    describe("utf16 segments", () => {
+      it("integer code point", () => {
+        const segment = Type.bitstringSegment(Type.integer(97), {
+          type: "utf16",
+        });
+
+        assert.isTrue(Bitstring.validateSegment(segment, 1));
+      });
+      it("atom value", () => {
+        const segment = Type.bitstringSegment(Type.atom("a"), {type: "utf16"});
+
+        assertConstructionError(
+          segment,
+          "utf16",
+          "expected a non-negative integer encodable as utf16 but got: :a",
+        );
+      });
+    });
+
+    describe("utf32 segments", () => {
+      it("integer code point", () => {
+        const segment = Type.bitstringSegment(Type.integer(97), {
+          type: "utf32",
+        });
+
+        assert.isTrue(Bitstring.validateSegment(segment, 1));
+      });
+      it("atom value", () => {
+        const segment = Type.bitstringSegment(Type.atom("a"), {type: "utf32"});
+
+        assertConstructionError(
+          segment,
+          "utf32",
+          "expected a non-negative integer encodable as utf32 but got: :a",
+        );
       });
     });
   });

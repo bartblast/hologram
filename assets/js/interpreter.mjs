@@ -1334,14 +1334,21 @@ export default class Interpreter {
     throw error;
   }
 
-  // Raises the badarg attributed the way the BEAM reports a failed bitstring
+  // Raises the error, badarg unless the reason says otherwise (system_limit for a size
+  // too large), attributed the way the BEAM reports a failed bitstring
   // construction: no frame of its own is added, since the construction runs
   // inline in the enclosing function's body - instead that function's frame
   // gains an error_info entry naming :erl_erts_errors.format_bs_fail/2 and
   // carrying the {segment, type, error, value} cause tuple the formatter
   // diagnoses. When frame tracking is disabled the error_info stands on a
   // frame of its own, so the message still derives.
-  static raiseBitstringConstructionError(index, segmentType, errorTag, value) {
+  static raiseBitstringConstructionError(
+    index,
+    segmentType,
+    errorTag,
+    value,
+    reason = "badarg",
+  ) {
     const errorInfo = Type.map([
       [
         Type.atom("cause"),
@@ -1356,7 +1363,7 @@ export default class Interpreter {
       [Type.atom("module"), Type.atom("erl_erts_errors")],
     ]);
 
-    const error = new HologramBoxedError(Type.atom("badarg"));
+    const error = new HologramBoxedError(Type.atom(reason));
     const [enclosingFrame, ...outerFrames] = error.stacktrace;
 
     // The captured frames are shared with the live call stack, so the

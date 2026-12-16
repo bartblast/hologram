@@ -13291,6 +13291,29 @@ describe("Interpreter", () => {
         "(ArgumentError) construction of binary failed: segment 2 of type 'float': expected one of the supported sizes 16, 32, or 64 but got: 24",
       );
     });
+
+    it("raises the given reason", () => {
+      let caught;
+
+      try {
+        Interpreter.raiseBitstringConstructionError(
+          1,
+          "integer",
+          "size",
+          Type.integer(1n << 59n),
+          "system_limit",
+        );
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.value, Type.atom("system_limit"));
+
+      assert.equal(
+        boxedErrorMessage(caught),
+        "(SystemLimitError) construction of binary failed: segment 1 of type 'integer': the size 576460752303423488 is too large",
+      );
+    });
   });
 
   it("raiseCaseClauseError()", () => {

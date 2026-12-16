@@ -623,6 +623,15 @@ function defineElixirExceptionModule() {
         return Type.errorStruct("ArgumentError", message ?? "argument error");
       }
 
+      if (Type.isAtom(reason) && reason.value === "system_limit") {
+        const message = deriveErrorInfoMessage(reason, stacktrace);
+
+        return Type.errorStruct(
+          "SystemLimitError",
+          message ?? "a system limit has been reached",
+        );
+      }
+
       if (Type.isAtom(reason) && reason.value === "badarith") {
         return Type.errorStruct(
           "ArithmeticError",
