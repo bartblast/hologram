@@ -357,6 +357,39 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.--([], [1, 2]) == []
     end
 
+    test "long left list, short right list" do
+      assert :erlang.--([1, 1.0, 2, 1, 3, 1, 2, 4, 5], [1, 2, 1, 6]) == [1.0, 3, 1, 2, 4, 5]
+    end
+
+    test "short left list, long right list" do
+      assert :erlang.--([1, 2.0, 1, 3], [3, 2, 1, 4, 5, 6, 7, 8, 9, 10]) == [2.0, 1]
+    end
+
+    test "short left list, long right list removing every left item" do
+      assert :erlang.--([1, 2], [2, 1, 3, 4, 5, 6, 7, 8, 9]) == []
+    end
+
+    test "long lists, removes the first occurrence of an element in the left list for each element in the right list" do
+      assert :erlang.--([1, 2, 3, 1, 2, 3, 1, 2, 3, 4, 5, 6], [1, 1, 1, 2, 3, 3, 4, 7, 8, 9]) ==
+               [2, 2, 3, 5, 6]
+    end
+
+    test "long lists, keeps integers and floats apart" do
+      assert :erlang.--([1, 1.0, 2, 2.0, :a, :b, :c, :d, :e], [1.0, 2, 3, 4, 5, 6, 7, 8, 9]) ==
+               [1, 2.0, :a, :b, :c, :d, :e]
+    end
+
+    test "long lists, compound items" do
+      fun_1 = fn -> 1 end
+      fun_2 = fn -> 2 end
+      pid = pid("0.11.111")
+
+      left = [%{a: 1}, {1, 2}, [1, 2], pid, fun_1, fun_2, %{a: 2}, {1, 2.0}, [[1]], "abc", "abd"]
+      right = [{1, 2}, %{a: 1}, [1, 2], pid, fun_1, [[1]], <<97, 98, 99>>, :c, :d]
+
+      assert :erlang.--(left, right) == [fun_2, %{a: 2}, {1, 2.0}, "abd"]
+    end
+
     test "second list is empty" do
       assert :erlang.--([1, 2], []) == [1, 2]
     end
@@ -6529,6 +6562,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "improper list with binary tail" do
       assert :erlang.list_to_binary([1 | <<2, 3>>]) == <<1, 2, 3>>
+    end
+
+    test "nested improper list with binary tail inside a proper list" do
+      assert :erlang.list_to_binary([1, [2 | <<3>>], 4]) == <<1, 2, 3, 4>>
     end
 
     test "nested improper list with list tail" do

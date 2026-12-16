@@ -465,6 +465,33 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("shares a proper right list as the tail of the result", () => {
+      const left = Type.list([Type.integer(1), Type.integer(2)]);
+      const right = Type.list([Type.integer(3), Type.integer(4)]);
+
+      const result = testedFun(left, right);
+
+      assert.strictEqual(Type.listDrop(result, 2), right);
+    });
+
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("shares an improper right list as the tail of the result", () => {
+      const left = Type.list([Type.integer(1), Type.integer(2)]);
+      const right = Type.improperList([Type.integer(3), Type.integer(4)]);
+
+      const result = testedFun(left, right);
+
+      assert.strictEqual(Type.listDrop(result, 2), right);
+    });
+
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("returns the left list itself when the right list is empty", () => {
+      const left = Type.list([Type.integer(1), Type.integer(2)]);
+
+      assert.strictEqual(testedFun(left, Type.list()), left);
+    });
+
     it("raises ArgumentError if the first argument is not a list", () => {
       assertBoxedError(
         () => testedFun(atomAbc, Type.list()),
@@ -679,6 +706,233 @@ describe("Erlang", () => {
       const right = Type.list([Type.integer(1), Type.integer(2)]);
 
       assert.deepStrictEqual(testedFun(left, right), left);
+    });
+
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("shares the rest of the left list after the last removal", () => {
+      const left = Type.list([
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+        Type.integer(4),
+        Type.integer(5),
+      ]);
+
+      const right = Type.list([Type.integer(3), Type.integer(1)]);
+
+      const result = testedFun(left, right);
+
+      assert.deepStrictEqual(
+        result,
+        Type.list([Type.integer(2), Type.integer(4), Type.integer(5)]),
+      );
+
+      assert.strictEqual(Type.listDrop(result, 1), Type.listDrop(left, 3));
+    });
+
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("shares the rest of the left list after the last removal when only the right list is short", () => {
+      const left = Type.list(
+        Array.from({length: 12}, (_, idx) => Type.integer(idx + 1)),
+      );
+
+      const right = Type.list([Type.integer(3), Type.integer(1)]);
+
+      const result = testedFun(left, right);
+
+      assert.deepStrictEqual(
+        result,
+        Type.list([
+          Type.integer(2),
+          ...Array.from({length: 9}, (_, idx) => Type.integer(idx + 4)),
+        ]),
+      );
+
+      assert.strictEqual(Type.listDrop(result, 1), Type.listDrop(left, 3));
+    });
+
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("shares the rest of the left list after the last removal when both lists are long", () => {
+      const left = Type.list(
+        Array.from({length: 20}, (_, idx) => Type.integer(idx + 1)),
+      );
+
+      const right = Type.list(
+        [3, 1, 5, 6, 7, 8, 9, 10, 11].map((value) => Type.integer(value)),
+      );
+
+      const result = testedFun(left, right);
+
+      assert.deepStrictEqual(
+        result,
+        Type.list(
+          [2, 4, 12, 13, 14, 15, 16, 17, 18, 19, 20].map((value) =>
+            Type.integer(value),
+          ),
+        ),
+      );
+
+      assert.strictEqual(Type.listDrop(result, 2), Type.listDrop(left, 11));
+    });
+
+    it("long left list, short right list", () => {
+      const left = Type.list([
+        Type.integer(1),
+        Type.float(1.0),
+        Type.integer(2),
+        Type.integer(1),
+        Type.integer(3),
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(4),
+        Type.integer(5),
+      ]);
+
+      const right = Type.list([
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(1),
+        Type.integer(6),
+      ]);
+
+      const expected = Type.list([
+        Type.float(1.0),
+        Type.integer(3),
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(4),
+        Type.integer(5),
+      ]);
+
+      assert.deepStrictEqual(testedFun(left, right), expected);
+    });
+
+    it("short left list, long right list", () => {
+      const left = Type.list([
+        Type.integer(1),
+        Type.float(2.0),
+        Type.integer(1),
+        Type.integer(3),
+      ]);
+
+      const right = Type.list([
+        Type.integer(3),
+        Type.integer(2),
+        Type.integer(1),
+        ...Array.from({length: 7}, (_, idx) => Type.integer(idx + 4)),
+      ]);
+
+      const expected = Type.list([Type.float(2.0), Type.integer(1)]);
+
+      assert.deepStrictEqual(testedFun(left, right), expected);
+    });
+
+    it("short left list, long right list removing every left item", () => {
+      const left = Type.list([Type.integer(1), Type.integer(2)]);
+
+      const right = Type.list([
+        Type.integer(2),
+        Type.integer(1),
+        ...Array.from({length: 7}, (_, idx) => Type.integer(idx + 3)),
+      ]);
+
+      assert.deepStrictEqual(testedFun(left, right), Type.list());
+    });
+
+    it("long lists, removes the first occurrence of an element in the left list for each element in the right list", () => {
+      const left = Type.list(
+        [1, 2, 3, 1, 2, 3, 1, 2, 3, 4, 5, 6].map((value) =>
+          Type.integer(value),
+        ),
+      );
+
+      const right = Type.list(
+        [1, 1, 1, 2, 3, 3, 4, 7, 8, 9].map((value) => Type.integer(value)),
+      );
+
+      const expected = Type.list(
+        [2, 2, 3, 5, 6].map((value) => Type.integer(value)),
+      );
+
+      assert.deepStrictEqual(testedFun(left, right), expected);
+    });
+
+    it("long lists, keeps integers and floats apart", () => {
+      const left = Type.list([
+        Type.integer(1),
+        Type.float(1.0),
+        Type.integer(2),
+        Type.float(2.0),
+        Type.atom("a"),
+        Type.atom("b"),
+        Type.atom("c"),
+        Type.atom("d"),
+        Type.atom("e"),
+      ]);
+
+      const right = Type.list([
+        Type.float(1.0),
+        Type.integer(2),
+        ...Array.from({length: 7}, (_, idx) => Type.integer(idx + 3)),
+      ]);
+
+      const expected = Type.list([
+        Type.integer(1),
+        Type.float(2.0),
+        Type.atom("a"),
+        Type.atom("b"),
+        Type.atom("c"),
+        Type.atom("d"),
+        Type.atom("e"),
+      ]);
+
+      assert.deepStrictEqual(testedFun(left, right), expected);
+    });
+
+    it("long lists, compound items", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+      const mapA1 = Type.map([[Type.atom("a"), Type.integer(1)]]);
+      const mapA2 = Type.map([[Type.atom("a"), Type.integer(2)]]);
+      const nestedList = Type.list([Type.list([Type.integer(1)])]);
+      const tuple12 = Type.tuple([Type.integer(1), Type.integer(2)]);
+      const tuple12Float = Type.tuple([Type.integer(1), Type.float(2.0)]);
+      const list12 = Type.list([Type.integer(1), Type.integer(2)]);
+
+      const left = Type.list([
+        mapA1,
+        tuple12,
+        list12,
+        pid1,
+        fun1,
+        fun2,
+        mapA2,
+        tuple12Float,
+        nestedList,
+        Bitstring.fromText("abc"),
+        Type.bitstring("abd"),
+      ]);
+
+      const right = Type.list([
+        tuple12,
+        mapA1,
+        list12,
+        pid1,
+        fun1,
+        nestedList,
+        Bitstring.fromBytes([97, 98, 99]),
+        Type.atom("c"),
+        Type.atom("d"),
+      ]);
+
+      const expected = Type.list([
+        fun2,
+        mapA2,
+        tuple12Float,
+        Type.bitstring("abd"),
+      ]);
+
+      assert.deepStrictEqual(testedFun(left, right), expected);
     });
 
     it("second list is empty", () => {
@@ -10539,6 +10793,18 @@ describe("Erlang", () => {
       );
 
       assert.deepStrictEqual(result, Bitstring.fromBytes([1, 2, 3]));
+    });
+
+    it("nested improper list with binary tail inside a proper list", () => {
+      const result = list_to_binary(
+        Type.list([
+          Type.integer(1),
+          Type.improperList([Type.integer(2), Bitstring.fromBytes([3])]),
+          Type.integer(4),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 2, 3, 4]));
     });
 
     it("nested improper list with list tail", () => {
