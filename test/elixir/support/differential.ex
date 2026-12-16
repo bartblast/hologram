@@ -422,8 +422,15 @@ defmodule Hologram.Test.Differential do
   defp run_js_calls(_beam_file, [], _tmp_dir, _opts), do: []
 
   defp run_js_calls(beam_file, calls, tmp_dir, opts),
+    # The args are terms the BEAM gets too, so a {:js, expression} tuple among them is a plain
+    # tuple, not JS.
     do:
-      BytecodeRunner.run_js(beam_file, calls, tmp_dir, Keyword.take(opts, [:families, :setup_js]))
+      BytecodeRunner.run_js(
+        beam_file,
+        calls,
+        tmp_dir,
+        [js_args: false] ++ Keyword.take(opts, [:families, :setup_js])
+      )
 
   defp tally({call, _beam_result, _js_result, comparison}, run, known) do
     case comparison do

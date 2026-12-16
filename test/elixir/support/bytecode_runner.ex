@@ -96,6 +96,8 @@ defmodule Hologram.Test.BytecodeRunner do
 
     * `:families` - the instruction families to compile with (default: the real ones)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
+    * `:js_args` - whether a `{:js, expression}` arg is JS, or a plain tuple like any other term
+      (default: `true`)
     * `:timeout` - the milliseconds the node run may take (default: 30 000)
   """
   @spec run_js(binary | BeamFile.t(), [call], Path.t(), keyword) :: [js_result]
@@ -130,7 +132,8 @@ defmodule Hologram.Test.BytecodeRunner do
         Keyword.get(opts, :setup_js, ""),
         import_modules,
         Enum.filter(imports, &beam_has_function?/1),
-        calls
+        calls,
+        Keyword.get(opts, :js_args, true)
       )
     )
 
@@ -375,10 +378,10 @@ defmodule Hologram.Test.BytecodeRunner do
     System.find_executable("node") || raise "node is not on the PATH"
   end
 
-  defp script_js(module, module_js, setup_js, import_modules, stubbed_imports, calls) do
+  defp script_js(module, module_js, setup_js, import_modules, stubbed_imports, calls, js_args?) do
     calls_js =
       Enum.map_join(calls, ",\n", fn {name, args} ->
-        args_js = Enum.map_join(args, ", ", &arg_js/1)
+        args_js = Enum.map_join(args, ", ", &arg_js(&1, js_args?))
         "  [#{Jason.encode!(Atom.to_string(name))}, [#{args_js}]]"
       end)
 
@@ -407,9 +410,9 @@ defmodule Hologram.Test.BytecodeRunner do
 
   defp mfa_json({module, name, arity}), do: [Atom.to_string(module), Atom.to_string(name), arity]
 
-  defp arg_js({:js, expression}), do: expression
+  defp arg_js({:js, expression}, true), do: expression
 
-  defp arg_js(term), do: Constant.encode(term)
+  defp arg_js(term, _js_args?), do: Constant.encode(term)
 
   # An absolute file URL, since a path relative to the script breaks when the tmp dir goes through
   # a symlink (node resolves the script's real path). Path.expand/1 gives forward slashes, also on
