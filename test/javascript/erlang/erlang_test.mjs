@@ -8793,6 +8793,68 @@ describe("Erlang", () => {
       });
     });
 
+    describe("module_info", () => {
+      it("returns true for module_info/0 in Erlang module", () => {
+        const result = function_exported(
+          Type.atom("erlang"),
+          Type.atom("module_info"),
+          Type.integer(0),
+        );
+
+        assertBoxedTrue(result);
+      });
+
+      it("returns true for module_info/1 in Erlang module", () => {
+        const result = function_exported(
+          Type.atom("erlang"),
+          Type.atom("module_info"),
+          Type.integer(1),
+        );
+
+        assertBoxedTrue(result);
+      });
+
+      it("returns true for module_info/0 in Elixir module", () => {
+        const result = function_exported(
+          Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2"),
+          Type.atom("module_info"),
+          Type.integer(0),
+        );
+
+        assertBoxedTrue(result);
+      });
+
+      it("returns true for module_info/1 in Elixir module", () => {
+        const result = function_exported(
+          Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2"),
+          Type.atom("module_info"),
+          Type.integer(1),
+        );
+
+        assertBoxedTrue(result);
+      });
+
+      it("returns false for module_info with other arity", () => {
+        const result = function_exported(
+          Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2"),
+          Type.atom("module_info"),
+          Type.integer(2),
+        );
+
+        assertBoxedFalse(result);
+      });
+
+      it("returns false for module_info/0 in non-existing module", () => {
+        const result = function_exported(
+          Type.alias("NonExistentModule"),
+          Type.atom("module_info"),
+          Type.integer(0),
+        );
+
+        assertBoxedFalse(result);
+      });
+    });
+
     describe("arity edge cases", () => {
       it("returns true for arity 0", () => {
         const result = function_exported(
