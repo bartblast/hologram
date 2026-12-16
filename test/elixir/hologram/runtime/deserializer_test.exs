@@ -425,10 +425,21 @@ defmodule Hologram.Runtime.DeserializerTest do
       end
     end
 
-    test "pid with a node name over 255 bytes" do
+    test "pid of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      pid =
+        :erlang.binary_to_term(
+          <<131, 88, 118, byte_size(node)::16, node::binary, 11::32, 222::32, 7::32>>
+        )
+
+      assert deserialize(4, "p#{node}#{@delimiter}11,222,7") == pid
+    end
+
+    test "pid with a node name over 255 characters" do
       node = String.duplicate("a", 256)
 
-      assert_error ArgumentError, "node name too long: #{inspect(node)}", fn ->
+      assert_raise ArgumentError, fn ->
         deserialize(4, "p#{node}#{@delimiter}11,222,0")
       end
     end
@@ -473,10 +484,21 @@ defmodule Hologram.Runtime.DeserializerTest do
       end
     end
 
-    test "port with a node name over 255 bytes" do
+    test "port of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      port =
+        :erlang.binary_to_term(
+          <<131, 120, 118, byte_size(node)::16, node::binary, 11::64, 7::32>>
+        )
+
+      assert deserialize(4, "o#{node}#{@delimiter}11,7") == port
+    end
+
+    test "port with a node name over 255 characters" do
       node = String.duplicate("a", 256)
 
-      assert_error ArgumentError, "node name too long: #{inspect(node)}", fn ->
+      assert_raise ArgumentError, fn ->
         deserialize(4, "o#{node}#{@delimiter}11,0")
       end
     end
@@ -497,6 +519,19 @@ defmodule Hologram.Runtime.DeserializerTest do
     test "reference" do
       data = %{"t" => "r", "n" => "jnonode@nohost", "c" => 0, "i" => [3, 2, 1]}
       assert deserialize(4, data) == ref("0.1.2.3")
+    end
+
+    test "reference of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      ref =
+        :erlang.binary_to_term(
+          <<131, 90, 3::16, 118, byte_size(node)::16, node::binary, 7::32, 3::32, 2::32, 1::32>>
+        )
+
+      data = %{"t" => "r", "n" => "j#{node}", "c" => 7, "i" => [3, 2, 1]}
+
+      assert deserialize(4, data) == ref
     end
 
     test "Regex struct" do

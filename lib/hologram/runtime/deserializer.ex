@@ -211,17 +211,14 @@ defmodule Hologram.Runtime.Deserializer do
   # Builds the PID from the parts the client sends, in the Erlang external term format:
   # - 131: VERSION_NUMBER (ETF version)
   # - 88: NEW_PID_EXT tag
-  # - 119: SMALL_ATOM_UTF8_EXT tag
-  # - node_len::8: length of node name (8-bit unsigned)
-  # - node::binary: node name as UTF-8 bytes
+  # - the node name atom (see encode_node_atom/1)
   # - id::32, serial::32, creation::32 (32-bit unsigned each)
   # sobelow_skip ["Misc.BinToTerm"]
   defp deserialize_pid(node, [id, serial, creation]) do
-    check_node_name!(node)
     Enum.each([id, serial, creation], &check_field!(&1, 32))
 
     binary =
-      <<131, 88, 119, byte_size(node)::8, node::binary, id::32, serial::32, creation::32>>
+      <<131, 88, encode_node_atom(node)::binary, id::32, serial::32, creation::32>>
 
     :erlang.binary_to_term(binary, [:safe])
   end
@@ -229,18 +226,15 @@ defmodule Hologram.Runtime.Deserializer do
   # Builds the port from the parts the client sends, in the Erlang external term format:
   # - 131: VERSION_NUMBER (ETF version)
   # - 120: V4_PORT_EXT tag
-  # - 119: SMALL_ATOM_UTF8_EXT tag
-  # - node_len::8: length of node name (8-bit unsigned)
-  # - node::binary: node name as UTF-8 bytes
+  # - the node name atom (see encode_node_atom/1)
   # - id::64: port id (64-bit unsigned)
   # - creation::32: creation number (32-bit unsigned)
   # sobelow_skip ["Misc.BinToTerm"]
   defp deserialize_port(node, [id, creation]) do
-    check_node_name!(node)
     check_field!(id, 64)
     check_field!(creation, 32)
 
-    binary = <<131, 120, 119, byte_size(node)::8, node::binary, id::64, creation::32>>
+    binary = <<131, 120, encode_node_atom(node)::binary, id::64, creation::32>>
 
     :erlang.binary_to_term(binary, [:safe])
   end
@@ -253,29 +247,30 @@ defmodule Hologram.Runtime.Deserializer do
     end
   end
 
-  defp check_node_name!(node) do
-    if byte_size(node) > 255 do
-      raise ArgumentError, message: "node name too long: #{inspect(node)}"
-    end
+  # The node name as an atom in the external term format: SMALL_ATOM_UTF8_EXT (119) with an 8-bit
+  # length, or ATOM_UTF8_EXT (118) with a 16-bit one for a name over 255 bytes, which an atom of at
+  # most 255 characters can be. A name over 255 characters makes binary_to_term/2 raise
+  # ArgumentError.
+  defp encode_node_atom(node) when byte_size(node) <= 255 do
+    <<119, byte_size(node)::8, node::binary>>
   end
+
+  defp encode_node_atom(node), do: <<118, byte_size(node)::16, node::binary>>
 
   # Builds the reference from the parts the client sends, in the Erlang external term format:
   # - 131: VERSION_NUMBER (ETF version)
   # - 90: NEWER_REFERENCE_EXT tag
   # - len::16: number of ID words (16-bit unsigned)
-  # - 119: SMALL_ATOM_UTF8_EXT tag
-  # - node_len::8: length of node name (8-bit unsigned)
-  # - node::binary: node name as UTF-8 bytes
+  # - the node name atom (see encode_node_atom/1)
   # - creation::32: creation number (32-bit unsigned)
   # - id_words_binary::binary: ID words, each 32-bit big-endian
   # sobelow_skip ["Misc.BinToTerm"]
   defp deserialize_reference(node, creation, id_words) do
-    node_len = byte_size(node)
     len = length(id_words)
     id_words_binary = for word <- id_words, into: <<>>, do: <<word::32>>
 
     binary =
-      <<131, 90, len::16, 119, node_len::8, node::binary, creation::32, id_words_binary::binary>>
+      <<131, 90, len::16, encode_node_atom(node)::binary, creation::32, id_words_binary::binary>>
 
     :erlang.binary_to_term(binary, [:safe])
   end
