@@ -482,10 +482,11 @@ export default class Interpreter {
   // Calls the fun in bytecode-compiled code's tail fun call, made of call_fun or call_fun2
   // followed by deallocate and return, which the BEAM drops the caller's frame on. The fun runs
   // with that frame hidden. When the fun can't take the args, the BEAM instead keeps that frame,
-  // at the call's line, and drops the frame it would return to.
+  // at the call's line. The x86 JIT also keeps the frame below it, the one the caller returns
+  // to, while the ARM JIT drops it. Hologram follows x86.
   static callFunLast(fun, argsArray) {
     if (!Interpreter.#canCallFun(fun, argsArray)) {
-      Interpreter.raiseFunCallError(fun, argsArray, true);
+      Interpreter.raiseFunCallError(fun, argsArray);
     }
 
     Interpreter.markTailCall();
@@ -1742,24 +1743,12 @@ export default class Interpreter {
   }
 
   // Raises badfun when fun isn't a fun, else badarity: the error of a call of fun with the args
-  // (a JS array of terms) that #canCallFun() rejects. After a tail call, the frame of the call
-  // is shown but the frame it would return to is gone, so with dropsReturnFrame the error leaves
-  // out the frame below the raising one.
-  static raiseFunCallError(fun, argsArray, dropsReturnFrame = false) {
-    try {
-      if (Type.isAnonymousFunction(fun)) {
-        Interpreter.raiseBadArityError(fun, argsArray);
-      } else {
-        Interpreter.raiseBadFunctionError(fun);
-      }
-    } catch (error) {
-      if (dropsReturnFrame && error.stacktrace.length > 1) {
-        const [raisingFrame, , ...outerFrames] = error.stacktrace;
-        error.stacktrace = [raisingFrame, ...outerFrames];
-        error.rederive(Interpreter.boxStacktrace(error));
-      }
-
-      throw error;
+  // (a JS array of terms) that #canCallFun() rejects.
+  static raiseFunCallError(fun, argsArray) {
+    if (Type.isAnonymousFunction(fun)) {
+      Interpreter.raiseBadArityError(fun, argsArray);
+    } else {
+      Interpreter.raiseBadFunctionError(fun);
     }
   }
 

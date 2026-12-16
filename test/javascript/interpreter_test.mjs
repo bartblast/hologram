@@ -2555,7 +2555,8 @@ describe("Interpreter", () => {
       );
     });
 
-    it("keeps the caller's frame and drops the one it returns to when the call fails", () => {
+    // The x86 BEAM keeps the frame the caller returns to as well, and Hologram follows it.
+    it("keeps the caller's frame and the one it returns to when the call fails", () => {
       CallStack.push(buildFrame("my_outermost_fun"));
       CallStack.push(buildFrame("my_outer_fun"));
       CallStack.push(buildFrame("my_fun"));
@@ -2568,7 +2569,7 @@ describe("Interpreter", () => {
 
         assert.deepStrictEqual(
           error.stacktrace.map((frame) => frame.function),
-          ["my_fun", "my_outermost_fun"],
+          ["my_fun", "my_outer_fun", "my_outermost_fun"],
         );
 
         assert.isFalse(CallStack.peek().hidden);
@@ -15196,9 +15197,9 @@ describe("Interpreter", () => {
       hidden: false,
     });
 
-    const raise = (fun, args, dropsReturnFrame) => {
+    const raise = (fun, args) => {
       try {
-        Interpreter.raiseFunCallError(fun, args, dropsReturnFrame);
+        Interpreter.raiseFunCallError(fun, args);
       } catch (error) {
         return error;
       }
@@ -15231,7 +15232,7 @@ describe("Interpreter", () => {
       );
     });
 
-    it("keeps every frame by default", () => {
+    it("keeps every frame", () => {
       CallStack.push(buildFrame("my_outer_fun"));
       CallStack.push(buildFrame("my_fun"));
 
@@ -15241,34 +15242,8 @@ describe("Interpreter", () => {
       );
     });
 
-    it("drops the frame below the raising one when asked to", () => {
-      CallStack.push(buildFrame("my_outermost_fun"));
-      CallStack.push(buildFrame("my_outer_fun"));
-      CallStack.push({...buildFrame("my_fun"), line: 9});
-
-      const error = raise(Type.atom("foo"), [], true);
-
-      assert.deepStrictEqual(
-        error.stacktrace.map((frame) => frame.function),
-        ["my_fun", "my_outermost_fun"],
-      );
-
-      assert.equal(error.stacktrace[0].line, 9);
-    });
-
-    it("keeps the raising frame when it is the only one", () => {
-      CallStack.push(buildFrame("my_fun"));
-
-      assert.deepStrictEqual(
-        raise(Type.atom("foo"), [], true).stacktrace.map(
-          (frame) => frame.function,
-        ),
-        ["my_fun"],
-      );
-    });
-
     it("raises with no frames when the stack is empty", () => {
-      assert.deepStrictEqual(raise(Type.atom("foo"), [], true).stacktrace, []);
+      assert.deepStrictEqual(raise(Type.atom("foo"), []).stacktrace, []);
     });
   });
 

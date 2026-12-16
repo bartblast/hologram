@@ -2422,8 +2422,9 @@ describe("Erlang", () => {
       });
 
       // The BEAM keeps the caller at the call's line, as its frame stands
-      // there, and drops the frame the caller would return to.
-      it("drops the frame the caller returns to when a tail call hid the caller", () => {
+      // there. The x86 BEAM keeps the frame the caller returns to as well,
+      // and Hologram follows it.
+      it("keeps the frame the caller returns to when a tail call hid the caller", () => {
         const fun = syncFunFixture(["a", "b"], (_context) => Type.atom("ok"));
 
         for (const args of [
@@ -2439,7 +2440,7 @@ describe("Erlang", () => {
 
           assert.deepStrictEqual(
             error.stacktrace.map((frame) => frame.function),
-            ["my_fun", "my_outermost_fun"],
+            ["my_fun", "my_outer_fun", "my_outermost_fun"],
           );
         }
       });
@@ -2565,7 +2566,7 @@ describe("Erlang", () => {
       );
     });
 
-    it("drops the frame the caller returns to when a tail call hid the caller", async () => {
+    it("keeps the frame the caller returns to when a tail call hid the caller", async () => {
       CallStack.push(buildFrame("my_module", "my_outer_fun"));
       CallStack.push(buildFrame("my_module", "my_fun", true));
       globalThis.Hologram.config.stacktraces = true;
@@ -2594,7 +2595,7 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(
         error.stacktrace.map((frame) => frame.function),
-        ["my_fun"],
+        ["my_fun", "my_outer_fun"],
       );
     });
   });

@@ -322,10 +322,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
     end
 
     # Mirrors "stacktraces leave out the frames of callers that made a tail call" in
-    # calls_test.exs. fl tail-calls the fun, fg too through call_fun2, and ev and evt call it through apply/2, evt as a tail
-    # call. A fun that raises leaves fl out, while badfun and badarity keep fl, or evt, at the
-    # call's line and leave out the frame it would return to: w, or wc under w2, which tail-called
-    # fl and is hidden already.
+    # calls_test.exs. fl tail-calls the fun, fg too through call_fun2, and ev and evt call it
+    # through apply/2, evt as a tail call. A fun that raises leaves fl out, while badfun and
+    # badarity keep fl, or evt, at the call's line. The x86 JIT also keeps the frame that one
+    # returns to: w, which wc under w2 returns to as well, as wc tail-called fl. The ARM JIT drops
+    # it, and Hologram follows x86, so on ARM those six calls are checked against x86's results.
     test "stacktraces of tail fun calls", %{tmp_dir: tmp_dir} do
       source = """
       -module(funs_test_tail_frames).
@@ -403,7 +404,34 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       }
       """
 
-      assert_runs_like_beam(source, calls, tmp_dir, setup_js: setup_js)
+      assert_runs_like_beam(source, calls, tmp_dir,
+        setup_js: setup_js,
+        beam_results: arm_jit_results()
+      )
+    end
+  end
+
+  # The BEAM's results on x86 for the calls of "stacktraces of tail fun calls" that the ARM JIT
+  # gives other results for, or none when the BEAM doesn't run on the ARM JIT.
+  defp arm_jit_results do
+    arm? =
+      :system_architecture
+      |> :erlang.system_info()
+      |> to_string()
+      |> String.starts_with?("aarch64")
+
+    if arm? and :erlang.system_info(:emu_flavor) == :jit do
+      for {via, trace} <- [
+            fl: [{:fl, 2, 30}, {:w, 2, 12}, {:t, 2, 5}],
+            evt: [{:evt, 2, 39}, {:w, 2, 18}, {:t, 2, 5}],
+            w2: [{:fl, 2, 30}, {:w, 2, 21}, {:t, 2, 5}]
+          ],
+          kind <- [:badfun, :badarity],
+          into: %{} do
+        {{:t, [via, kind]}, {:ok, {:error, kind, trace}}}
+      end
+    else
+      %{}
     end
   end
 end

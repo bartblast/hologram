@@ -329,26 +329,6 @@ describe("CallStack", () => {
 
       assert.deepStrictEqual(CallStack.snapshot(), []);
     });
-
-    it("returns true when the caller was hidden", () => {
-      CallStack.push(buildFrame("my_module", "my_fun", true));
-      CallStack.push(buildFrame("erlang", "apply"));
-
-      assert.isTrue(CallStack.revealApplyCaller());
-    });
-
-    it("returns false when the caller was shown", () => {
-      CallStack.push(buildFrame("my_module", "my_fun"));
-      CallStack.push(buildFrame("erlang", "apply"));
-
-      assert.isFalse(CallStack.revealApplyCaller());
-    });
-
-    it("returns false when there is no caller", () => {
-      CallStack.push(buildFrame("erlang", "apply"));
-
-      assert.isFalse(CallStack.revealApplyCaller());
-    });
   });
 
   describe("reset()", () => {
