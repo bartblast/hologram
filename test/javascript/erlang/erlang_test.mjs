@@ -9786,6 +9786,126 @@ describe("Erlang", () => {
     });
   });
 
+  describe("iolist_size/1", () => {
+    const iolist_size = Erlang["iolist_size/1"];
+
+    const nonBinary = Type.bitstring([
+      Type.bitstringSegment(Type.integer(1), {
+        type: "integer",
+        size: Type.integer(3),
+      }),
+    ]);
+
+    const assertNotIodata = (term) => {
+      assertBoxedError(
+        () => iolist_size(term),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    };
+
+    it("binary", () => {
+      assert.deepStrictEqual(
+        iolist_size(Type.bitstring("abc")),
+        Type.integer(3),
+      );
+    });
+
+    it("binary with multi-byte characters counts bytes", () => {
+      assert.deepStrictEqual(
+        iolist_size(Type.bitstring("aé")),
+        Type.integer(3),
+      );
+    });
+
+    it("empty list", () => {
+      assert.deepStrictEqual(iolist_size(Type.list()), Type.integer(0));
+    });
+
+    it("list of empty lists", () => {
+      const iolist = Type.improperList([Type.list(), Type.list()]);
+
+      assert.deepStrictEqual(iolist_size(iolist), Type.integer(0));
+    });
+
+    it("nested list with integers, binaries and a binary tail", () => {
+      const iolist = Type.list([
+        Type.integer(1),
+        Type.improperList([
+          Type.integer(2),
+          Type.bitstring("ab"),
+          Type.bitstring("cd"),
+        ]),
+      ]);
+
+      assert.deepStrictEqual(iolist_size(iolist), Type.integer(6));
+    });
+
+    it("binary improper tail", () => {
+      const iolist = Type.improperList([Type.integer(1), Type.bitstring("ab")]);
+
+      assert.deepStrictEqual(iolist_size(iolist), Type.integer(3));
+    });
+
+    it("integers at the byte range bounds", () => {
+      const iolist = Type.list([Type.integer(0), Type.integer(255)]);
+
+      assert.deepStrictEqual(iolist_size(iolist), Type.integer(2));
+    });
+
+    it("deeply nested list", () => {
+      let iolist = Type.list([Type.integer(1)]);
+
+      for (let i = 0; i < 100_000; ++i) {
+        iolist = Type.list([iolist]);
+      }
+
+      assert.deepStrictEqual(iolist_size(iolist), Type.integer(1));
+    });
+
+    it("raises ArgumentError for an integer improper tail", () => {
+      assertNotIodata(Type.improperList([Type.integer(1), Type.integer(2)]));
+    });
+
+    it("raises ArgumentError for a non-binary bitstring", () => {
+      assertNotIodata(nonBinary);
+    });
+
+    it("raises ArgumentError for a nested non-binary bitstring", () => {
+      assertNotIodata(Type.list([Type.bitstring("a"), nonBinary]));
+    });
+
+    it("raises ArgumentError for an integer above 255", () => {
+      assertNotIodata(Type.list([Type.integer(256)]));
+    });
+
+    it("raises ArgumentError for a negative integer", () => {
+      assertNotIodata(Type.list([Type.integer(-1)]));
+    });
+
+    it("raises ArgumentError for a float item", () => {
+      assertNotIodata(Type.list([Type.float(1.0)]));
+    });
+
+    it("raises ArgumentError for an atom", () => {
+      assertNotIodata(Type.atom("a"));
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        iolist_size(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("iolist_size", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
   describe("iolist_to_binary/1", () => {
     const iolist_to_binary = Erlang["iolist_to_binary/1"];
 

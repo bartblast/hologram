@@ -5986,6 +5986,105 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "iolist_size/1" do
+    test "binary" do
+      iodata = wrap_term("abc")
+
+      assert :erlang.iolist_size(iodata) == 3
+    end
+
+    test "binary with multi-byte characters counts bytes" do
+      iodata = wrap_term("aé")
+
+      assert :erlang.iolist_size(iodata) == 3
+    end
+
+    test "empty list" do
+      iodata = wrap_term([])
+
+      assert :erlang.iolist_size(iodata) == 0
+    end
+
+    test "list of empty lists" do
+      iodata = wrap_term([[] | []])
+
+      assert :erlang.iolist_size(iodata) == 0
+    end
+
+    test "nested list with integers, binaries and a binary tail" do
+      iodata = wrap_term([1, [2, "ab" | "cd"]])
+
+      assert :erlang.iolist_size(iodata) == 6
+    end
+
+    test "binary improper tail" do
+      iodata = wrap_term([1 | "ab"])
+
+      assert :erlang.iolist_size(iodata) == 3
+    end
+
+    test "integers at the byte range bounds" do
+      iodata = wrap_term([0, 255])
+
+      assert :erlang.iolist_size(iodata) == 2
+    end
+
+    test "raises ArgumentError for an integer improper tail" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [[1 | 2]]}
+    end
+
+    test "raises ArgumentError for a non-binary bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [<<1::3>>]}
+    end
+
+    test "raises ArgumentError for a nested non-binary bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [["a", <<1::3>>]]}
+    end
+
+    test "raises ArgumentError for an integer above 255" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [[256]]}
+    end
+
+    test "raises ArgumentError for a negative integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [[-1]]}
+    end
+
+    test "raises ArgumentError for a float item" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [[1.0]]}
+    end
+
+    test "raises ArgumentError for an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [:a]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.iolist_size(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :iolist_size, [:abc], @erts_info}
+    end
+  end
+
   describe "iolist_to_binary/1" do
     test "returns a binary unchanged" do
       binary = <<1, 2, 3>>
