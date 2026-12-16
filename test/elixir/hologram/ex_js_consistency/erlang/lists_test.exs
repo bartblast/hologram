@@ -1129,6 +1129,40 @@ defmodule Hologram.ExJsConsistency.Erlang.ListsTest do
                    end
     end
 
+    test "returns a matching tuple that comes before an improper tail" do
+      assert :lists.keyfind(1, 1, [{1} | :t]) == {1}
+    end
+
+    test "returns the first matching tuple when more tuples come before an improper tail" do
+      assert :lists.keyfind(1, 1, [{1}, {2} | :t]) == {1}
+    end
+
+    test "raises ArgumentError if no tuple before an improper tail matches" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   fn ->
+                     :lists.keyfind(2, 1, [{1} | :t])
+                   end
+    end
+
+    test "raises ArgumentError if only the improper tail is a matching tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   fn ->
+                     :lists.keyfind(1, 1, [{2} | {1}])
+                   end
+    end
+
+    test "accepts the largest small integer index" do
+      assert :lists.keyfind(1, 576_460_752_303_423_487, []) == false
+    end
+
+    test "raises ArgumentError if the second argument (index) is not a small integer" do
+      assert_error ArgumentError, "argument error", fn ->
+        :lists.keyfind(1, 576_460_752_303_423_488, [])
+      end
+    end
+
     test "error frame carries args and error_info" do
       index = wrap_term(:xyz)
 
@@ -1183,6 +1217,40 @@ defmodule Hologram.ExJsConsistency.Erlang.ListsTest do
                    fn ->
                      :lists.keymember(7, 4, [1, 2 | 3])
                    end
+    end
+
+    test "returns true if a matching tuple comes before an improper tail" do
+      assert :lists.keymember(1, 1, [{1} | :t]) == true
+    end
+
+    test "returns true if more tuples follow a match before an improper tail" do
+      assert :lists.keymember(1, 1, [{1}, {2} | :t]) == true
+    end
+
+    test "raises ArgumentError if no tuple before an improper tail matches" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   fn ->
+                     :lists.keymember(2, 1, [{1} | :t])
+                   end
+    end
+
+    test "raises ArgumentError if only the improper tail is a matching tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   fn ->
+                     :lists.keymember(1, 1, [{2} | {1}])
+                   end
+    end
+
+    test "accepts the largest small integer index" do
+      assert :lists.keymember(1, 576_460_752_303_423_487, []) == false
+    end
+
+    test "raises ArgumentError if the second argument (index) is not a small integer" do
+      assert_error ArgumentError, "argument error", fn ->
+        :lists.keymember(1, 576_460_752_303_423_488, [])
+      end
     end
 
     test "error frame carries args and error_info" do

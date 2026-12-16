@@ -635,21 +635,34 @@ const Erlang_Lists = {
 
   // Start keyfind/3
   "keyfind/3": (value, index, tuples) => {
-    if (
-      !Type.isInteger(index) ||
-      Type.integerToBigInt(index) < 1n ||
-      !Type.isProperList(tuples)
-    ) {
+    const raiseBadarg = () =>
       Interpreter.raiseBifError("badarg", "lists", "keyfind", [
         value,
         index,
         tuples,
       ]);
+
+    // The BEAM accepts only a small integer index (below 2^59).
+    if (
+      !Type.isInteger(index) ||
+      Type.integerToBigInt(index) < 1n ||
+      Type.integerToBigInt(index) >= 2n ** 59n ||
+      !Type.isList(tuples)
+    ) {
+      raiseBadarg();
     }
 
     const indexNum = Type.integerToNumber(index);
+    const isProper = Type.isProperList(tuples);
+    let headsLeft = Type.listLength(tuples) - (isProper ? 0 : 1);
 
+    // The BEAM returns a match found before an improper tail and raises only
+    // when the walk reaches the tail.
     for (const tuple of Type.listItems(tuples)) {
+      if (headsLeft-- === 0) {
+        raiseBadarg();
+      }
+
       if (Type.isTuple(tuple)) {
         if (
           Type.tupleSize(tuple) >= indexNum &&

@@ -2986,6 +2986,81 @@ describe("Erlang_Lists", () => {
       );
     });
 
+    it("returns a matching tuple that comes before an improper tail", () => {
+      const tuple = Type.tuple([Type.integer(1)]);
+
+      const result = keyfind(
+        Type.integer(1),
+        Type.integer(1),
+        Type.improperList([tuple, Type.atom("t")]),
+      );
+
+      assert.deepStrictEqual(result, tuple);
+    });
+
+    it("returns the first matching tuple when more tuples come before an improper tail", () => {
+      const tuple = Type.tuple([Type.integer(1)]);
+
+      const result = keyfind(
+        Type.integer(1),
+        Type.integer(1),
+        Type.improperList([
+          tuple,
+          Type.tuple([Type.integer(2)]),
+          Type.atom("t"),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, tuple);
+    });
+
+    it("raises ArgumentError if no tuple before an improper tail matches", () => {
+      assertBoxedError(
+        () =>
+          keyfind(
+            Type.integer(2),
+            Type.integer(1),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError if only the improper tail is a matching tuple", () => {
+      assertBoxedError(
+        () =>
+          keyfind(
+            Type.integer(1),
+            Type.integer(1),
+            Type.improperList([
+              Type.tuple([Type.integer(2)]),
+              Type.tuple([Type.integer(1)]),
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("accepts the largest small integer index", () => {
+      const result = keyfind(
+        Type.integer(1),
+        Type.integer(2n ** 59n - 1n),
+        Type.list(),
+      );
+
+      assertBoxedFalse(result);
+    });
+
+    it("raises ArgumentError if the second argument (index) is not a small integer", () => {
+      assertBoxedError(
+        () => keyfind(Type.integer(1), Type.integer(2n ** 59n), Type.list()),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -3075,6 +3150,81 @@ describe("Erlang_Lists", () => {
           ),
         "ArgumentError",
         buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("returns true if a matching tuple comes before an improper tail", () => {
+      const tuple = Type.tuple([Type.integer(1)]);
+
+      const result = keymember(
+        Type.integer(1),
+        Type.integer(1),
+        Type.improperList([tuple, Type.atom("t")]),
+      );
+
+      assertBoxedTrue(result);
+    });
+
+    it("returns true if more tuples follow a match before an improper tail", () => {
+      const tuple = Type.tuple([Type.integer(1)]);
+
+      const result = keymember(
+        Type.integer(1),
+        Type.integer(1),
+        Type.improperList([
+          tuple,
+          Type.tuple([Type.integer(2)]),
+          Type.atom("t"),
+        ]),
+      );
+
+      assertBoxedTrue(result);
+    });
+
+    it("raises ArgumentError if no tuple before an improper tail matches", () => {
+      assertBoxedError(
+        () =>
+          keymember(
+            Type.integer(2),
+            Type.integer(1),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError if only the improper tail is a matching tuple", () => {
+      assertBoxedError(
+        () =>
+          keymember(
+            Type.integer(1),
+            Type.integer(1),
+            Type.improperList([
+              Type.tuple([Type.integer(2)]),
+              Type.tuple([Type.integer(1)]),
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("accepts the largest small integer index", () => {
+      const result = keymember(
+        Type.integer(1),
+        Type.integer(2n ** 59n - 1n),
+        Type.list(),
+      );
+
+      assertBoxedFalse(result);
+    });
+
+    it("raises ArgumentError if the second argument (index) is not a small integer", () => {
+      assertBoxedError(
+        () => keymember(Type.integer(1), Type.integer(2n ** 59n), Type.list()),
+        "ArgumentError",
+        "argument error",
       );
     });
 
