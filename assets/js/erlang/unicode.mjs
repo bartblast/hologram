@@ -940,6 +940,60 @@ const Erlang_Unicode = {
   // End characters_to_list/1
   // Deps: [:unicode._flatten_chardata/1]
 
+  // Mirrors erl_unicode.c's unicode_characters_to_list_2(). Encodings other
+  // than latin1, unicode and utf8, invalid ones included, go to the Erlang
+  // function the BEAM traps to. Unlike characters_to_binary/2, a list holding
+  // exactly one binary stays a list, so a rest inside it is wrapped in one.
+  // Start characters_to_list/2
+  "characters_to_list/2": (data, encoding) => {
+    const encodingName = Type.isAtom(encoding)
+      ? Type.atomToString(encoding)
+      : null;
+
+    let isLatin1;
+
+    if (encodingName === "latin1") {
+      isLatin1 = true;
+    } else if (encodingName === "unicode" || encodingName === "utf8") {
+      isLatin1 = false;
+    } else {
+      return Erlang_Unicode["characters_to_list_int/2"](data, encoding);
+    }
+
+    if (!Erlang_Unicode["_utf8_need/1"](data)) {
+      Interpreter.raiseBifError("badarg", "unicode", "characters_to_list", [
+        data,
+        encoding,
+      ]);
+    }
+
+    const {encoded, reason, rest} = Erlang_Unicode["_build_utf8/2"](
+      data,
+      isLatin1,
+    );
+
+    // The bytes are valid UTF-8, since _build_utf8/2 wrote them.
+    const codePoints = [];
+    let i = 0;
+
+    while (i < encoded.length) {
+      const lead = encoded[i];
+      const length = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+
+      codePoints.push(
+        Type.integer(Bitstring.decodeUtf8CodePoint(encoded, i, length)),
+      );
+
+      i += length;
+    }
+
+    const list = Type.list(codePoints);
+
+    return reason === null ? list : Type.tuple([Type.atom(reason), list, rest]);
+  },
+  // End characters_to_list/2
+  // Deps: [:unicode._build_utf8/2, :unicode._utf8_need/1, :unicode.characters_to_list_int/2]
+
   // Start characters_to_nfc_binary/1
   "characters_to_nfc_binary/1": (data) => {
     // Helpers

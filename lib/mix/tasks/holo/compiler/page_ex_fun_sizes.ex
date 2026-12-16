@@ -31,17 +31,25 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
   def run([page_module_name]) do
     page_module = String.to_existing_atom("Elixir." <> page_module_name)
     ir_plt = Compiler.build_ir_plt()
-    aggregated_funs = aggregate_funs(ir_plt)
 
     {call_graph, gate} = build_call_graph(ir_plt)
     graph = CallGraph.get_graph(call_graph)
     analyses = PLT.start()
 
-    graph
-    |> CallGraph.list_page_mfas(page_module, analyses, CallGraph.module_info_plt(call_graph),
-      gate: gate
-    )
-    |> filter_elixir_mfas()
+    mfas =
+      graph
+      |> CallGraph.list_page_mfas(page_module, analyses, CallGraph.module_info_plt(call_graph),
+        gate: gate
+      )
+      |> filter_elixir_mfas()
+
+    # Aggregated last, and only for the page's modules: a process holding every module's IR can
+    # be slow for the VM to check while erased persistent terms are being freed, which may stall
+    # the builds that run meanwhile.
+    aggregated_funs =
+      aggregate_funs(ir_plt, Enum.map(mfas, fn {module, _fun, _arity} -> module end))
+
+    mfas
     |> calculate_encoded_fun_sizes(aggregated_funs)
     |> sort_by_size_and_mfa()
     # credo:disable-for-next-line Credo.Check.Warning.IoInspect
@@ -50,15 +58,14 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
     :ok
   end
 
-  defp aggregate_funs(ir_plt) do
-    ir_plt
-    |> PLT.get_all()
-    |> Enum.reduce(%{}, fn {module, module_def_ir}, acc ->
-      module_def_ir
-      |> IR.aggregate_module_funs()
-      |> Enum.reduce(acc, fn {{function, arity}, fun_data}, module_acc ->
-        Map.put(module_acc, {module, function, arity}, fun_data)
-      end)
+  defp aggregate_funs(ir_plt, modules) do
+    modules
+    |> Enum.uniq()
+    |> Enum.reduce(%{}, fn module, acc ->
+      case PLT.get(ir_plt, module) do
+        {:ok, module_def_ir} -> put_module_funs(acc, module, module_def_ir)
+        :error -> acc
+      end
     end)
   end
 
@@ -93,6 +100,14 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
 
   defp filter_elixir_mfas(mfas) do
     Enum.filter(mfas, fn {module, _fun, _arity} -> Reflection.elixir_module?(module) end)
+  end
+
+  defp put_module_funs(aggregated_funs, module, module_def_ir) do
+    module_def_ir
+    |> IR.aggregate_module_funs()
+    |> Enum.reduce(aggregated_funs, fn {{function, arity}, fun_data}, acc ->
+      Map.put(acc, {module, function, arity}, fun_data)
+    end)
   end
 
   defp remove_runtime_mfas(call_graph, ir_plt) do

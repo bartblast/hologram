@@ -74,12 +74,11 @@ defmodule Hologram.Test.SandboxOwner do
   def start!(pool) do
     starter_pid = self()
 
-    owner_pid = spawn(fn -> run(pool, starter_pid, [], nil) end)
-
     # The owner is deliberately NOT linked (it must outlive the test process, failing
     # tests included) - a monitor turns an owner crash into an immediate clear failure
-    # instead of a hanging receive.
-    monitor_ref = Process.monitor(owner_pid)
+    # instead of a hanging receive. It's set as the owner starts, so an owner that dies
+    # at once still reports its own exit reason, not :noproc.
+    {owner_pid, monitor_ref} = spawn_monitor(fn -> run(pool, starter_pid, [], nil) end)
 
     receive do
       {:sandbox_ready, ^owner_pid} ->
