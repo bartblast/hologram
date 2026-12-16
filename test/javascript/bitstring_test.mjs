@@ -1650,6 +1650,54 @@ describe("Bitstring", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    describe("float type modifier", () => {
+      const buildFromIntegerValue = (value, size) =>
+        Bitstring.fromSegments([
+          Type.bitstringSegment(Type.integer(value), {
+            type: "float",
+            size: Type.integer(size),
+          }),
+        ]);
+
+      it("with integer variable value, 64-bit size", () => {
+        assert.deepStrictEqual(
+          buildFromIntegerValue(1, 64),
+          Bitstring.fromBytes([63, 240, 0, 0, 0, 0, 0, 0]),
+        );
+      });
+
+      it("with integer variable value, 32-bit size", () => {
+        assert.deepStrictEqual(
+          buildFromIntegerValue(1, 32),
+          Bitstring.fromBytes([63, 128, 0, 0]),
+        );
+      });
+
+      it("with integer variable value, 16-bit size", () => {
+        assert.deepStrictEqual(
+          buildFromIntegerValue(1, 16),
+          Bitstring.fromBytes([60, 0]),
+        );
+      });
+
+      it("with negative integer variable value", () => {
+        assert.deepStrictEqual(
+          buildFromIntegerValue(-3, 64),
+          Bitstring.fromBytes([192, 8, 0, 0, 0, 0, 0, 0]),
+        );
+      });
+
+      it("with integer variable value too big for a float", () => {
+        const value = 2n ** 1024n;
+
+        assertBoxedError(
+          () => buildFromIntegerValue(value, 64),
+          "ArgumentError",
+          `construction of binary failed: segment 1 of type 'float': the value ${value} is outside the range expressible as a float`,
+        );
+      });
+    });
+
     it("creates a bitstring from a single integer-valued segment", () => {
       const segments = [
         Type.bitstringSegment(Type.integer(3425778934n), {

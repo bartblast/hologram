@@ -385,7 +385,7 @@ export default class Bitstring {
   }
 
   static fromSegments(segments) {
-    const bitstrings = segments.map((segment) => {
+    const bitstrings = segments.map((segment, index) => {
       switch (segment.value.type) {
         case "bitstring":
           return $.fromSegmentWithBitstringValue(segment);
@@ -394,7 +394,9 @@ export default class Bitstring {
           return $.fromSegmentWithFloatValue(segment);
 
         case "integer":
-          return $.fromSegmentWithIntegerValue(segment);
+          return segment.type === "float"
+            ? $.#fromFloatSegmentWithIntegerValue(segment, index + 1)
+            : $.fromSegmentWithIntegerValue(segment);
 
         case "string":
           return $.fromSegmentWithStringValue(segment);
@@ -1221,6 +1223,21 @@ export default class Bitstring {
   // Expects a segment of 32 bits or less with a safe integer value.
   // Bitwise ops convert the value to 32 bits, keeping its low 32 bits,
   // and only the low bitCount bits end up in the segment, so the result is exact.
+  // The BEAM writes an integer in a float segment as the float it converts to,
+  // and fails the construction when the integer is past the float range.
+  static #fromFloatSegmentWithIntegerValue(segment, index) {
+    if (!Number.isFinite(Number(segment.value.value))) {
+      Interpreter.raiseBitstringConstructionError(
+        index,
+        "float",
+        "no_float",
+        segment.value,
+      );
+    }
+
+    return $.fromSegmentWithFloatValue(segment);
+  }
+
   static #fromSegmentWithIntegerValueUpTo32Bits(segment) {
     const numberValue = Number(segment.value.value);
     const isLittleEndian = $.#isLittleEndian(segment);
