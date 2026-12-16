@@ -325,12 +325,8 @@ export default class Interpreter {
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
   // each time Hologram.Compiler.Encoder's implementation changes.
   static callAnonymousFunction(fun, argsArray) {
-    if (!Type.isAnonymousFunction(fun)) {
-      Interpreter.raiseBadFunctionError(fun);
-    }
-
-    if (argsArray.length !== fun.arity) {
-      Interpreter.raiseBadArityError(fun, argsArray);
+    if (!Interpreter.#canCallFun(fun, argsArray)) {
+      Interpreter.raiseFunCallError(fun, argsArray);
     }
 
     // A compiled fun's lambda pushes its own frame.
@@ -350,12 +346,8 @@ export default class Interpreter {
   // calls that function's waiting version, so it needs no waiting body of its own. The caller
   // awaits the result.
   static asyncCallAnonymousFunction(fun, argsArray) {
-    if (!Type.isAnonymousFunction(fun)) {
-      Interpreter.raiseBadFunctionError(fun);
-    }
-
-    if (argsArray.length !== fun.arity) {
-      Interpreter.raiseBadArityError(fun, argsArray);
+    if (!Interpreter.#canCallFun(fun, argsArray)) {
+      Interpreter.raiseFunCallError(fun, argsArray);
     }
 
     // A compiled fun has no waiting version, so its lambda runs here too.
@@ -497,6 +489,20 @@ export default class Interpreter {
   // apply/3 or an external call, so every fun goes through callAnonymousFunctionSync(), which
   // also raises badfun for a term that isn't a fun.
   static callFun(fun, argsArray) {
+    return Interpreter.callAnonymousFunctionSync(fun, argsArray);
+  }
+
+  // Calls the fun in bytecode-compiled code's tail fun call, made of call_fun or call_fun2
+  // followed by deallocate and return, which the BEAM drops the caller's frame on. The fun runs
+  // with that frame hidden. When the fun can't take the args, the BEAM instead keeps that frame,
+  // at the call's line, and drops the frame it would return to.
+  static callFunLast(fun, argsArray) {
+    if (!Interpreter.#canCallFun(fun, argsArray)) {
+      Interpreter.raiseFunCallError(fun, argsArray, true);
+    }
+
+    Interpreter.markTailCall();
+
     return Interpreter.callAnonymousFunctionSync(fun, argsArray);
   }
 
@@ -1747,6 +1753,28 @@ export default class Interpreter {
     throw error;
   }
 
+  // Raises badfun when fun isn't a fun, else badarity: the error of a call of fun with the args
+  // (a JS array of terms) that #canCallFun() rejects. After a tail call, the frame of the call
+  // is shown but the frame it would return to is gone, so with dropsReturnFrame the error leaves
+  // out the frame below the raising one.
+  static raiseFunCallError(fun, argsArray, dropsReturnFrame = false) {
+    try {
+      if (Type.isAnonymousFunction(fun)) {
+        Interpreter.raiseBadArityError(fun, argsArray);
+      } else {
+        Interpreter.raiseBadFunctionError(fun);
+      }
+    } catch (error) {
+      if (dropsReturnFrame && error.stacktrace.length > 1) {
+        const [raisingFrame, , ...outerFrames] = error.stacktrace;
+        error.stacktrace = [raisingFrame, ...outerFrames];
+        error.rederive(Interpreter.boxStacktrace(error));
+      }
+
+      throw error;
+    }
+  }
+
   // Raises function_clause from a function compiled from BEAM bytecode, as the
   // BEAM does: the raw reason is the atom and the raising frame carries the
   // args with the file and line of the function head. That frame stands in
@@ -2735,6 +2763,11 @@ export default class Interpreter {
         }
       }
     };
+  }
+
+  // Whether fun is a fun that takes the given number of args.
+  static #canCallFun(fun, argsArray) {
+    return Type.isAnonymousFunction(fun) && argsArray.length === fun.arity;
   }
 
   // Compares two arrays of terms of the same length item by item.

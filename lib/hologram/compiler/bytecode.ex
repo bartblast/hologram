@@ -10,7 +10,9 @@ defmodule Hologram.Compiler.Bytecode do
   code. Any other function runs a labeled loop around a switch on `label`, one case per label,
   consecutive cases falling through like BEAM code, wrapped in `try` when it has a catch block.
 
-  The layout handles labels and line instructions itself and sends every other instruction to
+  The layout handles labels and line instructions itself, and first turns each tail fun call
+  (call_fun or call_fun2 followed by deallocate and return) into the pseudo-instruction
+  call_fun_last or call_fun2_last, as the BEAM loader does. It sends every other instruction to
   the instruction family that claims its key: the opcode, or `{opcode, name}` for instructions
   like `{:test, :is_list, ...}` or `{:bif, :raise, ...}`, which is looked up first. A family
   module has `instructions/0`, returning the keys it claims, and
@@ -27,7 +29,8 @@ defmodule Hologram.Compiler.Bytecode do
     5. write the current location (`context.location`) onto the function's frame with
        `Interpreter.setFrameLocation(file, line)` before a call or a raise, since frames are
        registered without a file or line, or with `Interpreter.markTailCall(file, line)` before
-       a tail call the BEAM drops the caller's frame on,
+       a tail call the BEAM drops the caller's frame on (a runtime function that checks the
+       call first, like `Interpreter.callFunLast`, hides the frame itself),
     6. never change a term in place: each constant is one JS object shared by every call, so
        neither compiled code nor the runtime functions it calls may mutate a term they get.
        The one exception is `set_tuple_element`, which changes the fresh tuple
@@ -88,13 +91,13 @@ defmodule Hologram.Compiler.Bytecode do
 
   defp compile_function(function, module_context, exports, table) do
     function_context = Context.for_function(module_context, function)
+    body = fold_fun_tail_calls(function.body)
 
     {body_js, context} =
-      Enum.map_reduce(function.body, function_context, &compile_instruction(&1, &2, table))
+      Enum.map_reduce(body, function_context, &compile_instruction(&1, &2, table))
 
     loop? =
-      context.jumps? or context.catch != nil or
-        Enum.any?(function.body, &match?({:label, _label}, &1))
+      context.jumps? or context.catch != nil or Enum.any?(body, &match?({:label, _label}, &1))
 
     params = Enum.map_join(0..(function.arity - 1)//1, ", ", &"x#{&1}")
     exported? = MapSet.member?(exports, {function.name, function.arity})
@@ -118,6 +121,21 @@ defmodule Hologram.Compiler.Bytecode do
 
     {js, context}
   end
+
+  # erlc gives a fun call no tail form: it always allocates a frame around it, and follows a tail
+  # fun call with deallocate and return. The BEAM loader turns those three into one tail call
+  # (i_call_fun_last), which drops the caller's frame, so they become the pseudo-instruction
+  # call_fun_last or call_fun2_last here. erlc emits the three adjacent, so a label between them
+  # leaves them as they are.
+  defp fold_fun_tail_calls([{:call_fun, arity}, {:deallocate, _n}, :return | rest]),
+    do: [{:call_fun_last, arity} | fold_fun_tail_calls(rest)]
+
+  defp fold_fun_tail_calls([{:call_fun2, tag, arity, fun}, {:deallocate, _n}, :return | rest]),
+    do: [{:call_fun2_last, tag, arity, fun} | fold_fun_tail_calls(rest)]
+
+  defp fold_fun_tail_calls([instruction | rest]), do: [instruction | fold_fun_tail_calls(rest)]
+
+  defp fold_fun_tail_calls([]), do: []
 
   defp compile_instruction({:label, label}, context, _table), do: {"case #{label}:\n", context}
 

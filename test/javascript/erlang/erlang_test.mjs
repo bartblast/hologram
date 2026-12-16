@@ -2121,6 +2121,57 @@ describe("Erlang", () => {
           ["my_fun"],
         );
       });
+
+      it("shows no frame of its own when the first argument is not a function", () => {
+        const error = raiseWithFrames(() => {
+          CallStack.push(buildFrame("my_module", "my_outer_fun"));
+          CallStack.push(buildFrame("my_module", "my_fun"));
+          wrapPort("apply", 2)(Type.atom("not_a_function"), Type.list());
+        });
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["my_fun", "my_outer_fun"],
+        );
+      });
+
+      it("keeps the frame the caller returns to when no tail call hid the caller", () => {
+        const fun = syncFunFixture(["a", "b"], (_context) => Type.atom("ok"));
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(buildFrame("my_module", "my_outer_fun"));
+          CallStack.push(buildFrame("my_module", "my_fun"));
+          wrapPort("apply", 2)(fun, Type.list([Type.integer(1)]));
+        });
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["my_fun", "my_outer_fun"],
+        );
+      });
+
+      // The BEAM keeps the caller at the call's line, as its frame stands
+      // there, and drops the frame the caller would return to.
+      it("drops the frame the caller returns to when a tail call hid the caller", () => {
+        const fun = syncFunFixture(["a", "b"], (_context) => Type.atom("ok"));
+
+        for (const args of [
+          [Type.atom("not_a_function"), Type.list()],
+          [fun, Type.list([Type.integer(1)])],
+        ]) {
+          const error = raiseWithFrames(() => {
+            CallStack.push(buildFrame("my_module", "my_outermost_fun"));
+            CallStack.push(buildFrame("my_module", "my_outer_fun"));
+            CallStack.push(buildFrame("my_module", "my_fun", true));
+            wrapPort("apply", 2)(...args);
+          });
+
+          assert.deepStrictEqual(
+            error.stacktrace.map((frame) => frame.function),
+            ["my_fun", "my_outermost_fun"],
+          );
+        }
+      });
     });
   });
 
@@ -2228,6 +2279,39 @@ describe("Erlang", () => {
         await globalThis.Erlang["apply@async/2"](
           fun,
           Type.list([Type.integer(1)]),
+        );
+      } catch (caught) {
+        error = caught;
+      } finally {
+        globalThis.Erlang["apply@async/2"] = apply;
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => frame.function),
+        ["my_fun"],
+      );
+    });
+
+    it("drops the frame the caller returns to when a tail call hid the caller", async () => {
+      CallStack.push(buildFrame("my_module", "my_outer_fun"));
+      CallStack.push(buildFrame("my_module", "my_fun", true));
+      globalThis.Hologram.config.stacktraces = true;
+
+      let error;
+
+      try {
+        Interpreter.defineAsyncErlangFunction(
+          "erlang",
+          "apply",
+          2,
+          Erlang["apply@async/2"],
+        );
+
+        await globalThis.Erlang["apply@async/2"](
+          Type.atom("not_a_function"),
+          Type.list(),
         );
       } catch (caught) {
         error = caught;

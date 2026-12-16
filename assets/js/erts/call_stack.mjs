@@ -103,7 +103,7 @@ export default class CallStack {
   // Unhides the frame below the innermost erlang:apply frames, the one that
   // called apply. A tail call hid it, but the BEAM keeps it, at the line of the
   // call, when apply/3 calls exit/1, throw/1 or error/1,2,3, or when apply
-  // itself fails.
+  // itself fails. Returns whether the frame was hidden.
   static revealApplyCaller() {
     let index = $.#frames.length - 1;
 
@@ -111,9 +111,14 @@ export default class CallStack {
       --index;
     }
 
-    if (index >= 0) {
-      $.#frames[index].hidden = false;
+    if (index < 0) {
+      return false;
     }
+
+    const wasHidden = $.#frames[index].hidden;
+    $.#frames[index].hidden = false;
+
+    return wasHidden;
   }
 
   // Clears the stack.

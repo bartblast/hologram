@@ -2471,6 +2471,111 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("callFunLast()", () => {
+    const buildFrame = (functionName) => ({
+      module: "my_module",
+      moduleIsAtom: true,
+      function: functionName,
+      arityOrArgs: 1,
+      file: "my_module.erl",
+      line: 7,
+      errorInfo: null,
+      hidden: false,
+    });
+
+    const raise = (fun, args) => {
+      try {
+        Interpreter.callFunLast(fun, args);
+      } catch (error) {
+        return error;
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("calls the fun", () => {
+      const result = Interpreter.callFunLast(compiledFunFixture(), [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+
+    it("hides the caller's frame while the fun runs", () => {
+      let framesDuringCall;
+
+      const fun = Type.compiledFunction(
+        Type.atom("my_module"),
+        "-my_fun/0-fun-0-",
+        1,
+        0,
+        12345,
+        [],
+        (x) => {
+          framesDuringCall = CallStack.snapshot();
+          return x;
+        },
+      );
+
+      const outerFrame = buildFrame("my_outer_fun");
+      CallStack.push(outerFrame);
+      CallStack.push(buildFrame("my_fun"));
+
+      Interpreter.callFunLast(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(framesDuringCall, [outerFrame]);
+    });
+
+    // Stacktraces are off by default in JS tests, so no frame is on the stack.
+    it("raises BadFunctionError for a term that isn't a fun", () => {
+      const term = Type.integer(1);
+
+      assertBoxedError(
+        () => Interpreter.callFunLast(term, [Type.integer(1)]),
+        "BadFunctionError",
+        buildBadFunctionErrorMsg(term),
+      );
+    });
+
+    it("raises BadArityError when the fun gets the wrong number of args", () => {
+      const fun = compiledFunFixture();
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.callFunLast(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+
+    it("keeps the caller's frame and drops the one it returns to when the call fails", () => {
+      CallStack.push(buildFrame("my_outermost_fun"));
+      CallStack.push(buildFrame("my_outer_fun"));
+      CallStack.push(buildFrame("my_fun"));
+
+      for (const [fun, args] of [
+        [Type.atom("foo"), [Type.integer(1)]],
+        [compiledFunFixture(), []],
+      ]) {
+        const error = raise(fun, args);
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["my_fun", "my_outermost_fun"],
+        );
+
+        assert.isFalse(CallStack.peek().hidden);
+      }
+    });
+  });
+
   describe("catchError()", () => {
     const frame = (functionName, line) => ({
       module: "my_module",
@@ -14005,6 +14110,94 @@ describe("Interpreter", () => {
         raise("exit", Type.atom("my_reason")).stacktrace,
         [],
       );
+    });
+  });
+
+  describe("raiseFunCallError()", () => {
+    const buildFrame = (functionName) => ({
+      module: "my_module",
+      moduleIsAtom: true,
+      function: functionName,
+      arityOrArgs: 1,
+      file: "my_module.erl",
+      line: 7,
+      errorInfo: null,
+      hidden: false,
+    });
+
+    const raise = (fun, args, dropsReturnFrame) => {
+      try {
+        Interpreter.raiseFunCallError(fun, args, dropsReturnFrame);
+      } catch (error) {
+        return error;
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("raises badfun for a term that isn't a fun", () => {
+      const term = Type.atom("foo");
+
+      assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        raise(term, [Type.integer(1)]).value,
+        Type.tuple([Type.atom("badfun"), term]),
+      );
+    });
+
+    it("raises badarity for a fun", () => {
+      const fun = compiledFunFixture();
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        raise(fun, args).value,
+        Type.tuple([Type.atom("badarity"), Type.tuple([fun, Type.list(args)])]),
+      );
+    });
+
+    it("keeps every frame by default", () => {
+      CallStack.push(buildFrame("my_outer_fun"));
+      CallStack.push(buildFrame("my_fun"));
+
+      assert.deepStrictEqual(
+        raise(Type.atom("foo"), []).stacktrace.map((frame) => frame.function),
+        ["my_fun", "my_outer_fun"],
+      );
+    });
+
+    it("drops the frame below the raising one when asked to", () => {
+      CallStack.push(buildFrame("my_outermost_fun"));
+      CallStack.push(buildFrame("my_outer_fun"));
+      CallStack.push({...buildFrame("my_fun"), line: 9});
+
+      const error = raise(Type.atom("foo"), [], true);
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => frame.function),
+        ["my_fun", "my_outermost_fun"],
+      );
+
+      assert.equal(error.stacktrace[0].line, 9);
+    });
+
+    it("keeps the raising frame when it is the only one", () => {
+      CallStack.push(buildFrame("my_fun"));
+
+      assert.deepStrictEqual(
+        raise(Type.atom("foo"), [], true).stacktrace.map(
+          (frame) => frame.function,
+        ),
+        ["my_fun"],
+      );
+    });
+
+    it("raises with no frames when the stack is empty", () => {
+      assert.deepStrictEqual(raise(Type.atom("foo"), [], true).stacktrace, []);
     });
   });
 

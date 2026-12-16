@@ -327,10 +327,12 @@ const Erlang = {
   // Start apply/2
   "apply/2": (fun, args) => {
     // The BEAM shows no frame of apply's own once it has called the fun, but
-    // keeps the caller's when apply fails, even after a tail call.
+    // keeps the caller's when apply fails, even after a tail call, and then
+    // drops the frame the caller would return to, like a failed tail fun call.
     if (!Type.isAnonymousFunction(fun)) {
-      ERTS.callStack.revealApplyCaller();
-      Interpreter.raiseBadFunctionError(fun);
+      const isTailCall = ERTS.callStack.revealApplyCaller();
+      ERTS.callStack.hideErlangFrame("apply");
+      Interpreter.raiseFunCallError(fun, [], isTailCall);
     }
 
     if (!Type.isProperList(args)) {
@@ -341,9 +343,9 @@ const Erlang = {
     const argsArray = Type.listToArray(args);
 
     if (argsArray.length !== fun.arity) {
-      ERTS.callStack.revealApplyCaller();
+      const isTailCall = ERTS.callStack.revealApplyCaller();
       ERTS.callStack.hideErlangFrame("apply");
-      Interpreter.raiseBadArityError(fun, argsArray);
+      Interpreter.raiseFunCallError(fun, argsArray, isTailCall);
     }
 
     ERTS.callStack.hideErlangFrame("apply");
@@ -356,8 +358,9 @@ const Erlang = {
   // Start async apply/2
   "apply@async/2": async (fun, args) => {
     if (!Type.isAnonymousFunction(fun)) {
-      ERTS.callStack.revealApplyCaller();
-      Interpreter.raiseBadFunctionError(fun);
+      const isTailCall = ERTS.callStack.revealApplyCaller();
+      ERTS.callStack.hideErlangFrame("apply");
+      Interpreter.raiseFunCallError(fun, [], isTailCall);
     }
 
     if (!Type.isProperList(args)) {
@@ -368,9 +371,9 @@ const Erlang = {
     const argsArray = Type.listToArray(args);
 
     if (argsArray.length !== fun.arity) {
-      ERTS.callStack.revealApplyCaller();
+      const isTailCall = ERTS.callStack.revealApplyCaller();
       ERTS.callStack.hideErlangFrame("apply");
-      Interpreter.raiseBadArityError(fun, argsArray);
+      Interpreter.raiseFunCallError(fun, argsArray, isTailCall);
     }
 
     ERTS.callStack.hideErlangFrame("apply");
