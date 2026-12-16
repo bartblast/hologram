@@ -132,7 +132,7 @@ const Erlang_Erl_Stdlib_Errors = {
         return false;
       }
 
-      return Bitstring.toBytes(term).length === 0;
+      return Bitstring.isEmpty(term);
     };
 
     switch (funName) {

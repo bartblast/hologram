@@ -173,6 +173,7 @@ describe("Type", () => {
         type: "bitstring",
         text: "abc",
         bytes: null,
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -187,6 +188,7 @@ describe("Type", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([240, 145, 163]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -201,6 +203,7 @@ describe("Type", () => {
         type: "bitstring",
         text: "f091a3",
         bytes: null,
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -223,6 +226,7 @@ describe("Type", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([97, 98]),
+        bitOffset: 0,
         leftoverBitCount: 0,
         hex: null,
       };
@@ -237,6 +241,7 @@ describe("Type", () => {
         type: "bitstring",
         text: null,
         bytes: new Uint8Array([168]),
+        bitOffset: 0,
         leftoverBitCount: 5,
         hex: null,
       };

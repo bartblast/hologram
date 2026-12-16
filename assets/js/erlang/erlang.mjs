@@ -1733,7 +1733,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "byte_size", [bitstring]);
     }
 
-    return Type.integer(Bitstring.toBytes(bitstring).length);
+    return Type.integer(Bitstring.byteCount(bitstring));
   },
   // End byte_size/1
   // Deps: []
