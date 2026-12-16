@@ -930,25 +930,24 @@ defmodule Hologram.Compiler.Encoder do
   # - 131: VERSION_NUMBER (Erlang External Term Format version tag)
   # - 90: NEWER_REFERENCE_EXT tag
   # - len: number of ID words (16-bit big-endian)
-  # - 119: SMALL_ATOM_UTF8_EXT tag
-  # - atom_len: length of node name in bytes (8-bit)
-  # - atom_bytes: node name bytes
+  # - node: SMALL_ATOM_UTF8_EXT (tag 119, node_len::8) for a name of up to 255 bytes, ATOM_UTF8_EXT
+  #   (tag 118, node_len::16) for a longer one, then the name bytes
   # - creation: creation number (32-bit big-endian)
   # - rest: ID words (each 32-bit big-endian)
   #
   # Note: The BEAM always writes a reference as NEWER_REFERENCE_EXT, even one it read from an older
-  # format (e.g., NEW_REFERENCE_EXT tag 114). The callers pin minor_version: 2, which writes a node
-  # name of up to 255 bytes as SMALL_ATOM_UTF8_EXT. Therefore, we only need to handle this format.
+  # format (e.g., NEW_REFERENCE_EXT tag 114). The callers pin minor_version: 2, which writes the
+  # node as one of the two UTF-8 atom tags above. Therefore, we only need to handle this format.
   @doc """
   Splits the external term format of a reference into its node name, creation number and ID
   words, the parts the client builds a reference from.
   """
   @spec parse_reference_binary(binary) :: {String.t(), non_neg_integer, [non_neg_integer]}
   def parse_reference_binary(binary) do
-    <<131, 90, len::16, 119, atom_len::8, atom_bytes::binary-size(atom_len), creation::32,
-      rest::binary>> = binary
+    <<131, 90, len::16, rest::binary>> = binary
+    {node_name, <<creation::32, id_words::binary>>} = split_node_atom(rest)
 
-    {atom_bytes, creation, parse_id_words(rest, len)}
+    {node_name, creation, parse_id_words(id_words, len)}
   end
 
   # Parses NEW_PID_EXT, which term_to_binary/2 writes for every PID on the OTP versions Hologram
@@ -971,7 +970,7 @@ defmodule Hologram.Compiler.Encoder do
   @spec pid_fields(pid) :: [non_neg_integer]
   def pid_fields(pid) do
     <<131, 88, rest::binary>> = :erlang.term_to_binary(pid, minor_version: 2)
-    <<id::32, serial::32, creation::32>> = skip_node_atom(rest)
+    {_node_name, <<id::32, serial::32, creation::32>>} = split_node_atom(rest)
 
     [id, serial, creation]
   end
@@ -996,7 +995,7 @@ defmodule Hologram.Compiler.Encoder do
   @spec port_fields(port) :: [non_neg_integer]
   def port_fields(port) do
     <<131, 120, rest::binary>> = :erlang.term_to_binary(port, minor_version: 2)
-    <<id::64, creation::32>> = skip_node_atom(rest)
+    {_node_name, <<id::64, creation::32>>} = split_node_atom(rest)
 
     [id, creation]
   end
@@ -1750,11 +1749,11 @@ defmodule Hologram.Compiler.Encoder do
   defp short_circuit_operator(:andalso), do: " && "
   defp short_circuit_operator(:orelse), do: " || "
 
-  # Drops the node atom from the start of a PID or port body in the external term format, so
-  # what follows it can be matched. term_to_binary/2 with minor_version: 2 writes the node as
-  # SMALL_ATOM_UTF8_EXT when its name fits in 255 bytes and as ATOM_UTF8_EXT otherwise.
-  defp skip_node_atom(<<119, len::8, _name::binary-size(len), rest::binary>>), do: rest
-  defp skip_node_atom(<<118, len::16, _name::binary-size(len), rest::binary>>), do: rest
+  # Splits the node atom at the start of a PID, port or reference body in the external term
+  # format into the node name and what follows it. term_to_binary/2 with minor_version: 2 writes
+  # the node as SMALL_ATOM_UTF8_EXT when its name fits in 255 bytes and as ATOM_UTF8_EXT otherwise.
+  defp split_node_atom(<<119, len::8, name::binary-size(len), rest::binary>>), do: {name, rest}
+  defp split_node_atom(<<118, len::16, name::binary-size(len), rest::binary>>), do: {name, rest}
 
   # Whether waiting code calls the given function through its waiting version, keyed
   # "<fun>@async/<arity>": every Elixir function but the manually ported ones has one (its waiting

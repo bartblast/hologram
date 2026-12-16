@@ -6386,6 +6386,19 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert parse_reference_binary(binary) == {"nonode@nohost", 0, [3, 2, 1]}
     end
+
+    test "reference of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      reference =
+        :erlang.binary_to_term(
+          <<131, 90, 3::16, 118, byte_size(node)::16, node::binary, 7::32, 1::32, 2::32, 3::32>>
+        )
+
+      binary = :erlang.term_to_binary(reference, minor_version: 2)
+
+      assert parse_reference_binary(binary) == {node, 7, [1, 2, 3]}
+    end
   end
 
   describe "pid_fields/1" do
