@@ -169,7 +169,8 @@ defmodule Hologram.Compiler.CallGraph do
       {{ErlangError, :normalize, 2}, {:erl_erts_errors, :format_error, 2}},
       {{ErlangError, :normalize, 2}, {:erl_kernel_errors, :format_error, 2}},
       {{ErlangError, :normalize, 2}, {:erl_stdlib_errors, :format_error, 2}},
-      {{Exception, :blame, 3}, {ArithmeticError, :blame, 2}}
+      {{Exception, :blame, 3}, {ArithmeticError, :blame, 2}},
+      {{Exception, :blame, 3}, {FunctionClauseError, :blame, 2}}
     ]
   ]
 
@@ -437,6 +438,7 @@ defmodule Hologram.Compiler.CallGraph do
     {Code, :ensure_compiled, 1},
     {Code, :ensure_loaded, 1},
     {Exception, :format_stacktrace, 1},
+    {FunctionClauseError, :blame, 2},
     {FunctionClauseError, :message, 1},
     {Hologram.Auth, :can?, 3},
     {Hologram.Auth, :can?, 4},

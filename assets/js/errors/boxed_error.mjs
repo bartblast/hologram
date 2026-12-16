@@ -182,8 +182,17 @@ export default class HologramBoxedError extends Error {
   // of a struct, built here without running Elixir, so rescue still catches them while a message
   // is being derived, as it did when they were raised as structs. Any other reason gives null.
   static #structOfRawReason(reason, boxedStacktrace) {
-    if (Type.isAtom(reason) && Type.atomToString(reason) === "undef") {
-      return $.#undefinedFunctionErrorStruct(boxedStacktrace);
+    if (Type.isAtom(reason)) {
+      switch (Type.atomToString(reason)) {
+        case "function_clause":
+          return $.#functionClauseErrorStruct(boxedStacktrace);
+
+        case "undef":
+          return $.#undefinedFunctionErrorStruct(boxedStacktrace);
+
+        default:
+          return null;
+      }
     }
 
     if (
@@ -218,25 +227,44 @@ export default class HologramBoxedError extends Error {
     }
   }
 
-  // The UndefinedFunctionError Exception.normalize/3 gives undef: the missing function is read
-  // from the raising frame, and is all nil without one in the {module, function, arity_or_args,
-  // location} shape. The reason and message stay nil for message/1 to work out.
-  static #undefinedFunctionErrorStruct(boxedStacktrace) {
-    const topFrame = CallStack.unboxTopFrame(boxedStacktrace);
+  // The FunctionClauseError Exception.normalize/3 gives function_clause: the function that no
+  // clause matched is read from the raising frame. The args, clauses and kind stay nil, as only
+  // blame/2 fills them in.
+  static #functionClauseErrorStruct(boxedStacktrace) {
+    const [module, functionName, arity] = $.#topFrameMfa(boxedStacktrace);
     const nil = Type.nil();
 
-    let module = nil;
-    let functionName = nil;
-    let arity = nil;
+    return $.#exceptionStruct("FunctionClauseError", [
+      ["args", nil],
+      ["arity", arity],
+      ["clauses", nil],
+      ["function", functionName],
+      ["kind", nil],
+      ["module", module],
+    ]);
+  }
 
-    if (topFrame !== null) {
-      module = topFrame.module;
-      functionName = topFrame.function;
+  // The module, function and arity of the raising frame, as Exception.normalize/3 reads them: all
+  // nil without a frame in the {module, function, arity_or_args, location} shape.
+  static #topFrameMfa(boxedStacktrace) {
+    const topFrame = CallStack.unboxTopFrame(boxedStacktrace);
 
-      arity = Type.isList(topFrame.arityOrArgs)
-        ? Type.integer(Type.listLength(topFrame.arityOrArgs))
-        : topFrame.arityOrArgs;
+    if (topFrame === null) {
+      return [Type.nil(), Type.nil(), Type.nil()];
     }
+
+    const arity = Type.isList(topFrame.arityOrArgs)
+      ? Type.integer(Type.listLength(topFrame.arityOrArgs))
+      : topFrame.arityOrArgs;
+
+    return [topFrame.module, topFrame.function, arity];
+  }
+
+  // The UndefinedFunctionError Exception.normalize/3 gives undef: the missing function is read
+  // from the raising frame. The reason and message stay nil for message/1 to work out.
+  static #undefinedFunctionErrorStruct(boxedStacktrace) {
+    const [module, functionName, arity] = $.#topFrameMfa(boxedStacktrace);
+    const nil = Type.nil();
 
     return $.#exceptionStruct("UndefinedFunctionError", [
       ["arity", arity],

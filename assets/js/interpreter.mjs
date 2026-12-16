@@ -77,7 +77,9 @@ export default class Interpreter {
   // ScriptRegistry.defineLoaded()). A waiting copy remembers the script it came from.
   static definingScriptDigest = null;
 
-  // Clause heads of manually ported functions, keyed by "Module.function/arity".
+  // Clause heads keyed by "Module.function/arity": those of manually ported functions, registered
+  // when they are defined, and those of transpiled functions, registered when one raises
+  // function_clause (see raiseFunctionClauseError()).
   static #functionClauseHeads = {};
 
   // The native record definitions compiled modules register, as a Map of module atom text to a Map
@@ -119,6 +121,25 @@ export default class Interpreter {
     return Type.isTuple(keyfindRes)
       ? Type.tupleGet(keyfindRes, 1)
       : defaultValue;
+  }
+
+  // The attempted clauses FunctionClauseError.blame/2 sets for the given args
+  // (a JS array of terms). Returns null unless every clause head carries its
+  // rendered sources. None does with client stacktraces disabled, and one
+  // whose sources would spell a server-only default never does.
+  static blameClauseHeads(clauseHeads, args) {
+    if (
+      clauseHeads.length === 0 ||
+      clauseHeads.some((clauseHead) => !clauseHead.blame)
+    ) {
+      return null;
+    }
+
+    return Type.list(
+      clauseHeads.map((clauseHead) =>
+        Interpreter.#blameClauseHead(clauseHead, args),
+      ),
+    );
   }
 
   // Turns an :error reason into the exception struct in its display form,
@@ -1782,17 +1803,20 @@ export default class Interpreter {
     throw error;
   }
 
-  // Raises a FunctionClauseError attributed the way the BEAM reports a
-  // clause mismatch in a ported stdlib function: the raising frame carries
-  // the given identity with the args (the BEAM puts the failed call's args
-  // in the raising frame), or the bare arity when the server-side args are
-  // not representable on the client. The struct carries the same identity
-  // as semantic fields, so its transpiled message/1 callback derives the
-  // text, including the argument listing. The raising frame stands in place
-  // of the port function's own dispatch frame, which also lets it carry a
-  // different identity (e.g. :sets.union/2 reporting :sets.size/1). A
-  // capitalized module names an Elixir module and becomes an alias, like in
-  // CallStack.boxFrame().
+  // Raises function_clause from a ported or transpiled function, as the BEAM
+  // does: the raw reason is the atom, which catch clauses match and which
+  // normalizes to a FunctionClauseError with nil args for rescue. The raising
+  // frame carries the given identity with the args (the BEAM puts the failed
+  // call's args in the raising frame), or the bare arity when the server-side
+  // args are not representable on the client. It stands in place of the port
+  // function's own dispatch frame, which also lets it carry a different
+  // identity (e.g. :sets.union/2 reporting :sets.size/1). A capitalized module
+  // names an Elixir module and becomes an alias, like in CallStack.boxFrame().
+  // The error report gets the args and the attempted clauses back from
+  // FunctionClauseError.blame/2, which reads the args from the raising frame
+  // and the clause heads registered under its identity. Heads given here are
+  // registered under it first, so a later raise of the caught reason with its
+  // stacktrace finds them too.
   static raiseFunctionClauseError(
     module,
     functionName,
@@ -1800,32 +1824,12 @@ export default class Interpreter {
     args = null,
     clauseHeads = null,
   ) {
-    const moduleTerm = Interpreter.#boxFrameIdentity(module);
-    const functionTerm = Interpreter.#boxFrameIdentity(functionName);
+    if (clauseHeads !== null && args !== null) {
+      const key = `${module}.${functionName}/${arity}`;
+      Interpreter.#functionClauseHeads[key] = clauseHeads;
+    }
 
-    const heads =
-      args === null
-        ? null
-        : (clauseHeads ??
-          Interpreter.functionClauseHeads(module, functionName, arity));
-
-    const clauses = heads
-      ? Interpreter.#blameClauseHeads(heads.clauses, args)
-      : null;
-
-    const kind = heads?.visibility === "private" ? "defp" : "def";
-
-    const struct = Type.struct("FunctionClauseError", [
-      [Type.atom("__exception__"), Type.boolean(true)],
-      [Type.atom("args"), args === null ? Type.nil() : Type.list(args)],
-      [Type.atom("arity"), Type.integer(arity)],
-      [Type.atom("clauses"), clauses ?? Type.nil()],
-      [Type.atom("function"), functionTerm],
-      [Type.atom("kind"), clauses ? Type.atom(kind) : Type.nil()],
-      [Type.atom("module"), moduleTerm],
-    ]);
-
-    const error = new HologramBoxedError(struct);
+    const error = new HologramBoxedError(Type.atom("function_clause"));
     const ownFrame = error.stacktrace[0];
 
     // A raise from the function's own dispatch keeps its file and line - the
@@ -1844,7 +1848,7 @@ export default class Interpreter {
     };
 
     error.stacktrace = [raisingFrame, ...error.stacktrace.slice(1)];
-    error.rederive(Type.list(error.stacktrace.map(CallStack.boxFrame)));
+    error.rederive(Interpreter.boxStacktrace(error));
 
     throw error;
   }
@@ -2508,24 +2512,6 @@ export default class Interpreter {
     return Type.tuple([Type.list(params), Type.list(guards)]);
   }
 
-  // Returns null unless every clause head carries its rendered sources. None
-  // does with client stacktraces disabled, and one whose sources would spell
-  // a server-only default never does.
-  static #blameClauseHeads(clauseHeads, args) {
-    if (
-      clauseHeads.length === 0 ||
-      clauseHeads.some((clauseHead) => !clauseHead.blame)
-    ) {
-      return null;
-    }
-
-    return Type.list(
-      clauseHeads.map((clauseHead) =>
-        Interpreter.#blameClauseHead(clauseHead, args),
-      ),
-    );
-  }
-
   static #blameGuard(guard, context) {
     if (guard.source !== undefined) {
       return Interpreter.#blameNode(
@@ -2601,17 +2587,6 @@ export default class Interpreter {
     return typeof reason === "string"
       ? Type.atom(reason)
       : Type.tuple([Type.atom(reason[0]), ...reason.slice(1)]);
-  }
-
-  // Boxes an identity a frame reports: a capitalized name is an Elixir module
-  // alias, an absent one is nil - the way the BEAM reports a function it can't
-  // name.
-  static #boxFrameIdentity(name) {
-    if (name === null) {
-      return Type.nil();
-    }
-
-    return /^[A-Z]/.test(name) ? Type.alias(name) : Type.atom(name);
   }
 
   static #buildElixirFunction(

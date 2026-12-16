@@ -9,6 +9,83 @@ import Type from "../type.mjs";
 // rendered at build time - so message/1 is ported rather than transpiled, and
 // reads those sources in place of Macro.to_string/1 calls.
 const Elixir_FunctionClauseError = {
+  // Exception.blame_mfa/3 reads the clauses from the module's bytecode. The
+  // client reads them from the clause heads registered under the raising
+  // identity instead (see Interpreter.raiseFunctionClauseError()).
+  "blame/2": (struct, stacktrace) => {
+    // The one clause matches a map with these keys, whatever their values.
+    if (
+      !Type.isMap(struct) ||
+      ["module", "function", "arity"].some(
+        (key) => Type.mapGet(struct, Type.atom(key)) === undefined,
+      )
+    ) {
+      Interpreter.raiseFunctionClauseError("FunctionClauseError", "blame", 2, [
+        struct,
+        stacktrace,
+      ]);
+    }
+
+    const unchanged = Type.tuple([struct, stacktrace]);
+
+    if (!Type.isList(stacktrace) || Type.isEmptyList(stacktrace)) {
+      return unchanged;
+    }
+
+    const topFrame = Type.listHead(stacktrace);
+
+    if (!Type.isTuple(topFrame) || Type.tupleSize(topFrame) !== 4) {
+      return unchanged;
+    }
+
+    const [frameModule, frameFunction, args, location] =
+      Type.tupleToArray(topFrame);
+
+    const module = Type.mapGet(struct, Type.atom("module"));
+    const functionTerm = Type.mapGet(struct, Type.atom("function"));
+    const arity = Type.mapGet(struct, Type.atom("arity"));
+
+    if (
+      !Type.isAtom(module) ||
+      !Type.isAtom(functionTerm) ||
+      !Interpreter.isStrictlyEqual(frameModule, module) ||
+      !Interpreter.isStrictlyEqual(frameFunction, functionTerm) ||
+      !Type.isProperList(args) ||
+      !Type.isInteger(arity) ||
+      BigInt(Type.listLength(args)) !== Type.integerToBigInt(arity)
+    ) {
+      return unchanged;
+    }
+
+    let blamed = Type.mapPut(struct, Type.atom("args"), args);
+
+    const heads = Interpreter.functionClauseHeads(
+      Type.atomToString(module).replace(/^Elixir\./, ""),
+      Type.atomToString(functionTerm),
+      Type.integerToNumber(arity),
+    );
+
+    const clauses = heads
+      ? Interpreter.blameClauseHeads(heads.clauses, Type.listToArray(args))
+      : null;
+
+    if (clauses !== null) {
+      const kind = heads.visibility === "private" ? "defp" : "def";
+
+      blamed = Type.mapPut(blamed, Type.atom("clauses"), clauses);
+      blamed = Type.mapPut(blamed, Type.atom("kind"), Type.atom(kind));
+    }
+
+    // Like the server, the returned trace reports the arity in place of the
+    // args, which the struct now carries.
+    const blamedStacktrace = Type.cons(
+      Type.tuple([module, functionTerm, arity, location]),
+      Type.listTail(stacktrace),
+    );
+
+    return Type.tuple([blamed, blamedStacktrace]);
+  },
+
   // Deps: [Exception.format_mfa/3]
   "message/1": (struct) => {
     // TODO: drop once no raise site builds an eager message.

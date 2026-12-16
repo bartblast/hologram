@@ -1,9 +1,15 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {
+  assert,
+  assertBoxedError,
+  buildFunctionClauseErrorMsg,
+  defineRuntimeGlobals,
+} from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Elixir_FunctionClauseError from "../../../assets/js/elixir/function_clause_error.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -33,6 +39,164 @@ function structFixture(data = {}) {
 }
 
 describe("Elixir_FunctionClauseError", () => {
+  describe("blame/2", () => {
+    const blame = Elixir_FunctionClauseError["blame/2"];
+    const args = Type.list([Type.integer(1), Type.integer(2)]);
+    const location = Type.list([
+      Type.tuple([Type.atom("line"), Type.integer(3)]),
+    ]);
+    const callerFrame = Type.tuple([
+      Type.alias("MyCaller"),
+      Type.atom("my_caller"),
+      Type.integer(0),
+      Type.list(),
+    ]);
+
+    const frame = (module, functionName, arityOrArgs) =>
+      Type.tuple([
+        Type.alias(module),
+        Type.atom(functionName),
+        arityOrArgs,
+        location,
+      ]);
+
+    const assertUnchanged = (stacktrace) => {
+      const struct = structFixture();
+
+      assert.deepStrictEqual(
+        blame(struct, stacktrace),
+        Type.tuple([struct, stacktrace]),
+      );
+    };
+
+    it("takes the args from a raising frame of the struct's function, giving the trace the arity", () => {
+      const stacktrace = Type.list([
+        frame("MyModule", "my_fun", args),
+        callerFrame,
+      ]);
+
+      assert.deepStrictEqual(
+        blame(structFixture(), stacktrace),
+        Type.tuple([
+          structFixture({args}),
+          Type.list([
+            frame("MyModule", "my_fun", Type.integer(2)),
+            callerFrame,
+          ]),
+        ]),
+      );
+    });
+
+    // A struct of the given module's my_fun/2, so heads registered for it
+    // reach no other test.
+    const moduleStruct = (module, data = {}) =>
+      Type.mapPut(structFixture(data), Type.atom("module"), Type.alias(module));
+
+    it("sets the clauses and the kind from the heads registered for the function", () => {
+      // def my_fun(1, y)
+      Interpreter.defineFunctionClauseHeads(
+        "MyHeadsModule",
+        "my_fun",
+        2,
+        "public",
+        [
+          {
+            params: (_context) => [Type.integer(1), Type.variablePattern("y")],
+            guards: [],
+            blame: {params: ["1", "y"], guards: []},
+          },
+        ],
+      );
+
+      const stacktrace = Type.list([frame("MyHeadsModule", "my_fun", args)]);
+
+      const blamedStruct = Type.tupleGet(
+        blame(moduleStruct("MyHeadsModule"), stacktrace),
+        0,
+      );
+
+      assert.deepStrictEqual(
+        blamedStruct,
+        moduleStruct("MyHeadsModule", {
+          args,
+          clauses: Type.list([
+            Type.tuple([
+              Type.list([blamedNode(true, "1"), blamedNode(true, "y")]),
+              Type.list(),
+            ]),
+          ]),
+          kind: Type.atom("def"),
+        }),
+      );
+    });
+
+    it("gives a private function's clauses the defp kind", () => {
+      // defp my_fun(2, y)
+      Interpreter.defineFunctionClauseHeads(
+        "MyPrivateModule",
+        "my_fun",
+        2,
+        "private",
+        [
+          {
+            params: (_context) => [Type.integer(2), Type.variablePattern("y")],
+            guards: [],
+            blame: {params: ["2", "y"], guards: []},
+          },
+        ],
+      );
+
+      const stacktrace = Type.list([frame("MyPrivateModule", "my_fun", args)]);
+
+      const blamedStruct = Type.tupleGet(
+        blame(moduleStruct("MyPrivateModule"), stacktrace),
+        0,
+      );
+
+      assert.deepStrictEqual(
+        Type.mapGet(blamedStruct, Type.atom("kind")),
+        Type.atom("defp"),
+      );
+    });
+
+    it("leaves the pair unchanged when the raising frame is another module's", () => {
+      assertUnchanged(Type.list([frame("MyOtherModule", "my_fun", args)]));
+    });
+
+    it("leaves the pair unchanged when the raising frame is another function's", () => {
+      assertUnchanged(Type.list([frame("MyModule", "my_other_fun", args)]));
+    });
+
+    it("leaves the pair unchanged when the args don't match the arity", () => {
+      assertUnchanged(
+        Type.list([frame("MyModule", "my_fun", Type.list([Type.integer(1)]))]),
+      );
+    });
+
+    it("leaves the pair unchanged when the raising frame carries the bare arity", () => {
+      assertUnchanged(
+        Type.list([frame("MyModule", "my_fun", Type.integer(2))]),
+      );
+    });
+
+    it("leaves the pair unchanged when the stacktrace is empty", () => {
+      assertUnchanged(Type.list());
+    });
+
+    it("raises FunctionClauseError for a term that isn't a map with the struct's keys", () => {
+      const term = Type.map([[Type.atom("module"), Type.alias("MyModule")]]);
+
+      assertBoxedError(
+        () => blame(term, Type.list()),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("FunctionClauseError.blame/2", [
+          term,
+          Type.list(),
+        ]),
+      );
+    });
+  });
+
   describe("message/1", () => {
     it("returns the eager message when the struct carries one", () => {
       const struct = Type.errorStruct("FunctionClauseError", "my message");
