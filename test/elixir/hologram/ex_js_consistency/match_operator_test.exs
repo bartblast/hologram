@@ -449,6 +449,28 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
   #   end
   # end
 
+  describe "float zero" do
+    # -0.0 = -0.0
+    test "left negative zero float == right negative zero float" do
+      result = -0.0 = wrap_term(-0.0)
+      assert result === -0.0
+    end
+
+    # -0.0 = 0.0
+    test "left negative zero float != right positive zero float" do
+      assert_error MatchError, build_match_error_msg(+0.0), fn ->
+        -0.0 = wrap_term(+0.0)
+      end
+    end
+
+    # +0.0 = -0.0
+    test "left positive zero float != right negative zero float" do
+      assert_error MatchError, build_match_error_msg(-0.0), fn ->
+        +0.0 = wrap_term(-0.0)
+      end
+    end
+  end
+
   # TODO: finish overhaul, remember about JavaScript interpreter tests
   # describe "float type" do
   #   test "left float == right float" do

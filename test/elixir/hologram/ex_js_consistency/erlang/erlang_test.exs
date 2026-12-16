@@ -763,6 +763,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang."=/="(1.0, 1.0) == false
     end
 
+    test "negative zero float == positive zero float" do
+      left = wrap_term(-0.0)
+      right = wrap_term(+0.0)
+
+      assert :erlang."=/="(left, right) == true
+    end
+
     test "float == integer" do
       assert :erlang."=/="(1.0, 1) == true
     end
@@ -891,6 +898,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "float == float" do
       assert :erlang."=:="(1.0, 1.0) == true
+    end
+
+    test "negative zero float == positive zero float" do
+      left = wrap_term(-0.0)
+      right = wrap_term(+0.0)
+
+      assert :erlang."=:="(left, right) == false
     end
 
     test "float == integer" do
@@ -1232,6 +1246,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "float == float" do
       assert :erlang.==(1.0, 1.0) == true
+    end
+
+    test "negative zero float == positive zero float" do
+      left = wrap_term(-0.0)
+      right = wrap_term(+0.0)
+
+      assert :erlang.==(left, right) == true
     end
 
     test "float == integer" do
