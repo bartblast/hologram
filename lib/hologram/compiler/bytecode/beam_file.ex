@@ -239,6 +239,8 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
   defp decode_literal_list(<<>>, acc), do: Enum.reverse(acc)
 
+  # The literals come from the BEAM files the compiler reads, as trusted as the code in them.
+  # sobelow_skip ["Misc.BinToTerm"]
   defp decode_literal_list(<<len::32, ext::binary-size(len), rest::binary>>, acc) do
     decode_literal_list(rest, [:erlang.binary_to_term(ext) | acc])
   end
@@ -255,6 +257,8 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
   defp decode_literals(<<0::32, table::binary>>), do: decode_literal_table(table)
 
+  # Compressed literals come from the BEAM files the compiler reads, never from a request.
+  # sobelow_skip ["DOS.Decompression"]
   defp decode_literals(<<_size::32, compressed::binary>>) do
     compressed
     |> :zlib.uncompress()
