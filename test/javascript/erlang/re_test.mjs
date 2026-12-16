@@ -335,7 +335,7 @@ describe("Erlang_Re", () => {
       assertCompileErrorTuple(result, "missing closing parenthesis", 3);
     });
 
-    it("returns error position past the end of the pattern as byte offset in unicode mode", () => {
+    it("returns error position at the end of the pattern as byte offset in unicode mode", () => {
       const result = compileWithOpts(Type.bitstring("é\\x{9"), [
         Type.atom("unicode"),
       ]);
@@ -343,7 +343,7 @@ describe("Erlang_Re", () => {
       assertCompileErrorTuple(
         result,
         "non-hex character in \\x{} (closing brace missing?)",
-        7,
+        6,
       );
     });
 
@@ -2926,6 +2926,129 @@ describe("Erlang_Re", () => {
       ]);
 
       assertMatchResult(result, [[0, 1]]);
+    });
+
+    it("reports an exceeded match limit with report_errors", () => {
+      const result = run(Type.bitstring("a"), Type.bitstring("a"), [
+        limitOption("match_limit", 0),
+        Type.atom("report_errors"),
+      ]);
+
+      assert.deepEqual(
+        result,
+        Type.tuple([Type.atom("error"), Type.atom("match_limit")]),
+      );
+    });
+
+    it("reports an exceeded recursion limit with report_errors", () => {
+      const result = run(Type.bitstring("a"), Type.bitstring("a"), [
+        limitOption("match_limit_recursion", 0),
+        Type.atom("report_errors"),
+      ]);
+
+      assert.deepEqual(
+        result,
+        Type.tuple([Type.atom("error"), Type.atom("match_limit_recursion")]),
+      );
+    });
+
+    it("reports the match limit when both limits are exceeded with report_errors", () => {
+      const result = run(Type.bitstring("a"), Type.bitstring("a"), [
+        limitOption("match_limit_recursion", 0),
+        limitOption("match_limit", 0),
+        Type.atom("report_errors"),
+      ]);
+
+      assert.deepEqual(
+        result,
+        Type.tuple([Type.atom("error"), Type.atom("match_limit")]),
+      );
+    });
+
+    it("reports a limit set by a verb with report_errors", () => {
+      const result = run(
+        Type.bitstring("aaaaaaaaaab"),
+        Type.bitstring("(*LIMIT_MATCH=5)(a+)+$"),
+        [Type.atom("report_errors")],
+      );
+
+      assert.deepEqual(
+        result,
+        Type.tuple([Type.atom("error"), Type.atom("match_limit")]),
+      );
+    });
+
+    it("reports an exceeded limit with report_errors and capture none", () => {
+      const result = run(Type.bitstring("a"), Type.bitstring("a"), [
+        Type.atom("report_errors"),
+        captureOption(Type.atom("none")),
+        limitOption("match_limit", 0),
+      ]);
+
+      assert.deepEqual(
+        result,
+        Type.tuple([Type.atom("error"), Type.atom("match_limit")]),
+      );
+    });
+
+    it("reports a limit exceeded after the first match of a global run with report_errors", () => {
+      const result = run(
+        Type.bitstring("x aaaaaaaaaaaaaaaaaaaac"),
+        Type.bitstring("x|(a+)+$"),
+        [
+          Type.atom("global"),
+          Type.atom("report_errors"),
+          limitOption("match_limit", 50),
+        ],
+      );
+
+      assert.deepEqual(
+        result,
+        Type.tuple([Type.atom("error"), Type.atom("match_limit")]),
+      );
+    });
+
+    it("keeps the matches before an exceeded limit of a global run without report_errors", () => {
+      const result = run(
+        Type.bitstring("x aaaaaaaaaaaaaaaaaaaac"),
+        Type.bitstring("x|(a+)+$"),
+        [Type.atom("global"), limitOption("match_limit", 50)],
+      );
+
+      assertGlobalMatchResult(result, [[[0, 1]]]);
+    });
+
+    it("returns nomatch on runaway recursion with report_errors", () => {
+      const result = run(Type.bitstring("a"), Type.bitstring("a?(?R)"), [
+        Type.atom("report_errors"),
+      ]);
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("matches with report_errors", () => {
+      const result = run(Type.bitstring("abc"), Type.bitstring("b"), [
+        Type.atom("report_errors"),
+      ]);
+
+      assertMatchResult(result, [[1, 1]]);
+    });
+
+    it("returns nomatch without a match with report_errors", () => {
+      const result = run(Type.bitstring("abc"), Type.bitstring("x"), [
+        Type.atom("report_errors"),
+      ]);
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("returns nomatch without a match in a global run with report_errors", () => {
+      const result = run(Type.bitstring("abc"), Type.bitstring("x"), [
+        Type.atom("global"),
+        Type.atom("report_errors"),
+      ]);
+
+      assert.deepEqual(result, Type.atom("nomatch"));
     });
 
     it("raises ArgumentError on non-iodata subject", () => {

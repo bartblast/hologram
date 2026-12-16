@@ -43,14 +43,24 @@ defmodule Hologram.Sync.SubscriptionTest do
 
     derived :actor, [LazyModule], fn -> filter(LazyModule, name == ^own_name()) end
     derived :all, [LazyModule], fn -> LazyModule end
-    derived :computed, :string, fn nickname -> send(self(), {:ran, nickname}) && nickname end
+
+    derived :computed, :string, fn nickname ->
+      send(self(), {:ran, nickname})
+      nickname
+    end
 
     derived :computed_list, [:string], fn nickname ->
-      send(self(), {:ran, nickname}) && [nickname]
+      send(self(), {:ran, nickname})
+      [nickname]
     end
 
     derived :count, :integer, fn -> count(LazyModule) end
-    derived :counts, [:integer], fn nickname -> send(self(), {:ran, nickname}) && [1] end
+
+    derived :counts, [:integer], fn nickname ->
+      send(self(), {:ran, nickname})
+      [1]
+    end
+
     derived :latest, LazyModule, fn -> one(sort(LazyModule, name)) end
     derived :eager, [Module2], fn -> Module2 end
     derived :exits, [LazyModule], fn -> exit(:boom) end

@@ -367,17 +367,17 @@ defmodule Hologram.ExJsConsistency.BitstringTest do
       integer = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
 
       assert build_from_value_with_float_type_modifier(integer) ==
-               <<1.329_227_995_784_916e36::float>>
+               <<1.329_227_995_784_916_2e36::float>>
 
       assert build_from_value_with_float_type_modifier(integer) ==
-               <<71, 112, 0, 0, 0, 0, 0, 0>>
+               <<71, 112, 0, 0, 0, 0, 0, 1>>
     end
 
     test "with integer value of 2^64 or more in a 32-bit segment, converted the way the BEAM does" do
       assert build_from_value_with_float_type_and_size_modifier(
                151_115_736_459_027_918_356_481,
                32
-             ) == <<102, 0, 0, 0>>
+             ) == <<102, 0, 0, 1>>
     end
 
     test "with positive integer value too big for 16 bits" do

@@ -762,13 +762,11 @@ export default class Model {
   // The given value as a field of the given declared type reads it: an integer a float field reads
   // is a Number, the way the database casts it.
   static widenedTo(value, type) {
-    if (type !== "float" || typeof value !== "bigint") {
-      return value;
-    }
-
-    const float = Interpreter.integerToDouble(value);
-
-    return Number.isFinite(float) ? float : value;
+    return type === "float" &&
+      typeof value === "bigint" &&
+      Number.isFinite(Number(value))
+      ? Number(value)
+      : value;
   }
 
   static #heldInteger(value) {

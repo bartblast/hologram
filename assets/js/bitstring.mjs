@@ -423,7 +423,7 @@ export default class Bitstring {
       value = segment.value.value;
     } else {
       // integer
-      value = Interpreter.integerToDouble(segment.value.value);
+      value = Number(segment.value.value);
 
       // Like the BEAM, raise only for an integer too big for a double. An integer that fits a
       // double but not a narrower segment gives infinity's bytes, the same as a float does.

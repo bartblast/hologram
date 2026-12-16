@@ -61,7 +61,7 @@ defmodule Hologram.Query.OrderingTest do
     test "reads an integer of 2^64 or more the way the BEAM converts it to a float" do
       integer = 2 ** 120 + 2 ** 67 + 1
 
-      assert widened(integer, :float) === 1.329_227_995_784_916e36
+      assert widened(integer, :float) === float_past_2_pow_64()
     end
 
     test "reads the integer just past the largest float's digits as that float" do
@@ -77,5 +77,19 @@ defmodule Hologram.Query.OrderingTest do
     test "leaves nil as it is" do
       assert widened(nil, :float) == nil
     end
+  end
+
+  # 2 ** 120 + 2 ** 67 + 1 as a float. Erlang/OTP 29.1 rounds an integer once,
+  # earlier versions round at each 64-bit digit.
+  defp float_past_2_pow_64 do
+    otp_version =
+      [:code.root_dir(), "releases", System.otp_release(), "OTP_VERSION"]
+      |> Path.join()
+      |> File.read!()
+      |> String.trim()
+      |> String.split(".")
+      |> Enum.map(&String.to_integer/1)
+
+    if otp_version >= [29, 1], do: 1.329_227_995_784_916_2e36, else: 1.329_227_995_784_916e36
   end
 end

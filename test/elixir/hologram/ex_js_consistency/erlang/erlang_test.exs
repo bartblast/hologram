@@ -36,7 +36,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "converts an integer of 2^64 or more the way the BEAM does" do
       n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
 
-      assert :erlang.*(n, 1.0) === 1.329_227_995_784_916e36
+      assert :erlang.*(n, 1.0) === 1.329_227_995_784_916_2e36
     end
 
     test "raises ArithmeticError if the first argument is not a number" do
@@ -153,13 +153,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "converts an integer of 2^64 or more the way the BEAM does (integer on the left)" do
       n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
 
-      assert :erlang.+(n, 0.0) === 1.329_227_995_784_916e36
+      assert :erlang.+(n, 0.0) === 1.329_227_995_784_916_2e36
     end
 
     test "converts an integer of 2^64 or more the way the BEAM does (integer on the right)" do
       n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
 
-      assert :erlang.+(0.0, n) === 1.329_227_995_784_916e36
+      assert :erlang.+(0.0, n) === 1.329_227_995_784_916_2e36
     end
 
     test "raises ArithmeticError if the first argument is not a number" do
@@ -325,7 +325,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "converts an integer of 2^64 or more the way the BEAM does" do
       n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
 
-      assert :erlang.-(n, 0.0) === 1.329_227_995_784_916e36
+      assert :erlang.-(n, 0.0) === 1.329_227_995_784_916_2e36
     end
 
     test "raises ArithmeticError if the first argument is not a number" do
@@ -437,13 +437,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "converts an integer of 2^64 or more the way the BEAM does (dividend)" do
       n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
 
-      assert :erlang./(n, 1) === 1.329_227_995_784_916e36
+      assert :erlang./(n, 1) === 1.329_227_995_784_916_2e36
     end
 
     test "converts an integer of 2^64 or more the way the BEAM does (divisor)" do
       n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
 
-      assert :erlang./(1.0e36, n) === 0.752316384526264
+      assert :erlang./(1.0e36, n) === 0.7523163845262638
     end
 
     test "first arg is not a number" do
@@ -5078,13 +5078,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "converts an integer of 2^64 or more the way the BEAM does" do
       n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
 
-      assert :erlang.float(n) === 1.329_227_995_784_916e36
+      assert :erlang.float(n) === 1.329_227_995_784_916_2e36
     end
 
     test "converts an integer of 2^64 or more the way the BEAM does (negative integer)" do
       n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
 
-      assert :erlang.float(-n) === -1.329_227_995_784_916e36
+      assert :erlang.float(-n) === -1.329_227_995_784_916_2e36
     end
 
     test "raises ArgumentError if the argument is not a number" do

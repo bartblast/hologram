@@ -147,7 +147,7 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(
         testedFun(n, Type.float(1.0)),
-        Type.float(1.329227995784916e36),
+        Type.float(1.3292279957849162e36),
       );
     });
 
@@ -284,7 +284,7 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(
         testedFun(n, Type.float(0.0)),
-        Type.float(1.329227995784916e36),
+        Type.float(1.3292279957849162e36),
       );
     });
 
@@ -293,7 +293,7 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(
         testedFun(Type.float(0.0), n),
-        Type.float(1.329227995784916e36),
+        Type.float(1.3292279957849162e36),
       );
     });
 
@@ -548,7 +548,7 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(
         testedFun(n, Type.float(0.0)),
-        Type.float(1.329227995784916e36),
+        Type.float(1.3292279957849162e36),
       );
     });
 
@@ -740,7 +740,7 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(
         testedFun(n, Type.integer(1)),
-        Type.float(1.329227995784916e36),
+        Type.float(1.3292279957849162e36),
       );
     });
 
@@ -749,7 +749,7 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(
         testedFun(Type.float(1.0e36), n),
-        Type.float(0.752316384526264),
+        Type.float(0.7523163845262638),
       );
     });
 
@@ -7228,7 +7228,7 @@ describe("Erlang", () => {
     it("converts an integer of 2^64 or more the way the BEAM does", () => {
       const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
 
-      assert.deepStrictEqual(float(n), Type.float(1.329227995784916e36));
+      assert.deepStrictEqual(float(n), Type.float(1.3292279957849162e36));
     });
 
     it("converts an integer of 2^64 or more the way the BEAM does (negative integer)", () => {
@@ -7236,7 +7236,7 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(
         float(Type.integer(-n.value)),
-        Type.float(-1.329227995784916e36),
+        Type.float(-1.3292279957849162e36),
       );
     });
 

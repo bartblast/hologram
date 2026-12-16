@@ -2177,7 +2177,7 @@ describe("Bitstring", () => {
           const expected = {
             type: "bitstring",
             text: null,
-            bytes: new Uint8Array([71, 112, 0, 0, 0, 0, 0, 0]),
+            bytes: new Uint8Array([71, 112, 0, 0, 0, 0, 0, 1]),
             leftoverBitCount: 0,
             hex: null,
           };
@@ -2540,7 +2540,7 @@ describe("Bitstring", () => {
           const expected = {
             type: "bitstring",
             text: null,
-            bytes: new Uint8Array([102, 0, 0, 0]),
+            bytes: new Uint8Array([102, 0, 0, 1]),
             leftoverBitCount: 0,
             hex: null,
           };

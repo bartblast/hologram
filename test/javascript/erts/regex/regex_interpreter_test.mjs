@@ -659,6 +659,51 @@ describe("RegexInterpreter", () => {
         assert.isNull(match("a+b", "aaab", {matchLimitRecursion: 2}));
       });
 
+      it("names the exceeded match_limit when errors are reported", () => {
+        assert.deepEqual(
+          matchFull("a+b", "aaab", {matchLimit: 3, reportErrors: true}),
+          {limitError: "match_limit"},
+        );
+      });
+
+      it("names the exceeded match_limit_recursion when errors are reported", () => {
+        assert.deepEqual(
+          matchFull("a+b", "aaab", {
+            matchLimitRecursion: 2,
+            reportErrors: true,
+          }),
+          {limitError: "match_limit_recursion"},
+        );
+      });
+
+      it("names match_limit when the subject is too deep for the JS stack and errors are reported", () => {
+        assert.deepEqual(
+          matchFull("(?:a\\Kb)+$", "ab".repeat(50_000), {reportErrors: true}),
+          {limitError: "match_limit"},
+        );
+      });
+
+      it("names match_limit when recursion that moves forward is too deep for the JS stack and errors are reported", () => {
+        assert.deepEqual(
+          matchFull("a(?R)?b", "a".repeat(50_000), {reportErrors: true}),
+          {limitError: "match_limit"},
+        );
+      });
+
+      it("reports no match on runaway recursion when errors are reported", () => {
+        assert.isNull(matchFull("(?R)", "a", {reportErrors: true}));
+      });
+
+      it("reports no match on runaway recursion after a consumed character when errors are reported", () => {
+        assert.isNull(matchFull("a?(?R)", "a", {reportErrors: true}));
+      });
+
+      it("reports no match on runaway recursion between two groups when errors are reported", () => {
+        assert.isNull(
+          matchFull("(a?(?2))(b?(?1))", "ab", {reportErrors: true}),
+        );
+      });
+
       it("caps the limit with the LIMIT_MATCH start verb", () => {
         assert.isNull(match("(*LIMIT_MATCH=3)a+b", "aaab"));
       });
