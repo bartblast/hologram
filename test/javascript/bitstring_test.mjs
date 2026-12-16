@@ -2290,16 +2290,17 @@ describe("Bitstring", () => {
           );
         });
 
-        it("unit 8 size too large", () => {
+        it("unit 256 size too large", () => {
           assertConstructionError(
             [
               seg(Type.bitstring("abc"), {
                 type: "binary",
-                size: Type.integer(1n << 52n),
+                size: Type.integer(1n << 55n),
+                unit: 256n,
               }),
             ],
             "binary",
-            "the size 4503599627370496 is too large",
+            "the size 36028797018963968 is too large",
             "SystemLimitError",
           );
         });

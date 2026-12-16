@@ -698,23 +698,22 @@ defmodule Hologram.ExJsConsistency.BitstringTest do
                    fn -> build_from_value_with_binary_type_and_size_modifier("abc", -8) end
     end
 
-    # The BEAM raises system_limit at these sizes before allocating anything, so they can run
-    # here. Sizes just below them make it try to allocate the binary and crash the VM.
+    # The BEAM raises system_limit at these sizes before allocating anything, on both x86-64 and
+    # arm64, so they can run here. With smaller sizes it can try to allocate the binary and crash
+    # the VM, and where that starts differs between the two.
     test "with unit 1 size too large" do
       assert_error SystemLimitError,
                    "construction of binary failed: segment 1 of type 'integer': the size 576460752303423488 is too large",
                    fn -> build_from_value_with_size_modifier(1, Integer.pow(2, 59)) end
     end
 
-    test "with unit 8 size too large" do
+    test "with unit 256 size too large" do
+      value = wrap_term("abc")
+      size = wrap_term(Integer.pow(2, 55))
+
       assert_error SystemLimitError,
-                   "construction of binary failed: segment 1 of type 'binary': the size 4503599627370496 is too large",
-                   fn ->
-                     build_from_value_with_binary_type_and_size_modifier(
-                       "abc",
-                       Integer.pow(2, 52)
-                     )
-                   end
+                   "construction of binary failed: segment 1 of type 'binary': the size 36028797018963968 is too large",
+                   fn -> <<value::binary-size(size)-unit(256)>> end
     end
 
     test "with size too large and a value of the wrong type" do
