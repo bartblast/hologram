@@ -1018,7 +1018,8 @@ export default class Interpreter {
         return $.#areFunctionsEqual(left, right);
 
       case "float":
-        return left.value === right.value;
+        // Since OTP 27, 0.0 and -0.0 are different terms, while JS === treats them as one.
+        return Object.is(left.value, right.value);
 
       case "pid":
         return $.#areIdentifiersEqual(left, right);
@@ -3180,12 +3181,18 @@ export default class Interpreter {
 
       if (segment.value.type === "variable_pattern") {
         const decodedChunk = Bitstring.decodeSegmentChunk(segment, chunk);
-        Interpreter.matchOperator(
-          decodedChunk,
-          segment.value,
-          context,
-          raiseMatchError,
-        );
+
+        // A variable bound earlier in the pattern fails to match a different value.
+        if (
+          Interpreter.matchOperator(
+            decodedChunk,
+            segment.value,
+            context,
+            raiseMatchError,
+          ) === false
+        ) {
+          return false;
+        }
       } else if (segment.value.type === "match_placeholder") {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns

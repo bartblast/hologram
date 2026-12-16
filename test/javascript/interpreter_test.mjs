@@ -7500,6 +7500,15 @@ describe("Interpreter", () => {
       assert.isFalse(result);
     });
 
+    // -0.0 == 0.0
+    it("returns true for a boxed negative zero float compared to a boxed positive zero float", () => {
+      const left = Type.float(-0.0);
+      const right = Type.float(0.0);
+      const result = Interpreter.isEqual(left, right);
+
+      assert.isTrue(result);
+    });
+
     // float == integer
     it("returns true for a boxed float equal to a boxed integer", () => {
       const left = Type.float(1.0);
@@ -7741,6 +7750,15 @@ describe("Interpreter", () => {
 
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
         });
+
+        it("lone byte order mark read as text", () => {
+          const left = Bitstring.fromBytes([0xef, 0xbb, 0xbf]);
+          Bitstring.toText(left);
+
+          const right = Type.bitstring("");
+
+          assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+        });
       });
 
       describe("not equal - different content", () => {
@@ -7782,6 +7800,15 @@ describe("Interpreter", () => {
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
         });
 
+        it("leading byte order mark read as text", () => {
+          const left = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 0x61]);
+          Bitstring.toText(left);
+
+          const right = Type.bitstring("a");
+
+          assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+        });
+
         it("leftover bits count is different", () => {
           const left = Bitstring.fromBytes([97, 98, 99]);
           left.leftoverBitCount = 2;
@@ -7807,6 +7834,18 @@ describe("Interpreter", () => {
         const float2 = Type.float(2.34);
 
         assert.isFalse(isStrictlyEqual(float1, float2));
+      });
+
+      it("negative zero vs positive zero", () => {
+        assert.isFalse(isStrictlyEqual(Type.float(-0.0), Type.float(0.0)));
+      });
+
+      it("positive zero vs negative zero", () => {
+        assert.isFalse(isStrictlyEqual(Type.float(0.0), Type.float(-0.0)));
+      });
+
+      it("negative zero vs negative zero", () => {
+        assert.isTrue(isStrictlyEqual(Type.float(-0.0), Type.float(-0.0)));
       });
     });
 
@@ -8136,6 +8175,13 @@ describe("Interpreter", () => {
       it("not equal", () => {
         const tuple1 = Type.tuple([Type.integer(1), Type.float(2.34)]);
         const tuple2 = Type.tuple([Type.integer(1), Type.float(3.45)]);
+
+        assert.isFalse(isStrictlyEqual(tuple1, tuple2));
+      });
+
+      it("negative zero float item vs positive zero float item", () => {
+        const tuple1 = Type.tuple([Type.float(-0.0)]);
+        const tuple2 = Type.tuple([Type.float(0.0)]);
 
         assert.isFalse(isStrictlyEqual(tuple1, tuple2));
       });
@@ -8721,6 +8767,58 @@ describe("Interpreter", () => {
             y: Type.integer(2),
           },
         });
+      });
+
+      const repeatedVarPattern = Type.tuple([
+        Type.variablePattern("x"),
+        Type.bitstringPattern([
+          Type.bitstringSegment(Type.variablePattern("x"), {type: "float"}),
+        ]),
+      ]);
+
+      const buildRepeatedVarTerm = (first, second) =>
+        Type.tuple([
+          Type.float(first),
+          Type.bitstring([
+            Type.bitstringSegment(Type.float(second), {type: "float"}),
+          ]),
+        ]);
+
+      // {x, <<x::float>>}, matched against {1.0, <<1.0::float>>} without raising
+      it("variable repeated in a segment, same value", () => {
+        const term = buildRepeatedVarTerm(1.0, 1.0);
+        const result = Interpreter.matchOperator(
+          term,
+          repeatedVarPattern,
+          context,
+          false,
+        );
+
+        assertBoxedStrictEqual(result, term);
+      });
+
+      // {x, <<x::float>>}, matched against {1.0, <<2.0::float>>} without raising
+      it("variable repeated in a segment, different value", () => {
+        const result = Interpreter.matchOperator(
+          buildRepeatedVarTerm(1.0, 2.0),
+          repeatedVarPattern,
+          context,
+          false,
+        );
+
+        assert.isFalse(result);
+      });
+
+      // {x, <<x::float>>}, matched against {0.0, <<-0.0::float>>} without raising
+      it("variable repeated in a segment, float zeros of different signs", () => {
+        const result = Interpreter.matchOperator(
+          buildRepeatedVarTerm(0.0, -0.0),
+          repeatedVarPattern,
+          context,
+          false,
+        );
+
+        assert.isFalse(result);
       });
 
       // <<3, y::integer>> = <<1, 2>>
@@ -9491,6 +9589,24 @@ describe("Interpreter", () => {
           Interpreter.updateVarsToMatchedValues(context);
 
           assert.deepStrictEqual(context.vars.x, Type.integer(97));
+        });
+
+        // <<"a", x::utf8>> = <<"a", 0xEF, 0xBB, 0xBF>>
+        it("byte order mark after a byte", () => {
+          const context = contextFixture();
+
+          Interpreter.matchOperator(
+            Bitstring.fromBytes([0x61, 0xef, 0xbb, 0xbf]),
+            Type.bitstringPattern([
+              Type.bitstringSegment(Type.string("a"), {type: "utf8"}),
+              Type.bitstringSegment(Type.variablePattern("x"), {type: "utf8"}),
+            ]),
+            context,
+          );
+
+          Interpreter.updateVarsToMatchedValues(context);
+
+          assert.deepStrictEqual(context.vars.x, Type.integer(65279));
         });
 
         // <<?z::utf8, rest::binary>> = "abc"
@@ -10702,6 +10818,42 @@ describe("Interpreter", () => {
     //     });
     //   });
     // });
+
+    describe("float zero", () => {
+      // -0.0 = -0.0
+      it("left negative zero float == right negative zero float", () => {
+        const result = Interpreter.matchOperator(
+          Type.float(-0.0),
+          Type.float(-0.0),
+          context,
+        );
+
+        assertBoxedStrictEqual(result, Type.float(-0.0));
+        assert.deepStrictEqual(context.vars, varsWithEmptyMatchedValues);
+      });
+
+      // -0.0 = 0.0
+      it("left negative zero float != right positive zero float", () => {
+        const myFloat = Type.float(0.0);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(myFloat, Type.float(-0.0), context),
+          "MatchError",
+          buildMatchErrorMsg(myFloat),
+        );
+      });
+
+      // +0.0 = -0.0
+      it("left positive zero float != right negative zero float", () => {
+        const myFloat = Type.float(-0.0);
+
+        assertBoxedError(
+          () => Interpreter.matchOperator(myFloat, Type.float(0.0), context),
+          "MatchError",
+          buildMatchErrorMsg(myFloat),
+        );
+      });
+    });
 
     // TODO: finish overhaul, remember about Elixir consistency tests
     // describe("float type", () => {
