@@ -37,7 +37,8 @@ export default class Serializer {
           return Bitstring.serialize(value);
 
         case "float":
-          return `f${value.value}`;
+          // JS prints -0 as "0", which would drop the sign.
+          return Object.is(value.value, -0) ? "f-0" : `f${value.value}`;
 
         case "integer":
           return `i${value.value}`;

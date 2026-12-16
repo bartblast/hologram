@@ -1182,6 +1182,18 @@ describe("Bitstring", () => {
 
         assert.deepStrictEqual(result, Type.float(123.456));
       });
+
+      it("gives null for NaN bits", () => {
+        const chunk = Bitstring.fromBytes([0x7f, 0xf8, 0, 0, 0, 0, 0, 0]);
+
+        const segment = Type.bitstringSegment(Type.variablePattern("value"), {
+          type: "float",
+        });
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.isNull(result);
+      });
     });
 
     describe("integer segment type", () => {
@@ -1256,6 +1268,21 @@ describe("Bitstring", () => {
         const result = Bitstring.decodeSegmentChunk(segment, chunk);
 
         assert.deepStrictEqual(result, Type.integer(-17494n));
+      });
+    });
+
+    describe("utf8 segment type", () => {
+      it("decodes a byte order mark taken after a byte", () => {
+        const bitstring = Bitstring.fromBytes([0x61, 0xef, 0xbb, 0xbf]);
+        const chunk = Bitstring.takeChunk(bitstring, 8, 24);
+
+        const segment = Type.bitstringSegment(Type.variablePattern("value"), {
+          type: "utf8",
+        });
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(65279));
       });
     });
 
@@ -1389,24 +1416,24 @@ describe("Bitstring", () => {
       const bitstring = Type.bitstring("\uFEFFA");
       const result = Bitstring.encodeMapKey(bitstring);
 
-      assert.equal(result, "b0efbbbf41");
+      assert.equal(result, "s2:\uFEFFA");
     });
 
+    // The text taken from the bytes keeps the mark, which is data in a binary.
     it("string starting with a byte order mark, built from bytes", () => {
       const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 0x41]);
       const result = Bitstring.encodeMapKey(bitstring);
 
-      assert.equal(result, "b0efbbbf41");
+      assert.equal(result, "s2:\uFEFFA");
     });
 
-    // The text keeps its mark, which the bytes would lose if the text were taken from them again
-    // for the surrogate.
+    // The text is taken from the bytes again for the surrogate and keeps the mark.
     it("string starting with a byte order mark and holding a lone surrogate", () => {
       const bitstring = Type.bitstring("\uFEFF\uD800z");
       const result = Bitstring.encodeMapKey(bitstring);
 
-      assert.equal(result, "b0efbbbfefbfbd7a");
-      assert.equal(bitstring.text, "\uFEFF\uD800z");
+      assert.equal(result, "s3:\uFEFF\uFFFDz");
+      assert.equal(bitstring.text, "\uFEFF\uFFFDz");
     });
   });
 
@@ -1683,6 +1710,44 @@ describe("Bitstring", () => {
       ]);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    describe("float type modifier", () => {
+      const buildFromIntegerValue = (value, size) =>
+        Bitstring.fromSegments([
+          Type.bitstringSegment(Type.integer(value), {
+            type: "float",
+            size: Type.integer(size),
+          }),
+        ]);
+
+      it("with integer variable value, 64-bit size", () => {
+        assert.deepStrictEqual(
+          buildFromIntegerValue(1, 64),
+          Bitstring.fromBytes([63, 240, 0, 0, 0, 0, 0, 0]),
+        );
+      });
+
+      it("with integer variable value, 32-bit size", () => {
+        assert.deepStrictEqual(
+          buildFromIntegerValue(1, 32),
+          Bitstring.fromBytes([63, 128, 0, 0]),
+        );
+      });
+
+      it("with integer variable value, 16-bit size", () => {
+        assert.deepStrictEqual(
+          buildFromIntegerValue(1, 16),
+          Bitstring.fromBytes([60, 0]),
+        );
+      });
+
+      it("with negative integer variable value", () => {
+        assert.deepStrictEqual(
+          buildFromIntegerValue(-3, 64),
+          Bitstring.fromBytes([192, 8, 0, 0, 0, 0, 0, 0]),
+        );
+      });
     });
 
     it("creates a bitstring from a single integer-valued segment", () => {
@@ -6816,6 +6881,20 @@ describe("Bitstring", () => {
       Bitstring.maybeSetTextFromBytes(bitstring);
       assert.isFalse(bitstring.text);
     });
+
+    it("keeps a leading byte order mark", () => {
+      const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 0x61]);
+
+      Bitstring.maybeSetTextFromBytes(bitstring);
+      assert.equal(bitstring.text, "\uFEFFa");
+    });
+
+    it("keeps a lone byte order mark", () => {
+      const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf]);
+
+      Bitstring.maybeSetTextFromBytes(bitstring);
+      assert.equal(bitstring.text, "\uFEFF");
+    });
   });
 
   describe("resolveSegmentSize()", () => {
@@ -6988,24 +7067,24 @@ describe("Bitstring", () => {
       const bitstring = Type.bitstring("\uFEFFA");
       const result = Bitstring.serialize(bitstring);
 
-      assert.equal(result, "b0efbbbf41");
+      assert.equal(result, "s\uFEFFA");
     });
 
+    // The text taken from the bytes keeps the mark, which is data in a binary.
     it("string starting with a byte order mark, built from bytes", () => {
       const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 0x41]);
       const result = Bitstring.serialize(bitstring);
 
-      assert.equal(result, "b0efbbbf41");
+      assert.equal(result, "s\uFEFFA");
     });
 
-    // The text keeps its mark, which the bytes would lose if the text were taken from them again
-    // for the surrogate.
+    // The text is taken from the bytes again for the surrogate and keeps the mark.
     it("string starting with a byte order mark and holding a lone surrogate", () => {
       const bitstring = Type.bitstring("\uFEFF\uD800z");
       const result = Bitstring.serialize(bitstring);
 
-      assert.equal(result, "b0efbbbfefbfbd7a");
-      assert.equal(bitstring.text, "\uFEFF\uD800z");
+      assert.equal(result, "s\uFEFF\uFFFDz");
+      assert.equal(bitstring.text, "\uFEFF\uFFFDz");
     });
   });
 
@@ -7837,6 +7916,47 @@ describe("Bitstring", () => {
           assert.deepStrictEqual(result, expected);
         });
       });
+    });
+
+    it("empty bitstring", () => {
+      const result = Bitstring.toFloat(Bitstring.fromBytes([]), "big");
+      assert.deepStrictEqual(result, Type.float(0.0));
+    });
+
+    describe("bits that don't encode a finite float", () => {
+      const cases = [
+        ["64-bit, positive infinity", [0x7f, 0xf0, 0, 0, 0, 0, 0, 0], "big"],
+        ["64-bit, negative infinity", [0xff, 0xf0, 0, 0, 0, 0, 0, 0], "big"],
+        ["64-bit, NaN", [0x7f, 0xf8, 0, 0, 0, 0, 0, 0], "big"],
+        ["32-bit, positive infinity", [0x7f, 0x80, 0, 0], "big"],
+        ["32-bit, negative infinity", [0xff, 0x80, 0, 0], "big"],
+        ["32-bit, NaN", [0x7f, 0xc0, 0, 0], "big"],
+        ["16-bit big-endian, positive infinity", [0x7c, 0x00], "big"],
+        ["16-bit big-endian, negative infinity", [0xfc, 0x00], "big"],
+        ["16-bit big-endian, NaN", [0x7e, 0x00], "big"],
+        ["16-bit little-endian, positive infinity", [0x00, 0x7c], "little"],
+        ["16-bit little-endian, negative infinity", [0x00, 0xfc], "little"],
+        ["16-bit little-endian, NaN", [0x01, 0x7c], "little"],
+      ];
+
+      cases.forEach(([name, bytes, endianness]) => {
+        it(`${name} gives null`, () => {
+          const result = Bitstring.toFloat(
+            Bitstring.fromBytes(bytes),
+            endianness,
+          );
+
+          assert.isNull(result);
+        });
+      });
+    });
+
+    it("16-bit, largest finite float", () => {
+      const result = Bitstring.toFloat(
+        Bitstring.fromBytes([0x7b, 0xff]),
+        "big",
+      );
+      assert.deepStrictEqual(result, Type.float(65504.0));
     });
   });
 

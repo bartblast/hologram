@@ -125,6 +125,10 @@ defmodule Hologram.Runtime.SerializerTest do
       assert serialize!(-2.5) == ~s'[4,"f-2.5"]'
     end
 
+    test "float, negative zero" do
+      assert serialize!(-0.0) == ~s'[4,"f-0.0"]'
+    end
+
     test "function capture, Elixir module" do
       assert serialize!(&Calendar.ISO.parse_date/2) ==
                ~s'[4,"cCalendar.ISO#{@delimiter}parse_date#{@delimiter}2"]'

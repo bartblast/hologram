@@ -404,6 +404,24 @@ defmodule Hologram.ExJsConsistency.BitstringTest do
       assert to_bit_list(<<1_234_567_890_123_456_789::float>>) == bits
     end
 
+    test "with integer variable value, 64-bit size" do
+      assert build_from_value_with_float_type_and_size_modifier(1, 64) ==
+               <<63, 240, 0, 0, 0, 0, 0, 0>>
+    end
+
+    test "with integer variable value, 32-bit size" do
+      assert build_from_value_with_float_type_and_size_modifier(1, 32) == <<63, 128, 0, 0>>
+    end
+
+    test "with integer variable value, 16-bit size" do
+      assert build_from_value_with_float_type_and_size_modifier(1, 16) == <<60, 0>>
+    end
+
+    test "with negative integer variable value" do
+      assert build_from_value_with_float_type_and_size_modifier(-3, 64) ==
+               <<192, 8, 0, 0, 0, 0, 0, 0>>
+    end
+
     test "with positive integer value too big for a float" do
       big = Integer.pow(2, 1100)
 

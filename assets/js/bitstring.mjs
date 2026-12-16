@@ -928,7 +928,9 @@ export default class Bitstring {
 
     let result;
 
-    if (byteCount === 8) {
+    if (byteCount === 0) {
+      return Type.float(0.0);
+    } else if (byteCount === 8) {
       // 64-bit float
       const buffer = new ArrayBuffer(8);
       const view = new Uint8Array(buffer);
@@ -943,6 +945,12 @@ export default class Bitstring {
     } else {
       // 16-bit float - needs manual conversion as JavaScript doesn't natively support Float16
       result = $.#decodeFloat16(bytes, isLittleEndian);
+    }
+
+    // The BEAM has no NaN or infinity floats, so bits that encode one
+    // don't decode to a float.
+    if (!Number.isFinite(result)) {
+      return null;
     }
 
     return Type.float(result);
@@ -995,9 +1003,9 @@ export default class Bitstring {
 
   // Splits a binary into runs, in order: a string for each maximal run of valid UTF-8 characters
   // and a Uint8Array for each maximal run of bytes where no valid sequence starts. Invalid bytes are
-  // skipped one at a time, the way the BEAM's String functions walk a binary. The text is built
-  // from code points rather than with the shared decoder, which strips a leading byte order mark
-  // that a run after an invalid byte may start with.
+  // skipped one at a time, the way the BEAM's String functions walk a binary, so the text is
+  // built from code points: the shared decoder is fatal and rejects the whole input at the first
+  // invalid byte.
   //
   // swallowPrefixes is an optional Set of lowercase hex strings of 1-3 bytes. At an invalid
   // position, a prefix from the set followed by at least one more byte goes into the byte run
@@ -1245,6 +1253,10 @@ export default class Bitstring {
 
       // Denormalized number
       return sign * Math.pow(2, -14) * (fraction / 1024);
+    }
+
+    if (exponent === 31) {
+      return fraction === 0 ? sign * Infinity : NaN;
     }
 
     // Normalized number
@@ -1547,24 +1559,6 @@ export default class Bitstring {
     };
   }
 
-  // Whether the bitstring starts with a byte order mark, in its text or in its bytes. The text of a
-  // bitstring built from bytes has already lost the mark, so the bytes are checked as well.
-  static #hasByteOrderMark(bitstring) {
-    if (bitstring.text.startsWith("\uFEFF")) {
-      return true;
-    }
-
-    const bytes = bitstring.bytes;
-
-    return (
-      bytes !== null &&
-      bytes.length >= 3 &&
-      bytes[0] === 0xef &&
-      bytes[1] === 0xbb &&
-      bytes[2] === 0xbf
-    );
-  }
-
   // Returns the value of the hex digit at the index: 0-9 by their code, a-f and A-F by their code
   // with the lowercase bit set.
   static #hexDigitValue(hex, index) {
@@ -1683,16 +1677,12 @@ export default class Bitstring {
 
   // The text a bitstring is written as, or null when it is written as hex.
   //
-  // A leading byte order mark is the one sequence the decoder drops from the text, so a bitstring
-  // starting with one is written as hex, where nothing is dropped. It is checked first, since the
-  // text taken from the bytes below would have lost the mark.
-  //
   // A string holding a lone surrogate, half of a pair, is not valid text in any encoding: JSON
   // escapes it and the server refuses it. Its bytes are valid, since the encoder writes U+FFFD for
   // the surrogate, so the text is taken from the bytes again, which also makes the bitstring equal
   // to one built from those bytes.
   static #serializableText(bitstring) {
-    if (!$.isText(bitstring) || $.#hasByteOrderMark(bitstring)) {
+    if (!$.isText(bitstring)) {
       return null;
     }
 

@@ -410,6 +410,13 @@ describe("Erlang_Unicode", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("keeps a leading byte order mark", () => {
+      const result = fun(Bitstring.fromBytes([0xef, 0xbb, 0xbf, 0x61]));
+      const expected = Type.list([Type.integer(65279), Type.integer(97)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     it("converts list of codepoints to list of codepoints", () => {
       const input = Type.list([
         Type.integer(97),

@@ -963,19 +963,6 @@ export default class Interpreter {
     );
   }
 
-  static inspectModuleJsName(moduleJsName) {
-    if (moduleJsName.startsWith("Elixir_")) {
-      return moduleJsName.slice(7).replaceAll("_", ".");
-    }
-
-    if (moduleJsName === "Erlang") {
-      return ":erlang";
-    }
-
-    // Starts with "Erlang_"
-    return ":" + moduleJsName.slice(7).toLowerCase();
-  }
-
   static isEqual(left, right) {
     if (Type.isNumber(left)) {
       return Type.isNumber(right) && left.value == right.value;
@@ -1225,20 +1212,34 @@ export default class Interpreter {
   }
 
   // Based on: Hologram.Compiler.Encoder.encode_as_class_name/1
+  // Gives every module a distinct name that is a valid JS identifier, the same one the server
+  // computes.
   static moduleJsName(alias) {
-    const aliasStr = Type.isAtom(alias) ? alias.value : alias;
+    const name = Type.isAtom(alias) ? alias.value : alias;
 
-    if (aliasStr === "erlang") {
+    if (name === "erlang") {
       return "Erlang";
     }
 
-    let segments = aliasStr.split(/[._]/);
+    if (name.startsWith("Elixir.")) {
+      const rest = name.slice(7);
 
-    if (segments[0] !== "Elixir") {
-      segments.unshift("Erlang");
+      if (/^[A-Z][A-Za-z0-9]*(\.[A-Z][A-Za-z0-9]*)*$/.test(rest)) {
+        return "Elixir_" + rest.replaceAll(".", "_");
+      }
+
+      return "Elixir$" + Interpreter.#escapeModuleName(rest);
     }
 
-    return segments.map((segment) => Utils.capitalize(segment)).join("_");
+    if (/^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(name)) {
+      const segments = name
+        .split("_")
+        .map((segment) => segment[0].toUpperCase() + segment.slice(1));
+
+      return "Erlang_" + segments.join("_");
+    }
+
+    return "Erlang$" + Interpreter.#escapeModuleName(name);
   }
 
   static moduleProxy(alias) {
@@ -2063,6 +2064,18 @@ export default class Interpreter {
     context.stacktrace = $.boxStacktrace(error);
   }
 
+  // The pattern a bitstring generator uses to step over an element its own pattern doesn't match,
+  // built the way OTP's v3_core skip_segments builds it: each segment keeps its type, size and unit
+  // with its value replaced by a wildcard, a float segment skips as an integer of the same size, a
+  // string or binary literal skips its bit width, and a unicode string literal skips one code point
+  // per character. When this pattern doesn't match either, the generator stops, as on the BEAM.
+  static #bitstringGeneratorSkipPattern(segments, restSegment) {
+    return Type.bitstringPattern([
+      ...segments.flatMap((segment) => Interpreter.#skipSegments(segment)),
+      restSegment,
+    ]);
+  }
+
   // Recomputes against the actual arguments which parts of a clause head
   // matched - the marking the server's blame does, which no build-time
   // rendering can carry, since it depends on the call.
@@ -2654,6 +2667,20 @@ export default class Interpreter {
     return comprehensionContext;
   }
 
+  // Keeps ASCII letters, digits and underscores, and writes every other code
+  // point as its lowercase hex number between two dollar signs.
+  static #escapeModuleName(name) {
+    let result = "";
+
+    for (const char of name) {
+      result += /^[A-Za-z0-9_]$/.test(char)
+        ? char
+        : "$" + char.codePointAt(0).toString(16) + "$";
+    }
+
+    return result;
+  }
+
   // SYNC/ASYNC PAIR: When modifying this function, also update #asyncEvaluateCatchClauses().
   // Spells printable text the way a string or charlist literal does: the
   // characters that stand for themselves as they are, the rest as escapes.
@@ -3158,6 +3185,7 @@ export default class Interpreter {
 
       if (
         segment.type === "float" &&
+        chunkBitCount !== 0 &&
         chunkBitCount !== 16 &&
         chunkBitCount !== 32 &&
         chunkBitCount !== 64
@@ -3165,29 +3193,56 @@ export default class Interpreter {
         return $.#handleMatchFail(right, raiseMatchError);
       }
 
-      if (chunkOffset + chunkBitCount > rightBitCount) {
+      // A negative size, like a pinned -1, never matches, as on the BEAM.
+      if (chunkBitCount < 0 || chunkOffset + chunkBitCount > rightBitCount) {
         return $.#handleMatchFail(right, raiseMatchError);
       }
 
       const chunk = Bitstring.takeChunk(right, chunkOffset, chunkBitCount);
 
-      if (segment.value.type === "variable_pattern") {
-        const decodedChunk = Bitstring.decodeSegmentChunk(segment, chunk);
+      // A float segment matches only bits that decode to a float, whatever
+      // its value is: NaN and infinity bits never match, as on the BEAM.
+      let decodedFloat = null;
 
-        // A variable bound earlier in the pattern fails to match a different value.
-        if (
-          Interpreter.matchOperator(
-            decodedChunk,
-            segment.value,
-            context,
-            raiseMatchError,
-          ) === false
-        ) {
-          return false;
+      if (segmentType === "float") {
+        decodedFloat = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        if (decodedFloat === null) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
+      }
+
+      if (segment.value.type === "variable_pattern") {
+        const decodedChunk =
+          decodedFloat ?? Bitstring.decodeSegmentChunk(segment, chunk);
+
+        // A variable already bound in this pattern fails the match when the
+        // chunk gives it a different value.
+        const result = Interpreter.matchOperator(
+          decodedChunk,
+          segment.value,
+          context,
+          raiseMatchError,
+        );
+
+        if (result === false) {
+          return $.#handleMatchFail(right, raiseMatchError);
         }
       } else if (segment.value.type === "match_placeholder") {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns
+      } else if (segmentType === "float") {
+        // The BEAM decodes the chunk and compares the float with =:=, so a
+        // literal that doesn't fit the segment's size never matches, and -0.0
+        // doesn't match 0.0. The compiler turns integer literals into floats,
+        // so an integer here is a pinned one, which never matches a float.
+        if (segment.value.type !== "float") {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
+
+        if (!Object.is(decodedFloat.value, segment.value.value)) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
       } else {
         // A pinned value the BEAM can't build into the segment, like a float in an integer
         // segment, fails the match on the BEAM instead of raising.
@@ -3507,6 +3562,54 @@ export default class Interpreter {
     moduleProxy[key] = fun;
   }
 
+  // The skip pattern segments that step over what the given generator pattern segment matches.
+  static #skipSegments(segment) {
+    const value = segment.value;
+    const placeholder = Type.matchPlaceholder();
+    const isUnsized = segment.size === null;
+
+    // A unicode string literal matches one code point per character.
+    if (
+      value.type === "string" &&
+      isUnsized &&
+      ["utf8", "utf16", "utf32"].includes(segment.type)
+    ) {
+      return Array.from(value.value, () =>
+        Type.bitstringSegment(placeholder, {type: segment.type}),
+      );
+    }
+
+    if (
+      (value.type === "string" || value.type === "bitstring") &&
+      isUnsized &&
+      (segment.type === "binary" || segment.type === "bitstring")
+    ) {
+      const bitCount = Bitstring.calculateBitCount(
+        Bitstring.fromSegments([segment]),
+      );
+
+      return [
+        Type.bitstringSegment(placeholder, {
+          type: "bitstring",
+          size: Type.integer(bitCount),
+        }),
+      ];
+    }
+
+    if (segment.type === "float") {
+      return [
+        {
+          ...segment,
+          value: placeholder,
+          type: "integer",
+          size: isUnsized ? Type.integer(64) : segment.size,
+        },
+      ];
+    }
+
+    return [{...segment, value: placeholder}];
+  }
+
   // What the message of an UndefinedFunctionError adds for the given function,
   // or null for a function that gets no hint.
   static #undefinedFunctionHint(functionName, arity) {
@@ -3564,13 +3667,25 @@ export default class Interpreter {
         restSegment,
       ]);
 
+      const skipPattern = Interpreter.#bitstringGeneratorSkipPattern(
+        qualifier.match.segments,
+        restSegment,
+      );
+
       let remaining = source;
 
       while (true) {
         const contextClone = Interpreter.cloneContext(context);
 
         if (!Interpreter.isMatched(prefixPattern, remaining, contextClone)) {
-          break;
+          const skipContext = Interpreter.cloneContext(context);
+
+          if (!Interpreter.isMatched(skipPattern, remaining, skipContext)) {
+            break;
+          }
+
+          remaining = skipContext.vars.__matched__["$rest"];
+          continue;
         }
 
         remaining = contextClone.vars.__matched__["$rest"];
@@ -3662,13 +3777,25 @@ export default class Interpreter {
         restSegment,
       ]);
 
+      const skipPattern = Interpreter.#bitstringGeneratorSkipPattern(
+        qualifier.match.segments,
+        restSegment,
+      );
+
       let remaining = source;
 
       while (true) {
         const contextClone = Interpreter.cloneContext(context);
 
         if (!Interpreter.isMatched(prefixPattern, remaining, contextClone)) {
-          break;
+          const skipContext = Interpreter.cloneContext(context);
+
+          if (!Interpreter.isMatched(skipPattern, remaining, skipContext)) {
+            break;
+          }
+
+          remaining = skipContext.vars.__matched__["$rest"];
+          continue;
         }
 
         remaining = contextClone.vars.__matched__["$rest"];

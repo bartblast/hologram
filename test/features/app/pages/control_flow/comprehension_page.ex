@@ -24,7 +24,7 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
       <button $click="bitstring_generator_with_leftover_bits"> Bitstring generator with leftover bits </button>
       <button $click="bitstring_generator_with_matching_source"> Bitstring generator with matching source </button>
       <button $click="bitstring_generator_with_multi_segment_pattern"> Bitstring generator with multi-segment pattern </button>
-      <button $click="bitstring_generator_with_prefix_mismatch"> Bitstring generator with prefix mismatch </button>
+      <button $click="bitstring_generator_with_non_matching_element"> Bitstring generator with non-matching element </button>
       <button $click="binding_filter"> Binding filter </button>
       <button $click="dependent_generator"> Dependent generator </button>
       <button $click="generator_after_binding_filter"> Generator after binding filter </button>
@@ -39,6 +39,7 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
       <button $click="reducer_with_empty_generator"> Reducer with empty generator </button>
       <button $click="reducer_with_guard_dispatch"> Reducer with guard dispatch </button>
       <button $click="reducer_with_multiple_generators"> Reducer with multiple generators </button>
+      <button $click="reducer_with_non_matching_bitstring_element"> Reducer with non-matching bitstring element </button>
       <button $click="reducer_with_outer_scope_access"> Reducer with outer scope access </button>
       <button $click="reducer_with_selective_filter"> Reducer with selective filter </button>
       <button $click="reducer_with_single_generator"> Reducer with single generator </button>
@@ -87,8 +88,8 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
     put_state(component, :result, result)
   end
 
-  def action(:bitstring_generator_with_prefix_mismatch, _params, component) do
-    result = for <<1::8, (x::8 <- <<1, 2, 3, 4>>)>>, do: x
+  def action(:bitstring_generator_with_non_matching_element, _params, component) do
+    result = for <<1::8, (y::8 <- <<1, 5, 2, 6, 1, 7>>)>>, do: y
 
     put_state(component, :result, result)
   end
@@ -197,6 +198,15 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
     result =
       for x <- [1, 2], y <- [10, 20], reduce: 0 do
         acc -> acc + x * y
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:reducer_with_non_matching_bitstring_element, _params, component) do
+    result =
+      for <<1::8, (y::8 <- <<1, 5, 2, 6, 1, 7>>)>>, reduce: [] do
+        acc -> [y | acc]
       end
 
     put_state(component, :result, result)
