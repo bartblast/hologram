@@ -3178,6 +3178,7 @@ export default class Interpreter {
 
       if (
         segment.type === "float" &&
+        chunkBitCount !== 0 &&
         chunkBitCount !== 16 &&
         chunkBitCount !== 32 &&
         chunkBitCount !== 64
@@ -3192,23 +3193,49 @@ export default class Interpreter {
 
       const chunk = Bitstring.takeChunk(right, chunkOffset, chunkBitCount);
 
-      if (segment.value.type === "variable_pattern") {
-        const decodedChunk = Bitstring.decodeSegmentChunk(segment, chunk);
+      // A float segment matches only bits that decode to a float, whatever
+      // its value is: NaN and infinity bits never match, as on the BEAM.
+      let decodedFloat = null;
 
-        // A variable bound earlier in the pattern fails to match a different value.
-        if (
-          Interpreter.matchOperator(
-            decodedChunk,
-            segment.value,
-            context,
-            raiseMatchError,
-          ) === false
-        ) {
-          return false;
+      if (segmentType === "float") {
+        decodedFloat = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        if (decodedFloat === null) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
+      }
+
+      if (segment.value.type === "variable_pattern") {
+        const decodedChunk =
+          decodedFloat ?? Bitstring.decodeSegmentChunk(segment, chunk);
+
+        // A variable already bound in this pattern fails the match when the
+        // chunk gives it a different value.
+        const result = Interpreter.matchOperator(
+          decodedChunk,
+          segment.value,
+          context,
+          raiseMatchError,
+        );
+
+        if (result === false) {
+          return $.#handleMatchFail(right, raiseMatchError);
         }
       } else if (segment.value.type === "match_placeholder") {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns
+      } else if (segmentType === "float") {
+        // The BEAM decodes the chunk and compares the float with =:=, so a
+        // literal that doesn't fit the segment's size never matches, and -0.0
+        // doesn't match 0.0. The compiler turns integer literals into floats,
+        // so an integer here is a pinned one, which never matches a float.
+        if (segment.value.type !== "float") {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
+
+        if (!Object.is(decodedFloat.value, segment.value.value)) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
       } else {
         const segmentBitstring = Bitstring.fromSegments([segment]);
 

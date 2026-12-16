@@ -894,7 +894,9 @@ export default class Bitstring {
 
     let result;
 
-    if (byteCount === 8) {
+    if (byteCount === 0) {
+      return Type.float(0.0);
+    } else if (byteCount === 8) {
       // 64-bit float
       const buffer = new ArrayBuffer(8);
       const view = new Uint8Array(buffer);
@@ -909,6 +911,12 @@ export default class Bitstring {
     } else {
       // 16-bit float - needs manual conversion as JavaScript doesn't natively support Float16
       result = $.#decodeFloat16(bytes, isLittleEndian);
+    }
+
+    // The BEAM has no NaN or infinity floats, so bits that encode one
+    // don't decode to a float.
+    if (!Number.isFinite(result)) {
+      return null;
     }
 
     return Type.float(result);
@@ -1214,6 +1222,10 @@ export default class Bitstring {
 
       // Denormalized number
       return sign * Math.pow(2, -14) * (fraction / 1024);
+    }
+
+    if (exponent === 31) {
+      return fraction === 0 ? sign * Infinity : NaN;
     }
 
     // Normalized number
