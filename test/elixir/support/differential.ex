@@ -509,6 +509,9 @@ defmodule Hologram.Test.Differential do
     if MapSet.member?(exported, {name, arity}), do: [{name, arity} | acc], else: acc
   end
 
+  # A literal is data, so a {module, name, arity} tuple in it refers to nothing.
+  defp collect_local_refs({:literal, _term}, _module, _targets, acc), do: acc
+
   defp collect_local_refs(term, module, targets, acc) when is_tuple(term),
     do: collect_local_refs(Tuple.to_list(term), module, targets, acc)
 

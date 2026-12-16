@@ -238,6 +238,24 @@ defmodule Hologram.Test.DifferentialTest do
     assert kept.exports == MapSet.new([{:k, 1}, {:q, 1}])
   end
 
+  test "compilable/2 keeps a function holding a literal that looks like a skipped function" do
+    module = :differential_test_handcrafted
+
+    beam_file = %BeamFile{
+      module: module,
+      exports: MapSet.new([{:f, 1}, {:r, 1}]),
+      functions: [
+        handcrafted_function(:f, [:made_up, :return]),
+        handcrafted_function(:r, [{:move, {:literal, {module, :f, 1}}, {:x, 0}}, :return])
+      ]
+    }
+
+    {kept, skipped} = compilable(beam_file, [Instructions.Calls, Instructions.Moves])
+
+    assert Map.keys(skipped) == [{:f, 1}]
+    assert Enum.map(kept.functions, & &1.name) == [:r]
+  end
+
   test "compilable/2 skips C functions and keeps their callers" do
     {:lists, binary, _file} = :code.get_object_code(:lists)
 
