@@ -2832,6 +2832,13 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.atom(randomStr));
     });
 
+    it("keeps a leading byte order mark", () => {
+      const binary = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 0x61]);
+      const result = binary_to_atom(binary, encoding);
+
+      assert.deepStrictEqual(result, Type.atom("\uFEFFa"));
+    });
+
     it("raises ArgumentError if the first argument is a non-binary bitstring", () => {
       assertBoxedError(
         () => binary_to_atom(Type.bitstring([1, 0, 1]), encoding),
@@ -3701,6 +3708,15 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.atom("test"));
+      });
+
+      it("keeps a leading byte order mark in a UTF-8 atom", async () => {
+        // SMALL_ATOM_UTF8_EXT (tag 119) with the name <<0xEF, 0xBB, 0xBF, "a">>
+        const binary = Bitstring.fromBytes([131, 119, 4, 0xef, 0xbb, 0xbf, 97]);
+
+        const result = await binary_to_term(binary);
+
+        assertBoxedStrictEqual(result, Type.atom("\uFEFFa"));
       });
 
       it("decodes atom (ATOM_EXT)", async () => {

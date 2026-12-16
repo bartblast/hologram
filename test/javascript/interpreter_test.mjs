@@ -7758,6 +7758,15 @@ describe("Interpreter", () => {
 
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
         });
+
+        it("lone byte order mark read as text", () => {
+          const left = Bitstring.fromBytes([0xef, 0xbb, 0xbf]);
+          Bitstring.toText(left);
+
+          const right = Type.bitstring("");
+
+          assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+        });
       });
 
       describe("not equal - different content", () => {
@@ -7795,6 +7804,15 @@ describe("Interpreter", () => {
 
           const right = Bitstring.fromBytes([0xfe]);
           Bitstring.maybeSetTextFromBytes(right);
+
+          assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+        });
+
+        it("leading byte order mark read as text", () => {
+          const left = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 0x61]);
+          Bitstring.toText(left);
+
+          const right = Type.bitstring("a");
 
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
         });
