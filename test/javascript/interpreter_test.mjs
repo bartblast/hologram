@@ -7552,6 +7552,128 @@ describe("Interpreter", () => {
     assert.equal(result, "MyError");
   });
 
+  describe("getNativeRecordField()", () => {
+    const getNativeRecordField = Interpreter.getNativeRecordField;
+
+    const unexported = nativeRecordFixture(undefined, {isExported: false});
+    const tuple = Type.tuple([Type.atom("point"), Type.integer(1)]);
+
+    describe("local", () => {
+      it("record with the name", () => {
+        const result = getNativeRecordField(
+          unexported,
+          null,
+          "point",
+          "y",
+          true,
+        );
+
+        assertBoxedStrictEqual(result, Type.integer(2));
+      });
+
+      it("record of another module with the name", () => {
+        const record = nativeRecordFixture(undefined, {
+          module: "other",
+          isExported: false,
+        });
+
+        const result = getNativeRecordField(record, null, "point", "x", true);
+
+        assertBoxedStrictEqual(result, Type.integer(1));
+      });
+
+      it("record with another name raises badrecord", () => {
+        assertBoxedError(
+          () => getNativeRecordField(unexported, null, "other", "x", true),
+          "ErlangError",
+          "Erlang error: {:badrecord, #nr:point{x = 1,y = 2}}",
+        );
+      });
+
+      it("record with another name returns undefined when not raising", () => {
+        assert.isUndefined(
+          getNativeRecordField(unexported, null, "other", "x", false),
+        );
+      });
+    });
+
+    describe("anonymous", () => {
+      it("any record", () => {
+        const result = getNativeRecordField(unexported, null, null, "x", true);
+        assertBoxedStrictEqual(result, Type.integer(1));
+      });
+
+      it("non-record raises badrecord", () => {
+        assertBoxedError(
+          () => getNativeRecordField(tuple, null, null, "x", true),
+          "ErlangError",
+          "Erlang error: {:badrecord, {:point, 1}}",
+        );
+      });
+
+      it("non-record returns undefined when not raising", () => {
+        assert.isUndefined(getNativeRecordField(tuple, null, null, "x", false));
+      });
+    });
+
+    describe("external", () => {
+      it("exported record with the module and name", () => {
+        const result = getNativeRecordField(
+          nativeRecordFixture(),
+          "nr",
+          "point",
+          "x",
+          true,
+        );
+
+        assertBoxedStrictEqual(result, Type.integer(1));
+      });
+
+      it("unexported record raises badrecord", () => {
+        assertBoxedError(
+          () => getNativeRecordField(unexported, "nr", "point", "x", true),
+          "ErlangError",
+          "Erlang error: {:badrecord, #nr:point{x = 1,y = 2}}",
+        );
+      });
+
+      it("record of another module raises badrecord", () => {
+        assertBoxedError(
+          () =>
+            getNativeRecordField(
+              nativeRecordFixture(),
+              "other",
+              "point",
+              "x",
+              true,
+            ),
+          "ErlangError",
+          "Erlang error: {:badrecord, #nr:point{x = 1,y = 2}}",
+        );
+      });
+
+      it("unexported record returns undefined when not raising", () => {
+        assert.isUndefined(
+          getNativeRecordField(unexported, "nr", "point", "x", false),
+        );
+      });
+    });
+
+    it("missing field raises badfield with the record's module and name", () => {
+      assertBoxedError(
+        () => getNativeRecordField(unexported, null, null, "z", true),
+        "ErlangError",
+        "Erlang error: {:badfield, {{:nr, :point}, :z}}",
+      );
+    });
+
+    it("missing field returns undefined when not raising", () => {
+      assert.isUndefined(
+        getNativeRecordField(unexported, null, null, "z", false),
+      );
+    });
+  });
+
   describe("getStructuralComparisonTypeOrder()", () => {
     it("float", () => {
       const result = Interpreter.getStructuralComparisonTypeOrder(

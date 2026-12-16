@@ -18,6 +18,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Records do
     [
       {:test, :is_record},
       {:test, :is_record_accessible},
+      {:test, :get_record_field},
       :get_record_elements
     ]
   end
@@ -58,6 +59,30 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Records do
     {"if (!Interpreter.isNativeRecordAccessible(#{src}, #{module})) #{jump}", new_context}
   end
 
+  # Reads one field. Fail 0 (a body read) raises badrecord or badfield from the function's own
+  # frame. A fail label (a guard read) jumps on any failure. The value is read before the
+  # destination is written, since the destination may be the source register.
+  def encode({:test, :get_record_field, {:f, label}, src, id, {:atom, field}, dst}, context) do
+    {src, src_context} = Context.operand(context, src)
+    {dst, dst_context} = Context.operand(src_context, dst)
+    {module, name} = record_id(id)
+    args = "#{src}, #{module}, #{name}, #{string(field)}"
+
+    case label do
+      0 ->
+        {[
+           Context.location_js(context),
+           "#{dst} = Interpreter.getNativeRecordField(#{args}, true);"
+         ], dst_context}
+
+      _label ->
+        {jump, new_context} = Context.jump(dst_context, label)
+
+        {"{\nconst v = Interpreter.getNativeRecordField(#{args}, false);\n" <>
+           "if (v === undefined) #{jump}\n#{dst} = v;\n}", new_context}
+    end
+  end
+
   # Jumps unless the source is a record holding every field. The validator guarantees a fail
   # label. All values are read before any destination is written, since a destination may be the
   # source register.
@@ -88,6 +113,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Records do
     {["{\n", "if (!Type.isNativeRecord(#{src})) #{check_jump}\n", reads, writes, "}"],
      new_context}
   end
+
+  # The module and name args of a field read: an external id checks both, a local one only the
+  # name, the anonymous one neither.
+  defp record_id({:literal, {module, name}}), do: {string(module), string(name)}
+  defp record_id({:atom, :_}), do: {"null", "null"}
+  defp record_id({:atom, name}), do: {"null", string(name)}
 
   defp string(atom) do
     atom

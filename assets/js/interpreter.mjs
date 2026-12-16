@@ -1020,6 +1020,45 @@ export default class Interpreter {
     return Interpreter.inspect(structModule);
   }
 
+  // Returns the value of the field (a JS string) in the native record, as a get_record_field
+  // instruction reads it. A null name accepts any record (an anonymous read). A null module checks
+  // only the name (a local read). A given module also checks the module and that the record is
+  // exported (an external read). On failure it raises {badrecord, Record} or
+  // {badfield, {{M, N}, F}} when raise is true, else returns undefined.
+  // Deps: [:erlang.error/1]
+  static getNativeRecordField(record, module, name, fieldName, raise) {
+    if (
+      !Type.isNativeRecord(record) ||
+      (name !== null &&
+        Type.atomToString(Type.nativeRecordName(record)) !== name) ||
+      (module !== null &&
+        (Type.atomToString(Type.nativeRecordModule(record)) !== module ||
+          !Type.nativeRecordIsExported(record)))
+    ) {
+      if (!raise) return undefined;
+
+      Erlang["error/1"](Type.tuple([Type.atom("badrecord"), record]));
+    }
+
+    const value = Type.nativeRecordGet(record, fieldName);
+
+    if (value === undefined && raise) {
+      const recordId = Type.tuple([
+        Type.nativeRecordModule(record),
+        Type.nativeRecordName(record),
+      ]);
+
+      Erlang["error/1"](
+        Type.tuple([
+          Type.atom("badfield"),
+          Type.tuple([recordId, Type.atom(fieldName)]),
+        ]),
+      );
+    }
+
+    return value;
+  }
+
   // See type ordering spec: https://hexdocs.pm/elixir/main/Kernel.html#module-term-ordering
   static getStructuralComparisonTypeOrder(term) {
     switch (Type.typeOf(term)) {
