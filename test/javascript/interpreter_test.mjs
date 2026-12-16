@@ -8768,6 +8768,58 @@ describe("Interpreter", () => {
         });
       });
 
+      const repeatedVarPattern = Type.tuple([
+        Type.variablePattern("x"),
+        Type.bitstringPattern([
+          Type.bitstringSegment(Type.variablePattern("x"), {type: "float"}),
+        ]),
+      ]);
+
+      const buildRepeatedVarTerm = (first, second) =>
+        Type.tuple([
+          Type.float(first),
+          Type.bitstring([
+            Type.bitstringSegment(Type.float(second), {type: "float"}),
+          ]),
+        ]);
+
+      // {x, <<x::float>>}, matched against {1.0, <<1.0::float>>} without raising
+      it("variable repeated in a segment, same value", () => {
+        const term = buildRepeatedVarTerm(1.0, 1.0);
+        const result = Interpreter.matchOperator(
+          term,
+          repeatedVarPattern,
+          context,
+          false,
+        );
+
+        assertBoxedStrictEqual(result, term);
+      });
+
+      // {x, <<x::float>>}, matched against {1.0, <<2.0::float>>} without raising
+      it("variable repeated in a segment, different value", () => {
+        const result = Interpreter.matchOperator(
+          buildRepeatedVarTerm(1.0, 2.0),
+          repeatedVarPattern,
+          context,
+          false,
+        );
+
+        assert.isFalse(result);
+      });
+
+      // {x, <<x::float>>}, matched against {0.0, <<-0.0::float>>} without raising
+      it("variable repeated in a segment, float zeros of different signs", () => {
+        const result = Interpreter.matchOperator(
+          buildRepeatedVarTerm(0.0, -0.0),
+          repeatedVarPattern,
+          context,
+          false,
+        );
+
+        assert.isFalse(result);
+      });
+
       // <<3, y::integer>> = <<1, 2>>
       it("first segment in left multi-segment bitstring doesn't match", () => {
         assertBoxedError(

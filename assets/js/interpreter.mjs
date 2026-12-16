@@ -3166,12 +3166,18 @@ export default class Interpreter {
 
       if (segment.value.type === "variable_pattern") {
         const decodedChunk = Bitstring.decodeSegmentChunk(segment, chunk);
-        Interpreter.matchOperator(
-          decodedChunk,
-          segment.value,
-          context,
-          raiseMatchError,
-        );
+
+        // A variable bound earlier in the pattern fails to match a different value.
+        if (
+          Interpreter.matchOperator(
+            decodedChunk,
+            segment.value,
+            context,
+            raiseMatchError,
+          ) === false
+        ) {
+          return false;
+        }
       } else if (segment.value.type === "match_placeholder") {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns

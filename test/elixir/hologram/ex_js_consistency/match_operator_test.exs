@@ -117,6 +117,21 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
       assert y == 2
     end
 
+    # {x, <<x::float>>}, matched against {1.0, <<1.0::float>>} without raising
+    test "variable repeated in a segment, same value" do
+      assert match?({x, <<x::float>>}, wrap_term({1.0, <<1.0::float>>}))
+    end
+
+    # {x, <<x::float>>}, matched against {1.0, <<2.0::float>>} without raising
+    test "variable repeated in a segment, different value" do
+      refute match?({x, <<x::float>>}, wrap_term({1.0, <<2.0::float>>}))
+    end
+
+    # {x, <<x::float>>}, matched against {0.0, <<-0.0::float>>} without raising
+    test "variable repeated in a segment, float zeros of different signs" do
+      refute match?({x, <<x::float>>}, wrap_term({+0.0, <<-0.0::float>>}))
+    end
+
     # <<3, y::integer>> = <<1, 2>>
     test "first segment in left multi-segment bitstring doesn't match" do
       assert_error MatchError, build_match_error_msg(<<1, 2>>), fn ->
