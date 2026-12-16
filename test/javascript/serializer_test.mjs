@@ -84,6 +84,22 @@ describe("Serializer", () => {
             assert.equal(serialize(term), expected);
           });
         });
+
+        describe("negative zero", () => {
+          it("top-level", () => {
+            const term = Type.float(-0);
+            const expected = '[4,"f-0"]';
+
+            assert.equal(serialize(term), expected);
+          });
+
+          it("nested", () => {
+            const term = {a: Type.float(-0)};
+            const expected = '[4,{"a":"f-0"}]';
+
+            assert.equal(serialize(term), expected);
+          });
+        });
       });
 
       describe("function", () => {
