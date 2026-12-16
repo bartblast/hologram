@@ -1,6 +1,7 @@
 defmodule HologramFeatureTests.RoutingTest do
   use HologramFeatureTests.TestCase, async: true
 
+  alias HologramFeatureTests.Routing.FloatParamPage
   alias HologramFeatureTests.Routing.ParamFallbackPage
   alias HologramFeatureTests.Routing.ParamFallbackStaticPage
   alias HologramFeatureTests.Routing.QueryParamsLinksPage
@@ -24,6 +25,15 @@ defmodule HologramFeatureTests.RoutingTest do
     |> assert_text("Route With Params Page")
     |> assert_text(css("#page_module"), inspect(RouteWithParamsPage))
     |> assert_text(css("#page_params"), expected)
+  end
+
+  # The client builds the URL of the page it navigates to, and JavaScript prints -0 as "0".
+  feature "float param, negative zero", %{session: session} do
+    session
+    |> visit(FloatParamPage, amount: 1.5)
+    |> assert_text(css("#page_params"), inspect(%{amount: 1.5}))
+    |> click(button("Put page with negative zero"))
+    |> assert_text(css("#page_params"), inspect(%{amount: -0.0}))
   end
 
   # Use hardcoded path with percent-encoded params to test server-side decoding.

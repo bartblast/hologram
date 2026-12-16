@@ -1256,7 +1256,7 @@ defmodule Hologram.Compiler.EncoderTest do
 
       expected =
         normalize_newlines("""
-        Erlang_["my_fun/2"](Type.integer(1n), ((context) => {
+        Erlang_Nil["my_fun/2"](Type.integer(1n), ((context) => {
         Interpreter.matchOperator(Type.integer(2n), Type.variablePattern("x"), context);
         Interpreter.updateVarsToMatchedValues(context);
         return Erlang["+/2"](context.vars.x, Type.integer(3n));
@@ -2125,6 +2125,30 @@ defmodule Hologram.Compiler.EncoderTest do
       ]
     end
 
+    test "escapes a backslash in the module name", %{clauses: clauses} do
+      result =
+        encode_elixir_function(~S"Aaa\Bbb", :fun_2, 1, :private, clauses, %Context{
+          module: Aaa.Bbb
+        })
+
+      assert String.starts_with?(
+               result,
+               ~S'Interpreter.defineElixirFunction("Aaa\\Bbb", "fun_2", 1, "private", '
+             )
+    end
+
+    test "escapes a quote in the module name", %{clauses: clauses} do
+      result =
+        encode_elixir_function(~S'Aaa"Bbb', :fun_2, 1, :private, clauses, %Context{
+          module: Aaa.Bbb
+        })
+
+      assert String.starts_with?(
+               result,
+               ~S'Interpreter.defineElixirFunction("Aaa\"Bbb", "fun_2", 1, "private", '
+             )
+    end
+
     test "sync", %{clauses: clauses} do
       context = %Context{module: Aaa.Bbb}
 
@@ -2574,6 +2598,15 @@ defmodule Hologram.Compiler.EncoderTest do
                ~s/ERTS.registerModuleMetadata({"Aaa.Bbb": {file: "x.ex"}});/
     end
 
+    test "escapes the module name" do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      module_metadata = %{:"Elixir.Aaa\"Bbb\\Ccc" => %{app: nil, file: "x.ex"}}
+
+      assert encode_module_metadata_registration([:"Elixir.Aaa\"Bbb\\Ccc"], module_metadata) ==
+               ~S'ERTS.registerModuleMetadata({"Aaa\"Bbb\\Ccc": {file: "x.ex"}});'
+    end
+
     test "registers nothing when client stacktraces are disabled, whatever the map holds" do
       Application.put_env(:hologram, :client_stacktraces, false)
 
@@ -2647,6 +2680,26 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert encode_elixir_function_versions("Aaa.Bbb", :fun_1, 1, :public, clauses, context) ==
                {encode_elixir_function("Aaa.Bbb", :fun_1, 1, :public, clauses, context), nil}
+    end
+
+    test "escapes the module name in the copy", %{clauses: clauses} do
+      copy_context = %Context{
+        module: Aaa.Bbb,
+        async_copy_mfas: MapSet.new([{Aaa.Bbb, :fun_1, 1}])
+      }
+
+      {_plain_js, with_copy_js} =
+        encode_elixir_function_versions(
+          ~S'Aaa"Bbb\Ccc',
+          :fun_1,
+          1,
+          :public,
+          clauses,
+          copy_context
+        )
+
+      assert with_copy_js =~
+               ~S'Interpreter.defineElixirFunctionCopy("Aaa\"Bbb\\Ccc", "fun_1", 1, "public", '
     end
   end
 
@@ -2731,6 +2784,33 @@ defmodule Hologram.Compiler.EncoderTest do
       assert result ==
                ~s/Interpreter.defineFunctionClauseHeads("Aaa.Bbb", "my_fun", 1, "public", [{params: (context) => [Type.variablePattern("x")], guards: []}]);/
     end
+
+    test "escapes the module name" do
+      Application.put_env(:hologram, :client_stacktraces, false)
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+
+      # (x) do
+      #  :expr_1
+      clause = %IR.FunctionClause{
+        params: [%IR.Variable{name: :x}],
+        guards: [],
+        body: %IR.Block{expressions: [%IR.AtomType{value: :expr_1}]},
+        blame: %{params: ["x"], guards: []}
+      }
+
+      result =
+        encode_elixir_function_clause_heads(
+          ~S'Aaa"Bbb\Ccc',
+          :my_fun,
+          1,
+          :public,
+          [clause],
+          %Context{module: Aaa.Bbb}
+        )
+
+      assert result ==
+               ~S'Interpreter.defineFunctionClauseHeads("Aaa\"Bbb\\Ccc", "my_fun", 1, "public", [{params: (context) => [Type.variablePattern("x")], guards: []}]);'
+    end
   end
 
   describe "encode_async_erlang_function/4" do
@@ -2801,6 +2881,13 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert result ==
                ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "not_implemented", 2);/
+    end
+
+    test "escapes the module name" do
+      result = encode_erlang_function(:"aaa\"bbb\\ccc", :not_implemented, 2, @erlang_js_dir)
+
+      assert result ==
+               ~S'Interpreter.defineNotImplementedErlangFunction("aaa\"bbb\\ccc", "not_implemented", 2);'
     end
   end
 
@@ -6230,6 +6317,59 @@ defmodule Hologram.Compiler.EncoderTest do
 
     test "multiple-segment Erlang module alias" do
       assert encode_as_class_name(:aaa_bbb) == "Erlang_Aaa_Bbb"
+    end
+
+    test "Erlang module alias with a segment starting with a digit" do
+      assert encode_as_class_name(:aaa1_2bb) == "Erlang_Aaa1_2bb"
+    end
+
+    test "name with a char that isn't valid in a JS identifier" do
+      assert encode_as_class_name(:"my-mod") == "Erlang$my$2d$mod"
+    end
+
+    test "Erlang names with an underscore and with a dot" do
+      assert encode_as_class_name(:a_b) == "Erlang_A_B"
+      assert encode_as_class_name(:"a.b") == "Erlang$a$2e$b"
+    end
+
+    test "Elixir names with an underscore and with a dot" do
+      assert encode_as_class_name(Aaa.Bbb_Ccc) == "Elixir$Aaa$2e$Bbb_Ccc"
+      assert encode_as_class_name(Aaa.Bbb.Ccc) == "Elixir_Aaa_Bbb_Ccc"
+    end
+
+    test "Erlang name with an uppercase letter" do
+      assert encode_as_class_name(:Aaa) == "Erlang$Aaa"
+    end
+
+    test "Erlang names with an empty segment between underscores" do
+      assert encode_as_class_name(:a__b) == "Erlang$a__b"
+      assert encode_as_class_name(:_a) == "Erlang$_a"
+      assert encode_as_class_name(:a_) == "Erlang$a_"
+    end
+
+    test "Erlang name shaped like an Elixir name" do
+      assert encode_as_class_name(:Elixir_Aaa) == "Erlang$Elixir_Aaa"
+    end
+
+    test "Elixir name with a lowercase segment" do
+      assert encode_as_class_name(:"Elixir.aaa") == "Elixir$aaa"
+    end
+
+    test "non-ASCII names" do
+      assert encode_as_class_name(:ßx) == "Erlang$$df$x"
+      assert encode_as_class_name(:"ǆx") == "Erlang$$1c6$x"
+    end
+
+    test "name with a code point outside the Basic Multilingual Plane" do
+      assert encode_as_class_name(:"a😀") == "Erlang$a$1f600$"
+    end
+
+    test "name with a trailing newline" do
+      assert encode_as_class_name(:"aaa\n") == "Erlang$aaa$a$"
+    end
+
+    test "empty name" do
+      assert encode_as_class_name(:"") == "Erlang$"
     end
   end
 

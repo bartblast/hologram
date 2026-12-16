@@ -1271,6 +1271,21 @@ describe("Bitstring", () => {
       });
     });
 
+    describe("utf8 segment type", () => {
+      it("decodes a byte order mark taken after a byte", () => {
+        const bitstring = Bitstring.fromBytes([0x61, 0xef, 0xbb, 0xbf]);
+        const chunk = Bitstring.takeChunk(bitstring, 8, 24);
+
+        const segment = Type.bitstringSegment(Type.variablePattern("value"), {
+          type: "utf8",
+        });
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(65279));
+      });
+    });
+
     it("raises error if the used type modifier is not yet implemented in Hologram", () => {
       const chunk = Bitstring.fromBytes([0, 97]);
 
@@ -1401,24 +1416,24 @@ describe("Bitstring", () => {
       const bitstring = Type.bitstring("\uFEFFA");
       const result = Bitstring.encodeMapKey(bitstring);
 
-      assert.equal(result, "b0efbbbf41");
+      assert.equal(result, "s2:\uFEFFA");
     });
 
+    // The text taken from the bytes keeps the mark, which is data in a binary.
     it("string starting with a byte order mark, built from bytes", () => {
       const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 0x41]);
       const result = Bitstring.encodeMapKey(bitstring);
 
-      assert.equal(result, "b0efbbbf41");
+      assert.equal(result, "s2:\uFEFFA");
     });
 
-    // The text keeps its mark, which the bytes would lose if the text were taken from them again
-    // for the surrogate.
+    // The text is taken from the bytes again for the surrogate and keeps the mark.
     it("string starting with a byte order mark and holding a lone surrogate", () => {
       const bitstring = Type.bitstring("\uFEFF\uD800z");
       const result = Bitstring.encodeMapKey(bitstring);
 
-      assert.equal(result, "b0efbbbfefbfbd7a");
-      assert.equal(bitstring.text, "\uFEFF\uD800z");
+      assert.equal(result, "s3:\uFEFF\uFFFDz");
+      assert.equal(bitstring.text, "\uFEFF\uFFFDz");
     });
   });
 
@@ -6319,6 +6334,20 @@ describe("Bitstring", () => {
       Bitstring.maybeSetTextFromBytes(bitstring);
       assert.isFalse(bitstring.text);
     });
+
+    it("keeps a leading byte order mark", () => {
+      const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 0x61]);
+
+      Bitstring.maybeSetTextFromBytes(bitstring);
+      assert.equal(bitstring.text, "\uFEFFa");
+    });
+
+    it("keeps a lone byte order mark", () => {
+      const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf]);
+
+      Bitstring.maybeSetTextFromBytes(bitstring);
+      assert.equal(bitstring.text, "\uFEFF");
+    });
   });
 
   describe("resolveSegmentSize()", () => {
@@ -6491,24 +6520,24 @@ describe("Bitstring", () => {
       const bitstring = Type.bitstring("\uFEFFA");
       const result = Bitstring.serialize(bitstring);
 
-      assert.equal(result, "b0efbbbf41");
+      assert.equal(result, "s\uFEFFA");
     });
 
+    // The text taken from the bytes keeps the mark, which is data in a binary.
     it("string starting with a byte order mark, built from bytes", () => {
       const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 0x41]);
       const result = Bitstring.serialize(bitstring);
 
-      assert.equal(result, "b0efbbbf41");
+      assert.equal(result, "s\uFEFFA");
     });
 
-    // The text keeps its mark, which the bytes would lose if the text were taken from them again
-    // for the surrogate.
+    // The text is taken from the bytes again for the surrogate and keeps the mark.
     it("string starting with a byte order mark and holding a lone surrogate", () => {
       const bitstring = Type.bitstring("\uFEFF\uD800z");
       const result = Bitstring.serialize(bitstring);
 
-      assert.equal(result, "b0efbbbfefbfbd7a");
-      assert.equal(bitstring.text, "\uFEFF\uD800z");
+      assert.equal(result, "s\uFEFF\uFFFDz");
+      assert.equal(bitstring.text, "\uFEFF\uFFFDz");
     });
   });
 

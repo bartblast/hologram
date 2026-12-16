@@ -790,6 +790,20 @@ function defineElixirHologramRouterHelpersModule() {
           opts,
         ).data[1];
 
+        // Mirrors the default?/2 clause for zeros: -0.0 is the default only
+        // when the default is -0.0 too.
+        if (
+          Type.isNumber(value) &&
+          Type.isNumber(default_) &&
+          Number(value.value) === 0 &&
+          Number(default_.value) === 0
+        ) {
+          const isNegativeZero = (term) =>
+            Type.isFloat(term) && Object.is(term.value, -0);
+
+          return isNegativeZero(value) === isNegativeZero(default_);
+        }
+
         return (
           Interpreter.isEqual(value, default_) ||
           ((Type.isBinary(default_) ||
