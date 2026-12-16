@@ -3274,7 +3274,7 @@ describe("Erlang", () => {
       );
     });
 
-    it("positive float too big for a float", () => {
+    it("positive text above the max float", () => {
       const input = Type.bitstring("1.0e400");
 
       assertBoxedError(
@@ -3284,7 +3284,7 @@ describe("Erlang", () => {
       );
     });
 
-    it("negative float too big for a float", () => {
+    it("negative text above the max float", () => {
       const input = Type.bitstring("-1.0e400");
 
       assertBoxedError(
@@ -3304,7 +3304,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Boundary check: the closest text below the overflow point rounds to the max float.
+    // Boundary check, passes without the overflow fix: the text just below overflow gives the max float.
     it("float that rounds to the max float", () => {
       const input = Type.bitstring("1.7976931348623158e308");
       const result = binary_to_float(input);
@@ -10365,7 +10365,7 @@ describe("Erlang", () => {
       );
     });
 
-    it("positive float too big for a float", () => {
+    it("positive text above the max float", () => {
       const input = Type.charlist("1.0e400");
 
       assertBoxedError(
@@ -10375,7 +10375,7 @@ describe("Erlang", () => {
       );
     });
 
-    it("negative float too big for a float", () => {
+    it("negative text above the max float", () => {
       const input = Type.charlist("-1.0e400");
 
       assertBoxedError(
@@ -10395,7 +10395,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Boundary check: the closest text below the overflow point rounds to the max float.
+    // Boundary check, passes without the overflow fix: the text just below overflow gives the max float.
     it("float that rounds to the max float", () => {
       const input = Type.charlist("1.7976931348623158e308");
       const result = list_to_float(input);

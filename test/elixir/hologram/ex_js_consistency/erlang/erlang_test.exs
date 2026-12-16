@@ -2600,13 +2600,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_float, ["0x1.fp2"]}
     end
 
-    test "positive float too big for a float" do
+    test "positive text above the max float" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a textual representation of a float"),
                    {:erlang, :binary_to_float, ["1.0e400"]}
     end
 
-    test "negative float too big for a float" do
+    test "negative text above the max float" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a textual representation of a float"),
                    {:erlang, :binary_to_float, ["-1.0e400"]}
@@ -2618,7 +2618,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_float, ["1.7976931348623159e308"]}
     end
 
-    # Boundary check: the closest text below the overflow point rounds to the max float.
+    # Boundary check, passes without the overflow fix: the text just below overflow gives the max float.
     test "float that rounds to the max float" do
       assert :erlang.binary_to_float("1.7976931348623158e308") == 1.797_693_134_862_315_7e308
     end
@@ -6684,13 +6684,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :list_to_float, [[48, 120, 49, 46, 102, 112, 50]]}
     end
 
-    test "positive float too big for a float" do
+    test "positive text above the max float" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a textual representation of a float"),
                    {:erlang, :list_to_float, [~c"1.0e400"]}
     end
 
-    test "negative float too big for a float" do
+    test "negative text above the max float" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a textual representation of a float"),
                    {:erlang, :list_to_float, [~c"-1.0e400"]}
@@ -6702,7 +6702,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :list_to_float, [~c"1.7976931348623159e308"]}
     end
 
-    # Boundary check: the closest text below the overflow point rounds to the max float.
+    # Boundary check, passes without the overflow fix: the text just below overflow gives the max float.
     test "float that rounds to the max float" do
       assert :erlang.list_to_float(~c"1.7976931348623158e308") == 1.797_693_134_862_315_7e308
     end
