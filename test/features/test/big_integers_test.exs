@@ -92,4 +92,11 @@ defmodule HologramFeatureTests.BigIntegersTest do
 
     assert %Todo{votes: @big} = await_server_votes(@big)
   end
+
+  feature "parses a big base-16 number exactly", %{session: session} do
+    session
+    |> visit(BigIntegersPage)
+    |> click(button("Parse big hex"))
+    |> assert_text(css("#result"), "parsed_4722366482869645213695")
+  end
 end
