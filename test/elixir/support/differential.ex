@@ -670,13 +670,21 @@ defmodule Hologram.Test.Differential do
     {beam_calls, beam_results, Enum.reverse(limited)}
   end
 
+  # The worker waits for the go-ahead until its guard is up, so it never runs without one, and
+  # exits when it never gets one, like when the caller dies before the guard starts.
   defp run_beam_call(module, {name, args}) do
     parent = self()
     ref = make_ref()
 
     {pid, monitor} =
       :erlang.spawn_opt(
-        fn -> send(parent, {ref, apply_call(module, name, args)}) end,
+        fn ->
+          receive do
+            ^ref -> send(parent, {ref, apply_call(module, name, args)})
+          after
+            @beam_timeout -> :ok
+          end
+        end,
         [
           :monitor,
           max_heap_size: %{size: @beam_max_heap_words, kill: true, error_logger: false}
@@ -684,6 +692,7 @@ defmodule Hologram.Test.Differential do
       )
 
     guard = guard_worker(parent, pid)
+    send(pid, ref)
 
     try do
       await_beam_call(pid, monitor, ref)
