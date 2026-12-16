@@ -15,6 +15,645 @@ import Type from "../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 describe("Bitstring", () => {
+  describe("build()", () => {
+    const atomA = Type.atom("a");
+    const atomB = Type.atom("b");
+
+    const integer = (index, value, size, unit = 1, little = false) => [
+      "integer",
+      index,
+      unit,
+      little,
+      value,
+      size,
+    ];
+
+    const float = (index, value, size, unit = 1, little = false) => [
+      "float",
+      index,
+      unit,
+      little,
+      value,
+      size,
+    ];
+
+    const binary = (index, value, size = null, unit = 8) => [
+      "binary",
+      index,
+      unit,
+      false,
+      value,
+      size,
+    ];
+
+    const append = (value, unit = 8) => ["append", 1, unit, false, value, null];
+
+    const utf = (type, index, codePoint, little = false) => [
+      type,
+      index,
+      1,
+      little,
+      Type.integer(codePoint),
+      null,
+    ];
+
+    const assertBuilds = (segments, expected) => {
+      assertBoxedStrictEqual(Bitstring.build(segments), expected);
+    };
+
+    const assertBuildsBytes = (segments, bytes, leftoverBitCount = 0) => {
+      assertBuilds(
+        segments,
+        Bitstring.fromBytes(new Uint8Array(bytes), leftoverBitCount),
+      );
+    };
+
+    // The reason and the error_info cause the build raises with.
+    const assertBuildError = (segments, reason, cause) => {
+      let caught;
+
+      try {
+        Bitstring.build(segments);
+      } catch (error) {
+        caught = error;
+      }
+
+      assert.isDefined(caught, "expected the build to raise");
+
+      assertBoxedStrictEqual(caught.value, Type.atom(reason));
+
+      assertBoxedStrictEqual(
+        Type.mapGet(caught.stacktrace[0].errorInfo, Type.atom("cause")),
+        Type.tuple([
+          Type.integer(cause[0]),
+          Type.atom(cause[1]),
+          Type.atom(cause[2]),
+          cause[3],
+        ]),
+      );
+    };
+
+    beforeEach(() => {
+      CallStack.reset();
+    });
+
+    describe("encoding", () => {
+      it("no segments", () => {
+        assertBuilds([], Type.bitstring(""));
+      });
+
+      it("integer, big-endian", () => {
+        assertBuildsBytes(
+          [integer(1, Type.integer(0xabc), Type.integer(12))],
+          [0xab, 0xc0],
+          4,
+        );
+      });
+
+      it("integer, little-endian", () => {
+        assertBuildsBytes(
+          [integer(1, Type.integer(0xabc), Type.integer(12), 1, true)],
+          [0xbc, 0xa0],
+          4,
+        );
+      });
+
+      it("negative integer", () => {
+        assertBuildsBytes(
+          [integer(1, Type.integer(-1), Type.integer(12))],
+          [0xff, 0xf0],
+          4,
+        );
+      });
+
+      it("integer too large for its size keeps the low bits", () => {
+        assertBuildsBytes(
+          [integer(1, Type.integer(2n ** 64n + 0x102n), Type.integer(16))],
+          [0x01, 0x02],
+        );
+      });
+
+      it("integer of size 0", () => {
+        assertBuilds(
+          [integer(1, Type.integer(1), Type.integer(0))],
+          Type.bitstring(""),
+        );
+      });
+
+      it("integer with a unit", () => {
+        assertBuildsBytes(
+          [integer(1, Type.integer(1), Type.integer(2), 8)],
+          [0x00, 0x01],
+        );
+      });
+
+      it("float, 64 bits", () => {
+        assertBuildsBytes(
+          [float(1, Type.float(1.5), Type.integer(64))],
+          [0x3f, 0xf8, 0, 0, 0, 0, 0, 0],
+        );
+      });
+
+      it("float, 32 bits, little-endian", () => {
+        assertBuildsBytes(
+          [float(1, Type.float(1.5), Type.integer(32), 1, true)],
+          [0, 0, 0xc0, 0x3f],
+        );
+      });
+
+      it("float, 16 bits, little-endian", () => {
+        assertBuildsBytes(
+          [float(1, Type.float(1.5), Type.integer(16), 1, true)],
+          [0x00, 0x3e],
+        );
+      });
+
+      it("float overflowing 32 bits encodes as infinity", () => {
+        assertBuildsBytes(
+          [float(1, Type.float(1.0e300), Type.integer(32))],
+          [0x7f, 0x80, 0, 0],
+        );
+      });
+
+      it("float with a unit", () => {
+        assertBuildsBytes(
+          [float(1, Type.float(1.5), Type.integer(2), 32)],
+          [0x3f, 0xf8, 0, 0, 0, 0, 0, 0],
+        );
+      });
+
+      it("integer in a float segment", () => {
+        assertBuildsBytes(
+          [float(1, Type.integer(1), Type.integer(64))],
+          [0x3f, 0xf0, 0, 0, 0, 0, 0, 0],
+        );
+      });
+
+      it("binary taking the whole value", () => {
+        assertBuilds([binary(1, Type.bitstring("abc"))], Type.bitstring("abc"));
+      });
+
+      it("bitstring taking the whole value", () => {
+        const value = Bitstring.fromBytes(new Uint8Array([0xa0]), 3);
+
+        assertBuilds([binary(1, value, null, 1)], value);
+      });
+
+      it("binary with a size", () => {
+        assertBuildsBytes(
+          [
+            binary(
+              1,
+              Bitstring.fromBytes(new Uint8Array([1, 2, 3])),
+              Type.integer(2),
+            ),
+          ],
+          [1, 2],
+        );
+      });
+
+      it("bitstring with a size", () => {
+        assertBuildsBytes(
+          [
+            binary(
+              1,
+              Bitstring.fromBytes(new Uint8Array([1, 0xff])),
+              Type.integer(12),
+              1,
+            ),
+          ],
+          [1, 0xf0],
+          4,
+        );
+      });
+
+      it("string", () => {
+        assertBuilds(
+          [["string", 1, 8, false, Type.bitstring("abc"), null]],
+          Type.bitstring("abc"),
+        );
+      });
+
+      it("append", () => {
+        assertBuildsBytes(
+          [
+            append(Bitstring.fromBytes(new Uint8Array([0xa0]), 3), 1),
+            integer(2, Type.integer(0xff), Type.integer(8)),
+          ],
+          [0xbf, 0xe0],
+          3,
+        );
+      });
+
+      it("several segments, unaligned", () => {
+        assertBuildsBytes(
+          [
+            integer(1, Type.integer(1), Type.integer(8)),
+            integer(2, Type.integer(0xf), Type.integer(4)),
+            binary(3, Type.bitstring("a")),
+          ],
+          [0x01, 0xf6, 0x10],
+          4,
+        );
+      });
+
+      describe("utf8", () => {
+        [
+          [0, [0x00]],
+          [0x7f, [0x7f]],
+          [0x80, [0xc2, 0x80]],
+          [0x7ff, [0xdf, 0xbf]],
+          [0x800, [0xe0, 0xa0, 0x80]],
+          [0xffff, [0xef, 0xbf, 0xbf]],
+          [0x10000, [0xf0, 0x90, 0x80, 0x80]],
+          [0x10ffff, [0xf4, 0x8f, 0xbf, 0xbf]],
+        ].forEach(([codePoint, bytes]) => {
+          it(`code point 0x${codePoint.toString(16)}`, () => {
+            assertBuildsBytes([utf("utf8", 1, codePoint)], bytes);
+          });
+        });
+      });
+
+      describe("utf16", () => {
+        [
+          [0, [0x00, 0x00]],
+          [0x7f, [0x00, 0x7f]],
+          [0x80, [0x00, 0x80]],
+          [0x7ff, [0x07, 0xff]],
+          [0x800, [0x08, 0x00]],
+          [0xffff, [0xff, 0xff]],
+          [0x10000, [0xd8, 0x00, 0xdc, 0x00]],
+          [0x10437, [0xd8, 0x01, 0xdc, 0x37]],
+          [0x10ffff, [0xdb, 0xff, 0xdf, 0xff]],
+        ].forEach(([codePoint, bytes]) => {
+          it(`code point 0x${codePoint.toString(16)}`, () => {
+            assertBuildsBytes([utf("utf16", 1, codePoint)], bytes);
+          });
+        });
+
+        it("little-endian", () => {
+          assertBuildsBytes(
+            [utf("utf16", 1, 0x10437, true)],
+            [0x01, 0xd8, 0x37, 0xdc],
+          );
+        });
+      });
+
+      describe("utf32", () => {
+        [
+          [0, [0, 0, 0, 0]],
+          [0xffff, [0, 0, 0xff, 0xff]],
+          [0x10437, [0, 0x01, 0x04, 0x37]],
+          [0x10ffff, [0, 0x10, 0xff, 0xff]],
+        ].forEach(([codePoint, bytes]) => {
+          it(`code point 0x${codePoint.toString(16)}`, () => {
+            assertBuildsBytes([utf("utf32", 1, codePoint)], bytes);
+          });
+        });
+
+        it("little-endian", () => {
+          assertBuildsBytes(
+            [utf("utf32", 1, 0x10437, true)],
+            [0x37, 0x04, 0x01, 0x00],
+          );
+        });
+      });
+    });
+
+    describe("errors", () => {
+      const bits3 = Bitstring.fromBytes(new Uint8Array([0x20]), 3);
+
+      it("<<A:8, B/binary>>, A = a, B = b", () => {
+        assertBuildError(
+          [integer(1, atomA, Type.integer(8)), binary(2, atomB)],
+          "badarg",
+          [2, "binary", "type", atomB],
+        );
+      });
+
+      it("<<1, X:2/binary, 1:a>>, X = <<1>>", () => {
+        assertBuildError(
+          [
+            integer(1, Type.integer(1), Type.integer(8)),
+            binary(
+              2,
+              Bitstring.fromBytes(new Uint8Array([1])),
+              Type.integer(2),
+            ),
+            integer(3, Type.integer(1), atomA),
+          ],
+          "badarg",
+          [3, "integer", "size", atomA],
+        );
+      });
+
+      it("<<Y/binary, 1:a>>, Y = <<1:3>>", () => {
+        assertBuildError(
+          [append(bits3), integer(2, Type.integer(1), atomA)],
+          "badarg",
+          [2, "integer", "size", atomA],
+        );
+      });
+
+      it("<<a/binary, 1:a>>", () => {
+        assertBuildError(
+          [append(atomA), integer(2, Type.integer(1), atomA)],
+          "badarg",
+          [2, "integer", "size", atomA],
+        );
+      });
+
+      it("<<a:N/float>>, N = 24", () => {
+        assertBuildError([float(1, atomA, Type.integer(24))], "badarg", [
+          1,
+          "float",
+          "invalid",
+          Type.integer(24),
+        ]);
+      });
+
+      it("<<A:8, 1.0:N/float>>, A = a, N = 24", () => {
+        assertBuildError(
+          [
+            integer(1, atomA, Type.integer(8)),
+            float(2, Type.float(1.0), Type.integer(24)),
+          ],
+          "badarg",
+          [1, "integer", "type", atomA],
+        );
+      });
+
+      it("<<a:8, V/utf16>>, V = a", () => {
+        assertBuildError(
+          [
+            integer(1, atomA, Type.integer(8)),
+            ["utf16", 2, 1, false, atomA, null],
+          ],
+          "badarg",
+          [1, "integer", "type", atomA],
+        );
+      });
+
+      it("<<16#D800/utf16, a/utf8>>", () => {
+        assertBuildError(
+          [utf("utf16", 1, 0xd800), ["utf8", 2, 1, false, atomA, null]],
+          "badarg",
+          [2, "utf8", "type", atomA],
+        );
+      });
+
+      it("<<1:N/unit:8>>, N = 1 bsl 59", () => {
+        const size = Type.integer(2n ** 59n);
+
+        assertBuildError(
+          [integer(1, Type.integer(1), size, 8)],
+          "system_limit",
+          [1, "integer", "size", size],
+        );
+      });
+
+      it("too large float size", () => {
+        const size = Type.integer(2n ** 59n);
+
+        assertBuildError([float(1, Type.float(1.0), size)], "system_limit", [
+          1,
+          "float",
+          "size",
+          size,
+        ]);
+      });
+
+      it("<<B:N/binary>>, N = 1 bsl 52, the BEAM's limit with a unit above 1 on ARM", () => {
+        const size = Type.integer(2n ** 52n);
+
+        assertBuildError(
+          [binary(1, Type.bitstring("a"), size)],
+          "system_limit",
+          [1, "binary", "size", size],
+        );
+      });
+
+      it("segment over 2^32 bytes, which the BEAM tries to allocate", () => {
+        const size = Type.integer(2n ** 40n);
+
+        assertBuildError([integer(1, Type.integer(1), size)], "system_limit", [
+          1,
+          "integer",
+          "size",
+          size,
+        ]);
+      });
+
+      it("<<1:N, 1:S>>, N = 2^35 + 1, S = a: the size check of a later segment comes first", () => {
+        assertBuildError(
+          [
+            integer(1, Type.integer(1), Type.integer(2n ** 35n + 1n)),
+            integer(2, Type.integer(1), atomA),
+          ],
+          "badarg",
+          [2, "integer", "size", atomA],
+        );
+      });
+
+      it("<<1:N, 1:S>>, N = 1 bsl 59, S = a: the BEAM's limit comes first", () => {
+        const size = Type.integer(2n ** 59n);
+
+        assertBuildError(
+          [
+            integer(1, Type.integer(1), size),
+            integer(2, Type.integer(1), atomA),
+          ],
+          "system_limit",
+          [1, "integer", "size", size],
+        );
+      });
+
+      it("segment of 2^32 + 1 bytes", () => {
+        const size = Type.integer(2n ** 32n + 1n);
+
+        assertBuildError(
+          [binary(1, Type.bitstring("a"), size)],
+          "system_limit",
+          [1, "binary", "size", size],
+        );
+      });
+
+      // A short value fails after the size checks, before anything is allocated.
+      it("segment of 2^32 bytes passes the size check", () => {
+        const value = Type.bitstring("a");
+
+        assertBuildError(
+          [binary(1, value, Type.integer(2n ** 32n))],
+          "badarg",
+          [1, "binary", "short", value],
+        );
+      });
+
+      it("negative size", () => {
+        assertBuildError(
+          [integer(1, Type.integer(1), Type.integer(-1))],
+          "badarg",
+          [1, "integer", "size", Type.integer(-1)],
+        );
+      });
+
+      it("float size", () => {
+        assertBuildError(
+          [integer(1, Type.integer(1), Type.float(8.0))],
+          "badarg",
+          [1, "integer", "size", Type.float(8.0)],
+        );
+      });
+
+      it("sized binary with a non-integer size", () => {
+        assertBuildError([binary(1, Type.bitstring("a"), atomA)], "badarg", [
+          1,
+          "binary",
+          "size",
+          atomA,
+        ]);
+      });
+
+      it("integer segment with a non-integer value", () => {
+        assertBuildError(
+          [integer(1, Type.float(1.0), Type.integer(8))],
+          "badarg",
+          [1, "integer", "type", Type.float(1.0)],
+        );
+      });
+
+      it("float segment with a non-number value", () => {
+        assertBuildError([float(1, atomA, Type.integer(64))], "badarg", [
+          1,
+          "float",
+          "type",
+          atomA,
+        ]);
+      });
+
+      it("float segment with an integer too large for a double", () => {
+        const value = Type.integer(2n ** 1100n);
+
+        assertBuildError([float(1, value, Type.integer(64))], "badarg", [
+          1,
+          "float",
+          "no_float",
+          value,
+        ]);
+      });
+
+      it("float invalid comes before the value's type", () => {
+        assertBuildError([float(1, atomA, Type.integer(8))], "badarg", [
+          1,
+          "float",
+          "invalid",
+          Type.integer(8),
+        ]);
+      });
+
+      it("whole binary with a non-bitstring value", () => {
+        assertBuildError([binary(1, atomA)], "badarg", [
+          1,
+          "binary",
+          "type",
+          atomA,
+        ]);
+      });
+
+      it("whole binary type comes before an earlier segment's value type", () => {
+        assertBuildError(
+          [integer(1, atomA, Type.integer(8)), binary(2, atomB)],
+          "badarg",
+          [2, "binary", "type", atomB],
+        );
+      });
+
+      it("whole binary with bits not a multiple of the unit", () => {
+        assertBuildError([binary(1, bits3)], "badarg", [
+          1,
+          "binary",
+          "unit",
+          bits3,
+        ]);
+      });
+
+      it("sized binary with a non-bitstring value", () => {
+        assertBuildError([binary(1, atomA, Type.integer(1))], "badarg", [
+          1,
+          "binary",
+          "type",
+          atomA,
+        ]);
+      });
+
+      it("sized binary shorter than its size", () => {
+        const value = Bitstring.fromBytes(new Uint8Array([1, 2]));
+
+        assertBuildError([binary(1, value, Type.integer(3))], "badarg", [
+          1,
+          "binary",
+          "short",
+          value,
+        ]);
+      });
+
+      it("append with a non-bitstring value", () => {
+        assertBuildError(
+          [append(atomA), integer(2, Type.integer(1), Type.integer(8))],
+          "badarg",
+          [1, "binary", "type", atomA],
+        );
+      });
+
+      it("append with bits not a multiple of the unit", () => {
+        assertBuildError(
+          [append(bits3), integer(2, Type.integer(1), Type.integer(8))],
+          "badarg",
+          [1, "binary", "unit", bits3],
+        );
+      });
+
+      it("append comes after a later segment's utf8 code point", () => {
+        assertBuildError(
+          [append(bits3), ["utf8", 2, 1, false, atomA, null]],
+          "badarg",
+          [2, "utf8", "type", atomA],
+        );
+      });
+
+      it("append comes before a later segment's value type", () => {
+        assertBuildError(
+          [append(bits3), integer(2, atomA, Type.integer(8))],
+          "badarg",
+          [1, "binary", "unit", bits3],
+        );
+      });
+
+      ["utf8", "utf16", "utf32"].forEach((type) => {
+        describe(`${type} with an invalid code point`, () => {
+          [-1, 0xd800, 0xdfff, 0x110000].forEach((codePoint) => {
+            it(`${codePoint}`, () => {
+              assertBuildError([utf(type, 1, codePoint)], "badarg", [
+                1,
+                type,
+                "type",
+                Type.integer(codePoint),
+              ]);
+            });
+          });
+
+          it("non-integer", () => {
+            assertBuildError(
+              [[type, 1, 1, false, Type.float(65.0), null]],
+              "badarg",
+              [1, type, "type", Type.float(65.0)],
+            );
+          });
+        });
+      });
+    });
+  });
+
   describe("byteCount()", () => {
     it("bitstring made from text, without building its bytes", () => {
       const bitstring = Bitstring.fromText("aż");
@@ -471,6 +1110,36 @@ describe("Bitstring", () => {
       };
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("keeps the byte order mark of a bitstring whose text was decoded from its bytes", () => {
+      // The decoder drops a leading byte order mark from the text, e.g. when the bitstring
+      // was decoded once as a map key
+      const bs1 = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 97]);
+      Bitstring.maybeSetTextFromBytes(bs1);
+
+      const bs2 = Bitstring.fromText("b");
+
+      const result = Bitstring.concat([bs1, bs2]);
+
+      assert.deepStrictEqual(
+        result.bytes,
+        new Uint8Array([0xef, 0xbb, 0xbf, 97, 98]),
+      );
+    });
+
+    it("keeps the byte order mark of a bitstring built from text starting with it", () => {
+      const bs1 = Bitstring.fromText("\uFEFFa");
+      const bs2 = Bitstring.fromText("b");
+
+      const result = Bitstring.concat([bs1, bs2]);
+
+      assert.equal(Bitstring.toText(result), "\uFEFFab");
+
+      assert.deepStrictEqual(
+        Bitstring.toBytes(result),
+        new Uint8Array([0xef, 0xbb, 0xbf, 97, 98]),
+      );
     });
 
     it("skips empty bitstrings with no bits", () => {
@@ -2782,6 +3451,82 @@ describe("Bitstring", () => {
           });
         });
       });
+
+      describe("rounding to the BEAM's bits", () => {
+        const encode = (value) => {
+          const segment = Type.bitstringSegment(Type.float(value), {
+            type: "float",
+            size: Type.integer(16),
+            unit: 1n,
+            endianness: "big",
+          });
+
+          return Bitstring.fromSegmentWithFloatValue(segment).bytes;
+        };
+
+        it("overflows a too large value to infinity", () => {
+          assert.deepStrictEqual(encode(1.0e300), new Uint8Array([0x7c, 0x00]));
+        });
+
+        it("overflows a value rounding past the largest finite one to infinity", () => {
+          assert.deepStrictEqual(encode(65520.0), new Uint8Array([0x7c, 0x00]));
+        });
+
+        it("overflows a negative value to negative infinity", () => {
+          assert.deepStrictEqual(
+            encode(-1.0e300),
+            new Uint8Array([0xfc, 0x00]),
+          );
+        });
+
+        it("writes the largest finite value", () => {
+          assert.deepStrictEqual(encode(65504.0), new Uint8Array([0x7b, 0xff]));
+        });
+
+        it("writes a subnormal value", () => {
+          assert.deepStrictEqual(encode(1.0e-7), new Uint8Array([0x00, 0x02]));
+        });
+
+        it("writes the smallest subnormal value", () => {
+          assert.deepStrictEqual(
+            encode(2 ** -24),
+            new Uint8Array([0x00, 0x01]),
+          );
+        });
+
+        it("carries a rounded up fraction into the exponent", () => {
+          assert.deepStrictEqual(encode(1.9999), new Uint8Array([0x40, 0x00]));
+        });
+
+        it("rounds a tie to even", () => {
+          assert.deepStrictEqual(
+            encode(1.00048828125),
+            new Uint8Array([0x3c, 0x00]),
+          );
+        });
+
+        it("writes -0.0", () => {
+          assert.deepStrictEqual(encode(-0.0), new Uint8Array([0x80, 0x00]));
+        });
+
+        it("writes NaN", () => {
+          assert.deepStrictEqual(encode(NaN), new Uint8Array([0x7e, 0x00]));
+        });
+      });
+    });
+
+    it("converts an integer the way the BEAM does", () => {
+      const segment = Type.bitstringSegment(
+        Type.integer(630918205588208619497209109652036999327n),
+        {type: "float", size: Type.integer(64), unit: 1n, endianness: "big"},
+      );
+
+      const result = Bitstring.fromSegmentWithFloatValue(segment);
+
+      assert.deepStrictEqual(
+        result.bytes,
+        new Uint8Array([0x47, 0xfd, 0xaa, 0x66, 0xd2, 0xc7, 0xdd, 0xf8]),
+      );
     });
   });
 
@@ -5925,6 +6670,18 @@ describe("Bitstring", () => {
     });
   });
 
+  describe("isMatchContext()", () => {
+    it("match context", () => {
+      const context = Bitstring.startMatch(Bitstring.fromBytes([1, 2]));
+
+      assert.isTrue(Bitstring.isMatchContext(context));
+    });
+
+    it("bitstring", () => {
+      assert.isFalse(Bitstring.isMatchContext(Bitstring.fromBytes([1, 2])));
+    });
+  });
+
   describe("isPrintableCodePoint()", () => {
     it("code point in range 0x20..0x7E", () => {
       assert.isTrue(Bitstring.isPrintableCodePoint(40));
@@ -6113,6 +6870,524 @@ describe("Bitstring", () => {
     it("bitstring that is not a binary", () => {
       const bitstring = Type.bitstring([1, 0, 1]);
       assert.strictEqual(Bitstring.leftoverBitCount(bitstring), 3);
+    });
+  });
+
+  describe("matchBitstring()", () => {
+    const bitstring = Bitstring.fromBytes([0xa5, 0x3c, 0xf0]);
+
+    it("aligned", () => {
+      const context = Bitstring.startMatch(bitstring);
+      context.offset = 8;
+
+      const result = Bitstring.matchBitstring(context, 12);
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([0x3c, 0xf0], 4));
+      assert.strictEqual(context.offset, 20);
+    });
+
+    it("unaligned", () => {
+      const context = Bitstring.startMatch(bitstring);
+      context.offset = 3;
+
+      const result = Bitstring.matchBitstring(context, 16);
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([0x29, 0xe7]));
+      assert.strictEqual(context.offset, 19);
+    });
+
+    it("empty", () => {
+      const context = Bitstring.startMatch(bitstring);
+      context.offset = 5;
+
+      const result = Bitstring.matchBitstring(context, 0);
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([]));
+      assert.strictEqual(context.offset, 5);
+    });
+
+    it("whole", () => {
+      const context = Bitstring.startMatch(bitstring);
+
+      const result = Bitstring.matchBitstring(context, 24);
+
+      assert.strictEqual(result, bitstring);
+      assert.strictEqual(context.offset, 24);
+    });
+  });
+
+  describe("matchContextBitSize()", () => {
+    const bitstring = Bitstring.fromBytes([0xa5, 0x3c]);
+
+    it("0 remaining bits", () => {
+      const context = Bitstring.startMatch(bitstring);
+      context.offset = 16;
+
+      assert.deepStrictEqual(
+        Bitstring.matchContextBitSize(context),
+        Type.integer(0),
+      );
+    });
+
+    it("4 remaining bits", () => {
+      const context = Bitstring.startMatch(bitstring);
+      context.offset = 12;
+
+      assert.deepStrictEqual(
+        Bitstring.matchContextBitSize(context),
+        Type.integer(4),
+      );
+    });
+
+    it("12 remaining bits", () => {
+      const context = Bitstring.startMatch(bitstring);
+      context.offset = 4;
+
+      assert.deepStrictEqual(
+        Bitstring.matchContextBitSize(context),
+        Type.integer(12),
+      );
+    });
+  });
+
+  describe("matchContextByteSize()", () => {
+    const bitstring = Bitstring.fromBytes([0xa5, 0x3c]);
+
+    it("0 remaining bits", () => {
+      const context = Bitstring.startMatch(bitstring);
+      context.offset = 16;
+
+      assert.deepStrictEqual(
+        Bitstring.matchContextByteSize(context),
+        Type.integer(0),
+      );
+    });
+
+    it("4 remaining bits", () => {
+      const context = Bitstring.startMatch(bitstring);
+      context.offset = 12;
+
+      assert.deepStrictEqual(
+        Bitstring.matchContextByteSize(context),
+        Type.integer(1),
+      );
+    });
+
+    it("12 remaining bits", () => {
+      const context = Bitstring.startMatch(bitstring);
+      context.offset = 4;
+
+      assert.deepStrictEqual(
+        Bitstring.matchContextByteSize(context),
+        Type.integer(2),
+      );
+    });
+  });
+
+  describe("matchEquals()", () => {
+    const data = Bitstring.fromBytes([0xa5, 0x3c, 0xf0, 0x0f, 0x81]);
+
+    it("equal", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 3;
+
+      assert.isTrue(Bitstring.matchEquals(context, 5, 5));
+      assert.strictEqual(context.offset, 8);
+    });
+
+    it("not equal", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 3;
+
+      assert.isFalse(Bitstring.matchEquals(context, 5, 6));
+      assert.strictEqual(context.offset, 8);
+    });
+
+    it("31 bits at offset 0", () => {
+      const context = Bitstring.startMatch(data);
+
+      assert.isTrue(Bitstring.matchEquals(context, 31, 1386117127));
+      assert.strictEqual(context.offset, 31);
+    });
+
+    it("9 bits at offset 31", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 31;
+
+      assert.isTrue(Bitstring.matchEquals(context, 9, 385));
+      assert.strictEqual(context.offset, 40);
+    });
+
+    it("31 bits at offset 7 with the top bits set", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x81, 0xfe, 0xdc, 0xba, 0x98]),
+      );
+
+      context.offset = 7;
+
+      assert.isTrue(Bitstring.matchEquals(context, 31, 2142711462));
+      assert.strictEqual(context.offset, 38);
+    });
+  });
+
+  describe("matchInteger()", () => {
+    const data = Bitstring.fromBytes([
+      0xa5, 0x3c, 0xf0, 0x0f, 0x81, 0x7e, 0xc3, 0x5a, 0x99, 0x66, 0xff, 0x01,
+      0x80, 0x12, 0x34,
+    ]);
+
+    const topBitsData = Bitstring.fromBytes([0x7f, 0xfe, 0xdc, 0xba, 0x98]);
+    const spanData = Bitstring.fromBytes([0x81, 0xfe, 0xdc, 0xba, 0x98, 0x76]);
+
+    it("size 0", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 0;
+
+      const result = Bitstring.matchInteger(context, 0, false, false);
+
+      assert.deepStrictEqual(result, Type.integer(0n));
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("size 1", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 0;
+
+      const result = Bitstring.matchInteger(context, 1, false, false);
+
+      assert.deepStrictEqual(result, Type.integer(1n));
+      assert.strictEqual(context.offset, 1);
+    });
+
+    it("size 7, unaligned", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 1;
+
+      const result = Bitstring.matchInteger(context, 7, false, false);
+
+      assert.deepStrictEqual(result, Type.integer(37n));
+      assert.strictEqual(context.offset, 8);
+    });
+
+    it("size 8, unsigned", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 0;
+
+      const result = Bitstring.matchInteger(context, 8, false, false);
+
+      assert.deepStrictEqual(result, Type.integer(165n));
+      assert.strictEqual(context.offset, 8);
+    });
+
+    it("size 8, signed", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 0;
+
+      const result = Bitstring.matchInteger(context, 8, true, false);
+
+      assert.deepStrictEqual(result, Type.integer(-91n));
+      assert.strictEqual(context.offset, 8);
+    });
+
+    it("size 16, big, unsigned", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 0;
+
+      const result = Bitstring.matchInteger(context, 16, false, false);
+
+      assert.deepStrictEqual(result, Type.integer(42300n));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("size 16, big, signed", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 0;
+
+      const result = Bitstring.matchInteger(context, 16, true, false);
+
+      assert.deepStrictEqual(result, Type.integer(-23236n));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("size 16, little, unsigned", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 0;
+
+      const result = Bitstring.matchInteger(context, 16, false, true);
+
+      assert.deepStrictEqual(result, Type.integer(15525n));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("size 16, little, signed", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 0;
+
+      const result = Bitstring.matchInteger(context, 16, true, true);
+
+      assert.deepStrictEqual(result, Type.integer(15525n));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("size 16, unaligned, big, unsigned", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 3;
+
+      const result = Bitstring.matchInteger(context, 16, false, false);
+
+      assert.deepStrictEqual(result, Type.integer(10727n));
+      assert.strictEqual(context.offset, 19);
+    });
+
+    it("size 16, unaligned, little, signed", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 3;
+
+      const result = Bitstring.matchInteger(context, 16, true, true);
+
+      assert.deepStrictEqual(result, Type.integer(-6359n));
+      assert.strictEqual(context.offset, 19);
+    });
+
+    it("size 24, unaligned, little, signed", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 5;
+
+      const result = Bitstring.matchInteger(context, 24, true, true);
+
+      assert.deepStrictEqual(result, Type.integer(106151n));
+      assert.strictEqual(context.offset, 29);
+    });
+
+    it("size 32, big, signed", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 0;
+
+      const result = Bitstring.matchInteger(context, 32, true, false);
+
+      assert.deepStrictEqual(result, Type.integer(-1522733041n));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("size 32, little, unsigned", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 0;
+
+      const result = Bitstring.matchInteger(context, 32, false, true);
+
+      assert.deepStrictEqual(result, Type.integer(267402405n));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("size 32 at offset 1 with the top bits set, unsigned", () => {
+      const context = Bitstring.startMatch(topBitsData);
+      context.offset = 1;
+
+      const result = Bitstring.matchInteger(context, 32, false, false);
+
+      assert.deepStrictEqual(result, Type.integer(4294818165n));
+      assert.strictEqual(context.offset, 33);
+    });
+
+    it("size 32 at offset 1 with the top bits set, signed", () => {
+      const context = Bitstring.startMatch(topBitsData);
+      context.offset = 1;
+
+      const result = Bitstring.matchInteger(context, 32, true, false);
+
+      assert.deepStrictEqual(result, Type.integer(-149131n));
+      assert.strictEqual(context.offset, 33);
+    });
+
+    it("size 32 at offset 7 with the top bits set, unsigned", () => {
+      const context = Bitstring.startMatch(spanData);
+      context.offset = 7;
+
+      const result = Bitstring.matchInteger(context, 32, false, false);
+
+      assert.deepStrictEqual(result, Type.integer(4285422924n));
+      assert.strictEqual(context.offset, 39);
+    });
+
+    it("size 32 at offset 7 with the top bits set, signed", () => {
+      const context = Bitstring.startMatch(spanData);
+      context.offset = 7;
+
+      const result = Bitstring.matchInteger(context, 32, true, false);
+
+      assert.deepStrictEqual(result, Type.integer(-9544372n));
+      assert.strictEqual(context.offset, 39);
+    });
+
+    it("size 32 at offset 7, little", () => {
+      const context = Bitstring.startMatch(spanData);
+      context.offset = 7;
+
+      const result = Bitstring.matchInteger(context, 32, false, true);
+
+      assert.deepStrictEqual(result, Type.integer(1281191679n));
+      assert.strictEqual(context.offset, 39);
+    });
+
+    it("size 33", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 0;
+
+      const result = Bitstring.matchInteger(context, 33, false, false);
+
+      assert.deepStrictEqual(result, Type.integer(5544468511n));
+      assert.strictEqual(context.offset, 33);
+    });
+
+    it("size 64, unaligned, big, unsigned", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 3;
+
+      const result = Bitstring.matchInteger(context, 64, false, false);
+
+      assert.deepStrictEqual(result, Type.integer(3019523345440185044n));
+      assert.strictEqual(context.offset, 67);
+    });
+
+    it("size 64, unaligned, little, signed", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 3;
+
+      const result = Bitstring.matchInteger(context, 64, true, true);
+
+      assert.deepStrictEqual(result, Type.integer(-3162945259080456407n));
+      assert.strictEqual(context.offset, 67);
+    });
+
+    it("size 70, big, unsigned", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 4;
+
+      const result = Bitstring.matchInteger(context, 70, false, false);
+
+      assert.deepStrictEqual(result, Type.integer(386498988216343685733n));
+      assert.strictEqual(context.offset, 74);
+    });
+
+    it("size 70, little, signed", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 2;
+
+      const result = Bitstring.matchInteger(context, 70, true, true);
+
+      assert.deepStrictEqual(result, Type.integer(468810641985402631060n));
+      assert.strictEqual(context.offset, 72);
+    });
+
+    it("size 100, unsigned", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 5;
+
+      const result = Bitstring.matchInteger(context, 100, false, false);
+
+      assert.deepStrictEqual(
+        result,
+        Type.integer(830000257163142751460976886528n),
+      );
+      assert.strictEqual(context.offset, 105);
+    });
+
+    it("size 100, signed", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 5;
+
+      const result = Bitstring.matchInteger(context, 100, true, false);
+
+      assert.deepStrictEqual(
+        result,
+        Type.integer(-437650343065086650035726318848n),
+      );
+      assert.strictEqual(context.offset, 105);
+    });
+
+    it("size 12, little, unsigned, aligned", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 0;
+
+      const result = Bitstring.matchInteger(context, 12, false, true);
+
+      assert.deepStrictEqual(result, Type.integer(933n));
+      assert.strictEqual(context.offset, 12);
+    });
+
+    it("size 12, little, unsigned, unaligned", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 3;
+
+      const result = Bitstring.matchInteger(context, 12, false, true);
+
+      assert.deepStrictEqual(result, Type.integer(3625n));
+      assert.strictEqual(context.offset, 15);
+    });
+
+    it("size 12, little, signed, aligned", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 8;
+
+      const result = Bitstring.matchInteger(context, 12, true, true);
+
+      assert.deepStrictEqual(result, Type.integer(-196n));
+      assert.strictEqual(context.offset, 20);
+    });
+
+    it("size 12, little, signed, unaligned", () => {
+      const context = Bitstring.startMatch(data);
+      context.offset = 4;
+
+      const result = Bitstring.matchInteger(context, 12, true, true);
+
+      assert.deepStrictEqual(result, Type.integer(-941n));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("text-backed binary", () => {
+      const context = Bitstring.startMatch(Type.bitstring("żółw"));
+      context.offset = 8;
+
+      const result = Bitstring.matchInteger(context, 16, false, false);
+
+      assert.deepStrictEqual(result, Type.integer(0xbcc3n));
+      assert.strictEqual(context.offset, 24);
+    });
+  });
+
+  describe("matchTail()", () => {
+    const bitstring = Bitstring.fromBytes([0xa5, 0x3c], 4);
+
+    it("at position 0", () => {
+      const context = Bitstring.startMatch(bitstring);
+
+      assert.strictEqual(Bitstring.matchTail(context), bitstring);
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("mid-byte", () => {
+      const context = Bitstring.startMatch(bitstring);
+      context.offset = 3;
+
+      assert.deepStrictEqual(
+        Bitstring.matchTail(context),
+        Bitstring.fromBytes([0x29, 0x80], 1),
+      );
+
+      assert.strictEqual(context.offset, 3);
+    });
+
+    it("empty", () => {
+      const context = Bitstring.startMatch(bitstring);
+      context.offset = 12;
+
+      assert.deepStrictEqual(
+        Bitstring.matchTail(context),
+        Bitstring.fromBytes([]),
+      );
+
+      assert.strictEqual(context.offset, 12);
     });
   });
 
@@ -6400,6 +7675,59 @@ describe("Bitstring", () => {
 
       assert.equal(result, "b0efbbbfefbfbd7a");
       assert.equal(bitstring.text, "\uFEFF\uD800z");
+    });
+  });
+
+  describe("startMatch()", () => {
+    it("binary", () => {
+      const bitstring = Bitstring.fromBytes([1, 2, 3]);
+      const context = Bitstring.startMatch(bitstring);
+
+      assert.isTrue(Bitstring.isMatchContext(context));
+      assert.strictEqual(context.bitstring, bitstring);
+      assert.deepStrictEqual(context.bytes, new Uint8Array([1, 2, 3]));
+      assert.strictEqual(context.bitCount, 24);
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("bitstring with leftover bits", () => {
+      const bitstring = Bitstring.fromBytes([1, 0xa0], 3);
+      const context = Bitstring.startMatch(bitstring);
+
+      assert.isTrue(Bitstring.isMatchContext(context));
+      assert.strictEqual(context.bitstring, bitstring);
+      assert.strictEqual(context.bitCount, 11);
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("text-backed binary", () => {
+      const bitstring = Type.bitstring("żółw");
+      const context = Bitstring.startMatch(bitstring);
+
+      assert.isTrue(Bitstring.isMatchContext(context));
+      assert.strictEqual(context.bitstring, bitstring);
+
+      assert.deepStrictEqual(
+        context.bytes,
+        new Uint8Array([0xc5, 0xbc, 0xc3, 0xb3, 0xc5, 0x82, 0x77]),
+      );
+
+      assert.strictEqual(context.bitCount, 56);
+      assert.strictEqual(context.offset, 0);
+    });
+
+    it("match context", () => {
+      const context = Bitstring.startMatch(Bitstring.fromBytes([1, 2, 3]));
+      context.offset = 5;
+
+      const result = Bitstring.startMatch(context);
+
+      assert.strictEqual(result, context);
+      assert.strictEqual(result.offset, 5);
+    });
+
+    it("non-bitstring", () => {
+      assert.isNull(Bitstring.startMatch(Type.atom("abc")));
     });
   });
 

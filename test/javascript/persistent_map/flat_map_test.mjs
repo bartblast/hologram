@@ -319,9 +319,14 @@ describe("FlatMap", () => {
       assert.strictEqual(FlatMap.put(map, integer(1), value), map);
     });
 
+    // Equal integers are the same JS value, so the value is a tuple, which can be a separate object.
     it("returns a new map when putting an equal but separate value", () => {
-      const oldMap = fromIntegers(3);
-      const value = integer(10);
+      const oldMap = FlatMap.put(
+        fromIntegers(3),
+        integer(1),
+        tuple([atom("a")]),
+      );
+      const value = tuple([atom("a")]);
 
       const newMap = FlatMap.put(oldMap, integer(1), value);
 

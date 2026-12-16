@@ -5,6 +5,19 @@ import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import Interpreter from "./interpreter.mjs";
 import Type from "./type.mjs";
 
+// The BEAM's match context: a bitstring being matched and the position of the next bit to read.
+// It is mutable and lives only in registers and in the args of local calls that resume the match,
+// never in user code. Compiled code reads offset and bitCount directly, so the fields are public.
+class MatchContext {
+  constructor(bitstring) {
+    // The source term, returned as is by a tail taken from position 0.
+    this.bitstring = bitstring;
+    this.bytes = Bitstring.toBytes(bitstring);
+    this.bitCount = Bitstring.calculateBitCount(bitstring);
+    this.offset = 0;
+  }
+}
+
 export default class Bitstring {
   // Lazy for the same reason ERTS.INIT_PID is: bitstring and erts import one another, so reading
   // ERTS here at class-initializer time reads it before it exists whenever a bundle's import
@@ -25,6 +38,51 @@ export default class Bitstring {
   // The smallest code point a UTF-8 sequence of each byte count may encode; a smaller one is an
   // overlong encoding.
   static #utf8MinCodePoints = [null, 0, 0x80, 0x800, 0x10000];
+
+  // Builds the bitstring a compiled binary construction gives, raising the error the BEAM raises
+  // when a segment fails. Each segment is an array of [type, index, unit, little, value, size]:
+  //
+  //   type: "integer", "float", "binary", "string", "append", "utf8", "utf16" or "utf32"
+  //   index: the segment's number in the error cause, counted from 1
+  //   unit: the segment's unit, a number
+  //   little: whether the segment is little-endian
+  //   value: the term the segment holds
+  //   size: the size term, or null for a binary or append segment taking the whole value and for
+  //     a utf segment
+  //
+  // A string segment holds a binary constant, taken whole whatever its size. An append segment
+  // holds the bitstring the others are appended to, which the BEAM may grow in place - here it is
+  // copied, since terms are never mutated (growing in place is #2432).
+  //
+  // The BEAM checks the segments in three passes and raises on the first failed check: the sizes,
+  // whole binaries' types and utf8 and utf32 code points first, then the append segment, then the
+  // rest. The causes and their order differ from the old compiler's validateSegment().
+  static build(segments) {
+    for (const segment of segments) {
+      if (segment[0] !== "append") {
+        $.#checkBuildSegmentFirstPass(segment);
+      }
+    }
+
+    for (const segment of segments) {
+      if (segment[0] === "append") {
+        $.#checkBuildAppendSegment(segment);
+      }
+    }
+
+    // The BEAM allocates the result here, and crashes trying for anything near the BEAM's size
+    // limits. No browser allocates more than 2^32 bytes, so a segment over that raises the BEAM's
+    // system_limit, and the encoders never start on a size they couldn't finish.
+    for (const segment of segments) {
+      $.#checkBuildSegmentAllocation(segment);
+    }
+
+    for (const segment of segments) {
+      $.#checkBuildSegmentSecondPass(segment);
+    }
+
+    return $.concat(segments.map((segment) => $.#buildSegment(segment)));
+  }
 
   // The number of bytes toBytes() returns: the bit count divided by 8, rounded up. Builds no bytes.
   static byteCount(bitstring) {
@@ -201,8 +259,14 @@ export default class Bitstring {
 
     // Fast path: if all bitstrings hold decoded text join them
     // (text is false once the bytes failed to decode, so only a string takes it)
+    // A bitstring whose bytes start with a byte order mark its text lacks is left out, since the
+    // decoder drops the mark from the text it takes from the bytes.
     // Notice: this also covers the case when an empty array is given (an empty bitstring is returned)
-    if (bitstrings.every((bs) => typeof bs.text === "string")) {
+    if (
+      bitstrings.every(
+        (bs) => typeof bs.text === "string" && !$.#textLacksByteOrderMark(bs),
+      )
+    ) {
       const text = bitstrings.map((bs) => bs.text).join("");
       return $.fromText(text);
     }
@@ -233,7 +297,8 @@ export default class Bitstring {
 
       if (bsBitCount === 0) continue;
 
-      const byteOffset = bitOffset >>> 3; // Integer division by 8
+      // Not >>> 3, which wraps past 2^32 bits (512 MiB)
+      const byteOffset = Math.floor(bitOffset / 8);
 
       if (bitOffset % 8 === 0) {
         // If we're at a byte boundary, we can use a fast path
@@ -404,7 +469,7 @@ export default class Bitstring {
 
   static fromSegments(segments) {
     const bitstrings = segments.map((segment) => {
-      switch (segment.value.type) {
+      switch ($.#segmentValueType(segment)) {
         case "bitstring":
           return $.fromSegmentWithBitstringValue(segment);
 
@@ -434,11 +499,11 @@ export default class Bitstring {
   static fromSegmentWithFloatValue(segment) {
     let value;
 
-    if (segment.value.type === "float") {
+    if (Type.isFloat(segment.value)) {
       value = segment.value.value;
     } else {
       // integer
-      value = Number(segment.value.value);
+      value = Interpreter.integerToDouble(Type.integerToBigInt(segment.value));
     }
 
     const isLittleEndian = $.#isLittleEndian(segment);
@@ -468,7 +533,7 @@ export default class Bitstring {
 
   // TODO: support utf16 and utf32 type modifiers
   static fromSegmentWithIntegerValue(segment) {
-    const value = segment.value.value;
+    const value = Type.integerToBigInt(segment.value);
 
     if (segment.type === "utf8") {
       return {
@@ -642,6 +707,12 @@ export default class Bitstring {
     return bitstring.text === "" || bitstring.bytes?.length === 0;
   }
 
+  // Whether the term is a match context, which byte_size/1 and bit_size/1 measure from its
+  // position.
+  static isMatchContext(term) {
+    return term instanceof MatchContext;
+  }
+
   // See: String.printable?/2
   // https://github.com/elixir-lang/elixir/blob/6bfb95ab884f11475de6da3f99c6528938e025a8/lib/elixir/lib/string.ex#L322
   static isPrintableCodePoint(codePoint) {
@@ -739,6 +810,79 @@ export default class Bitstring {
     return bitstring.leftoverBitCount;
   }
 
+  // Reads the next bitCount bits of a match context as a bitstring term and moves past them.
+  static matchBitstring(context, bitCount) {
+    const offset = context.offset;
+    context.offset = offset + bitCount;
+
+    return $.takeChunk(context.bitstring, offset, bitCount);
+  }
+
+  // The remaining bits of a match context, as an integer term.
+  static matchContextBitSize(context) {
+    return Type.integer(context.bitCount - context.offset);
+  }
+
+  // The remaining bits of a match context divided by 8 rounded up, as an integer term.
+  static matchContextByteSize(context) {
+    return Type.integer(Math.ceil((context.bitCount - context.offset) / 8));
+  }
+
+  // Reads the next bitCount bits (at most 31) of a match context as an unsigned big-endian
+  // number, moves past them and returns whether they equal the value, a JS number.
+  static matchEquals(context, bitCount, value) {
+    const offset = context.offset;
+    context.offset = offset + bitCount;
+
+    return $.#readUnsignedBits(context.bytes, offset, bitCount) === value;
+  }
+
+  // Reads the next bitCount bits of a match context as an integer term and moves past them.
+  // Little-endian reads whose size isn't a multiple of 8 take the slow path, which follows the
+  // BEAM's rules for the leftover bits.
+  static matchInteger(context, bitCount, isSigned, isLittle) {
+    const offset = context.offset;
+    context.offset = offset + bitCount;
+
+    if (bitCount > 32 || (isLittle && bitCount % 8 !== 0)) {
+      return $.toInteger(
+        $.takeChunk(context.bitstring, offset, bitCount),
+        isSigned ? "signed" : "unsigned",
+        isLittle ? "little" : "big",
+      );
+    }
+
+    let value;
+
+    if (isLittle) {
+      value = 0;
+
+      for (let i = bitCount - 8; i >= 0; i -= 8) {
+        value = value * 256 + $.#readUnsignedBits(context.bytes, offset + i, 8);
+      }
+    } else {
+      value = $.#readUnsignedBits(context.bytes, offset, bitCount);
+    }
+
+    if (isSigned && bitCount > 0 && value >= 2 ** (bitCount - 1)) {
+      value -= 2 ** bitCount;
+    }
+
+    return Type.integer(value);
+  }
+
+  // The bits of a match context from its position to the end, leaving the position as is. From
+  // position 0 that is the source bitstring itself.
+  static matchTail(context) {
+    const offset = context.offset;
+
+    if (offset === 0) {
+      return context.bitstring;
+    }
+
+    return $.takeChunk(context.bitstring, offset, context.bitCount - offset);
+  }
+
   static maybeResolveHex(bitstring) {
     if (bitstring.hex === null) {
       $.maybeSetBytesFromText(bitstring);
@@ -773,7 +917,7 @@ export default class Bitstring {
   // TODO: support utf8, utf16 and utf32 type modifiers
   static resolveSegmentSize(segment) {
     if (segment.size !== null) {
-      return Number(segment.size.value);
+      return Type.integerToNumber(segment.size);
     }
 
     switch (segment.type) {
@@ -815,6 +959,20 @@ export default class Bitstring {
     const text = $.#serializableText(bitstring);
 
     return text === null ? $.#serializeAsHex(bitstring) : `s${text}`;
+  }
+
+  // Starts a binary match: the same match context with its position kept for a match context, a
+  // new one at position 0 for a bitstring, null for any other term.
+  static startMatch(term) {
+    if (term instanceof MatchContext) {
+      return term;
+    }
+
+    if (Type.isBitstring(term)) {
+      return new MatchContext(term);
+    }
+
+    return null;
   }
 
   static takeChunk(bitstring, chunkOffset, chunkSize) {
@@ -1192,6 +1350,247 @@ export default class Bitstring {
     }
   }
 
+  static #buildCodeUnits(codeUnits, byteCountPerUnit, isLittleEndian) {
+    const bytes = new Uint8Array(codeUnits.length * byteCountPerUnit);
+    const dataView = new DataView(bytes.buffer);
+
+    codeUnits.forEach((codeUnit, i) => {
+      if (byteCountPerUnit === 2) {
+        dataView.setUint16(2 * i, codeUnit, isLittleEndian);
+      } else {
+        dataView.setUint32(4 * i, codeUnit, isLittleEndian);
+      }
+    });
+
+    return $.fromBytes(bytes);
+  }
+
+  static #buildSegment([type, , unit, little, value, size]) {
+    switch (type) {
+      case "append":
+      case "string":
+        return value;
+
+      case "binary":
+        return size === null
+          ? value
+          : $.takeChunk(value, 0, Number($.#buildSegmentBitCount(unit, size)));
+
+      case "float":
+        return $.fromSegmentWithFloatValue(
+          $.#buildSegmentForEncoder(type, unit, little, value, size),
+        );
+
+      case "integer":
+        return $.fromSegmentWithIntegerValue(
+          $.#buildSegmentForEncoder(type, unit, little, value, size),
+        );
+
+      case "utf8":
+        return $.fromText(
+          String.fromCodePoint(Number(Type.integerToBigInt(value))),
+        );
+
+      case "utf16": {
+        const codePoint = Number(Type.integerToBigInt(value));
+
+        const codeUnits =
+          codePoint < 0x10000
+            ? [codePoint]
+            : [
+                0xd800 + ((codePoint - 0x10000) >> 10),
+                0xdc00 + ((codePoint - 0x10000) & 0x3ff),
+              ];
+
+        return $.#buildCodeUnits(codeUnits, 2, little);
+      }
+
+      case "utf32":
+        return $.#buildCodeUnits(
+          [Number(Type.integerToBigInt(value))],
+          4,
+          little,
+        );
+    }
+  }
+
+  // The segment's size times its unit, as a BigInt.
+  static #buildSegmentBitCount(unit, size) {
+    return Type.integerToBigInt(size) * BigInt(unit);
+  }
+
+  static #buildSegmentForEncoder(type, unit, little, value, size) {
+    return Type.bitstringSegment(value, {
+      type,
+      size,
+      unit,
+      endianness: little ? "little" : "big",
+    });
+  }
+
+  static #checkBuildAppendSegment([, index, unit, , value]) {
+    if (!Type.isBitstring(value)) {
+      Interpreter.raiseBitstringConstructionError(
+        index,
+        "binary",
+        "type",
+        value,
+      );
+    }
+
+    if ($.calculateBitCount(value) % unit !== 0) {
+      Interpreter.raiseBitstringConstructionError(
+        index,
+        "binary",
+        "unit",
+        value,
+      );
+    }
+  }
+
+  static #checkBuildSegmentAllocation([type, index, unit, , , size]) {
+    if (
+      type !== "append" &&
+      size !== null &&
+      $.#buildSegmentBitCount(unit, size) > 2n ** 35n
+    ) {
+      Interpreter.raiseBitstringConstructionError(
+        index,
+        type,
+        "size",
+        size,
+        "system_limit",
+      );
+    }
+  }
+
+  static #checkBuildSegmentFirstPass([type, index, unit, , value, size]) {
+    if (size !== null) {
+      if (!Type.isInteger(size) || Type.integerToBigInt(size) < 0n) {
+        Interpreter.raiseBitstringConstructionError(index, type, "size", size);
+      }
+
+      // The BEAM raises system_limit here for a size of 2^59 or more, and with a unit above 1 for a
+      // size of 2^52 or more on ARM, or one whose bit count overflows 64 bits on x86. This follows
+      // x86, which CI runs on. The browser's own limit is checked after this pass, see build().
+      if (
+        Type.integerToBigInt(size) >= 2n ** 59n ||
+        $.#buildSegmentBitCount(unit, size) >= 2n ** 64n
+      ) {
+        Interpreter.raiseBitstringConstructionError(
+          index,
+          type,
+          "size",
+          size,
+          "system_limit",
+        );
+      }
+    } else if (type === "binary" && !Type.isBitstring(value)) {
+      Interpreter.raiseBitstringConstructionError(index, type, "type", value);
+    }
+
+    if ((type === "utf8" || type === "utf32") && !$.#isBuildCodePoint(value)) {
+      Interpreter.raiseBitstringConstructionError(index, type, "type", value);
+    }
+  }
+
+  static #checkBuildSegmentSecondPass([type, index, unit, , value, size]) {
+    switch (type) {
+      case "binary":
+        if (size === null) {
+          if ($.calculateBitCount(value) % unit !== 0) {
+            Interpreter.raiseBitstringConstructionError(
+              index,
+              type,
+              "unit",
+              value,
+            );
+          }
+        } else if (!Type.isBitstring(value)) {
+          Interpreter.raiseBitstringConstructionError(
+            index,
+            type,
+            "type",
+            value,
+          );
+        } else if (
+          BigInt($.calculateBitCount(value)) <
+          $.#buildSegmentBitCount(unit, size)
+        ) {
+          Interpreter.raiseBitstringConstructionError(
+            index,
+            type,
+            "short",
+            value,
+          );
+        }
+
+        break;
+
+      case "float": {
+        const bitCount = $.#buildSegmentBitCount(unit, size);
+
+        if (bitCount !== 16n && bitCount !== 32n && bitCount !== 64n) {
+          Interpreter.raiseBitstringConstructionError(
+            index,
+            type,
+            "invalid",
+            Type.integer(bitCount),
+          );
+        }
+
+        if (!Type.isNumber(value)) {
+          Interpreter.raiseBitstringConstructionError(
+            index,
+            type,
+            "type",
+            value,
+          );
+        }
+
+        if (
+          Type.isInteger(value) &&
+          !Number.isFinite(
+            Interpreter.integerToDouble(Type.integerToBigInt(value)),
+          )
+        ) {
+          Interpreter.raiseBitstringConstructionError(
+            index,
+            type,
+            "no_float",
+            value,
+          );
+        }
+
+        break;
+      }
+
+      case "integer":
+        if (!Type.isInteger(value)) {
+          Interpreter.raiseBitstringConstructionError(
+            index,
+            type,
+            "type",
+            value,
+          );
+        }
+
+        break;
+
+      case "utf16":
+        if (!$.#isBuildCodePoint(value)) {
+          Interpreter.raiseBitstringConstructionError(
+            index,
+            type,
+            "type",
+            value,
+          );
+        }
+
+        break;
+    }
+  }
+
   static #concatBitstringsWithoutLeftoverBits(bitstrings) {
     const totalByteCount = bitstrings.reduce((acc, bs) => {
       return acc + bs.bytes.length;
@@ -1241,7 +1640,7 @@ export default class Bitstring {
   // Bitwise ops convert the value to 32 bits, keeping its low 32 bits,
   // and only the low bitCount bits end up in the segment, so the result is exact.
   static #fromSegmentWithIntegerValueUpTo32Bits(segment) {
-    const numberValue = Number(segment.value.value);
+    const numberValue = Type.integerToNumber(segment.value);
     const isLittleEndian = $.#isLittleEndian(segment);
 
     const bitCount = $.calculateSegmentBitCount(segment);
@@ -1336,7 +1735,7 @@ export default class Bitstring {
   }
 
   static #fromSegmentWithIntegerValueAsBigInt(segment) {
-    const value = segment.value.value;
+    const value = Type.integerToBigInt(segment.value);
     const isLittleEndian = $.#isLittleEndian(segment);
 
     const bitCount = $.calculateSegmentBitCount(segment);
@@ -1470,11 +1869,7 @@ export default class Bitstring {
 
   // Whether the bitstring starts with a byte order mark, in its text or in its bytes. The text of a
   // bitstring built from bytes has already lost the mark, so the bytes are checked as well.
-  static #hasByteOrderMark(bitstring) {
-    if (bitstring.text.startsWith("\uFEFF")) {
-      return true;
-    }
-
+  static #bytesStartWithByteOrderMark(bitstring) {
     const bytes = bitstring.bytes;
 
     return (
@@ -1483,6 +1878,20 @@ export default class Bitstring {
       bytes[0] === 0xef &&
       bytes[1] === 0xbb &&
       bytes[2] === 0xbf
+    );
+  }
+
+  static #textLacksByteOrderMark(bitstring) {
+    return (
+      !bitstring.text.startsWith("\uFEFF") &&
+      $.#bytesStartWithByteOrderMark(bitstring)
+    );
+  }
+
+  static #hasByteOrderMark(bitstring) {
+    return (
+      bitstring.text.startsWith("\uFEFF") ||
+      $.#bytesStartWithByteOrderMark(bitstring)
     );
   }
 
@@ -1516,55 +1925,90 @@ export default class Bitstring {
     return 1;
   }
 
+  // Whether the term is an integer that is a Unicode scalar value, which a utf segment takes.
+  static #isBuildCodePoint(term) {
+    return (
+      Type.isInteger(term) && $.isUnicodeScalarValue(Type.integerToBigInt(term))
+    );
+  }
+
   static #isLittleEndian(segment) {
     return segment.endianness === "little";
   }
 
+  // Rounds to the nearest 16-bit float, ties to even, the way the BEAM writes one: a value past
+  // the largest finite one becomes infinity and a value below the smallest normal one a subnormal.
   static #setFloat16(dataView, value, isLittleEndian) {
-    // Handle zeros
-    if (value === 0) {
-      const highByte = Object.is(value, -0) ? 0x80 : 0;
-      const lowByte = 0;
+    let bits;
 
-      if (isLittleEndian) {
-        dataView.setUint8(0, lowByte);
-        dataView.setUint8(1, highByte);
-      } else {
-        dataView.setUint8(0, highByte);
-        dataView.setUint8(1, lowByte);
-      }
-
-      return;
-    }
-
-    // Extract sign and absolute value
-    const absValue = Math.abs(value);
-    const signByte = value < 0 ? 0x80 : 0;
-
-    // Calculate exponent
-    const exp = Math.floor(Math.log2(absValue));
-    const biasedExp = exp + 15;
-
-    // Calculate normalized fraction (remove hidden bit and scale to 10 bits)
-    // Use precise multiplication to avoid rounding errors
-    const significand = absValue * Math.pow(2, -exp);
-    const fraction = Math.round((significand - 1) * 0x400);
-
-    // Combine high byte: sign + 5 bits of exponent + top 2 bits of fraction
-    const highByte =
-      signByte | ((biasedExp & 0x1f) << 2) | ((fraction >> 8) & 0x03);
-
-    // Low byte: bottom 8 bits of fraction
-    const lowByte = fraction & 0xff;
-
-    // Set bytes in proper order
-    if (isLittleEndian) {
-      dataView.setUint8(0, lowByte);
-      dataView.setUint8(1, highByte);
+    if (Number.isNaN(value)) {
+      bits = 0x7e00;
     } else {
-      dataView.setUint8(0, highByte);
-      dataView.setUint8(1, lowByte);
+      const sign = value < 0 || Object.is(value, -0) ? 0x8000 : 0;
+      const absValue = Math.abs(value);
+
+      if (absValue < 2 ** -14) {
+        // Subnormal (or zero): a count of 2^-24 steps, where 0x400 is the smallest normal number
+        bits = sign | $.#roundHalfToEven(absValue * 2 ** 24);
+      } else {
+        let exp = Math.floor(Math.log2(absValue));
+
+        // Math.log2() can be off by one next to a power of two
+        if (2 ** exp > absValue) {
+          exp--;
+        } else if (2 ** (exp + 1) <= absValue) {
+          exp++;
+        }
+
+        // Both steps are exact: scaling by a power of two and taking 1 off a value in [1, 2)
+        let fraction = $.#roundHalfToEven((absValue / 2 ** exp - 1) * 0x400);
+
+        // Rounding up the largest fraction carries into the exponent
+        if (fraction === 0x400) {
+          fraction = 0;
+          exp++;
+        }
+
+        const biasedExp = exp + 15;
+
+        bits =
+          biasedExp >= 0x1f
+            ? sign | 0x7c00
+            : sign | (biasedExp << 10) | fraction;
+      }
     }
+
+    dataView.setUint16(0, bits, isLittleEndian);
+  }
+
+  // Reads bitCount bits (at most 32) from the bit offset as an unsigned big-endian number. The
+  // bits can span 5 bytes, past what JS bitwise operators hold, so it multiplies and divides
+  // instead, exact below 2^53.
+  static #readUnsignedBits(bytes, offset, bitCount) {
+    const endOffset = offset + bitCount;
+    const startByteIndex = Math.floor(offset / 8);
+    const endByteIndex = Math.ceil(endOffset / 8);
+
+    let value = 0;
+
+    for (let i = startByteIndex; i < endByteIndex; i++) {
+      value = value * 256 + bytes[i];
+    }
+
+    value = Math.floor(value / 2 ** (endByteIndex * 8 - endOffset));
+
+    return value % 2 ** bitCount;
+  }
+
+  static #roundHalfToEven(value) {
+    const floor = Math.floor(value);
+    const rest = value - floor;
+
+    if (rest > 0.5 || (rest === 0.5 && floor % 2 === 1)) {
+      return floor + 1;
+    }
+
+    return floor;
   }
 
   // The text a bitstring is written as, or null when it is written as hex.
@@ -1747,8 +2191,13 @@ export default class Bitstring {
     return byteCount;
   }
 
+  // The type of a segment's value: a term type, or the node type of a string or pattern value.
+  static #segmentValueType(segment) {
+    return Type.typeOf(segment.value) ?? segment.value.type;
+  }
+
   static #validateSegmentWithBinaryType(segment, index) {
-    const valueType = segment.value.type;
+    const valueType = $.#segmentValueType(segment);
 
     if (valueType !== "bitstring" && valueType !== "string") {
       Interpreter.raiseBitstringConstructionError(
@@ -1772,7 +2221,7 @@ export default class Bitstring {
   }
 
   static #validateSegmentWithBitstringType(segment, index) {
-    const valueType = segment.value.type;
+    const valueType = $.#segmentValueType(segment);
 
     if (valueType === "float" || valueType === "integer") {
       Interpreter.raiseBitstringConstructionError(
@@ -1796,7 +2245,7 @@ export default class Bitstring {
   }
 
   static #validateSegmentWithFloatType(segment, index) {
-    const valueType = segment.value.type;
+    const valueType = $.#segmentValueType(segment);
 
     if (
       valueType !== "float" &&
@@ -1832,7 +2281,7 @@ export default class Bitstring {
   }
 
   static #validateSegmentWithIntegerType(segment, index) {
-    const valueType = segment.value.type;
+    const valueType = $.#segmentValueType(segment);
 
     if (valueType !== "integer" && valueType !== "variable_pattern") {
       Interpreter.raiseBitstringConstructionError(
@@ -1847,7 +2296,7 @@ export default class Bitstring {
   }
 
   static #validateSegmentWithUtfType(segment, index) {
-    const valueType = segment.value.type;
+    const valueType = $.#segmentValueType(segment);
 
     if (valueType === "bitstring" || valueType === "float") {
       Interpreter.raiseBitstringConstructionError(

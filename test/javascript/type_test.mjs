@@ -256,7 +256,7 @@ describe("Type", () => {
       });
 
       const expected = {
-        value: {type: "integer", value: 123n},
+        value: 123,
         type: "integer",
         size: null,
         unit: null,
@@ -277,7 +277,7 @@ describe("Type", () => {
       });
 
       const expected = {
-        value: {type: "integer", value: 123n},
+        value: 123,
         type: "integer",
         size: Type.integer(8),
         unit: 3n,
@@ -295,7 +295,7 @@ describe("Type", () => {
       });
 
       const expected = {
-        value: {type: "integer", value: 123n},
+        value: 123,
         type: "integer",
         size: null,
         unit: null,
@@ -625,6 +625,38 @@ describe("Type", () => {
 
       assert.deepStrictEqual(tail, Type.list([Type.integer(2)]));
     });
+
+    it("onto an empty list gives a proper list of 1 item", () => {
+      const result = Type.cons(head, Type.list());
+
+      assert.isTrue(Type.isProperList(result));
+      assert.strictEqual(Type.listLength(result), 1);
+    });
+
+    it("shares a proper tail", () => {
+      const tail = Type.list([Type.integer(2), Type.integer(3)]);
+      const result = Type.cons(head, tail);
+
+      assert.strictEqual(Type.listTail(result), tail);
+      assert.strictEqual(Type.listDrop(result, 1), tail);
+    });
+
+    it("shares an improper tail", () => {
+      const tail = Type.improperList([Type.integer(2), Type.integer(3)]);
+      const result = Type.cons(head, tail);
+
+      assert.strictEqual(Type.listTail(result), tail);
+    });
+
+    it("onto a long improper list", () => {
+      const items = Array.from({length: 100_000}, (_, i) => Type.integer(i));
+      const tail = Type.improperList(items);
+      const result = Type.cons(head, tail);
+
+      assert.strictEqual(Type.listLength(result), 100_001);
+      assert.isFalse(Type.isProperList(result));
+      assert.isTrue(Type.isImproperList(result));
+    });
   });
 
   it("consPattern()", () => {
@@ -680,6 +712,11 @@ describe("Type", () => {
       assert.equal(result, "integer(123)");
     });
 
+    it("encodes boxed integer value past 2^53 as map key", () => {
+      const result = Type.encodeMapKey(Type.integer(9007199254740993n));
+      assert.equal(result, "integer(9007199254740993)");
+    });
+
     it("encodes empty boxed list value as map key", () => {
       const result = Type.encodeMapKey(Type.list());
 
@@ -710,8 +747,8 @@ describe("Type", () => {
       assert.equal(result, "improper_list(integer(1),integer(2))");
     });
 
-    // An improper list holds its tail as the last item of its data, like the proper list holding
-    // the same items, so the two would share a key if only the items went in.
+    // An improper list's items end with its tail, like the proper list holding the same items, so a
+    // map holding both would keep one entry if they shared a key.
     it("encodes a proper and an improper list holding the same items as different map keys", () => {
       const items = [Type.integer(1), Type.integer(2), Type.integer(3)];
 
@@ -719,6 +756,14 @@ describe("Type", () => {
         Type.encodeMapKey(Type.list(items)),
         Type.encodeMapKey(Type.improperList(items)),
       );
+    });
+
+    it("encodes a long boxed list value as map key", () => {
+      const items = Array.from({length: 100_000}, () => Type.integer(1));
+      const result = Type.encodeMapKey(Type.list(items));
+
+      assert.isTrue(result.startsWith("list(integer(1),integer(1),"));
+      assert.isTrue(result.endsWith(",integer(1))"));
     });
 
     it("encodes empty boxed map value as map key", () => {
@@ -1149,25 +1194,722 @@ describe("Type", () => {
     it("2 items list", () => {
       const data = [Type.integer(1), Type.integer(2)];
       const result = Type.improperList(data);
-      const expected = {type: "list", data: data, isProper: false};
+
+      assert.isTrue(Type.isImproperList(result));
+      assert.strictEqual(Type.listLength(result), 2);
+      assert.strictEqual(Type.listHead(result), data[0]);
+      assert.strictEqual(Type.listTail(result), data[1]);
+    });
+
+    it("3 items list", () => {
+      const data = [Type.integer(1), Type.integer(2), Type.integer(3)];
+      const result = Type.improperList(data);
+
+      assert.isTrue(Type.isImproperList(result));
+      assert.strictEqual(Type.listLength(result), 3);
+      assert.deepStrictEqual(Type.listToArray(result), data);
+    });
+
+    // [1 | [2]] is [1, 2] on the BEAM.
+    it("a proper list as the last item gives a proper list", () => {
+      const result = Type.improperList([
+        Type.integer(1),
+        Type.list([Type.integer(2)]),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.list([Type.integer(1), Type.integer(2)]),
+      );
+
+      assert.isTrue(Type.isProperList(result));
+    });
+
+    // [1 | [2 | 3]] is [1, 2 | 3] on the BEAM.
+    it("an improper list as the last item gives a longer improper list", () => {
+      const result = Type.improperList([
+        Type.integer(1),
+        Type.improperList([Type.integer(2), Type.integer(3)]),
+      ]);
+
+      const expected = Type.improperList([
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+      ]);
 
       assert.deepStrictEqual(result, expected);
+      assert.strictEqual(Type.listLength(result), 3);
     });
   });
 
   describe("integer()", () => {
-    it("returns boxed integer value given JavaScript integer", () => {
-      const result = Type.integer(1);
-      const expected = {type: "integer", value: 1n};
-
-      assert.deepStrictEqual(result, expected);
+    it("safe number stays a number", () => {
+      assert.strictEqual(Type.integer(1), 1);
     });
 
-    it("returns boxed integer value given JavaScript bigint", () => {
-      const result = Type.integer(1n);
-      const expected = {type: "integer", value: 1n};
+    it("max safe number", () => {
+      assert.strictEqual(Type.integer(2 ** 53 - 1), 2 ** 53 - 1);
+    });
 
-      assert.deepStrictEqual(result, expected);
+    it("min safe number", () => {
+      assert.strictEqual(Type.integer(-(2 ** 53 - 1)), -(2 ** 53 - 1));
+    });
+
+    it("number past 2^53 becomes a BigInt", () => {
+      assert.strictEqual(Type.integer(2 ** 53), 2n ** 53n);
+    });
+
+    it("negative zero becomes zero", () => {
+      assert.isTrue(Object.is(Type.integer(-0), 0));
+    });
+
+    it("non-integer number throws RangeError", () => {
+      assert.throws(() => Type.integer(1.5), RangeError);
+    });
+
+    it("BigInt inside the safe range becomes a number", () => {
+      assert.strictEqual(Type.integer(1n), 1);
+    });
+
+    it("max safe BigInt becomes a number", () => {
+      assert.strictEqual(Type.integer(2n ** 53n - 1n), 2 ** 53 - 1);
+    });
+
+    it("min safe BigInt becomes a number", () => {
+      assert.strictEqual(Type.integer(-(2n ** 53n - 1n)), -(2 ** 53 - 1));
+    });
+
+    it("BigInt past 2^53 stays a BigInt", () => {
+      assert.strictEqual(Type.integer(2n ** 53n), 2n ** 53n);
+    });
+
+    it("negative BigInt past -2^53 stays a BigInt", () => {
+      assert.strictEqual(Type.integer(-(2n ** 53n)), -(2n ** 53n));
+    });
+
+    it("numeric string", () => {
+      assert.strictEqual(Type.integer("123"), 123);
+    });
+
+    it("numeric string past 2^53", () => {
+      assert.strictEqual(Type.integer("9007199254740993"), 9007199254740993n);
+    });
+
+    it("equal integers are ===", () => {
+      assert.strictEqual(Type.integer(2n ** 60n), Type.integer(2n ** 60n));
+      assert.strictEqual(Type.integer(5n), Type.integer(5));
+    });
+  });
+
+  describe("integerAbs()", () => {
+    it("positive number", () => {
+      assert.strictEqual(Type.integerAbs(5), 5);
+    });
+
+    it("negative number", () => {
+      assert.strictEqual(Type.integerAbs(-5), 5);
+    });
+
+    it("zero", () => {
+      assert.isTrue(Object.is(Type.integerAbs(0), 0));
+    });
+
+    it("min safe number", () => {
+      assert.strictEqual(Type.integerAbs(-(2 ** 53 - 1)), 2 ** 53 - 1);
+    });
+
+    it("positive BigInt", () => {
+      assert.strictEqual(Type.integerAbs(2n ** 60n), 2n ** 60n);
+    });
+
+    it("negative BigInt", () => {
+      assert.strictEqual(Type.integerAbs(-(2n ** 60n)), 2n ** 60n);
+    });
+
+    it("-2^53", () => {
+      assert.strictEqual(Type.integerAbs(-(2n ** 53n)), 2n ** 53n);
+    });
+  });
+
+  describe("integerAdd()", () => {
+    it("numbers", () => {
+      assert.strictEqual(Type.integerAdd(1, 2), 3);
+    });
+
+    it("negative numbers", () => {
+      assert.strictEqual(Type.integerAdd(-1, -2), -3);
+    });
+
+    it("never returns negative zero", () => {
+      assert.isTrue(Object.is(Type.integerAdd(-5, 5), 0));
+    });
+
+    it("max safe number", () => {
+      assert.strictEqual(Type.integerAdd(2 ** 53 - 2, 1), 2 ** 53 - 1);
+    });
+
+    it("crosses 2^53 up", () => {
+      assert.strictEqual(Type.integerAdd(2 ** 53 - 1, 1), 2n ** 53n);
+    });
+
+    it("crosses -2^53 down", () => {
+      assert.strictEqual(Type.integerAdd(-(2 ** 53 - 1), -1), -(2n ** 53n));
+    });
+
+    it("two max safe numbers", () => {
+      assert.strictEqual(
+        Type.integerAdd(2 ** 53 - 1, 2 ** 53 - 1),
+        2n ** 54n - 2n,
+      );
+    });
+
+    it("number and BigInt", () => {
+      assert.strictEqual(Type.integerAdd(1, 2n ** 60n), 2n ** 60n + 1n);
+    });
+
+    it("BigInt and number", () => {
+      assert.strictEqual(Type.integerAdd(2n ** 60n, 1), 2n ** 60n + 1n);
+    });
+
+    it("BigInts landing in the safe range", () => {
+      assert.strictEqual(Type.integerAdd(2n ** 60n, -(2n ** 60n) + 5n), 5);
+    });
+
+    it("BigInt and number landing in the safe range", () => {
+      assert.strictEqual(Type.integerAdd(2n ** 53n, -1), 2 ** 53 - 1);
+    });
+  });
+
+  describe("integerBand()", () => {
+    it("32-bit numbers", () => {
+      assert.strictEqual(Type.integerBand(5, 3), 1);
+    });
+
+    it("negative 32-bit numbers", () => {
+      assert.strictEqual(Type.integerBand(-5, 15), 11);
+    });
+
+    it("numbers past 32 bits", () => {
+      assert.strictEqual(
+        Type.integerBand(2 ** 40 + 5, 2 ** 40 + 3),
+        2 ** 40 + 1,
+      );
+    });
+
+    it("negative numbers past 32 bits", () => {
+      assert.strictEqual(Type.integerBand(-(2 ** 40), 2 ** 41 + 7), 2 ** 41);
+    });
+
+    it("max safe number and min safe number", () => {
+      assert.strictEqual(
+        Type.integerBand(2 ** 53 - 1, -(2 ** 53 - 1)),
+        Number((2n ** 53n - 1n) & -(2n ** 53n - 1n)),
+      );
+    });
+
+    it("BigInts landing in the safe range", () => {
+      assert.strictEqual(Type.integerBand(2n ** 60n + 5n, 2n ** 61n + 3n), 1);
+    });
+
+    it("BigInts staying past 2^53", () => {
+      assert.strictEqual(
+        Type.integerBand(2n ** 60n + 5n, 2n ** 60n + 3n),
+        2n ** 60n + 1n,
+      );
+    });
+
+    it("negative number and BigInt", () => {
+      assert.strictEqual(Type.integerBand(-1, 2n ** 60n), 2n ** 60n);
+    });
+  });
+
+  describe("integerBnot()", () => {
+    it("32-bit number", () => {
+      assert.strictEqual(Type.integerBnot(5), -6);
+    });
+
+    it("minus one", () => {
+      assert.isTrue(Object.is(Type.integerBnot(-1), 0));
+    });
+
+    it("number past 32 bits", () => {
+      assert.strictEqual(Type.integerBnot(2 ** 40), -(2 ** 40) - 1);
+    });
+
+    it("max safe number", () => {
+      assert.strictEqual(Type.integerBnot(2 ** 53 - 1), -(2n ** 53n));
+    });
+
+    it("min safe number", () => {
+      assert.strictEqual(Type.integerBnot(-(2 ** 53 - 1)), 2 ** 53 - 2);
+    });
+
+    it("BigInt landing in the safe range", () => {
+      assert.strictEqual(Type.integerBnot(-(2n ** 53n)), 2 ** 53 - 1);
+    });
+
+    it("BigInt staying past 2^53", () => {
+      assert.strictEqual(Type.integerBnot(2n ** 60n), -(2n ** 60n) - 1n);
+    });
+  });
+
+  describe("integerBor()", () => {
+    it("32-bit numbers", () => {
+      assert.strictEqual(Type.integerBor(5, 3), 7);
+    });
+
+    it("negative 32-bit numbers", () => {
+      assert.strictEqual(Type.integerBor(-16, 5), -11);
+    });
+
+    it("numbers past 32 bits", () => {
+      assert.strictEqual(
+        Type.integerBor(2 ** 40, 2 ** 41 + 1),
+        3 * 2 ** 40 + 1,
+      );
+    });
+
+    it("negative numbers past 32 bits", () => {
+      assert.strictEqual(Type.integerBor(-(2 ** 40), 1), -(2 ** 40) + 1);
+    });
+
+    it("numbers crossing 2^53", () => {
+      assert.strictEqual(Type.integerBor(2 ** 52, 2 ** 52 - 1), 2 ** 53 - 1);
+    });
+
+    it("number and BigInt", () => {
+      assert.strictEqual(Type.integerBor(1, 2n ** 60n), 2n ** 60n + 1n);
+    });
+
+    it("BigInt and negative number landing in the safe range", () => {
+      assert.strictEqual(Type.integerBor(2n ** 60n, -1), -1);
+    });
+  });
+
+  describe("integerBsl()", () => {
+    it("shift of 0", () => {
+      assert.strictEqual(Type.integerBsl(5, 0), 5);
+    });
+
+    it("shift of 1", () => {
+      assert.strictEqual(Type.integerBsl(5, 1), 10);
+    });
+
+    it("shift of 31", () => {
+      assert.strictEqual(Type.integerBsl(1, 31), 2 ** 31);
+    });
+
+    it("shift of 32", () => {
+      assert.strictEqual(Type.integerBsl(1, 32), 2 ** 32);
+    });
+
+    it("shift of 52", () => {
+      assert.strictEqual(Type.integerBsl(1, 52), 2 ** 52);
+    });
+
+    it("shift of 53", () => {
+      assert.strictEqual(Type.integerBsl(1, 53), 2n ** 53n);
+    });
+
+    it("shift of 54", () => {
+      assert.strictEqual(Type.integerBsl(1, 54), 2n ** 54n);
+    });
+
+    it("shift of 64", () => {
+      assert.strictEqual(Type.integerBsl(-1, 64), -(2n ** 64n));
+    });
+
+    it("negative number", () => {
+      assert.strictEqual(Type.integerBsl(-3, 40), -3 * 2 ** 40);
+    });
+
+    it("crosses 2^53 up", () => {
+      assert.strictEqual(Type.integerBsl(2 ** 52 + 1, 1), 2n ** 53n + 2n);
+    });
+
+    it("crosses -2^53 down", () => {
+      assert.strictEqual(Type.integerBsl(-(2 ** 52), 1), -(2n ** 53n));
+    });
+
+    it("zero", () => {
+      assert.isTrue(Object.is(Type.integerBsl(0, 10), 0));
+    });
+
+    it("negative shift", () => {
+      assert.strictEqual(Type.integerBsl(16, -2), 4);
+    });
+
+    it("negative shift of a negative number", () => {
+      assert.strictEqual(Type.integerBsl(-5, -1), -3);
+    });
+
+    it("negative shift of 100", () => {
+      assert.strictEqual(Type.integerBsl(-1, -100), -1);
+    });
+
+    it("BigInt", () => {
+      assert.strictEqual(Type.integerBsl(2n ** 60n, 2), 2n ** 62n);
+    });
+
+    it("BigInt with negative shift landing in the safe range", () => {
+      assert.strictEqual(Type.integerBsl(2n ** 60n, -10), 2 ** 50);
+    });
+
+    it("BigInt shift", () => {
+      assert.strictEqual(Type.integerBsl(5, -(2n ** 60n)), 0);
+    });
+  });
+
+  describe("integerBsr()", () => {
+    it("shift of 0", () => {
+      assert.strictEqual(Type.integerBsr(5, 0), 5);
+    });
+
+    it("shift of 1", () => {
+      assert.strictEqual(Type.integerBsr(5, 1), 2);
+    });
+
+    it("shift of 31", () => {
+      assert.strictEqual(Type.integerBsr(2 ** 40, 31), 2 ** 9);
+    });
+
+    it("shift of 32", () => {
+      assert.strictEqual(Type.integerBsr(2 ** 40, 32), 2 ** 8);
+    });
+
+    it("shift of 52", () => {
+      assert.strictEqual(Type.integerBsr(2 ** 53 - 1, 52), 1);
+    });
+
+    it("shift of 53", () => {
+      assert.strictEqual(Type.integerBsr(2 ** 53 - 1, 53), 0);
+    });
+
+    it("shift of 54", () => {
+      assert.strictEqual(Type.integerBsr(-(2 ** 53 - 1), 54), -1);
+    });
+
+    it("shift of 64", () => {
+      assert.strictEqual(Type.integerBsr(2 ** 53 - 1, 64), 0);
+    });
+
+    it("negative number rounds toward negative infinity", () => {
+      assert.strictEqual(Type.integerBsr(-5, 1), -3);
+    });
+
+    it("negative number past 32 bits", () => {
+      assert.strictEqual(Type.integerBsr(-(2 ** 40) - 1, 8), -(2 ** 32) - 1);
+    });
+
+    it("small negative number shifted out", () => {
+      assert.strictEqual(Type.integerBsr(-1, 10), -1);
+    });
+
+    it("small positive number shifted out", () => {
+      assert.isTrue(Object.is(Type.integerBsr(1, 10), 0));
+    });
+
+    it("negative number by 100", () => {
+      assert.strictEqual(Type.integerBsr(-1, 100), -1);
+    });
+
+    it("positive number by 100", () => {
+      assert.strictEqual(Type.integerBsr(5, 100), 0);
+    });
+
+    it("negative shift", () => {
+      assert.strictEqual(Type.integerBsr(5, -2), 20);
+    });
+
+    it("negative shift crossing 2^53", () => {
+      assert.strictEqual(Type.integerBsr(1, -53), 2n ** 53n);
+    });
+
+    it("BigInt crossing 2^53 down", () => {
+      assert.strictEqual(Type.integerBsr(2n ** 53n, 1), 2 ** 52);
+    });
+
+    it("negative BigInt crossing -2^53 up", () => {
+      assert.strictEqual(
+        Type.integerBsr(-(2n ** 60n) - 1n, 10),
+        -(2 ** 50) - 1,
+      );
+    });
+
+    it("BigInt staying past 2^53", () => {
+      assert.strictEqual(Type.integerBsr(2n ** 64n, 1), 2n ** 63n);
+    });
+
+    it("BigInt shift", () => {
+      assert.strictEqual(Type.integerBsr(-5, 2n ** 60n), -1);
+    });
+
+    it("matches BigInt shifts across the safe range", () => {
+      const integers = [
+        0,
+        1,
+        -1,
+        5,
+        -5,
+        2 ** 31 - 1,
+        -(2 ** 31),
+        2 ** 32 + 7,
+        -(2 ** 40) - 3,
+        2 ** 53 - 1,
+        -(2 ** 53 - 1),
+      ];
+
+      const shifts = [0, 1, 31, 32, 52, 53, 54, 64];
+
+      for (const integer of integers) {
+        for (const shift of shifts) {
+          assert.strictEqual(
+            Type.integerBsr(integer, shift),
+            Type.integer(BigInt(integer) >> BigInt(shift)),
+            `${integer} bsr ${shift}`,
+          );
+
+          assert.strictEqual(
+            Type.integerBsl(integer, shift),
+            Type.integer(BigInt(integer) << BigInt(shift)),
+            `${integer} bsl ${shift}`,
+          );
+        }
+      }
+    });
+  });
+
+  describe("integerBxor()", () => {
+    it("32-bit numbers", () => {
+      assert.strictEqual(Type.integerBxor(5, 3), 6);
+    });
+
+    it("equal numbers", () => {
+      assert.isTrue(Object.is(Type.integerBxor(-7, -7), 0));
+    });
+
+    it("numbers past 32 bits", () => {
+      assert.strictEqual(Type.integerBxor(2 ** 40 + 5, 3), 2 ** 40 + 6);
+    });
+
+    it("negative numbers past 32 bits", () => {
+      assert.strictEqual(Type.integerBxor(-(2 ** 40), -1), 2 ** 40 - 1);
+    });
+
+    it("numbers crossing -2^53 down", () => {
+      assert.strictEqual(Type.integerBxor(2 ** 53 - 1, -1), -(2n ** 53n));
+    });
+
+    it("BigInts landing in the safe range", () => {
+      assert.strictEqual(Type.integerBxor(2n ** 60n + 5n, 2n ** 60n), 5);
+    });
+
+    it("number and BigInt", () => {
+      assert.strictEqual(Type.integerBxor(5, 2n ** 60n), 2n ** 60n + 5n);
+    });
+  });
+
+  describe("integerDiv()", () => {
+    it("positive by positive", () => {
+      assert.strictEqual(Type.integerDiv(7, 2), 3);
+    });
+
+    it("negative by positive", () => {
+      assert.strictEqual(Type.integerDiv(-7, 2), -3);
+    });
+
+    it("positive by negative", () => {
+      assert.strictEqual(Type.integerDiv(7, -2), -3);
+    });
+
+    it("negative by negative", () => {
+      assert.strictEqual(Type.integerDiv(-7, -2), 3);
+    });
+
+    it("never returns negative zero", () => {
+      assert.isTrue(Object.is(Type.integerDiv(0, -2), 0));
+      assert.isTrue(Object.is(Type.integerDiv(-1, 2), 0));
+      assert.isTrue(Object.is(Type.integerDiv(1, -2), 0));
+    });
+
+    it("max safe number by 3 is exact", () => {
+      assert.strictEqual(
+        Type.integerDiv(2 ** 53 - 1, 3),
+        Number((2n ** 53n - 1n) / 3n),
+      );
+    });
+
+    it("max safe number by 2", () => {
+      assert.strictEqual(Type.integerDiv(2 ** 53 - 1, 2), 2 ** 52 - 1);
+    });
+
+    it("min safe number by -1", () => {
+      assert.strictEqual(Type.integerDiv(-(2 ** 53 - 1), -1), 2 ** 53 - 1);
+    });
+
+    it("BigInt by number", () => {
+      assert.strictEqual(Type.integerDiv(2n ** 60n, 2), 2n ** 59n);
+    });
+
+    it("BigInt by number landing in the safe range", () => {
+      assert.strictEqual(Type.integerDiv(2n ** 60n, 2 ** 10), 2 ** 50);
+    });
+
+    it("number by BigInt", () => {
+      assert.isTrue(Object.is(Type.integerDiv(-5, 2n ** 60n), 0));
+    });
+
+    it("negative BigInt by number truncates toward zero", () => {
+      assert.strictEqual(Type.integerDiv(-(2n ** 60n) - 1n, 2), -(2n ** 59n));
+    });
+  });
+
+  describe("integerMultiply()", () => {
+    it("numbers", () => {
+      assert.strictEqual(Type.integerMultiply(2, 3), 6);
+    });
+
+    it("negative numbers", () => {
+      assert.strictEqual(Type.integerMultiply(-2, 3), -6);
+    });
+
+    it("never returns negative zero", () => {
+      assert.isTrue(Object.is(Type.integerMultiply(0, -5), 0));
+      assert.isTrue(Object.is(Type.integerMultiply(-5, 0), 0));
+    });
+
+    it("crosses 2^53 up", () => {
+      assert.strictEqual(Type.integerMultiply(2 ** 52, 2), 2n ** 53n);
+    });
+
+    it("crosses -2^53 down", () => {
+      assert.strictEqual(Type.integerMultiply(2 ** 52, -2), -(2n ** 53n));
+    });
+
+    it("product just above 2^53 is exact", () => {
+      assert.strictEqual(
+        Type.integerMultiply(94906267, 94906267),
+        94906267n * 94906267n,
+      );
+    });
+
+    it("number and BigInt", () => {
+      assert.strictEqual(Type.integerMultiply(3, 2n ** 60n), 3n * 2n ** 60n);
+    });
+
+    it("BigInt and number landing in the safe range", () => {
+      assert.isTrue(Object.is(Type.integerMultiply(2n ** 60n, 0), 0));
+    });
+
+    it("BigInts", () => {
+      assert.strictEqual(
+        Type.integerMultiply(2n ** 60n, -(2n ** 60n)),
+        -(2n ** 120n),
+      );
+    });
+  });
+
+  describe("integerNegate()", () => {
+    it("positive number", () => {
+      assert.strictEqual(Type.integerNegate(5), -5);
+    });
+
+    it("negative number", () => {
+      assert.strictEqual(Type.integerNegate(-5), 5);
+    });
+
+    it("zero", () => {
+      assert.isTrue(Object.is(Type.integerNegate(0), 0));
+    });
+
+    it("max safe number", () => {
+      assert.strictEqual(Type.integerNegate(2 ** 53 - 1), -(2 ** 53 - 1));
+    });
+
+    it("2^53", () => {
+      assert.strictEqual(Type.integerNegate(2n ** 53n), -(2n ** 53n));
+    });
+
+    it("-2^53", () => {
+      assert.strictEqual(Type.integerNegate(-(2n ** 53n)), 2n ** 53n);
+    });
+  });
+
+  describe("integerRem()", () => {
+    it("positive by positive", () => {
+      assert.strictEqual(Type.integerRem(7, 2), 1);
+    });
+
+    it("negative by positive", () => {
+      assert.strictEqual(Type.integerRem(-7, 2), -1);
+    });
+
+    it("positive by negative", () => {
+      assert.strictEqual(Type.integerRem(7, -2), 1);
+    });
+
+    it("negative by negative", () => {
+      assert.strictEqual(Type.integerRem(-7, -2), -1);
+    });
+
+    it("never returns negative zero", () => {
+      assert.isTrue(Object.is(Type.integerRem(-4, 2), 0));
+      assert.isTrue(Object.is(Type.integerRem(-4, -2), 0));
+    });
+
+    it("max safe number", () => {
+      assert.strictEqual(Type.integerRem(2 ** 53 - 1, 3), 1);
+    });
+
+    it("BigInt by number", () => {
+      assert.strictEqual(Type.integerRem(2n ** 60n + 5n, 8), 5);
+    });
+
+    it("negative BigInt by number", () => {
+      assert.strictEqual(Type.integerRem(-(2n ** 60n) - 5n, 8), -5);
+    });
+
+    it("number by BigInt", () => {
+      assert.strictEqual(Type.integerRem(-5, 2n ** 60n), -5);
+    });
+
+    it("BigInt by BigInt", () => {
+      assert.strictEqual(Type.integerRem(2n ** 61n + 3n, 2n ** 60n), 3);
+    });
+  });
+
+  describe("integerSubtract()", () => {
+    it("numbers", () => {
+      assert.strictEqual(Type.integerSubtract(5, 3), 2);
+    });
+
+    it("negative result", () => {
+      assert.strictEqual(Type.integerSubtract(3, 5), -2);
+    });
+
+    it("never returns negative zero", () => {
+      assert.isTrue(Object.is(Type.integerSubtract(5, 5), 0));
+    });
+
+    it("crosses 2^53 up", () => {
+      assert.strictEqual(Type.integerSubtract(2 ** 53 - 1, -1), 2n ** 53n);
+    });
+
+    it("crosses -2^53 down", () => {
+      assert.strictEqual(Type.integerSubtract(-(2 ** 53 - 1), 1), -(2n ** 53n));
+    });
+
+    it("number and BigInt", () => {
+      assert.strictEqual(Type.integerSubtract(1, 2n ** 60n), 1n - 2n ** 60n);
+    });
+
+    it("BigInts landing in the safe range", () => {
+      assert.strictEqual(Type.integerSubtract(2n ** 60n + 7n, 2n ** 60n), 7);
+    });
+
+    it("BigInt and number landing in the safe range", () => {
+      assert.strictEqual(Type.integerSubtract(2n ** 53n, 1), 2 ** 53 - 1);
     });
   });
 
@@ -1183,6 +1925,14 @@ describe("Type", () => {
     it("integer beyond 2^53", () => {
       const value = 2n ** 60n + 1n;
       assert.equal(Type.integerToBigInt(Type.integer(value)), value);
+    });
+
+    it("returns a BigInt for a number-backed integer", () => {
+      assert.strictEqual(Type.integerToBigInt(Type.integer(7)), 7n);
+    });
+
+    it("reads a float term's value as it is", () => {
+      assert.strictEqual(Type.integerToBigInt(Type.float(1.5)), 1.5);
     });
   });
 
@@ -1200,6 +1950,17 @@ describe("Type", () => {
 
       assert.equal(result, Number(2n ** 60n + 1n));
       assert.equal(result, 2 ** 60);
+    });
+
+    it("returns a number for a BigInt-backed integer", () => {
+      assert.strictEqual(
+        Type.integerToNumber(Type.integer(2n ** 53n)),
+        2 ** 53,
+      );
+    });
+
+    it("reads a float term's value", () => {
+      assert.strictEqual(Type.integerToNumber(Type.float(1.5)), 1.5);
     });
   });
 
@@ -1539,6 +2300,38 @@ describe("Type", () => {
       const result = Type.isInteger(Type.atom("abc"));
       assert.isFalse(result);
     });
+
+    it("returns true for an integer past 2^53", () => {
+      assert.isTrue(Type.isInteger(Type.integer(2n ** 60n)));
+    });
+
+    it("returns true for a negative integer past -2^53", () => {
+      assert.isTrue(Type.isInteger(Type.integer(-(2n ** 60n))));
+    });
+
+    it("returns false for a float term", () => {
+      assert.isFalse(Type.isInteger(Type.float(1.0)));
+    });
+
+    it("returns false for a non-integer JS number", () => {
+      assert.isFalse(Type.isInteger(1.5));
+    });
+
+    it("returns false for a JS number past 2^53", () => {
+      assert.isFalse(Type.isInteger(2 ** 60));
+    });
+
+    it("returns false for a BigInt inside the safe range", () => {
+      assert.isFalse(Type.isInteger(5n));
+    });
+
+    it("returns false for NaN", () => {
+      assert.isFalse(Type.isInteger(NaN));
+    });
+
+    it("returns false for Infinity", () => {
+      assert.isFalse(Type.isInteger(Infinity));
+    });
   });
 
   describe("isKeywordList()", () => {
@@ -1569,6 +2362,26 @@ describe("Type", () => {
       const term = Type.keywordList([
         [Type.atom("a"), Type.integer(1)],
         [Type.atom("b"), Type.integer(2), Type.string("c")],
+      ]);
+
+      assert.isFalse(Type.isKeywordList(term));
+    });
+
+    // [{:a, 1} | {:b, 2}]
+    it("not a keyword list, improper list with a keyword tuple tail", () => {
+      const term = Type.improperList([
+        Type.tuple([Type.atom("a"), Type.integer(1)]),
+        Type.tuple([Type.atom("b"), Type.integer(2)]),
+      ]);
+
+      assert.isFalse(Type.isKeywordList(term));
+    });
+
+    // [{:a, 1} | 5]
+    it("not a keyword list, improper list with a non-tuple tail", () => {
+      const term = Type.improperList([
+        Type.tuple([Type.atom("a"), Type.integer(1)]),
+        Type.integer(5),
       ]);
 
       assert.isFalse(Type.isKeywordList(term));
@@ -1953,17 +2766,50 @@ describe("Type", () => {
   describe("list()", () => {
     it("empty", () => {
       const result = Type.list();
-      const expected = {type: "list", data: [], isProper: true};
 
-      assert.deepStrictEqual(result, expected);
+      assert.isTrue(Type.isEmptyList(result));
+      assert.isTrue(Type.isProperList(result));
+      assert.strictEqual(Type.listLength(result), 0);
+    });
+
+    it("empty is the same list with and without an array", () => {
+      assert.strictEqual(Type.list(), Type.list([]));
     });
 
     it("non-empty", () => {
       const data = [Type.integer(1), Type.integer(2)];
       const result = Type.list(data);
-      const expected = {type: "list", data: data, isProper: true};
 
-      assert.deepStrictEqual(result, expected);
+      assert.isTrue(Type.isProperList(result));
+      assert.strictEqual(Type.listLength(result), 2);
+      assert.deepStrictEqual(Type.listToArray(result), data);
+    });
+
+    it("doesn't keep the given array", () => {
+      const data = [Type.integer(1), Type.integer(2)];
+      const result = Type.list(data);
+
+      data.push(Type.integer(3));
+
+      assert.strictEqual(Type.listLength(result), 2);
+    });
+
+    it("long list", () => {
+      const items = Array.from({length: 100_000}, (_, i) => Type.integer(i));
+      const list = Type.list(items);
+
+      assert.strictEqual(Type.listLength(list), 100_000);
+      assert.deepStrictEqual(Type.listToArray(list), items);
+      assert.isTrue(Type.isEmptyList(Type.listDrop(list, 100_000)));
+
+      let count = 0;
+
+      for (const item of Type.listItems(list)) {
+        assert.strictEqual(item, items[count]);
+        ++count;
+      }
+
+      assert.strictEqual(count, 100_000);
     });
   });
 
@@ -2033,6 +2879,20 @@ describe("Type", () => {
 
     it("all heads of an improper list", () => {
       assert.deepStrictEqual(Type.listDrop(improperList, 2), Type.integer(3));
+    });
+
+    it("returns the cell a proper list was built on", () => {
+      const rest = Type.list([Type.integer(2), Type.integer(3)]);
+      const list = Type.cons(Type.integer(1), rest);
+
+      assert.strictEqual(Type.listDrop(list, 1), rest);
+    });
+
+    it("returns the cell an improper list was built on", () => {
+      const rest = Type.improperList([Type.integer(3), Type.integer(4)]);
+      const list = Type.cons(Type.integer(1), Type.cons(Type.integer(2), rest));
+
+      assert.strictEqual(Type.listDrop(list, 2), rest);
     });
 
     it("doesn't mutate the list", () => {
@@ -2106,6 +2966,38 @@ describe("Type", () => {
       assert.isFalse(Array.isArray(result));
       assert.isUndefined(result.length);
     });
+
+    it("can be stepped with next() past its end", () => {
+      const list = Type.improperList([Type.integer(1), Type.integer(2)]);
+      const iterator = Type.listItems(list);
+
+      assert.deepStrictEqual(iterator.next(), {
+        value: Type.integer(1),
+        done: false,
+      });
+
+      assert.deepStrictEqual(iterator.next(), {
+        value: Type.integer(2),
+        done: false,
+      });
+
+      assert.deepStrictEqual(iterator.next(), {value: undefined, done: true});
+      assert.deepStrictEqual(iterator.next(), {value: undefined, done: true});
+    });
+
+    it("can be resumed after a break in for...of", () => {
+      const list = Type.list([Type.integer(1), Type.integer(2)]);
+      const iterator = Type.listItems(list);
+
+      for (const _item of iterator) {
+        break;
+      }
+
+      assert.deepStrictEqual(iterator.next(), {
+        value: Type.integer(2),
+        done: false,
+      });
+    });
   });
 
   describe("listLength()", () => {
@@ -2155,6 +3047,20 @@ describe("Type", () => {
       const expected = Type.improperList([Type.integer(2), Type.integer(3)]);
 
       assert.deepStrictEqual(Type.listTail(list), expected);
+    });
+
+    it("returns the proper list the list was built on", () => {
+      const tail = Type.list([Type.integer(2)]);
+      const list = Type.cons(Type.integer(1), tail);
+
+      assert.strictEqual(Type.listTail(list), tail);
+    });
+
+    it("returns the improper list the list was built on", () => {
+      const tail = Type.improperList([Type.integer(2), Type.integer(3)]);
+      const list = Type.cons(Type.integer(1), tail);
+
+      assert.strictEqual(Type.listTail(list), tail);
     });
   });
 
@@ -2206,6 +3112,11 @@ describe("Type", () => {
       ]);
 
       assert.deepStrictEqual(Type.improperList(Type.listToArray(list)), list);
+    });
+
+    it("returns a new array on each call", () => {
+      const list = Type.list([Type.integer(1), Type.integer(2)]);
+      assert.notStrictEqual(Type.listToArray(list), Type.listToArray(list));
     });
   });
 
@@ -2910,6 +3821,18 @@ describe("Type", () => {
       assert.isTrue(integer > float);
       assert.isFalse(integer <= float);
     });
+
+    it("returns a number-backed integer itself", () => {
+      assert.strictEqual(Type.numberValue(Type.integer(5)), 5);
+    });
+
+    it("returns a BigInt-backed integer itself", () => {
+      assert.strictEqual(Type.numberValue(Type.integer(2n ** 60n)), 2n ** 60n);
+    });
+
+    it("returns a float's value", () => {
+      assert.strictEqual(Type.numberValue(Type.float(1.5)), 1.5);
+    });
   });
 
   it("pid()", () => {
@@ -3126,6 +4049,10 @@ describe("Type", () => {
       assert.equal(Type.typeOf(Type.integer(1)), "integer");
     });
 
+    it("integer past 2^53", () => {
+      assert.equal(Type.typeOf(Type.integer(2n ** 60n)), "integer");
+    });
+
     it("list", () => {
       assert.equal(Type.typeOf(Type.list([Type.integer(1)])), "list");
     });
@@ -3167,6 +4094,26 @@ describe("Type", () => {
 
     it("JS string", () => {
       assert.isUndefined(Type.typeOf("atom"));
+    });
+
+    it("non-integer JS number", () => {
+      assert.isUndefined(Type.typeOf(1.5));
+    });
+
+    it("JS number past 2^53", () => {
+      assert.isUndefined(Type.typeOf(2 ** 60));
+    });
+
+    it("BigInt inside the safe range", () => {
+      assert.isUndefined(Type.typeOf(5n));
+    });
+
+    it("NaN", () => {
+      assert.isUndefined(Type.typeOf(NaN));
+    });
+
+    it("Infinity", () => {
+      assert.isUndefined(Type.typeOf(Infinity));
     });
 
     it("JS array", () => {

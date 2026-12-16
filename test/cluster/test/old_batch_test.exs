@@ -30,8 +30,11 @@ defmodule HologramClusterTests.OldBatchTest do
   end
 
   # What a tab has from the page it loaded: the session's cookie, and the boot data in the markup.
+  #
+  # It's the first page request to a freshly booted production peer, which can take well over the
+  # HTTP client's default wait, so it gets a longer one.
   defp load_tab(peer) do
-    response = HTTPClient.get("http://127.0.0.1:#{peer.port}/sync")
+    response = HTTPClient.get("http://127.0.0.1:#{peer.port}/sync", [], recv_timeout_ms: 30_000)
 
     [_full_match, boot_data_json] =
       Regex.run(

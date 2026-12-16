@@ -383,6 +383,23 @@ describe("HologramBoxedError", () => {
       assert.equal(boxedErrorMessage(error), "(throw) 42");
     });
 
+    it("rederive renders the message with the stacktrace it now carries", () => {
+      const error = new HologramBoxedError(
+        Type.integer(42),
+        Type.atom("throw"),
+      );
+
+      error.stacktrace = [myModuleFrame];
+      error.rederive(Interpreter.boxStacktrace(error));
+
+      assert.equal(
+        error.message,
+        "\n\n** (throw) 42\n" +
+          "    lib/my_module.ex:11: MyModule.my_fun/1\n" +
+          "\nJavaScript stacktrace:",
+      );
+    });
+
     it("carries the kind and the inspected value as the message parts", () => {
       const error = new HologramBoxedError(
         Type.integer(42),
