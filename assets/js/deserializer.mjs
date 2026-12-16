@@ -16,11 +16,27 @@ export default class Deserializer {
   //
   // The version decides what an "s" string is: a string under version 4, a plain JavaScript string
   // under version 3, the form stored by earlier releases.
+  //
+  // A fun written whole, as client-destination serialization writes it, gets a new uniq: the fun
+  // sequence starts over on each page load, so the saved number could belong to a fun made since.
+  // The new uniq is the saved one added to the sequence's current value, which keeps the restored
+  // funs' order among themselves, and the sequence moves past the largest one, so funs made later
+  // get larger numbers. Copies of one fun within the serialized value come back as one fun.
   static deserialize(serialized) {
     const [version, data] =
       typeof serialized === "string" ? JSON.parse(serialized) : serialized;
 
-    return $.#deserializeValue(data, version);
+    const state = {
+      base: ERTS.funSequence.current(),
+      funs: new Map(),
+      maxUniq: 0,
+    };
+
+    const result = $.#deserializeValue(data, version, state);
+
+    ERTS.funSequence.advanceTo(state.base + state.maxUniq);
+
+    return result;
   }
 
   static #deserializeBoxedBitstring(serialized) {
@@ -62,17 +78,17 @@ export default class Deserializer {
 
   // Walks a parsed JSON value bottom-up: the items of a collection are read before the collection
   // is built from them, as a reviver would read them.
-  static #deserializeValue(value, version) {
+  static #deserializeValue(value, version, state) {
     if (typeof value === "string") {
       return $.#maybeDeserializeFromString(value, version);
     }
 
     if (Array.isArray(value)) {
-      return value.map((item) => $.#deserializeValue(item, version));
+      return value.map((item) => $.#deserializeValue(item, version, state));
     }
 
     if (value !== null && typeof value === "object") {
-      return $.#deserializeObject(value, version);
+      return $.#deserializeObject(value, version, state);
     }
 
     return value;
@@ -80,16 +96,16 @@ export default class Deserializer {
 
   // An object labelled by its "t" key is a boxed collection or a reference, any other object is a
   // plain JavaScript object whose properties hold values of their own and is walked in place.
-  static #deserializeObject(obj, version) {
+  static #deserializeObject(obj, version, state) {
     switch (obj.t) {
       case "il":
-        return Type.improperList($.#deserializeValue(obj.d, version));
+        return Type.improperList($.#deserializeValue(obj.d, version, state));
 
       case "l":
-        return Type.list($.#deserializeValue(obj.d, version));
+        return Type.list($.#deserializeValue(obj.d, version, state));
 
       case "m": {
-        const map = Type.map($.#deserializeValue(obj.d, version));
+        const map = Type.map($.#deserializeValue(obj.d, version, state));
         $.#maybeRegisterRegexPattern(map);
 
         return map;
@@ -101,14 +117,14 @@ export default class Deserializer {
         const values = [];
 
         for (const [fieldName, value] of obj.d) {
-          fieldNames.push($.#deserializeValue(fieldName, version));
-          values.push($.#deserializeValue(value, version));
+          fieldNames.push($.#deserializeValue(fieldName, version, state));
+          values.push($.#deserializeValue(value, version, state));
         }
 
         const definition = Type.nativeRecordDefinition(
-          $.#deserializeValue(obj.m, version),
-          $.#deserializeValue(obj.n, version),
-          Type.isTrue($.#deserializeValue(obj.e, version)),
+          $.#deserializeValue(obj.m, version, state),
+          $.#deserializeValue(obj.n, version, state),
+          Type.isTrue($.#deserializeValue(obj.e, version, state)),
           fieldNames,
         );
 
@@ -123,11 +139,15 @@ export default class Deserializer {
         );
 
       case "t":
-        return Type.tuple($.#deserializeValue(obj.d, version));
+        return Type.tuple($.#deserializeValue(obj.d, version, state));
     }
 
     for (const key in obj) {
-      obj[key] = $.#deserializeValue(obj[key], version);
+      obj[key] = $.#deserializeValue(obj[key], version, state);
+    }
+
+    if (Type.isAnonymousFunction(obj)) {
+      return $.#restoreFunction(obj, state);
     }
 
     return obj;
@@ -196,6 +216,22 @@ export default class Deserializer {
       ref,
       ERTS.regexPatternRegistry.get(compiledRef),
     );
+  }
+
+  // See deserialize() for why a restored fun gets a new uniq.
+  static #restoreFunction(fun, state) {
+    const oldUniq = fun.uniq;
+    const restored = state.funs.get(oldUniq);
+
+    if (restored !== undefined) {
+      return restored;
+    }
+
+    fun.uniq = state.base + oldUniq;
+    state.funs.set(oldUniq, fun);
+    state.maxUniq = Math.max(state.maxUniq, oldUniq);
+
+    return fun;
   }
 
   static #regexStructField(map, key) {
