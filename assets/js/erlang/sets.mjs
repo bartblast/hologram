@@ -210,8 +210,9 @@ const Erlang_Sets = {
       );
     }
 
-    // Keys that share an encoded slot aren't always identical terms (0.0 and
-    // -0.0), so the result keeps set1's own entries, in set2's order.
+    // Keys that share an encoded slot aren't always the same object (a
+    // bitstring held as text or as bytes), so the result keeps set1's own
+    // entries, in set2's order.
     const set1Entries = new Map(
       Type.mapEntries(set1).map((entry) => [
         Type.encodeMapKey(entry[0]),

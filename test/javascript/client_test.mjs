@@ -250,6 +250,14 @@ describe("Client", () => {
       assert.strictEqual(result, "?amount=0");
     });
 
+    it("handles negative zero float value", () => {
+      const params = Type.map([[Type.atom("amount"), Type.float(-0)]]);
+
+      const result = Client.buildPageQueryString(params);
+
+      assert.strictEqual(result, "?amount=-0");
+    });
+
     it("skips params whose value is nil", () => {
       const params = Type.map([
         [Type.atom("category"), Type.nil()],

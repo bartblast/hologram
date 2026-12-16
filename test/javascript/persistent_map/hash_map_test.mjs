@@ -2,7 +2,6 @@
 
 import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
 
-import AtomOrder from "../../../assets/js/persistent_map/atom_order.mjs";
 import FlatMap from "../../../assets/js/persistent_map/flat_map.mjs";
 import HashMap, {
   CollisionNode,
@@ -106,10 +105,6 @@ function mixedKeys() {
 }
 
 describe("HashMap", () => {
-  beforeEach(() => {
-    AtomOrder.reset();
-  });
-
   describe("delete()", () => {
     it("removes each of a few hundred mixed keys one by one", () => {
       const keys = mixedKeys();

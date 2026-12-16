@@ -1,6 +1,10 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {
+  assert,
+  defineRuntimeGlobals,
+  freshAtomName,
+} from "../support/helpers.mjs";
 
 import AtomOrder from "../../../assets/js/persistent_map/atom_order.mjs";
 import FlatMap from "../../../assets/js/persistent_map/flat_map.mjs";
@@ -52,10 +56,6 @@ function shuffledMap() {
 }
 
 describe("FlatMap", () => {
-  beforeEach(() => {
-    AtomOrder.reset();
-  });
-
   describe("delete()", () => {
     it("removes a key from the start, middle and end, keeping sorted order", () => {
       const map = fromIntegers(5);
@@ -136,21 +136,25 @@ describe("FlatMap", () => {
     });
 
     it("gives top-level atom keys in AtomOrder order", () => {
+      const a = freshAtomName("a");
+      const b = freshAtomName("b");
+      const c = freshAtomName("c");
+
       // Numbers the atoms in an order other than by name or by put.
-      for (const name of ["c", "a", "b"]) {
+      for (const name of [c, a, b]) {
         AtomOrder.number(name);
       }
 
       let map = FlatMap.EMPTY;
 
-      for (const name of ["a", "b", "c"]) {
+      for (const name of [a, b, c]) {
         map = FlatMap.put(map, atom(name), atom(name));
       }
 
       assert.deepStrictEqual(FlatMap.entries(map), [
-        [atom("c"), atom("c")],
-        [atom("a"), atom("a")],
-        [atom("b"), atom("b")],
+        [atom(c), atom(c)],
+        [atom(a), atom(a)],
+        [atom(b), atom(b)],
       ]);
     });
   });

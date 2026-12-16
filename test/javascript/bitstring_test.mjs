@@ -1113,14 +1113,13 @@ describe("Bitstring", () => {
     });
 
     it("keeps the byte order mark of a bitstring whose text was decoded from its bytes", () => {
-      // The decoder drops a leading byte order mark from the text, e.g. when the bitstring
-      // was decoded once as a map key
       const bs1 = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 97]);
       Bitstring.maybeSetTextFromBytes(bs1);
 
       const bs2 = Bitstring.fromText("b");
 
       const result = Bitstring.concat([bs1, bs2]);
+      Bitstring.maybeSetBytesFromText(result);
 
       assert.deepStrictEqual(
         result.bytes,
@@ -1980,6 +1979,21 @@ describe("Bitstring", () => {
       });
     });
 
+    describe("utf8 segment type", () => {
+      it("decodes a byte order mark taken after a byte", () => {
+        const bitstring = Bitstring.fromBytes([0x61, 0xef, 0xbb, 0xbf]);
+        const chunk = Bitstring.takeChunk(bitstring, 8, 24);
+
+        const segment = Type.bitstringSegment(Type.variablePattern("value"), {
+          type: "utf8",
+        });
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(65279));
+      });
+    });
+
     it("raises error if the used type modifier is not yet implemented in Hologram", () => {
       const chunk = Bitstring.fromBytes([0, 97]);
 
@@ -2110,24 +2124,24 @@ describe("Bitstring", () => {
       const bitstring = Type.bitstring("\uFEFFA");
       const result = Bitstring.encodeMapKey(bitstring);
 
-      assert.equal(result, "b0efbbbf41");
+      assert.equal(result, "s2:\uFEFFA");
     });
 
+    // The text taken from the bytes keeps the mark, which is data in a binary.
     it("string starting with a byte order mark, built from bytes", () => {
       const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 0x41]);
       const result = Bitstring.encodeMapKey(bitstring);
 
-      assert.equal(result, "b0efbbbf41");
+      assert.equal(result, "s2:\uFEFFA");
     });
 
-    // The text keeps its mark, which the bytes would lose if the text were taken from them again
-    // for the surrogate.
+    // The text is taken from the bytes again for the surrogate and keeps the mark.
     it("string starting with a byte order mark and holding a lone surrogate", () => {
       const bitstring = Type.bitstring("\uFEFF\uD800z");
       const result = Bitstring.encodeMapKey(bitstring);
 
-      assert.equal(result, "b0efbbbfefbfbd7a");
-      assert.equal(bitstring.text, "\uFEFF\uD800z");
+      assert.equal(result, "s3:\uFEFF\uFFFDz");
+      assert.equal(bitstring.text, "\uFEFF\uFFFDz");
     });
   });
 
@@ -2401,6 +2415,17 @@ describe("Bitstring", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("creates a bitstring from a single integer-valued float segment", () => {
+      const segments = [
+        Type.bitstringSegment(Type.integer(123), {type: "float"}),
+      ];
+
+      const result = Bitstring.fromSegments(segments);
+      const expected = Bitstring.fromBytes([64, 94, 192, 0, 0, 0, 0, 0]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     it("creates a bitstring from a single string-valued segment", () => {
       const segments = [
         Type.bitstringSegment(Type.string("Hologram"), {type: "binary"}),
@@ -2441,6 +2466,21 @@ describe("Bitstring", () => {
       const result = Bitstring.fromSegments(segments);
 
       assert.deepStrictEqual(result, Bitstring.fromBytes([255, 254, 97]));
+    });
+
+    it("raises ArgumentError naming the segment position if a float segment's integer value is too big for a float", () => {
+      const big = 1n << 1100n;
+
+      const segments = [
+        Type.bitstringSegment(Type.integer(1), {type: "integer"}),
+        Type.bitstringSegment(Type.integer(big), {type: "float"}),
+      ];
+
+      assertBoxedError(
+        () => Bitstring.fromSegments(segments),
+        "ArgumentError",
+        `construction of binary failed: segment 2 of type 'float': the value ${big} is outside the range expressible as a float`,
+      );
     });
   });
 
@@ -2822,6 +2862,36 @@ describe("Bitstring", () => {
             assert.deepStrictEqual(result, expected);
           });
         });
+
+        describe("too big for a float", () => {
+          it("positive", () => {
+            const big = 1n << 1100n;
+
+            const segment = Type.bitstringSegment(Type.integer(big), {
+              type: "float",
+            });
+
+            assertBoxedError(
+              () => Bitstring.fromSegmentWithFloatValue(segment, 1),
+              "ArgumentError",
+              `construction of binary failed: segment 1 of type 'float': the value ${big} is outside the range expressible as a float`,
+            );
+          });
+
+          it("negative", () => {
+            const big = -(1n << 1100n);
+
+            const segment = Type.bitstringSegment(Type.integer(big), {
+              type: "float",
+            });
+
+            assertBoxedError(
+              () => Bitstring.fromSegmentWithFloatValue(segment, 1),
+              "ArgumentError",
+              `construction of binary failed: segment 1 of type 'float': the value ${big} is outside the range expressible as a float`,
+            );
+          });
+        });
       });
     });
 
@@ -3135,6 +3205,27 @@ describe("Bitstring", () => {
 
             assert.deepStrictEqual(result, expected);
           });
+        });
+
+        // Boundary check, passes without the overflow fix: the integer fits a double, so the
+        // segment gets infinity's bytes, like a float too big for 32 bits does.
+        it("too big for 32 bits but not for a float", () => {
+          const segment = Type.bitstringSegment(Type.integer(1n << 200n), {
+            type: "float",
+            size: Type.integer(32),
+          });
+
+          const result = Bitstring.fromSegmentWithFloatValue(segment, 1);
+
+          const expected = {
+            type: "bitstring",
+            text: null,
+            bytes: new Uint8Array([127, 128, 0, 0]),
+            leftoverBitCount: 0,
+            hex: null,
+          };
+
+          assert.deepStrictEqual(result, expected);
         });
       });
     });
@@ -3512,6 +3603,64 @@ describe("Bitstring", () => {
         it("writes NaN", () => {
           assert.deepStrictEqual(encode(NaN), new Uint8Array([0x7e, 0x00]));
         });
+      });
+
+      it("positive integer value too big for 16 bits", () => {
+        const segment = Type.bitstringSegment(Type.integer(1_000_000_000), {
+          type: "float",
+          size: Type.integer(16),
+        });
+
+        const result = Bitstring.fromSegmentWithFloatValue(segment, 1);
+
+        const expected = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array([124, 0]),
+          leftoverBitCount: 0,
+          hex: null,
+        };
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("negative integer value too big for 16 bits", () => {
+        const segment = Type.bitstringSegment(Type.integer(-1_000_000_000), {
+          type: "float",
+          size: Type.integer(16),
+        });
+
+        const result = Bitstring.fromSegmentWithFloatValue(segment, 1);
+
+        const expected = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array([252, 0]),
+          leftoverBitCount: 0,
+          hex: null,
+        };
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      // Boundary check, passes without the overflow fix.
+      it("float value that rounds down to the largest 16-bit float", () => {
+        const segment = Type.bitstringSegment(Type.float(65519.0), {
+          type: "float",
+          size: Type.integer(16),
+        });
+
+        const result = Bitstring.fromSegmentWithFloatValue(segment, 1);
+
+        const expected = {
+          type: "bitstring",
+          text: null,
+          bytes: new Uint8Array([123, 255]),
+          leftoverBitCount: 0,
+          hex: null,
+        };
+
+        assert.deepStrictEqual(result, expected);
       });
     });
 
@@ -7485,6 +7634,20 @@ describe("Bitstring", () => {
       Bitstring.maybeSetTextFromBytes(bitstring);
       assert.isFalse(bitstring.text);
     });
+
+    it("keeps a leading byte order mark", () => {
+      const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 0x61]);
+
+      Bitstring.maybeSetTextFromBytes(bitstring);
+      assert.equal(bitstring.text, "\uFEFFa");
+    });
+
+    it("keeps a lone byte order mark", () => {
+      const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf]);
+
+      Bitstring.maybeSetTextFromBytes(bitstring);
+      assert.equal(bitstring.text, "\uFEFF");
+    });
   });
 
   describe("resolveSegmentSize()", () => {
@@ -7657,24 +7820,24 @@ describe("Bitstring", () => {
       const bitstring = Type.bitstring("\uFEFFA");
       const result = Bitstring.serialize(bitstring);
 
-      assert.equal(result, "b0efbbbf41");
+      assert.equal(result, "s\uFEFFA");
     });
 
+    // The text taken from the bytes keeps the mark, which is data in a binary.
     it("string starting with a byte order mark, built from bytes", () => {
       const bitstring = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 0x41]);
       const result = Bitstring.serialize(bitstring);
 
-      assert.equal(result, "b0efbbbf41");
+      assert.equal(result, "s\uFEFFA");
     });
 
-    // The text keeps its mark, which the bytes would lose if the text were taken from them again
-    // for the surrogate.
+    // The text is taken from the bytes again for the surrogate and keeps the mark.
     it("string starting with a byte order mark and holding a lone surrogate", () => {
       const bitstring = Type.bitstring("\uFEFF\uD800z");
       const result = Bitstring.serialize(bitstring);
 
-      assert.equal(result, "b0efbbbfefbfbd7a");
-      assert.equal(bitstring.text, "\uFEFF\uD800z");
+      assert.equal(result, "s\uFEFF\uFFFDz");
+      assert.equal(bitstring.text, "\uFEFF\uFFFDz");
     });
   });
 
