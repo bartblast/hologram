@@ -1097,6 +1097,113 @@ export default class Bitstring {
     return $.takeChunk(context.bitstring, offset, context.bitCount - offset);
   }
 
+  // Reads a UTF-16 code point from a match context as an integer term and moves past it: one
+  // 16-bit unit, or a high surrogate unit followed by a low one. Gives null and leaves the
+  // position when fewer bits are left or the units don't make a code point.
+  static matchUtf16(context, isLittle) {
+    const offset = context.offset;
+    const bitsLeft = context.bitCount - offset;
+
+    if (bitsLeft < 16) {
+      return null;
+    }
+
+    const bitOffset = context.bytesBitOffset + offset;
+    const high = $.#readUnsignedBytes(context.bytes, bitOffset, 2, isLittle);
+
+    if (high < 0xd800 || high > 0xdfff) {
+      context.offset = offset + 16;
+      return Type.integer(high);
+    }
+
+    if (high > 0xdbff || bitsLeft < 32) {
+      return null;
+    }
+
+    const low = $.#readUnsignedBytes(
+      context.bytes,
+      bitOffset + 16,
+      2,
+      isLittle,
+    );
+
+    if (low < 0xdc00 || low > 0xdfff) {
+      return null;
+    }
+
+    context.offset = offset + 32;
+
+    return Type.integer(0x10000 + (high - 0xd800) * 0x400 + (low - 0xdc00));
+  }
+
+  // Reads a UTF-32 code point from a match context as an integer term and moves past it. Gives
+  // null and leaves the position when fewer than 32 bits are left or the value is a surrogate or
+  // past 0x10FFFF.
+  static matchUtf32(context, isLittle) {
+    const offset = context.offset;
+
+    if (context.bitCount - offset < 32) {
+      return null;
+    }
+
+    const codePoint = $.#readUnsignedBytes(
+      context.bytes,
+      context.bytesBitOffset + offset,
+      4,
+      isLittle,
+    );
+
+    if ((codePoint >= 0xd800 && codePoint <= 0xdfff) || codePoint > 0x10ffff) {
+      return null;
+    }
+
+    context.offset = offset + 32;
+
+    return Type.integer(codePoint);
+  }
+
+  // Reads a UTF-8 code point from a match context as an integer term and moves past its bytes.
+  // Gives null and leaves the position when the bytes from the position don't start a valid
+  // sequence, including one cut short by the end.
+  static matchUtf8(context) {
+    const offset = context.offset;
+    const bitsLeft = context.bitCount - offset;
+
+    if (bitsLeft < 8) {
+      return null;
+    }
+
+    const bitOffset = context.bytesBitOffset + offset;
+    const firstByte = $.#readUnsignedBits(context.bytes, bitOffset, 8);
+
+    // ASCII needs no copy.
+    if (firstByte < 0x80) {
+      context.offset = offset + 8;
+      return Type.integer(firstByte);
+    }
+
+    const sequenceBytes = new Uint8Array(Math.min(4, Math.floor(bitsLeft / 8)));
+    sequenceBytes[0] = firstByte;
+
+    for (let i = 1; i < sequenceBytes.length; i++) {
+      sequenceBytes[i] = $.#readUnsignedBits(
+        context.bytes,
+        bitOffset + i * 8,
+        8,
+      );
+    }
+
+    const byteCount = $.#utf8SequenceByteCount(sequenceBytes, 0);
+
+    if (byteCount === 0) {
+      return null;
+    }
+
+    context.offset = offset + byteCount * 8;
+
+    return Type.integer($.decodeUtf8CodePoint(sequenceBytes, 0, byteCount));
+  }
+
   static maybeResolveHex(bitstring) {
     if (bitstring.hex === null) {
       let hex = "";
@@ -2375,6 +2482,22 @@ export default class Bitstring {
     value = Math.floor(value / 2 ** (endByteIndex * 8 - endOffset));
 
     return value % 2 ** bitCount;
+  }
+
+  // Reads byteCount * 8 bits (at most 32) from the bit offset as an unsigned number, in 8-bit
+  // groups, the first group the most significant unless isLittle.
+  static #readUnsignedBytes(bytes, offset, byteCount, isLittle) {
+    if (!isLittle) {
+      return $.#readUnsignedBits(bytes, offset, byteCount * 8);
+    }
+
+    let value = 0;
+
+    for (let i = byteCount - 1; i >= 0; i--) {
+      value = value * 256 + $.#readUnsignedBits(bytes, offset + i * 8, 8);
+    }
+
+    return value;
   }
 
   static #roundHalfToEven(value) {

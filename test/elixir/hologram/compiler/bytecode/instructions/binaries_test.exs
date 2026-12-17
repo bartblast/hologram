@@ -594,6 +594,76 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
                    fn -> compile([instruction], 2) end
     end
 
+    test "bs_get_utf8, bs_get_utf16 and bs_get_utf32 with byte order flags" do
+      js =
+        compile(
+          [
+            {:test, :bs_get_utf8, {:f, 3},
+             [{:tr, {:x, 1}, :any}, 2, {:field_flags, []}, {:x, 2}]},
+            {:test, :bs_get_utf8, {:f, 3}, [{:x, 1}, 2, {:field_flags, [:little]}, {:x, 2}]},
+            {:test, :bs_get_utf16, {:f, 3}, [{:x, 1}, 2, {:field_flags, []}, {:x, 2}]},
+            {:test, :bs_get_utf16, {:f, 3}, [{:x, 1}, 2, {:field_flags, [:little]}, {:x, 2}]},
+            {:test, :bs_get_utf32, {:f, 3}, [{:x, 1}, 2, {:field_flags, []}, {:x, 2}]},
+            {:test, :bs_get_utf32, {:f, 3}, [{:x, 1}, 2, {:field_flags, [:native]}, {:x, 2}]}
+          ],
+          2
+        )
+
+      jump = "{label = 3; continue body;}"
+
+      assert js =~
+               "\n{const v = Bitstring.matchUtf8(x1); if (v === null) #{jump} x2 = v;}\n" <>
+                 "{const v = Bitstring.matchUtf8(x1); if (v === null) #{jump} x2 = v;}\n" <>
+                 "{const v = Bitstring.matchUtf16(x1, false); if (v === null) #{jump} x2 = v;}\n" <>
+                 "{const v = Bitstring.matchUtf16(x1, true); if (v === null) #{jump} x2 = v;}\n" <>
+                 "{const v = Bitstring.matchUtf32(x1, false); if (v === null) #{jump} x2 = v;}\n" <>
+                 "{const v = Bitstring.matchUtf32(x1, true); if (v === null) #{jump} x2 = v;}\n"
+    end
+
+    test "bs_skip_utf8, bs_skip_utf16 and bs_skip_utf32" do
+      js =
+        compile(
+          [
+            {:test, :bs_skip_utf8, {:f, 3}, [{:tr, {:x, 1}, :any}, 2, {:field_flags, []}]},
+            {:test, :bs_skip_utf16, {:f, 3}, [{:x, 1}, 2, {:field_flags, [:little]}]},
+            {:test, :bs_skip_utf32, {:f, 3}, [{:x, 1}, 2, {:field_flags, []}]}
+          ],
+          2
+        )
+
+      assert js =~
+               "\nif (Bitstring.matchUtf8(x1) === null) {label = 3; continue body;}\n" <>
+                 "if (Bitstring.matchUtf16(x1, true) === null) {label = 3; continue body;}\n" <>
+                 "if (Bitstring.matchUtf32(x1, false) === null) {label = 3; continue body;}\n"
+    end
+
+    test "bs_get_utf8 failing to the func_info label with Dst in the match context register" do
+      body = [{:test, :bs_get_utf8, {:f, 1}, [{:x, 1}, 2, {:field_flags, []}, {:x, 1}]}]
+
+      assert compile(body, 2) =~
+               "\n{const v = Bitstring.matchUtf8(x1); " <>
+                 ~s/if (v === null) return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null); / <>
+                 "x1 = v;}\n"
+    end
+
+    test "UTF gets and skips without a fail label raise CompileError" do
+      flags = {:field_flags, []}
+
+      for {get, skip} <- [
+            bs_get_utf8: :bs_skip_utf8,
+            bs_get_utf16: :bs_skip_utf16,
+            bs_get_utf32: :bs_skip_utf32
+          ],
+          instruction <- [
+            {:test, get, {:f, 0}, [{:x, 1}, 2, flags, {:x, 2}]},
+            {:test, skip, {:f, 0}, [{:x, 1}, 2, flags]}
+          ] do
+        assert_raise Hologram.CompileError,
+                     "the bytecode compiler can't compile #{inspect(instruction)}, in :m.f/2",
+                     fn -> compile([instruction], 2) end
+      end
+    end
+
     test "byte_size and bit_size give a match context's remaining size" do
       for {name, method} <- [byte_size: "matchContextByteSize", bit_size: "matchContextBitSize"] do
         js =
@@ -1283,6 +1353,109 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
         {:wg, [[<<last_differs::binary, 3>>, :a]]},
         {:wg, [[<<string::binary, 1::1>>, :a]]}
       ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "UTF matches", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_match_utf).
+      -export([u8/1, u16/1, u16l/1, u32/1, u32n/1, a/1, v/1, sk/1, two/1, many/1, w/1, w16/1,
+               w32/1, wg/1]).
+      u8(<<X/utf8, R/bits>>) -> {X, R}; u8(_) -> no.
+      u16(<<X/utf16, R/bits>>) -> {X, R}; u16(_) -> no.
+      u16l(<<X/utf16-little, R/bits>>) -> {X, R}; u16l(_) -> no.
+      u32(<<X/utf32, R/bits>>) -> {X, R}; u32(_) -> no.
+      u32n(<<X/utf32-native, R/bits>>) -> {X, R}; u32n(_) -> no.
+      a(<<_:3, X/utf8, R/bits>>) -> {X, R}; a(_) -> no.
+      v(<<_:3, R/bits>>) -> binaries_test_match_utf:u8(R).
+      sk(<<_/utf8, _/utf16-little, _/utf32, R/bits>>) -> R; sk(_) -> no.
+      two(<<_/utf8, _/utf8>>) -> ok; two(_) -> no.
+      many(<<"ab", X/utf8, "cd", R/binary>>) -> {X, R}; many(_) -> no.
+      u(<<X/utf8, R/bits>>) -> {X, R}.
+      w(B) -> try u(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      u16o(<<X/utf16, R/bits>>) -> {X, R}.
+      w16(B) -> try u16o(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      u32o(<<X/utf32-little, R/bits>>) -> {X, R}.
+      w32(B) -> try u32o(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      g([<<X/utf8, R/bits>> | _]) -> {X, R}.
+      wg(B) -> try g(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      """
+
+      binary = compile_erlang(source)
+
+      assert_keys(binary, [
+        {:test, :bs_get_utf8},
+        {:test, :bs_get_utf16},
+        {:test, :bs_get_utf32},
+        {:test, :bs_skip_utf8},
+        {:test, :bs_skip_utf16},
+        {:test, :bs_skip_utf32}
+      ])
+
+      invalid_utf8 = [
+        <<>>,
+        <<1::7>>,
+        <<0x80>>,
+        <<0xFF>>,
+        <<0xC0, 0x80>>,
+        <<0xE0, 0x80, 0x80>>,
+        <<0xF0, 0x80, 0x80, 0x80>>,
+        <<0xED, 0xA0, 0x80>>,
+        <<0xF4, 0x90, 0x80, 0x80>>,
+        <<0xE2, 0x82>>,
+        <<0xE2, 0x41, 0x41>>
+      ]
+
+      calls =
+        [
+          {:u8, [<<"A", 1, 2>>]},
+          {:u8, ["é!"]},
+          {:u8, ["€"]},
+          {:u8, ["😀x"]},
+          {:u8, [<<0xF4, 0x8F, 0xBF, 0xBF>>]},
+          {:u8, [<<0x41, 1::3>>]},
+          {:u8, [:a]}
+        ] ++
+          Enum.map(invalid_utf8, &{:u8, [&1]}) ++
+          [
+            {:u16, [<<0x00E9::16, 7>>]},
+            {:u16, [<<0xD83D::16, 0xDE00::16, 1::3>>]},
+            {:u16, [<<0xDC00::16>>]},
+            {:u16, [<<0xD83D::16>>]},
+            {:u16, [<<0xD83D::16, 0x0041::16>>]},
+            {:u16, [<<1::15>>]},
+            {:u16l, [<<0x00E9::little-16>>]},
+            {:u16l, [<<0xD83D::little-16, 0xDE00::little-16, 5>>]},
+            {:u16l, [<<0xDC00::little-16>>]},
+            {:u32, [<<0x1F600::32, 1::2>>]},
+            {:u32, [<<0x10FFFF::32>>]},
+            {:u32, [<<0xD800::32>>]},
+            {:u32, [<<0x110000::32>>]},
+            {:u32, [<<0xFFFFFFFF::32>>]},
+            {:u32, [<<1::31>>]},
+            {:u32n, [<<0x1F600::little-32>>]},
+            {:u32n, [<<0x110000::little-32>>]},
+            {:a, [<<5::3, "€", 1::2>>]},
+            {:a, [<<5::3, 0xFF>>]},
+            {:v, [<<5::3, "é", 1::2>>]},
+            {:v, [<<5::3, 0xC0, 0x80>>]},
+            {:sk, [<<"é", 0xD83D::little-16, 0xDE00::little-16, 0x41::32, 1::3>>]},
+            {:sk, [<<"é", 0xDC00::little-16, 0x41::32>>]},
+            {:sk, [<<"é", 0x41::little-16, 0x110000::32>>]},
+            {:two, ["éé"]},
+            {:two, ["é"]},
+            {:two, [<<0xFF, 0x41>>]},
+            {:many, ["ab€cdef"]},
+            {:many, ["ab€cx"]},
+            {:many, [<<"ab", 0xFF, "cd">>]},
+            {:w, [<<0xFF, 0x41>>]},
+            {:w, [<<1::7>>]},
+            {:w16, [<<0xD83D::16, 0x0041::16>>]},
+            {:w32, [<<0x110000::little-32>>]},
+            {:wg, [[<<0xFF>>, :a]]},
+            {:wg, [["é!", :a]]}
+          ]
 
       assert_runs_like_beam(source, calls, tmp_dir)
     end

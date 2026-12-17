@@ -9414,6 +9414,330 @@ describe("Bitstring", () => {
     });
   });
 
+  describe("matchUtf16()", () => {
+    it("BMP unit, big-endian", () => {
+      const context = Bitstring.startMatch(Bitstring.fromBytes([0x20, 0xac]));
+
+      const result = Bitstring.matchUtf16(context, false);
+
+      assert.deepStrictEqual(result, Type.integer(0x20ac));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("BMP unit, little-endian", () => {
+      const context = Bitstring.startMatch(Bitstring.fromBytes([0xac, 0x20]));
+
+      const result = Bitstring.matchUtf16(context, true);
+
+      assert.deepStrictEqual(result, Type.integer(0x20ac));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("surrogate pair, big-endian", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0xd8, 0x3d, 0xde, 0x00, 0x41]),
+      );
+
+      const result = Bitstring.matchUtf16(context, false);
+
+      assert.deepStrictEqual(result, Type.integer(0x1f600));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("surrogate pair, little-endian", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x3d, 0xd8, 0x00, 0xde]),
+      );
+
+      const result = Bitstring.matchUtf16(context, true);
+
+      assert.deepStrictEqual(result, Type.integer(0x1f600));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("highest surrogate pair", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0xdb, 0xff, 0xdf, 0xff]),
+      );
+
+      const result = Bitstring.matchUtf16(context, false);
+
+      assert.deepStrictEqual(result, Type.integer(0x10ffff));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("unit just past the surrogates", () => {
+      const context = Bitstring.startMatch(Bitstring.fromBytes([0xe0, 0x00]));
+
+      const result = Bitstring.matchUtf16(context, false);
+
+      assert.deepStrictEqual(result, Type.integer(0xe000));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("unaligned position", () => {
+      // 3 bits, then D83D DE00, then 5 bits.
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes(bitstringView([0xd8, 0x3d, 0xde, 0x00], 3).bytes),
+      );
+
+      context.offset = 3;
+
+      const result = Bitstring.matchUtf16(context, false);
+
+      assert.deepStrictEqual(result, Type.integer(0x1f600));
+      assert.strictEqual(context.offset, 35);
+    });
+
+    it("view not starting at bit 0", () => {
+      const context = Bitstring.startMatch(bitstringView([0xac, 0x20], 3));
+
+      const result = Bitstring.matchUtf16(context, true);
+
+      assert.deepStrictEqual(result, Type.integer(0x20ac));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("failures leave the offset", () => {
+      const cases = [
+        ["lone low surrogate", [0xdc, 0x00, 0x00, 0x41], false],
+        ["lone low surrogate, little-endian", [0x00, 0xdc, 0x41, 0x00], true],
+        ["high surrogate at the end", [0xd8, 0x3d], false],
+        [
+          "high surrogate and 15 bits",
+          Bitstring.fromBytes([0xd8, 0x3d, 0xde, 0x00], 7),
+          false,
+        ],
+        ["high surrogate and a non-low unit", [0xd8, 0x3d, 0x00, 0x41], false],
+        [
+          "high surrogate and another high one",
+          [0xd8, 0x3d, 0xd8, 0x3d],
+          false,
+        ],
+        [
+          "high surrogate and a non-low unit, little-endian",
+          [0x3d, 0xd8, 0x41, 0x00],
+          true,
+        ],
+        ["15 bits", Bitstring.fromBytes([0x00, 0x41], 7), false],
+        ["empty", [], false],
+      ];
+
+      for (const [name, bytes, isLittle] of cases) {
+        const bitstring = Array.isArray(bytes)
+          ? Bitstring.fromBytes([0xff, ...bytes])
+          : Bitstring.concat([Bitstring.fromBytes([0xff]), bytes]);
+
+        const context = Bitstring.startMatch(bitstring);
+        context.offset = 8;
+
+        assert.isNull(Bitstring.matchUtf16(context, isLittle), name);
+        assert.strictEqual(context.offset, 8, name);
+      }
+    });
+  });
+
+  describe("matchUtf32()", () => {
+    it("big-endian", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x00, 0x01, 0xf6, 0x00, 0x41]),
+      );
+
+      const result = Bitstring.matchUtf32(context, false);
+
+      assert.deepStrictEqual(result, Type.integer(0x1f600));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("little-endian", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x00, 0xf6, 0x01, 0x00]),
+      );
+
+      const result = Bitstring.matchUtf32(context, true);
+
+      assert.deepStrictEqual(result, Type.integer(0x1f600));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("0x10FFFF", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x00, 0x10, 0xff, 0xff]),
+      );
+
+      const result = Bitstring.matchUtf32(context, false);
+
+      assert.deepStrictEqual(result, Type.integer(0x10ffff));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("unaligned position", () => {
+      // 3 bits, then U+1F600, then 5 bits.
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes(bitstringView([0x00, 0x01, 0xf6, 0x00], 3).bytes),
+      );
+
+      context.offset = 3;
+
+      const result = Bitstring.matchUtf32(context, false);
+
+      assert.deepStrictEqual(result, Type.integer(0x1f600));
+      assert.strictEqual(context.offset, 35);
+    });
+
+    it("view not starting at bit 0", () => {
+      const context = Bitstring.startMatch(
+        bitstringView([0x00, 0xf6, 0x01, 0x00], 3),
+      );
+
+      const result = Bitstring.matchUtf32(context, true);
+
+      assert.deepStrictEqual(result, Type.integer(0x1f600));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("failures leave the offset", () => {
+      const cases = [
+        ["surrogate", [0x00, 0x00, 0xd8, 0x00], false],
+        ["surrogate, little-endian", [0xff, 0xdf, 0x00, 0x00], true],
+        ["0x110000", [0x00, 0x11, 0x00, 0x00], false],
+        ["0x110000, little-endian", [0x00, 0x00, 0x11, 0x00], true],
+        ["0xFFFFFFFF", [0xff, 0xff, 0xff, 0xff], false],
+        ["31 bits", Bitstring.fromBytes([0x00, 0x00, 0x00, 0x41], 7), false],
+        ["empty", [], false],
+      ];
+
+      for (const [name, bytes, isLittle] of cases) {
+        const bitstring = Array.isArray(bytes)
+          ? Bitstring.fromBytes([0xff, ...bytes])
+          : Bitstring.concat([Bitstring.fromBytes([0xff]), bytes]);
+
+        const context = Bitstring.startMatch(bitstring);
+        context.offset = 8;
+
+        assert.isNull(Bitstring.matchUtf32(context, isLittle), name);
+        assert.strictEqual(context.offset, 8, name);
+      }
+    });
+  });
+
+  describe("matchUtf8()", () => {
+    const widths = [
+      ["1 byte", [0x41], 0x41],
+      ["2 bytes", [0xc3, 0xa9], 0xe9],
+      ["3 bytes", [0xe2, 0x82, 0xac], 0x20ac],
+      ["4 bytes", [0xf0, 0x9f, 0x98, 0x80], 0x1f600],
+      ["0x10FFFF", [0xf4, 0x8f, 0xbf, 0xbf], 0x10ffff],
+    ];
+
+    for (const [name, bytes, codePoint] of widths) {
+      it(name, () => {
+        const context = Bitstring.startMatch(
+          Bitstring.fromBytes([...bytes, 0x41]),
+        );
+
+        const result = Bitstring.matchUtf8(context);
+
+        assert.deepStrictEqual(result, Type.integer(codePoint));
+        assert.strictEqual(context.offset, bytes.length * 8);
+      });
+    }
+
+    it("non-zero position", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x41, 0xc3, 0xa9]),
+      );
+
+      context.offset = 8;
+
+      const result = Bitstring.matchUtf8(context);
+
+      assert.deepStrictEqual(result, Type.integer(0xe9));
+      assert.strictEqual(context.offset, 24);
+    });
+
+    it("leaves the bits after the code point", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0xf4, 0x8f, 0xbf, 0xbf, 0x20], 3),
+      );
+
+      const result = Bitstring.matchUtf8(context);
+
+      assert.deepStrictEqual(result, Type.integer(0x10ffff));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("ASCII before leftover bits", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x41, 0x20], 3),
+      );
+
+      const result = Bitstring.matchUtf8(context);
+
+      assert.deepStrictEqual(result, Type.integer(0x41));
+      assert.strictEqual(context.offset, 8);
+    });
+
+    it("unaligned position", () => {
+      // 3 bits, then U+20AC, then 5 bits.
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes(bitstringView([0xe2, 0x82, 0xac], 3).bytes),
+      );
+
+      context.offset = 3;
+
+      const result = Bitstring.matchUtf8(context);
+
+      assert.deepStrictEqual(result, Type.integer(0x20ac));
+      assert.strictEqual(context.offset, 27);
+    });
+
+    it("view not starting at bit 0", () => {
+      const context = Bitstring.startMatch(
+        bitstringView([0xf0, 0x9f, 0x98, 0x80], 3),
+      );
+
+      const result = Bitstring.matchUtf8(context);
+
+      assert.deepStrictEqual(result, Type.integer(0x1f600));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("failures leave the offset", () => {
+      const cases = [
+        ["empty", []],
+        ["7 bits", Bitstring.fromBytes([0x41], 7)],
+        ["continuation byte as lead", [0x80, 0x80]],
+        ["0xFF", [0xff, 0x80]],
+        ["0xC1", [0xc1, 0xbf]],
+        ["0xF5", [0xf5, 0x80, 0x80, 0x80]],
+        ["overlong 2 bytes", [0xc0, 0x80]],
+        ["overlong 3 bytes", [0xe0, 0x80, 0x80]],
+        ["overlong 4 bytes", [0xf0, 0x80, 0x80, 0x80]],
+        ["surrogate", [0xed, 0xa0, 0x80]],
+        ["past 0x10FFFF", [0xf4, 0x90, 0x80, 0x80]],
+        ["cut short", [0xe2, 0x82]],
+        [
+          "cut short by leftover bits",
+          Bitstring.fromBytes([0xe2, 0x82, 0xac], 7),
+        ],
+        ["broken continuation", [0xe2, 0x41, 0x41]],
+      ];
+
+      for (const [name, bytes] of cases) {
+        const bitstring = Array.isArray(bytes)
+          ? Bitstring.fromBytes([0x41, ...bytes])
+          : Bitstring.concat([Bitstring.fromBytes([0x41]), bytes]);
+
+        const context = Bitstring.startMatch(bitstring);
+        context.offset = 8;
+
+        assert.isNull(Bitstring.matchUtf8(context), name);
+        assert.strictEqual(context.offset, 8, name);
+      }
+    });
+  });
+
   describe("maybeResolveHex()", () => {
     it("when hex field is already set", () => {
       const bitstring = Type.bitstring("Hologram");
