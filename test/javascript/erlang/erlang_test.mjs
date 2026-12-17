@@ -7256,6 +7256,10 @@ describe("Erlang", () => {
           assertBoxedStrictEqual(decodeText("01.5"), Type.float(1.5));
         });
 
+        it("ignores everything after the first NUL", () => {
+          assertBoxedStrictEqual(decodeText("1.5\0\nabc"), Type.float(1.5));
+        });
+
         it('refuses "1"', () => {
           assertBoxedError(
             () => decodeText("1"),
