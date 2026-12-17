@@ -192,6 +192,13 @@ defmodule Hologram.Test.DifferentialTest do
     assert compare({:error, :error, {:undef, :missing_a, :h, 0}, []}, literal) == :same
   end
 
+  test "a thrown or exited tuple shaped like an undef or function_clause error matches itself" do
+    for kind <- [:throw, :exit],
+        value <- [{:undef, :missing_a, :h, 0}, {:function_clause, :lists, :last, [[]]}] do
+      assert compare({:error, kind, value, []}, {:error, kind, value}) == :same
+    end
+  end
+
   test "undef errors naming functions called nil in different modules are different" do
     beam = {:error, :error, :undef, [{:missing_a, nil, [], []}]}
     js = {:error, :error, %UndefinedFunctionError{module: :missing_b, function: nil, arity: 0}}

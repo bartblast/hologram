@@ -126,6 +126,8 @@ defmodule Hologram.Test.Differential do
 
   defp js_form({:error, :error, value}), do: {:error, :error, reason(value)}
 
+  defp js_form({:error, kind, value}), do: {:error, kind, literal(value)}
+
   defp js_form(result), do: result
 
   # The structs built by the raise helpers of interpreter.mjs, mapped back to the BEAM's reasons.
