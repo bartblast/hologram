@@ -83,14 +83,15 @@ defmodule Hologram.Test.BytecodeRunner do
 
     * `{:ok, term}`
     * `{:error, kind, value}` - a raised term
-    * `{:missing, {module, function, arity}}` - the call reached a function the client lacks: one
-      the module imports, or a local one the module doesn't define, like a function the BEAM
-      implements in C
+    * `{:missing, {module, function, arity}}` - the call reached a function the BEAM has and the
+      client lacks: one the module imports, or a local one the module doesn't define, like a
+      function the BEAM implements in C
     * `{:crash, "Name: message"}` - any other JS exception, which leaves the later calls running
 
-  A function the module imports and the BEAM lacks raises undef like on the BEAM when the client
-  lacks its whole module. When the client has the module, calling the function gives missing too,
-  since the runtime would crash there rather than raise undef. An arg is any term
+  What the BEAM has decides the expected result, not what the client runtime does today: a
+  function the BEAM has and the client lacks isn't ported yet, so it gives missing, while a call
+  to a function the module imports and the BEAM lacks raises undef like on the BEAM, also when
+  the client or the BEAM lacks its whole module. An arg is any term
   `Hologram.Compiler.Bytecode.Constant.encode/1` takes, or
   `{:js, expression}` for pids, ports, refs and funs, which come back as
   `{:js_term, type, inspect_text}`. A failed node run raises with node's output, and a run past
@@ -453,7 +454,7 @@ defmodule Hologram.Test.BytecodeRunner do
     installMissingImportStubs(
       #{Jason.encode!(Enum.map(import_modules, &Atom.to_string/1))},
       #{Jason.encode!(Enum.map(stubbed_imports, &mfa_json/1))},
-      #{Jason.encode!(Enum.map(absent_imports, &mfa_json/1))}
+      #{Jason.encode!(Enum.map(absent_imports, &absent_import_json/1))}
     );
 
     runCalls(#{Jason.encode!(Atom.to_string(module))}, [
@@ -461,6 +462,15 @@ defmodule Hologram.Test.BytecodeRunner do
     ]);
     """
   end
+
+  # The module is available when the BEAM can load it, so the error names the same reason.
+  defp absent_import_json({module, name, arity}),
+    do: [
+      Atom.to_string(module),
+      Atom.to_string(name),
+      arity,
+      :code.which(module) != :non_existing
+    ]
 
   defp mfa_json({module, name, arity}), do: [Atom.to_string(module), Atom.to_string(name), arity]
 

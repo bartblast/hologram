@@ -89,8 +89,9 @@ export class MissingFunction extends Error {
 // MissingFunction in place of each [module, function, arity] import the module global lacks.
 // Checked with `in`, since reading a missing function from a module proxy raises
 // UndefinedFunctionError. A stub is exported, so apply/3 reaches it too, but function_exported/3
-// reports it as absent, as on a client without the function. An import the BEAM lacks too gets a
-// stub only on a plain module object, where the runtime would crash, and stays unexported.
+// reports it as absent, as on a client without the function. Each [module, function, arity,
+// isModuleAvailable] import the BEAM lacks too raises undef, as on the BEAM, also on a plain
+// module object, and stays unexported.
 export function installMissingImportStubs(
   modules,
   stubbedImports,
@@ -125,31 +126,29 @@ export function installMissingImportStubs(
     }
   }
 
-  // A plain module object, unlike a module proxy, has no undef for a key it lacks. The stub
-  // reports the call as missing rather than raising undef itself, so no undef from the harness
-  // passes for one the runtime raised.
-  for (const [module, functionName, arity] of absentImports) {
+  // A plain module object, unlike a module proxy, has no undef for a key it lacks.
+  for (const [
+    module,
+    functionName,
+    arity,
+    isModuleAvailable,
+  ] of absentImports) {
     const key = `${functionName}/${arity}`;
     const moduleGlobal = globalThis[Interpreter.moduleJsName(module)];
 
-    if (readsAsUndefined(moduleGlobal, key)) {
-      moduleGlobal[key] = () => {
-        throw new MissingFunction(module, functionName, arity);
-      };
+    if (!(key in moduleGlobal)) {
+      moduleGlobal[key] = () =>
+        Interpreter.raiseUndefinedFunctionError(
+          Type.atom(module),
+          functionName,
+          arity,
+          isModuleAvailable,
+        );
     }
   }
 
   if (stubbedKeys.size > 0) {
     hideStubsFromFunctionExported(stubbedKeys);
-  }
-}
-
-// Whether reading the key gives undefined, where a module proxy raises undef instead.
-function readsAsUndefined(moduleGlobal, key) {
-  try {
-    return moduleGlobal[key] === undefined;
-  } catch {
-    return false;
   }
 }
 

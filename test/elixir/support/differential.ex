@@ -67,9 +67,10 @@ defmodule Hologram.Test.Differential do
   back to it, and a function_clause error compares the module, function and args of the function
   that raised it, or its arity when JS has no args. An undef error compares the module, function
   and arity of the function it names, when both sides name one, and a raised term shaped like
-  either form never matches it. Messages aren't compared. A call that reached
-  a function missing on the client is skipped, unless the BEAM raised undef for that function
-  too, and a JS crash is always different.
+  either form never matches it. Messages aren't compared. A call that reached a function missing
+  on the client is skipped, since the function isn't ported yet, unless the BEAM raised undef for
+  that function too: what the BEAM has decides the expected result, so a function neither side
+  can call compares as undef. A JS crash is always different.
 
   A different result holds both sides in their compared form, without the stacktrace.
 
