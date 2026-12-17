@@ -75,6 +75,8 @@ const Erlang_Os = {
 
   // Start set_signal/2
   // Answers like a BEAM without signals (as on Windows): every signal is refused.
+  // TODO: return :ok for the signals the BEAM accepts on Unix, once :erl_signal_server runs on the
+  // client (#2523).
   "set_signal/2": (signal, option) => {
     const isValidOption =
       Type.isAtom(option) &&
