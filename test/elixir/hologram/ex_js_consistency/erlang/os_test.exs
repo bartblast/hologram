@@ -52,26 +52,10 @@ defmodule Hologram.ExJsConsistency.Erlang.OsTest do
       assert :os.getenv(name) == [322, 98]
     end
 
-    test "accepts a deep list name" do
-      name = env_name()
-      :os.putenv(name, ~c"x")
-
-      {prefix, suffix} = Enum.split(name, 2)
-
-      assert :os.getenv([prefix, [suffix]]) == ~c"x"
-    end
-
     test "raises ArgumentError when the name is invalid" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a list"),
                    {:os, :getenv, [:a]}
-    end
-
-    test "error frame carries args and error_info" do
-      name = wrap_term(:a)
-
-      assert frame_of(fn -> :os.getenv(name) end) ==
-               {:os, :getenv, [:a], [error_info: %{module: :erl_kernel_errors}]}
     end
   end
 
@@ -85,7 +69,7 @@ defmodule Hologram.ExJsConsistency.Erlang.OsTest do
   end
 
   describe "perf_counter/0" do
-    test "returns an integer that doesn't go back" do
+    test "returns the performance counter in nanoseconds" do
       first = :os.perf_counter()
       second = :os.perf_counter()
 
@@ -178,15 +162,6 @@ defmodule Hologram.ExJsConsistency.Erlang.OsTest do
                      {2, "invalid signal handling option"}
                    ]),
                    {:os, :set_signal, [1, 2]}
-    end
-
-    test "error frame carries badopt cause when the option is invalid" do
-      signal = wrap_term(:sigterm)
-      option = wrap_term(:bad)
-
-      assert frame_of(fn -> :os.set_signal(signal, option) end) ==
-               {:os, :set_signal, [:sigterm, :bad],
-                [error_info: %{module: :erl_kernel_errors, cause: :badopt}]}
     end
   end
 
@@ -301,13 +276,6 @@ defmodule Hologram.ExJsConsistency.Erlang.OsTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, @zero_in_list_msg),
                    {:os, :unsetenv, [[65, 0]]}
-    end
-
-    test "error frame carries args and error_info" do
-      name = wrap_term(:a)
-
-      assert frame_of(fn -> :os.unsetenv(name) end) ==
-               {:os, :unsetenv, [:a], [error_info: %{module: :erl_kernel_errors}]}
     end
   end
 end

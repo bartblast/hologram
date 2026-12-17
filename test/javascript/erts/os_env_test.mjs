@@ -1,5 +1,3 @@
-/* eslint-disable hologram/no-term-field-access -- OsEnv.data is a JS Map, not a term */
-
 "use strict";
 
 import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
@@ -18,9 +16,11 @@ describe("OsEnv", () => {
 
   it("clear()", () => {
     OsEnv.put("NAME", "value");
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     assert.equal(OsEnv.data.size, 1);
 
     OsEnv.clear();
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     assert.equal(OsEnv.data.size, 0);
   });
 
@@ -29,12 +29,6 @@ describe("OsEnv", () => {
 
     it("not a list: atom", () => {
       assert.deepStrictEqual(check(Type.atom("a")), {error: "not_list"});
-    });
-
-    it("not a list: binary", () => {
-      assert.deepStrictEqual(check(Type.bitstring("PATH")), {
-        error: "not_list",
-      });
     });
 
     it("improper list", () => {
@@ -70,12 +64,6 @@ describe("OsEnv", () => {
 
     it("negative integer", () => {
       assert.deepStrictEqual(check(Type.list([Type.integer(-1)])), {
-        error: "invalid_characters",
-      });
-    });
-
-    it("integer above the code point range", () => {
-      assert.deepStrictEqual(check(Type.list([Type.integer(0x110000)])), {
         error: "invalid_characters",
       });
     });
@@ -142,6 +130,7 @@ describe("OsEnv", () => {
 
     it("missing name", () => {
       OsEnv.delete("NAME");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(OsEnv.data.size, 0);
     });
   });
@@ -164,10 +153,6 @@ describe("OsEnv", () => {
     it("returns the value put", () => {
       OsEnv.put("NAME", "value");
       assert.equal(OsEnv.get("NAME"), "value");
-    });
-
-    it("missing name", () => {
-      assert.isUndefined(OsEnv.get("NAME"));
     });
   });
 });

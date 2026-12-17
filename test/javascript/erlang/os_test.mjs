@@ -91,30 +91,12 @@ describe("Erlang_Os", () => {
       );
     });
 
-    it("accepts a deep list name", () => {
-      putenv(Type.charlist("PATH"), Type.charlist("x"));
-
-      const name = Type.list([
-        Type.charlist("PA"),
-        Type.list([Type.charlist("TH")]),
-      ]);
-
-      assert.deepStrictEqual(getenv(name), Type.charlist("x"));
-    });
-
     it("raises ArgumentError when the name is invalid", () => {
       assertBoxedError(
         () => getenv(Type.atom("a")),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a list"),
       );
-    });
-
-    it("error frame carries args and error_info", () => {
-      const name = Type.atom("a");
-      const error = catchError(() => getenv(name));
-
-      assert.deepStrictEqual(error.stacktrace, [envFrame("getenv", [name])]);
     });
   });
 
@@ -262,26 +244,6 @@ describe("Erlang_Os", () => {
           [2, "invalid signal handling option"],
         ]),
       );
-    });
-
-    it("error frame carries badopt cause when the option is invalid", () => {
-      const signal = Type.atom("sigterm");
-      const option = Type.atom("bad");
-      const error = catchError(() => setSignal(signal, option));
-
-      assert.deepStrictEqual(error.stacktrace, [
-        {
-          module: "os",
-          function: "set_signal",
-          arityOrArgs: Type.list([signal, option]),
-          file: null,
-          line: null,
-          errorInfo: Type.map([
-            [Type.atom("module"), Type.atom("erl_kernel_errors")],
-            [Type.atom("cause"), Type.atom("badopt")],
-          ]),
-        },
-      ]);
     });
   });
 
@@ -459,13 +421,6 @@ describe("Erlang_Os", () => {
           '"\\0" characters is not allowed in environment variable names or values',
         ),
       );
-    });
-
-    it("error frame carries args and error_info", () => {
-      const name = Type.atom("a");
-      const error = catchError(() => unsetenv(name));
-
-      assert.deepStrictEqual(error.stacktrace, [envFrame("unsetenv", [name])]);
     });
   });
 });

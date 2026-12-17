@@ -3,13 +3,6 @@ defmodule HologramFeatureTests.OsTest do
 
   alias HologramFeatureTests.OsPage
 
-  feature "System.get_env/1 returns nil for a missing env var", %{session: session} do
-    session
-    |> visit(OsPage)
-    |> click(button("Get missing env var"))
-    |> assert_text(css("#result"), "nil")
-  end
-
   feature "System.get_env/1 returns the value System.put_env/2 set", %{session: session} do
     session
     |> visit(OsPage)

@@ -70,6 +70,10 @@ const Erlang_Erl_Kernel_Errors = {
       return [mustBeEnvChars(args[0], true)];
     }
 
+    if (funName === "perf_counter" && args?.length === 1) {
+      return ["invalid_time_unit"];
+    }
+
     if (funName === "putenv" && args?.length === 2) {
       return [mustBeEnvChars(args[0], true), mustBeEnvChars(args[1], false)];
     }

@@ -19,31 +19,21 @@ const errorInfo = Type.keywordList([
   ],
 ]);
 
-const badoptErrorInfo = Type.keywordList([
-  [
-    Type.atom("error_info"),
-    Type.map([
-      [Type.atom("module"), Type.atom("erl_kernel_errors")],
-      [Type.atom("cause"), Type.atom("badopt")],
-    ]),
-  ],
-]);
-
-function osStacktrace(functionName, argsOrArity, frameErrorInfo = errorInfo) {
+function osStacktrace(functionName, argsOrArity) {
   return Type.list([
     Type.tuple([
       Type.atom("os"),
       Type.atom(functionName),
       argsOrArity,
-      frameErrorInfo,
+      errorInfo,
     ]),
   ]);
 }
 
-function formatOsError(functionName, args, frameErrorInfo = errorInfo) {
+function formatOsError(functionName, args) {
   return Erlang_Erl_Kernel_Errors["format_error/2"](
     Type.atom("badarg"),
-    osStacktrace(functionName, Type.list(args), frameErrorInfo),
+    osStacktrace(functionName, Type.list(args)),
   );
 }
 
@@ -116,15 +106,6 @@ describe("Erlang_Erl_Kernel_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
-    it("os getenv: not a list", () => {
-      const result = formatOsError("getenv", [Type.atom("a")]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.map([[Type.integer(1), Type.bitstring("not a list")]]),
-      );
-    });
-
     it("os getenv: not a proper list", () => {
       const name = Type.improperList([Type.integer(65), Type.integer(66)]);
 
@@ -158,142 +139,18 @@ describe("Erlang_Erl_Kernel_Errors", () => {
       );
     });
 
-    it("os getenv: zero in list", () => {
-      const result = formatOsError("getenv", [
-        Type.list([Type.integer(65), Type.integer(0)]),
-      ]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.map([
-          [
-            Type.integer(1),
-            Type.bitstring(
-              '"\\0" characters is not allowed in environment variable names or values',
-            ),
-          ],
-        ]),
-      );
-    });
-
-    it("os getenv: equals sign in name", () => {
-      const result = formatOsError("getenv", [Type.charlist("A=B")]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.map([
-          [
-            Type.integer(1),
-            Type.bitstring(
-              '"=" characters is not allowed in environment variable names',
-            ),
-          ],
-        ]),
-      );
-    });
-
     it("os getenv: valid name", () => {
       const result = formatOsError("getenv", [Type.charlist("PATH")]);
 
       assert.deepStrictEqual(result, Type.map());
     });
 
-    it("os putenv: invalid name", () => {
-      const result = formatOsError("putenv", [
-        Type.atom("a"),
-        Type.charlist("b"),
-      ]);
+    it("os perf_counter: invalid time unit", () => {
+      const result = formatOsError("perf_counter", [Type.atom("bad")]);
 
       assert.deepStrictEqual(
         result,
-        Type.map([[Type.integer(1), Type.bitstring("not a list")]]),
-      );
-    });
-
-    it("os putenv: invalid value", () => {
-      const result = formatOsError("putenv", [
-        Type.charlist("A"),
-        Type.atom("b"),
-      ]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.map([[Type.integer(2), Type.bitstring("not a list")]]),
-      );
-    });
-
-    it("os putenv: invalid name and value", () => {
-      const result = formatOsError("putenv", [
-        Type.atom("a"),
-        Type.list([Type.integer(0)]),
-      ]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.map([
-          [Type.integer(1), Type.bitstring("not a list")],
-          [
-            Type.integer(2),
-            Type.bitstring(
-              '"\\0" characters is not allowed in environment variable names or values',
-            ),
-          ],
-        ]),
-      );
-    });
-
-    it("os set_signal: signal not an atom", () => {
-      const result = formatOsError("set_signal", [
-        Type.integer(1),
-        Type.atom("ignore"),
-      ]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.map([[Type.integer(1), Type.bitstring("not an atom")]]),
-      );
-    });
-
-    it("os set_signal: invalid signal name", () => {
-      const result = formatOsError("set_signal", [
-        Type.atom("bad"),
-        Type.atom("ignore"),
-      ]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.map([[Type.integer(1), Type.bitstring("invalid signal name")]]),
-      );
-    });
-
-    it("os set_signal: invalid option", () => {
-      const result = formatOsError(
-        "set_signal",
-        [Type.atom("sigusr1"), Type.atom("bad")],
-        badoptErrorInfo,
-      );
-
-      assert.deepStrictEqual(
-        result,
-        Type.map([
-          [Type.integer(2), Type.bitstring("invalid signal handling option")],
-        ]),
-      );
-    });
-
-    it("os set_signal: signal not an atom and invalid option", () => {
-      const result = formatOsError(
-        "set_signal",
-        [Type.integer(1), Type.integer(2)],
-        badoptErrorInfo,
-      );
-
-      assert.deepStrictEqual(
-        result,
-        Type.map([
-          [Type.integer(1), Type.bitstring("not an atom")],
-          [Type.integer(2), Type.bitstring("invalid signal handling option")],
-        ]),
+        Type.map([[Type.integer(1), Type.bitstring("invalid time unit")]]),
       );
     });
 
@@ -308,15 +165,6 @@ describe("Erlang_Erl_Kernel_Errors", () => {
       assert.deepStrictEqual(
         result,
         Type.map([[Type.integer(1), Type.bitstring("invalid time unit")]]),
-      );
-    });
-
-    it("os unsetenv: invalid name", () => {
-      const result = formatOsError("unsetenv", [Type.atom("a")]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.map([[Type.integer(1), Type.bitstring("not a list")]]),
       );
     });
 

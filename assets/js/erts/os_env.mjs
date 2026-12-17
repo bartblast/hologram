@@ -43,7 +43,7 @@ export default class OsEnv {
       }
 
       // A BigInt is outside the safe integer range, so it becomes a number no code point is.
-      const codePoint = Number(item);
+      const codePoint = Type.integerToNumber(item);
 
       if (!Bitstring.isUnicodeScalarValue(codePoint)) {
         hasInvalidChar = true;

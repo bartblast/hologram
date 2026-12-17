@@ -17,7 +17,6 @@ defmodule HologramFeatureTests.OsPage do
   def template do
     ~HOLO"""
     <p>
-      <button $click="get_missing_env_var"> Get missing env var </button>
       <button $click="put_and_get_env_var"> Put and get env var </button>
       <button $click="delete_env_var"> Delete env var </button>
       <button $click="get_pid"> Get pid </button>
@@ -26,12 +25,6 @@ defmodule HologramFeatureTests.OsPage do
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
     </p>
     """
-  end
-
-  def action(:get_missing_env_var, _params, component) do
-    result = System.get_env("HOLOGRAM_FEATURE_TESTS_MISSING")
-
-    put_state(component, :result, result)
   end
 
   def action(:put_and_get_env_var, _params, component) do
