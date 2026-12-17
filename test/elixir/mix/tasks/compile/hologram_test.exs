@@ -1312,16 +1312,20 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test_runtime_bundle(opts)
   end
 
-  # Takes the module out of the kept call graph, its reach and the IR PLT, as a compile whose diff
-  # removed it would, while its beam stays: the next compile that walks to it builds it again.
+  # Takes the module out of the kept call graph, its reach and the IR PLT, while its beam stays: the
+  # next compile that walks to it builds it again. A compile whose diff removed the module would keep
+  # the calls other modules make to it, and with them its vertices in the reach, so those vertices are
+  # taken out too, as if no code called it. The walk runs with a module info PLT without the module,
+  # as that compile's has none.
   defp take_out_of_graph(module) do
     %{call_graph: kept_call_graph, ir_plt: ir_plt, module_infos: module_infos} = cache_state()
 
-    module_info_plt = PLT.start(items: Map.to_list(module_infos))
+    module_info_plt = PLT.start(items: Map.to_list(Map.delete(module_infos, module)))
     call_graph = %{kept_call_graph | module_info_plt: module_info_plt}
     diff = %{added_modules: [], edited_modules: [], removed_modules: [module]}
 
     CallGraph.patch(call_graph, ir_plt, diff)
+    CallGraph.remove_vertices(call_graph, CallGraph.module_vertices(call_graph, module))
     assert CallGraph.build_reach(call_graph, diff, fn _modules -> :ok end) == []
     PLT.delete(ir_plt, module)
 
