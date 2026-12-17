@@ -172,7 +172,8 @@ defmodule Hologram.Compiler.Cache do
   which a compile in a new VM needs to keep this VM's bundles (the after picture of a compile, next
   to the before picture the call graph and module info dumps are). The page MFA lists are left out:
   they are read only after a change of the runtime's MFAs or of what its dynamic calls open, where a
-  page without one is rebuilt, and to drop encodings, which are not dumped either.
+  page whose list moved or that has none is rebuilt, and to drop encodings, which are not dumped
+  either.
   Skipped when nothing in it changed since it was last written or loaded, unless forced: the compile
   task forces it when the dumps on disk are not this VM's. A change is marked by the functions that
   change what it holds, and a put of the value already kept marks none, so a compile that changes
