@@ -550,6 +550,13 @@ describe("Erlang_Zlib", () => {
         assertInflates(nodeZlib.deflateSync(bytes, {level: 0}), bytes);
       });
 
+      it("over 32 MiB, in stored blocks and matches", () => {
+        const bytes = new Uint8Array(33 * 1024 * 1024);
+        bytes.set(randomBytes(100_000));
+
+        assertInflates(nodeZlib.deflateSync(bytes), bytes);
+      });
+
       it("fixed", () => {
         // "abcabcabc": 3 literals and a match that overlaps its own output
         const data =
@@ -856,6 +863,13 @@ describe("Erlang_Zlib", () => {
         stream[stream.length - 1] ^= 1;
 
         assertFails(stream, 5, "wrong checksum");
+      });
+
+      it("output shorter than a size over 32 MiB", () => {
+        // Random bytes don't compress, so the size passes the ratio check.
+        const stream = nodeZlib.deflateSync(randomBytes(1024 * 1024));
+
+        assertFails(stream, 32 * 1024 * 1024 + 1, "too little output");
       });
 
       it("output shorter than expected", () => {

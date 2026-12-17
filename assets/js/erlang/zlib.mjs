@@ -809,6 +809,10 @@ const Erlang_Zlib = {
     // The best a stream can do is 258 bytes in 2 bits.
     const MAX_RATIO = 1032;
 
+    // As in OTP, a declared size up to this is allocated up front. A larger one is only trusted
+    // as far as the stream really gets, so the output grows as the bytes come.
+    const MAX_UPFRONT_SIZE = 32 * 1024 * 1024;
+
     const CODE_LENGTH_ORDER = [
       16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
     ];
@@ -852,8 +856,20 @@ const Erlang_Zlib = {
     if (method >> 4 > 7) fail("invalid window size");
     if (flags & 32) fail("preset dictionary");
 
-    const output = new Uint8Array(size);
+    let output = new Uint8Array(Math.min(size, MAX_UPFRONT_SIZE));
     let outputOffset = 0;
+
+    // Makes room for count more bytes, which the callers have already checked fit in the size.
+    const reserve = (count) => {
+      if (outputOffset + count <= output.length) return;
+
+      const grown = new Uint8Array(
+        Math.min(size, Math.max(outputOffset + count, output.length * 2)),
+      );
+
+      grown.set(output.subarray(0, outputOffset));
+      output = grown;
+    };
 
     // The bits already taken from the input but not used yet, the next one lowest.
     let bitBuffer = 0;
@@ -954,6 +970,7 @@ const Erlang_Zlib = {
       if (length > bytes.length - offset) fail("truncated input");
       if (length > size - outputOffset) fail("too much output");
 
+      reserve(length);
       output.set(bytes.subarray(offset, offset + length), outputOffset);
       offset += length;
       outputOffset += length;
@@ -1032,6 +1049,7 @@ const Erlang_Zlib = {
 
         if (symbol < END_OF_BLOCK) {
           if (outputOffset === size) fail("too much output");
+          reserve(1);
           output[outputOffset++] = symbol;
           continue;
         }
@@ -1054,6 +1072,7 @@ const Erlang_Zlib = {
 
         if (distance > outputOffset) fail("distance too far back");
         if (length > size - outputOffset) fail("too much output");
+        reserve(length);
 
         // Byte by byte, because a match can overlap the bytes it produces.
         for (const end = outputOffset + length; outputOffset < end;) {
