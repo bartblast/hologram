@@ -92,8 +92,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {args, args_context} = args(context, arity)
     {x0, new_context} = Context.register(args_context, {:x, 0})
 
-    {[Context.location_js(context), x0, " = ", external_target(module, name, arity, args), ";"],
-     new_context}
+    {[
+       Context.location_js(context),
+       x0,
+       " = ",
+       external_target(context, module, name, arity, args),
+       ";"
+     ], new_context}
   end
 
   def encode({:call_ext_last, arity, mfa, _dealloc}, context),
@@ -105,7 +110,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {[
        tail_call_js(context, module, name, arity),
        "return ",
-       external_target(module, name, arity, args),
+       external_target(context, module, name, arity, args),
        ";"
      ], new_context}
   end
@@ -263,7 +268,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     if Map.has_key?(context.functions, {name, arity}) do
       {"#{Context.local_function(context, {module, name, arity})}(#{args})", new_context}
     else
-      {external_target(module, name, arity, args), new_context}
+      {external_target(context, module, name, arity, args), new_context}
     end
   end
 
@@ -276,8 +281,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {~s/Erlang["apply\/3"](#{module}, #{name}, Type.list([#{args}]))/, new_context}
   end
 
-  defp external_target(module, name, arity, args) do
-    "#{Encoder.encode_as_class_name(module)}[#{Encoder.encode_as_string("#{name}/#{arity}")}](#{args})"
+  defp external_target(context, module, name, arity, args) do
+    "#{Encoder.encode_module_ref(module, context.module)}[#{Encoder.encode_as_string("#{name}/#{arity}")}](#{args})"
   end
 
   defp args(context, arity) do
