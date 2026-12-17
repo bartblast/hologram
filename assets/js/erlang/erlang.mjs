@@ -43,7 +43,7 @@ const Erlang = {
   // Start _encode_external_term/2
   "_encode_external_term/2": (
     term,
-    {minorVersion = 2, deterministic = false},
+    {minorVersion = 2, deterministic = false, local = false},
   ) => {
     const VERSION_MAGIC = 131;
 
@@ -70,6 +70,7 @@ const Erlang = {
     const ATOM_UTF8_EXT = 118;
     const SMALL_ATOM_UTF8_EXT = 119;
     const V4_PORT_EXT = 120;
+    const LOCAL_EXT = 121;
 
     const FLOAT_TEXT_SIZE = 31;
     const MAX_STRING_LENGTH = 65535;
@@ -259,11 +260,20 @@ const Erlang = {
       writeBytes(bytes);
     };
 
+    const encodeNode = (node, creation) => {
+      // The local form leaves out the name of the browser's own node.
+      if (local && node === ERTS.nodeTable.CLIENT_NODE && creation === 0) {
+        writeUint8(NIL_EXT);
+      } else {
+        encodeAtom(Type.atom(node));
+      }
+    };
+
     const encodePid = (pid) => {
       const [id, serial, creation] = pid.segments;
 
       writeUint8(NEW_PID_EXT);
-      encodeAtom(Type.atom(pid.node));
+      encodeNode(pid.node, creation);
       writeUint32(id);
       writeUint32(serial);
       writeUint32(creation);
@@ -273,7 +283,7 @@ const Erlang = {
       const [id, creation] = port.segments;
 
       writeUint8(V4_PORT_EXT);
-      encodeAtom(Type.atom(port.node));
+      encodeNode(port.node, creation);
       writeUint64(id);
       writeUint32(creation);
     };
@@ -281,7 +291,7 @@ const Erlang = {
     const encodeReference = (reference) => {
       writeUint8(NEWER_REFERENCE_EXT);
       writeUint16(reference.idWords.length);
-      encodeAtom(Type.atom(reference.node));
+      encodeNode(reference.node, reference.creation);
       writeUint32(reference.creation);
       reference.idWords.forEach(writeUint32);
     };
@@ -474,6 +484,15 @@ const Erlang = {
 
     writeUint8(VERSION_MAGIC);
 
+    if (local) {
+      writeUint8(LOCAL_EXT);
+
+      // The hash of the bytes that follow, known only at the end.
+      writeUint32(0);
+    }
+
+    const termOffset = size;
+
     // The terms being written and the index of the next one. The stack holds the same for each
     // term around them. The BEAM has no nesting limit, so this can't be recursion.
     const stack = [];
@@ -499,12 +518,21 @@ const Erlang = {
       } else if (stack.length > 0) {
         ({terms, index} = stack.pop());
       } else {
-        return buffer.slice(0, size);
+        break;
       }
     }
+
+    const bytes = buffer.slice(0, size);
+
+    if (local) {
+      const hash = Erlang["_local_term_hash/1"](bytes.subarray(termOffset));
+      new DataView(bytes.buffer).setUint32(termOffset - 4, hash);
+    }
+
+    return bytes;
   },
   // End _encode_external_term/2
-  // Deps: [:erlang._fun_identity/1, :erlang.float_to_binary/2]
+  // Deps: [:erlang._fun_identity/1, :erlang._local_term_hash/1, :erlang.float_to_binary/2]
 
   // Returns what identifies a local fun besides its arity: the module as an atom term, index and
   // oldUniq as numbers, newUniq as the 16 bytes of a Uint8Array, and env as an array of terms.
@@ -574,6 +602,31 @@ const Erlang = {
     );
   },
   // End _is_valid_time_unit/1
+  // Deps: []
+
+  // Returns the 32-bit hash, as a number, that the local external term format stores in front of
+  // the given bytes of a term. It's seeded per page load, so the bytes another page or a BEAM node
+  // made don't match it, as with another node on the BEAM.
+  // Start _local_term_hash/1
+  "_local_term_hash/1": (bytes) => {
+    const seed = ERTS.localTermHashSeed;
+
+    // 32-bit FNV-1a over the seed and the bytes.
+    const addByte = (hash, byte) => Math.imul(hash ^ byte, 0x01000193);
+
+    let hash = 0x811c9dc5;
+
+    for (let shift = 24; shift >= 0; shift -= 8) {
+      hash = addByte(hash, (seed >>> shift) & 0xff);
+    }
+
+    for (let i = 0; i < bytes.length; i++) {
+      hash = addByte(hash, bytes[i]);
+    }
+
+    return hash >>> 0;
+  },
+  // End _local_term_hash/1
   // Deps: []
 
   // Mirrors the ERTS time_to_parts/2 shape check plus the IN_RANGE bounds
@@ -1504,8 +1557,12 @@ const Erlang = {
     const ATOM_UTF8_EXT = 118;
     const SMALL_ATOM_UTF8_EXT = 119;
     const V4_PORT_EXT = 120;
+    const LOCAL_EXT = 121;
 
     const raiseInvalid = raiseBadarg;
+
+    // Where the hash of the local form being decoded is, or null outside one.
+    let localHashOffset = null;
 
     // Recursive dispatcher. The COMPRESSED tag is intentionally NOT
     // handled here - OTP only allows it at the top level (immediately after
@@ -1608,6 +1665,9 @@ const Erlang = {
 
         case RECORD_EXT:
           return decodeNativeRecord(dataView, bytes, offset + 1);
+
+        case LOCAL_EXT:
+          return decodeLocal(dataView, bytes, offset + 1);
 
         default:
           raiseInvalid();
@@ -1950,17 +2010,63 @@ const Erlang = {
       }
     };
 
+    // Format: Hash (uint32 BE) of the bytes of the term | Term.
+    const decodeLocal = (dataView, bytes, offset) => {
+      const termOffset = offset + 4;
+
+      localHashOffset = offset;
+      const result = decodeTerm(dataView, bytes, termOffset);
+
+      // OTP keeps track of one local form at a time. One nested in this term has
+      // taken this one's place, and then OTP doesn't check this hash.
+      if (localHashOffset === offset) {
+        const hash = Erlang["_local_term_hash/1"](
+          bytes.subarray(termOffset, result.newOffset),
+        );
+
+        if (dataView.getUint32(offset) !== hash) raiseInvalid();
+
+        localHashOffset = null;
+      }
+
+      return result;
+    };
+
     // A pid, port or reference names its node with an atom. Gives the atom's
     // name, so a decoded identifier holds its node as a string, as every other
-    // one does.
-    const decodeNodeName = (dataView, bytes, offset) => {
+    // one does. In the local form, NIL_EXT stands for the browser's own node.
+    const decodeNode = (dataView, bytes, offset) => {
+      if (localHashOffset !== null && bytes[offset] === NIL_EXT) {
+        return {
+          name: ERTS.nodeTable.CLIENT_NODE,
+          isOmitted: true,
+          newOffset: offset + 1,
+        };
+      }
+
       const nodeResult = decodeAtomTerm(dataView, bytes, offset);
 
       return {
         name: Type.atomToString(nodeResult.term),
+        isOmitted: false,
         newOffset: nodeResult.newOffset,
       };
     };
+
+    // The old formats have 1 byte for the creation, of which OTP accepts only 0
+    // to 3.
+    const decodeOldCreation = (dataView, offset) => {
+      const creation = dataView.getUint8(offset);
+      if (creation > 3) raiseInvalid();
+
+      return creation;
+    };
+
+    // OTP ignores the creation when the node's name is left out.
+    const nodeCreation = (node, creation) => (node.isOmitted ? 0 : creation);
+
+    const isOwnNode = (name, creation) =>
+      name === ERTS.nodeTable.CLIENT_NODE && creation === 0;
 
     const decodeReferenceWithOptions = (dataView, bytes, offset, options) => {
       let currentOffset = offset;
@@ -1979,7 +2085,7 @@ const Erlang = {
         if (idWordCount < 1 || idWordCount > 5) raiseInvalid();
       }
 
-      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
+      const nodeResult = decodeNode(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // For REFERENCE_EXT: read ID words first, then creation
@@ -1990,7 +2096,7 @@ const Erlang = {
         creation =
           options.creationSize === 4
             ? dataView.getUint32(currentOffset)
-            : dataView.getUint8(currentOffset);
+            : decodeOldCreation(dataView, currentOffset);
 
         currentOffset += options.creationSize;
 
@@ -2006,12 +2112,25 @@ const Erlang = {
           currentOffset += 4;
         }
 
-        creation = dataView.getUint8(currentOffset);
+        creation = decodeOldCreation(dataView, currentOffset);
         currentOffset += 1;
       }
 
+      // OTP limits the first ID word to 18 bits in the old formats.
+      if (options.creationSize === 1 && idWords[0] > 0x3ffff) raiseInvalid();
+
+      creation = nodeCreation(nodeResult, creation);
+
+      // OTP gives the node's own references 3 ID words: zeros fill up a shorter
+      // one, and the words past the third are dropped.
+      const ownIdWords = [0, 1, 2].map((i) => idWords[i] ?? 0);
+
       return {
-        term: Type.reference(nodeResult.name, creation, idWords),
+        term: Type.reference(
+          nodeResult.name,
+          creation,
+          isOwnNode(nodeResult.name, creation) ? ownIdWords : idWords,
+        ),
         newOffset: currentOffset,
       };
     };
@@ -2039,20 +2158,24 @@ const Erlang = {
 
     // The ETF spec describes "only N bits significant" for several fields
     // (PID_EXT id 15 bits, serial 13 bits; PORT_EXT / NEW_PORT_EXT id 28 bits;
-    // PID_EXT / PORT_EXT creation 2 bits; NEW_PORT_EXT creation == 0 is
-    // "reserved"). Empirically OTP does not validate any of these - it accepts
-    // the full 32-bit / 64-bit values as written and accepts creation == 0 -
-    // so we deliberately do not validate either. Adding such checks would
-    // diverge from OTP rather than match it.
+    // NEW_PORT_EXT creation == 0 is "reserved"). Empirically OTP does not
+    // validate any of these - it accepts the full 32-bit / 64-bit values as
+    // written and accepts creation == 0 - so we deliberately do not validate
+    // either. What OTP does validate is the 2-bit creation of the old formats and
+    // the size of the node's own ids, see below.
 
     // OTP limits the ID of the node's own PIDs to 28 bits
     const isValidPidId = (node, id, creation) =>
-      node !== ERTS.nodeTable.CLIENT_NODE || creation !== 0 || id <= 0xfffffff;
+      !isOwnNode(node, creation) || id <= 0xfffffff;
+
+    // OTP limits the ID of the node's own ports to 60 bits
+    const isValidPortId = (node, id, creation) =>
+      !isOwnNode(node, creation) || id <= 0xfffffffffffffffn;
 
     const decodePid = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
+      const nodeResult = decodeNode(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (4 bytes), Serial (4 bytes), Creation (1 byte)
@@ -2062,7 +2185,11 @@ const Erlang = {
       const serial = dataView.getUint32(currentOffset);
       currentOffset += 4;
 
-      const creation = dataView.getUint8(currentOffset);
+      const creation = nodeCreation(
+        nodeResult,
+        decodeOldCreation(dataView, currentOffset),
+      );
+
       currentOffset += 1;
 
       if (!isValidPidId(nodeResult.name, id, creation)) raiseInvalid();
@@ -2076,7 +2203,7 @@ const Erlang = {
     const decodeNewPid = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
+      const nodeResult = decodeNode(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (4 bytes), Serial (4 bytes), Creation (4 bytes)
@@ -2086,7 +2213,11 @@ const Erlang = {
       const serial = dataView.getUint32(currentOffset);
       currentOffset += 4;
 
-      const creation = dataView.getUint32(currentOffset);
+      const creation = nodeCreation(
+        nodeResult,
+        dataView.getUint32(currentOffset),
+      );
+
       currentOffset += 4;
 
       if (!isValidPidId(nodeResult.name, id, creation)) raiseInvalid();
@@ -2100,14 +2231,18 @@ const Erlang = {
     const decodePort = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
+      const nodeResult = decodeNode(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (4 bytes), Creation (1 byte)
       const id = dataView.getUint32(currentOffset);
       currentOffset += 4;
 
-      const creation = dataView.getUint8(currentOffset);
+      const creation = nodeCreation(
+        nodeResult,
+        decodeOldCreation(dataView, currentOffset),
+      );
+
       currentOffset += 1;
 
       return {
@@ -2119,14 +2254,18 @@ const Erlang = {
     const decodeNewPort = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
+      const nodeResult = decodeNode(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (4 bytes), Creation (4 bytes)
       const id = dataView.getUint32(currentOffset);
       currentOffset += 4;
 
-      const creation = dataView.getUint32(currentOffset);
+      const creation = nodeCreation(
+        nodeResult,
+        dataView.getUint32(currentOffset),
+      );
+
       currentOffset += 4;
 
       return {
@@ -2138,7 +2277,7 @@ const Erlang = {
     const decodeV4Port = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
+      const nodeResult = decodeNode(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (8 bytes), Creation (4 bytes). The id is a Number, as every
@@ -2151,8 +2290,14 @@ const Erlang = {
 
       currentOffset += 8;
 
-      const creation = dataView.getUint32(currentOffset);
+      const creation = nodeCreation(
+        nodeResult,
+        dataView.getUint32(currentOffset),
+      );
+
       currentOffset += 4;
+
+      if (!isValidPortId(nodeResult.name, bigId, creation)) raiseInvalid();
 
       return {
         term: Type.port(nodeResult.name, [id, creation]),
@@ -2163,10 +2308,10 @@ const Erlang = {
     const decodeExport = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const moduleResult = decodeTerm(dataView, bytes, currentOffset);
+      const moduleResult = decodeAtomTerm(dataView, bytes, currentOffset);
       currentOffset = moduleResult.newOffset;
 
-      const functionResult = decodeTerm(dataView, bytes, currentOffset);
+      const functionResult = decodeAtomTerm(dataView, bytes, currentOffset);
       currentOffset = functionResult.newOffset;
 
       // OTP reads the arity only as SMALL_INTEGER_EXT or INTEGER_EXT, so a
@@ -2182,14 +2327,7 @@ const Erlang = {
 
       const arity = Type.integerToNumber(arityResult.term);
 
-      if (
-        !Type.isAtom(moduleResult.term) ||
-        !Type.isAtom(functionResult.term) ||
-        arity < 0 ||
-        arity > 255
-      ) {
-        raiseInvalid();
-      }
+      if (arity < 0 || arity > 255) raiseInvalid();
 
       return {
         term: Interpreter.buildFunctionCapture(
@@ -2286,14 +2424,8 @@ const Erlang = {
           decompressed.byteLength,
         );
 
-        const innerResult = decodeTerm(decompressedView, decompressed, 0);
-
-        // Trailing bytes inside the decompressed payload are rejected by
-        // OTP (the outer binary may have trailing bytes; the decompressed
-        // term cannot).
-        if (innerResult.newOffset !== decompressed.length) raiseInvalid();
-
-        return innerResult.term;
+        // Bytes past the first term are ignored here too, as in OTP.
+        return decodeTerm(decompressedView, decompressed, 0).term;
       }
 
       // OTP's binary_to_term/1 silently ignores any bytes past the first
@@ -2313,7 +2445,7 @@ const Erlang = {
     }
   },
   // End binary_to_term/1
-  // Deps: [:zlib._inflate/2]
+  // Deps: [:erlang._local_term_hash/1, :zlib._inflate/2]
 
   // Start bit_size/1
   "bit_size/1": (term) => {
@@ -3863,10 +3995,7 @@ const Erlang = {
       segments.push(Type.bitstringSegment(item, {type: "utf8"}));
     }
 
-    // A reference has 1 to 5 ID words. For its own references the BEAM takes only 3 or 5, and keeps
-    // the last 3 of 5 unless they are a live alias. The browser takes any count, because
-    // binary_to_term/1 can give it an own reference with any, and the text ref_to_list/1 gives for
-    // that reference has to be readable.
+    // A reference has 1 to 5 ID words.
     const regex = /^#Ref<([0-9]+)((?:\.[0-9]+){1,5})>$/;
 
     const matches = Bitstring.toText(Type.bitstring(segments)).match(regex);
@@ -3898,7 +4027,20 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return Type.reference(refInfo.node, refInfo.creation, idWords);
+    const isOwn =
+      refInfo.node === ERTS.nodeTable.CLIENT_NODE && refInfo.creation === 0;
+
+    // The BEAM's own references have 3 ID words. It also reads 5, for aliases, and keeps the
+    // first 3 of them when there's no such alias. The browser has no aliases.
+    if (isOwn && idWords.length !== 3 && idWords.length !== 5) {
+      raiseBadarg();
+    }
+
+    return Type.reference(
+      refInfo.node,
+      refInfo.creation,
+      isOwn ? idWords.slice(0, 3) : idWords,
+    );
   },
   // End list_to_ref/1
   // Deps: []

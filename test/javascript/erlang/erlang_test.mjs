@@ -30,6 +30,7 @@ import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Os from "../../../assets/js/erlang/os.mjs";
+import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
@@ -1327,6 +1328,135 @@ describe("Erlang", () => {
       });
     });
 
+    describe("local", () => {
+      const assertEncodedLocal = (term, expectedTermBytes) => {
+        const hash = Erlang["_local_term_hash/1"](
+          Uint8Array.from(expectedTermBytes),
+        );
+
+        const hashBytes = [24, 16, 8, 0].map((shift) => (hash >>> shift) & 255);
+
+        assertEncoded(term, [131, 121, ...hashBytes, ...expectedTermBytes], {
+          local: true,
+        });
+      };
+
+      it("own PID", () => {
+        const term = Type.pid(ERTS.nodeTable.CLIENT_NODE, [1, 2, 0]);
+
+        assertEncodedLocal(term, [88, 106, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0]);
+      });
+
+      it("own port", () => {
+        const term = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]);
+
+        assertEncodedLocal(
+          term,
+          [120, 106, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0],
+        );
+      });
+
+      it("own reference", () => {
+        const term = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2]);
+
+        assertEncodedLocal(
+          term,
+          [90, 0, 2, 106, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2],
+        );
+      });
+
+      it("identifiers of another node", () => {
+        const term = Type.tuple([
+          Type.pid("n", [1, 2, 3]),
+          Type.port("n", [5, 3]),
+          Type.reference("n", 3, [1]),
+        ]);
+
+        assertEncodedLocal(term, [
+          ...[104, 3],
+          ...[88, 119, 1, 110, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3],
+          ...[120, 119, 1, 110, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 3],
+          ...[90, 0, 1, 119, 1, 110, 0, 0, 0, 3, 0, 0, 0, 1],
+        ]);
+      });
+
+      it("identifier of the client node with another creation", () => {
+        const term = Type.pid(ERTS.nodeTable.CLIENT_NODE, [1, 2, 3]);
+
+        assertEncodedLocal(term, [
+          88,
+          ...clientNodeBytes,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          2,
+          0,
+          0,
+          0,
+          3,
+        ]);
+      });
+
+      it("atom with the name of the client node", () => {
+        assertEncodedLocal(
+          Type.atom(ERTS.nodeTable.CLIENT_NODE),
+          clientNodeBytes,
+        );
+      });
+
+      it("term longer than the initial buffer", () => {
+        const term = Type.bitstring("a".repeat(1000));
+
+        assertEncodedLocal(term, [
+          109,
+          0,
+          0,
+          3,
+          232,
+          ...new Array(1000).fill(97),
+        ]);
+      });
+
+      it("local fun, whose creator is an own PID", () => {
+        const fun = Type.compiledFunction(
+          Type.atom("u"),
+          "-a/2-fun-0-",
+          0,
+          1,
+          33408613,
+          [],
+          () => integer1,
+        );
+
+        const bytes = encode(fun, {local: true});
+        const creatorBytes = bytes.slice(-14);
+
+        assert.deepStrictEqual(
+          creatorBytes,
+          Uint8Array.from([88, 106, ...new Array(12).fill(0)]),
+        );
+
+        // The size covers everything after the tag.
+        assert.deepStrictEqual(
+          bytes.slice(6, 11),
+          Uint8Array.from([112, 0, 0, 0, bytes.length - 7]),
+        );
+      });
+
+      it("with minor version 1", () => {
+        const bytes = encode(atomX, {local: true, minorVersion: 1});
+
+        assert.deepStrictEqual(
+          bytes.slice(6),
+          Uint8Array.from([100, 0, 1, 120]),
+        );
+      });
+    });
+
     it("raises for a value that isn't a term, like a client query", () => {
       assert.throw(
         () => encode(Type.list([{entity: "MyEntity"}])),
@@ -1353,6 +1483,40 @@ describe("Erlang", () => {
           0, 0, 1, 116, 0, 0, 0, 1, 97, 1, 104, 1, 97, 2, 106,
         ],
       );
+    });
+  });
+
+  describe("_local_term_hash/1", () => {
+    const localTermHash = Erlang["_local_term_hash/1"];
+    const seed = ERTS.localTermHashSeed;
+
+    afterEach(() => {
+      ERTS.localTermHashSeed = seed;
+    });
+
+    it("is the 32-bit FNV-1a hash of the seed and the bytes", () => {
+      // The published FNV-1a hash of "foobar"
+      ERTS.localTermHashSeed = 0x666f6f62;
+
+      assert.strictEqual(localTermHash(Uint8Array.from([97, 114])), 0xbf9cf968);
+    });
+
+    it("no bytes", () => {
+      ERTS.localTermHashSeed = 0;
+
+      assert.strictEqual(localTermHash(new Uint8Array()), 0x4b95f515);
+    });
+
+    it("depends on the seed", () => {
+      const bytes = Uint8Array.from([97, 1]);
+
+      ERTS.localTermHashSeed = 1;
+      const hash1 = localTermHash(bytes);
+
+      ERTS.localTermHashSeed = 2;
+      const hash2 = localTermHash(bytes);
+
+      assert.notStrictEqual(hash1, hash2);
     });
   });
 
@@ -7448,6 +7612,111 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
+
+      it("raises ArgumentError for a creation over 3 in the old reference formats", () => {
+        // REFERENCE_EXT (101) and NEW_REFERENCE_EXT (114) of node n, ID word 7
+        for (const bytes of [
+          [101, 119, 1, 110, 0, 0, 0, 7, 4],
+          [101, 119, 1, 110, 0, 0, 0, 7, 255],
+          [114, 0, 1, 119, 1, 110, 4, 0, 0, 0, 7],
+          [114, 0, 1, 119, 1, 110, 255, 0, 0, 0, 7],
+        ]) {
+          assertBoxedError(
+            () => binary_to_term(Bitstring.fromBytes([131, ...bytes])),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        }
+      });
+
+      it("decodes the largest first ID word of the old formats", () => {
+        // ID word 2^18 - 1, Creation=3
+        const expected = Type.reference("n", 3, [262143]);
+
+        for (const bytes of [
+          [131, 101, 119, 1, 110, 0, 3, 255, 255, 3],
+          [131, 114, 0, 1, 119, 1, 110, 3, 0, 3, 255, 255],
+        ]) {
+          assert.deepStrictEqual(
+            binary_to_term(Bitstring.fromBytes(bytes)),
+            expected,
+          );
+        }
+      });
+
+      it("raises ArgumentError for a first ID word over 18 bits in the old formats", () => {
+        // ID word 2^18, Creation=0
+        for (const bytes of [
+          [101, 119, 1, 110, 0, 4, 0, 0, 0],
+          [114, 0, 1, 119, 1, 110, 0, 0, 4, 0, 0],
+        ]) {
+          assertBoxedError(
+            () => binary_to_term(Bitstring.fromBytes([131, ...bytes])),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        }
+      });
+
+      it("gives the node's own references 3 ID words", () => {
+        const node = [119, 15, ...Buffer.from(ERTS.nodeTable.CLIENT_NODE)];
+
+        const decode = (creation, idWords) =>
+          binary_to_term(
+            Bitstring.fromBytes([
+              ...[131, 90, 0, idWords.length, ...node, 0, 0, 0, creation],
+              ...idWords.flatMap((word) => [0, 0, 0, word]),
+            ]),
+          );
+
+        const ownReference = (idWords) =>
+          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, idWords);
+
+        assert.deepStrictEqual(decode(0, [7]), ownReference([7, 0, 0]));
+        assert.deepStrictEqual(decode(0, [7, 8]), ownReference([7, 8, 0]));
+        assert.deepStrictEqual(decode(0, [7, 8, 9]), ownReference([7, 8, 9]));
+
+        assert.deepStrictEqual(
+          decode(0, [7, 8, 9, 10, 11]),
+          ownReference([7, 8, 9]),
+        );
+
+        // The dropped words are still skipped, here in NEW_REFERENCE_EXT (114).
+        const words = [7, 8, 9, 10, 11].flatMap((word) => [0, 0, 0, word]);
+
+        assert.deepStrictEqual(
+          binary_to_term(
+            Bitstring.fromBytes([
+              ...[131, 104, 2, 114, 0, 5, ...node, 0, ...words],
+              ...[97, 1],
+            ]),
+          ),
+          Type.tuple([ownReference([7, 8, 9]), integer1]),
+        );
+
+        // Another creation means another node.
+        assert.deepStrictEqual(
+          decode(1, [7]),
+          Type.reference(ERTS.nodeTable.CLIENT_NODE, 1, [7]),
+        );
+      });
+
+      it("decodes a first ID word over 18 bits in NEWER_REFERENCE_EXT", () => {
+        const binary = Bitstring.fromBytes([
+          131, 90, 0, 1, 119, 1, 110, 0, 0, 0, 1, 0, 4, 0, 0,
+        ]);
+
+        assert.deepStrictEqual(
+          binary_to_term(binary),
+          Type.reference("n", 1, [262144]),
+        );
+      });
     });
 
     describe("PIDs", () => {
@@ -7606,6 +7875,23 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
+
+      it("raises ArgumentError for PID_EXT with a creation over 3", () => {
+        // PID_EXT (103) of node n, ID=5, Serial=0
+        for (const bytes of [
+          [103, 119, 1, 110, 0, 0, 0, 5, 0, 0, 0, 0, 4],
+          [103, 119, 1, 110, 0, 0, 0, 5, 0, 0, 0, 0, 255],
+        ]) {
+          assertBoxedError(
+            () => binary_to_term(Bitstring.fromBytes([131, ...bytes])),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        }
+      });
     });
 
     describe("ports", () => {
@@ -7722,6 +8008,67 @@ describe("Erlang", () => {
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for PORT_EXT with a creation over 3", () => {
+        // PORT_EXT (102) of node n, ID=5
+        for (const bytes of [
+          [102, 119, 1, 110, 0, 0, 0, 5, 4],
+          [102, 119, 1, 110, 0, 0, 0, 5, 255],
+        ]) {
+          assertBoxedError(
+            () => binary_to_term(Bitstring.fromBytes([131, ...bytes])),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        }
+      });
+
+      it("decodes the largest ID of the node's own port", () => {
+        const node = [119, 15, ...Buffer.from(ERTS.nodeTable.CLIENT_NODE)];
+
+        // ID=2^60 - 1, Creation=0
+        const binary = Bitstring.fromBytes([
+          ...[131, 120, ...node],
+          ...[15, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0],
+        ]);
+
+        assert.deepStrictEqual(
+          binary_to_term(binary),
+          Type.port(ERTS.nodeTable.CLIENT_NODE, [0xfffffffffffffffn, 0]),
+        );
+      });
+
+      it("raises ArgumentError for V4_PORT_EXT with a too large ID of the node's own port", () => {
+        const node = [119, 15, ...Buffer.from(ERTS.nodeTable.CLIENT_NODE)];
+
+        // ID=2^60, Creation=0
+        const binary = Bitstring.fromBytes([
+          ...[131, 120, ...node],
+          ...[16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("decodes an ID over 60 bits of another node's port", () => {
+        // ID=2^60, Creation=0
+        const binary = Bitstring.fromBytes([
+          ...[131, 120, 119, 1, 110],
+          ...[16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ]);
+
+        assert.deepStrictEqual(
+          binary_to_term(binary),
+          Type.port("n", [0x1000000000000000n, 0]),
         );
       });
     });
@@ -8351,6 +8698,254 @@ describe("Erlang", () => {
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
+      });
+
+      it("ignores bytes after the term inside the compressed data", () => {
+        // <<97, 5, 1, 2, 3>> compressed with :zlib.compress/1
+        const binary = Bitstring.fromBytes([
+          131, 80, 0, 0, 0, 5, 120, 156, 75, 100, 101, 100, 98, 6, 0, 2, 8, 0,
+          109,
+        ]);
+
+        assertBoxedStrictEqual(binary_to_term(binary), integer5);
+      });
+
+      it("raises ArgumentError for compressed data without a term", () => {
+        // <<>> compressed with :zlib.compress/1
+        const binary = Bitstring.fromBytes([
+          131, 80, 0, 0, 0, 0, 120, 156, 3, 0, 0, 0, 0, 1,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+    });
+
+    describe("local form", () => {
+      const clientNode = ERTS.nodeTable.CLIENT_NODE;
+      const ownPid = Type.pid(clientNode, [5, 6, 0]);
+
+      // NEW_PID_EXT with NIL_EXT in place of the node.
+      const ownPidBytes = [88, 106, 0, 0, 0, 5, 0, 0, 0, 6, 0, 0, 0, 0];
+
+      const decode = (bytes) =>
+        binary_to_term(Bitstring.fromBytes([131, ...bytes]));
+
+      // LOCAL_EXT, the hash of the term's bytes, then the term's bytes.
+      const local = (termBytes, hashOffset = 0) => {
+        const hash =
+          Erlang["_local_term_hash/1"](Uint8Array.from(termBytes)) + hashOffset;
+
+        return [
+          121,
+          ...[24, 16, 8, 0].map((shift) => (hash >>> shift) & 255),
+          ...termBytes,
+        ];
+      };
+
+      const assertRaises = (bytes) =>
+        assertBoxedError(
+          () => decode(bytes),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+
+      it("gives back what the encoder wrote", () => {
+        const term = Type.tuple([
+          ERTS.INIT_PID,
+          Type.port(clientNode, [5, 0]),
+          ERTS.uniqueReference(),
+          Type.pid(clientNode, [1, 2, 3]),
+          Type.pid("n", [1, 2, 3]),
+          Type.port("n", [5, 3]),
+          Type.reference("n", 3, [1, 2]),
+          Type.map([[atomA, Type.list([integer1, Type.bitstring("abc")])]]),
+        ]);
+
+        const bytes = Erlang["_encode_external_term/2"](term, {local: true});
+        const result = binary_to_term(Bitstring.fromBytes(bytes));
+
+        assertBoxedStrictEqual(result, term);
+      });
+
+      it("reads an omitted node in every identifier format", () => {
+        assert.deepStrictEqual(
+          decode(local([103, 106, 0, 0, 0, 5, 0, 0, 0, 6, 0])),
+          ownPid,
+        );
+
+        assert.deepStrictEqual(decode(local(ownPidBytes)), ownPid);
+
+        const port = Type.port(clientNode, [5, 0]);
+
+        assert.deepStrictEqual(decode(local([102, 106, 0, 0, 0, 5, 0])), port);
+
+        assert.deepStrictEqual(
+          decode(local([89, 106, 0, 0, 0, 5, 0, 0, 0, 0])),
+          port,
+        );
+
+        assert.deepStrictEqual(
+          decode(local([120, 106, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0])),
+          port,
+        );
+
+        const reference = Type.reference(clientNode, 0, [7, 0, 0]);
+
+        assert.deepStrictEqual(
+          decode(local([101, 106, 0, 0, 0, 7, 0])),
+          reference,
+        );
+
+        assert.deepStrictEqual(
+          decode(local([114, 0, 1, 106, 0, 0, 0, 0, 7])),
+          reference,
+        );
+
+        assert.deepStrictEqual(
+          decode(local([90, 0, 1, 106, 0, 0, 0, 0, 0, 0, 0, 7])),
+          reference,
+        );
+      });
+
+      it("ignores the creation when the node is omitted", () => {
+        assert.deepStrictEqual(
+          decode(local([88, 106, 0, 0, 0, 5, 0, 0, 0, 6, 0, 0, 0, 9])),
+          ownPid,
+        );
+      });
+
+      it("raises ArgumentError for a creation over 3 in an old format when the node is omitted", () => {
+        assertRaises(local([103, 106, 0, 0, 0, 5, 0, 0, 0, 6, 4]));
+      });
+
+      it("raises ArgumentError for a too large ID when the node is omitted", () => {
+        // PID ID=2^28, port ID=2^60
+        assertRaises(local([88, 106, 16, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0]));
+
+        assertRaises(local([120, 106, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+      });
+
+      it("ignores trailing bytes", () => {
+        assert.deepStrictEqual(decode([...local(ownPidBytes), 1, 2]), ownPid);
+      });
+
+      it("nested in a tuple, with terms around it", () => {
+        const result = decode([
+          ...[104, 4, 97, 1],
+          ...local(ownPidBytes),
+          ...local(ownPidBytes),
+          ...[97, 2],
+        ]);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([integer1, ownPid, ownPid, integer2]),
+        );
+      });
+
+      it("as a map key and value and a list's tail", () => {
+        assertBoxedStrictEqual(
+          decode([116, 0, 0, 0, 1, ...local(ownPidBytes), ...local([97, 1])]),
+          Type.map([[ownPid, integer1]]),
+        );
+
+        // LIST_EXT of 1 item, with STRING_EXT [2] as the tail
+        assertBoxedStrictEqual(
+          decode([108, 0, 0, 0, 1, 97, 1, ...local([107, 0, 1, 2])]),
+          Type.list([integer1, integer2]),
+        );
+      });
+
+      it("inside compressed data, with bytes after it", () => {
+        const payload = Uint8Array.from([...local(ownPidBytes), 9]);
+        const stream = Erlang_Zlib["_deflate/2"](payload, 6);
+
+        const result = decode([80, 0, 0, 0, payload.length, ...stream]);
+
+        assert.deepStrictEqual(result, ownPid);
+      });
+
+      // OTP keeps track of one local form at a time.
+      it("doesn't check the hash of a local form that holds another one", () => {
+        const result = decode(local([104, 1, ...local(ownPidBytes)], 1));
+
+        assertBoxedStrictEqual(result, Type.tuple([ownPid]));
+      });
+
+      it("raises ArgumentError for an omitted node after a nested local form", () => {
+        assertRaises(local([104, 2, ...local(ownPidBytes), ...ownPidBytes]));
+      });
+
+      it("raises ArgumentError for a wrong hash", () => {
+        assertRaises(local(ownPidBytes, 1));
+        assertRaises([104, 1, ...local(ownPidBytes, 1)]);
+      });
+
+      it("raises ArgumentError when any byte of the hash or the term changed", () => {
+        const bytes = local(ownPidBytes);
+
+        for (let i = 1; i < bytes.length; i++) {
+          assertRaises(bytes.with(i, bytes[i] ^ 1));
+        }
+      });
+
+      it("raises ArgumentError for a term another page load encoded", () => {
+        const bytes = local(ownPidBytes);
+        const seed = ERTS.localTermHashSeed;
+
+        ERTS.localTermHashSeed = seed ^ 1;
+
+        try {
+          assertRaises(bytes);
+        } finally {
+          ERTS.localTermHashSeed = seed;
+        }
+      });
+
+      it("raises ArgumentError for a term the BEAM encoded", () => {
+        const seed = ERTS.localTermHashSeed;
+        ERTS.localTermHashSeed = 0;
+
+        // :erlang.term_to_binary(5, [:local]) on one node of OTP 29.2
+        try {
+          assertRaises([121, 219, 85, 54, 131, 97, 5]);
+        } finally {
+          ERTS.localTermHashSeed = seed;
+        }
+      });
+
+      it("raises ArgumentError for an omitted node outside a local form", () => {
+        assertRaises(ownPidBytes);
+        assertRaises([104, 2, ...local(ownPidBytes), ...ownPidBytes]);
+      });
+
+      it("raises ArgumentError where only an atom is accepted", () => {
+        const atom = local([119, 1, 120]);
+
+        // PID node, then module and function of a capture, then field name of a native record
+        assertRaises([88, ...atom, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 1]);
+        assertRaises([113, ...atom, 119, 1, 120, 97, 0]);
+        assertRaises([113, 119, 1, 120, ...atom, 97, 0]);
+
+        assertRaises([
+          ...[67, 0, 0, 0, 1, 0, 119, 1, 120, 119, 1, 120],
+          ...atom,
+          ...[97, 1],
+        ]);
+      });
+
+      it("raises ArgumentError for a truncated local form", () => {
+        assertRaises([121]);
+        assertRaises([121, 0, 0]);
+        assertRaises([121, 0, 0, 0, 0]);
+      });
+
+      it("raises ArgumentError for compressed data inside a local form", () => {
+        assertRaises(local([80, 0, 0, 0, 2]));
       });
     });
 
@@ -15321,9 +15916,10 @@ describe("Erlang", () => {
       );
     });
 
-    it("reads back what ref_to_list/1 writes for each number of ID words", () => {
+    it("reads back what ref_to_list/1 writes for each number of ID words of another node", () => {
+      // The client's node with another creation counts as another node.
       const nodes = [
-        [ERTS.nodeTable.CLIENT_NODE, 0],
+        [ERTS.nodeTable.CLIENT_NODE, 1],
         ["server1", 5],
       ];
 
@@ -15335,6 +15931,26 @@ describe("Erlang", () => {
 
           assert.deepStrictEqual(result, ref);
         }
+      }
+    });
+
+    it("own reference with 5 ID words keeps the first 3 of them", () => {
+      const result = list_to_ref(charlist("#Ref<0.11.10.9.0.7>"));
+      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [7, 0, 9]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("own reference with 1, 2 or 4 ID words", () => {
+      for (const text of ["#Ref<0.7>", "#Ref<0.8.7>", "#Ref<0.10.9.0.7>"]) {
+        assertBoxedError(
+          () => list_to_ref(charlist(text)),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "not a textual representation of a reference",
+          ),
+        );
       }
     });
 

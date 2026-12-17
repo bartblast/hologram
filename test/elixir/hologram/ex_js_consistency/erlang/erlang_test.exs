@@ -3895,6 +3895,67 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_term, [binary]}
     end
 
+    test "raises ArgumentError for a creation over 3 in the old reference formats" do
+      # REFERENCE_EXT (101) and NEW_REFERENCE_EXT (114) of node n, ID word 7
+      for binary <- [
+            <<131, 101, 119, 1, ?n, 7::32, 4>>,
+            <<131, 101, 119, 1, ?n, 7::32, 255>>,
+            <<131, 114, 1::16, 119, 1, ?n, 4, 7::32>>,
+            <<131, 114, 1::16, 119, 1, ?n, 255, 7::32>>
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
+    end
+
+    test "decodes the largest first ID word of the old formats" do
+      for binary <- [
+            <<131, 101, 119, 1, ?n, 262_143::32, 3>>,
+            <<131, 114, 1::16, 119, 1, ?n, 3, 262_143::32>>
+          ] do
+        ref = :erlang.binary_to_term(binary)
+
+        assert to_string(:erlang.ref_to_list(ref)) =~ ~r/^#Ref<\d+\.262143>$/
+      end
+    end
+
+    test "raises ArgumentError for a first ID word over 18 bits in the old formats" do
+      # ID word 2^18, Creation=0
+      for binary <- [
+            <<131, 101, 119, 1, ?n, 262_144::32, 0>>,
+            <<131, 114, 1::16, 119, 1, ?n, 0, 262_144::32>>
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
+    end
+
+    test "gives the node's own references 3 ID words" do
+      # NEWER_REFERENCE_EXT (90), Creation=0
+      for {id_words, expected_id} <- [
+            {<<7::32>>, "0.0.7"},
+            {<<7::32, 8::32>>, "0.8.7"},
+            {<<7::32, 0::32, 9::32>>, "9.0.7"},
+            {<<7::32, 0::32, 9::32, 10::32, 11::32>>, "9.0.7"}
+          ] do
+        word_count = div(byte_size(id_words), 4)
+
+        binary =
+          <<131, 90, word_count::16, 119, 13, "nonode@nohost", 0::32, id_words::binary>>
+
+        assert :erlang.binary_to_term(binary) == ref("0.#{expected_id}")
+      end
+    end
+
+    test "decodes a first ID word over 18 bits in NEWER_REFERENCE_EXT" do
+      binary = <<131, 90, 1::16, 119, 1, ?n, 1::32, 262_144::32>>
+      ref = :erlang.binary_to_term(binary)
+
+      assert to_string(:erlang.ref_to_list(ref)) =~ ~r/^#Ref<\d+\.262144>$/
+    end
+
     # === PIDs ===
 
     test "decodes PID_EXT" do
@@ -3989,6 +4050,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_term, [binary]}
     end
 
+    test "raises ArgumentError for PID_EXT with a creation over 3" do
+      # PID_EXT (103) of node n, ID=5, Serial=0
+      for binary <- [
+            <<131, 103, 119, 1, ?n, 5::32, 0::32, 4>>,
+            <<131, 103, 119, 1, ?n, 5::32, 0::32, 255>>
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
+    end
+
     # === ports ===
 
     test "decodes PORT_EXT" do
@@ -4032,6 +4105,40 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for PORT_EXT with a creation over 3" do
+      # PORT_EXT (102) of node n, ID=5
+      for binary <- [
+            <<131, 102, 119, 1, ?n, 5::32, 4>>,
+            <<131, 102, 119, 1, ?n, 5::32, 255>>
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
+    end
+
+    test "decodes the largest ID of the node's own port" do
+      binary = <<131, 120, 119, 13, "nonode@nohost", 1_152_921_504_606_846_975::64, 0::32>>
+      port = :erlang.binary_to_term(binary)
+
+      assert :erlang.port_to_list(port) == ~c"#Port<0.1152921504606846975>"
+    end
+
+    test "raises ArgumentError for V4_PORT_EXT with a too large ID of the node's own port" do
+      binary = <<131, 120, 119, 13, "nonode@nohost", 1_152_921_504_606_846_976::64, 0::32>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "decodes an ID over 60 bits of another node's port" do
+      binary = <<131, 120, 119, 1, ?n, 1_152_921_504_606_846_976::64, 0::32>>
+      port = :erlang.binary_to_term(binary)
+
+      assert to_string(:erlang.port_to_list(port)) =~ ~r/^#Port<\d+\.1152921504606846976>$/
     end
 
     # === exports (function captures) ===
@@ -4338,6 +4445,121 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "ignores bytes after the term inside the compressed data" do
+      # <<97, 5, 1, 2, 3>> compressed with :zlib.compress/1
+      binary = <<131, 80, 5::32, 120, 156, 75, 100, 101, 100, 98, 6, 0, 2, 8, 0, 109>>
+
+      assert :erlang.binary_to_term(binary) == 5
+    end
+
+    test "raises ArgumentError for compressed data without a term" do
+      # <<>> compressed with :zlib.compress/1
+      binary = <<131, 80, 0::32, 120, 156, 3, 0, 0, 0, 0, 1>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    # === local form ===
+
+    test "local form gives back the term" do
+      term = {self(), hd(Port.list()), make_ref(), %{a: [1, "abc"]}}
+      binary = :erlang.term_to_binary(term, [:local])
+
+      assert <<131, 121, _hash::32, _rest::binary>> = binary
+      assert :erlang.binary_to_term(binary) == term
+      assert :erlang.binary_to_term(binary <> <<1, 2>>) == term
+    end
+
+    test "local form leaves out the node of its own PID" do
+      own_pid = pid("0.5.6")
+      binary = :erlang.term_to_binary(own_pid, [:local])
+
+      assert <<131, 121, _hash::32, 88, 106, 5::32, 6::32, 0::32>> = binary
+    end
+
+    test "local form nested in a tuple, with terms around it" do
+      <<131, local::binary>> = :erlang.term_to_binary(self(), [:local])
+      binary = <<131, 104, 4, 97, 1, local::binary, local::binary, 97, 2>>
+
+      assert :erlang.binary_to_term(binary) == {1, self(), self(), 2}
+    end
+
+    test "local form inside compressed data, with bytes after it" do
+      <<131, local::binary>> = :erlang.term_to_binary(self(), [:local])
+      payload = local <> <<9>>
+      binary = <<131, 80, byte_size(payload)::32, :zlib.compress(payload)::binary>>
+
+      assert :erlang.binary_to_term(binary) == self()
+    end
+
+    test "doesn't check the hash of a local form that holds another one" do
+      <<131, local::binary>> = :erlang.term_to_binary(self(), [:local])
+      <<121, hash::32, _rest::binary>> = local
+      binary = <<131, 121, hash + 1::32, 104, 1, local::binary>>
+
+      assert :erlang.binary_to_term(binary) == {self()}
+    end
+
+    test "raises ArgumentError for a local form with a wrong hash" do
+      <<prefix::binary-size(2), hash::32, rest::binary>> =
+        :erlang.term_to_binary(self(), [:local])
+
+      binary = <<prefix::binary, hash + 1::32, rest::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for a local form with a changed term" do
+      <<prefix::binary-size(6), _tag, _value>> = :erlang.term_to_binary(5, [:local])
+      binary = <<prefix::binary, 97, 6>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for an omitted node outside a local form" do
+      # NEW_PID_EXT (88), Node=NIL_EXT, ID=5, Serial=6, Creation=0
+      own_pid = <<88, 106, 5::32, 6::32, 0::32>>
+      <<131, local::binary>> = :erlang.term_to_binary(self(), [:local])
+
+      for binary <- [
+            <<131, own_pid::binary>>,
+            <<131, 104, 2, local::binary, own_pid::binary>>
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
+    end
+
+    test "raises ArgumentError for a local form where only an atom is accepted" do
+      <<131, atom::binary>> = :erlang.term_to_binary(:x, [:local])
+
+      # PID node, then module and function of a capture
+      for binary <- [
+            <<131, 88, atom::binary, 5::32, 0::32, 1::32>>,
+            <<131, 113, atom::binary, 119, 1, ?x, 97, 0>>,
+            <<131, 113, 119, 1, ?x, atom::binary, 97, 0>>
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
+    end
+
+    test "raises ArgumentError for a truncated local form" do
+      for binary <- [<<131, 121>>, <<131, 121, 0, 0>>, <<131, 121, 0::32>>] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
     end
 
     # === error handling ===
@@ -8240,8 +8462,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :list_to_ref, [~c"#Ref<0.1.2.#{zeros}3>"]}
     end
 
-    # Client-only: the BEAM reads only 3 or 5 ID words for its own references
-    # test "reads back what ref_to_list/1 writes for each number of ID words"
+    # Not testable in a practical way
+    # test "reads back what ref_to_list/1 writes for each number of ID words of another node"
+
+    test "own reference with 5 ID words keeps the first 3 of them" do
+      assert :erlang.list_to_ref(~c"#Ref<0.11.10.9.0.7>") == ref("0.9.0.7")
+    end
+
+    test "own reference with 1, 2 or 4 ID words" do
+      for text <- [~c"#Ref<0.7>", ~c"#Ref<0.8.7>", ~c"#Ref<0.10.9.0.7>"] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a textual representation of a reference"),
+                     {:erlang, :list_to_ref, [text]}
+      end
+    end
 
     # Not testable in a practical way
     # test "reference of a server node with 5 ID words"
