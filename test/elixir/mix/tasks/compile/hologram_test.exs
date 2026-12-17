@@ -65,6 +65,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module7
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module8
   alias Hologram.Test.Fixtures.Page.Module18, as: PageModule18
+  alias Hologram.Test.Fixtures.Reflection.Module7, as: ReflectionModule7
+  alias Hologram.Test.IncrementalBuild
 
   # The module is most of the lib suite's serial phase, so CI runs it in a job of its own, split
   # across two jobs on the slow tiers (see lib_compile_task_tests in .github/workflows/ci.yml).
@@ -95,9 +97,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @lock_path Path.join(@build_dir, @compiler_lock_file_name)
 
   # The Elixir compile manifest of the :hologram app, the one app with a manifest in the test
-  # build lib dir.
+  # build lib dir, apart from the fake app of the incremental build test (see @incremental_app).
   @manifest_path Path.join([@build_lib_dir, "hologram", ".mix", "compile.elixir"])
   @manifest_dir Path.dirname(@manifest_path)
+
+  # A fake OTP app whose modules the incremental build test writes, edits and removes while the VM
+  # runs, with its beams and its Elixir compile manifest where Mix puts them.
+  @incremental_app :hologram_incremental_build
+  @incremental_app_dir Path.join(@build_lib_dir, "hologram_incremental_build")
+  @incremental_ebin_dir Path.join(@incremental_app_dir, "ebin")
+  @incremental_manifest_path Path.join([@incremental_app_dir, ".mix", "compile.elixir"])
 
   @compile_fixtures_dir Path.join([@fixtures_dir, "mix", "tasks", "compile", "hologram"])
 
@@ -1651,6 +1660,311 @@ defmodule Mix.Tasks.Compile.HologramTest do
       File.write!(path, content)
       File.touch!(path, mtime)
     end
+  end
+
+  # What a build from scratch makes of the current sources: nothing kept, in the VM or on disk.
+  defp build_from_scratch(opts) do
+    Cache.reset()
+    clean_dir(opts[:build_dir])
+    clean_dir(opts[:static_dir])
+
+    build_incrementally(opts)
+  end
+
+  # Compiles on top of what the last compile left, and returns what the compile built and kept: the
+  # digest of each bundle, the modules with kept IR, the functions with a kept encoding and the
+  # modules the bundles reach.
+  defp build_incrementally(opts) do
+    assert run(opts) == :ok
+
+    %{
+      chunks: chunks,
+      encode_plt: encode_plt,
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt,
+      pages_plt: pages_plt,
+      runtime: runtime
+    } = Cache.get()
+
+    page_digests =
+      for {page_module, digest} <- load_page_digest_items(opts),
+          do: {{:page, page_module}, digest}
+
+    chunk_digests =
+      for {signature, bundle_info} <- chunks.bundle_infos,
+          do: {{:chunk, Enum.sort(signature)}, bundle_info.digest}
+
+    chunk_mfas =
+      chunks.mfas_by_signature
+      |> Map.values()
+      |> Enum.concat()
+
+    modules_by_page =
+      pages_plt
+      |> PLT.get_all()
+      |> Enum.map(fn {page_module, page_state} -> {page_module, page_state.modules} end)
+
+    encoded_mfas =
+      encode_plt
+      |> PLT.keys()
+      |> MapSet.new()
+
+    ir_modules =
+      ir_plt
+      |> PLT.keys()
+      |> MapSet.new()
+
+    reached_modules =
+      Compiler.list_kept_modules(runtime.mfas ++ chunk_mfas, modules_by_page, module_info_plt)
+
+    %{
+      bundles: Map.new([{:runtime, runtime.bundle_info.digest} | page_digests ++ chunk_digests]),
+      encoded_mfas: encoded_mfas,
+      ir_modules: ir_modules,
+      reached_modules: MapSet.new(reached_modules)
+    }
+  end
+
+  # The sources of the fake app before any edit, one module each, a module after the ones it calls,
+  # so that none compiles with an undefined function warning.
+  defp incremental_sources do
+    [
+      {IncrementalBuild.DroppedHelper,
+       """
+       defmodule Hologram.Test.IncrementalBuild.DroppedHelper do
+         def text, do: "dropped"
+       end
+       """},
+      {IncrementalBuild.SplitHelper,
+       """
+       defmodule Hologram.Test.IncrementalBuild.SplitHelper do
+         def text_1, do: "split 1"
+
+         def text_2, do: "split 2"
+       end
+       """},
+      {IncrementalBuild.AddedHelper, added_helper_source("added")},
+      {IncrementalBuild.Struct1,
+       """
+       defmodule Hologram.Test.IncrementalBuild.Struct1 do
+         defstruct []
+       end
+       """},
+      # No page names the struct, so the implementation goes into a chunk.
+      {String.Chars.Hologram.Test.IncrementalBuild.Struct1, struct_impl_source("struct")},
+      # The broadcast puts the component in the runtime bundle.
+      {IncrementalBuild.BroadcastComponent, broadcast_component_source("broadcast")},
+      {IncrementalBuild.Broadcaster,
+       """
+       defmodule Hologram.Test.IncrementalBuild.Broadcaster do
+         alias Hologram.Test.IncrementalBuild.BroadcastComponent
+
+         def notify do
+           Hologram.Realtime.broadcast_action(:channel, :show, %{component: BroadcastComponent})
+         end
+       end
+       """},
+      {IncrementalBuild.Layout,
+       """
+       defmodule Hologram.Test.IncrementalBuild.Layout do
+         use Hologram.Component
+
+         def template do
+           ~HOLO"<slot />"
+         end
+       end
+       """},
+      {IncrementalBuild.Shared, shared_source("shared")},
+      {IncrementalBuild.Page1,
+       page_source(
+         "Page1",
+         "{IncrementalBuild.DroppedHelper.text()}{IncrementalBuild.SplitHelper.text_1()}<IncrementalBuild.Shared />"
+       )},
+      {IncrementalBuild.Page2,
+       page_source(
+         "Page2",
+         "{IncrementalBuild.SplitHelper.text_2()}<IncrementalBuild.Shared />"
+       )}
+    ]
+  end
+
+  # The edits of the incremental build test, in order. They keep clear of a module deleted and put
+  # back (#1800) and of a new struct type (#1945), which have open bugs.
+  defp incremental_steps do
+    [
+      drop_calls: fn ->
+        edit_incremental_source(
+          IncrementalBuild.Page1,
+          page_source("Page1", "<IncrementalBuild.Shared />")
+        )
+      end,
+      remove_module: fn ->
+        delete_incremental_beam(IncrementalBuild.DroppedHelper)
+        write_incremental_manifest()
+      end,
+      add_call: fn ->
+        edit_incremental_source(
+          IncrementalBuild.Shared,
+          shared_source("shared {Hologram.Test.IncrementalBuild.AddedHelper.text()}")
+        )
+      end,
+      # Function bodies only, in one step, since each step costs a build from scratch.
+      change_bodies: fn ->
+        edit_incremental_source(IncrementalBuild.AddedHelper, added_helper_source("edited"))
+
+        edit_incremental_source(
+          String.Chars.Hologram.Test.IncrementalBuild.Struct1,
+          struct_impl_source("edited")
+        )
+
+        edit_incremental_source(
+          IncrementalBuild.BroadcastComponent,
+          broadcast_component_source("edited")
+        )
+      end
+    ]
+  end
+
+  defp added_helper_source(text) do
+    """
+    defmodule Hologram.Test.IncrementalBuild.AddedHelper do
+      def text, do: "#{text}"
+    end
+    """
+  end
+
+  defp broadcast_component_source(markup) do
+    """
+    defmodule Hologram.Test.IncrementalBuild.BroadcastComponent do
+      use Hologram.Component
+
+      def template do
+        ~HOLO"#{markup}"
+      end
+    end
+    """
+  end
+
+  defp page_source(name, markup) do
+    """
+    defmodule Hologram.Test.IncrementalBuild.#{name} do
+      use Hologram.Page
+
+      alias Hologram.Test.IncrementalBuild
+
+      route "/hologram-test-incremental-build-#{String.downcase(name)}"
+
+      layout IncrementalBuild.Layout
+
+      def template do
+        ~HOLO"#{markup}"
+      end
+    end
+    """
+  end
+
+  defp shared_source(markup) do
+    """
+    defmodule Hologram.Test.IncrementalBuild.Shared do
+      use Hologram.Component
+
+      def template do
+        ~HOLO"#{markup}"
+      end
+    end
+    """
+  end
+
+  defp struct_impl_source(text) do
+    """
+    defimpl String.Chars, for: Hologram.Test.IncrementalBuild.Struct1 do
+      def to_string(_struct), do: "#{text}"
+    end
+    """
+  end
+
+  # Compiles the module's source into the fake app, as a Mix compile after an edit does. The module
+  # is left unloaded, so that it is read from its beam.
+  defp edit_incremental_source(module, code) do
+    # With the old beam in place, the compiler would warn that the module is redefined.
+    delete_incremental_beam(module)
+
+    [{^module, bytecode}] = Code.compile_string(code, "app/#{Macro.underscore(module)}.ex")
+
+    module
+    |> incremental_beam_path()
+    |> File.write!(bytecode)
+
+    unload(module)
+
+    write_incremental_manifest()
+  end
+
+  defp delete_incremental_beam(module) do
+    module
+    |> incremental_beam_path()
+    |> File.rm_rf!()
+
+    unload(module)
+  end
+
+  defp incremental_beam_path(module), do: Path.join(@incremental_ebin_dir, "#{module}.beam")
+
+  # Mix rewrites the manifest with every compile of the app's modules. While it stays as it was, the
+  # first compile in a new VM finds nothing changed.
+  defp write_incremental_manifest do
+    FileUtils.write_p!(
+      @incremental_manifest_path,
+      "manifest #{System.unique_integer([:positive])}"
+    )
+  end
+
+  # Puts the sources of the fake app back as they are before any edit.
+  defp write_incremental_sources do
+    Enum.each(incremental_sources(), fn {module, code} ->
+      edit_incremental_source(module, code)
+    end)
+  end
+
+  # The bundles only one of the two builds has, or whose digests differ.
+  defp list_changed_bundles(record_1, record_2) do
+    record_1.bundles
+    |> Map.merge(record_2.bundles)
+    |> Map.keys()
+    |> Enum.filter(&(record_1.bundles[&1] != record_2.bundles[&1]))
+    |> Enum.sort()
+  end
+
+  # What sets an incremental build apart from the build from scratch of the same sources, by name.
+  defp list_differences(vm, record, scratch_record) do
+    differences = [
+      changed_bundles: list_changed_bundles(record, scratch_record),
+      # Compared, so that a wrong page state can't hide a leftover.
+      reached_modules:
+        record.reached_modules
+        |> MapSet.symmetric_difference(scratch_record.reached_modules)
+        |> Enum.sort(),
+      leftover_ir: list_missing(scratch_record.reached_modules, record.ir_modules),
+      leftover_encodings: list_missing(scratch_record.encoded_mfas, record.encoded_mfas)
+    ]
+
+    # The dumps hold no IR and no encodings, so a new VM has only those the bundles it rebuilt need.
+    if vm == :running_vm do
+      differences ++
+        [
+          missing_ir: list_missing(record.ir_modules, scratch_record.reached_modules),
+          missing_encodings: list_missing(record.encoded_mfas, scratch_record.encoded_mfas)
+        ]
+    else
+      differences
+    end
+  end
+
+  # The wanted items the set does not hold, sorted.
+  defp list_missing(set, wanted) do
+    wanted
+    |> MapSet.difference(set)
+    |> Enum.sort()
   end
 
   setup_all do
@@ -7666,6 +7980,124 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       # Clean up: kill the background compilation task
       Task.shutdown(compilation_task, :brutal_kill)
+    end
+  end
+
+  describe "incremental builds after source edits" do
+    setup %{opts: opts} do
+      debug_info = Code.get_compiler_option(:debug_info)
+      ignore_already_consolidated = Code.get_compiler_option(:ignore_already_consolidated)
+      ebin_dir_charlist = String.to_charlist(@incremental_ebin_dir)
+
+      on_exit(fn ->
+        Code.put_compiler_option(:debug_info, debug_info)
+        Code.put_compiler_option(:ignore_already_consolidated, ignore_already_consolidated)
+
+        Application.delete_env(:hologram, ReflectionModule7)
+
+        :code.del_path(ebin_dir_charlist)
+        :application.unload(@incremental_app)
+        File.rm_rf!(@incremental_app_dir)
+
+        Enum.each(incremental_sources(), fn {module, _code} -> unload(module) end)
+        Cache.reset()
+      end)
+
+      # The compiler reads a module's IR from the debug info, which mix test turns off.
+      Code.put_compiler_option(:debug_info, true)
+
+      # String.Chars is consolidated before its implementation here is compiled.
+      Code.put_compiler_option(:ignore_already_consolidated, true)
+
+      clean_dir(@incremental_ebin_dir)
+
+      app_spec = [applications: [:kernel, :stdlib], modules: []]
+      :ok = :application.load({:application, @incremental_app, app_spec})
+      true = :code.add_patha(ebin_dir_charlist)
+
+      # The compiler takes only the beams of a reloadable app for ones an edit can rewrite.
+      Application.put_env(:hologram, ReflectionModule7, reloadable_apps: [@incremental_app])
+
+      write_incremental_sources()
+
+      # Listed again, since setup_all lists the components before the fake app exists.
+      [opts: Keyword.put(opts, :component_modules, Reflection.list_components())]
+    end
+
+    # All the builds use the same dirs, one after the other, because the dirs end up in the digests.
+    @tag timeout: 600_000
+    test "have the bundles of a build from scratch, and keep nothing it doesn't have", %{
+      opts: opts
+    } do
+      initial_record = build_from_scratch(opts)
+
+      copied_build_dir = Path.join(@tmp_dir, "incremental_build")
+      copied_static_dir = Path.join(@tmp_dir, "incremental_static")
+      File.cp_r!(opts[:build_dir], copied_build_dir)
+      File.cp_r!(opts[:static_dir], copied_static_dir)
+
+      running_vm_records =
+        Enum.map(incremental_steps(), fn {step, edit} ->
+          edit.()
+          {{:running_vm, step}, build_incrementally(opts)}
+        end)
+
+      # A new VM that loads the dumps several compiles in one VM wrote.
+      {last_step, _edit} = List.last(incremental_steps())
+      write_incremental_manifest()
+      Cache.reset()
+      restarted_vm_record = {{:restarted_vm, last_step}, build_incrementally(opts)}
+
+      write_incremental_sources()
+      clean_dir(opts[:build_dir])
+      File.cp_r!(copied_build_dir, opts[:build_dir])
+      clean_dir(opts[:static_dir])
+      File.cp_r!(copied_static_dir, opts[:static_dir])
+
+      new_vm_records =
+        Enum.map(incremental_steps(), fn {step, edit} ->
+          edit.()
+          Cache.reset()
+          {{:new_vm, step}, build_incrementally(opts)}
+        end)
+
+      write_incremental_sources()
+
+      scratch_records =
+        Enum.map(incremental_steps(), fn {step, edit} ->
+          edit.()
+          {step, build_from_scratch(opts)}
+        end)
+
+      # Each edit changes the bundles it is there to change, and no others.
+      {changed_bundles, _last_record} =
+        Enum.map_reduce(scratch_records, initial_record, fn {step, record}, previous_record ->
+          {{step, list_changed_bundles(previous_record, record)}, record}
+        end)
+
+      assert changed_bundles == [
+               drop_calls: [{:page, IncrementalBuild.Page1}],
+               remove_module: [],
+               add_call: [{:page, IncrementalBuild.Page1}, {:page, IncrementalBuild.Page2}],
+               change_bodies: [
+                 :runtime,
+                 {:chunk, [IncrementalBuild.Struct1]},
+                 {:page, IncrementalBuild.Page1},
+                 {:page, IncrementalBuild.Page2}
+               ]
+             ]
+
+      scratch_records_by_step = Map.new(scratch_records)
+
+      differences =
+        for {{vm, step}, record} <-
+              running_vm_records ++ [restarted_vm_record] ++ new_vm_records,
+            scratch_record = scratch_records_by_step[step],
+            {name, [_item | _items] = items} <- list_differences(vm, record, scratch_record) do
+          {vm, step, name, items}
+        end
+
+      assert differences == []
     end
   end
 end
