@@ -168,15 +168,16 @@ function ertsErrorFrame(functionName, args) {
 }
 
 describe("Erlang", () => {
-  // The expected bytes are what :erlang.term_to_binary/1 gives on OTP 29.2.
+  // The expected bytes are what :erlang.term_to_binary/1,2 gives on OTP 29.2.
   describe("_encode_external_term/2", () => {
     const decode = (bytes) =>
       Erlang["binary_to_term/1"](Bitstring.fromBytes(bytes));
 
-    const encode = (term) => Erlang["_encode_external_term/2"](term, {});
+    const encode = (term, opts = {}) =>
+      Erlang["_encode_external_term/2"](term, opts);
 
-    const assertEncoded = (term, expected) =>
-      assert.deepStrictEqual(encode(term), Uint8Array.from(expected));
+    const assertEncoded = (term, expected, opts) =>
+      assert.deepStrictEqual(encode(term, opts), Uint8Array.from(expected));
 
     // The node atom of the identifiers the browser makes, "hologram_client".
     const clientNodeBytes = [
@@ -971,6 +972,357 @@ describe("Erlang", () => {
             131, 67, 0, 0, 0, 0, 0, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
             109, 121, 95, 114, 101, 99,
           ],
+        );
+      });
+    });
+
+    describe("minor version", () => {
+      const textBytes = (text) => [...Buffer.from(text, "latin1")];
+
+      const captureBytes = [
+        131,
+        113,
+        ...[100, 0, 11, ...textBytes("Elixir.Enum")],
+        ...[100, 0, 3, ...textBytes("map")],
+        ...[97, 2],
+      ];
+
+      const assertEncodedFloat = (value, text) => {
+        const padding = new Array(31 - text.length).fill(0);
+
+        assertEncoded(
+          Type.float(value),
+          [131, 99, ...textBytes(text), ...padding],
+          {minorVersion: 0},
+        );
+      };
+
+      describe("0, floats", () => {
+        it("positive", () => {
+          assertEncodedFloat(1.5, "1.50000000000000000000e+00");
+        });
+
+        it("0.0", () => {
+          assertEncodedFloat(0.0, "0.00000000000000000000e+00");
+        });
+
+        it("-0.0", () => {
+          assertEncodedFloat(-0.0, "-0.00000000000000000000e+00");
+        });
+
+        it("tie, rounded to even", () => {
+          assertEncodedFloat(
+            100000000000.0009765625,
+            "1.00000000000000976562e+11",
+          );
+        });
+
+        it("the longest text", () => {
+          assertEncodedFloat(-Number.MAX_VALUE, "-1.79769313486231570815e+308");
+        });
+
+        it("the smallest positive one", () => {
+          assertEncodedFloat(Number.MIN_VALUE, "4.94065645841246544177e-324");
+        });
+      });
+
+      it("1, float", () => {
+        assertEncoded(Type.float(1.5), [131, 70, 63, 248, 0, 0, 0, 0, 0, 0], {
+          minorVersion: 1,
+        });
+      });
+
+      [0, 1].forEach((minorVersion) => {
+        describe(`${minorVersion}, atoms`, () => {
+          const opts = {minorVersion};
+
+          it("ASCII name", () => {
+            assertEncoded(atomAbc, [131, 100, 0, 3, 97, 98, 99], opts);
+          });
+
+          it("empty name", () => {
+            assertEncoded(Type.atom(""), [131, 100, 0, 0], opts);
+          });
+
+          it("name with the last Latin-1 character", () => {
+            assertEncoded(Type.atom("éÿ"), [131, 100, 0, 2, 233, 255], opts);
+          });
+
+          it("name with the first character outside Latin-1", () => {
+            assertEncoded(
+              Type.atom("éĀ"),
+              [131, 119, 4, 195, 169, 196, 128],
+              opts,
+            );
+          });
+
+          it("name with a character outside the BMP", () => {
+            assertEncoded(
+              Type.atom("😀"),
+              [131, 119, 4, 240, 159, 152, 128],
+              opts,
+            );
+          });
+
+          it("Latin-1 name over 255 bytes in UTF-8", () => {
+            assertEncoded(
+              Type.atom("é".repeat(200)),
+              [131, 100, 0, 200, ...new Array(200).fill(233)],
+              opts,
+            );
+          });
+
+          it("other name over 255 bytes", () => {
+            assertEncoded(
+              Type.atom("ż".repeat(128)),
+              [131, 118, 1, 0, ...new Array(128).fill([197, 188]).flat()],
+              opts,
+            );
+          });
+
+          it("the same atoms twice", () => {
+            assertEncoded(
+              Type.tuple([atomA, Type.atom("ż"), atomA, Type.atom("ż")]),
+              [
+                131, 104, 4, 100, 0, 1, 97, 119, 2, 197, 188, 100, 0, 1, 97,
+                119, 2, 197, 188,
+              ],
+              opts,
+            );
+          });
+
+          it("inside a function capture", () => {
+            assertEncoded(
+              Interpreter.buildFunctionCapture(
+                Type.alias("Enum"),
+                Type.atom("map"),
+                integer2,
+              ),
+              captureBytes,
+              opts,
+            );
+          });
+
+          it("inside a PID", () => {
+            assertEncoded(
+              Type.pid("a@host", [1, 2, 3]),
+              [
+                131, 88, 100, 0, 6, 97, 64, 104, 111, 115, 116, 0, 0, 0, 1, 0,
+                0, 0, 2, 0, 0, 0, 3,
+              ],
+              opts,
+            );
+          });
+        });
+      });
+
+      it("2 is the default", () => {
+        const term = Type.tuple([Type.atom("é"), Type.float(1.5)]);
+
+        const expected = [
+          131, 104, 2, 119, 2, 195, 169, 70, 63, 248, 0, 0, 0, 0, 0, 0,
+        ];
+
+        assertEncoded(term, expected);
+        assertEncoded(term, expected, {minorVersion: 2});
+      });
+    });
+
+    describe("deterministic", () => {
+      const opts = {deterministic: true};
+
+      it("empty map", () => {
+        assertEncoded(Type.map(), [131, 116, 0, 0, 0, 0], opts);
+      });
+
+      it("atom keys, sorted by name", () => {
+        // %{b: 1, a: 2, c: 3}
+        const term = Type.map([
+          [atomB, integer1],
+          [atomA, integer2],
+          [atomC, integer3],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 3, 119, 1, 97, 97, 2, 119, 1, 98, 97, 1, 119, 1,
+            99, 97, 3,
+          ],
+          opts,
+        );
+      });
+
+      it("keys of many types", () => {
+        // %{"s" => 1, [1] => 2, %{} => 3, {1} => 4, :a => 5, 2 => 6, [] => 7}
+        const term = Type.map([
+          [Type.bitstring("s"), integer1],
+          [Type.list([integer1]), integer2],
+          [Type.map(), integer3],
+          [Type.tuple([integer1]), integer4],
+          [atomA, Type.integer(5)],
+          [integer2, Type.integer(6)],
+          [Type.list(), Type.integer(7)],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 7, 97, 2, 97, 6, 119, 1, 97, 97, 5, 104, 1, 97,
+            1, 97, 4, 116, 0, 0, 0, 0, 97, 3, 106, 97, 7, 107, 0, 1, 1, 97, 2,
+            109, 0, 0, 0, 1, 115, 97, 1,
+          ],
+          opts,
+        );
+      });
+
+      it("1 and 1.0 as keys", () => {
+        // %{1.0 => :b, 1 => :a}
+        const term = Type.map([
+          [float1, atomB],
+          [integer1, atomA],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 2, 97, 1, 119, 1, 97, 70, 63, 240, 0, 0, 0, 0, 0,
+            0, 119, 1, 98,
+          ],
+          opts,
+        );
+      });
+
+      it("0.0 and -0.0 as keys", () => {
+        // %{0.0 => :b, -0.0 => :a}
+        const term = Type.map([
+          [Type.float(0.0), atomB],
+          [Type.float(-0.0), atomA],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 2, 70, 128, 0, 0, 0, 0, 0, 0, 0, 119, 1, 97, 70,
+            0, 0, 0, 0, 0, 0, 0, 0, 119, 1, 98,
+          ],
+          opts,
+        );
+      });
+
+      it("nested maps", () => {
+        // %{b: %{d: 1, c: 2}, a: [{%{f: 3, e: 4}}]}
+        const term = Type.map([
+          [
+            atomB,
+            Type.map([
+              [Type.atom("d"), integer1],
+              [atomC, integer2],
+            ]),
+          ],
+          [
+            atomA,
+            Type.list([
+              Type.tuple([
+                Type.map([
+                  [Type.atom("f"), integer3],
+                  [Type.atom("e"), integer4],
+                ]),
+              ]),
+            ]),
+          ],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 2, 119, 1, 97, 108, 0, 0, 0, 1, 104, 1, 116, 0,
+            0, 0, 2, 119, 1, 101, 97, 4, 119, 1, 102, 97, 3, 106, 119, 1, 98,
+            116, 0, 0, 0, 2, 119, 1, 99, 97, 2, 119, 1, 100, 97, 1,
+          ],
+          opts,
+        );
+      });
+
+      it("maps as keys", () => {
+        // %{%{b: 1, a: 2} => %{d: 1, c: 2}, %{b: 1, a: 1} => 0}
+        const term = Type.map([
+          [
+            Type.map([
+              [atomB, integer1],
+              [atomA, integer2],
+            ]),
+            Type.map([
+              [Type.atom("d"), integer1],
+              [atomC, integer2],
+            ]),
+          ],
+          [
+            Type.map([
+              [atomB, integer1],
+              [atomA, integer1],
+            ]),
+            Type.integer(0),
+          ],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 2, 116, 0, 0, 0, 2, 119, 1, 97, 97, 1, 119, 1,
+            98, 97, 1, 97, 0, 116, 0, 0, 0, 2, 119, 1, 97, 97, 2, 119, 1, 98,
+            97, 1, 116, 0, 0, 0, 2, 119, 1, 99, 97, 2, 119, 1, 100, 97, 1,
+          ],
+          opts,
+        );
+      });
+
+      it("over 32 keys", () => {
+        // Map.new(40..1//-1, &{&1, &1 + 100})
+        const term = Type.map(
+          Array.from({length: 40}, (_, i) => [
+            Type.integer(40 - i),
+            Type.integer(140 - i),
+          ]),
+        );
+
+        const pairBytes = Array.from({length: 40}, (_, i) => [
+          97,
+          i + 1,
+          97,
+          i + 101,
+        ]).flat();
+
+        assertEncoded(term, [131, 116, 0, 0, 0, 40, ...pairBytes], opts);
+      });
+
+      it("leaves the map itself unchanged", () => {
+        const term = Type.map([
+          [atomB, integer1],
+          [atomA, integer2],
+        ]);
+
+        const keys = [...Type.mapKeys(term)];
+        encode(term, opts);
+
+        assert.deepStrictEqual(Type.mapKeys(term), keys);
+      });
+
+      it("with minor version 0", () => {
+        // %{b: 1.5, a: :é}
+        const term = Type.map([
+          [atomB, Type.float(1.5)],
+          [atomA, Type.atom("é")],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 2, 100, 0, 1, 97, 100, 0, 1, 233, 100, 0, 1, 98,
+            99, 49, 46, 53, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48,
+            48, 48, 48, 48, 48, 48, 101, 43, 48, 48, 0, 0, 0, 0, 0,
+          ],
+          {deterministic: true, minorVersion: 0},
         );
       });
     });

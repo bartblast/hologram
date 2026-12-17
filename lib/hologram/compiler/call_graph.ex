@@ -245,6 +245,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_re_error, 3}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_unicode_error, 2}},
     {{:erlang, :_encode_external_term, 2}, {:erlang, :_fun_identity, 1}},
+    {{:erlang, :_encode_external_term, 2}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :atom_to_binary, 1}, {:erlang, :atom_to_binary, 2}},
     {{:erlang, :binary_to_atom, 1}, {:erlang, :binary_to_atom, 2}},
     {{:erlang, :binary_to_existing_atom, 1}, {:erlang, :binary_to_atom, 1}},

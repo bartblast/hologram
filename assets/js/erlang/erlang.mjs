@@ -41,7 +41,10 @@ MFAs for sorting:
 const Erlang = {
   // Returns the term in the external term format, with the version byte, as a Uint8Array.
   // Start _encode_external_term/2
-  "_encode_external_term/2": (term, _options) => {
+  "_encode_external_term/2": (
+    term,
+    {minorVersion = 2, deterministic = false},
+  ) => {
     const VERSION_MAGIC = 131;
 
     const RECORD_EXT = 67;
@@ -51,6 +54,8 @@ const Erlang = {
     const NEWER_REFERENCE_EXT = 90;
     const SMALL_INTEGER_EXT = 97;
     const INTEGER_EXT = 98;
+    const FLOAT_EXT = 99;
+    const ATOM_EXT = 100;
     const SMALL_TUPLE_EXT = 104;
     const LARGE_TUPLE_EXT = 105;
     const NIL_EXT = 106;
@@ -66,10 +71,11 @@ const Erlang = {
     const SMALL_ATOM_UTF8_EXT = 119;
     const V4_PORT_EXT = 120;
 
+    const FLOAT_TEXT_SIZE = 31;
     const MAX_STRING_LENGTH = 65535;
 
     // Atoms tend to repeat, like the keys of maps in a list, and encoding a name is slow.
-    const atomNameBytes = new Map();
+    const atomNames = new Map();
 
     // Follows the last env term of a local fun, where the fun's size becomes known.
     const FUN_END = Symbol("fun end");
@@ -178,22 +184,57 @@ const Erlang = {
       }
     };
 
+    // Writes the float as text padded with zero bytes, the way the BEAM did before minor version 1.
+    const encodeFloatAsText = (float) => {
+      const text = Erlang["float_to_binary/2"](float, Type.list());
+      const bytes = new Uint8Array(FLOAT_TEXT_SIZE);
+      bytes.set(Bitstring.toBytes(text));
+
+      writeUint8(FLOAT_EXT);
+      writeBytes(bytes);
+    };
+
     const encodeFloat = (float) => {
+      if (minorVersion === 0) {
+        encodeFloatAsText(float);
+        return;
+      }
+
       writeUint8(NEW_FLOAT_EXT);
       reserve(8);
       dataView.setFloat64(size, Type.floatToNumber(float));
       size += 8;
     };
 
-    const encodeAtom = (atom) => {
-      let nameBytes = atomNameBytes.get(atom);
+    const encodeAtomName = (name) => {
+      // Before minor version 2, names that fit Latin-1 are written in it.
+      if (minorVersion < 2) {
+        const codeUnits = Array.from({length: name.length}, (_, i) =>
+          name.charCodeAt(i),
+        );
 
-      if (nameBytes === undefined) {
-        nameBytes = ERTS.utf8Encoder.encode(Type.atomToString(atom));
-        atomNameBytes.set(atom, nameBytes);
+        if (codeUnits.every((codeUnit) => codeUnit <= 255)) {
+          return {nameBytes: Uint8Array.from(codeUnits), isLatin1: true};
+        }
       }
 
-      if (nameBytes.length <= 255) {
+      return {nameBytes: ERTS.utf8Encoder.encode(name), isLatin1: false};
+    };
+
+    const encodeAtom = (atom) => {
+      let encodedName = atomNames.get(atom);
+
+      if (encodedName === undefined) {
+        encodedName = encodeAtomName(Type.atomToString(atom));
+        atomNames.set(atom, encodedName);
+      }
+
+      const {nameBytes, isLatin1} = encodedName;
+
+      if (isLatin1) {
+        writeUint8(ATOM_EXT);
+        writeUint16(nameBytes.length);
+      } else if (nameBytes.length <= 255) {
         writeUint8(SMALL_ATOM_UTF8_EXT);
         writeUint8(nameBytes.length);
       } else {
@@ -305,6 +346,12 @@ const Erlang = {
     const startMap = (map) => {
       writeUint8(MAP_EXT);
       writeUint32(Type.mapSize(map));
+
+      if (deterministic) {
+        return Type.mapEntries(map)
+          .sort(([key1], [key2]) => Interpreter.compareTermsExactly(key1, key2))
+          .flat();
+      }
 
       const keys = Type.mapKeys(map);
       const values = Type.mapValues(map);
@@ -457,7 +504,7 @@ const Erlang = {
     }
   },
   // End _encode_external_term/2
-  // Deps: [:erlang._fun_identity/1]
+  // Deps: [:erlang._fun_identity/1, :erlang.float_to_binary/2]
 
   // Returns what identifies a local fun besides its arity: the module as an atom term, index and
   // oldUniq as numbers, newUniq as the 16 bytes of a Uint8Array, and env as an array of terms.

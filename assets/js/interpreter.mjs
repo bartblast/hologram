@@ -3117,8 +3117,6 @@ export default class Interpreter {
   // Keys are ordered only as far as the result needs: the smallest key that
   // only one map has decides, and with none, the values of the smallest key
   // whose values differ.
-  // Inside a small map used as a key, the BEAM walks atom keys in atom table
-  // order, while here they come in text order.
   static #compareMaps(map1, map2, exact) {
     if (map1 === map2) {
       return 0;
