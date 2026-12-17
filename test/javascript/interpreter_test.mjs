@@ -1893,6 +1893,16 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(callResult, Type.integer(5));
     });
 
+    it("keeps the full name of an Elixir module whose name starts with a colon", () => {
+      const result = Interpreter.buildFunctionCapture(
+        Type.atom("Elixir.:foo"),
+        Type.atom("bar"),
+        0,
+      );
+
+      assert.equal(result.capturedModule, ":Elixir.:foo");
+    });
+
     it("raises UndefinedFunctionError when the captured function is not exported", () => {
       const result = Interpreter.buildFunctionCapture(
         Type.alias("Kernel"),

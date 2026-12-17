@@ -413,7 +413,8 @@ defmodule Hologram.Compiler.Encoder do
     # every capture of a function has the same module name, also when the module doesn't exist.
     captured_module_str =
       case Atom.to_string(captured_module) do
-        "Elixir." <> name -> name
+        # A name like Elixir.:foo keeps its full spelling, since ":foo" would mean the atom :foo.
+        "Elixir." <> name = full -> if String.starts_with?(name, ":"), do: ":#{full}", else: name
         name -> ":#{name}"
       end
 

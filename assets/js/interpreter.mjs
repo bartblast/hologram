@@ -339,9 +339,11 @@ export default class Interpreter {
 
     const moduleStr = Type.atomToString(module);
 
-    const capturedModule = moduleStr.startsWith("Elixir.")
-      ? Interpreter.moduleExName(module)
-      : `:${moduleStr}`;
+    // A name like Elixir.:foo keeps its full spelling, since :foo would mean the atom :foo.
+    const capturedModule =
+      moduleStr.startsWith("Elixir.") && !moduleStr.startsWith("Elixir.:")
+        ? Interpreter.moduleExName(module)
+        : `:${moduleStr}`;
 
     return Type.functionCapture(
       capturedModule,
