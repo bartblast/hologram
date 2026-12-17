@@ -567,6 +567,20 @@ const Erlang_Erl_Erts_Errors = {
       case "time_offset":
         return ["bad_time_unit"];
 
+      case "phash":
+      case "phash2": {
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        if (!Type.isInteger(args[1])) {
+          return ["", "not_integer"];
+        }
+
+        // A range over 2^32 gets no message on the BEAM either.
+        return args[1] < 1 ? ["", "range"] : [];
+      }
+
       case "pid_to_list":
         return ["not_pid"];
 

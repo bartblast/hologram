@@ -84,8 +84,8 @@ defmodule Hologram.Test.MadeFun do
 
   defp finish({:raise, :exit}, args), do: :erlang.exit({:made_fun, args})
 
-  # Not :erlang.phash2/1, which the client lacks. Each type mixes in a number of its own, so values
-  # of different types with the same content, like an atom and a binary, hash apart.
+  # Not :erlang.phash2/1, which hashes 0.0 and -0.0 alike. Each type mixes in a number of its own, so
+  # values of different types with the same content, like an atom and a binary, hash apart.
   defp hash(term, acc) when is_integer(term) do
     # Kept positive, with the sign still counting.
     mix(mix(acc, 1), rem(term, 999_983) + 999_983)

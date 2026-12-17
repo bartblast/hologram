@@ -1874,6 +1874,119 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang phash: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("phash", Type.integer(2));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang phash: range not an integer", () => {
+      const stacktrace = erlangStacktrace(
+        "phash",
+        Type.list([Type.atom("a"), Type.float(1.0)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not an integer")]]),
+      );
+    });
+
+    it("erlang phash: range below 1", () => {
+      const stacktrace = erlangStacktrace(
+        "phash",
+        Type.list([Type.atom("a"), Type.integer(0)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("out of range")]]),
+      );
+    });
+
+    it("erlang phash: range over 2^32", () => {
+      const stacktrace = erlangStacktrace(
+        "phash",
+        Type.list([Type.atom("a"), Type.integer(2 ** 32 + 1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang phash: wrong arg count", () => {
+      const stacktrace = erlangStacktrace("phash", Type.list([Type.atom("a")]));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang phash2: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("phash2", Type.integer(2));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang phash2: range not an integer", () => {
+      const stacktrace = erlangStacktrace(
+        "phash2",
+        Type.list([Type.atom("a"), Type.float(1.0)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not an integer")]]),
+      );
+    });
+
+    it("erlang phash2: range below 1", () => {
+      const stacktrace = erlangStacktrace(
+        "phash2",
+        Type.list([Type.atom("a"), Type.integer(0)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("out of range")]]),
+      );
+    });
+
+    it("erlang phash2: range over 2^32", () => {
+      const stacktrace = erlangStacktrace(
+        "phash2",
+        Type.list([Type.atom("a"), Type.integer(2 ** 32 + 1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang phash2: wrong arg count", () => {
+      const stacktrace = erlangStacktrace(
+        "phash2",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang pid_to_list: not a pid", () => {
       const stacktrace = erlangStacktrace(
         "pid_to_list",
