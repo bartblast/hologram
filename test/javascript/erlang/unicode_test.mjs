@@ -1129,6 +1129,15 @@ describe("Erlang_Unicode", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("keeps a surrogate code point", () => {
+      const result = fun(
+        Type.list([Type.bitstring("a"), Type.integer(0xd800)]),
+      );
+      const expected = Type.list([Type.integer(97), Type.integer(55296)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     it("normalizes nested chardata", () => {
       const result = fun(
         Type.list([

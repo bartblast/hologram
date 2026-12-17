@@ -11,6 +11,8 @@ import Type from "../type.mjs";
 // Hologram integers use BigInt internally, but JavaScript's Math methods cannot work with BigInt values.
 // All numeric values must be converted to Number before passing to Math methods.
 // Be aware that this conversion may lose precision for very large integers.
+// Number() rounds a BigInt once, the same as Erlang/OTP 29.1 and later. Earlier versions
+// round at each 64-bit digit, which can give a neighbouring float from 2^64 up.
 
 const Erlang_Math = {
   // Start ceil/1

@@ -48,9 +48,13 @@ class AcceptSignal {
 
 class CommitSignal {}
 
-// Thrown when a match limit is exceeded; the whole match reports no match,
-// matching Erlang behavior.
-class LimitSignal {}
+// Thrown when a match limit is exceeded, with the limit's name as Erlang
+// reports it. The whole match ends, reporting no match or the limit.
+class LimitSignal {
+  constructor(limit) {
+    this.limit = limit;
+  }
+}
 
 class PruneSignal {}
 
@@ -93,12 +97,22 @@ export default class RegexInterpreter {
   // derived from the pattern alone, built here when not given, so a caller
   // that matches one pattern many times can build them once.
   //
+  // An exceeded match limit returns null, or {limitError} with the limit's
+  // name ("match_limit" or "match_limit_recursion") when opts.reportErrors
+  // is true. A recursion loop always returns null, as PCRE has a separate
+  // error for it, which Erlang reports as no match.
+  //
   // Matching uses continuation-passing style: each node matcher calls the
   // continuation with the position after itself, and returning false makes
   // the caller backtrack to its next alternative.
   static match(ast, subject, opts = {}) {
     const groupMap = opts.groupMap ?? RegexAnalyzer.buildGroupMap(ast);
     const groupCount = groupMap.count;
+
+    const limitResult = (limit) =>
+      opts.reportErrors === true && !$.#isInRecursionLoop(state)
+        ? {limitError: limit}
+        : null;
 
     const settings = opts.startOptionSettings ?? startOptionSettings(ast);
     const startPosition = opts.startPosition ?? 0;
@@ -187,11 +201,11 @@ export default class RegexInterpreter {
         ) {
           // The attempt at this start position is abandoned
         } else if (signal instanceof LimitSignal) {
-          return null;
+          return limitResult(signal.limit);
         } else if (signal instanceof RangeError) {
           // The continuation-passing depth exceeded the JS stack, which is
           // treated as an exceeded match limit
-          return null;
+          return limitResult("match_limit");
         } else {
           throw signal;
         }
@@ -378,7 +392,7 @@ export default class RegexInterpreter {
         }
 
         return resolveGroupNumbers(condition, state.groupNames).includes(
-          state.callStack.at(-1),
+          state.callStack.at(-1)?.number,
         );
       }
 
@@ -435,6 +449,20 @@ export default class RegexInterpreter {
       signal instanceof SkipSignal ||
       signal instanceof ThenSignal
     );
+  }
+
+  // Returns true when an open subroutine call repeats the closest open call
+  // to the same group without moving the position, which never ends.
+  static #isInRecursionLoop(state) {
+    const lastPositions = new Map();
+
+    for (const {number, position} of state.callStack) {
+      if (lastPositions.get(number) === position) return true;
+
+      lastPositions.set(number, position);
+    }
+
+    return false;
   }
 
   static #matchAnchor(node, state, position, continuation) {
@@ -613,10 +641,13 @@ export default class RegexInterpreter {
   }
 
   static #matchNode(node, state, position, continuation) {
-    if (++state.shared.steps > state.matchLimit) throw new LimitSignal();
+    if (++state.shared.steps > state.matchLimit) {
+      throw new LimitSignal("match_limit");
+    }
 
-    if (state.shared.depth >= state.matchLimitRecursion)
-      throw new LimitSignal();
+    if (state.shared.depth >= state.matchLimitRecursion) {
+      throw new LimitSignal("match_limit_recursion");
+    }
 
     state.shared.depth++;
 
@@ -862,8 +893,9 @@ export default class RegexInterpreter {
         const number = resolveGroupNumbers(node, state.groupNames)[0];
         const target = state.subroutines.get(number);
         const savedCaptures = $.#saveCaptures(state);
+        const call = {number: number, position: position};
 
-        state.callStack.push(number);
+        state.callStack.push(call);
 
         const callContinuation = (endPosition) => {
           // Captures set inside a completed call are restored on exit,
@@ -877,7 +909,7 @@ export default class RegexInterpreter {
 
           // Calls are not atomic: restore the call state to backtrack into it
           $.#restoreCaptures(state, callCaptures);
-          state.callStack.push(number);
+          state.callStack.push(call);
 
           return false;
         };

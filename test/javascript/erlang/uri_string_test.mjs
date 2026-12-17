@@ -100,7 +100,7 @@ describe("Erlang_Uri_String", () => {
       const expected = Type.tuple([
         Type.atom("error"),
         Type.atom("invalid_uri"),
-        Type.charlist(":"),
+        Type.bitstring(""),
       ]);
 
       assert.deepStrictEqual(result, expected);
@@ -510,7 +510,7 @@ describe("Erlang_Uri_String", () => {
       const expected = Type.tuple([
         Type.atom("error"),
         Type.atom("invalid_uri"),
-        Type.charlist(":"),
+        Type.bitstring(""),
       ]);
 
       assert.deepStrictEqual(result, expected);
@@ -523,7 +523,7 @@ describe("Erlang_Uri_String", () => {
       const expected = Type.tuple([
         Type.atom("error"),
         Type.atom("invalid_uri"),
-        Type.charlist(":"),
+        Type.charlist("a"),
       ]);
 
       assert.deepStrictEqual(result, expected);
@@ -536,7 +536,7 @@ describe("Erlang_Uri_String", () => {
       const expected = Type.tuple([
         Type.atom("error"),
         Type.atom("invalid_uri"),
-        Type.charlist(":"),
+        Type.charlist("a"),
       ]);
 
       assert.deepStrictEqual(result, expected);
@@ -549,7 +549,7 @@ describe("Erlang_Uri_String", () => {
       const expected = Type.tuple([
         Type.atom("error"),
         Type.atom("invalid_uri"),
-        Type.charlist(":"),
+        Type.charlist("#"),
       ]);
 
       assert.deepStrictEqual(result, expected);
@@ -575,7 +575,7 @@ describe("Erlang_Uri_String", () => {
       const expected = Type.tuple([
         Type.atom("error"),
         Type.atom("invalid_uri"),
-        Type.charlist(":"),
+        Type.charlist("@"),
       ]);
 
       assert.deepStrictEqual(result, expected);
@@ -588,7 +588,151 @@ describe("Erlang_Uri_String", () => {
       const expected = Type.tuple([
         Type.atom("error"),
         Type.atom("invalid_uri"),
-        Type.charlist(":"),
+        Type.charlist("@"),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("unclosed IPv6 host returns invalid_uri at the first non-IPv6 character", () => {
+      const uri = Type.bitstring("http://[::1/path");
+      const result = parse(uri);
+
+      const expected = Type.tuple([
+        Type.atom("error"),
+        Type.atom("invalid_uri"),
+        Type.charlist("/"),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("hex digits after IPv6 host become part of the host", () => {
+      const uri = Type.bitstring("http://[::1]a:80/p");
+      const result = parse(uri);
+
+      const expected = Type.map([
+        [Type.atom("host"), Type.bitstring("::1]a")],
+        [Type.atom("path"), Type.bitstring("/p")],
+        [Type.atom("port"), Type.integer(80)],
+        [Type.atom("scheme"), Type.bitstring("http")],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("non-hex character after hex digits after IPv6 host returns invalid_uri", () => {
+      const uri = Type.bitstring("http://[::1]ax");
+      const result = parse(uri);
+
+      const expected = Type.tuple([
+        Type.atom("error"),
+        Type.atom("invalid_uri"),
+        Type.charlist("x"),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("character after IPv6 host returns invalid_uri", () => {
+      const uri = Type.bitstring("http://[::1]x/path");
+      const result = parse(uri);
+
+      const expected = Type.tuple([
+        Type.atom("error"),
+        Type.atom("invalid_uri"),
+        Type.charlist("x"),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("@ after IPv6 host after userinfo returns invalid_uri", () => {
+      const uri = Type.bitstring("http://u@[::1]@x");
+      const result = parse(uri);
+
+      const expected = Type.tuple([
+        Type.atom("error"),
+        Type.atom("invalid_uri"),
+        Type.charlist("@"),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("invalid host after userinfo returns invalid_uri", () => {
+      const uri = Type.bitstring("http://u@h:abc");
+      const result = parse(uri);
+
+      const expected = Type.tuple([
+        Type.atom("error"),
+        Type.atom("invalid_uri"),
+        Type.charlist("@"),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("second fragment separator after userinfo returns invalid_uri", () => {
+      const uri = Type.bitstring("http://u@h/p#f#x");
+      const result = parse(uri);
+
+      const expected = Type.tuple([
+        Type.atom("error"),
+        Type.atom("invalid_uri"),
+        Type.charlist("@"),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("non-ASCII character in port returns invalid_uri", () => {
+      const uri = Type.bitstring("http://h:é");
+      const result = parse(uri);
+
+      const expected = Type.tuple([
+        Type.atom("error"),
+        Type.atom("invalid_uri"),
+        Type.list([Type.integer(233)]),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("port longer than 5 digits returns invalid_uri", () => {
+      const uri = Type.bitstring("//h:123456/p");
+      const result = parse(uri);
+
+      const expected = Type.tuple([
+        Type.atom("error"),
+        Type.atom("invalid_uri"),
+        Type.bitstring("123456"),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("second fragment separator after port longer than 5 digits returns invalid_uri", () => {
+      const uri = Type.bitstring("//h:123456/p#a#b");
+      const result = parse(uri);
+
+      const expected = Type.tuple([
+        Type.atom("error"),
+        Type.atom("invalid_uri"),
+        Type.charlist("#"),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("port longer than 5 digits with list input returns invalid_uri with binary payload", () => {
+      const uri = Type.charlist("//h:123456");
+      const result = parse(uri);
+
+      const expected = Type.tuple([
+        Type.atom("error"),
+        Type.atom("invalid_uri"),
+        Type.bitstring("123456"),
       ]);
 
       assert.deepStrictEqual(result, expected);
