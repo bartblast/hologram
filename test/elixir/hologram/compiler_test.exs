@@ -4870,9 +4870,12 @@ defmodule Hologram.CompilerTest do
       expected = render.(erlang_info_plt: erlang_info_plt)
       opts = [compiled_erlang_plt: compiled_erlang_plt, erlang_info_plt: erlang_info_plt]
 
+      assert expected =~ ~s/Interpreter.defineErlangFunction("queue", "peek", 1,/
       assert render.(opts) == expected
 
-      # With no BEAM file to read any more, the script can only come from the PLT.
+      # With no BEAM to read any more, from the disk or the PLT, the compiled code can only come from
+      # the PLT.
+      PLT.delete(compiled_erlang_plt, {:beam_file, :queue})
       info = PLT.get!(erlang_info_plt, :queue)
       PLT.put(erlang_info_plt, :queue, %{info | beam_path: ~c"/nonexistent.beam"})
 
