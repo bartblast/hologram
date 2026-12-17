@@ -1499,7 +1499,7 @@ defmodule Hologram.Job.WorkerTest do
         )
 
       assert_receive {:running, Module1, "a", run_pid}, @timeout_ms
-      monitor_ref = Process.monitor(run_pid)
+      monitor_ref = monitor_delivered(run_pid)
 
       announce_cancel(worker, Module1, "a")
 
@@ -1523,7 +1523,7 @@ defmodule Hologram.Job.WorkerTest do
       worker = start_cancel_worker!(queues, start_cancelled([{Module1, "a"}]), run: run)
 
       assert_receive {:running, Module1, "a", run_pid}, @timeout_ms
-      monitor_ref = Process.monitor(run_pid)
+      monitor_ref = monitor_delivered(run_pid)
 
       announce_cancel(worker, Module1, "a")
 
@@ -1569,7 +1569,7 @@ defmodule Hologram.Job.WorkerTest do
       assert_receive {:running, Module1, "a", run_pid}, @timeout_ms
       assert_receive {:running, Module1, "b", same_type_pid}, @timeout_ms
       assert_receive {:running, Module2, "a", other_type_pid}, @timeout_ms
-      monitor_ref = Process.monitor(run_pid)
+      monitor_ref = monitor_delivered(run_pid)
 
       announce_cancel(worker, Module1, "a")
 
@@ -1676,8 +1676,8 @@ defmodule Hologram.Job.WorkerTest do
       assert_receive {:running, Module1, "a", first_pid}, @timeout_ms
       assert_receive {:running, Module1, "b", other_pid}, @timeout_ms
       assert_receive {:running, Module2, "c", second_pid}, @timeout_ms
-      first_ref = Process.monitor(first_pid)
-      second_ref = Process.monitor(second_pid)
+      first_ref = monitor_delivered(first_pid)
+      second_ref = monitor_delivered(second_pid)
 
       send(worker, :poll)
 

@@ -397,6 +397,23 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Monitors the given process and returns the monitor's reference once the monitor is in place. Use it
+  when the test then stops the process through another one and asserts on the exit reason.
+
+  Signals are ordered only between two processes, so after a plain Process.monitor/1 the process can
+  stop on the other one's message before the monitor reaches it, and the reason is then :noproc. The
+  info request goes the same way as the monitor, so its answer comes only after the monitor arrived.
+  Process.alive?/1 gives no such guarantee.
+  """
+  @spec monitor_delivered(pid) :: reference
+  def monitor_delivered(pid) do
+    ref = Process.monitor(pid)
+    Process.info(pid, :monitored_by)
+
+    ref
+  end
+
+  @doc """
   Returns the given query with the given relationship included, its sub-term narrowed by the given
   function - a sub-term built directly, as an executor may receive one, which an include written in
   a query never builds.
