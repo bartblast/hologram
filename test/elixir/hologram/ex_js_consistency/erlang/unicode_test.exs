@@ -975,6 +975,58 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeTest do
       assert :unicode.characters_to_nfc_binary(input) == "あい"
     end
 
+    test "invalid binary followed by another element" do
+      assert :unicode.characters_to_nfc_binary(["a", <<255>>, "b"]) ==
+               {:error, "a", [<<255>>, "b"]}
+    end
+
+    test "binary breaking in the middle, followed by another element" do
+      assert :unicode.characters_to_nfc_binary(["a", <<98, 255, 99>>, "d"]) ==
+               {:error, "ab", [<<255, 99>>, "d"]}
+    end
+
+    test "invalid binary in the middle of a nested list" do
+      assert :unicode.characters_to_nfc_binary([["a", <<255>>, "c"], "b"]) ==
+               {:error, "a", [<<255>>, ["c"], "b"]}
+    end
+
+    test "invalid binary before an improper tail" do
+      assert :unicode.characters_to_nfc_binary(["a", <<255>> | "b"]) ==
+               {:error, "a", [<<255>> | "b"]}
+    end
+
+    test "truncated UTF-8 sequence followed by another element" do
+      assert :unicode.characters_to_nfc_binary(["a", <<0xC3>>, "b"]) ==
+               {:error, "a", [<<0xC3>>, "b"]}
+    end
+
+    test "UTF-8 sequence split across binaries" do
+      assert :unicode.characters_to_nfc_binary([<<0xC3>>, <<0xA9>>]) ==
+               {:error, "", [<<0xC3>>, <<0xA9>>]}
+    end
+
+    test "surrogate code point after an invalid binary" do
+      assert :unicode.characters_to_nfc_binary(["a", <<255>>, 0xD800]) ==
+               {:error, "a", [<<255>>, 0xD800]}
+    end
+
+    test "term that isn't chardata after an invalid binary" do
+      assert :unicode.characters_to_nfc_binary(["a", <<255>>, :x]) == {:error, "a", [<<255>>, :x]}
+    end
+
+    test "binary breaking in the middle, not wrapped in a list" do
+      assert :unicode.characters_to_nfc_binary(<<97, 255, 98>>) == {:error, "a", <<255, 98>>}
+    end
+
+    test "raises ArgumentError for a surrogate code point before an invalid binary" do
+      expected_msg =
+        build_argument_error_msg(1, "not valid character data (an iodata term)")
+
+      assert_error ArgumentError, expected_msg, fn ->
+        :unicode.characters_to_nfc_binary([0xD800, <<255>>])
+      end
+    end
+
     test "raises ArgumentError when input is not a list or a bitstring" do
       expected_msg =
         build_argument_error_msg(1, "not valid character data (an iodata term)")
@@ -1514,6 +1566,21 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeTest do
       assert :unicode.characters_to_nfd_binary(input) == expected
     end
 
+    test "invalid binary followed by another element" do
+      assert :unicode.characters_to_nfd_binary(["a", <<255>>, "b"]) ==
+               {:error, "a", [<<255>>, "b"]}
+    end
+
+    test "invalid binary in the middle of a nested list" do
+      assert :unicode.characters_to_nfd_binary([["a", <<255>>, "c"], "b"]) ==
+               {:error, "a", [<<255>>, ["c"], "b"]}
+    end
+
+    test "text normalized to NFD before an invalid binary" do
+      assert :unicode.characters_to_nfd_binary(["å", <<255>>, "b"]) ==
+               {:error, "a\u030A", [<<255>>, "b"]}
+    end
+
     test "raises ArgumentError when input is not a list or a bitstring" do
       expected_msg =
         build_argument_error_msg(1, "not valid character data (an iodata term)")
@@ -1725,6 +1792,21 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeTest do
       expected = {:error, "", invalid_binary}
 
       assert :unicode.characters_to_nfkc_binary(invalid_binary) == expected
+    end
+
+    test "invalid binary followed by another element" do
+      assert :unicode.characters_to_nfkc_binary(["a", <<255>>, "b"]) ==
+               {:error, "a", [<<255>>, "b"]}
+    end
+
+    test "invalid binary in the middle of a nested list" do
+      assert :unicode.characters_to_nfkc_binary([["a", <<255>>, "c"], "b"]) ==
+               {:error, "a", [<<255>>, ["c"], "b"]}
+    end
+
+    test "text normalized to NFKC before an invalid binary" do
+      assert :unicode.characters_to_nfkc_binary(["ﬁ", <<255>>, "b"]) ==
+               {:error, "fi", [<<255>>, "b"]}
     end
 
     test "raises ArgumentError when input is not a list or a bitstring" do
@@ -2017,6 +2099,21 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeTest do
       expected = {:error, "valid", invalid_binary}
 
       assert :unicode.characters_to_nfkd_binary(input) == expected
+    end
+
+    test "invalid binary followed by another element" do
+      assert :unicode.characters_to_nfkd_binary(["a", <<255>>, "b"]) ==
+               {:error, "a", [<<255>>, "b"]}
+    end
+
+    test "invalid binary in the middle of a nested list" do
+      assert :unicode.characters_to_nfkd_binary([["a", <<255>>, "c"], "b"]) ==
+               {:error, "a", [<<255>>, ["c"], "b"]}
+    end
+
+    test "text normalized to NFKD before an invalid binary" do
+      assert :unicode.characters_to_nfkd_binary(["ﬁ", <<255>>, "b"]) ==
+               {:error, "fi", [<<255>>, "b"]}
     end
 
     test "raises ArgumentError when input is not a list or a bitstring" do

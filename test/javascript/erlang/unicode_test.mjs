@@ -1514,6 +1514,12 @@ describe("Erlang_Unicode", () => {
   describe("characters_to_nfc_binary/1", () => {
     const fun = Erlang_Unicode["characters_to_nfc_binary/1"];
 
+    const bytes = (...items) => Bitstring.fromBytes(items);
+    const str = (text) => Type.bitstring(text);
+
+    const errorTuple = (binary, rest) =>
+      Type.tuple([Type.atom("error"), binary, rest]);
+
     it("normalizes combining characters to NFC", () => {
       const input = Type.bitstring("a\u030a");
       const result = fun(input);
@@ -1695,6 +1701,100 @@ describe("Erlang_Unicode", () => {
       const result = fun(input);
 
       assert.deepStrictEqual(result, Type.bitstring("あい"));
+    });
+
+    it("invalid binary followed by another element", () => {
+      const input = Type.list([str("a"), bytes(255), str("b")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(str("a"), Type.list([bytes(255), str("b")])),
+      );
+    });
+
+    it("binary breaking in the middle, followed by another element", () => {
+      const input = Type.list([str("a"), bytes(98, 255, 99), str("d")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(str("ab"), Type.list([bytes(255, 99), str("d")])),
+      );
+    });
+
+    it("invalid binary in the middle of a nested list", () => {
+      const input = Type.list([
+        Type.list([str("a"), bytes(255), str("c")]),
+        str("b"),
+      ]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(
+          str("a"),
+          Type.list([bytes(255), Type.list([str("c")]), str("b")]),
+        ),
+      );
+    });
+
+    it("invalid binary before an improper tail", () => {
+      const input = Type.improperList([str("a"), bytes(255), str("b")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(str("a"), Type.improperList([bytes(255), str("b")])),
+      );
+    });
+
+    it("truncated UTF-8 sequence followed by another element", () => {
+      const input = Type.list([str("a"), bytes(0xc3), str("b")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(str("a"), Type.list([bytes(0xc3), str("b")])),
+      );
+    });
+
+    it("UTF-8 sequence split across binaries", () => {
+      const input = Type.list([bytes(0xc3), bytes(0xa9)]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(str(""), Type.list([bytes(0xc3), bytes(0xa9)])),
+      );
+    });
+
+    it("surrogate code point after an invalid binary", () => {
+      const input = Type.list([str("a"), bytes(255), Type.integer(0xd800)]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(str("a"), Type.list([bytes(255), Type.integer(0xd800)])),
+      );
+    });
+
+    it("term that isn't chardata after an invalid binary", () => {
+      const input = Type.list([str("a"), bytes(255), Type.atom("x")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(str("a"), Type.list([bytes(255), Type.atom("x")])),
+      );
+    });
+
+    it("binary breaking in the middle, not wrapped in a list", () => {
+      const input = bytes(97, 255, 98);
+
+      assertBoxedStrictEqual(fun(input), errorTuple(str("a"), bytes(255, 98)));
+    });
+
+    it("raises ArgumentError for a surrogate code point before an invalid binary", () => {
+      const input = Type.list([Type.integer(0xd800), bytes(255)]);
+
+      assertBoxedError(
+        () => fun(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not valid character data (an iodata term)"),
+      );
     });
 
     it("raises ArgumentError when input is not a list or a bitstring", () => {
@@ -2379,6 +2479,12 @@ describe("Erlang_Unicode", () => {
   describe("characters_to_nfd_binary/1", () => {
     const fun = Erlang_Unicode["characters_to_nfd_binary/1"];
 
+    const bytes = (...items) => Bitstring.fromBytes(items);
+    const str = (text) => Type.bitstring(text);
+
+    const errorTuple = (binary, rest) =>
+      Type.tuple([Type.atom("error"), binary, rest]);
+
     it("decomposes combining characters to NFD", () => {
       const input = Type.bitstring("å");
       const result = fun(input);
@@ -2563,6 +2669,39 @@ describe("Erlang_Unicode", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("invalid binary followed by another element", () => {
+      const input = Type.list([str("a"), bytes(255), str("b")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(str("a"), Type.list([bytes(255), str("b")])),
+      );
+    });
+
+    it("invalid binary in the middle of a nested list", () => {
+      const input = Type.list([
+        Type.list([str("a"), bytes(255), str("c")]),
+        str("b"),
+      ]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(
+          str("a"),
+          Type.list([bytes(255), Type.list([str("c")]), str("b")]),
+        ),
+      );
+    });
+
+    it("text normalized to NFD before an invalid binary", () => {
+      const input = Type.list([str("å"), bytes(255), str("b")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(str("a\u030a"), Type.list([bytes(255), str("b")])),
+      );
+    });
+
     it("raises ArgumentError when input is not a list or a bitstring", () => {
       assertBoxedError(
         () => fun(Type.atom("abc")),
@@ -2635,6 +2774,12 @@ describe("Erlang_Unicode", () => {
 
   describe("characters_to_nfkc_binary/1", () => {
     const fun = Erlang_Unicode["characters_to_nfkc_binary/1"];
+
+    const bytes = (...items) => Bitstring.fromBytes(items);
+    const str = (text) => Type.bitstring(text);
+
+    const errorTuple = (binary, rest) =>
+      Type.tuple([Type.atom("error"), binary, rest]);
 
     it("normalizes combining characters to NFKC", () => {
       const input = Type.bitstring("a\u030a");
@@ -2871,7 +3016,40 @@ describe("Erlang_Unicode", () => {
         expectedRest,
       ]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
+    });
+
+    it("invalid binary followed by another element", () => {
+      const input = Type.list([str("a"), bytes(255), str("b")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(str("a"), Type.list([bytes(255), str("b")])),
+      );
+    });
+
+    it("invalid binary in the middle of a nested list", () => {
+      const input = Type.list([
+        Type.list([str("a"), bytes(255), str("c")]),
+        str("b"),
+      ]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(
+          str("a"),
+          Type.list([bytes(255), Type.list([str("c")]), str("b")]),
+        ),
+      );
+    });
+
+    it("text normalized to NFKC before an invalid binary", () => {
+      const input = Type.list([str("ﬁ"), bytes(255), str("b")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(str("fi"), Type.list([bytes(255), str("b")])),
+      );
     });
 
     it("raises ArgumentError when input is not a list or a bitstring", () => {
@@ -2956,6 +3134,12 @@ describe("Erlang_Unicode", () => {
 
   describe("characters_to_nfkd_binary/1", () => {
     const fun = Erlang_Unicode["characters_to_nfkd_binary/1"];
+
+    const bytes = (...items) => Bitstring.fromBytes(items);
+    const str = (text) => Type.bitstring(text);
+
+    const errorTuple = (binary, rest) =>
+      Type.tuple([Type.atom("error"), binary, rest]);
 
     it("normalizes combining characters to NFKD", () => {
       // Input: "a" + combining ring above (decomposed form)
@@ -3251,6 +3435,39 @@ describe("Erlang_Unicode", () => {
       ]);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("invalid binary followed by another element", () => {
+      const input = Type.list([str("a"), bytes(255), str("b")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(str("a"), Type.list([bytes(255), str("b")])),
+      );
+    });
+
+    it("invalid binary in the middle of a nested list", () => {
+      const input = Type.list([
+        Type.list([str("a"), bytes(255), str("c")]),
+        str("b"),
+      ]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(
+          str("a"),
+          Type.list([bytes(255), Type.list([str("c")]), str("b")]),
+        ),
+      );
+    });
+
+    it("text normalized to NFKD before an invalid binary", () => {
+      const input = Type.list([str("ﬁ"), bytes(255), str("b")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(str("fi"), Type.list([bytes(255), str("b")])),
+      );
     });
 
     it("raises ArgumentError when input is not a list or a bitstring", () => {
