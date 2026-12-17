@@ -220,6 +220,19 @@ describe("Erlang_Filename", () => {
       );
     });
 
+    it("raises FunctionClauseError if the argument is an improper list with an integer tail", () => {
+      const arg = Type.improperList([Type.integer(97), Type.integer(98)]);
+
+      assertBoxedError(
+        () => basename(arg),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":filename.do_flatten/2", [
+          Type.integer(98),
+          Type.list(),
+        ]),
+      );
+    });
+
     it("error frame carries the flatten args", () => {
       let caught;
 
@@ -1310,6 +1323,14 @@ describe("Erlang_Filename", () => {
       assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
     });
 
+    it("improper list with an atom tail", () => {
+      const filename = Type.improperList([Type.integer(97), Type.atom("b")]);
+      const result = flatten(filename);
+      const expected = Type.charlist("ab");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     it("raises FunctionClauseError if the argument is not a binary, atom, or list", () => {
       const arg = Type.integer(123);
 
@@ -1331,6 +1352,65 @@ describe("Erlang_Filename", () => {
         "FunctionClauseError",
         buildFunctionClauseErrorMsg(":filename.do_flatten/2", [
           arg,
+          Type.list(),
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError if the argument is an improper list with an integer tail", () => {
+      const arg = Type.improperList([Type.integer(97), Type.integer(98)]);
+
+      assertBoxedError(
+        () => flatten(arg),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":filename.do_flatten/2", [
+          Type.integer(98),
+          Type.list(),
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError if the argument is an improper list with a binary tail", () => {
+      const tail = Type.bitstring("b");
+      const arg = Type.improperList([Type.integer(97), tail]);
+
+      assertBoxedError(
+        () => flatten(arg),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":filename.do_flatten/2", [
+          tail,
+          Type.list(),
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError if the argument is a list with a nested improper list", () => {
+      const arg = Type.list([
+        Type.improperList([Type.integer(97), Type.integer(98)]),
+        Type.integer(99),
+      ]);
+
+      assertBoxedError(
+        () => flatten(arg),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":filename.do_flatten/2", [
+          Type.integer(98),
+          Type.charlist("c"),
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError for the last improper list if there are many", () => {
+      const arg = Type.list([
+        Type.improperList([Type.integer(97), Type.integer(1)]),
+        Type.improperList([Type.integer(98), Type.integer(2)]),
+      ]);
+
+      assertBoxedError(
+        () => flatten(arg),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":filename.do_flatten/2", [
+          Type.integer(2),
           Type.list(),
         ]),
       );

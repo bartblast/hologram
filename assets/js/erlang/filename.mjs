@@ -106,16 +106,18 @@ const Erlang_Filename = {
 
   // Start _do_flatten/2
   "_do_flatten/2": (filename, tail) => {
-    if (
-      !Type.isList(filename) &&
-      !Type.isAtom(filename) &&
-      !Type.isBinary(filename)
-    ) {
-      Interpreter.raiseFunctionClauseError("filename", "do_flatten", 2, [
-        filename,
-        tail,
-      ]);
-    }
+    // Only the whole filename and the tail of an improper list are checked,
+    // as any term can be an item of a list.
+    const assertListOrAtom = (term, flattenedTail) => {
+      if (!Type.isList(term) && !Type.isAtom(term)) {
+        Interpreter.raiseFunctionClauseError("filename", "do_flatten", 2, [
+          term,
+          flattenedTail,
+        ]);
+      }
+    };
+
+    assertListOrAtom(filename, tail);
 
     // The lists that are still open around the current one, the innermost last,
     // each with the number of its items that are left. The walk doesn't recurse,
@@ -135,6 +137,10 @@ const Erlang_Filename = {
 
           items = Type.listToArray(item);
           itemsLeft = items.length;
+
+          if (!Type.isProperList(item)) {
+            assertListOrAtom(items[itemsLeft - 1], result);
+          }
         } else if (Type.isAtom(item)) {
           const codePoints = Type.listToArray(Erlang["atom_to_list/1"](item));
 

@@ -105,6 +105,12 @@ defmodule Hologram.ExJsConsistency.Erlang.FilenameTest do
                    fn -> :filename.basename(arg) end
     end
 
+    test "raises FunctionClauseError if the argument is an improper list with an integer tail" do
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":filename.do_flatten/2", [98, []]),
+                   fn -> :filename.basename([97 | 98]) end
+    end
+
     test "error frame carries the flatten args" do
       arg = wrap_term(123)
 
@@ -625,6 +631,10 @@ defmodule Hologram.ExJsConsistency.Erlang.FilenameTest do
       assert :filename.flatten(filename) == expected
     end
 
+    test "improper list with an atom tail" do
+      assert :filename.flatten([97 | :b]) == ~c"ab"
+    end
+
     test "raises FunctionClauseError if the argument is not a binary, atom, or list" do
       assert_error FunctionClauseError,
                    build_function_clause_error_msg(":filename.do_flatten/2", [123, []]),
@@ -637,6 +647,30 @@ defmodule Hologram.ExJsConsistency.Erlang.FilenameTest do
       assert_error FunctionClauseError,
                    build_function_clause_error_msg(":filename.do_flatten/2", [arg, []]),
                    fn -> :filename.flatten(arg) end
+    end
+
+    test "raises FunctionClauseError if the argument is an improper list with an integer tail" do
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":filename.do_flatten/2", [98, []]),
+                   fn -> :filename.flatten([97 | 98]) end
+    end
+
+    test "raises FunctionClauseError if the argument is an improper list with a binary tail" do
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":filename.do_flatten/2", ["b", []]),
+                   fn -> :filename.flatten([97 | "b"]) end
+    end
+
+    test "raises FunctionClauseError if the argument is a list with a nested improper list" do
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":filename.do_flatten/2", [98, ~c"c"]),
+                   fn -> :filename.flatten([[97 | 98], 99]) end
+    end
+
+    test "raises FunctionClauseError for the last improper list if there are many" do
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":filename.do_flatten/2", [2, []]),
+                   fn -> :filename.flatten([[97 | 1], [98 | 2]]) end
     end
   end
 
