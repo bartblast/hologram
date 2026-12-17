@@ -134,7 +134,7 @@ const Erlang_Binary = {
         return false;
       }
 
-      return Bitstring.toBytes(term).length > 0;
+      return !Bitstring.isEmpty(term);
     };
 
     if (Type.isBinary(pattern)) {
@@ -719,6 +719,34 @@ const Erlang_Binary = {
   // End matches/3
   // Deps: [:binary._parse_search_opts/1, :binary.compile_pattern/1, :binary.match/3]
 
+  // Start part/2
+  "part/2": (subject, posLen) => {
+    if (!Type.isTuple(posLen) || Type.tupleSize(posLen) !== 2) {
+      Interpreter.raiseBifError("badarg", "binary", "part", [subject, posLen]);
+    }
+
+    try {
+      return Erlang["binary_part/3"](
+        subject,
+        Type.tupleGet(posLen, 0),
+        Type.tupleGet(posLen, 1),
+      );
+    } catch (error) {
+      if (error.struct) {
+        // Re-raise with this function's own identity - the BEAM reports the
+        // called function's frame, not the delegate's.
+        Interpreter.raiseBifError("badarg", "binary", "part", [
+          subject,
+          posLen,
+        ]);
+      }
+
+      throw error;
+    }
+  },
+  // End part/2
+  // Deps: [:erlang.binary_part/3]
+
   // Start replace/3
   "replace/3": (subject, pattern, replacement) => {
     try {
@@ -1245,21 +1273,23 @@ const Erlang_Binary = {
 
     // A first run of the sync version, with a stand-in for the replacement
     // fun that records each match, lists the matches in the order the sync
-    // version calls the fun. The stand-in is a copy of the fun with other
-    // clauses. Whatever the first run raises comes from checking the args,
-    // before any call of the fun, so a run with the fun itself raises it too,
-    // with the fun in the error frame. A second run puts the awaited results
-    // in.
-    const standIn = (body) => ({
-      ...replacement,
-      clauses: [
-        {
-          params: (_context) => [Type.variablePattern("matched")],
-          guards: [],
-          body: (context) => body(context.vars.matched),
-        },
-      ],
-    });
+    // version calls the fun. The stand-in is a plain fun of arity 1 in the
+    // fun's context, so it runs its own clause even when the fun is compiled.
+    // Whatever the first run raises comes from checking the args, before any
+    // call of the fun, so a run with the fun itself raises it too, with the
+    // fun in the error frame. A second run puts the awaited results in.
+    const standIn = (body) =>
+      Type.anonymousFunction(
+        1,
+        [
+          {
+            params: (_context) => [Type.variablePattern("matched")],
+            guards: [],
+            body: (context) => body(context.vars.matched),
+          },
+        ],
+        replacement.context,
+      );
 
     const matches = [];
 

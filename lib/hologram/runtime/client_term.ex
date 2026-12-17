@@ -7,7 +7,10 @@ defmodule Hologram.Runtime.ClientTerm do
   # Clauses match on the :__struct__ key rather than the struct pattern, since a forged struct can
   # miss keys.
 
+  require Hologram.NativeRecord
+
   alias Hologram.Entity.Metadata
+  alias Hologram.NativeRecord
 
   @doc """
   Returns the given map or struct, built from what a browser sent, fit for server code.
@@ -56,7 +59,7 @@ defmodule Hologram.Runtime.ClientTerm do
   @doc """
   Returns the given term, decoded from a cookie a browser sent, fit for server code.
 
-  Walks maps (keys and values), structs, lists and tuples bottom-up and passes each map through
+  Walks maps (keys and values), structs, lists, tuples and native records bottom-up and passes each map through
   `sanitize/1`. A function anywhere in the term raises `Hologram.MisuseError`.
   """
   @spec sanitize_deep(any) :: any
@@ -87,6 +90,12 @@ defmodule Hologram.Runtime.ClientTerm do
     |> Tuple.to_list()
     |> Enum.map(&sanitize_deep/1)
     |> List.to_tuple()
+  end
+
+  if NativeRecord.supported?() do
+    def sanitize_deep(term) when :erlang.is_record(term) do
+      NativeRecord.map_values(term, &sanitize_deep/1)
+    end
   end
 
   def sanitize_deep(term), do: term

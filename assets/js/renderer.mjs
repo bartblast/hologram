@@ -3165,6 +3165,10 @@ export default class Renderer {
       return Type.tupleToArray(value).some((item) => $.#holdsQuery(item));
     }
 
+    if (Type.isNativeRecord(value)) {
+      return Type.nativeRecordValues(value).some((item) => $.#holdsQuery(item));
+    }
+
     if (Type.isList(value)) {
       for (const item of Type.listItems(value)) {
         if ($.#holdsQuery(item)) {
@@ -4111,7 +4115,7 @@ export default class Renderer {
   // Based on Hologram.Component.Derived's placeholders_in/2
   //
   // Adds to the given array the placeholders the given term holds, itself or anywhere inside a map,
-  // a list or a tuple (an improper list's tail too), and returns it.
+  // a list, a tuple or a native record (an improper list's tail too), and returns it.
   static #placeholdersIn(term, acc = []) {
     if (Type.isStruct(term, "Hologram.Component.NotComputed")) {
       acc.push(term);
@@ -4126,6 +4130,10 @@ export default class Renderer {
       }
     } else if (Type.isTuple(term)) {
       for (const item of Type.tupleToArray(term)) {
+        Renderer.#placeholdersIn(item, acc);
+      }
+    } else if (Type.isNativeRecord(term)) {
+      for (const item of Type.nativeRecordValues(term)) {
         Renderer.#placeholdersIn(item, acc);
       }
     }
@@ -5812,18 +5820,10 @@ export default class Renderer {
   }
 
   // Enum.min/1 over the keys, in term order. Equal keys of different types, like 1 and 1.0, give
-  // the integer, which sorts first among map keys on the BEAM. compareTerms doesn't compare every
-  // type yet, and a key it can't compare leaves the first key standing rather than raising in
-  // place of the StateError.
+  // the integer, which sorts first among map keys on the BEAM.
   static #smallestStateKey(keys) {
     return keys.reduce((min, candidate) => {
-      let order;
-
-      try {
-        order = Interpreter.compareTerms(candidate, min);
-      } catch {
-        return min;
-      }
+      const order = Interpreter.compareTerms(candidate, min);
 
       return order < 0 || (order === 0 && Type.isInteger(candidate))
         ? candidate

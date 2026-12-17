@@ -69,10 +69,11 @@ const Erlang_Erl_Stdlib_Errors = {
   // replace/4 clause consults it. The matches clauses delegate to the match
   // clauses, like OTP's do. Clauses for functions with no client port
   // (bin_to_list, decode_hex, decode_unsigned, encode_hex, encode_unsigned,
-  // join, list_to_bin, longest_common_prefix, longest_common_suffix, part,
-  // referenced_byte_size, unhex) are omitted - like any unknown function,
-  // they fall through to the function clause error, which on the server
-  // only unknown functions reach.
+  // join, list_to_bin, longest_common_prefix, longest_common_suffix,
+  // referenced_byte_size, unhex) are omitted, and so is the part/3 clause -
+  // like any unknown function, they fall through to the function clause
+  // error, which on the server only unknown functions reach. The part/2
+  // clause inlines the part/3 diagnosis OTP's delegates to.
   // Start _format_binary_error/3
   "_format_binary_error/3": (fun, argsOrArity, cause) => {
     const mustBeBinary = Erlang_Erl_Stdlib_Errors["_must_be_binary/1"];
@@ -132,7 +133,7 @@ const Erlang_Erl_Stdlib_Errors = {
         return false;
       }
 
-      return Bitstring.toBytes(term).length === 0;
+      return Bitstring.isEmpty(term);
     };
 
     switch (funName) {
@@ -186,6 +187,40 @@ const Erlang_Erl_Stdlib_Errors = {
               ? "specified part is not wholly inside binary"
               : "bad_options",
           ];
+        }
+        break;
+
+      case "part":
+        if (args?.length === 2) {
+          const [subject, posLen] = args;
+
+          if (
+            !Type.isTuple(posLen) ||
+            Type.tupleSize(posLen) !== 2 ||
+            !Type.isInteger(Type.tupleGet(posLen, 0)) ||
+            !Type.isInteger(Type.tupleGet(posLen, 1))
+          ) {
+            return [mustBeBinary(subject), "not a valid {Pos,Length} tuple"];
+          }
+
+          const pos = Type.tupleGet(posLen, 0);
+          const errors = [mustBeBinary(subject), mustBePosition(pos)];
+
+          if (errors[0] === "" && errors[1] === "") {
+            // A position past the end makes OTP's part/3 clause return two
+            // fragments, which its part/2 clause doesn't match, so OTP's
+            // formatter crashes with a case clause error. Elixir rescues
+            // that into the bare "argument error", which no fragments give.
+            if (
+              Type.integerToBigInt(pos) > BigInt(Bitstring.byteCount(subject))
+            ) {
+              return [];
+            }
+
+            return ["", "range"];
+          }
+
+          return errors[1] === "" ? [errors[0]] : [errors[0], "range"];
         }
         break;
 
@@ -461,9 +496,8 @@ const Erlang_Erl_Stdlib_Errors = {
   // helper. The domain-error set lists the functions whose clauses report a
   // number outside the function's domain; every other math function falls to
   // the catch-all clauses keyed by argument count, so unknown functions never
-  // reach a function clause error here. The fmod spec is omitted - the
-  // function has no client port, so only its zero-divisor case would diverge
-  // from the catch-all.
+  // reach a function clause error here. The fmod clause comes before the
+  // catch-all clauses, so fmod with any other argument count falls to them.
   // Start _format_math_error/2
   "_format_math_error/2": (fun, argsOrArity) => {
     const mustBeNumber = Erlang_Erl_Stdlib_Errors["_must_be_number/1"];
@@ -483,6 +517,21 @@ const Erlang_Erl_Stdlib_Errors = {
       "log10",
       "sqrt",
     ];
+
+    if (funName === "fmod" && args?.length === 2) {
+      const fragments = [mustBeNumber(args[0]), mustBeNumber(args[1])];
+
+      if (fragments[0] !== "" || fragments[1] !== "") {
+        return fragments;
+      }
+
+      // Erlang's Arg2 == 0 is true for 0, 0.0 and -0.0.
+      const isZeroDivisor = Type.isInteger(args[1])
+        ? Type.integerToBigInt(args[1]) === 0n
+        : Type.floatToNumber(args[1]) === 0;
+
+      return isZeroDivisor ? ["", "domain_error"] : [];
+    }
 
     if (domainErrorFuns.includes(funName)) {
       if (args?.length !== 1) {

@@ -9,6 +9,7 @@ import {
   asyncFunFixture,
   waitingFunFixture,
   buildArgumentErrorMsg,
+  buildMultiArgumentErrorMsg,
   buildCantWaitErrorMsg,
   callsInOrder,
   catchAsync,
@@ -1706,6 +1707,153 @@ describe("Erlang_Binary", () => {
     });
   });
 
+  describe("part/2", () => {
+    const part = Erlang_Binary["part/2"];
+
+    const subject = Bitstring.fromText("abcde");
+
+    const posLen = (pos, len) =>
+      Type.tuple([Type.integer(pos), Type.integer(len)]);
+
+    it("returns the part at a position with a positive length", () => {
+      const result = part(subject, posLen(1, 2));
+      assertBoxedStrictEqual(result, Bitstring.fromText("bc"));
+    });
+
+    it("returns the part before a position with a negative length", () => {
+      const result = part(subject, posLen(5, -2));
+      assertBoxedStrictEqual(result, Bitstring.fromText("de"));
+    });
+
+    it("returns an empty binary for a zero length at the end", () => {
+      const result = part(subject, posLen(5, 0));
+      assertBoxedStrictEqual(result, textBasedEmptyBinary);
+    });
+
+    it("raises ArgumentError when the part runs past the end", () => {
+      assertBoxedError(
+        () => part(subject, posLen(4, 2)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the position is negative", () => {
+      assertBoxedError(
+        () => part(subject, posLen(-1, 2)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when a negative length runs past the start", () => {
+      assertBoxedError(
+        () => part(subject, posLen(0, -1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the length is a big integer", () => {
+      const posLenArg = Type.tuple([Type.integer(2), Type.integer(2n ** 60n)]);
+
+      assertBoxedError(
+        () => part(subject, posLenArg),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the position and length is not a tuple", () => {
+      assertBoxedError(
+        () => part(subject, Type.atom("x")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a valid {Pos,Length} tuple"),
+      );
+    });
+
+    it("raises ArgumentError when the position and length is a 3-tuple", () => {
+      const posLenArg = Type.tuple([integer1, Type.integer(2), integer3]);
+
+      assertBoxedError(
+        () => part(subject, posLenArg),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a valid {Pos,Length} tuple"),
+      );
+    });
+
+    it("raises ArgumentError when the length is not an integer", () => {
+      const posLenArg = Type.tuple([integer1, Type.atom("a")]);
+
+      assertBoxedError(
+        () => part(subject, posLenArg),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a valid {Pos,Length} tuple"),
+      );
+    });
+
+    it("raises ArgumentError when the position is past the end", () => {
+      assertBoxedError(
+        () => part(subject, posLen(6, 0)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError when the position is past the end with a negative length", () => {
+      assertBoxedError(
+        () => part(subject, posLen(6, -1)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError when the subject is a bitstring", () => {
+      const bitstring = Type.bitstring([0, 0, 1]);
+
+      assertBoxedError(
+        () => part(bitstring, posLen(0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "is a bitstring (expected a binary)"),
+      );
+    });
+
+    it("raises ArgumentError when the subject is not a binary", () => {
+      assertBoxedError(
+        () => part(Type.atom("a"), posLen(0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError when neither argument is valid", () => {
+      assertBoxedError(
+        () => part(Type.atom("a"), Type.atom("x")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a binary"],
+          [2, "not a valid {Pos,Length} tuple"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const posLenArg = posLen(4, 2);
+
+      let caught;
+
+      try {
+        part(subject, posLenArg);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("part", Type.list([subject, posLenArg])),
+      ]);
+    });
+  });
+
   describe("replace/3", () => {
     const replace = Erlang_Binary["replace/3"];
 
@@ -1845,6 +1993,19 @@ describe("Erlang_Binary", () => {
           [1, 2, 9, 9, 5],
         );
       });
+
+      it("keeps a leading byte order mark", () => {
+        const subject = Bitstring.fromBytes([
+          0xef, 0xbb, 0xbf, 0x61, 0x2c, 0x62,
+        ]);
+        const pattern = Bitstring.fromText(",");
+        const replacement = Bitstring.fromText(";");
+        const options = Type.list();
+
+        const result = replace(subject, pattern, replacement, options);
+
+        assertBoxedStrictEqual(result, Bitstring.fromText("\uFEFFa;b"));
+      });
     });
 
     describe("with :global option", () => {
@@ -1916,6 +2077,20 @@ describe("Erlang_Binary", () => {
         // "bcd" is matched and inserted at position 1 in "["
         // Result should be "[bcd"
         assertBoxedStrictEqual(result, Bitstring.fromText("a[bcd" + "e"));
+      });
+
+      it("keeps a byte order mark that starts the inserted part", () => {
+        const subject = Bitstring.fromBytes([0x61, 0xef, 0xbb, 0xbf, 0x62]);
+        const pattern = Bitstring.fromBytes([0xef, 0xbb, 0xbf]);
+        const replacement = Bitstring.fromText("[]");
+
+        const options = Type.list([
+          Type.tuple([Type.atom("insert_replaced"), Type.integer(0)]),
+        ]);
+
+        const result = replace(subject, pattern, replacement, options);
+
+        assertBoxedStrictEqual(result, Bitstring.fromText("a\uFEFF[]b"));
       });
 
       it("inserts matched part at beginning", () => {
@@ -3026,6 +3201,53 @@ describe("Erlang_Binary", () => {
       assertBoxedStrictEqual(result, Bitstring.fromText("1-b-2"));
     });
 
+    it("calls a compiled callback once per match", async () => {
+      const matches = [];
+
+      const replacement = Type.compiledFunction(
+        Type.atom("m"),
+        "-f/0-fun-0-",
+        1,
+        0,
+        1,
+        [],
+        (matched) => {
+          matches.push(Bitstring.toText(matched));
+          return Bitstring.fromText("X");
+        },
+      );
+
+      const result = await replace(
+        Bitstring.fromText("a-b-c"),
+        Bitstring.fromText("-"),
+        replacement,
+        global,
+      );
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("aXbXc"));
+      assert.deepStrictEqual(matches, ["-", "-"]);
+    });
+
+    it("replaces with a capture", async () => {
+      const replacement = Type.functionCapture(
+        "MyModule",
+        "my_fun",
+        1,
+        [
+          {
+            params: (_context) => [Type.variablePattern("matched")],
+            guards: [],
+            body: bracket,
+          },
+        ],
+        contextFixture(),
+      );
+
+      const result = await replace(subject, pattern, replacement, global);
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("a[b]ca[b]c"));
+    });
+
     it("doesn't call the callback when nothing matches", async () => {
       const calls = [];
       const replacement = asyncFunFixture(["matched"], bracket, calls);
@@ -3061,6 +3283,31 @@ describe("Erlang_Binary", () => {
         "ArgumentError",
         buildArgumentErrorMsg(4, "invalid options"),
       );
+    });
+
+    it("calls a raising compiled callback once", async () => {
+      let callCount = 0;
+
+      const replacement = Type.compiledFunction(
+        Type.atom("m"),
+        "-f/0-fun-0-",
+        1,
+        0,
+        1,
+        [],
+        (_matched) => {
+          callCount++;
+          return Interpreter.raiseError("RuntimeError", "boom");
+        },
+      );
+
+      await assertBoxedErrorAsync(
+        () => replace(subject, pattern, replacement, global),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "invalid options"),
+      );
+
+      assert.equal(callCount, 1);
     });
 
     it("passes on the can't-wait error a callback inside the callback raises", async () => {
@@ -3175,6 +3422,20 @@ describe("Erlang_Binary", () => {
           Bitstring.fromText("hello"),
           Bitstring.fromText("world world"),
         ]),
+      );
+    });
+
+    it("splits on a decoded byte order mark", () => {
+      const subject = Bitstring.fromBytes([97, 0xef, 0xbb, 0xbf, 98]);
+
+      const pattern = Bitstring.fromBytes([0xef, 0xbb, 0xbf]);
+      Bitstring.maybeSetTextFromBytes(pattern);
+
+      const result = split(subject, pattern);
+
+      assert.deepStrictEqual(
+        result,
+        Type.list([Bitstring.fromText("a"), Bitstring.fromText("b")]),
       );
     });
 
@@ -3314,6 +3575,20 @@ describe("Erlang_Binary", () => {
             Bitstring.fromText("hello"),
             Bitstring.fromText("world-test"),
           ]),
+        );
+      });
+
+      it("keeps a leading byte order mark", () => {
+        const subject = Bitstring.fromBytes([
+          0xef, 0xbb, 0xbf, 0x61, 0x2c, 0x62,
+        ]);
+        const pattern = Bitstring.fromText(",");
+        const options = Type.list();
+        const result = split(subject, pattern, options);
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([Bitstring.fromText("\uFEFFa"), Bitstring.fromText("b")]),
         );
       });
 

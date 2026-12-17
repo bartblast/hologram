@@ -6,10 +6,13 @@ defmodule Hologram.Test.BytecodeRunner do
 
   import ExUnit.Assertions
 
+  require Hologram.NativeRecord
+
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.NativeRecord
   alias Hologram.Test.Differential
 
   @root Path.expand("../../..", __DIR__)
@@ -20,6 +23,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @js_term_types %{
     "anonymous_function" => :anonymous_function,
+    "native_record" => :native_record,
     "pid" => :pid,
     "port" => :port,
     "reference" => :reference
@@ -33,13 +37,17 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @type result_with_stacktrace :: {:ok, term} | {:error, atom, term, Exception.stacktrace()}
 
+  @type js_result_with_stacktrace ::
+          result_with_stacktrace | {:crash, String.t()} | {:missing, mfa}
+
   @families [
     Instructions.Moves,
     Instructions.Calls,
     Instructions.Collections,
     Instructions.Binaries,
     Instructions.Exceptions,
-    Instructions.Funs
+    Instructions.Funs,
+    Instructions.Records
   ]
 
   @doc """
@@ -92,12 +100,14 @@ defmodule Hologram.Test.BytecodeRunner do
   function the BEAM has and the client lacks isn't ported yet, so it gives missing, while a call
   to a function the module imports and the BEAM lacks raises undef like on the BEAM, also when
   the client or the BEAM lacks its whole module. An arg is any term
-  `Hologram.Compiler.Bytecode.Constant.encode/1` takes, or
-  `{:js, expression}` for pids, ports, refs and funs, which come back as
+  `Hologram.Compiler.Bytecode.Constant.encode/1` takes, external funs included, or
+  `{:js, expression}` for pids, ports, refs and local funs, which come back as
   `{:js_term, type, inspect_text}`. A failed node run raises with node's output, and a run past
   the timeout kills node and raises. Options:
 
     * `:families` - the instruction families to compile with (default: the real ones)
+    * `:other_modules` - BEAM binaries of modules the main module calls, compiled with the same
+      families and put before the main module's JS (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:js_args` - whether a `{:js, expression}` arg is JS, or a plain tuple like any other term
       (default: `true`)
@@ -107,6 +117,20 @@ defmodule Hologram.Test.BytecodeRunner do
   """
   @spec run_js(binary | BeamFile.t(), [call], Path.t(), keyword) :: [js_result]
   def run_js(binary_or_beam_file, calls, tmp_dir, opts \\ []) do
+    binary_or_beam_file
+    |> run_js_with_stacktrace(calls, tmp_dir, opts)
+    |> Enum.map(&without_stacktrace/1)
+  end
+
+  @doc """
+  Like `run_js/4`, with a stacktrace in each error result: `{:error, kind, value, stacktrace}`. It
+  holds only the top frame, with the error_info map as its only location, or nothing when the
+  error has no frame. The frame is `{nil, nil, nil, location}` when it names no function, like for
+  a term raised by erlang:error with stacktraces off.
+  """
+  @spec run_js_with_stacktrace(binary | BeamFile.t(), [call], Path.t(), keyword) ::
+          [js_result_with_stacktrace]
+  def run_js_with_stacktrace(binary_or_beam_file, calls, tmp_dir, opts \\ []) do
     timeout = Keyword.get(opts, :timeout, @default_js_timeout)
 
     # Checked before node starts, since a bad timeout would leave node running. The upper bound is
@@ -117,16 +141,20 @@ defmodule Hologram.Test.BytecodeRunner do
               "got: #{inspect(timeout)}"
     end
 
+    families = Keyword.get(opts, :families, @families)
     beam_file = without_module_info(beam_file(binary_or_beam_file))
-    module_js = Bytecode.compile(beam_file, Keyword.get(opts, :families, @families))
+
+    other_beam_files =
+      opts
+      |> Keyword.get(:other_modules, [])
+      |> Enum.map(&without_module_info(beam_file(&1)))
+
+    beam_files = [beam_file | other_beam_files]
+    module_js = Enum.map_join(beam_files, "\n", &Bytecode.compile(&1, families))
 
     imports =
-      beam_file.imports ++ absent_local_calls(beam_file) ++ Keyword.get(opts, :missing, [])
-
-    import_modules =
-      imports
-      |> Enum.map(&elem(&1, 0))
-      |> Enum.uniq()
+      Enum.flat_map(beam_files, &(&1.imports ++ absent_local_calls(&1))) ++
+        Keyword.get(opts, :missing, [])
 
     script_path = Path.join(tmp_dir, "run.mjs")
 
@@ -136,20 +164,13 @@ defmodule Hologram.Test.BytecodeRunner do
         beam_file.module,
         module_js,
         Keyword.get(opts, :setup_js, ""),
-        import_modules,
         Enum.split_with(imports, &beam_has_function?/1),
         calls,
         Keyword.get(opts, :js_args, true)
       )
     )
 
-    {output, status} =
-      run_node(
-        script_path,
-        tmp_dir,
-        beam_file.module,
-        timeout
-      )
+    {output, status} = run_node(script_path, tmp_dir, beam_file.module, timeout)
 
     if status != 0 do
       raise "node failed with exit status #{status}:\n#{output}"
@@ -170,23 +191,27 @@ defmodule Hologram.Test.BytecodeRunner do
   @doc """
   Loads the BEAM binary and applies each call, returning one result per call: `{:ok, term}` or
   `{:error, kind, reason}`. A module already loaded with this code, like an OTP module from its
-  own BEAM file, isn't loaded again.
+  own BEAM file, isn't loaded again. Options:
+
+    * `:other_modules` - BEAM binaries of modules the main module calls, loaded before it
+      (default: none)
   """
-  @spec run_beam(binary, [{atom, [term]}]) :: [result]
-  def run_beam(binary, calls) do
+  @spec run_beam(binary, [{atom, [term]}], keyword) :: [result]
+  def run_beam(binary, calls, opts \\ []) do
     binary
-    |> run_beam_with_stacktrace(calls)
-    |> Enum.map(fn
-      {:ok, value} -> {:ok, value}
-      {:error, kind, reason, _stacktrace} -> {:error, kind, reason}
-    end)
+    |> run_beam_with_stacktrace(calls, opts)
+    |> Enum.map(&without_stacktrace/1)
   end
 
   @doc """
-  Like `run_beam/2`, with the stacktrace in each error result: `{:error, kind, reason, stacktrace}`.
+  Like `run_beam/3`, with the stacktrace in each error result: `{:error, kind, reason, stacktrace}`.
   """
-  @spec run_beam_with_stacktrace(binary, [{atom, [term]}]) :: [result_with_stacktrace]
-  def run_beam_with_stacktrace(binary, calls) do
+  @spec run_beam_with_stacktrace(binary, [{atom, [term]}], keyword) :: [result_with_stacktrace]
+  def run_beam_with_stacktrace(binary, calls, opts \\ []) do
+    opts
+    |> Keyword.get(:other_modules, [])
+    |> Enum.each(&load_beam/1)
+
     module = load_beam(binary)
 
     Enum.map(calls, fn {name, args} ->
@@ -200,15 +225,26 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @doc """
   Compiles the Erlang source once, runs the calls on the BEAM and on the JS runtime, and asserts
-  each call gives the same result by `Hologram.Test.Differential.compare/3`. A function_clause
-  error on JS has to name the function that raised it, as compiled code does. A call that reached
-  a function missing on the client fails too, so a test can't pass without running its calls.
+  each call gives the same result by a strict `Hologram.Test.Differential.compare/3`: equal
+  values, or errors with the same kind, reason and error_info map of the top stacktrace frame, and
+  a function_clause error raised by the same function. A call that reached a function missing on
+  the client fails too, so a test can't pass without running its calls. Takes the options of
+  `run_js/4`, and passes `:other_modules` to `run_beam/3` too. Also:
+
+    * `:beam_results` - a map of calls to the values they return, `{:ok, term}`, that stand in
+      for the BEAM's, for calls whose results differ between the BEAM's JITs (default: none)
   """
   @spec assert_runs_like_beam(String.t(), [{atom, [term]}], Path.t(), keyword) :: :ok
   def assert_runs_like_beam(source, calls, tmp_dir, opts \\ []) do
     binary = compile_erlang(source)
-    beam_results = run_beam_with_stacktrace(binary, calls)
-    js_results = run_js(binary, calls, tmp_dir, opts)
+    overrides = Keyword.get(opts, :beam_results, %{})
+
+    beam_results =
+      binary
+      |> run_beam_with_stacktrace(calls, Keyword.take(opts, [:other_modules]))
+      |> Enum.zip_with(calls, fn beam_result, call -> Map.get(overrides, call, beam_result) end)
+
+    js_results = run_js_with_stacktrace(binary, calls, tmp_dir, opts)
 
     [calls, beam_results, js_results]
     |> Enum.zip()
@@ -218,7 +254,7 @@ defmodule Hologram.Test.BytecodeRunner do
         flunk("#{inspect(call)} didn't run on JS: #{inspect(js_result)}")
       end
 
-      case Differential.compare(beam_result, js_result, bare_function_clause: false) do
+      case Differential.compare(beam_result, js_result, strict: true) do
         :same ->
           :ok
 
@@ -273,9 +309,13 @@ defmodule Hologram.Test.BytecodeRunner do
     {:module, ^module} = :code.load_binary(module, ~c"nofile", binary)
   end
 
+  defp without_stacktrace({:error, kind, reason, _stacktrace}), do: {:error, kind, reason}
+
+  defp without_stacktrace(result), do: result
+
   # The local functions the module's instructions refer to and the module doesn't define, as
-  # {module, name, arity} anywhere in an instruction outside a literal. The compiled code calls them through the
-  # module global, like the functions the BEAM implements in C.
+  # {module, name, arity} anywhere in an instruction outside a literal. The compiled code calls
+  # them through the module global, like the functions the BEAM implements in C.
   defp absent_local_calls(%BeamFile{module: module, functions: functions}) do
     # A function the BEAM implements in C keeps its BEAM stub body, which the compiler drops.
     defined =
@@ -428,7 +468,6 @@ defmodule Hologram.Test.BytecodeRunner do
          module,
          module_js,
          setup_js,
-         import_modules,
          {stubbed_imports, absent_imports},
          calls,
          js_args?
@@ -452,9 +491,8 @@ defmodule Hologram.Test.BytecodeRunner do
     #{module_js}
     #{setup_js}
     installMissingImportStubs(
-      #{Jason.encode!(Enum.map(import_modules, &import_module_json/1))},
       #{Jason.encode!(Enum.map(stubbed_imports, &mfa_json/1))},
-      #{Jason.encode!(Enum.map(absent_imports, &absent_import_json/1))}
+      #{Jason.encode!(Enum.map(absent_imports, &mfa_json/1))}
     );
 
     runCalls(#{Jason.encode!(Atom.to_string(module))}, [
@@ -462,23 +500,6 @@ defmodule Hologram.Test.BytecodeRunner do
     ]);
     """
   end
-
-  # Whether the BEAM has the module, so code:ensure_loaded/1 gives nofile for a proxy made only
-  # for a module it lacks.
-  defp import_module_json(module),
-    do: [
-      Atom.to_string(module),
-      :code.is_loaded(module) != false or :code.which(module) != :non_existing
-    ]
-
-  # The module is available when the BEAM can load it, so the error names the same reason.
-  defp absent_import_json({module, name, arity}),
-    do: [
-      Atom.to_string(module),
-      Atom.to_string(name),
-      arity,
-      :code.which(module) != :non_existing
-    ]
 
   defp mfa_json({module, name, arity}), do: [Atom.to_string(module), Atom.to_string(name), arity]
 
@@ -513,8 +534,8 @@ defmodule Hologram.Test.BytecodeRunner do
       %{"ok" => term} ->
         {:ok, decode_term(term)}
 
-      %{"error" => %{"kind" => kind, "value" => value}} ->
-        {:error, decode_term(kind), decode_term(value)}
+      %{"error" => %{"kind" => kind, "value" => value, "topFrame" => top_frame}} ->
+        {:error, decode_term(kind), decode_term(value), decode_stacktrace(top_frame)}
 
       %{"missing" => [module, name, arity]} ->
         {:missing, {decode_term(%{"atom" => module}), decode_term(%{"atom" => name}), arity}}
@@ -522,6 +543,17 @@ defmodule Hologram.Test.BytecodeRunner do
       %{"crash" => message} ->
         {:crash, message}
     end
+  end
+
+  defp decode_stacktrace(nil), do: []
+
+  defp decode_stacktrace(%{"errorInfo" => error_info} = frame) do
+    location = if error_info, do: [error_info: decode_term(error_info)], else: []
+
+    [
+      {decode_term(frame["module"]), decode_term(frame["function"]),
+       decode_term(frame["arityOrArgs"]), location}
+    ]
   end
 
   # Test-only: atoms come from our own test modules.
@@ -558,6 +590,24 @@ defmodule Hologram.Test.BytecodeRunner do
 
   defp decode_term(%{"map" => entries}),
     do: Map.new(entries, fn [key, value] -> {decode_term(key), decode_term(value)} end)
+
+  if NativeRecord.supported?() do
+    defp decode_term(%{"native_record" => record}) do
+      %{"module" => encoded_module, "name" => encoded_name} = record
+      module = decode_term(encoded_module)
+      name = decode_term(encoded_name)
+
+      pairs =
+        Enum.map(record["fields"], fn [field, value] ->
+          {decode_term(field), decode_term(value)}
+        end)
+
+      NativeRecord.from_parts(module, name, record["isExported"], pairs)
+    end
+  else
+    defp decode_term(%{"native_record" => %{"text" => text}}),
+      do: {:js_term, :native_record, text}
+  end
 
   defp decode_term(%{"js_term" => type, "text" => text}),
     do: {:js_term, Map.fetch!(@js_term_types, type), text}

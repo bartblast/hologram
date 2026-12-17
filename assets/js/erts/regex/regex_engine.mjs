@@ -52,13 +52,6 @@ export default class RegexEngine {
   // Each map lives as long as its binary.
   static #subjectOffsetMaps = new WeakMap();
 
-  // Keeps a leading byte order mark, which is data in a binary, where
-  // ERTS.utf8Decoder drops it.
-  static #utf8Decoder = new TextDecoder("utf-8", {
-    fatal: true,
-    ignoreBOM: true,
-  });
-
   // Converted unicode mode texts of binary subjects, by binary. Each text
   // lives as long as its binary.
   static #utf8SubjectTexts = new WeakMap();
@@ -145,9 +138,8 @@ export default class RegexEngine {
   }
 
   // Compiles a PCRE2 pattern from a JS string, converting error positions
-  // from UTF-16 indices to UTF-8 byte offsets. PCRE2 reports some errors at
-  // a position past the end of the pattern, and each unit past the end counts
-  // as one byte.
+  // from UTF-16 indices to UTF-8 byte offsets. Each unit of a position past
+  // the end of the pattern counts as one byte.
   static compileText(text, opts) {
     const compiled = $.compile(text, opts);
 
@@ -174,7 +166,7 @@ export default class RegexEngine {
   // and the message matching PCRE2's UTF-8 error texts.
   static decodeUtf8(bytes) {
     try {
-      return {text: $.#utf8Decoder.decode(bytes)};
+      return {text: ERTS.utf8Decoder.decode(bytes)};
     } catch {
       // The native decoder rejects exactly what PCRE2 rejects, but reports
       // neither PCRE2's message nor the position
@@ -204,8 +196,10 @@ export default class RegexEngine {
   // start position), notbol and noteol make the subject boundaries not
   // count as line boundaries, and notempty/notemptyAtStart reject empty
   // matches (everywhere or at the start position only). matchLimit and
-  // matchLimitRecursion bound the matching work, with an exceeded limit
-  // reported as no match - a limit verb in the pattern wins when lower.
+  // matchLimitRecursion bound the matching work - a limit verb in the
+  // pattern wins when lower. An exceeded limit returns null, or {limitError}
+  // with the limit's name when reportErrors is true. The native route has no
+  // limits to exceed.
   //
   // runOpts.firstNewlinePosition, when given with firstline, is the first
   // newline position at or after the start position (Infinity when there is
@@ -275,6 +269,7 @@ export default class RegexEngine {
       notempty: runOpts.notempty === true,
       notemptyAtStart: runOpts.notemptyAtStart === true,
       noteol: runOpts.noteol === true,
+      reportErrors: runOpts.reportErrors === true,
       startOptionSettings: compiled.startOptionSettings,
       startPosition: startPosition,
       subjectCache: runOpts.subjectCache,
@@ -288,7 +283,8 @@ export default class RegexEngine {
   // rejected - a successful retry counts as an additional match, a failed
   // one advances the scan by one character (a CRLF pair when the newline
   // convention treats it as one newline, a surrogate pair in unicode mode).
-  // Returns an array of match results, empty when there is no match.
+  // Returns an array of match results, empty when there is no match, or
+  // {limitError} when an attempt reports an exceeded limit.
   // Scan flags in runOpts apply to every attempt.
   static matchGlobal(compiled, subject, runOpts = {}) {
     const results = [];
@@ -331,6 +327,7 @@ export default class RegexEngine {
       const result = $.match(compiled, subject, attemptOpts(position));
 
       if (result === null) break;
+      if (result.limitError !== undefined) return result;
 
       results.push(result);
 
@@ -340,12 +337,16 @@ export default class RegexEngine {
       }
 
       // With \K the reported start can be past the kept newline, so the
-      // retry checks the kept newline against its own start too
+      // retry checks the kept newline against its own start too.
+      // A limit exceeded in the retry is reported like any other, while
+      // Erlang/OTP 29.2 crashes on it with a case clause error.
       const retry = $.match(
         compiled,
         subject,
         attemptOpts(result.start, {anchored: true, notemptyAtStart: true}),
       );
+
+      if (retry?.limitError !== undefined) return retry;
 
       if (retry !== null) {
         results.push(retry);
@@ -471,7 +472,7 @@ export default class RegexEngine {
     // byte above 0x7f decodes natively. There's no native Latin-1 decoder:
     // "latin1" in TextDecoder is windows-1252, which remaps 0x80-0x9f.
     const asciiLength = $.#asciiPrefixLength(bytes);
-    let text = $.#utf8Decoder.decode(bytes.subarray(0, asciiLength));
+    let text = ERTS.utf8Decoder.decode(bytes.subarray(0, asciiLength));
 
     // Chunked to stay within the argument count limit of fromCharCode()
     for (let start = asciiLength; start < bytes.length; start += 4096) {

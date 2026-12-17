@@ -2,6 +2,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Test.BytecodeRunner
 
+  alias Hologram.Commons.SystemUtils
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Instructions.Calls
@@ -53,9 +54,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                "(x0) => {\nx0 = f1(x0);\nreturn x0;\n});\n"
     end
 
-    test "call_last and call_only to another local function" do
+    test "call_last and call_only to another local function mark the frame" do
       for instruction <- [{:call_last, 1, {:m, :g, 1}, 2}, {:call_only, 1, {:m, :g, 1}}] do
-        assert compile([instruction]) =~ "(x0) => {\nreturn f1(x0);\n});\n"
+        assert compile([instruction]) =~
+                 "(x0) => {\nInterpreter.markTailCall();\nreturn f1(x0);\n});\n"
       end
     end
 
@@ -109,7 +111,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         ])
         |> Bytecode.compile(@families)
 
-      assert js =~ "(x0) => {\nlet x1;\nreturn f1(x0, x1);\n});\n"
+      assert js =~ "(x0) => {\nlet x1;\nInterpreter.markTailCall();\nreturn f1(x0, x1);\n});\n"
     end
 
     # erlang:is_builtin/3 holds for erts_debug:copy_shared/2, so it has no JS name.
@@ -125,12 +127,29 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert js =~ ~s/\nx0 = Erlang_Erts_Debug["copy_shared\/2"](x0, x1);\n/
     end
 
-    test "a call writes the location first when it is set" do
+    test "a local tail call to a function the BEAM implements in C keeps the frame" do
+      js =
+        :erts_debug
+        |> beam_file([
+          function(:f, 2, 2, [
+            {:line, [{:location, ~c"erts_debug.erl", 5}]},
+            {:call_only, 2, {:erts_debug, :copy_shared, 2}}
+          ]),
+          function(:copy_shared, 2, 4, [:return])
+        ])
+        |> Bytecode.compile(@families)
+
+      assert js =~
+               ~s/\nInterpreter.setFrameLocation("erts_debug.erl", 5);\n/ <>
+                 ~s/return Erlang_Erts_Debug["copy_shared\/2"](x0, x1);\n/
+    end
+
+    test "a call writes the location first and a tail call marks the frame with it" do
       js = compile([{:call, 1, {:m, :g, 1}}, {:call_only, 1, {:m, :g, 1}}], {~c"dir/m.erl", 7})
 
       assert js =~
                ~s/(x0) => {\nInterpreter.setFrameLocation("dir\/m.erl", 7);\nx0 = f1(x0);\n/ <>
-                 ~s/Interpreter.setFrameLocation("dir\/m.erl", 7);\nreturn f1(x0);\n});\n/
+                 ~s/Interpreter.markTailCall("dir\/m.erl", 7);\nreturn f1(x0);\n});\n/
     end
 
     test "a line instruction sets the location of the calls after it" do
@@ -149,7 +168,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "call_ext" do
       assert compile([{:call_ext, 1, {:extfunc, :lists, :reverse, 1}}, :return]) =~
-               ~s/(x0) => {\nx0 = Erlang_Lists["reverse\/1"](x0);\nreturn x0;\n});\n/
+               ~s/(x0) => {\nx0 = (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["reverse\/1"](x0);\nreturn x0;\n});\n/
     end
 
     test "call_ext_last and call_ext_only" do
@@ -158,13 +177,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext_only, 1, {:extfunc, :lists, :reverse, 1}}
           ] do
         assert compile([instruction]) =~
-                 ~s/(x0) => {\nreturn Erlang_Lists["reverse\/1"](x0);\n});\n/
+                 ~s/(x0) => {\nInterpreter.markTailCall();\n/ <>
+                   ~s/return (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["reverse\/1"](x0);\n});\n/
       end
     end
 
     test "an external call to an Elixir module" do
       assert compile([{:call_ext_only, 1, {:extfunc, :"Elixir.Enum", :reverse, 1}}]) =~
-               ~s/\nreturn Elixir_Enum["reverse\/1"](x0);\n/
+               ~s/\nreturn (globalThis.Elixir_Enum ?? Interpreter.missingModule("Elixir.Enum"))["reverse\/1"](x0);\n/
     end
 
     test "an external call to a function whose name needs escaping, with several args" do
@@ -191,9 +211,30 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       assert compile(body, {~c"m.erl", 9}) =~
                ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 9);\n/ <>
-                 ~s/x0 = Erlang_Lists["reverse\/1"](x0);\n/ <>
-                 ~s/Interpreter.setFrameLocation("m.erl", 9);\n/ <>
-                 ~s/return Erlang_Lists["reverse\/1"](x0);\n});\n/
+                 ~s/x0 = (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["reverse\/1"](x0);\n/ <>
+                 ~s/Interpreter.markTailCall("m.erl", 9);\n/ <>
+                 ~s/return (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["reverse\/1"](x0);\n});\n/
+    end
+
+    test "an external tail call to a BIF writes the location and keeps the frame" do
+      assert compile([{:call_ext_only, 1, {:extfunc, :erlang, :atom_to_list, 1}}], {~c"m.erl", 9}) =~
+               ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 9);\n/ <>
+                 ~s/return Erlang["atom_to_list\/1"](x0);\n});\n/
+    end
+
+    test "an external tail call to a BIF without a location writes nothing" do
+      assert compile([{:call_ext_only, 1, {:extfunc, :erlang, :atom_to_list, 1}}]) =~
+               ~s/(x0) => {\nreturn Erlang["atom_to_list\/1"](x0);\n});\n/
+    end
+
+    test "an external tail call to erlang:apply/2,3 marks the frame" do
+      for arity <- [2, 3] do
+        assert compile(
+                 [{:call_ext_only, arity, {:extfunc, :erlang, :apply, arity}}],
+                 {~c"m.erl", 9}
+               ) =~
+                 ~s/\nInterpreter.markTailCall("m.erl", 9);\nreturn Erlang["apply\/#{arity}"](/
+      end
     end
 
     test "apply" do
@@ -202,10 +243,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                  ~s/x0 = Erlang["apply\/3"](x1, x2, Type.list([x0]));\nreturn x0;\n});\n/
     end
 
-    test "apply_last" do
+    test "apply_last marks the frame" do
       assert compile([{:apply_last, 1, 2}]) =~
-               ~s/(x0) => {\nlet x1, x2;\n/ <>
+               ~s/(x0) => {\nlet x1, x2;\nInterpreter.markTailCall();\n/ <>
                  ~s/return Erlang["apply\/3"](x1, x2, Type.list([x0]));\n});\n/
+    end
+
+    test "apply_last marks the frame with the location" do
+      assert compile([{:apply_last, 1, 2}], {~c"m.erl", 4}) =~
+               ~s/\nInterpreter.markTailCall("m.erl", 4);\nreturn Erlang["apply\/3"](/
     end
 
     test "apply with no args" do
@@ -293,26 +339,18 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                  "{label = 3; continue body;} }\n"
     end
 
-    test "bif with a fail label at the func_info label raises FunctionClauseError" do
+    test "bif with a fail label at the func_info label raises function_clause" do
       body = [{:bif, :length, {:f, 1}, [{:x, 0}], {:x, 0}}, :return]
 
       assert compile(body) =~
                ~s/try { x0 = Erlang["length\/1"](x0); } catch (error) { / <>
                  "if (!(error instanceof HologramBoxedError)) throw error; " <>
-                 ~s/return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]); }\n/
+                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null); }\n/
     end
 
     test "bif whose name needs escaping" do
       body = [{:bif, :"=:=", {:f, 0}, [{:x, 0}, {:atom, :a}], {:x, 0}}, :return]
       assert compile(body) =~ ~s/\nx0 = Erlang["=:=\/2"](x0, c0);\n/
-    end
-
-    test "bif raise isn't compiled yet" do
-      body = [{:bif, :raise, {:f, 0}, [{:x, 1}, {:x, 0}], {:x, 0}}]
-
-      assert_raise Hologram.CompileError,
-                   "the bytecode compiler can't compile the bif raise instruction yet, in :m.f/1",
-                   fn -> compile(body) end
     end
 
     test "fmove from an fr register to an x register boxes the number" do
@@ -351,7 +389,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                  ~s/const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {\n/ <>
                  ~s/let fr0;\n/ <>
                  ~s/fr0 = Type.isFloat(x0) ? Type.floatToNumber(x0) : / <>
-                 ~s/Type.isInteger(x0) ? Interpreter.integerToDouble(Type.integerToBigInt(x0)) / <>
+                 ~s/Type.isInteger(x0) ? Type.integerToNumber(x0) / <>
                  ~s/: NaN;\n/ <>
                  ~s/if (!Number.isFinite(fr0)) {\n/ <>
                  ~s/Interpreter.setFrameLocation("m.erl", 9);\n/ <>
@@ -361,7 +399,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "fconv of a constant" do
       assert compile([{:fconv, {:integer, 3}, {:fr, 0}}, :return]) =~
                ~s/\nfr0 = Type.isFloat(c0) ? Type.floatToNumber(c0) : / <>
-                 ~s/Type.isInteger(c0) ? Interpreter.integerToDouble(Type.integerToBigInt(c0)) / <>
+                 ~s/Type.isInteger(c0) ? Type.integerToNumber(c0) / <>
                  ~s/: NaN;\nif (!Number.isFinite(fr0)) {\nErlang["error\/1"](c1);\n}\n/
     end
 
@@ -519,13 +557,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       ]
 
       assert run_beam(binary, calls) == [{:error, :error, :undef}, {:error, :error, :undef}]
-
-      assert [
-               {:error, :error,
-                %UndefinedFunctionError{module: :calls_test_apply_undef, function: :l, arity: 1}},
-               {:error, :error,
-                %UndefinedFunctionError{module: :calls_test_apply_undef, function: :m, arity: 1}}
-             ] = run_js(binary, calls, tmp_dir)
+      assert run_js(binary, calls, tmp_dir) == run_beam(binary, calls)
     end
 
     test "a remote call to an unexported function", %{tmp_dir: tmp_dir} do
@@ -551,13 +583,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                {:ok, :a}
              ]
 
-      assert [
-               {:error, :error,
-                %UndefinedFunctionError{module: :calls_test_hidden, function: :h, arity: 1}},
-               {:error, :error,
-                %UndefinedFunctionError{module: :calls_test_other, function: :h, arity: 1}},
-               {:ok, :a}
-             ] = run_js(binary, calls, tmp_dir, setup_js: setup_js)
+      assert run_js(binary, calls, tmp_dir, setup_js: setup_js) == run_beam(binary, calls)
     end
 
     test "arithmetic and comparisons in bodies", %{tmp_dir: tmp_dir} do
@@ -711,28 +737,48 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert message =~ "is not yet ported"
     end
 
-    test "fconv and fdiv", %{tmp_dir: tmp_dir} do
-      source = """
-      -module(calls_test_fdiv).
-      -export([d/2]).
-      d(X, Y) -> X / Y.
-      """
+    @fdiv_source """
+    -module(calls_test_fdiv).
+    -export([d/2]).
+    d(X, Y) -> X / Y.
+    """
 
-      assert_keys(compile_erlang(source), [:fconv, {:bif, :fdiv}])
+    @fdiv_calls [
+      {:d, [7, 2]},
+      {:d, [7.5, 2.5]},
+      {:d, [7, 2.0]},
+      {:d, [7.0, 2]},
+      {:d, [-1, 3]},
+      {:d, [Integer.pow(2, 1000), 3]}
+    ]
 
-      calls = [
-        {:d, [7, 2]},
-        {:d, [7.5, 2.5]},
-        {:d, [7, 2.0]},
-        {:d, [7.0, 2]},
-        {:d, [-1, 3]},
-        {:d, [Integer.pow(2, 1000), 3]},
-        {:d, [Integer.pow(2, 120) + Integer.pow(2, 67) + 1, 1]},
-        {:d, [Integer.pow(2, 200) + Integer.pow(2, 147) + 1, 1]},
-        {:d, [-(Integer.pow(2, 120) + Integer.pow(2, 67) + 1), 1]}
-      ]
+    @fdiv_big_integer_calls [
+      {:d, [Integer.pow(2, 120) + Integer.pow(2, 67) + 1, 1]},
+      {:d, [Integer.pow(2, 200) + Integer.pow(2, 147) + 1, 1]},
+      {:d, [-(Integer.pow(2, 120) + Integer.pow(2, 67) + 1), 1]}
+    ]
 
-      assert_runs_like_beam(source, calls, tmp_dir)
+    if SystemUtils.otp_version() >= 29 do
+      test "fconv and fdiv", %{tmp_dir: tmp_dir} do
+        assert_keys(compile_erlang(@fdiv_source), [:fconv, {:bif, :fdiv}])
+
+        assert_runs_like_beam(@fdiv_source, @fdiv_calls ++ @fdiv_big_integer_calls, tmp_dir)
+      end
+    else
+      # The client converts integers of 2^64 or more to floats the way Erlang/OTP 29 does, while
+      # Erlang/OTP 28 rounds at each 64-bit digit, so those calls are checked against 29's results.
+      test "fconv and fdiv", %{tmp_dir: tmp_dir} do
+        binary = compile_erlang(@fdiv_source)
+        assert_keys(binary, [:fconv, {:bif, :fdiv}])
+
+        assert_runs_like_beam(@fdiv_source, @fdiv_calls, tmp_dir)
+
+        assert run_js(binary, @fdiv_big_integer_calls, tmp_dir) == [
+                 {:ok, 1.329_227_995_784_916_2e36},
+                 {:ok, 1.606_938_044_258_990_6e60},
+                 {:ok, -1.329_227_995_784_916_2e36}
+               ]
+      end
     end
 
     test "float ops that raise badarith", %{tmp_dir: tmp_dir} do
@@ -808,6 +854,228 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       calls = [{:n, [5, 3]}, {:n, [0.0, 0.0]}, {:n, [-0.0, 0.0]}, {:n, [1, 1.0]}]
 
       assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    # The ports run with frame wrappers, as bundles register them, so their own frames are on the
+    # stack as in the browser.
+    test "stacktraces leave out the frames of callers that made a tail call", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_tail_frames).
+      -export([t/2, b/1]).
+      t(Kind, X) ->
+          try
+              R =
+                  case Kind of
+                      local -> local(X);
+                      external -> external(X);
+                      non_tail -> non_tail(X);
+                      bif -> bif(X);
+                      exit -> exit_direct(X);
+                      throw -> throw_direct(X);
+                      {apply_last, M, F} -> apl(M, F, X);
+                      {erlang_apply, M, F} -> eapl(M, F, [X])
+                  end,
+              {ok, R}
+          catch
+              C:Reason:St ->
+                  {C, Reason, [{F1, A, L} || {calls_test_tail_frames, F1, A, [_, {line, L}]} <- St]}
+          end.
+      local(X) ->
+          b(X).
+      external(X) ->
+          calls_test_tail_frames:b(X).
+      non_tail(X) ->
+          Y = b(X),
+          {Y}.
+      bif(X) ->
+          atom_to_list(X).
+      exit_direct(X) ->
+          exit(X).
+      throw_direct(X) ->
+          throw(X).
+      apl(M, F, X) ->
+          M:F(X).
+      eapl(M, F, A) ->
+          erlang:apply(M, F, A).
+      b(X) ->
+          {ok, Y} = X,
+          Y.
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+
+      assert_keys(binary, [:call_only, :call_ext_only, :apply_last])
+      assert {:call_ext_only, 3, {:extfunc, :erlang, :apply, 3}} in bodies.eapl
+      assert {:call_ext_only, 1, {:extfunc, :erlang, :atom_to_list, 1}} in bodies.bif
+
+      calls =
+        [local: :a, external: :a, non_tail: :a, bif: 1, exit: :a, throw: :a] ++
+          for(
+            name <- [:apply_last, :erlang_apply],
+            {m, f, arg} <- [
+              {:calls_test_tail_frames, :b, :a},
+              {:erlang, :exit, :a},
+              {:erlang, :throw, :a},
+              {:erlang, :error, :a},
+              {:erlang, :atom_to_list, 1},
+              {1, :b, :a}
+            ],
+            do: {{name, m, f}, arg}
+          )
+
+      setup_js = """
+      globalThis.Hologram.config.stacktraces = true;
+
+      for (const key of ["apply/3", "atom_to_list/1", "error/1", "error/3", "exit/1", "throw/1"]) {
+        const [name, arity] = key.split("/");
+        Interpreter.defineErlangFunction("erlang", name, Number(arity), Erlang[key]);
+      }
+      """
+
+      assert_runs_like_beam(source, Enum.map(calls, &{:t, Tuple.to_list(&1)}), tmp_dir,
+        setup_js: setup_js
+      )
+    end
+
+    test "stacktraces leave out a caller whose tail call through apply raised undef", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(calls_test_tail_undef).
+      -export([t/3]).
+      t(Kind, M, F) ->
+          try
+              R =
+                  case Kind of
+                      apply_last -> apl(M, F, a);
+                      erlang_apply -> eapl(M, F, [a])
+                  end,
+              {ok, R}
+          catch
+              error:undef:St ->
+                  [{M1, F1, A, line(Loc)} || {M1, F1, A, Loc} <- St, lists:member(M1, [M, calls_test_tail_undef])]
+          end.
+      apl(M, F, X) ->
+          id(X),
+          M:F(X).
+      eapl(M, F, A) ->
+          id(A),
+          erlang:apply(M, F, A).
+      id(X) ->
+          X.
+      line([{line, L} | _]) -> L;
+      line([_ | T]) -> line(T);
+      line([]) -> none.
+      """
+
+      assert_keys(compile_erlang(source), [:apply_last, :call_ext_only])
+
+      setup_js = """
+      globalThis.Hologram.config.stacktraces = true;
+
+      for (const key of ["apply/3", "error/1", "error/3"]) {
+        const [name, arity] = key.split("/");
+        Interpreter.defineErlangFunction("erlang", name, Number(arity), Erlang[key]);
+      }
+      """
+
+      calls = for kind <- [:apply_last, :erlang_apply], do: {:t, [kind, :lists, :nofun]}
+
+      assert_runs_like_beam(source, calls, tmp_dir, setup_js: setup_js)
+    end
+
+    test "stacktraces leave out a caller whose tail call raised undef", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_direct_undef).
+      -export([t/2]).
+      t(Kind, M) ->
+          try
+              R =
+                  case Kind of
+                      direct -> wm();
+                      apply -> wma(M)
+                  end,
+              {ok, R}
+          catch
+              error:undef:St ->
+                  [{M1, F1, A, line(Loc)} || {M1, F1, A, Loc} <- St, lists:member(M1, [nomod, calls_test_direct_undef])]
+          end.
+      wm() ->
+          R = mid(),
+          {R}.
+      wma(M) ->
+          R = mida(M),
+          {R}.
+      mid() ->
+          nomod:g(a).
+      mida(M) ->
+          apply(M, g, [a]).
+      line([{line, L} | _]) -> L;
+      line([_ | T]) -> line(T);
+      line([]) -> none.
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+
+      assert {:call_ext_only, 1, {:extfunc, :nomod, :g, 1}} in bodies.mid
+      assert {:apply_last, 1, 0} in bodies.mida
+
+      setup_js = """
+      globalThis.Hologram.config.stacktraces = true;
+
+      for (const key of ["apply/3", "error/1", "error/3"]) {
+        const [name, arity] = key.split("/");
+        Interpreter.defineErlangFunction("erlang", name, Number(arity), Erlang[key]);
+      }
+      """
+
+      calls = for kind <- [:direct, :apply], do: {:t, [kind, :nomod]}
+
+      assert_runs_like_beam(source, calls, tmp_dir, setup_js: setup_js)
+    end
+
+    test "a call to a module the client doesn't have raises undef", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_missing_module).
+      -export([t/1]).
+      t(Kind) ->
+          try
+              R =
+                  case Kind of
+                      call_ext -> ext(a, b);
+                      call_ext_only -> ext_only(a, b)
+                  end,
+              {ok, R}
+          catch
+              error:undef:St ->
+                  [{M, F, A, _Loc} | _] = St,
+                  {M, F, A, erlang:function_exported(nomod, module_info, 0)}
+          end.
+      ext(X, Y) ->
+          R = nomod:g(X, Y),
+          {R}.
+      ext_only(X, Y) ->
+          nomod:g(X, Y).
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+
+      assert {:call_ext, 2, {:extfunc, :nomod, :g, 2}} in bodies.ext
+      assert {:call_ext_only, 2, {:extfunc, :nomod, :g, 2}} in bodies.ext_only
+
+      setup_js = """
+      for (const key of ["error/1", "error/3", "function_exported/3"]) {
+        const [name, arity] = key.split("/");
+        Interpreter.defineErlangFunction("erlang", name, Number(arity), Erlang[key]);
+      }
+      """
+
+      calls = for kind <- [:call_ext, :call_ext_only], do: {:t, [kind]}
+
+      assert_runs_like_beam(source, calls, tmp_dir, setup_js: setup_js)
     end
   end
 end

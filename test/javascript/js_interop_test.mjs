@@ -102,6 +102,48 @@ describe("JsInterop", () => {
         assert.deepStrictEqual(result, expected);
       });
 
+      it("NaN -> Hologram.JS.NativeValue struct with :nan value", () => {
+        const result = JsInterop.boxActionParam(NaN);
+        const expected = Type.nativeValueStruct("number", Type.atom("nan"));
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("Infinity -> Hologram.JS.NativeValue struct with :infinity value", () => {
+        const result = JsInterop.boxActionParam(Infinity);
+
+        const expected = Type.nativeValueStruct(
+          "number",
+          Type.atom("infinity"),
+        );
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("-Infinity -> Hologram.JS.NativeValue struct with :neg_infinity value", () => {
+        const result = JsInterop.boxActionParam(-Infinity);
+
+        const expected = Type.nativeValueStruct(
+          "number",
+          Type.atom("neg_infinity"),
+        );
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("NaN nested in a plain object -> Hologram.JS.NativeValue struct in a map", () => {
+        const result = JsInterop.boxActionParam({value: NaN});
+
+        const expected = Type.map([
+          [
+            Type.atom("value"),
+            Type.nativeValueStruct("number", Type.atom("nan")),
+          ],
+        ]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
       it("string -> bitstring", () => {
         const result = JsInterop.boxActionParam("hello");
         const expected = Type.bitstring("hello");
@@ -120,8 +162,7 @@ describe("JsInterop", () => {
         const fn = () => 42;
         const result = JsInterop.boxActionParam(fn);
 
-        const valueKey = Type.encodeMapKey(Type.atom("value"));
-        const ref = result.data[valueKey][1];
+        const ref = Type.mapGet(result, Type.atom("value"));
 
         assert.isTrue(Type.isReference(ref));
         assert.strictEqual(ERTS.nativeObjectRegistry.get(ref), fn);
@@ -136,8 +177,7 @@ describe("JsInterop", () => {
         const instance = new MyClass();
         const result = JsInterop.boxActionParam(instance);
 
-        const valueKey = Type.encodeMapKey(Type.atom("value"));
-        const ref = result.data[valueKey][1];
+        const ref = Type.mapGet(result, Type.atom("value"));
 
         assert.isTrue(Type.isReference(ref));
         assert.strictEqual(ERTS.nativeObjectRegistry.get(ref), instance);

@@ -2,6 +2,7 @@
 
 import Bitstring from "./bitstring.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
+import NodeTable from "./erts/node_table.mjs";
 import Type from "./type.mjs";
 
 /*
@@ -11,7 +12,17 @@ Release 0.7.0: switched to version 3.
 Release 0.13.0: switched to version 4 - a bitstring that is a valid string is written as "s" followed
 by the string, and a plain JavaScript string as "j" followed by the string. Version 3 wrote every
 bitstring as hex and marked a plain JavaScript string with "s".
-Unreleased: an improper list is written with the "il" tag, its last tail as the last item.
+Unreleased: an improper list is written with the "il" tag, its last tail as the last item. A PID is
+written as its node and its id, serial and creation, a port as its node and its id and creation, with
+no origin.
+Unreleased: a native record is written with the "nr" tag, its fields as name-value pairs in
+declaration order.
+Unreleased: integers are JavaScript numbers and BigInts, so a plain JavaScript safe integer number
+is written with the "i" prefix instead of as a raw JSON number, and a plain BigInt past 2^53 with
+the "i" prefix instead of "n" (client) or being refused (server). A reference keeps its creation
+and id words as raw JSON numbers.
+Unreleased: a tuple is a plain JavaScript array, so a plain JavaScript array is written as a tuple
+({"t":"t","d":[...]}), also inside a fun or plain object sent to the client.
 */
 
 export default class Serializer {
@@ -24,7 +35,23 @@ export default class Serializer {
   static DELIMITER = "\x7F";
 
   static serialize(term, destination = "server") {
-    const serialized = JSON.stringify(term, (key, value) => {
+    // Objects whose number children are written as raw JSON numbers, not integer terms.
+    const rawHolders = new WeakSet();
+
+    // Objects the replacer builds, whose array children are written as raw JSON arrays. A tuple is
+    // a plain array, so without this a payload's own "d" array would be wrapped as a tuple again,
+    // without end. The check is on the holder, so a term's array is still wrapped wherever it sits.
+    const payloads = new WeakSet();
+
+    const serialized = JSON.stringify(term, function (key, value) {
+      if (typeof value === "number" && rawHolders.has(this)) {
+        return value;
+      }
+
+      if (Array.isArray(value) && payloads.has(this)) {
+        return value;
+      }
+
       switch (Type.typeOf(value)) {
         case "anonymous_function":
           return $.#serializeBoxedFunction(value, destination);
@@ -36,19 +63,59 @@ export default class Serializer {
           return Bitstring.serialize(value);
 
         case "float":
-          return `f${Type.floatToNumber(value)}`;
+          // JS prints -0 as "0", which would drop the sign.
+          return Object.is(Type.floatToNumber(value), -0)
+            ? "f-0"
+            : `f${Type.floatToNumber(value)}`;
 
         case "integer":
           return `i${Type.integerToBigInt(value)}`;
 
-        // An improper list holds its last tail as the last item of its data.
-        case "list":
-          return Type.isImproperList(value)
+        // listToArray gives an improper list's last tail as the last item.
+        case "list": {
+          const payload = Type.isImproperList(value)
             ? {t: "il", d: Type.listToArray(value)}
             : {t: "l", d: Type.listToArray(value)};
 
-        case "map":
-          return {t: "m", d: Type.mapEntries(value)};
+          payloads.add(payload);
+
+          return payload;
+        }
+
+        // The entries array holds the [key, value] pairs, written raw.
+        case "map": {
+          const entries = Type.mapEntries(value);
+          const payload = {t: "m", d: entries};
+
+          payloads.add(payload);
+          payloads.add(entries);
+
+          return payload;
+        }
+
+        // Pairs keep the declaration order, which is part of a record's identity. They're new
+        // arrays, so the definition's and the record's own arrays stay untouched.
+        case "native_record": {
+          const fieldNames = Type.nativeRecordFieldNames(value);
+          const values = Type.nativeRecordValues(value);
+          const pairs = fieldNames.map((fieldName, index) => [
+            fieldName,
+            values[index],
+          ]);
+
+          const payload = {
+            t: "nr",
+            m: Type.nativeRecordModule(value),
+            n: Type.nativeRecordName(value),
+            e: Type.boolean(Type.nativeRecordIsExported(value)),
+            d: pairs,
+          };
+
+          payloads.add(payload);
+          payloads.add(pairs);
+
+          return payload;
+        }
 
         case "pid":
           return $.#serializeBoxedIdentifier("PID", "p", value, destination);
@@ -56,11 +123,31 @@ export default class Serializer {
         case "port":
           return $.#serializeBoxedIdentifier("port", "o", value, destination);
 
-        case "reference":
-          return {t: "r", n: value.node, c: value.creation, i: value.idWords};
+        // The creation and the id words are raw numbers, the node goes through the replacer.
+        // The id words are copied, so the term's own array never lands in rawHolders.
+        case "reference": {
+          const idWords = [...value.idWords];
+          const payload = {
+            t: "r",
+            n: value.node,
+            c: value.creation,
+            i: idWords,
+          };
 
-        case "tuple":
-          return {t: "t", d: Type.tupleToArray(value)};
+          rawHolders.add(payload);
+          rawHolders.add(idWords);
+          payloads.add(payload);
+
+          return payload;
+        }
+
+        case "tuple": {
+          const payload = {t: "t", d: Type.tupleToArray(value)};
+
+          payloads.add(payload);
+
+          return payload;
+        }
       }
 
       const valueType = typeof value;
@@ -69,8 +156,9 @@ export default class Serializer {
         return value;
       }
 
-      // A query term a page snapshot holds can carry either as a filter's value. The server reads
-      // no plain JavaScript value of these kinds, so one bound there stays refused below.
+      // A query term a page snapshot holds can carry either as a filter's value. A BigInt past 2^53
+      // is an integer term, written above. The server reads no plain JavaScript value of these
+      // kinds, so one bound there stays refused below.
       if (destination === "client") {
         if (valueType === "bigint") {
           return `n${value}`;
@@ -117,13 +205,13 @@ export default class Serializer {
   }
 
   static #serializeBoxedIdentifier(typeName, typePrefix, term, destination) {
-    if (term.origin === "client" && destination === "server") {
+    if (term.node === NodeTable.CLIENT_NODE && destination === "server") {
       throw new HologramRuntimeError(
         `cannot serialize ${typeName}: origin is client but destination is server`,
       );
     }
 
-    return `${typePrefix}${term.node}${$.DELIMITER}${term.segments.join(",")}${$.DELIMITER}${term.origin}`;
+    return `${typePrefix}${term.node}${$.DELIMITER}${term.segments.join(",")}`;
   }
 
   static #serializeJsString(value, key) {
@@ -133,6 +221,7 @@ export default class Serializer {
       (value === "il" ||
         value === "l" ||
         value === "m" ||
+        value === "nr" ||
         value === "r" ||
         value === "t")
     ) {

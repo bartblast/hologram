@@ -32,16 +32,22 @@ defmodule HologramClusterTests.HTTPClient do
   @doc """
   Sends a GET and returns the response as a map with `:body`, `:headers` and
   `:status`.
+
+  ## Options
+
+    * `:recv_timeout_ms` - how long to wait for each read from the socket, in milliseconds.
+      Defaults to #{@recv_timeout_ms}.
   """
-  @spec get(String.t(), [{String.t(), String.t()}]) :: %{
+  @spec get(String.t(), [{String.t(), String.t()}], keyword) :: %{
           body: String.t(),
           headers: [{String.t(), String.t()}],
           status: pos_integer
         }
-  def get(url, request_headers \\ []) do
+  def get(url, request_headers \\ [], opts \\ []) do
+    recv_timeout_ms = Keyword.get(opts, :recv_timeout_ms, @recv_timeout_ms)
     {conn, request_ref} = send_request("GET", url, request_headers, nil)
 
-    recv_response(conn, request_ref, %{body: [], headers: [], status: nil})
+    recv_response(conn, request_ref, %{body: [], headers: [], status: nil}, recv_timeout_ms)
   end
 
   @doc """
@@ -59,7 +65,7 @@ defmodule HologramClusterTests.HTTPClient do
   def post_json(url, value, request_headers \\ []) do
     {conn, request_ref} = send_request("POST", url, request_headers, Jason.encode!(value))
 
-    recv_response(conn, request_ref, %{body: [], headers: [], status: nil})
+    recv_response(conn, request_ref, %{body: [], headers: [], status: nil}, @recv_timeout_ms)
   end
 
   defp recv_chunk_times(conn, request_ref, chunk_times) do
@@ -85,8 +91,8 @@ defmodule HologramClusterTests.HTTPClient do
     end
   end
 
-  defp recv_response(conn, request_ref, response) do
-    {:ok, new_conn, entries} = Mint.HTTP.recv(conn, 0, @recv_timeout_ms)
+  defp recv_response(conn, request_ref, response, recv_timeout_ms) do
+    {:ok, new_conn, entries} = Mint.HTTP.recv(conn, 0, recv_timeout_ms)
 
     new_response = Enum.reduce(entries, response, &reduce_entry(&1, request_ref, &2))
 
@@ -95,7 +101,7 @@ defmodule HologramClusterTests.HTTPClient do
 
       %{new_response | body: IO.iodata_to_binary(new_response.body)}
     else
-      recv_response(new_conn, request_ref, new_response)
+      recv_response(new_conn, request_ref, new_response, recv_timeout_ms)
     end
   end
 

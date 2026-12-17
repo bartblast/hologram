@@ -10,6 +10,299 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Unicode = {
+  // Mirrors erl_unicode.c's do_build_utf8() and the shared part of
+  // build_utf8_return() and build_list_return(), for chardata _utf8_need/1
+  // accepted. It walks the input in order and answers a plain object, not a
+  // term: the UTF-8 bytes it wrote, the reason it stopped (null when it read
+  // everything, else "error" or "incomplete") and the rest it didn't read.
+  // The rest keeps the input's structure: each list it was inside is re-consed
+  // around it, and a binary that broke leaves the bytes from the one that
+  // broke. A UTF-8 sequence a binary ends in the middle of carries over to the
+  // next binary. The BEAM traps to continue a long input; this reads it all in
+  // one go. A valid input ends the same way, but the BEAM can split an
+  // invalid one of about 40,000 or more characters at a sequence that turns
+  // out broken, and then its rest starts with that sequence's bytes in a
+  // binary of their own.
+  // Start _build_utf8/2
+  "_build_utf8/2": (data, isLatin1) => {
+    const encoded = [];
+
+    // Bytes of a UTF-8 sequence the last binary ended in the middle of.
+    let leftover = [];
+
+    const isContinuation = (byte) => (byte & 0xc0) === 0x80;
+
+    // Mirrors utf8_len(): the length of the sequence a lead byte starts, or
+    // -1 when it can't start one.
+    const leadLength = (lead) => {
+      if (lead < 0x80) {
+        return 1;
+      } else if ((lead & 0xe0) === 0xc0) {
+        return 2;
+      } else if ((lead & 0xf0) === 0xe0) {
+        return 3;
+      } else if ((lead & 0xf8) === 0xf0) {
+        return 4;
+      }
+
+      return -1;
+    };
+
+    // Answers the length of the UTF-8 sequence at index, 0 when the bytes end
+    // before it does and leftovers are allowed, or -1 when it's invalid.
+    const sequenceLength = (bytes, index, allowsLeftover) => {
+      const lead = bytes[index];
+      const length = leadLength(lead);
+
+      if (length < 2) {
+        return length;
+      }
+
+      if (bytes.length - index < length) {
+        return allowsLeftover ? 0 : -1;
+      }
+
+      const second = bytes[index + 1];
+
+      for (let i = 1; i < length; ++i) {
+        if (!isContinuation(bytes[index + i])) {
+          return -1;
+        }
+      }
+
+      if (length === 2) {
+        // Overlong.
+        return lead < 0xc2 ? -1 : 2;
+      }
+
+      if (length === 3) {
+        const isOverlong = lead === 0xe0 && second < 0xa0;
+        const isSurrogate = (lead & 0x0f) === 0x0d && (second & 0x20) !== 0;
+
+        return isOverlong || isSurrogate ? -1 : 3;
+      }
+
+      const isOverlong = lead === 0xf0 && second < 0x90;
+
+      const isTooBig =
+        (lead & 0x07) > 0x04 ||
+        ((lead & 0x07) === 0x04 && (second & 0x3f) > 0x0f);
+
+      return isOverlong || isTooBig ? -1 : 4;
+    };
+
+    // Answers null when the whole binary went in, else the rest of it from
+    // the sequence that broke.
+    const buildBinary = (binary) => {
+      const bytes = Bitstring.toBytes(binary);
+
+      if (isLatin1) {
+        for (const byte of bytes) {
+          if (byte < 0x80) {
+            encoded.push(byte);
+          } else {
+            encoded.push((byte >> 6) | 0xc0, (byte & 0x3f) | 0x80);
+          }
+        }
+
+        return null;
+      }
+
+      let index = 0;
+
+      if (leftover.length > 0) {
+        const fromBinary = leadLength(leftover[0]) - leftover.length;
+
+        if (bytes.length < fromBinary) {
+          leftover.push(...bytes);
+          return null;
+        }
+
+        const joined = [...leftover, ...bytes.subarray(0, fromBinary)];
+
+        // The BEAM points the error at the start of this binary, so all of
+        // it is the rest, and the leftover bytes stay leftovers.
+        if (sequenceLength(joined, 0, false) === -1) {
+          return binary;
+        }
+
+        encoded.push(...joined);
+        leftover = [];
+        index = fromBinary;
+      }
+
+      while (index < bytes.length) {
+        const length = sequenceLength(bytes, index, true);
+
+        if (length === 0) {
+          leftover = Array.from(bytes.subarray(index));
+          return null;
+        }
+
+        if (length === -1) {
+          return Bitstring.fromBytes(bytes.slice(index));
+        }
+
+        for (let i = 0; i < length; ++i) {
+          encoded.push(bytes[index + i]);
+        }
+
+        index += length;
+      }
+
+      return null;
+    };
+
+    // Answers whether the integer went in. Integers outside the small range,
+    // which _utf8_need/1 lets through, end up here as errors too.
+    const buildInteger = (integer) => {
+      if (leftover.length > 0) {
+        return false;
+      }
+
+      const codePoint = Type.integerToBigInt(integer);
+
+      if (codePoint < 0n || codePoint >= 0x110000n) {
+        return false;
+      }
+
+      if (isLatin1 && codePoint > 255n) {
+        return false;
+      }
+
+      const x = Number(codePoint);
+
+      if (x < 0x80) {
+        encoded.push(x);
+      } else if (x < 0x800) {
+        encoded.push((x >> 6) | 0xc0, (x & 0x3f) | 0x80);
+      } else if (x < 0x10000) {
+        if (x >= 0xd800 && x <= 0xdfff) {
+          return false;
+        }
+
+        encoded.push(
+          (x >> 12) | 0xe0,
+          ((x >> 6) & 0x3f) | 0x80,
+          (x & 0x3f) | 0x80,
+        );
+      } else {
+        encoded.push(
+          (x >> 18) | 0xf0,
+          ((x >> 12) & 0x3f) | 0x80,
+          ((x >> 6) & 0x3f) | 0x80,
+          (x & 0x3f) | 0x80,
+        );
+      }
+
+      return true;
+    };
+
+    // Answers null when the whole list went in, else the rest: the cells from
+    // the element that broke, with a broken sublist's or binary's own rest
+    // consed onto the cells after it, up through every list it was inside.
+    // Nested lists go on a stack, like the BEAM's, so deep nesting can't
+    // overflow the JS call stack.
+    const buildList = (list) => {
+      const frames = [];
+
+      const pushFrame = (list) => {
+        const items = Type.listToArray(list);
+        const headCount = items.length - (Type.isProperList(list) ? 0 : 1);
+
+        frames.push({list, items, headCount, index: 0});
+      };
+
+      pushFrame(list);
+
+      while (frames.length > 0) {
+        const frame = frames[frames.length - 1];
+
+        if (frame.index === frame.items.length) {
+          frames.pop();
+          continue;
+        }
+
+        const index = frame.index++;
+        const item = frame.items[index];
+
+        let rest = null;
+
+        if (index === frame.headCount) {
+          // The improper tail, a binary since _utf8_need/1 accepted the input.
+          rest = buildBinary(item);
+        } else if (Type.isInteger(item)) {
+          if (!buildInteger(item)) {
+            rest = Type.listDrop(frame.list, index);
+          }
+        } else if (Type.isList(item)) {
+          pushFrame(item);
+        } else if (Type.isBitstring(item)) {
+          const binaryRest = buildBinary(item);
+
+          if (binaryRest !== null) {
+            rest = Type.cons(binaryRest, Type.listDrop(frame.list, index + 1));
+          }
+        } else {
+          rest = Type.listDrop(frame.list, index);
+        }
+
+        if (rest !== null) {
+          frames.pop();
+
+          // Each outer frame's index is already past the sublist that broke.
+          while (frames.length > 0) {
+            const outer = frames.pop();
+            rest = Type.cons(rest, Type.listDrop(outer.list, outer.index));
+          }
+
+          return rest;
+        }
+      }
+
+      return null;
+    };
+
+    // Mirrors check_leftovers(): true when the leftover bytes could still
+    // start a valid sequence, so the input is incomplete, not broken.
+    const isIncomplete = (bytes) => {
+      const [lead, second, third] = bytes;
+      const size = bytes.length;
+
+      if ((lead & 0xe0) === 0xc0) {
+        return true;
+      }
+
+      if ((lead & 0xf0) === 0xe0) {
+        return size < 2 || (size < 3 && isContinuation(second));
+      }
+
+      return (
+        size < 2 ||
+        (size < 3 && isContinuation(second)) ||
+        (size < 4 && isContinuation(second) && isContinuation(third))
+      );
+    };
+
+    let rest = Type.isBitstring(data) ? buildBinary(data) : buildList(data);
+    let reason = null;
+
+    if (rest !== null) {
+      reason = "error";
+
+      if (leftover.length > 0) {
+        rest = Type.list([Bitstring.fromBytes(leftover), rest]);
+      }
+    } else if (leftover.length > 0) {
+      reason = isIncomplete(leftover) ? "incomplete" : "error";
+      rest = Bitstring.fromBytes(leftover);
+    }
+
+    return {encoded: new Uint8Array(encoded), reason, rest};
+  },
+  // End _build_utf8/2
+  // Deps: []
+
   // Converts chardata to a UTF-8 binary the way characters_to_binary/3 does
   // for utf8 encodings, but signals invalid chardata by returning JS null
   // instead of raising. This lets each public arity raise with its own
@@ -69,29 +362,128 @@ const Erlang_Unicode = {
   "_flatten_chardata/1": (chardata) => {
     const elems = [];
 
-    const collect = (list) => {
-      let last;
+    // Nested lists go on a stack, not JS recursion, so deeply nested
+    // chardata can't overflow the call stack.
+    const frames = [];
 
-      for (const elem of Type.listItems(list)) {
-        last = elem;
-
-        if (Type.isList(elem)) {
-          if (!collect(elem)) {
-            return false;
-          }
-        } else {
-          elems.push(elem);
-        }
-      }
-
-      // The tail of an improper list is its last element, so it has already
-      // been collected by the time its type is what decides the answer.
-      return Type.isProperList(list) || Type.isBinary(last);
+    const pushFrame = (list) => {
+      frames.push({items: Type.listToArray(list), list, index: 0});
     };
 
-    return collect(chardata) ? Type.list(elems) : null;
+    pushFrame(chardata);
+
+    while (frames.length > 0) {
+      const frame = frames[frames.length - 1];
+
+      if (frame.index === frame.items.length) {
+        // The tail of an improper list is its last item, so it has already
+        // been collected by the time its type decides the answer.
+        if (
+          !Type.isProperList(frame.list) &&
+          !Type.isBinary(frame.items[frame.items.length - 1])
+        ) {
+          return null;
+        }
+
+        frames.pop();
+        continue;
+      }
+
+      const item = frame.items[frame.index++];
+
+      if (Type.isList(item)) {
+        pushFrame(item);
+      } else {
+        elems.push(item);
+      }
+    }
+
+    return Type.list(elems);
   },
   // End _flatten_chardata/1
+  // Deps: []
+
+  // Mirrors erl_unicode.c's utf8_need() for what it decides here: whether the
+  // input is chardata the conversion can walk, or a badarg. It checks the
+  // shape only, in order: binaries, integers, nested lists and binary improper
+  // tails. Any small integer (-2^59 to 2^59 - 1 on a 64-bit BEAM) passes, and
+  // the first integer outside that range ends the check with true, since the
+  // BEAM leaves it for the build to answer as an error tuple.
+  // Start _utf8_need/1
+  "_utf8_need/1": (data) => {
+    if (Type.isBitstring(data)) {
+      return Type.isBinary(data);
+    }
+
+    if (!Type.isList(data)) {
+      return false;
+    }
+
+    const smallMin = -(2n ** 59n);
+    const smallMax = 2n ** 59n - 1n;
+
+    // Nested lists go on a stack, like the BEAM's, so deep nesting can't
+    // overflow the JS call stack.
+    const frames = [];
+
+    const pushFrame = (list) => {
+      const items = Type.listToArray(list);
+      const headCount = items.length - (Type.isProperList(list) ? 0 : 1);
+
+      frames.push({items, headCount, index: 0});
+    };
+
+    pushFrame(data);
+
+    while (frames.length > 0) {
+      const frame = frames[frames.length - 1];
+
+      if (frame.index === frame.items.length) {
+        frames.pop();
+        continue;
+      }
+
+      const index = frame.index++;
+      const item = frame.items[index];
+
+      if (index === frame.headCount) {
+        // The improper tail.
+        if (!Type.isBinary(item)) {
+          return false;
+        }
+      } else if (Type.isInteger(item)) {
+        const value = Type.integerToBigInt(item);
+
+        if (value < smallMin || value > smallMax) {
+          return true;
+        }
+      } else if (Type.isList(item)) {
+        pushFrame(item);
+      } else if (!Type.isBinary(item)) {
+        return false;
+      }
+    }
+
+    return true;
+  },
+  // End _utf8_need/1
+  // Deps: []
+
+  // Start bin_is_7bit/1
+  "bin_is_7bit/1": (term) => {
+    if (!Type.isBinary(term)) {
+      return Type.boolean(false);
+    }
+
+    for (const byte of Bitstring.toBytes(term)) {
+      if (byte >= 0x80) {
+        return Type.boolean(false);
+      }
+    }
+
+    return Type.boolean(true);
+  },
+  // End bin_is_7bit/1
   // Deps: []
 
   // Start characters_to_binary/1
@@ -137,6 +529,63 @@ const Erlang_Unicode = {
   },
   // End characters_to_binary/1
   // Deps: [:unicode._chardata_to_utf8_binary/1, :unicode.characters_to_list/1]
+
+  // Mirrors erl_unicode.c's unicode_characters_to_binary_2(). Encodings other
+  // than latin1, unicode and utf8, invalid ones included, go to the Erlang
+  // function the BEAM traps to.
+  // Start characters_to_binary/2
+  "characters_to_binary/2": (data, encoding) => {
+    const encodingName = Type.isAtom(encoding)
+      ? Type.atomToString(encoding)
+      : null;
+
+    let isLatin1;
+
+    if (encodingName === "latin1") {
+      isLatin1 = true;
+    } else if (encodingName === "unicode" || encodingName === "utf8") {
+      isLatin1 = false;
+    } else {
+      return Erlang_Unicode["characters_to_binary_int/2"](data, encoding);
+    }
+
+    // A list holding exactly one binary is read as that binary, so a rest
+    // inside it isn't wrapped in a list.
+    const subject =
+      Type.isProperList(data) &&
+      Type.listLength(data) === 1 &&
+      Type.isBitstring(Type.listHead(data))
+        ? Type.listHead(data)
+        : data;
+
+    if (!Erlang_Unicode["_utf8_need/1"](subject)) {
+      Interpreter.raiseBifError("badarg", "unicode", "characters_to_binary", [
+        data,
+        encoding,
+      ]);
+    }
+
+    if (
+      !isLatin1 &&
+      Type.isBinary(subject) &&
+      Bitstring.toText(subject) !== false
+    ) {
+      return subject;
+    }
+
+    const {encoded, reason, rest} = Erlang_Unicode["_build_utf8/2"](
+      subject,
+      isLatin1,
+    );
+
+    const binary = Bitstring.fromBytes(encoded);
+
+    return reason === null
+      ? binary
+      : Type.tuple([Type.atom(reason), binary, rest]);
+  },
+  // End characters_to_binary/2
+  // Deps: [:unicode._build_utf8/2, :unicode._utf8_need/1, :unicode.characters_to_binary_int/2]
 
   // Start characters_to_binary/3
   "characters_to_binary/3": (input, inputEncoding, outputEncoding) => {
@@ -491,6 +940,60 @@ const Erlang_Unicode = {
   // End characters_to_list/1
   // Deps: [:unicode._flatten_chardata/1]
 
+  // Mirrors erl_unicode.c's unicode_characters_to_list_2(). Encodings other
+  // than latin1, unicode and utf8, invalid ones included, go to the Erlang
+  // function the BEAM traps to. Unlike characters_to_binary/2, a list holding
+  // exactly one binary stays a list, so a rest inside it is wrapped in one.
+  // Start characters_to_list/2
+  "characters_to_list/2": (data, encoding) => {
+    const encodingName = Type.isAtom(encoding)
+      ? Type.atomToString(encoding)
+      : null;
+
+    let isLatin1;
+
+    if (encodingName === "latin1") {
+      isLatin1 = true;
+    } else if (encodingName === "unicode" || encodingName === "utf8") {
+      isLatin1 = false;
+    } else {
+      return Erlang_Unicode["characters_to_list_int/2"](data, encoding);
+    }
+
+    if (!Erlang_Unicode["_utf8_need/1"](data)) {
+      Interpreter.raiseBifError("badarg", "unicode", "characters_to_list", [
+        data,
+        encoding,
+      ]);
+    }
+
+    const {encoded, reason, rest} = Erlang_Unicode["_build_utf8/2"](
+      data,
+      isLatin1,
+    );
+
+    // The bytes are valid UTF-8, since _build_utf8/2 wrote them.
+    const codePoints = [];
+    let i = 0;
+
+    while (i < encoded.length) {
+      const lead = encoded[i];
+      const length = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+
+      codePoints.push(
+        Type.integer(Bitstring.decodeUtf8CodePoint(encoded, i, length)),
+      );
+
+      i += length;
+    }
+
+    const list = Type.list(codePoints);
+
+    return reason === null ? list : Type.tuple([Type.atom(reason), list, rest]);
+  },
+  // End characters_to_list/2
+  // Deps: [:unicode._build_utf8/2, :unicode._utf8_need/1, :unicode.characters_to_list_int/2]
+
   // Start characters_to_nfc_binary/1
   "characters_to_nfc_binary/1": (data) => {
     // Helpers
@@ -655,10 +1158,11 @@ const Erlang_Unicode = {
       );
     };
 
-    // Converts a single codepoint integer to a UTF-8 encoded binary.
+    // Converts a single codepoint integer to a UTF-8 encoded binary. The BEAM keeps surrogates
+    // here, which a utf8 segment rejects, so this builds the bits without segment validation.
     const convertCodepointToBinary = (codepoint) => {
       const segment = Type.bitstringSegment(codepoint, {type: "utf8"});
-      return Bitstring.fromSegments([segment]);
+      return Bitstring.fromSegmentWithIntegerValue(segment);
     };
 
     // Creates an error tuple: {:error, normalized_so_far, rest}

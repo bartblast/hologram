@@ -2,15 +2,20 @@ defmodule Hologram.Compiler.Bytecode do
   @moduledoc """
   Compiles a module's BEAM bytecode to JavaScript.
 
-  The output is an IIFE that declares the module's constants once, then registers every compiled
-  function with `Interpreter.defineErlangFunction`, local functions with `isExported` false, which
-  leaves them off the module proxy, as compiled code calls them by their JS names. Each
+  The output is an IIFE that declares the module's constants once, registers the module's native
+  record definitions with `Interpreter.defineNativeRecord`, then registers every compiled function
+  with `Interpreter.defineErlangFunction`, local functions with `isExported` false, which leaves
+  them off the module proxy, as compiled code calls them by their JS names. Each
   function takes its arguments as the registers `x0`, `x1`, ... and declares every other register
-  and local it uses at its top. A function without labels, jumps or a catch block is straight
-  code. Any other function runs a labeled loop around a switch on `label`, one case per label,
-  consecutive cases falling through like BEAM code, wrapped in `try` when it has a catch block.
+  and local it uses at its top. Registers hold terms, and also binary match contexts and match
+  positions, which aren't terms and never reach user code. A function without labels, jumps or a
+  catch block is straight code. Any other function runs a labeled loop around a switch on
+  `label`, one case per label, consecutive cases falling through like BEAM code, wrapped in `try`
+  when it has a catch block.
 
-  The layout handles labels and line instructions itself and sends every other instruction to
+  The layout handles labels and line instructions itself, and first turns each tail fun call
+  (call_fun or call_fun2 followed by deallocate and return) into the pseudo-instruction
+  call_fun_last or call_fun2_last, as the BEAM loader does. It sends every other instruction to
   the instruction family that claims its key: the opcode, or `{opcode, name}` for instructions
   like `{:test, :is_list, ...}` or `{:bif, :raise, ...}`, which is looked up first. A family
   module has `instructions/0`, returning the keys it claims, and
@@ -26,14 +31,18 @@ defmodule Hologram.Compiler.Bytecode do
     4. never fall through after a jump or a return,
     5. write the current location (`context.location`) onto the function's frame with
        `Interpreter.setFrameLocation(file, line)` before a call or a raise, since frames are
-       registered without a file or line,
+       registered without a file or line, or with `Interpreter.markTailCall(file, line)` before
+       a tail call the BEAM drops the caller's frame on (a runtime function that checks the
+       call first, like `Interpreter.callFunLast`, hides the frame itself),
     6. never change a term in place: each constant is one JS object shared by every call, so
        neither compiled code nor the runtime functions it calls may mutate a term they get.
        The one exception is `set_tuple_element`, which changes the fresh tuple
-       `erlang:setelement/3` just returned, as the BEAM does.
+       `erlang:setelement/3` just returned, as the BEAM does. A match context isn't a term:
+       compiled code moves its position in place, as the BEAM does.
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions
   alias Hologram.Compiler.Encoder
@@ -44,7 +53,8 @@ defmodule Hologram.Compiler.Bytecode do
     Instructions.Collections,
     Instructions.Binaries,
     Instructions.Exceptions,
-    Instructions.Funs
+    Instructions.Funs,
+    Instructions.Records
   ]
 
   @register_kinds [:x, :y, :fr]
@@ -66,7 +76,13 @@ defmodule Hologram.Compiler.Bytecode do
       |> Enum.filter(&Map.has_key?(module_context.functions, {&1.name, &1.arity}))
       |> Enum.map_reduce(module_context, &compile_function(&1, &2, beam_file.exports, table))
 
-    IO.iodata_to_binary(["(() => {\n", constants_js(context), functions_js, "})();\n"])
+    IO.iodata_to_binary([
+      "(() => {\n",
+      constants_js(context),
+      Enum.map(beam_file.records, &record_js(&1, beam_file.module)),
+      functions_js,
+      "})();\n"
+    ])
   end
 
   defp build_table(families) do
@@ -87,13 +103,13 @@ defmodule Hologram.Compiler.Bytecode do
 
   defp compile_function(function, module_context, exports, table) do
     function_context = Context.for_function(module_context, function)
+    body = fold_fun_tail_calls(function.body)
 
     {body_js, context} =
-      Enum.map_reduce(function.body, function_context, &compile_instruction(&1, &2, table))
+      Enum.map_reduce(body, function_context, &compile_instruction(&1, &2, table))
 
     loop? =
-      context.jumps? or context.catch != nil or
-        Enum.any?(function.body, &match?({:label, _label}, &1))
+      context.jumps? or context.catch != nil or Enum.any?(body, &match?({:label, _label}, &1))
 
     params = Enum.map_join(0..(function.arity - 1)//1, ", ", &"x#{&1}")
     exported? = MapSet.member?(exports, {function.name, function.arity})
@@ -117,6 +133,21 @@ defmodule Hologram.Compiler.Bytecode do
 
     {js, context}
   end
+
+  # erlc gives a fun call no tail form: it always allocates a frame around it, and follows a tail
+  # fun call with deallocate and return. The BEAM loader turns those three into one tail call
+  # (i_call_fun_last), which drops the caller's frame, so they become the pseudo-instruction
+  # call_fun_last or call_fun2_last here. erlc emits the three adjacent, so a label between them
+  # leaves them as they are.
+  defp fold_fun_tail_calls([{:call_fun, arity}, {:deallocate, _n}, :return | rest]),
+    do: [{:call_fun_last, arity} | fold_fun_tail_calls(rest)]
+
+  defp fold_fun_tail_calls([{:call_fun2, tag, arity, fun}, {:deallocate, _n}, :return | rest]),
+    do: [{:call_fun2_last, tag, arity, fun} | fold_fun_tail_calls(rest)]
+
+  defp fold_fun_tail_calls([instruction | rest]), do: [instruction | fold_fun_tail_calls(rest)]
+
+  defp fold_fun_tail_calls([]), do: []
 
   defp compile_instruction({:label, label}, context, _table), do: {"case #{label}:\n", context}
 
@@ -178,6 +209,31 @@ defmodule Hologram.Compiler.Bytecode do
 
     ["const ", constants, ";\n"]
   end
+
+  defp record_js(record, module) do
+    field_names =
+      Enum.map_join(record.fields, ", ", fn {name, _default} -> Constant.encode(name) end)
+
+    defaults = Enum.map_join(record.fields, ", ", fn {_name, default} -> default_js(default) end)
+
+    [
+      "Interpreter.defineNativeRecord(",
+      encode_atom(module),
+      ", ",
+      encode_atom(record.name),
+      ", ",
+      to_string(record.exported?),
+      ", [",
+      field_names,
+      "], [",
+      defaults,
+      "]);\n"
+    ]
+  end
+
+  defp default_js(:none), do: "undefined"
+
+  defp default_js({:default, term}), do: Constant.encode(term)
 
   # Params aren't declared, x0 always is: a call writes it even in a function of arity 0.
   defp declarations_js(context) do

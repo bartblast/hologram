@@ -341,14 +341,15 @@ function newRowOperationHolds(
     return end === null ? false : UNKNOWN;
   }
 
-  const change = afterChanges.get(end.row);
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  const {row: endRow, type: endType} = end;
+  const change = afterChanges.get(endRow);
 
-  const row =
-    end.type === change.type && end.row.id === change.id
-      ? LocalDatabase.getRow(end.type, change.id)
-      : end.row;
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  const isChangedRow = endType === change.type && endRow.id === change.id;
+  const row = isChangedRow ? LocalDatabase.getRow(endType, change.id) : endRow;
 
-  return row === null ? UNKNOWN : grants(end.type, row, operation, actorUserId);
+  return row === null ? UNKNOWN : grants(endType, row, operation, actorUserId);
 }
 
 // The row a chain of to-one relationships leads to, with its type, null at the first reference
@@ -416,7 +417,10 @@ function declaredType(entityType, name) {
   const derived = Model.derivedField(entityType, name);
 
   return (
-    Model.own(Model.entry(entityType).attributes, name) ?? derived?.type ?? null
+    Model.own(Model.entry(entityType).attributes, name) ??
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    derived?.type ??
+    null
   );
 }
 
@@ -425,6 +429,7 @@ function declaredType(entityType, name) {
 function derivedValue(entityType, entity, derived) {
   return Model.widenedTo(
     evaluatedDefinition(entityType, entity, derived.definition),
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     derived.type,
   );
 }
@@ -457,11 +462,13 @@ function entityValue(entityType, entity, name) {
 function enumRanks(entityType, name) {
   const entry = Model.entry(entityType);
   const derived = Model.derivedField(entityType, name);
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  const derivedType = derived?.type;
 
   const values =
     entry.attributes[name] === "enum"
       ? entry.enumValues[name]
-      : derived?.type === "enum"
+      : derivedType === "enum"
         ? derived.values
         : null;
 
@@ -507,6 +514,7 @@ function evaluatedDefinition(entityType, entity, definition) {
     return nameValue(entityType, entity, definition.name);
   }
 
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
   return "value" in definition ? definition.value : UNKNOWN;
 }
 
@@ -569,6 +577,7 @@ function undecidedByChange(rowOrEntity, name) {
 // unboxed.
 function changedRow(change) {
   if (change.builtRow === null) {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     const {entity, type} = change;
     const entry = Model.entry(type);
     const row = referenceRow(type, entity);
@@ -592,9 +601,9 @@ function changedRow(change) {
 // Whether the boxed entity holds a server-only attribute's sentinel - what it arrived with, since
 // no client ever learns the stored value.
 function holdsServerOnlySentinel(entity, name) {
-  const entry = entity.data[Type.encodeMapKey(Type.atom(name))];
+  const value = Type.mapGet(entity, Type.atom(name));
 
-  return entry !== undefined && isServerOnlySentinel(entry[1]);
+  return value !== undefined && isServerOnlySentinel(value);
 }
 
 // The row one to-one relationship's reference names, then the chain after it from there - null for
@@ -609,6 +618,7 @@ function linkedRow(entityType, targetId, relationshipName, laterNames, change) {
     return UNKNOWN;
   }
 
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
   const type = Model.relationships(entityType)[relationshipName].type;
 
   const row =
@@ -620,6 +630,7 @@ function linkedRow(entityType, targetId, relationshipName, laterNames, change) {
 }
 
 function rowUnderChange(type, id, change) {
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
   if (type === change.type && id === change.id) {
     return changedRow(change);
   }
@@ -684,6 +695,7 @@ function nameValue(entityType, entity, name) {
     return end;
   }
 
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
   return fieldValue(end.type, end.row, name.at(-1));
 }
 
@@ -715,7 +727,9 @@ function predicateHolds(
     subject,
     operator,
     operand,
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     enumRanks(end.type, end.name),
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     declaredType(end.type, end.name),
   );
 }
@@ -822,11 +836,14 @@ function changeReachesSet({entityType, hops}, change) {
   let type = entityType;
 
   return hops.some((name) => {
-    type = (
+    const declaration =
       Model.own(Model.relationships(type), name) ??
-      Model.own(Model.inverses(type), name)
-    ).type;
+      Model.own(Model.inverses(type), name);
 
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    type = declaration.type;
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
     return type === change.type;
   });
 }
@@ -1022,10 +1039,9 @@ function storedAsBase(entityType, entity, row) {
 // type, a reference field as the entity id it holds.
 function storedValue(entityType, entity, name) {
   const attributeType = Model.entry(entityType).attributes[name] ?? "id";
-  const key = Type.encodeMapKey(Type.atom(name));
-  const entry = entity.data[key];
+  const value = Type.mapGet(entity, Type.atom(name));
 
-  return entry ? Model.unbox(entry[1], attributeType) : null;
+  return value === undefined ? null : Model.unbox(value, attributeType);
 }
 
 // Whether a chain of relationships read from a row of the given type runs through a derived field
@@ -1038,10 +1054,12 @@ function throughDerivedSet(entityType, names) {
       return true;
     }
 
-    type = (
+    const declaration =
       Model.own(Model.relationships(type), name) ??
-      Model.own(Model.inverses(type), name)
-    ).type;
+      Model.own(Model.inverses(type), name);
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    type = declaration.type;
   }
 
   return false;
@@ -1054,7 +1072,7 @@ function throughDerivedSet(entityType, names) {
 // nothing, it would pass an inequality on the acting user for every row it doesn't own.
 function unboxActorUserId(userOrId) {
   const term = Type.isMap(userOrId)
-    ? (userOrId.data[Type.encodeMapKey(Type.atom("id"))]?.[1] ?? Type.nil())
+    ? (Type.mapGet(userOrId, Type.atom("id")) ?? Type.nil())
     : userOrId;
 
   return Type.isBitstring(term) ? canonicalId(Model.unbox(term, "id")) : null;
@@ -1134,6 +1152,7 @@ function viaHolds(rule, entityType, entity, actorUserId) {
     return UNKNOWN;
   }
 
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
   return grants(end.type, end.row, operation, actorUserId);
 }
 
@@ -1199,13 +1218,13 @@ function grants(entityType, row, operation, actorUserId) {
 // list, in the server's words. For a type with no baked entry only the empty list is refused, since
 // telling an unknown field from a real one takes the entry.
 function askedFields(operation) {
-  if (!Type.isTuple(operation) || operation.data.length !== 2) {
+  if (!Type.isTuple(operation) || Type.tupleSize(operation) !== 2) {
     return null;
   }
 
-  const [name, fields] = operation.data;
+  const [name, fields] = Type.tupleToArray(operation);
 
-  if (!Type.isAtom(name) || name.value !== "update") {
+  if (!Type.isAtom(name) || Type.atomToString(name) !== "update") {
     return null;
   }
 
@@ -1213,7 +1232,7 @@ function askedFields(operation) {
     return [fields];
   }
 
-  return Type.isProperList(fields) ? fields.data : null;
+  return Type.isProperList(fields) ? Type.listToArray(fields) : null;
 }
 
 // Whether some update rule covering each of the given fields holds: a field's own key's rules,
@@ -1243,7 +1262,7 @@ function coversFields(entry, entityType, entity, fields, actorUserId) {
   const wholeRowRules = policyRules(entry, "update");
 
   return fields.every((field) => {
-    const key = `update:${field.value}`;
+    const key = `update:${Type.atomToString(field)}`;
     const rules = policyRules(entry, key).concat(wholeRowRules);
     const held = someHolds(rules, holds);
 
@@ -1474,13 +1493,15 @@ function isFarDate(value, type) {
     return false;
   }
 
-  const year = value.data[Type.encodeMapKey(Type.atom("year"))]?.[1];
+  const yearTerm = Type.mapGet(value, Type.atom("year"));
 
-  if (year === undefined || !Type.isInteger(year)) {
+  if (yearTerm === undefined || !Type.isInteger(yearTerm)) {
     return false;
   }
 
-  if (year.value > MAX_DATE_YEAR || year.value < -MAX_DATE_YEAR) {
+  const year = Type.integerToBigInt(yearTerm);
+
+  if (year > MAX_DATE_YEAR || year < -MAX_DATE_YEAR) {
     return true;
   }
 
@@ -1507,7 +1528,9 @@ function statedValues(entityType, values) {
 
   const invalid = Type.isAtom(validation)
     ? []
-    : Object.values(validation.data[1].data).map(([name]) => name.value);
+    : Type.mapEntries(Type.tupleGet(validation, 1)).map(([name]) =>
+        Type.atomToString(name),
+      );
 
   const {attributes, constraints, serverOnly} = Model.entry(entityType);
   const stated = new Map();
@@ -1657,7 +1680,7 @@ function changeAnswer(
   after,
   actorUserId,
 ) {
-  if (Type.isAtom(operation) && operation.value === "update") {
+  if (Type.isAtom(operation) && Type.atomToString(operation) === "update") {
     const fields = changedFieldNames(entityType, names);
 
     return coversChange(entry, entityType, entity, fields, after, actorUserId);
@@ -1668,7 +1691,7 @@ function changeAnswer(
   if (asked !== null) {
     Model.validateOperation(entityType, operation);
 
-    const fields = asked.map((field) => field.value);
+    const fields = asked.map((field) => Type.atomToString(field));
 
     return coversChange(entry, entityType, entity, fields, after, actorUserId);
   }
@@ -1683,15 +1706,17 @@ function changeAnswer(
 
   Model.validateOperation(entityType, operation);
 
-  if ((entry.formerUpdateNames ?? []).includes(operation.value)) {
+  const operationName = Type.atomToString(operation);
+
+  if ((entry.formerUpdateNames ?? []).includes(operationName)) {
     return false;
   }
 
-  if (!(entry.updateNames ?? []).includes(operation.value)) {
+  if (!(entry.updateNames ?? []).includes(operationName)) {
     Interpreter.raiseMisuseError(changeOperationMessage(operation));
   }
 
-  const rules = policyRules(entry, operation.value);
+  const rules = policyRules(entry, operationName);
 
   return changeRulesAnswer(
     someHolds(rules, (rule) =>
@@ -1701,7 +1726,7 @@ function changeAnswer(
     entry,
     entityType,
     entity,
-    [operation.value],
+    [operationName],
     actorUserId,
   );
 }
@@ -1709,24 +1734,19 @@ function changeAnswer(
 // The struct's fields no longer hold the stored values once it carries recorded changes, and those
 // are what a rule's bare names read.
 function refuseRecordedChanges(entityType, entity) {
-  const metadata = entity.data[Type.encodeMapKey(Type.atom("__meta__"))]?.[1];
+  const metadata = Type.mapGet(entity, Type.atom("__meta__"));
 
   const clean =
     metadata !== undefined &&
     Type.isMap(metadata) &&
     ["attribute_ops", "relationship_ops"].every((name) => {
-      const ops = metadata.data[Type.encodeMapKey(Type.atom(name))]?.[1];
+      const ops = Type.mapGet(metadata, Type.atom(name));
 
-      return (
-        ops !== undefined &&
-        Type.isMap(ops) &&
-        Object.keys(ops.data).length === 0
-      );
+      return ops !== undefined && Type.isMap(ops) && Type.mapSize(ops) === 0;
     });
 
   if (!clean) {
-    const id =
-      entity.data[Type.encodeMapKey(Type.atom("id"))]?.[1] ?? Type.nil();
+    const id = Type.mapGet(entity, Type.atom("id")) ?? Type.nil();
 
     Interpreter.raiseMisuseError(
       `can? with values asks about a row as stored - ${entityType} ${Interpreter.inspect(id)} carries recorded changes, so its fields no longer hold the stored values`,
@@ -1739,9 +1759,9 @@ function refuseRecordedChanges(entityType, entity) {
 function changePairs(values) {
   const listed =
     Type.isProperList(values) && Type.isKeywordList(values)
-      ? values.data.map((pair) => pair.data)
+      ? Array.from(Type.listItems(values), Type.tupleToArray)
       : Type.isMap(values)
-        ? Object.values(values.data)
+        ? Type.mapEntries(values)
         : null;
 
   const pairs = listed && [
@@ -1752,7 +1772,9 @@ function changePairs(values) {
 
   const struct = pairs?.some(
     ([name, value]) =>
-      Type.isAtom(name) && name.value === "__struct__" && Type.isAtom(value),
+      Type.isAtom(name) &&
+      Type.atomToString(name) === "__struct__" &&
+      Type.isAtom(value),
   );
 
   if (pairs === null || struct) {
@@ -1769,7 +1791,9 @@ function changePairs(values) {
 function changeValues(entityType, pairs) {
   validateChangeNames(entityType, pairs);
 
-  return new Map(pairs.map(([name, value]) => [name.value, value]));
+  return new Map(
+    pairs.map(([name, value]) => [Type.atomToString(name), value]),
+  );
 }
 
 // What can? with values answers for a type the build carries no entry for, which holds no line: no,
@@ -1781,7 +1805,7 @@ function refuseChangeWithoutEntry(entityType, operation, pairs) {
     validateChangeNames(entityType, nonAtomPairs);
   }
 
-  if (Type.isAtom(operation) && operation.value === "update") {
+  if (Type.isAtom(operation) && Type.atomToString(operation) === "update") {
     return;
   }
 
@@ -1814,10 +1838,10 @@ function refuseChangeWithoutEntry(entityType, operation, pairs) {
 function isImproperFieldsAsk(operation) {
   return (
     Type.isTuple(operation) &&
-    operation.data.length === 2 &&
-    Type.isAtom(operation.data[0]) &&
-    operation.data[0].value === "update" &&
-    Type.isList(operation.data[1])
+    Type.tupleSize(operation) === 2 &&
+    Type.isAtom(Type.tupleGet(operation, 0)) &&
+    Type.atomToString(Type.tupleGet(operation, 0)) === "update" &&
+    Type.isList(Type.tupleGet(operation, 1))
   );
 }
 
@@ -1837,6 +1861,7 @@ function unheldReferences(entityType, entity, changes) {
 
       return id === null ||
         id === storedValue(entityType, entity, field) ||
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         LocalDatabase.getRow(relationship.type, id) !== null
         ? []
         : [field];
@@ -1853,7 +1878,7 @@ function hasOtherCalendar(value, type) {
     type === "datetime" &&
     datetimeServerMayAccept(value) &&
     !Interpreter.isStrictlyEqual(
-      value.data[Type.encodeMapKey(Type.atom("calendar"))][1],
+      Type.mapGet(value, Type.atom("calendar")),
       Type.alias("Calendar.ISO"),
     )
   );
@@ -1872,7 +1897,7 @@ function hasInexactInstant(value, type) {
     ["year", "std_offset", "utc_offset"].some(
       (name) =>
         !Number.isSafeInteger(
-          Number(value.data[Type.encodeMapKey(Type.atom(name))][1].value),
+          Type.integerToNumber(Type.mapGet(value, Type.atom(name))),
         ),
     )
   );
@@ -1881,9 +1906,22 @@ function hasInexactInstant(value, type) {
 // Whether a validation reason is one both tiers give alike. A format goes through two regex engines,
 // and a bound on a date past what a JavaScript Date holds compares nothing here.
 function isSureRefusal(reason) {
-  const kind = Type.isTuple(reason) ? reason.data[0].value : reason.value;
+  const kind = Type.atomToString(
+    Type.isTuple(reason) ? Type.tupleGet(reason, 0) : reason,
+  );
 
   return !["format", "max", "min"].includes(kind);
+}
+
+// Whether a list of validation reasons holds one both tiers give alike.
+function hasSureRefusal(reasons) {
+  for (const reason of Type.listItems(reasons)) {
+    if (isSureRefusal(reason)) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 // Whether this client can't judge the given value of the attribute as the server does: a date past
@@ -1914,28 +1952,27 @@ function rowAfterChange(entityType, entity, changes) {
 
   const refusals = Type.isAtom(validation)
     ? []
-    : Object.values(validation.data[1].data);
+    : Type.mapEntries(Type.tupleGet(validation, 1));
 
-  const invalid = new Set(refusals.map(([name]) => name.value));
+  const invalid = new Set(refusals.map(([name]) => Type.atomToString(name)));
 
   // A value refused for a reason both tiers judge alike reads as stored on both.
   const surelyInvalid = new Set(
     refusals
-      .filter(([_name, reasons]) => reasons.data.some(isSureRefusal))
-      .map(([name]) => name.value),
+      .filter(([_name, reasons]) => hasSureRefusal(reasons))
+      .map(([name]) => Type.atomToString(name)),
   );
 
   const valid = new Map([...changes].filter(([name]) => !invalid.has(name)));
 
-  const data = {...entity.data};
+  const merged = Type.mapMerge(
+    entity,
+    Type.map([...valid].map(([name, value]) => [Type.atom(name), value])),
+  );
 
-  for (const [name, value] of valid) {
-    const key = Type.atom(name);
-
-    data[Type.encodeMapKey(key)] = [key, value];
-  }
-
-  const boxed = {...entity, data};
+  // Always a new map, even with no valid value or none that changes the entity: afterChanges keys
+  // the change by it, so the stored entity must not be the one marked.
+  const boxed = merged === entity ? Type.cloneMap(entity) : merged;
   const {attributes, serverOnly} = Model.entry(entityType);
 
   const change = {
@@ -1973,19 +2010,19 @@ function rowAfterChange(entityType, entity, changes) {
 // per role, so no rule is keyed by it - and can? asks about one role at a time.
 function operationKey(operation) {
   if (Type.isAtom(operation)) {
-    return operation.value;
+    return Type.atomToString(operation);
   }
 
-  if (Type.isTuple(operation) && operation.data.length === 2) {
-    const [name, role] = operation.data;
+  if (Type.isTuple(operation) && Type.tupleSize(operation) === 2) {
+    const [name, role] = Type.tupleToArray(operation);
 
     if (Type.isAtom(name) && Type.isAtom(role)) {
-      return `${name.value}:${role.value}`;
+      return `${Type.atomToString(name)}:${Type.atomToString(role)}`;
     }
 
     if (
       Type.isAtom(name) &&
-      ["grant_role", "revoke_role"].includes(name.value) &&
+      ["grant_role", "revoke_role"].includes(Type.atomToString(name)) &&
       Type.isList(role)
     ) {
       Interpreter.raiseMisuseError(
@@ -2214,7 +2251,7 @@ const Elixir_Hologram_Auth = {
 
   "can?/3": (userOrId, operation, entity) => {
     const entityType = Interpreter.moduleExName(
-      entity.data[Type.encodeMapKey(Type.atom("__struct__"))][1],
+      Type.mapGet(entity, Type.atom("__struct__")),
     );
 
     const actorUserId = unboxActorUserId(userOrId);
@@ -2272,7 +2309,7 @@ const Elixir_Hologram_Auth = {
   // answer neither the held rows nor a verdict can give comes to.
   "can?/4": (userOrId, operation, entity, values) => {
     const entityType = Interpreter.moduleExName(
-      entity.data[Type.encodeMapKey(Type.atom("__struct__"))][1],
+      Type.mapGet(entity, Type.atom("__struct__")),
     );
 
     refuseRecordedChanges(entityType, entity);
@@ -2436,7 +2473,7 @@ export function trustedWriteMessage(scope, verb) {
 }
 
 function isGlobalScope(entity) {
-  return Type.isAtom(entity) && entity.value === "global";
+  return Type.isAtom(entity) && Type.atomToString(entity) === "global";
 }
 
 // IMPORTANT!
@@ -2449,14 +2486,18 @@ function misplacedOptionsMessage(verb, entity) {
 // The options a grant verb takes on the server. Its one option claims the server's authority, which
 // a client can't, so it raises what trust/1 raises here. No options is the plain verb.
 function refuseTrustClaim(opts, verb) {
-  if (Type.isList(opts) && opts.data.length === 0) {
+  if (Type.isList(opts) && Type.isEmptyList(opts)) {
     return;
   }
 
-  if (Type.isList(opts) && Type.isKeywordList(opts) && opts.data.length === 1) {
-    const [key, value] = opts.data[0].data;
+  if (
+    Type.isList(opts) &&
+    Type.isKeywordList(opts) &&
+    Type.listLength(opts) === 1
+  ) {
+    const [key, value] = Type.tupleToArray(Type.listHead(opts));
 
-    if (key.value === "trust" && Type.isTrue(value)) {
+    if (Type.atomToString(key) === "trust" && Type.isTrue(value)) {
       Interpreter.raiseMisuseError(
         "trust is the server's authority - a client cannot claim it",
       );
@@ -2481,11 +2522,11 @@ function entityReference(entity, verb) {
   }
 
   const entityType = Interpreter.moduleExName(
-    entity.data[Type.encodeMapKey(Type.atom("__struct__"))][1],
+    Type.mapGet(entity, Type.atom("__struct__")),
   );
 
-  const idEntry = entity.data[Type.encodeMapKey(Type.atom("id"))];
-  const entityId = validateId(idEntry ? idEntry[1] : Type.nil(), "entity");
+  const id = Type.mapGet(entity, Type.atom("id")) ?? Type.nil();
+  const entityId = validateId(id, "entity");
 
   return {entityType, entityId};
 }
@@ -2538,14 +2579,12 @@ function roleScopeType(entity) {
     return Interpreter.moduleExName(entity);
   }
 
-  return Interpreter.moduleExName(
-    entity.data[Type.encodeMapKey(Type.atom("__struct__"))][1],
-  );
+  return Interpreter.moduleExName(Type.mapGet(entity, Type.atom("__struct__")));
 }
 
 function validateDeclaredRole(entityType, role) {
   const declared = globalThis.Hologram.sync?.model?.[entityType]?.roles ?? [];
-  const roleName = Type.isAtom(role) ? role.value : null;
+  const roleName = Type.isAtom(role) ? Type.atomToString(role) : null;
 
   if (roleName === null || !declared.includes(roleName)) {
     Interpreter.raiseMisuseError(
@@ -2573,11 +2612,11 @@ function validateId(term, subject) {
 // A map with no id is no user, and is refused as itself, the way the server refuses it - in the same
 // words as long as the two inspect it alike.
 function validateUserId(userOrId) {
-  const entry = Type.isMap(userOrId)
-    ? userOrId.data[Type.encodeMapKey(Type.atom("id"))]
-    : null;
+  const id = Type.isMap(userOrId)
+    ? Type.mapGet(userOrId, Type.atom("id"))
+    : undefined;
 
-  const term = entry ? entry[1] : userOrId;
+  const term = id ?? userOrId;
 
   return validateId(term, "user");
 }

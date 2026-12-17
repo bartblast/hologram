@@ -3,8 +3,11 @@ defmodule Hologram.Runtime.Serializer do
 
   # TODO: consider moving to Hologram.Transport (transport/adapter layer) when splitting up Hologram.Runtime
 
+  require Hologram.NativeRecord
+
   alias Hologram.Compiler.Encoder
   alias Hologram.Entity
+  alias Hologram.NativeRecord
   alias Hologram.Reflection
   alias Hologram.Runtime.Deserializer
 
@@ -165,12 +168,16 @@ defmodule Hologram.Runtime.Serializer do
     end
   end
 
-  defp serialize_identifier(prefix, identifier, segments) do
-    identifier_node = node(identifier)
-    node_str = Atom.to_string(identifier_node)
-    segments_str = Enum.join(segments, ",")
+  # Written as the node, then the fields the external term format writes for the identifier.
+  defp serialize_identifier(prefix, identifier, fields) do
+    node_str =
+      identifier
+      |> node()
+      |> Atom.to_string()
 
-    serialize_string("#{prefix}#{node_str}#{@delimiter}#{segments_str}#{@delimiter}server")
+    fields_str = Enum.join(fields, ",")
+
+    serialize_string("#{prefix}#{node_str}#{@delimiter}#{fields_str}")
   end
 
   # Returns the items' iodata and the list's tag: "l" for a list that ends in [], "il" for an
@@ -281,11 +288,35 @@ defmodule Hologram.Runtime.Serializer do
   end
 
   defp serialize_term(term, _target) when is_pid(term) do
-    serialize_identifier("p", term, Encoder.pid_segments(term))
+    serialize_identifier("p", term, Encoder.pid_fields(term))
   end
 
   defp serialize_term(term, _target) when is_port(term) do
-    serialize_identifier("o", term, Encoder.port_segments(term))
+    serialize_identifier("o", term, Encoder.port_fields(term))
+  end
+
+  if NativeRecord.supported?() do
+    # Pairs keep the declaration order, which is part of a record's identity.
+    defp serialize_term(term, target) when :erlang.is_record(term) do
+      {module, name, exported?, pairs} = NativeRecord.to_parts(term)
+
+      serialized_pairs =
+        Enum.map_intersperse(pairs, ",", fn {field, value} ->
+          ["[", serialize_term(field, target), ",", serialize_term(value, target), "]"]
+        end)
+
+      [
+        ~s'{"t":"nr","m":',
+        serialize_term(module, target),
+        ~s',"n":',
+        serialize_term(name, target),
+        ~s',"e":',
+        serialize_term(exported?, target),
+        ~s',"d":[',
+        serialized_pairs,
+        "]}"
+      ]
+    end
   end
 
   defp serialize_term(term, _target) when is_reference(term) do

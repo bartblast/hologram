@@ -28,6 +28,10 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
   # - unique: non-unique items are removed if 'uniq' option is set to true
   # - mapper: can access variables from comprehension outer scope
   # - mapper: uses Enum.into/2 to insert the comprehension result into a collectable
+  #
+  # The bitstring generator skip tests have no reducer, uniq or into mirrors: Elixir before 1.20.2
+  # stops at a non-matching element there instead of skipping it, so they live only in the
+  # JavaScript tests until CI runs a newer Elixir.
 
   describe "enumerable generator" do
     test "can use variables bound by an earlier generator" do
@@ -89,10 +93,70 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
       assert result == [1, 2, 3]
     end
 
-    test "stops iterating at the first non-matching prefix" do
-      result = for <<1::8, (x::8 <- <<1, 2, 3, 4>>)>>, do: x
+    test "skips an element that doesn't match its pattern" do
+      result = for <<1::8, (y::8 <- <<1, 5, 2, 6, 1, 7>>)>>, do: y
+
+      assert result == [5, 7]
+    end
+
+    test "skips an element by a string literal's byte width" do
+      result = for <<"ab", x::8 <- "abXcdYabZ">>, do: x
+
+      assert result == [?X, ?Z]
+    end
+
+    test "skips a utf8 string literal by its code points" do
+      result = for <<"é"::utf8, (x::8 <- <<"é", 1, ?a, 2, "é", 3>>)>>, do: x
+
+      assert result == [1, 3]
+    end
+
+    test "skips an element by a utf8 segment's code point width" do
+      result = for <<?a::utf8, (x::8 <- <<?a, 1, 0xC3, 0xA9, 2, ?a, 3>>)>>, do: x
+
+      assert result == [1, 3]
+    end
+
+    test "skips a float segment by its default size" do
+      result = for <<1.0::float, (x::8 <- <<2.0::float, 1, 1.0::float, 2>>)>>, do: x
 
       assert result == [2]
+    end
+
+    test "skips an element whose pinned value doesn't match" do
+      a = 1
+
+      result = for <<^a::8, (y::8 <- <<1, 5, 2, 6, 1, 7>>)>>, do: y
+
+      assert result == [5, 7]
+    end
+
+    test "skips by the width of a pinned value its binary segment can't build" do
+      x = wrap_term(<<1::3>>)
+
+      result = for <<^x::binary, (y <- <<1, 2, 3, 4>>)>>, do: y
+
+      assert result == []
+    end
+
+    test "skips an element whose pinned size doesn't fit" do
+      s = 1
+
+      result = for <<x::binary-size(^s), (0 <- <<?a, 0, ?b, 1, ?c, 0>>)>>, do: x
+
+      assert result == ["a", "c"]
+    end
+
+    test "stops when the bits left are too few to skip" do
+      result = for <<1::8, (y::8 <- <<1, 5, 2, 6, 1, 7, 2>>)>>, do: y
+
+      assert result == [5, 7]
+    end
+
+    test "stops at an element that can't be skipped" do
+      result = for <<x::utf8, (0 <- <<?a, 0, ?b, 1, ?c, 0, 0xFF, 0, ?d, 0>>)>>, do: x
+
+      assert result == [?a, ?c]
     end
 
     test "discards leftover bits that don't fill the pattern" do

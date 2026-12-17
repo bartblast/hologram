@@ -42,6 +42,10 @@ defmodule Hologram.ExJsConsistency.Elixir.URITest do
     test "encodes control characters" do
       assert URI.encode("line1\nline2\ttab", &URI.char_unreserved?/1) == "line1%0Aline2%09tab"
     end
+
+    test "encodes a binary that isn't valid UTF-8" do
+      assert URI.encode(<<0xFF, 0x41>>, &URI.char_unreserved?/1) == "%FFA"
+    end
   end
 
   describe "encode/2, with custom predicate" do
@@ -63,6 +67,13 @@ defmodule Hologram.ExJsConsistency.Elixir.URITest do
       string = "Hello World!"
 
       assert URI.encode(string, predicate) == string
+    end
+
+    test "encodes a binary that isn't valid UTF-8" do
+      # Custom predicate that only allows uppercase letters A-Z
+      predicate = fn char -> char >= 65 and char <= 90 end
+
+      assert URI.encode(<<0xFF, 0x41>>, predicate) == "%FFA"
     end
   end
 

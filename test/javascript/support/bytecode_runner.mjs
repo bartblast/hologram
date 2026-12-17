@@ -5,6 +5,7 @@
 // so this one only exports functions.
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -19,7 +20,9 @@ function bytesToHex(bytes) {
 }
 
 // Turns a term into tagged JSON that keeps what the Serializer loses: improper list
-// tails, -0.0 and leftover bits. Pids, ports, refs and funs come as their inspect text.
+// tails, -0.0 and leftover bits. Native records carry their definition besides the
+// values, and their inspect text for OTP releases without native records. Pids, ports,
+// refs and funs come as their inspect text.
 export function encodeTerm(term) {
   switch (Type.typeOf(term)) {
     case "atom":
@@ -65,6 +68,24 @@ export function encodeTerm(term) {
         ]),
       };
 
+    case "native_record": {
+      const fieldNames = Type.nativeRecordFieldNames(term);
+      const values = Type.nativeRecordValues(term);
+
+      return {
+        native_record: {
+          module: encodeTerm(Type.nativeRecordModule(term)),
+          name: encodeTerm(Type.nativeRecordName(term)),
+          isExported: Type.nativeRecordIsExported(term),
+          text: Interpreter.inspect(term),
+          fields: fieldNames.map((fieldName, index) => [
+            encodeTerm(fieldName),
+            encodeTerm(values[index]),
+          ]),
+        },
+      };
+    }
+
     case undefined:
       throw new Error(`not a term: ${String(term)}`);
 
@@ -84,39 +105,24 @@ export class MissingFunction extends Error {
   }
 }
 
-// Creates a module proxy for each [module, isOnBeam] imported module without a module global, so
-// a call to a function the client lacks raises undef rather than ReferenceError. A proxy made for
-// a module the BEAM lacks stays hidden from code:ensure_loaded/1, which gives nofile for it as on
-// the BEAM. Then puts a stub throwing
-// MissingFunction in place of each [module, function, arity] import the module global lacks.
-// Checked with `in`, since reading a missing function from a module proxy raises
-// UndefinedFunctionError. A stub is exported, so apply/3 reaches it too, but function_exported/3
-// reports it as absent, as on a client without the function. Each [module, function, arity,
-// isModuleAvailable] import the BEAM lacks too raises undef, as on the BEAM, also on a plain
-// module object, and stays unexported.
-export function installMissingImportStubs(
-  modules,
-  stubbedImports,
-  absentImports = [],
-) {
+// Puts a stub throwing MissingFunction in place of each [module, function, arity] import the client
+// lacks, making a module proxy when the client lacks the whole module. Checked with `in`, since a
+// missing function read from a module proxy is a function raising undef. A stub is exported, so
+// apply/3 reaches it too, but function_exported/3 reports it as absent, as on a client without the
+// function. A [module, function, arity] import the BEAM lacks too raises undef, as on the BEAM. The
+// runtime does that by itself, except on a plain module object, so only those get a function
+// raising it, which stays unexported.
+export function installMissingImportStubs(stubbedImports, absentImports) {
   // Function/arity keys by module, since a module or function name can hold a colon.
   const stubbedKeys = new Map();
 
-  const modulesOnlyInProxies = new Set();
-
-  for (const [module, isOnBeam] of modules) {
-    const moduleJsName = Interpreter.moduleJsName(module);
-
-    if (!isOnBeam && globalThis[moduleJsName] === undefined) {
-      modulesOnlyInProxies.add(module);
-    }
-
-    Interpreter.maybeInitModuleProxy(module, moduleJsName, "erlang");
-  }
-
   for (const [module, functionName, arity] of stubbedImports) {
     const key = `${functionName}/${arity}`;
-    const moduleGlobal = globalThis[Interpreter.moduleJsName(module)];
+    const moduleJsName = Interpreter.moduleJsName(module);
+
+    Interpreter.maybeInitModuleProxy(module, moduleJsName, "erlang");
+
+    const moduleGlobal = globalThis[moduleJsName];
 
     if (!(key in moduleGlobal)) {
       moduleGlobal[key] = () => {
@@ -124,6 +130,7 @@ export function installMissingImportStubs(
       };
 
       moduleGlobal.__exports__?.add(key);
+
       if (!stubbedKeys.has(module)) {
         stubbedKeys.set(module, new Set());
       }
@@ -132,23 +139,16 @@ export function installMissingImportStubs(
     }
   }
 
-  // A plain module object, unlike a module proxy, has no undef for a key it lacks.
-  for (const [
-    module,
-    functionName,
-    arity,
-    isModuleAvailable,
-  ] of absentImports) {
+  for (const [module, functionName, arity] of absentImports) {
     const key = `${functionName}/${arity}`;
     const moduleGlobal = globalThis[Interpreter.moduleJsName(module)];
 
-    if (!(key in moduleGlobal)) {
-      moduleGlobal[key] = () =>
+    if (moduleGlobal !== undefined && !(key in moduleGlobal)) {
+      moduleGlobal[key] = (...args) =>
         Interpreter.raiseUndefinedFunctionError(
           Type.atom(module),
           functionName,
-          arity,
-          isModuleAvailable,
+          args,
         );
     }
   }
@@ -156,23 +156,6 @@ export function installMissingImportStubs(
   if (stubbedKeys.size > 0) {
     hideStubsFromFunctionExported(stubbedKeys);
   }
-
-  if (modulesOnlyInProxies.size > 0) {
-    hideProxiesFromEnsureLoaded(modulesOnlyInProxies);
-  }
-}
-
-function hideProxiesFromEnsureLoaded(modules) {
-  const code = globalThis[Interpreter.moduleJsName("code")];
-  const ensureLoaded = code["ensure_loaded/1"];
-
-  code["ensure_loaded/1"] = (module) => {
-    if (Type.isAtom(module) && modules.has(Type.atomToString(module))) {
-      return Type.tuple([Type.atom("error"), Type.atom("nofile")]);
-    }
-
-    return ensureLoaded(module);
-  };
 }
 
 function hideStubsFromFunctionExported(stubbedKeys) {
@@ -231,11 +214,34 @@ function boxedErrorResult(error) {
         kind: encodeTerm(error.kind),
         // eslint-disable-next-line hologram/no-term-field-access -- not a term
         value: encodeTerm(error.value),
+        topFrame: encodeTopFrame(error),
       },
     };
   } catch (encodeError) {
     return {crash: `unencodable boxed error: ${crashText(encodeError)}`};
   }
+}
+
+// The frame that raised the error, with its error_info map, or null when the error has none. With
+// stacktraces off, a term raised by erlang:error has a frame that names no function: its module,
+// function and arityOrArgs are all nil here, even when the raise gave args.
+function encodeTopFrame(error) {
+  const topFrame = CallStack.unboxTopFrame(Interpreter.boxStacktrace(error));
+
+  if (topFrame === null) {
+    return null;
+  }
+
+  // A caught error raised again by erlang:raise/3 has no raw frames, only the given trace.
+  const isNamed = error.stacktrace[0]?.function !== null;
+
+  return {
+    module: encodeTerm(topFrame.module),
+    function: encodeTerm(topFrame.function),
+    arityOrArgs: encodeTerm(isNamed ? topFrame.arityOrArgs : Type.nil()),
+    errorInfo:
+      topFrame.errorInfo === null ? null : encodeTerm(topFrame.errorInfo),
+  };
 }
 
 // Formatting a thrown value can throw too, like String() on an object without a prototype, so a
@@ -254,13 +260,11 @@ function crashText(error) {
 // a raised boxed error, a missing function the call reached, or a crash for any other exception,
 // which leaves the later calls running.
 export function runCalls(module, calls) {
-  const moduleJsName = Interpreter.moduleJsName(module);
-
-  // A module with no functions but module_info/0,1 defines no module object, so one is made for
-  // the calls to raise undef on.
-  Interpreter.maybeInitModuleProxy(module, moduleJsName, "erlang");
-
-  const moduleProxy = globalThis[moduleJsName];
+  // A module with no functions but module_info/0,1 defines no module object, so its calls raise
+  // undef like calls to any module the client lacks.
+  const moduleProxy =
+    globalThis[Interpreter.moduleJsName(module)] ??
+    Interpreter.missingModule(module);
 
   for (const [name, args] of calls) {
     console.log(

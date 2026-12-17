@@ -98,15 +98,106 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
       |> click(button("Catch struct throw"))
       |> assert_text(css("#result"), "{:caught, 1}")
     end
+
+    feature "raw undef reason", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Catch undef"))
+      |> assert_text(css("#result"), ":caught_undef")
+    end
+
+    feature "raw badfun reason", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Catch badfun"))
+      |> assert_text(css("#result"), "{:caught_badfun, :not_a_fun}")
+    end
+
+    feature "raw badarity reason", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Catch badarity"))
+      |> assert_text(css("#result"), "{:caught_badarity, [1, 2]}")
+    end
+
+    feature "raw badmap reason", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Catch badmap"))
+      |> assert_text(css("#result"), "{:caught_badmap, :not_a_map}")
+    end
+
+    feature "raw function_clause reason from a ported function", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Catch function_clause"))
+      |> assert_text(css("#result"), ":caught_function_clause")
+    end
+
+    feature "raw function_clause reason from an Elixir function", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Catch Elixir function_clause"))
+      |> assert_text(css("#result"), ":caught_elixir_function_clause")
+    end
+
+    feature "raw function_clause reason from an anonymous function", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Catch anonymous function_clause"))
+      |> assert_text(css("#result"), ":caught_anonymous_function_clause")
+    end
+  end
+
+  describe "function clause errors" do
+    feature "rescue gets the normalized struct", %{session: session} do
+      expected =
+        ~s/{FunctionClauseError, :lists, :sort, 1, "no function clause matching in :lists.sort\/1"}/
+
+      session
+      |> visit(TryPage)
+      |> click(button("Rescue function_clause"))
+      |> assert_text(css("#result"), expected)
+    end
+
+    feature "blame lists the args", %{session: session} do
+      # The page renders the message's runs of spaces as one.
+      expected =
+        {:blamed, build_function_clause_error_msg(":lists.sort/1", [:not_a_list])}
+        |> inspect()
+        |> String.replace(~r/ +/, " ")
+
+      session
+      |> visit(TryPage)
+      |> click(button("Blame function_clause"))
+      |> assert_text(css("#result"), expected)
+    end
+
+    feature "uncaught one from a ported function lists the args and attempted clauses", %{
+      session: session
+    } do
+      assert_client_error session,
+                          FunctionClauseError,
+                          build_function_clause_error_msg(
+                            "String.trim/1",
+                            [:not_a_string],
+                            ["def trim(string) when -is_binary(string)-"]
+                          ),
+                          fn ->
+                            session
+                            |> visit(TryPage)
+                            |> click(button("Raise function_clause"))
+                          end
+    end
   end
 
   describe "__STACKTRACE__" do
     # The line `raise "boom"` sits on in app/pages/control_flow/try_page.ex.
-    @raise_line 306
+    @raise_line 448
 
     # The line `raise "bang"` sits on in app/pages/control_flow/try_page.ex -
     # the raise site reraise has to preserve, not the clause re-raising it.
-    @reraise_line 228
+    @reraise_line 356
 
     feature "holds the frame the error was raised in", %{session: session} do
       expected =

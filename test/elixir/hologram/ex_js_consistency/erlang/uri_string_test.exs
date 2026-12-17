@@ -59,7 +59,7 @@ defmodule Hologram.ExJsConsistency.Erlang.UriStringTest do
     end
 
     test "invalid URI with list input returns error tuple" do
-      assert :uri_string.parse(~c"http://[::1") == {:error, :invalid_uri, ~c":"}
+      assert :uri_string.parse(~c"http://[::1") == invalid_uri_after_scheme("")
     end
 
     test "URI without userinfo" do
@@ -338,19 +338,20 @@ defmodule Hologram.ExJsConsistency.Erlang.UriStringTest do
     end
 
     test "missing closing bracket returns invalid_uri" do
-      assert :uri_string.parse("http://[::1") == {:error, :invalid_uri, ~c":"}
+      assert :uri_string.parse("http://[::1") == invalid_uri_after_scheme("")
     end
 
     test "non-numeric port returns invalid_uri" do
-      assert :uri_string.parse("http://example.com:abc") == {:error, :invalid_uri, ~c":"}
+      assert :uri_string.parse("http://example.com:abc") == invalid_uri_after_scheme(~c"a")
     end
 
     test "port with trailing non-digits returns invalid_uri" do
-      assert :uri_string.parse("http://example.com:8080abc/path") == {:error, :invalid_uri, ~c":"}
+      assert :uri_string.parse("http://example.com:8080abc/path") ==
+               invalid_uri_after_scheme(~c"a")
     end
 
     test "second fragment separator returns invalid_uri" do
-      assert :uri_string.parse("http://h/p#f#x") == {:error, :invalid_uri, ~c":"}
+      assert :uri_string.parse("http://h/p#f#x") == invalid_uri_after_scheme(~c"#")
     end
 
     test "multiple @ symbols in authority (bare //) returns invalid_uri" do
@@ -358,12 +359,61 @@ defmodule Hologram.ExJsConsistency.Erlang.UriStringTest do
     end
 
     test "multiple @ symbols in authority (with scheme) returns invalid_uri" do
-      assert :uri_string.parse("http://a@b@c/path") == {:error, :invalid_uri, ~c":"}
+      assert :uri_string.parse("http://a@b@c/path") == invalid_uri_after_scheme(~c"@")
     end
 
     test "multiple @ symbols in authority with port returns invalid_uri" do
       assert :uri_string.parse("http://user@host@extra:8080/path") ==
-               {:error, :invalid_uri, ~c":"}
+               invalid_uri_after_scheme(~c"@")
+    end
+
+    test "unclosed IPv6 host returns invalid_uri at the first non-IPv6 character" do
+      assert :uri_string.parse("http://[::1/path") == invalid_uri_after_scheme(~c"/")
+    end
+
+    test "hex digits after IPv6 host become part of the host" do
+      assert :uri_string.parse("http://[::1]a:80/p") == %{
+               host: "::1]a",
+               path: "/p",
+               port: 80,
+               scheme: "http"
+             }
+    end
+
+    test "non-hex character after hex digits after IPv6 host returns invalid_uri" do
+      assert :uri_string.parse("http://[::1]ax") == invalid_uri_after_scheme(~c"x")
+    end
+
+    test "character after IPv6 host returns invalid_uri" do
+      assert :uri_string.parse("http://[::1]x/path") == invalid_uri_after_scheme(~c"x")
+    end
+
+    test "@ after IPv6 host after userinfo returns invalid_uri" do
+      assert :uri_string.parse("http://u@[::1]@x") == invalid_uri_after_scheme(~c"@")
+    end
+
+    test "invalid host after userinfo returns invalid_uri" do
+      assert :uri_string.parse("http://u@h:abc") == invalid_uri_after_scheme(~c"@")
+    end
+
+    test "second fragment separator after userinfo returns invalid_uri" do
+      assert :uri_string.parse("http://u@h/p#f#x") == invalid_uri_after_scheme(~c"@")
+    end
+
+    test "non-ASCII character in port returns invalid_uri" do
+      assert :uri_string.parse("http://h:é") == invalid_uri_after_scheme([233])
+    end
+
+    test "port longer than 5 digits returns invalid_uri" do
+      assert :uri_string.parse("//h:123456/p") == {:error, :invalid_uri, "123456"}
+    end
+
+    test "second fragment separator after port longer than 5 digits returns invalid_uri" do
+      assert :uri_string.parse("//h:123456/p#a#b") == {:error, :invalid_uri, ~c"#"}
+    end
+
+    test "port longer than 5 digits with list input returns invalid_uri with binary payload" do
+      assert :uri_string.parse(~c"//h:123456") == {:error, :invalid_uri, "123456"}
     end
 
     test "raises FunctionClauseError if the argument is not a bitstring or list" do
@@ -498,5 +548,19 @@ defmodule Hologram.ExJsConsistency.Erlang.UriStringTest do
       assert {:unicode, :characters_to_binary, [[:a]], location} = wrap_term(top_frame)
       assert location[:error_info] == %{module: :erl_stdlib_errors}
     end
+  end
+
+  # Erlang/OTP 29.1 reports where parsing failed after the scheme (GH-7862),
+  # earlier versions report the ":" that ends the scheme.
+  defp invalid_uri_after_scheme(payload) do
+    otp_version =
+      [:code.root_dir(), "releases", System.otp_release(), "OTP_VERSION"]
+      |> Path.join()
+      |> File.read!()
+      |> String.trim()
+      |> String.split(".")
+      |> Enum.map(&String.to_integer/1)
+
+    {:error, :invalid_uri, if(otp_version >= [29, 1], do: payload, else: ~c":")}
   end
 end

@@ -15,6 +15,7 @@ import {
   buildErlangErrorMsg,
   buildFunctionClauseErrorMsg,
   buildMatchErrorMsg,
+  buildMultiArgumentErrorMsg,
   callsInOrder,
   catchAsync,
   contextFixture,
@@ -2986,6 +2987,110 @@ describe("Erlang_Lists", () => {
       );
     });
 
+    it("returns a matching tuple that comes before an improper tail", () => {
+      const tuple = Type.tuple([Type.integer(1)]);
+
+      const result = keyfind(
+        Type.integer(1),
+        Type.integer(1),
+        Type.improperList([tuple, Type.atom("t")]),
+      );
+
+      assert.deepStrictEqual(result, tuple);
+    });
+
+    it("returns the first matching tuple when more tuples come before an improper tail", () => {
+      const tuple = Type.tuple([Type.integer(1)]);
+
+      const result = keyfind(
+        Type.integer(1),
+        Type.integer(1),
+        Type.improperList([
+          tuple,
+          Type.tuple([Type.integer(2)]),
+          Type.atom("t"),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, tuple);
+    });
+
+    it("raises ArgumentError if no tuple before an improper tail matches", () => {
+      assertBoxedError(
+        () =>
+          keyfind(
+            Type.integer(2),
+            Type.integer(1),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError if only the improper tail is a matching tuple", () => {
+      assertBoxedError(
+        () =>
+          keyfind(
+            Type.integer(1),
+            Type.integer(1),
+            Type.improperList([
+              Type.tuple([Type.integer(2)]),
+              Type.tuple([Type.integer(1)]),
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("accepts the largest small integer index", () => {
+      const result = keyfind(
+        Type.integer(1),
+        Type.integer(2n ** 59n - 1n),
+        Type.list(),
+      );
+
+      assertBoxedFalse(result);
+    });
+
+    it("raises ArgumentError if the second argument (index) is not a small integer", () => {
+      assertBoxedError(
+        () => keyfind(Type.integer(1), Type.integer(2n ** 59n), Type.list()),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError for both an out of range index and an improper list", () => {
+      assertBoxedError(
+        () =>
+          keyfind(
+            Type.integer(1),
+            Type.integer(0),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
+          ),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "out of range"],
+          [3, "not a proper list"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError only for the improper list if the index is not a small integer", () => {
+      assertBoxedError(
+        () =>
+          keyfind(
+            Type.integer(1),
+            Type.integer(2n ** 59n),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -3072,6 +3177,110 @@ describe("Erlang_Lists", () => {
               Type.integer(2),
               Type.integer(3),
             ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("returns true if a matching tuple comes before an improper tail", () => {
+      const tuple = Type.tuple([Type.integer(1)]);
+
+      const result = keymember(
+        Type.integer(1),
+        Type.integer(1),
+        Type.improperList([tuple, Type.atom("t")]),
+      );
+
+      assertBoxedTrue(result);
+    });
+
+    it("returns true if more tuples follow a match before an improper tail", () => {
+      const tuple = Type.tuple([Type.integer(1)]);
+
+      const result = keymember(
+        Type.integer(1),
+        Type.integer(1),
+        Type.improperList([
+          tuple,
+          Type.tuple([Type.integer(2)]),
+          Type.atom("t"),
+        ]),
+      );
+
+      assertBoxedTrue(result);
+    });
+
+    it("raises ArgumentError if no tuple before an improper tail matches", () => {
+      assertBoxedError(
+        () =>
+          keymember(
+            Type.integer(2),
+            Type.integer(1),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError if only the improper tail is a matching tuple", () => {
+      assertBoxedError(
+        () =>
+          keymember(
+            Type.integer(1),
+            Type.integer(1),
+            Type.improperList([
+              Type.tuple([Type.integer(2)]),
+              Type.tuple([Type.integer(1)]),
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("accepts the largest small integer index", () => {
+      const result = keymember(
+        Type.integer(1),
+        Type.integer(2n ** 59n - 1n),
+        Type.list(),
+      );
+
+      assertBoxedFalse(result);
+    });
+
+    it("raises ArgumentError if the second argument (index) is not a small integer", () => {
+      assertBoxedError(
+        () => keymember(Type.integer(1), Type.integer(2n ** 59n), Type.list()),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError for both an out of range index and an improper list", () => {
+      assertBoxedError(
+        () =>
+          keymember(
+            Type.integer(1),
+            Type.integer(0),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
+          ),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "out of range"],
+          [3, "not a proper list"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError only for the improper list if the index is not a small integer", () => {
+      assertBoxedError(
+        () =>
+          keymember(
+            Type.integer(1),
+            Type.integer(2n ** 59n),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
           ),
         "ArgumentError",
         buildArgumentErrorMsg(3, "not a proper list"),
@@ -3313,6 +3522,182 @@ describe("Erlang_Lists", () => {
           atomX,
         ]),
       );
+    });
+  });
+
+  describe("keysearch/3", () => {
+    const keysearch = Erlang_Lists["keysearch/3"];
+
+    it("returns a value tuple wrapping the first tuple that fulfills the given conditions", () => {
+      const tuple = Type.tuple([Type.integer(1), Type.integer(2)]);
+
+      const result = keysearch(
+        Type.integer(1),
+        Type.integer(1),
+        Type.list([
+          Type.atom("a"),
+          Type.tuple([Type.integer(2)]),
+          tuple,
+          Type.tuple([Type.integer(1), Type.integer(3)]),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Type.tuple([Type.atom("value"), tuple]));
+    });
+
+    it("matches the key at the given index", () => {
+      const tuple = Type.tuple([Type.integer(0), Type.integer(1)]);
+
+      const result = keysearch(
+        Type.integer(1),
+        Type.integer(2),
+        Type.list([Type.tuple([Type.integer(1)]), tuple]),
+      );
+
+      assert.deepStrictEqual(result, Type.tuple([Type.atom("value"), tuple]));
+    });
+
+    it("compares keys with ==", () => {
+      const tuple = Type.tuple([Type.integer(1)]);
+
+      const result = keysearch(
+        Type.float(1.0),
+        Type.integer(1),
+        Type.list([tuple]),
+      );
+
+      assert.deepStrictEqual(result, Type.tuple([Type.atom("value"), tuple]));
+    });
+
+    it("returns false if there is no tuple that fulfills the given conditions", () => {
+      const result = keysearch(
+        Type.integer(7),
+        Type.integer(3),
+        Type.list([Type.atom("abc"), Type.tuple([Type.integer(7)])]),
+      );
+
+      assertBoxedFalse(result);
+    });
+
+    it("returns a value tuple if a matching tuple comes before an improper tail", () => {
+      const tuple = Type.tuple([Type.integer(1)]);
+
+      const result = keysearch(
+        Type.integer(1),
+        Type.integer(1),
+        Type.improperList([tuple, Type.atom("t")]),
+      );
+
+      assert.deepStrictEqual(result, Type.tuple([Type.atom("value"), tuple]));
+    });
+
+    it("raises ArgumentError if no tuple before an improper tail matches", () => {
+      assertBoxedError(
+        () =>
+          keysearch(
+            Type.integer(2),
+            Type.integer(1),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument (index) is not an integer", () => {
+      assertBoxedError(
+        () => keysearch(Type.integer(1), Type.atom("a"), Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument (index) is a float", () => {
+      assertBoxedError(
+        () => keysearch(Type.integer(1), Type.float(1.0), Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument (index) is 0", () => {
+      assertBoxedError(
+        () => keysearch(Type.integer(1), Type.integer(0), Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument (index) is negative", () => {
+      assertBoxedError(
+        () => keysearch(Type.integer(1), Type.integer(-1), Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument (index) is not a small integer", () => {
+      assertBoxedError(
+        () => keysearch(Type.integer(1), Type.integer(2n ** 59n), Type.list()),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError for both an out of range index and an improper list", () => {
+      assertBoxedError(
+        () =>
+          keysearch(
+            Type.integer(1),
+            Type.integer(0),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
+          ),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "out of range"],
+          [3, "not a proper list"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError only for the improper list if the index is not a small integer", () => {
+      assertBoxedError(
+        () =>
+          keysearch(
+            Type.integer(1),
+            Type.integer(2n ** 59n),
+            Type.improperList([Type.tuple([Type.integer(1)]), Type.atom("t")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError if the third argument (tuples) is not a list", () => {
+      assertBoxedError(
+        () => keysearch(Type.integer(1), Type.integer(1), Type.atom("x")),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a list"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        keysearch(atomAbc, Type.atom("xyz"), emptyList);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        errorFrame(
+          "lists",
+          "keysearch",
+          Type.list([atomAbc, Type.atom("xyz"), emptyList]),
+          stdlibErrorInfo(),
+        ),
+      ]);
     });
   });
 
@@ -5423,6 +5808,24 @@ describe("Erlang_Lists", () => {
         const expected = Type.improperList([integer2, integer1, integer5]);
         assert.deepStrictEqual(reverse(list12, integer5), expected);
       });
+    });
+
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("shares a proper 2nd arg as the tail of the result", () => {
+      assert.strictEqual(Type.listDrop(reverse(list12, list34), 2), list34);
+    });
+
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("shares an improper 2nd arg as the tail of the result", () => {
+      assert.strictEqual(
+        Type.listDrop(reverse(list12, improperList34), 2),
+        improperList34,
+      );
+    });
+
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("returns the 2nd arg itself when the 1st arg is empty", () => {
+      assert.strictEqual(reverse(emptyList, list34), list34);
     });
 
     it("1st arg is an improper list", () => {

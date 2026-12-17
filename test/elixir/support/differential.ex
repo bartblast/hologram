@@ -25,8 +25,8 @@ defmodule Hologram.Test.Differential do
   # Stands in for a pid, port, ref or fun on both sides, whose text isn't compared.
   @opaque_marker __MODULE__.Opaque
 
-  # Wraps a raised reason shaped like the function_clause and undef forms derived from a stacktrace
-  # or an exception struct, so the two never compare equal.
+  # Wraps a raised reason shaped like the function_clause and undef forms derived from a stacktrace,
+  # so the two never compare equal.
   @literal_marker __MODULE__.Literal
 
   @opaque_types [:anonymous_function, :pid, :port, :reference]
@@ -34,7 +34,10 @@ defmodule Hologram.Test.Differential do
   @type comparison ::
           :same
           | {:skipped, {:missing, mfa}}
-          | {:different, BytecodeRunner.js_result(), BytecodeRunner.js_result()}
+          | {:different, compared_result, compared_result}
+
+  # A result without its stacktrace. The last element of a strict error is its error_info.
+  @type compared_result :: BytecodeRunner.js_result() | {:error, atom, term, map | nil}
 
   @type skip_reason ::
           :c_function
@@ -45,7 +48,7 @@ defmodule Hologram.Test.Differential do
 
   @type call_outcome :: :beam_limit | :different | {:missing, mfa}
 
-  @type difference :: {{atom, [term]}, BytecodeRunner.js_result(), BytecodeRunner.js_result()}
+  @type difference :: {{atom, [term]}, compared_result, compared_result}
 
   @type run :: %{
           module: module,
@@ -58,31 +61,35 @@ defmodule Hologram.Test.Differential do
         }
 
   @doc """
-  Compares a `BytecodeRunner.run_beam_with_stacktrace/2` result with a `BytecodeRunner.run_js/4`
-  result of the same call.
+  Compares a `BytecodeRunner.run_beam_with_stacktrace/3` result with a
+  `BytecodeRunner.run_js_with_stacktrace/4` result of the same call.
 
   Values are the same when equal with `===`, where a pid, port, ref or fun on the BEAM matches a
   `{:js_term, type, _text}` of the same type on JS. Errors are the same when their kinds and
-  Erlang reasons are: the exception structs the JS runtime raises in place of a reason are mapped
+  Erlang reasons are: an exception struct the JS runtime raises in place of a reason is mapped
   back to it, and a function_clause error compares the module, function and args of the function
-  that raised it, or its arity when JS has no args. An undef error compares the module, function
-  and arity of the function it names, when both sides name one, and a raised term shaped like
-  either form never matches it. Messages aren't compared. A call that reached a function missing
-  on the client is skipped, since the function isn't ported yet, unless the BEAM raised undef for
-  that function too: what the BEAM has decides the expected result, so a function neither side
-  can call compares as undef. A JS crash is always different.
+  that raised it, or its arity when a side has no args. An undef error compares the module,
+  function and arity of the function it names, when both sides name one, and a raised term shaped
+  like either form never matches it. Messages aren't compared. A call that reached a function
+  missing on the client is skipped, since the function isn't ported yet, unless the BEAM raised
+  undef for that function too: what the BEAM has decides the expected result, so a function
+  neither side can call compares as undef. A JS crash is always different.
 
   A different result holds both sides in their compared form, without the stacktrace.
 
   ## Options
 
-    * `:bare_function_clause` - whether a function_clause error on JS that names no function, as
-      hand-written runtime functions raise it, matches any BEAM function_clause error (default:
-      `true`). Pass `false` when every function that can raise it is compiled, since compiled code
-      names the function.
+    * `:strict` - whether errors must match the way compiled code raises them (default: `false`):
+      with the same error_info map in the top stacktrace frame, which the compared form then
+      holds too, with the reason itself rather than an exception struct on JS, and with the
+      raising function named by a function_clause error on JS. Hand-written runtime functions
+      can fall short of each
   """
-  @spec compare(BytecodeRunner.result_with_stacktrace(), BytecodeRunner.js_result(), keyword) ::
-          comparison
+  @spec compare(
+          BytecodeRunner.result_with_stacktrace(),
+          BytecodeRunner.js_result_with_stacktrace(),
+          keyword
+        ) :: comparison
   def compare(beam_result, js_result, opts \\ [])
 
   # A function the BEAM couldn't call either, like one in a BEAM file that fails to load, is
@@ -93,78 +100,64 @@ defmodule Hologram.Test.Differential do
         opts
       )
       when (is_list(args) and length(args) == arity) or args == arity do
-    js_result =
-      {:error, :error, %UndefinedFunctionError{module: module, function: name, arity: arity}}
-
-    compare(beam_result, js_result, opts)
+    compare(beam_result, {:error, :error, :undef, [{module, name, arity, []}]}, opts)
   end
 
   def compare(_beam_result, {:missing, mfa}, _opts), do: {:skipped, {:missing, mfa}}
 
   def compare(beam_result, js_result, opts) do
-    beam = beam_form(beam_result)
-    js = js_form(js_result)
-    bare_function_clause? = Keyword.get(opts, :bare_function_clause, true)
+    strict? = Keyword.get(opts, :strict, false)
+    beam = form(beam_result)
+    js = if strict?, do: form(js_result), else: js_form(js_result)
+    beam_info = error_info(beam_result)
+    js_info = error_info(js_result)
 
-    if same?(beam, js, bare_function_clause?),
-      do: :same,
-      else: {:different, beam, js}
+    cond do
+      not strict? and same?(beam, js) ->
+        :same
+
+      not strict? ->
+        {:different, beam, js}
+
+      same?(beam, js) and not bare_function_clause?(js) and beam_info === js_info ->
+        :same
+
+      true ->
+        {:different, with_error_info(beam, beam_info), with_error_info(js, js_info)}
+    end
   end
 
-  defp beam_form({:ok, value}), do: {:ok, value}
+  # A JS frame that names no function has nil in place of the args, which leaves the reason bare.
+  defp form({:error, kind, reason, [{_module, _function, nil, _location} | _frames]}),
+    do: {:error, kind, literal(reason)}
 
-  defp beam_form(
-         {:error, :error, :function_clause, [{module, function, args, _location} | _frames]}
-       ) do
-    {:error, :error, {:function_clause, module, function, args}}
-  end
+  defp form({:error, :error, :function_clause, [{module, function, args, _location} | _frames]}),
+    do: {:error, :error, {:function_clause, module, function, args}}
 
-  defp beam_form({:error, :error, :undef, [{module, function, args, _location} | _frames]}),
+  defp form({:error, :error, :undef, [{module, function, args, _location} | _frames]}),
     do: {:error, :error, {:undef, module, function, arity(args)}}
 
-  defp beam_form({:error, kind, reason, _stacktrace}), do: {:error, kind, literal(reason)}
+  defp form({:error, kind, reason, _stacktrace}), do: {:error, kind, literal(reason)}
 
-  defp js_form({:error, :error, value}), do: {:error, :error, reason(value)}
+  defp form(result), do: result
 
-  defp js_form({:error, kind, value}), do: {:error, kind, literal(value)}
+  defp js_form({:error, :error, %{__struct__: _module} = value, _stacktrace}),
+    do: {:error, :error, struct_reason(value)}
 
-  defp js_form(result), do: result
+  defp js_form(result), do: form(result)
 
   # The structs built by the raise helpers of interpreter.mjs, mapped back to the BEAM's reasons.
-  # A FunctionClauseError from raiseFunctionClauseErrorMsg has only a message, no function.
-  defp reason(%{__struct__: FunctionClauseError} = error) when not is_map_key(error, :module),
-    do: :function_clause
+  defp struct_reason(%MatchError{term: term}), do: {:badmatch, term}
 
-  defp reason(%FunctionClauseError{module: module, function: function, args: nil, arity: arity}),
-    do: {:function_clause, module, function, arity}
+  defp struct_reason(%CaseClauseError{term: term}), do: {:case_clause, term}
 
-  defp reason(%FunctionClauseError{module: module, function: function, args: args}),
-    do: {:function_clause, module, function, args}
+  defp struct_reason(%TryClauseError{term: term}), do: {:try_clause, term}
 
-  # The atom nil is a valid module or function name, so only an arity tells a named function apart.
-  defp reason(%UndefinedFunctionError{module: module, function: function, arity: arity})
-       when is_atom(module) and is_atom(function) and is_integer(arity),
-       do: {:undef, module, function, arity}
+  defp struct_reason(%WithClauseError{term: term}), do: {:with_clause, term}
 
-  defp reason(%UndefinedFunctionError{}), do: :undef
+  defp struct_reason(%ArgumentError{}), do: :badarg
 
-  defp reason(%MatchError{term: term}), do: {:badmatch, term}
-
-  defp reason(%CaseClauseError{term: term}), do: {:case_clause, term}
-
-  defp reason(%TryClauseError{term: term}), do: {:try_clause, term}
-
-  defp reason(%WithClauseError{term: term}), do: {:with_clause, term}
-
-  defp reason(%BadMapError{term: term}), do: {:badmap, term}
-
-  defp reason(%BadFunctionError{term: term}), do: {:badfun, term}
-
-  defp reason(%BadArityError{function: function, args: args}), do: {:badarity, {function, args}}
-
-  defp reason(%ArgumentError{}), do: :badarg
-
-  defp reason(value), do: literal(value)
+  defp struct_reason(value), do: value
 
   defp literal({tag, _module, _function, _args_or_arity} = reason)
        when tag in [:function_clause, :undef],
@@ -172,19 +165,28 @@ defmodule Hologram.Test.Differential do
 
   defp literal(reason), do: reason
 
+  defp error_info({:error, _kind, _reason, [{_module, _function, _args, location} | _frames]}),
+    do: Keyword.get(location, :error_info)
+
+  defp error_info(_result), do: nil
+
+  defp with_error_info({:error, kind, reason}, error_info), do: {:error, kind, reason, error_info}
+
+  defp with_error_info(result, _error_info), do: result
+
+  defp bare_function_clause?(js), do: js == {:error, :error, :function_clause}
+
   # A bare function_clause on JS, raised as a term, names no function to compare.
   defp same?(
          {:error, :error, {:function_clause, _module, _function, _args}},
-         {:error, :error, :function_clause},
-         bare_function_clause?
+         {:error, :error, :function_clause}
        ),
-       do: bare_function_clause?
+       do: true
 
-  # The BEAM frame or the JS error can carry the arity alone, in place of the args.
+  # The BEAM or the JS frame can carry the arity alone, in place of the args.
   defp same?(
          {:error, :error, {:function_clause, module, function, beam_args}},
-         {:error, :error, {:function_clause, module, function, js_args}},
-         _bare_function_clause?
+         {:error, :error, {:function_clause, module, function, js_args}}
        )
        when is_integer(beam_args) or is_integer(js_args),
        do: arity(beam_args) == arity(js_args)
@@ -192,19 +194,17 @@ defmodule Hologram.Test.Differential do
   # An undef error compares the function it names when both sides name one.
   defp same?(
          {:error, :error, {:undef, _module, _function, _arity}},
-         {:error, :error, :undef},
-         _bare_function_clause?
+         {:error, :error, :undef}
        ),
        do: true
 
   defp same?(
          {:error, :error, :undef},
-         {:error, :error, {:undef, _module, _function, _arity}},
-         _bare_function_clause?
+         {:error, :error, {:undef, _module, _function, _arity}}
        ),
        do: true
 
-  defp same?(beam, js, _bare_function_clause?), do: beam_opaque(beam) === js_opaque(js)
+  defp same?(beam, js), do: beam_opaque(beam) === js_opaque(js)
 
   defp arity(args) when is_list(args), do: length(args)
 
@@ -488,7 +488,7 @@ defmodule Hologram.Test.Differential do
     # The args are terms the BEAM gets too, so a {:js, expression} tuple among them is a plain
     # tuple, not JS.
     do:
-      BytecodeRunner.run_js(
+      BytecodeRunner.run_js_with_stacktrace(
         beam_file,
         calls,
         tmp_dir,

@@ -426,6 +426,190 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("binary part: position inside the binary", () => {
+      const stacktrace = binaryStacktrace(
+        "part",
+        Type.list([
+          Type.bitstring("abcde"),
+          Type.tuple([Type.integer(4), Type.integer(2)]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("out of range")]]),
+      );
+    });
+
+    it("binary part: negative position", () => {
+      const stacktrace = binaryStacktrace(
+        "part",
+        Type.list([
+          Type.bitstring("abcde"),
+          Type.tuple([Type.integer(-1), Type.integer(2)]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("out of range")]]),
+      );
+    });
+
+    it("binary part: not a 2-tuple", () => {
+      const stacktrace = binaryStacktrace(
+        "part",
+        Type.list([
+          Type.bitstring("abcde"),
+          Type.tuple([Type.integer(1), Type.integer(2), Type.integer(3)]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("not a valid {Pos,Length} tuple")],
+        ]),
+      );
+    });
+
+    it("binary part: non-integer position", () => {
+      const stacktrace = binaryStacktrace(
+        "part",
+        Type.list([
+          Type.bitstring("abcde"),
+          Type.tuple([Type.atom("a"), Type.integer(1)]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("not a valid {Pos,Length} tuple")],
+        ]),
+      );
+    });
+
+    it("binary part: non-integer length", () => {
+      const stacktrace = binaryStacktrace(
+        "part",
+        Type.list([
+          Type.bitstring("abcde"),
+          Type.tuple([Type.integer(1), Type.atom("a")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("not a valid {Pos,Length} tuple")],
+        ]),
+      );
+    });
+
+    it("binary part: bitstring subject", () => {
+      const stacktrace = binaryStacktrace(
+        "part",
+        Type.list([
+          Type.bitstring([0, 0, 1]),
+          Type.tuple([Type.integer(0), Type.integer(0)]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("is a bitstring (expected a binary)"),
+          ],
+        ]),
+      );
+    });
+
+    it("binary part: not a binary", () => {
+      const stacktrace = binaryStacktrace(
+        "part",
+        Type.list([
+          Type.atom("a"),
+          Type.tuple([Type.integer(0), Type.integer(0)]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("binary part: not a binary with position past the end", () => {
+      const stacktrace = binaryStacktrace(
+        "part",
+        Type.list([
+          Type.atom("a"),
+          Type.tuple([Type.integer(6), Type.integer(0)]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("binary part: not a binary with negative position", () => {
+      const stacktrace = binaryStacktrace(
+        "part",
+        Type.list([
+          Type.atom("a"),
+          Type.tuple([Type.integer(-1), Type.integer(0)]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a binary")],
+          [Type.integer(2), Type.bitstring("out of range")],
+        ]),
+      );
+    });
+
+    it("binary part: not a binary and not a tuple", () => {
+      const stacktrace = binaryStacktrace(
+        "part",
+        Type.list([Type.atom("a"), Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a binary")],
+          [Type.integer(2), Type.bitstring("not a valid {Pos,Length} tuple")],
+        ]),
+      );
+    });
+
     it("binary replace/3: bad replacement", () => {
       const stacktrace = binaryStacktrace(
         "replace",
@@ -1214,6 +1398,70 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       assert.deepStrictEqual(
         result,
         Type.map([[Type.integer(1), Type.bitstring("not a number")]]),
+      );
+    });
+
+    it("math fmod: zero divisor is outside the domain", () => {
+      for (const divisor of [
+        Type.integer(0),
+        Type.float(0.0),
+        Type.float(-0.0),
+      ]) {
+        const stacktrace = mathStacktrace(
+          "fmod",
+          Type.list([Type.integer(5), divisor]),
+        );
+
+        const result = format_error(Type.atom("badarg"), stacktrace);
+
+        assert.deepStrictEqual(
+          result,
+          Type.map([
+            [
+              Type.integer(2),
+              Type.bitstring("is outside the domain for this function"),
+            ],
+          ]),
+        );
+      }
+    });
+
+    it("math fmod: nonzero divisor gives no fragments", () => {
+      const stacktrace = mathStacktrace(
+        "fmod",
+        Type.list([Type.integer(5), Type.float(2.0)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("math fmod: first argument not a number", () => {
+      const stacktrace = mathStacktrace(
+        "fmod",
+        Type.list([Type.atom("a"), Type.integer(0)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a number")]]),
+      );
+    });
+
+    it("math fmod: second argument not a number", () => {
+      const stacktrace = mathStacktrace(
+        "fmod",
+        Type.list([Type.integer(5), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a number")]]),
       );
     });
 

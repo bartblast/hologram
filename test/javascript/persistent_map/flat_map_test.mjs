@@ -1,6 +1,10 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {
+  assert,
+  defineRuntimeGlobals,
+  freshAtomName,
+} from "../support/helpers.mjs";
 
 import AtomOrder from "../../../assets/js/persistent_map/atom_order.mjs";
 import FlatMap from "../../../assets/js/persistent_map/flat_map.mjs";
@@ -52,10 +56,6 @@ function shuffledMap() {
 }
 
 describe("FlatMap", () => {
-  beforeEach(() => {
-    AtomOrder.reset();
-  });
-
   describe("delete()", () => {
     it("removes a key from the start, middle and end, keeping sorted order", () => {
       const map = fromIntegers(5);
@@ -136,21 +136,25 @@ describe("FlatMap", () => {
     });
 
     it("gives top-level atom keys in AtomOrder order", () => {
+      const a = freshAtomName("a");
+      const b = freshAtomName("b");
+      const c = freshAtomName("c");
+
       // Numbers the atoms in an order other than by name or by put.
-      for (const name of ["c", "a", "b"]) {
+      for (const name of [c, a, b]) {
         AtomOrder.number(name);
       }
 
       let map = FlatMap.EMPTY;
 
-      for (const name of ["a", "b", "c"]) {
+      for (const name of [a, b, c]) {
         map = FlatMap.put(map, atom(name), atom(name));
       }
 
       assert.deepStrictEqual(FlatMap.entries(map), [
-        [atom("c"), atom("c")],
-        [atom("a"), atom("a")],
-        [atom("b"), atom("b")],
+        [atom(c), atom(c)],
+        [atom(a), atom(a)],
+        [atom(b), atom(b)],
       ]);
     });
   });
@@ -165,7 +169,7 @@ describe("FlatMap", () => {
         [list([integer(1), integer(2)]), integer(5)],
         [tuple([atom("ok"), integer(1)]), integer(6)],
         [Type.map([[atom("x"), integer(1)]]), integer(7)],
-        [Type.pid("my_node", [0, 11, 222], "server"), integer(8)],
+        [Type.pid("my_node", [0, 11, 222]), integer(8)],
       ];
 
       let map = FlatMap.EMPTY;
@@ -315,9 +319,14 @@ describe("FlatMap", () => {
       assert.strictEqual(FlatMap.put(map, integer(1), value), map);
     });
 
+    // Equal integers are the same JS value, so the value is a tuple, which can be a separate object.
     it("returns a new map when putting an equal but separate value", () => {
-      const oldMap = fromIntegers(3);
-      const value = integer(10);
+      const oldMap = FlatMap.put(
+        fromIntegers(3),
+        integer(1),
+        tuple([atom("a")]),
+      );
+      const value = tuple([atom("a")]);
 
       const newMap = FlatMap.put(oldMap, integer(1), value);
 

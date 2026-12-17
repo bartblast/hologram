@@ -15,9 +15,11 @@ import {
   buildBadFunctionErrorMsg,
   buildBadMapErrorMsg,
   buildKeyErrorMsg,
+  buildMultiArgumentErrorMsg,
   buildUndefinedFunctionErrorMsg,
   contextFixture,
   defineRuntimeGlobals,
+  nativeRecordFixture,
   syncFunFixture,
 } from "../support/helpers.mjs";
 
@@ -80,12 +82,14 @@ const mapB1 = Type.map([[atomB, integer1]]);
 
 const mapWithFloatKey = Type.map([[float1, atomX]]);
 const mapWithIntegerKey = Type.map([[integer1, atomX]]);
+const mapWithNegativeZeroKey = Type.map([[Type.float(-0.0), integer1]]);
+const mapWithPositiveZeroKey = Type.map([[Type.float(0.0), integer1]]);
 
 const nestedListWithFloat = Type.list([listWithFloat]);
 const nestedListWithInteger = Type.list([listWithInteger]);
 
-const pid1 = Type.pid("my_node@my_host", [0, 11, 111]);
-const pid2 = Type.pid("my_node@my_host", [0, 11, 112]);
+const pid1 = Type.pid("my_node@my_host", [11, 111, 0]);
+const pid2 = Type.pid("my_node@my_host", [11, 112, 0]);
 const tuple2 = Type.tuple([Type.integer(1), Type.integer(2)]);
 const tuple3 = Type.tuple([Type.integer(1), Type.integer(2), Type.integer(3)]);
 const tupleWithFloat = Type.tuple([float1]);
@@ -97,12 +101,55 @@ const tupleWithInteger = Type.tuple([integer1]);
 function buildCallerFrame() {
   return {
     module: "MyModule",
+    moduleIsAtom: false,
     function: "my_fun",
     arityOrArgs: 2,
     file: "lib/my_module.ex",
     line: 11,
     errorInfo: null,
   };
+}
+
+// A frame of the caller of a port, hidden as a tail call to it hides it.
+function buildFrame(module, functionName, hidden = false) {
+  return {
+    module,
+    function: functionName,
+    arityOrArgs: 1,
+    file: null,
+    line: null,
+    errorInfo: null,
+    hidden,
+  };
+}
+
+// The port wrapped the way a bundle registers it, so it pushes a frame of its
+// own while frame tracking is on.
+function wrapPort(functionName, arity) {
+  return Interpreter.defineErlangFunction(
+    "erlang",
+    functionName,
+    arity,
+    Erlang[`${functionName}/${arity}`],
+    false,
+  );
+}
+
+// Runs the function from an empty call stack with frame tracking on, and
+// returns what it raised.
+function raiseWithFrames(fun) {
+  globalThis.Hologram.config.stacktraces = true;
+
+  try {
+    fun();
+  } catch (error) {
+    return error;
+  } finally {
+    globalThis.Hologram.config.stacktraces = false;
+    CallStack.reset();
+  }
+
+  assert.fail("nothing was raised");
 }
 
 // IMPORTANT!
@@ -140,6 +187,22 @@ describe("Erlang", () => {
       assert.deepStrictEqual(testedFun(integer2, integer3), integer6);
     });
 
+    it("integer * integer crossing 2^53", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(94906267), Type.integer(94906267)),
+        Type.integer(94906267n * 94906267n),
+      );
+    });
+
+    it("converts an integer of 2^64 or more the way the BEAM does", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.deepStrictEqual(
+        testedFun(n, Type.float(1.0)),
+        Type.float(1.3292279957849162e36),
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not a number", () => {
       assertBoxedError(
         () => testedFun(atomA, integer1),
@@ -153,6 +216,34 @@ describe("Erlang", () => {
         () => testedFun(integer1, atomA),
         "ArithmeticError",
         "bad argument in arithmetic expression: 1 * :a",
+      );
+    });
+
+    it("raises ArithmeticError if the float result overflows", () => {
+      assertBoxedError(
+        () => testedFun(Type.float(1.0e308), Type.float(10.0)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression: 1.0e308 * 10.0",
+      );
+    });
+
+    it("raises ArithmeticError if the integer operand is too big for a float", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(big, Type.float(1.0)),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: ${Type.integerToBigInt(big)} * 1.0`,
+      );
+    });
+
+    it("raises ArithmeticError if the integer operand is too big for a float and the other is 0.0", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(big, Type.float(0.0)),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: ${Type.integerToBigInt(big)} * 0.0`,
       );
     });
 
@@ -240,6 +331,31 @@ describe("Erlang", () => {
       assert.deepStrictEqual(testedFun(integer1, integer2), integer3);
     });
 
+    it("integer + integer crossing 2^53", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(2 ** 53 - 1), integer1),
+        Type.integer(2n ** 53n),
+      );
+    });
+
+    it("converts an integer of 2^64 or more the way the BEAM does (integer on the left)", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.deepStrictEqual(
+        testedFun(n, Type.float(0.0)),
+        Type.float(1.3292279957849162e36),
+      );
+    });
+
+    it("converts an integer of 2^64 or more the way the BEAM does (integer on the right)", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.deepStrictEqual(
+        testedFun(Type.float(0.0), n),
+        Type.float(1.3292279957849162e36),
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not a number", () => {
       assertBoxedError(
         () => testedFun(atomA, integer1),
@@ -253,6 +369,24 @@ describe("Erlang", () => {
         () => testedFun(integer1, atomA),
         "ArithmeticError",
         "bad argument in arithmetic expression: 1 + :a",
+      );
+    });
+
+    it("raises ArithmeticError if the float result overflows", () => {
+      assertBoxedError(
+        () => testedFun(Type.float(1.0e308), Type.float(1.0e308)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression: 1.0e308 + 1.0e308",
+      );
+    });
+
+    it("raises ArithmeticError if the integer operand is too big for a float", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(big, Type.float(0.0)),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: ${Type.integerToBigInt(big)} + 0.0`,
       );
     });
 
@@ -360,6 +494,33 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("shares a proper right list as the tail of the result", () => {
+      const left = Type.list([Type.integer(1), Type.integer(2)]);
+      const right = Type.list([Type.integer(3), Type.integer(4)]);
+
+      const result = testedFun(left, right);
+
+      assert.strictEqual(Type.listDrop(result, 2), right);
+    });
+
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("shares an improper right list as the tail of the result", () => {
+      const left = Type.list([Type.integer(1), Type.integer(2)]);
+      const right = Type.improperList([Type.integer(3), Type.integer(4)]);
+
+      const result = testedFun(left, right);
+
+      assert.strictEqual(Type.listDrop(result, 2), right);
+    });
+
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("returns the left list itself when the right list is empty", () => {
+      const left = Type.list([Type.integer(1), Type.integer(2)]);
+
+      assert.strictEqual(testedFun(left, Type.list()), left);
+    });
+
     it("raises ArgumentError if the first argument is not a list", () => {
       assertBoxedError(
         () => testedFun(atomAbc, Type.list()),
@@ -412,6 +573,13 @@ describe("Erlang", () => {
 
     it("negative integer", () => {
       assert.deepStrictEqual(testedFun(Type.integer(-123)), Type.integer(123));
+    });
+
+    it("integer at -2^53", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(-(2n ** 53n))),
+        Type.integer(2n ** 53n),
+      );
     });
 
     it("0.0 (float)", () => {
@@ -468,6 +636,22 @@ describe("Erlang", () => {
       assert.deepStrictEqual(testedFun(integer3, integer2), integer1);
     });
 
+    it("integer - integer crossing -2^53", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(-(2 ** 53 - 1)), integer1),
+        Type.integer(-(2n ** 53n)),
+      );
+    });
+
+    it("converts an integer of 2^64 or more the way the BEAM does", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.deepStrictEqual(
+        testedFun(n, Type.float(0.0)),
+        Type.float(1.3292279957849162e36),
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not a number", () => {
       assertBoxedError(
         () => testedFun(atomA, integer1),
@@ -481,6 +665,24 @@ describe("Erlang", () => {
         () => testedFun(integer1, atomA),
         "ArithmeticError",
         "bad argument in arithmetic expression: 1 - :a",
+      );
+    });
+
+    it("raises ArithmeticError if the float result overflows", () => {
+      assertBoxedError(
+        () => testedFun(Type.float(-1.0e308), Type.float(1.0e308)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression: -1.0e308 - 1.0e308",
+      );
+    });
+
+    it("raises ArithmeticError if the integer operand is too big for a float", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(Type.float(1.0), big),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: 1.0 - ${Type.integerToBigInt(big)}`,
       );
     });
 
@@ -542,6 +744,233 @@ describe("Erlang", () => {
       const right = Type.list([Type.integer(1), Type.integer(2)]);
 
       assert.deepStrictEqual(testedFun(left, right), left);
+    });
+
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("shares the rest of the left list after the last removal", () => {
+      const left = Type.list([
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+        Type.integer(4),
+        Type.integer(5),
+      ]);
+
+      const right = Type.list([Type.integer(3), Type.integer(1)]);
+
+      const result = testedFun(left, right);
+
+      assert.deepStrictEqual(
+        result,
+        Type.list([Type.integer(2), Type.integer(4), Type.integer(5)]),
+      );
+
+      assert.strictEqual(Type.listDrop(result, 1), Type.listDrop(left, 3));
+    });
+
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("shares the rest of the left list after the last removal when only the right list is short", () => {
+      const left = Type.list(
+        Array.from({length: 12}, (_, idx) => Type.integer(idx + 1)),
+      );
+
+      const right = Type.list([Type.integer(3), Type.integer(1)]);
+
+      const result = testedFun(left, right);
+
+      assert.deepStrictEqual(
+        result,
+        Type.list([
+          Type.integer(2),
+          ...Array.from({length: 9}, (_, idx) => Type.integer(idx + 4)),
+        ]),
+      );
+
+      assert.strictEqual(Type.listDrop(result, 1), Type.listDrop(left, 3));
+    });
+
+    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    it("shares the rest of the left list after the last removal when both lists are long", () => {
+      const left = Type.list(
+        Array.from({length: 20}, (_, idx) => Type.integer(idx + 1)),
+      );
+
+      const right = Type.list(
+        [3, 1, 5, 6, 7, 8, 9, 10, 11].map((value) => Type.integer(value)),
+      );
+
+      const result = testedFun(left, right);
+
+      assert.deepStrictEqual(
+        result,
+        Type.list(
+          [2, 4, 12, 13, 14, 15, 16, 17, 18, 19, 20].map((value) =>
+            Type.integer(value),
+          ),
+        ),
+      );
+
+      assert.strictEqual(Type.listDrop(result, 2), Type.listDrop(left, 11));
+    });
+
+    it("long left list, short right list", () => {
+      const left = Type.list([
+        Type.integer(1),
+        Type.float(1.0),
+        Type.integer(2),
+        Type.integer(1),
+        Type.integer(3),
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(4),
+        Type.integer(5),
+      ]);
+
+      const right = Type.list([
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(1),
+        Type.integer(6),
+      ]);
+
+      const expected = Type.list([
+        Type.float(1.0),
+        Type.integer(3),
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(4),
+        Type.integer(5),
+      ]);
+
+      assert.deepStrictEqual(testedFun(left, right), expected);
+    });
+
+    it("short left list, long right list", () => {
+      const left = Type.list([
+        Type.integer(1),
+        Type.float(2.0),
+        Type.integer(1),
+        Type.integer(3),
+      ]);
+
+      const right = Type.list([
+        Type.integer(3),
+        Type.integer(2),
+        Type.integer(1),
+        ...Array.from({length: 7}, (_, idx) => Type.integer(idx + 4)),
+      ]);
+
+      const expected = Type.list([Type.float(2.0), Type.integer(1)]);
+
+      assert.deepStrictEqual(testedFun(left, right), expected);
+    });
+
+    it("short left list, long right list removing every left item", () => {
+      const left = Type.list([Type.integer(1), Type.integer(2)]);
+
+      const right = Type.list([
+        Type.integer(2),
+        Type.integer(1),
+        ...Array.from({length: 7}, (_, idx) => Type.integer(idx + 3)),
+      ]);
+
+      assert.deepStrictEqual(testedFun(left, right), Type.list());
+    });
+
+    it("long lists, removes the first occurrence of an element in the left list for each element in the right list", () => {
+      const left = Type.list(
+        [1, 2, 3, 1, 2, 3, 1, 2, 3, 4, 5, 6].map((value) =>
+          Type.integer(value),
+        ),
+      );
+
+      const right = Type.list(
+        [1, 1, 1, 2, 3, 3, 4, 7, 8, 9].map((value) => Type.integer(value)),
+      );
+
+      const expected = Type.list(
+        [2, 2, 3, 5, 6].map((value) => Type.integer(value)),
+      );
+
+      assert.deepStrictEqual(testedFun(left, right), expected);
+    });
+
+    it("long lists, keeps integers and floats apart", () => {
+      const left = Type.list([
+        Type.integer(1),
+        Type.float(1.0),
+        Type.integer(2),
+        Type.float(2.0),
+        Type.atom("a"),
+        Type.atom("b"),
+        Type.atom("c"),
+        Type.atom("d"),
+        Type.atom("e"),
+      ]);
+
+      const right = Type.list([
+        Type.float(1.0),
+        Type.integer(2),
+        ...Array.from({length: 7}, (_, idx) => Type.integer(idx + 3)),
+      ]);
+
+      const expected = Type.list([
+        Type.integer(1),
+        Type.float(2.0),
+        Type.atom("a"),
+        Type.atom("b"),
+        Type.atom("c"),
+        Type.atom("d"),
+        Type.atom("e"),
+      ]);
+
+      assert.deepStrictEqual(testedFun(left, right), expected);
+    });
+
+    it("long lists, compound items", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+      const mapA1 = Type.map([[Type.atom("a"), Type.integer(1)]]);
+      const mapA2 = Type.map([[Type.atom("a"), Type.integer(2)]]);
+      const nestedList = Type.list([Type.list([Type.integer(1)])]);
+      const tuple12 = Type.tuple([Type.integer(1), Type.integer(2)]);
+      const tuple12Float = Type.tuple([Type.integer(1), Type.float(2.0)]);
+      const list12 = Type.list([Type.integer(1), Type.integer(2)]);
+
+      const left = Type.list([
+        mapA1,
+        tuple12,
+        list12,
+        pid1,
+        fun1,
+        fun2,
+        mapA2,
+        tuple12Float,
+        nestedList,
+        Bitstring.fromText("abc"),
+        Type.bitstring("abd"),
+      ]);
+
+      const right = Type.list([
+        tuple12,
+        mapA1,
+        list12,
+        pid1,
+        fun1,
+        nestedList,
+        Bitstring.fromBytes([97, 98, 99]),
+        Type.atom("c"),
+        Type.atom("d"),
+      ]);
+
+      const expected = Type.list([
+        fun2,
+        mapA2,
+        tuple12Float,
+        Type.bitstring("abd"),
+      ]);
+
+      assert.deepStrictEqual(testedFun(left, right), expected);
     });
 
     it("second list is empty", () => {
@@ -633,6 +1062,24 @@ describe("Erlang", () => {
       );
     });
 
+    it("converts an integer of 2^64 or more the way the BEAM does (dividend)", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.deepStrictEqual(
+        testedFun(n, Type.integer(1)),
+        Type.float(1.3292279957849162e36),
+      );
+    });
+
+    it("converts an integer of 2^64 or more the way the BEAM does (divisor)", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.deepStrictEqual(
+        testedFun(Type.float(1.0e36), n),
+        Type.float(0.7523163845262638),
+      );
+    });
+
     it("first arg is not a number", () => {
       assertBoxedError(
         () => testedFun(Type.atom("abc"), Type.integer(3)),
@@ -662,6 +1109,34 @@ describe("Erlang", () => {
         () => testedFun(Type.integer(1), Type.integer(0)),
         "ArithmeticError",
         "bad argument in arithmetic expression: 1 / 0",
+      );
+    });
+
+    it("raises ArithmeticError if the float result overflows", () => {
+      assertBoxedError(
+        () => testedFun(Type.float(1.0e308), Type.float(1.0e-10)),
+        "ArithmeticError",
+        "bad argument in arithmetic expression: 1.0e308 / 1.0e-10",
+      );
+    });
+
+    it("raises ArithmeticError if the dividend is too big for a float", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(big, Type.integer(1)),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: ${Type.integerToBigInt(big)} / 1`,
+      );
+    });
+
+    it("raises ArithmeticError if the divisor is too big for a float", () => {
+      const big = Type.integer(1n << 1100n);
+
+      assertBoxedError(
+        () => testedFun(Type.integer(1), big),
+        "ArithmeticError",
+        `bad argument in arithmetic expression: 1 / ${Type.integerToBigInt(big)}`,
       );
     });
 
@@ -829,6 +1304,35 @@ describe("Erlang", () => {
   describe("</2", () => {
     const testedFun = Erlang["</2"];
 
+    describe("integers on both sides of 2^53", () => {
+      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
+        );
+      });
+
+      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
+        );
+      });
+
+      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+        assertBoxedTrue(
+          testedFun(
+            Type.integer(-(2n ** 53n)),
+            Type.integer(Number.MIN_SAFE_INTEGER),
+          ),
+        );
+      });
+
+      it("equal BigInts", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
+        );
+      });
+    });
+
     it("atom == atom", () => {
       assertBoxedFalse(testedFun(atomA, atomA));
     });
@@ -937,33 +1441,178 @@ describe("Erlang", () => {
       assertBoxedFalse(testedFun(pid2, pid1));
     });
 
+    it("pid < pid, only the serial differs", () => {
+      const left = Type.pid("a@host", [11, 1, 1]);
+      const right = Type.pid("a@host", [11, 2, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("pid < pid, only the id differs", () => {
+      const left = Type.pid("a@host", [1, 5, 1]);
+      const right = Type.pid("a@host", [2, 5, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("pid < pid, only the node differs", () => {
+      const left = Type.pid("a@host", [11, 5, 1]);
+      const right = Type.pid("b@host", [11, 5, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("pid < pid, only the creation differs", () => {
+      const left = Type.pid("a@host", [11, 5, 1]);
+      const right = Type.pid("a@host", [11, 5, 2]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("pid < pid, the serial decides before the id", () => {
+      const left = Type.pid("a@host", [2, 1, 1]);
+      const right = Type.pid("a@host", [1, 2, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("pid < pid, the id decides before the node", () => {
+      const left = Type.pid("b@host", [1, 5, 1]);
+      const right = Type.pid("a@host", [2, 5, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("pid < pid, the id decides before the creation", () => {
+      const left = Type.pid("a@host", [0, 5, 9]);
+      const right = Type.pid("a@host", [1, 5, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("pid < pid, the node decides before the creation", () => {
+      const left = Type.pid("a@host", [11, 5, 2]);
+      const right = Type.pid("b@host", [11, 5, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("port < port, only the node differs", () => {
+      const left = Type.port("a@host", [5, 1]);
+      const right = Type.port("b@host", [5, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("port < port, only the creation differs", () => {
+      const left = Type.port("a@host", [5, 1]);
+      const right = Type.port("a@host", [5, 2]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("port < port, only the id differs", () => {
+      const left = Type.port("a@host", [1, 1]);
+      const right = Type.port("a@host", [2, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("port < port, the node decides before the creation", () => {
+      const left = Type.port("a@host", [5, 2]);
+      const right = Type.port("b@host", [5, 1]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
+    it("port < port, the creation decides before the id", () => {
+      const left = Type.port("a@host", [1, 1]);
+      const right = Type.port("a@host", [0, 9]);
+
+      assertBoxedTrue(testedFun(left, right));
+      assertBoxedFalse(testedFun(right, left));
+    });
+
     it("tuple > tuple", () => {
       assertBoxedFalse(testedFun(tuple3, tuple2));
     });
 
-    it("throws a not yet implemented error when the left argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
-
-      assert.throw(
-        () => testedFun(mapA1B2, integer1),
-        HologramInterpreterError,
-        expectedMessage,
-      );
+    it("map == map", () => {
+      assertBoxedFalse(testedFun(mapA1B2, mapA1B2));
     });
 
-    it("throws a not yet implemented error when the right argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
-
-      assert.throw(
-        () => testedFun(integer1, mapA1B2),
-        HologramInterpreterError,
-        expectedMessage,
-      );
+    it("map < map", () => {
+      assertBoxedTrue(testedFun(mapA1, mapB1));
     });
 
-    // TODO: reference, function, port, map, bitstring
+    it("map > map", () => {
+      assertBoxedFalse(testedFun(mapB1, mapA1));
+    });
+
+    it("integer < map (always)", () => {
+      assertBoxedTrue(testedFun(integer1, mapA1));
+    });
+
+    it("atom < function (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+
+      assertBoxedTrue(testedFun(atomA, fun1));
+    });
+
+    it("reference < function (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
+
+      assertBoxedTrue(testedFun(reference, fun1));
+    });
+
+    it("local function < capture (always)", () => {
+      const closure = Type.anonymousFunction(0, [], contextFixture());
+
+      const capture = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      assertBoxedTrue(testedFun(closure, capture));
+    });
+
+    it("capture < capture", () => {
+      const capture1 = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      const capture2 = Type.functionCapture(
+        ":lists",
+        "sort",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      assertBoxedTrue(testedFun(capture1, capture2));
+    });
+
+    // TODO: port, bitstring
   });
 
   describe("=/=/2", () => {
@@ -975,6 +1624,10 @@ describe("Erlang", () => {
 
     it("float == float", () => {
       assertBoxedFalse(testedFun(float1, float1));
+    });
+
+    it("negative zero float == positive zero float", () => {
+      assertBoxedTrue(testedFun(Type.float(-0.0), Type.float(0.0)));
     });
 
     it("float == integer", () => {
@@ -1099,6 +1752,10 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(float1, float1));
     });
 
+    it("negative zero float == positive zero float", () => {
+      assertBoxedFalse(testedFun(Type.float(-0.0), Type.float(0.0)));
+    });
+
     it("float == integer", () => {
       assertBoxedFalse(testedFun(float1, integer1));
     });
@@ -1213,6 +1870,35 @@ describe("Erlang", () => {
   describe("=</2", () => {
     const testedFun = Erlang["=</2"];
 
+    describe("integers on both sides of 2^53", () => {
+      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
+        );
+      });
+
+      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
+        );
+      });
+
+      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+        assertBoxedTrue(
+          testedFun(
+            Type.integer(-(2n ** 53n)),
+            Type.integer(Number.MIN_SAFE_INTEGER),
+          ),
+        );
+      });
+
+      it("equal BigInts", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
+        );
+      });
+    });
+
     it("atom == atom", () => {
       assertBoxedTrue(testedFun(atomA, atomA));
     });
@@ -1321,33 +2007,89 @@ describe("Erlang", () => {
       assertBoxedFalse(testedFun(tuple3, tuple2));
     });
 
-    it("throws a not yet implemented error when the left argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
+    it("map == map", () => {
+      assertBoxedTrue(testedFun(mapA1B2, mapA1B2));
+    });
 
-      assert.throw(
-        () => testedFun(mapA1B2, integer1),
-        HologramInterpreterError,
-        expectedMessage,
+    it("map < map", () => {
+      assertBoxedTrue(testedFun(mapA1, mapB1));
+    });
+
+    it("map > map", () => {
+      assertBoxedFalse(testedFun(mapB1, mapA1));
+    });
+
+    it("integer < map (always)", () => {
+      assertBoxedTrue(testedFun(integer1, mapA1));
+    });
+
+    it("map with a -0.0 key =< map with a 0.0 key", () => {
+      assertBoxedTrue(
+        testedFun(mapWithNegativeZeroKey, mapWithPositiveZeroKey),
       );
     });
 
-    it("throws a not yet implemented error when the right argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
+    it("equal tuples holding a map with function keys", () => {
+      const map = Type.map([
+        [Type.anonymousFunction(0, [], contextFixture()), integer1],
+        [Type.anonymousFunction(0, [], contextFixture()), integer2],
+      ]);
 
-      assert.throw(
-        () => testedFun(integer1, mapA1B2),
-        HologramInterpreterError,
-        expectedMessage,
+      assertBoxedTrue(testedFun(Type.tuple([map]), Type.tuple([map])));
+    });
+
+    it("atom =< function (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+
+      assertBoxedTrue(testedFun(atomA, fun1));
+    });
+
+    it("reference =< function (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
+
+      assertBoxedTrue(testedFun(reference, fun1));
+    });
+
+    it("local function =< capture (always)", () => {
+      const closure = Type.anonymousFunction(0, [], contextFixture());
+
+      const capture = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
       );
+
+      assertBoxedTrue(testedFun(closure, capture));
+    });
+
+    it("capture =< capture", () => {
+      const capture1 = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      const capture2 = Type.functionCapture(
+        ":lists",
+        "sort",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      assertBoxedTrue(testedFun(capture1, capture2));
     });
 
     it("list holding an integer =< list holding a float of the same value", () => {
       assertBoxedTrue(testedFun(listWithInteger, listWithFloat));
     });
 
-    // TODO: reference, function, port, map, bitstring
+    // TODO: port, bitstring
   });
 
   describe("==/2", () => {
@@ -1359,6 +2101,10 @@ describe("Erlang", () => {
 
     it("float == float", () => {
       assertBoxedTrue(testedFun(float1, float1));
+    });
+
+    it("negative zero float == positive zero float", () => {
+      assertBoxedTrue(testedFun(Type.float(-0.0), Type.float(0.0)));
     });
 
     it("float == integer", () => {
@@ -1499,6 +2245,35 @@ describe("Erlang", () => {
   describe(">/2", () => {
     const testedFun = Erlang[">/2"];
 
+    describe("integers on both sides of 2^53", () => {
+      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
+        );
+      });
+
+      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
+        );
+      });
+
+      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+        assertBoxedFalse(
+          testedFun(
+            Type.integer(-(2n ** 53n)),
+            Type.integer(Number.MIN_SAFE_INTEGER),
+          ),
+        );
+      });
+
+      it("equal BigInts", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
+        );
+      });
+    });
+
     it("atom == atom", () => {
       assertBoxedFalse(testedFun(atomA, atomA));
     });
@@ -1607,33 +2382,103 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(tuple3, tuple2));
     });
 
-    it("throws a not yet implemented error when the left argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
-
-      assert.throw(
-        () => testedFun(mapA1B2, integer1),
-        HologramInterpreterError,
-        expectedMessage,
-      );
+    it("map == map", () => {
+      assertBoxedFalse(testedFun(mapA1B2, mapA1B2));
     });
 
-    it("throws a not yet implemented error when the right argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
-
-      assert.throw(
-        () => testedFun(integer1, mapA1B2),
-        HologramInterpreterError,
-        expectedMessage,
-      );
+    it("map < map", () => {
+      assertBoxedFalse(testedFun(mapA1, mapB1));
     });
 
-    // TODO: reference, function, port, map, bitstring
+    it("map > map", () => {
+      assertBoxedTrue(testedFun(mapB1, mapA1));
+    });
+
+    it("integer < map (always)", () => {
+      assertBoxedFalse(testedFun(integer1, mapA1));
+    });
+
+    it("function > atom (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+
+      assertBoxedTrue(testedFun(fun1, atomA));
+    });
+
+    it("function > reference (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
+
+      assertBoxedTrue(testedFun(fun1, reference));
+    });
+
+    it("capture > local function (always)", () => {
+      const closure = Type.anonymousFunction(0, [], contextFixture());
+
+      const capture = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      assertBoxedTrue(testedFun(capture, closure));
+    });
+
+    it("capture > capture", () => {
+      const capture1 = Type.functionCapture(
+        ":lists",
+        "sort",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      const capture2 = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      assertBoxedTrue(testedFun(capture1, capture2));
+    });
+
+    // TODO: port, bitstring
   });
 
   describe(">=/2", () => {
     const testedFun = Erlang[">=/2"];
+
+    describe("integers on both sides of 2^53", () => {
+      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+        assertBoxedFalse(
+          testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
+        );
+      });
+
+      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
+        );
+      });
+
+      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+        assertBoxedFalse(
+          testedFun(
+            Type.integer(-(2n ** 53n)),
+            Type.integer(Number.MIN_SAFE_INTEGER),
+          ),
+        );
+      });
+
+      it("equal BigInts", () => {
+        assertBoxedTrue(
+          testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
+        );
+      });
+    });
 
     it("atom == atom", () => {
       assertBoxedTrue(testedFun(atomA, atomA));
@@ -1743,33 +2588,89 @@ describe("Erlang", () => {
       assertBoxedTrue(testedFun(tuple3, tuple2));
     });
 
-    it("throws a not yet implemented error when the left argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
+    it("map == map", () => {
+      assertBoxedTrue(testedFun(mapA1B2, mapA1B2));
+    });
 
-      assert.throw(
-        () => testedFun(mapA1B2, integer1),
-        HologramInterpreterError,
-        expectedMessage,
+    it("map < map", () => {
+      assertBoxedFalse(testedFun(mapA1, mapB1));
+    });
+
+    it("map > map", () => {
+      assertBoxedTrue(testedFun(mapB1, mapA1));
+    });
+
+    it("integer < map (always)", () => {
+      assertBoxedFalse(testedFun(integer1, mapA1));
+    });
+
+    it("map with a -0.0 key >= map with a 0.0 key", () => {
+      assertBoxedFalse(
+        testedFun(mapWithNegativeZeroKey, mapWithPositiveZeroKey),
       );
     });
 
-    it("throws a not yet implemented error when the right argument type is not yet supported", () => {
-      const expectedMessage =
-        "Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: %{a: 1, b: 2}";
+    it("equal tuples holding a map with function keys", () => {
+      const map = Type.map([
+        [Type.anonymousFunction(0, [], contextFixture()), integer1],
+        [Type.anonymousFunction(0, [], contextFixture()), integer2],
+      ]);
 
-      assert.throw(
-        () => testedFun(integer1, mapA1B2),
-        HologramInterpreterError,
-        expectedMessage,
+      assertBoxedTrue(testedFun(Type.tuple([map]), Type.tuple([map])));
+    });
+
+    it("function >= atom (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+
+      assertBoxedTrue(testedFun(fun1, atomA));
+    });
+
+    it("function >= reference (always)", () => {
+      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
+
+      assertBoxedTrue(testedFun(fun1, reference));
+    });
+
+    it("capture >= local function (always)", () => {
+      const closure = Type.anonymousFunction(0, [], contextFixture());
+
+      const capture = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
       );
+
+      assertBoxedTrue(testedFun(capture, closure));
+    });
+
+    it("capture >= capture", () => {
+      const capture1 = Type.functionCapture(
+        ":lists",
+        "sort",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      const capture2 = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      assertBoxedTrue(testedFun(capture1, capture2));
     });
 
     it("list holding an integer >= list holding a float of the same value", () => {
       assertBoxedTrue(testedFun(listWithInteger, listWithFloat));
     });
 
-    // TODO: reference, function, port, map, bitstring
+    // TODO: port, bitstring
   });
 
   describe("abs/1", () => {
@@ -1797,6 +2698,13 @@ describe("Erlang", () => {
 
     it("zero integer", () => {
       assert.deepStrictEqual(testedFun(Type.integer(0)), Type.integer(0));
+    });
+
+    it("integer at -2^53", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(-(2n ** 53n))),
+        Type.integer(2n ** 53n),
+      );
     });
 
     it("large positive integer", () => {
@@ -1832,6 +2740,64 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("abs", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("and/2", () => {
+    const andFun = Erlang["and/2"];
+
+    it("true and true", () => {
+      assertBoxedTrue(andFun(Type.boolean(true), Type.boolean(true)));
+    });
+
+    it("true and false", () => {
+      assertBoxedFalse(andFun(Type.boolean(true), Type.boolean(false)));
+    });
+
+    it("false and true", () => {
+      assertBoxedFalse(andFun(Type.boolean(false), Type.boolean(true)));
+    });
+
+    it("false and false", () => {
+      assertBoxedFalse(andFun(Type.boolean(false), Type.boolean(false)));
+    });
+
+    it("raises ArgumentError if the first argument is not a boolean", () => {
+      assertBoxedError(
+        () => andFun(atomAbc, Type.boolean(true)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not a boolean", () => {
+      assertBoxedError(
+        () => andFun(Type.boolean(true), atomAbc),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the first argument decides the result but the second is not a boolean", () => {
+      assertBoxedError(
+        () => andFun(Type.boolean(false), Type.integer(1)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        andFun(Type.integer(1), Type.boolean(true));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("and", Type.list([Type.integer(1), Type.boolean(true)])),
       ]);
     });
   });
@@ -2004,6 +2970,133 @@ describe("Erlang", () => {
         Erlang["apply/2"](fun, Type.list([Type.integer(1)])),
       );
     });
+
+    // Frame tests are client-only: the trace is the BEAM's own on the server.
+    describe("frames", () => {
+      afterEach(() => {
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      });
+
+      it("shows no frame of its own while the fun runs", () => {
+        let framesDuringCall;
+
+        const fun = syncFunFixture(["a"], (_context) => {
+          framesDuringCall = CallStack.snapshot();
+          return Type.atom("ok");
+        });
+
+        const callerFrame = buildFrame("my_module", "my_fun");
+        CallStack.push(callerFrame);
+        globalThis.Hologram.config.stacktraces = true;
+
+        wrapPort("apply", 2)(fun, Type.list([Type.integer(1)]));
+
+        assert.notInclude(
+          framesDuringCall.map((frame) => frame.function),
+          "apply",
+        );
+
+        assert.equal(framesDuringCall.at(-1), callerFrame);
+      });
+
+      it("keeps the caller a tail call hid when the first argument is not a function", () => {
+        const callerFrame = buildFrame("my_module", "my_fun", true);
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(callerFrame);
+          wrapPort("apply", 2)(Type.atom("not_a_function"), Type.list());
+        });
+
+        assert.isFalse(callerFrame.hidden);
+        assert.equal(error.stacktrace.at(-1).function, "my_fun");
+      });
+
+      it("keeps the caller a tail call hid when the second argument is not a proper list", () => {
+        const callerFrame = buildFrame("my_module", "my_fun", true);
+        const fun = syncFunFixture(["a"], (_context) => Type.atom("ok"));
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(callerFrame);
+          wrapPort("apply", 2)(
+            fun,
+            Type.improperList([Type.integer(1), Type.integer(2)]),
+          );
+        });
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["apply", "my_fun"],
+        );
+      });
+
+      it("keeps the caller a tail call hid when the fun's arity doesn't match", () => {
+        const callerFrame = buildFrame("my_module", "my_fun", true);
+        const fun = syncFunFixture(["a", "b"], (_context) => Type.atom("ok"));
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(callerFrame);
+          wrapPort("apply", 2)(fun, Type.list([Type.integer(1)]));
+        });
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["my_fun"],
+        );
+      });
+
+      it("shows no frame of its own when the first argument is not a function", () => {
+        const error = raiseWithFrames(() => {
+          CallStack.push(buildFrame("my_module", "my_outer_fun"));
+          CallStack.push(buildFrame("my_module", "my_fun"));
+          wrapPort("apply", 2)(Type.atom("not_a_function"), Type.list());
+        });
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["my_fun", "my_outer_fun"],
+        );
+      });
+
+      it("keeps the frame the caller returns to when no tail call hid the caller", () => {
+        const fun = syncFunFixture(["a", "b"], (_context) => Type.atom("ok"));
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(buildFrame("my_module", "my_outer_fun"));
+          CallStack.push(buildFrame("my_module", "my_fun"));
+          wrapPort("apply", 2)(fun, Type.list([Type.integer(1)]));
+        });
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["my_fun", "my_outer_fun"],
+        );
+      });
+
+      // The BEAM keeps the caller at the call's line, as its frame stands
+      // there. The BEAM's interpreter keeps the frame the caller returns to
+      // as well, and Hologram follows it.
+      it("keeps the frame the caller returns to when a tail call hid the caller", () => {
+        const fun = syncFunFixture(["a", "b"], (_context) => Type.atom("ok"));
+
+        for (const args of [
+          [Type.atom("not_a_function"), Type.list()],
+          [fun, Type.list([Type.integer(1)])],
+        ]) {
+          const error = raiseWithFrames(() => {
+            CallStack.push(buildFrame("my_module", "my_outermost_fun"));
+            CallStack.push(buildFrame("my_module", "my_outer_fun"));
+            CallStack.push(buildFrame("my_module", "my_fun", true));
+            wrapPort("apply", 2)(...args);
+          });
+
+          assert.deepStrictEqual(
+            error.stacktrace.map((frame) => frame.function),
+            ["my_fun", "my_outer_fun", "my_outermost_fun"],
+          );
+        }
+      });
+    });
   });
 
   // The server has no async version, so these have no Elixir consistency
@@ -2052,6 +3145,109 @@ describe("Erlang", () => {
         () => apply(fun, oneArg),
         "BadArityError",
         buildBadArityErrorMsg(fun, Type.listToArray(oneArg)),
+      );
+    });
+
+    it("shows no frame of its own while the fun runs", async () => {
+      let framesDuringCall;
+
+      const fun = syncFunFixture(["a", "b"], (_context) => {
+        framesDuringCall = CallStack.snapshot();
+        return Type.atom("ok");
+      });
+
+      const callerFrame = buildFrame("my_module", "my_fun");
+      CallStack.push(callerFrame);
+      globalThis.Hologram.config.stacktraces = true;
+
+      try {
+        Interpreter.defineAsyncErlangFunction(
+          "erlang",
+          "apply",
+          2,
+          Erlang["apply@async/2"],
+        );
+
+        await globalThis.Erlang["apply@async/2"](fun, args);
+      } finally {
+        globalThis.Erlang["apply@async/2"] = apply;
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+
+      assert.notInclude(
+        framesDuringCall.map((frame) => frame.function),
+        "apply",
+      );
+
+      assert.equal(framesDuringCall.at(-1), callerFrame);
+    });
+
+    it("keeps the caller a tail call hid when the fun's arity doesn't match", async () => {
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+      const fun = asyncFunFixture(["a", "b"], body);
+
+      CallStack.push(callerFrame);
+      globalThis.Hologram.config.stacktraces = true;
+
+      let error;
+
+      try {
+        Interpreter.defineAsyncErlangFunction(
+          "erlang",
+          "apply",
+          2,
+          Erlang["apply@async/2"],
+        );
+
+        await globalThis.Erlang["apply@async/2"](
+          fun,
+          Type.list([Type.integer(1)]),
+        );
+      } catch (caught) {
+        error = caught;
+      } finally {
+        globalThis.Erlang["apply@async/2"] = apply;
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => frame.function),
+        ["my_fun"],
+      );
+    });
+
+    it("keeps the frame the caller returns to when a tail call hid the caller", async () => {
+      CallStack.push(buildFrame("my_module", "my_outer_fun"));
+      CallStack.push(buildFrame("my_module", "my_fun", true));
+      globalThis.Hologram.config.stacktraces = true;
+
+      let error;
+
+      try {
+        Interpreter.defineAsyncErlangFunction(
+          "erlang",
+          "apply",
+          2,
+          Erlang["apply@async/2"],
+        );
+
+        await globalThis.Erlang["apply@async/2"](
+          Type.atom("not_a_function"),
+          Type.list(),
+        );
+      } catch (caught) {
+        error = caught;
+      } finally {
+        globalThis.Erlang["apply@async/2"] = apply;
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => frame.function),
+        ["my_fun", "my_outer_fun"],
       );
     });
   });
@@ -2227,6 +3423,117 @@ describe("Erlang", () => {
           Type.list([Type.atom("m"), Type.atom("f"), Type.atom("bad")]),
         ),
       ]);
+    });
+
+    // Frame tests are client-only: the trace is the BEAM's own on the server.
+    describe("frames", () => {
+      afterEach(() => {
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      });
+
+      it("shows no frame of its own while the function runs", () => {
+        let framesDuringCall;
+
+        Interpreter.defineErlangFunction(
+          "apply_frames_probe",
+          "snap",
+          0,
+          () => {
+            framesDuringCall = CallStack.snapshot();
+            return Type.atom("ok");
+          },
+        );
+
+        const callerFrame = buildFrame("my_module", "my_fun");
+        CallStack.push(callerFrame);
+        globalThis.Hologram.config.stacktraces = true;
+
+        wrapPort("apply", 3)(
+          Type.atom("apply_frames_probe"),
+          Type.atom("snap"),
+          Type.list(),
+        );
+
+        assert.deepStrictEqual(
+          framesDuringCall.map((frame) => frame.function),
+          ["snap", "my_fun"],
+        );
+      });
+
+      it("keeps the caller a tail call hid when an argument is invalid", () => {
+        const callerFrame = buildFrame("my_module", "my_fun", true);
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(callerFrame);
+          wrapPort("apply", 3)(
+            Type.integer(1),
+            Type.atom("my_fun"),
+            Type.list(),
+          );
+        });
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["apply", "my_fun"],
+        );
+      });
+
+      it("keeps the caller a tail call hid when it calls exit/1, throw/1 or error/1,2,3", () => {
+        const reason = Type.atom("my_reason");
+
+        const calls = [
+          ["exit", [reason]],
+          ["throw", [reason]],
+          ["error", [reason]],
+          ["error", [reason, Type.atom("none")]],
+          ["error", [reason, Type.atom("none"), Type.list()]],
+        ];
+
+        for (const [name, args] of calls) {
+          CallStack.reset();
+
+          const callerFrame = buildFrame("my_module", "my_fun", true);
+
+          const error = raiseWithFrames(() => {
+            CallStack.push(callerFrame);
+
+            wrapPort("apply", 3)(
+              Type.atom("erlang"),
+              Type.atom(name),
+              Type.list(args),
+            );
+          });
+
+          assert.isFalse(callerFrame.hidden);
+          assert.equal(error.stacktrace.at(-1).function, "my_fun");
+        }
+      });
+
+      it("leaves the caller a tail call hid hidden when it calls another function", () => {
+        const calls = [
+          ["atom_to_list", [Type.integer(1)]],
+          ["error", [1, 2, 3, 4].map(Type.integer)],
+        ];
+
+        for (const [name, args] of calls) {
+          CallStack.reset();
+
+          const callerFrame = buildFrame("my_module", "my_fun", true);
+
+          raiseWithFrames(() => {
+            CallStack.push(callerFrame);
+
+            wrapPort("apply", 3)(
+              Type.atom("erlang"),
+              Type.atom(name),
+              Type.list(args),
+            );
+          });
+
+          assert.isTrue(callerFrame.hidden);
+        }
+      });
     });
   });
 
@@ -2424,6 +3731,16 @@ describe("Erlang", () => {
       const result = testedFun(left, right);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("result crossing JS Number.MAX_SAFE_INTEGER", () => {
+      // (2 ** 60 + 5) band (2 ** 61 + 3) == 1
+      const result = testedFun(
+        Type.integer(2n ** 60n + 5n),
+        Type.integer(2n ** 61n + 3n),
+      );
+
+      assert.deepStrictEqual(result, integer1);
     });
 
     it("raises ArithmeticError if the first argument is not an integer", () => {
@@ -2710,6 +4027,13 @@ describe("Erlang", () => {
       const result = binary_to_atom(binary, encoding);
 
       assert.deepStrictEqual(result, Type.atom(randomStr));
+    });
+
+    it("keeps a leading byte order mark", () => {
+      const binary = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 0x61]);
+      const result = binary_to_atom(binary, encoding);
+
+      assert.deepStrictEqual(result, Type.atom("\uFEFFa"));
     });
 
     it("raises ArgumentError if the first argument is a non-binary bitstring", () => {
@@ -3062,6 +4386,44 @@ describe("Erlang", () => {
       );
     });
 
+    it("positive text above the max float", () => {
+      const input = Type.bitstring("1.0e400");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("negative text above the max float", () => {
+      const input = Type.bitstring("-1.0e400");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("float that rounds past the max float", () => {
+      const input = Type.bitstring("1.7976931348623159e308");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the overflow fix: the text just below overflow gives the max float.
+    it("float that rounds to the max float", () => {
+      const input = Type.bitstring("1.7976931348623158e308");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.7976931348623157e308));
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -3089,16 +4451,19 @@ describe("Erlang", () => {
     });
 
     it("error frame carries args and error_info", () => {
+      // The same binary goes into the expected frame, since parsing caches
+      // its bytes on it.
+      const binary = Type.bitstring("abc");
       let caught;
 
       try {
-        Erlang["binary_to_integer/1"](Type.bitstring("abc"));
+        Erlang["binary_to_integer/1"](binary);
       } catch (e) {
         caught = e;
       }
 
       assert.deepStrictEqual(caught.stacktrace, [
-        ertsErrorFrame("binary_to_integer", Type.list([Type.bitstring("abc")])),
+        ertsErrorFrame("binary_to_integer", Type.list([binary])),
       ]);
     });
   });
@@ -3147,6 +4512,30 @@ describe("Erlang", () => {
         const binary = Type.bitstring("ZZ");
         const result = binary_to_integer(binary, integer36);
         const expected = Type.integer(1295);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("big integer in base 16", () => {
+        const binary = Type.bitstring("ffffffffffffffffff");
+        const result = binary_to_integer(binary, Type.integer(16));
+        const expected = Type.integer(4722366482869645213695n);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("big integer in base 36", () => {
+        const binary = Type.bitstring("zzzzzzzzzzzzzzzz");
+        const result = binary_to_integer(binary, integer36);
+        const expected = Type.integer(7958661109946400884391935n);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("big negative integer in base 2", () => {
+        const binary = Type.bitstring("-" + "1".repeat(70));
+        const result = binary_to_integer(binary, Type.integer(2));
+        const expected = Type.integer(-1180591620717411303423n);
 
         assert.deepStrictEqual(result, expected);
       });
@@ -3268,6 +4657,17 @@ describe("Erlang", () => {
       it("raises ArgumentError if binary contains characters outside of the alphabet", () => {
         assertBoxedError(
           () => binary_to_integer(Type.bitstring("123"), Type.integer(2)),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "not a textual representation of an integer",
+          ),
+        );
+      });
+
+      it("raises ArgumentError if binary is not valid UTF-8", () => {
+        assertBoxedError(
+          () => binary_to_integer(Bitstring.fromBytes([255]), integer36),
           "ArgumentError",
           buildArgumentErrorMsg(
             1,
@@ -3581,6 +4981,15 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.atom("test"));
+      });
+
+      it("keeps a leading byte order mark in a UTF-8 atom", async () => {
+        // SMALL_ATOM_UTF8_EXT (tag 119) with the name <<0xEF, 0xBB, 0xBF, "a">>
+        const binary = Bitstring.fromBytes([131, 119, 4, 0xef, 0xbb, 0xbf, 97]);
+
+        const result = await binary_to_term(binary);
+
+        assertBoxedStrictEqual(result, Type.atom("\uFEFFa"));
       });
 
       it("decodes atom (ATOM_EXT)", async () => {
@@ -4059,6 +5468,52 @@ describe("Erlang", () => {
         );
       });
 
+      it("decodes LIST_EXT with proper list tail (LIST_EXT)", async () => {
+        // LIST_EXT (108) [1 | tail] with tail = LIST_EXT [2]
+        const binary = Bitstring.fromBytes([
+          131, 108, 0, 0, 0, 1, 97, 1, 108, 0, 0, 0, 1, 97, 2, 106,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.list([Type.integer(1), Type.integer(2)]),
+        );
+      });
+
+      it("decodes LIST_EXT with proper list tail (STRING_EXT)", async () => {
+        // LIST_EXT (108) [1 | tail] with tail = STRING_EXT [2, 3]
+        const binary = Bitstring.fromBytes([
+          131, 108, 0, 0, 0, 1, 97, 1, 107, 0, 2, 2, 3,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.list([Type.integer(1), Type.integer(2), Type.integer(3)]),
+        );
+      });
+
+      it("decodes LIST_EXT with improper list tail", async () => {
+        // LIST_EXT (108) [1 | tail] with tail = LIST_EXT [2 | 3]
+        const binary = Bitstring.fromBytes([
+          131, 108, 0, 0, 0, 1, 97, 1, 108, 0, 0, 0, 1, 97, 2, 97, 3,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.improperList([
+            Type.integer(1),
+            Type.integer(2),
+            Type.integer(3),
+          ]),
+        );
+      });
+
       it("decodes LIST_EXT with length 0 and non-list tail to the tail term", async () => {
         // LIST_EXT (108) with length 0 and SMALL_INTEGER_EXT (97) 1 as tail
         // OTP collapses this to the integer 1.
@@ -4165,6 +5620,50 @@ describe("Erlang", () => {
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("decodes a map holding both 0.0 and -0.0 keys", async () => {
+        // :erlang.term_to_binary(%{0.0 => 1, -0.0 => 2})
+        const binary = Bitstring.fromBytes([
+          131, 116, 0, 0, 0, 2, 70, 128, 0, 0, 0, 0, 0, 0, 0, 97, 2, 70, 0, 0,
+          0, 0, 0, 0, 0, 0, 97, 1,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assert.equal(Type.mapSize(result), 2);
+
+        assertBoxedStrictEqual(
+          Type.mapGet(result, Type.float(0.0)),
+          Type.integer(1),
+        );
+
+        assertBoxedStrictEqual(
+          Type.mapGet(result, Type.float(-0.0)),
+          Type.integer(2),
+        );
+      });
+
+      it('decodes a map holding both {:a, :b} and {:"a),atom(b"} keys', async () => {
+        // :erlang.term_to_binary(%{{:a, :b} => 1, {:"a),atom(b"} => 2})
+        const binary = Bitstring.fromBytes([
+          131, 116, 0, 0, 0, 2, 104, 1, 119, 9, 97, 41, 44, 97, 116, 111, 109,
+          40, 98, 97, 2, 104, 2, 119, 1, 97, 119, 1, 98, 97, 1,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assert.equal(Type.mapSize(result), 2);
+
+        assertBoxedStrictEqual(
+          Type.mapGet(result, Type.tuple([Type.atom("a"), Type.atom("b")])),
+          Type.integer(1),
+        );
+
+        assertBoxedStrictEqual(
+          Type.mapGet(result, Type.tuple([Type.atom("a),atom(b")])),
+          Type.integer(2),
         );
       });
     });
@@ -4392,7 +5891,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 1);
         assert.deepStrictEqual(result.idWords, [42]);
       });
@@ -4417,7 +5916,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 3);
         assert.deepStrictEqual(result.idWords, [456]);
       });
@@ -4440,7 +5939,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 0);
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
       });
@@ -4465,7 +5964,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 1);
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
       });
@@ -4488,7 +5987,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 0);
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
       });
@@ -4511,7 +6010,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "reference");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.strictEqual(result.creation, 0);
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
       });
@@ -4558,6 +6057,43 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
+      it("decodes the same NEWER_REFERENCE_EXT twice into equal references", async () => {
+        const binary = Bitstring.fromBytes([
+          131, 90, 0, 3, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111,
+          104, 111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
+        ]);
+
+        const result1 = await binary_to_term(binary);
+        const result2 = await binary_to_term(binary);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result1, result2));
+      });
+
+      it("decodes NEWER_REFERENCE_EXT into a reference equal to the one the server sends", async () => {
+        const binary = Bitstring.fromBytes([
+          131, 90, 0, 3, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111,
+          104, 111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
+        ]);
+
+        const result = await binary_to_term(binary);
+        const expected = Type.reference("nonode@nohost", 0, [1, 2, 3]);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+      });
+
+      it("raises ArgumentError for NEWER_REFERENCE_EXT with a non-atom node", async () => {
+        // NEWER_REFERENCE_EXT (90), Len=1, Node=SMALL_INTEGER_EXT 1 (not an
+        // atom), Creation=0 (4 bytes), ID=1
+        const binary = Bitstring.fromBytes([
+          131, 90, 0, 1, 97, 1, 0, 0, 0, 0, 0, 0, 0, 1,
+        ]);
+
+        await assertBoxedErrorAsync(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
     });
 
     describe("PIDs", () => {
@@ -4577,7 +6113,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "pid");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [100, 50, 0]);
       });
 
@@ -4597,8 +6133,67 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "pid");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [100, 50, 0]);
+      });
+      it("decodes the same NEW_PID_EXT twice into equal PIDs", async () => {
+        const binary = Bitstring.fromBytes([
+          131, 88, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+          111, 115, 116, 0, 0, 0, 100, 0, 0, 0, 50, 0, 0, 0, 0,
+        ]);
+
+        const result1 = await binary_to_term(binary);
+        const result2 = await binary_to_term(binary);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result1, result2));
+      });
+
+      it("decodes NEW_PID_EXT into a PID equal to the one the server sends", async () => {
+        // NEW_PID_EXT of nonode@nohost, ID=11, Serial=222, Creation=0
+        const binary = Bitstring.fromBytes([
+          131, 88, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+          111, 115, 116, 0, 0, 0, 11, 0, 0, 0, 222, 0, 0, 0, 0,
+        ]);
+
+        const result = await binary_to_term(binary);
+        const expected = Type.pid("nonode@nohost", [11, 222, 0]);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+        assert.strictEqual(Interpreter.compareTerms(result, expected), 0);
+      });
+
+      it("decodes PIDs of different nodes with the same serial and creation, which order by id", async () => {
+        // NEW_PID_EXT of a@host, ID=2, Serial=5, Creation=1
+        const binary1 = Bitstring.fromBytes([
+          131, 88, 119, 6, 97, 64, 104, 111, 115, 116, 0, 0, 0, 2, 0, 0, 0, 5,
+          0, 0, 0, 1,
+        ]);
+
+        // NEW_PID_EXT of b@host, ID=1, Serial=5, Creation=1
+        const binary2 = Bitstring.fromBytes([
+          131, 88, 119, 6, 98, 64, 104, 111, 115, 116, 0, 0, 0, 1, 0, 0, 0, 5,
+          0, 0, 0, 1,
+        ]);
+
+        const pid1 = await binary_to_term(binary1);
+        const pid2 = await binary_to_term(binary2);
+
+        assertBoxedTrue(Erlang["</2"](pid2, pid1));
+        assertBoxedFalse(Erlang["</2"](pid1, pid2));
+      });
+
+      it("raises ArgumentError for NEW_PID_EXT with a non-atom node", async () => {
+        // NEW_PID_EXT (88), Node=SMALL_INTEGER_EXT 1 (not an atom), ID=1,
+        // Serial=2, Creation=3
+        const binary = Bitstring.fromBytes([
+          131, 88, 97, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
+        ]);
+
+        await assertBoxedErrorAsync(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
       });
     });
 
@@ -4619,7 +6214,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "port");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [5, 0]);
       });
 
@@ -4639,7 +6234,7 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "port");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
+        assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [5, 0]);
       });
 
@@ -4650,7 +6245,7 @@ describe("Erlang", () => {
         // 119 - SMALL_ATOM_UTF8_EXT
         // 13 - node name length
         // "nonode@nohost" - node name
-        // ID (8 bytes as BigUint64), Creation (4 bytes)
+        // ID (8 bytes), Creation (4 bytes)
         const binary = Bitstring.fromBytes([
           131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
           111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0,
@@ -4659,8 +6254,64 @@ describe("Erlang", () => {
         const result = await binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "port");
-        assertBoxedStrictEqual(result.node, Type.atom("nonode@nohost"));
-        assert.deepStrictEqual(result.segments, [5n, 0]);
+        assert.strictEqual(result.node, "nonode@nohost");
+        assert.deepStrictEqual(result.segments, [5, 0]);
+      });
+
+      it("decodes a V4_PORT_EXT id over 2^53 exactly", async () => {
+        // ID = 2^53 + 1 = 0x0020000000000001, Creation = 0
+        const binary = Bitstring.fromBytes([
+          131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+          111, 115, 116, 0, 32, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assert.deepStrictEqual(result.segments, [9007199254740993n, 0]);
+      });
+
+      it("decodes V4_PORT_EXT ids either side of 2^53 into different ports", async () => {
+        // IDs 2^53 = 0x0020000000000000 and 2^53 + 1, Creation = 0
+        const binary1 = Bitstring.fromBytes([
+          131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+          111, 115, 116, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]);
+
+        const binary2 = Bitstring.fromBytes([
+          131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+          111, 115, 116, 0, 32, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+        ]);
+
+        const result1 = await binary_to_term(binary1);
+        const result2 = await binary_to_term(binary2);
+
+        assert.isFalse(Interpreter.isStrictlyEqual(result1, result2));
+      });
+
+      it("decodes the same V4_PORT_EXT twice into equal ports", async () => {
+        const binary = Bitstring.fromBytes([
+          131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+          111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0,
+        ]);
+
+        const result1 = await binary_to_term(binary);
+        const result2 = await binary_to_term(binary);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result1, result2));
+      });
+
+      it("raises ArgumentError for V4_PORT_EXT with a non-atom node", async () => {
+        // V4_PORT_EXT (120), Node=SMALL_INTEGER_EXT 1 (not an atom), ID=5
+        // (8 bytes), Creation=0 (4 bytes)
+        const binary = Bitstring.fromBytes([
+          131, 120, 97, 1, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0,
+        ]);
+
+        await assertBoxedErrorAsync(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
       });
     });
 
@@ -5072,6 +6723,13 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(9_007_199_254_740_991n));
     });
 
+    it("result crossing JS Number.MIN_SAFE_INTEGER", () => {
+      // bnot Number.MAX_SAFE_INTEGER == -(2 ** 53)
+      const result = testedFun(Type.integer(2 ** 53 - 1));
+
+      assert.deepStrictEqual(result, Type.integer(-(2n ** 53n)));
+    });
+
     it("raises ArithmeticError if the argument is not an integer", () => {
       assertBoxedError(
         () => testedFun(float2),
@@ -5180,6 +6838,19 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("arguments crossing JS Number.MAX_SAFE_INTEGER", () => {
+      // 2 ** 52 bor (2 ** 52 - 1) == Number.MAX_SAFE_INTEGER, 2 ** 53 bor -1 == -1
+      assert.deepStrictEqual(
+        bor(Type.integer(2 ** 52), Type.integer(2 ** 52 - 1)),
+        Type.integer(2 ** 53 - 1),
+      );
+
+      assert.deepStrictEqual(
+        bor(Type.integer(2n ** 53n), Type.integer(-1)),
+        Type.integer(-1),
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not an integer", () => {
       assertBoxedError(
         () => bor(float1, integer2),
@@ -5282,6 +6953,13 @@ describe("Erlang", () => {
       );
     });
 
+    it("result crossing JS Number.MAX_SAFE_INTEGER", () => {
+      // 2 ** 52 + 1 bsl 1 == 2 ** 53 + 2
+      const result = testedFun(Type.integer(2 ** 52 + 1), Type.integer(1));
+
+      assert.deepStrictEqual(result, Type.integer(2n ** 53n + 2n));
+    });
+
     it("raises ArithmeticError if the first argument is not an integer", () => {
       assertBoxedError(
         () => testedFun(Type.float(1.0), Type.integer(2)),
@@ -5382,6 +7060,13 @@ describe("Erlang", () => {
         testedFun(Type.integer(-18_014_398_509_481_984n), Type.integer(1)),
         Type.integer(-9_007_199_254_740_992n),
       );
+    });
+
+    it("result crossing JS Number.MAX_SAFE_INTEGER", () => {
+      // 2 ** 53 bsr 1 == 2 ** 52
+      const result = testedFun(Type.integer(2n ** 53n), Type.integer(1));
+
+      assert.deepStrictEqual(result, Type.integer(2 ** 52));
     });
 
     it("raises ArithmeticError if the first argument is not an integer", () => {
@@ -5504,6 +7189,13 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("arguments crossing JS Number.MIN_SAFE_INTEGER", () => {
+      // Number.MAX_SAFE_INTEGER bxor -1 == -(2 ** 53)
+      const result = testedFun(Type.integer(2 ** 53 - 1), Type.integer(-1));
+
+      assert.deepStrictEqual(result, Type.integer(-(2n ** 53n)));
+    });
+
     it("raises ArithmeticError if the first argument is not an integer", () => {
       assertBoxedError(
         () => testedFun(float5, integer3),
@@ -5554,6 +7246,13 @@ describe("Erlang", () => {
 
     it("non-binary bitstring", () => {
       const bitstring = Type.bitstring([1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0]);
+      const result = byte_size(bitstring);
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("part of a text-backed binary starting off a byte boundary", () => {
+      const bitstring = Bitstring.takeChunk(Type.bitstring("abc"), 4, 16);
       const result = byte_size(bitstring);
 
       assert.deepStrictEqual(result, Type.integer(2));
@@ -6079,6 +7778,18 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(3));
     });
 
+    it("divides a big integer into the safe range", () => {
+      const result = testedFun(Type.integer(2n ** 54n), Type.integer(4));
+
+      assert.deepStrictEqual(result, Type.integer(2n ** 52n));
+    });
+
+    it("divides the max safe integer exactly", () => {
+      const result = testedFun(Type.integer(2 ** 53 - 1), Type.integer(2));
+
+      assert.deepStrictEqual(result, Type.integer(2n ** 52n - 1n));
+    });
+
     it("truncates toward zero for positive result", () => {
       const result = testedFun(Type.integer(7), Type.integer(2));
 
@@ -6593,6 +8304,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         {
           module: null,
+          moduleIsAtom: false,
           function: null,
           arityOrArgs: null,
           file: null,
@@ -6600,6 +8312,33 @@ describe("Erlang", () => {
           errorInfo: null,
         },
       ]);
+    });
+
+    it("leaves a caller that a tail call hid out of the trace", () => {
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+
+      const error = raiseWithFrames(() => {
+        CallStack.push(buildFrame("my_module", "my_outer_fun"));
+        CallStack.push(callerFrame);
+
+        wrapPort("error", 3)(Type.atom("my_reason"), noArgs, emptyOptions);
+      });
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => frame.function),
+        ["my_outer_fun"],
+      );
+
+      assert.isTrue(callerFrame.hidden);
+    });
+
+    it("copies whether the caller's module is named by its atom text", () => {
+      const caught = raiseWithFrames(() => {
+        CallStack.push({...buildCallerFrame(), moduleIsAtom: true});
+        error(Type.atom("my_reason"), noArgs, emptyOptions);
+      });
+
+      assert.isTrue(caught.stacktrace[0].moduleIsAtom);
     });
   });
 
@@ -6622,6 +8361,32 @@ describe("Erlang", () => {
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(error.value, reason);
     });
+
+    it("leaves out its own frame", () => {
+      const callerFrame = buildFrame("my_module", "my_fun");
+
+      const error = raiseWithFrames(() => {
+        CallStack.push(callerFrame);
+        wrapPort("exit", 1)(Type.atom("my_reason"));
+      });
+
+      assert.deepStrictEqual(error.stacktrace, [callerFrame]);
+    });
+
+    it("leaves a caller that a tail call hid out of the trace", () => {
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+      const outerFrame = buildFrame("my_module", "my_outer_fun");
+
+      const error = raiseWithFrames(() => {
+        CallStack.push(outerFrame);
+        CallStack.push(callerFrame);
+
+        wrapPort("exit", 1)(Type.atom("my_reason"));
+      });
+
+      assert.deepStrictEqual(error.stacktrace, [outerFrame]);
+      assert.isTrue(callerFrame.hidden);
+    });
   });
 
   describe("float/1", () => {
@@ -6639,12 +8404,55 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, float1);
     });
 
+    it("converts an integer of 2^64 or more the way the BEAM does", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.deepStrictEqual(float(n), Type.float(1.3292279957849162e36));
+    });
+
+    it("converts an integer of 2^64 or more the way the BEAM does (negative integer)", () => {
+      const n = Type.integer(-((1n << 120n) + (1n << 67n) + 1n));
+
+      assert.deepStrictEqual(float(n), Type.float(-1.3292279957849162e36));
+    });
+
     it("raises ArgumentError if the argument is not a number", () => {
       assertBoxedError(
         () => float(atomAbc),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a number"),
       );
+    });
+
+    it("raises ArgumentError if a positive integer is too big for a float", () => {
+      assertBoxedError(
+        () => float(Type.integer(1n << 1100n)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    it("raises ArgumentError if a negative integer is too big for a float", () => {
+      assertBoxedError(
+        () => float(Type.integer(-(1n << 1100n))),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    it("raises ArgumentError if the integer rounds up past the max float", () => {
+      assertBoxedError(
+        () => float(Type.integer((1n << 1024n) - (1n << 970n))),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a number"),
+      );
+    });
+
+    // Boundary check, passes without the overflow fix.
+    it("returns the max float if the integer rounds down to it", () => {
+      const result = float(Type.integer((1n << 1024n) - (1n << 970n) - 1n));
+
+      assert.deepStrictEqual(result, Type.float(1.7976931348623157e308));
     });
 
     it("error frame carries args and error_info", () => {
@@ -8056,6 +9864,51 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("compiled fun", () => {
+      // fun(X) -> {X, A, B} end in a(A, B) of the Erlang module u
+      const fun = Type.compiledFunction(
+        Type.atom("u"),
+        "-a/2-fun-0-",
+        1,
+        3,
+        111932525,
+        [Type.integer(1), Type.atom("b")],
+        (...args) => Type.tuple(args),
+      );
+
+      const result = fun_info(fun);
+
+      const expected = Type.list([
+        Type.tuple([Type.atom("pid"), ERTS.INIT_PID]),
+        Type.tuple([Type.atom("module"), Type.atom("u")]),
+        Type.tuple([Type.atom("new_index"), Type.integer(3)]),
+        Type.tuple([
+          Type.atom("new_uniq"),
+          Type.bitstring([
+            Type.bitstringSegment(Type.integer(3), {
+              type: "integer",
+              size: Type.integer(64),
+            }),
+            Type.bitstringSegment(Type.integer(111932525), {
+              type: "integer",
+              size: Type.integer(64),
+            }),
+          ]),
+        ]),
+        Type.tuple([Type.atom("index"), Type.integer(3)]),
+        Type.tuple([Type.atom("uniq"), Type.integer(111932525)]),
+        Type.tuple([Type.atom("name"), Type.atom("-a/2-fun-0-")]),
+        Type.tuple([Type.atom("arity"), Type.integer(1)]),
+        Type.tuple([
+          Type.atom("env"),
+          Type.list([Type.integer(1), Type.atom("b")]),
+        ]),
+        Type.tuple([Type.atom("type"), Type.atom("local")]),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     it("raises ArgumentError if the argument is not a fun", () => {
       assertBoxedError(
         () => fun_info(Type.atom("abc")),
@@ -8131,6 +9984,23 @@ describe("Erlang", () => {
 
       const result = fun_info(fun, Type.atom("arity"));
       const expected = Type.tuple([Type.atom("arity"), Type.integer(1)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("compiled fun, item present", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("u"),
+        "-a/2-fun-0-",
+        1,
+        3,
+        111932525,
+        [Type.integer(1)],
+        (...args) => Type.tuple(args),
+      );
+
+      const result = fun_info(fun, Type.atom("uniq"));
+      const expected = Type.tuple([Type.atom("uniq"), Type.integer(111932525)]);
 
       assert.deepStrictEqual(result, expected);
     });
@@ -8372,6 +10242,68 @@ describe("Erlang", () => {
           Type.alias("NonExistentModule"),
           Type.atom("foo"),
           Type.integer(1),
+        );
+
+        assertBoxedFalse(result);
+      });
+    });
+
+    describe("module_info", () => {
+      it("returns true for module_info/0 in Erlang module", () => {
+        const result = function_exported(
+          Type.atom("erlang"),
+          Type.atom("module_info"),
+          Type.integer(0),
+        );
+
+        assertBoxedTrue(result);
+      });
+
+      it("returns true for module_info/1 in Erlang module", () => {
+        const result = function_exported(
+          Type.atom("erlang"),
+          Type.atom("module_info"),
+          Type.integer(1),
+        );
+
+        assertBoxedTrue(result);
+      });
+
+      it("returns true for module_info/0 in Elixir module", () => {
+        const result = function_exported(
+          Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2"),
+          Type.atom("module_info"),
+          Type.integer(0),
+        );
+
+        assertBoxedTrue(result);
+      });
+
+      it("returns true for module_info/1 in Elixir module", () => {
+        const result = function_exported(
+          Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2"),
+          Type.atom("module_info"),
+          Type.integer(1),
+        );
+
+        assertBoxedTrue(result);
+      });
+
+      it("returns false for module_info with other arity", () => {
+        const result = function_exported(
+          Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2"),
+          Type.atom("module_info"),
+          Type.integer(2),
+        );
+
+        assertBoxedFalse(result);
+      });
+
+      it("returns false for module_info/0 in non-existing module", () => {
+        const result = function_exported(
+          Type.alias("NonExistentModule"),
+          Type.atom("module_info"),
+          Type.integer(0),
         );
 
         assertBoxedFalse(result);
@@ -8851,6 +10783,126 @@ describe("Erlang", () => {
     });
   });
 
+  describe("iolist_size/1", () => {
+    const iolist_size = Erlang["iolist_size/1"];
+
+    const nonBinary = Type.bitstring([
+      Type.bitstringSegment(Type.integer(1), {
+        type: "integer",
+        size: Type.integer(3),
+      }),
+    ]);
+
+    const assertNotIodata = (term) => {
+      assertBoxedError(
+        () => iolist_size(term),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    };
+
+    it("binary", () => {
+      assert.deepStrictEqual(
+        iolist_size(Type.bitstring("abc")),
+        Type.integer(3),
+      );
+    });
+
+    it("binary with multi-byte characters counts bytes", () => {
+      assert.deepStrictEqual(
+        iolist_size(Type.bitstring("aé")),
+        Type.integer(3),
+      );
+    });
+
+    it("empty list", () => {
+      assert.deepStrictEqual(iolist_size(Type.list()), Type.integer(0));
+    });
+
+    it("list of empty lists", () => {
+      const iolist = Type.improperList([Type.list(), Type.list()]);
+
+      assert.deepStrictEqual(iolist_size(iolist), Type.integer(0));
+    });
+
+    it("nested list with integers, binaries and a binary tail", () => {
+      const iolist = Type.list([
+        Type.integer(1),
+        Type.improperList([
+          Type.integer(2),
+          Type.bitstring("ab"),
+          Type.bitstring("cd"),
+        ]),
+      ]);
+
+      assert.deepStrictEqual(iolist_size(iolist), Type.integer(6));
+    });
+
+    it("binary improper tail", () => {
+      const iolist = Type.improperList([Type.integer(1), Type.bitstring("ab")]);
+
+      assert.deepStrictEqual(iolist_size(iolist), Type.integer(3));
+    });
+
+    it("integers at the byte range bounds", () => {
+      const iolist = Type.list([Type.integer(0), Type.integer(255)]);
+
+      assert.deepStrictEqual(iolist_size(iolist), Type.integer(2));
+    });
+
+    it("deeply nested list", () => {
+      let iolist = Type.list([Type.integer(1)]);
+
+      for (let i = 0; i < 100_000; ++i) {
+        iolist = Type.list([iolist]);
+      }
+
+      assert.deepStrictEqual(iolist_size(iolist), Type.integer(1));
+    });
+
+    it("raises ArgumentError for an integer improper tail", () => {
+      assertNotIodata(Type.improperList([Type.integer(1), Type.integer(2)]));
+    });
+
+    it("raises ArgumentError for a non-binary bitstring", () => {
+      assertNotIodata(nonBinary);
+    });
+
+    it("raises ArgumentError for a nested non-binary bitstring", () => {
+      assertNotIodata(Type.list([Type.bitstring("a"), nonBinary]));
+    });
+
+    it("raises ArgumentError for an integer above 255", () => {
+      assertNotIodata(Type.list([Type.integer(256)]));
+    });
+
+    it("raises ArgumentError for a negative integer", () => {
+      assertNotIodata(Type.list([Type.integer(-1)]));
+    });
+
+    it("raises ArgumentError for a float item", () => {
+      assertNotIodata(Type.list([Type.float(1.0)]));
+    });
+
+    it("raises ArgumentError for an atom", () => {
+      assertNotIodata(Type.atom("a"));
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        iolist_size(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("iolist_size", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
   describe("iolist_to_binary/1", () => {
     const iolist_to_binary = Erlang["iolist_to_binary/1"];
 
@@ -9104,7 +11156,7 @@ describe("Erlang", () => {
     const is_pid = Erlang["is_pid/1"];
 
     it("pid", () => {
-      const term = Type.pid("my_node@my_host", [0, 11, 222]);
+      const term = Type.pid("my_node@my_host", [11, 222, 0]);
       assertBoxedTrue(is_pid(term));
     });
 
@@ -9117,12 +11169,245 @@ describe("Erlang", () => {
     const is_port = Erlang["is_port/1"];
 
     it("port", () => {
-      const term = Type.port("nonode@nohost", [0, 11]);
+      const term = Type.port("nonode@nohost", [11, 0]);
       assertBoxedTrue(is_port(term));
     });
 
     it("non-port", () => {
       assertBoxedFalse(is_port(Type.atom("abc")));
+    });
+  });
+
+  describe("is_record/1", () => {
+    const is_record = Erlang["is_record/1"];
+
+    it("exported native record", () => {
+      assertBoxedTrue(is_record(nativeRecordFixture()));
+    });
+
+    it("non-exported native record", () => {
+      const record = nativeRecordFixture(undefined, {isExported: false});
+      assertBoxedTrue(is_record(record));
+    });
+
+    it("tuple", () => {
+      const term = Type.tuple([Type.atom("point"), Type.integer(1)]);
+      assertBoxedFalse(is_record(term));
+    });
+
+    it("atom", () => {
+      assertBoxedFalse(is_record(Type.atom("point")));
+    });
+  });
+
+  describe("is_record/2", () => {
+    const is_record = Erlang["is_record/2"];
+
+    it("tuple with the given tag", () => {
+      const term = Type.tuple([Type.atom("point"), Type.integer(1)]);
+      assertBoxedTrue(is_record(term, Type.atom("point")));
+    });
+
+    it("tuple with another tag", () => {
+      const term = Type.tuple([Type.atom("point"), Type.integer(1)]);
+      assertBoxedFalse(is_record(term, Type.atom("line")));
+    });
+
+    it("empty tuple", () => {
+      assertBoxedFalse(is_record(Type.tuple([]), Type.atom("point")));
+    });
+
+    it("non-tuple", () => {
+      assertBoxedFalse(is_record(Type.atom("point"), Type.atom("point")));
+    });
+
+    it("own module's native record with the given name", () => {
+      const record = nativeRecordFixture(undefined, {module: "my_mod"});
+      assertBoxedTrue(is_record(record, Type.atom("point")));
+    });
+
+    it("another module's non-exported native record with the given name", () => {
+      const record = nativeRecordFixture(undefined, {
+        module: "other_mod",
+        isExported: false,
+      });
+
+      assertBoxedTrue(is_record(record, Type.atom("point")));
+    });
+
+    it("native record with another name", () => {
+      assertBoxedFalse(is_record(nativeRecordFixture(), Type.atom("line")));
+    });
+
+    // OTP's error formatter blames the 1st argument, though the tag is the 2nd.
+    it("raises ArgumentError if the tag is not an atom", () => {
+      assertBoxedError(
+        () => is_record(Type.tuple([Type.integer(1)]), Type.integer(1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const term = Type.tuple([Type.integer(1)]);
+      let caught;
+
+      try {
+        Erlang["is_record/2"](term, Type.integer(1));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("is_record", Type.list([term, Type.integer(1)])),
+      ]);
+    });
+  });
+
+  describe("is_record/3", () => {
+    const is_record = Erlang["is_record/3"];
+    const point = Type.tuple([Type.atom("point"), Type.integer(1)]);
+
+    it("tuple of the given size with the given tag", () => {
+      assertBoxedTrue(is_record(point, Type.atom("point"), Type.integer(2)));
+    });
+
+    it("tuple of another size", () => {
+      assertBoxedFalse(is_record(point, Type.atom("point"), Type.integer(3)));
+    });
+
+    it("tuple with another tag", () => {
+      assertBoxedFalse(is_record(point, Type.atom("line"), Type.integer(2)));
+    });
+
+    it("negative size", () => {
+      assertBoxedFalse(is_record(point, Type.atom("point"), Type.integer(-2)));
+    });
+
+    it("empty tuple with size 0", () => {
+      assertBoxedFalse(
+        is_record(Type.tuple([]), Type.atom("point"), Type.integer(0)),
+      );
+    });
+
+    it("largest small integer size", () => {
+      const size = Type.integer(2n ** 59n - 1n);
+      assertBoxedFalse(is_record(point, Type.atom("point"), size));
+    });
+
+    it("smallest small integer size", () => {
+      const size = Type.integer(-(2n ** 59n));
+      assertBoxedFalse(is_record(point, Type.atom("point"), size));
+    });
+
+    it("atom name with a tuple", () => {
+      assertBoxedFalse(is_record(point, Type.atom("nr"), Type.atom("point")));
+    });
+
+    it("exported native record with the given module and name", () => {
+      assertBoxedTrue(
+        is_record(nativeRecordFixture(), Type.atom("nr"), Type.atom("point")),
+      );
+    });
+
+    it("non-exported native record with the given module and name", () => {
+      const record = nativeRecordFixture(undefined, {isExported: false});
+      assertBoxedTrue(is_record(record, Type.atom("nr"), Type.atom("point")));
+    });
+
+    it("native record from another module", () => {
+      assertBoxedFalse(
+        is_record(
+          nativeRecordFixture(),
+          Type.atom("other"),
+          Type.atom("point"),
+        ),
+      );
+    });
+
+    it("native record with another name", () => {
+      assertBoxedFalse(
+        is_record(nativeRecordFixture(), Type.atom("nr"), Type.atom("line")),
+      );
+    });
+
+    it("native record with an integer size", () => {
+      assertBoxedFalse(
+        is_record(nativeRecordFixture(), Type.atom("nr"), Type.integer(3)),
+      );
+    });
+
+    it("raises ArgumentError if the size is above the small integer range", () => {
+      assertBoxedError(
+        () => is_record(point, Type.atom("point"), Type.integer(2n ** 59n)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the size is below the small integer range", () => {
+      assertBoxedError(
+        () =>
+          is_record(point, Type.atom("point"), Type.integer(-(2n ** 59n) - 1n)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not an atom", () => {
+      assertBoxedError(
+        () => is_record(point, Type.integer(1), Type.integer(2)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the third argument is not an atom or an integer", () => {
+      assertBoxedError(
+        () => is_record(point, Type.atom("point"), Type.float(2.0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if both the second and third arguments are invalid", () => {
+      assertBoxedError(
+        () => is_record(point, Type.integer(1), Type.float(2.0)),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "not an atom"],
+          [3, "not an integer"],
+        ]),
+      );
+    });
+
+    // OTP's error formatter blames an atom third argument too.
+    it("raises ArgumentError if the second argument is not an atom and the third is an atom", () => {
+      assertBoxedError(
+        () => is_record(point, Type.integer(1), Type.atom("point")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "not an atom"],
+          [3, "not an integer"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        Erlang["is_record/3"](point, Type.integer(1), Type.integer(2));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "is_record",
+          Type.list([point, Type.integer(1), Type.integer(2)]),
+        ),
+      ]);
     });
   });
 
@@ -9397,6 +11682,18 @@ describe("Erlang", () => {
       );
 
       assert.deepStrictEqual(result, Bitstring.fromBytes([1, 2, 3]));
+    });
+
+    it("nested improper list with binary tail inside a proper list", () => {
+      const result = list_to_binary(
+        Type.list([
+          Type.integer(1),
+          Type.improperList([Type.integer(2), Bitstring.fromBytes([3])]),
+          Type.integer(4),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 2, 3, 4]));
     });
 
     it("nested improper list with list tail", () => {
@@ -10086,6 +12383,44 @@ describe("Erlang", () => {
       );
     });
 
+    it("positive text above the max float", () => {
+      const input = Type.charlist("1.0e400");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("negative text above the max float", () => {
+      const input = Type.charlist("-1.0e400");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("float that rounds past the max float", () => {
+      const input = Type.charlist("1.7976931348623159e308");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the overflow fix: the text just below overflow gives the max float.
+    it("float that rounds to the max float", () => {
+      const input = Type.charlist("1.7976931348623158e308");
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.7976931348623157e308));
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -10499,6 +12834,12 @@ describe("Erlang", () => {
   describe("list_to_pid/1", () => {
     const fun = Erlang["list_to_pid/1"];
 
+    const charlist = (text) => Bitstring.toCodepoints(Type.bitstring(text));
+
+    beforeEach(() => {
+      ERTS.nodeTable.reset();
+    });
+
     it("valid textual representation of PID", () => {
       // ~c"<0.11.222>"
       const list = Type.list([
@@ -10515,9 +12856,39 @@ describe("Erlang", () => {
       ]);
 
       const result = fun(list);
-      const expected = Type.pid("client", [0, 11, 222], "client");
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("textual representation of the init process PID", () => {
+      const result = fun(charlist("<0.0.0>"));
+
+      assert.deepStrictEqual(result, ERTS.INIT_PID);
+    });
+
+    it("textual representation of a server node PID", () => {
+      ERTS.nodeTable.getLocalIncarnationId("server1", 5);
+
+      const result = fun(charlist("<1.11.222>"));
+      const expected = Type.pid("server1", [11, 222, 5]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("reads back what pid_to_list/1 writes for a server node PID", () => {
+      const pid = Type.pid("server1", [11, 222, 5]);
+      const result = fun(Erlang["pid_to_list/1"](pid));
+
+      assert.isTrue(Interpreter.isStrictlyEqual(result, pid));
+    });
+
+    it("non-existent local incarnation ID", () => {
+      assertBoxedError(
+        () => fun(charlist("<999.11.222>")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a pid"),
+      );
     });
 
     it("invalid textual representation of PID", () => {
@@ -10564,6 +12935,20 @@ describe("Erlang", () => {
       const list = Type.list([
         Type.integer(60),
         Type.integer(255),
+        Type.integer(46),
+      ]);
+
+      assertBoxedError(
+        () => fun(list),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a pid"),
+      );
+    });
+
+    it("a list that contains a surrogate", () => {
+      const list = Type.list([
+        Type.integer(60),
+        Type.integer(0xd800),
         Type.integer(46),
       ]);
 
@@ -10742,6 +13127,21 @@ describe("Erlang", () => {
       const list = Type.list([
         Type.integer(36),  // $
         Type.integer(255),
+        Type.integer(82),  // R
+      ]);
+
+      assertBoxedError(
+        () => list_to_ref(list),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a reference"),
+      );
+    });
+
+    it("a list that contains a surrogate", () => {
+      // prettier-ignore
+      const list = Type.list([
+        Type.integer(36),  // $
+        Type.integer(0xd800),
         Type.integer(82),  // R
       ]);
 
@@ -11133,6 +13533,76 @@ describe("Erlang", () => {
         buildBadMapErrorMsg(Type.atom("abc")),
       );
     });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        map_size(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("map_size", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("max/2", () => {
+    const testedFun = Erlang["max/2"];
+
+    it("returns the first term when it is larger", () => {
+      assert.equal(testedFun(integer2, integer1), integer2);
+    });
+
+    it("returns the second term when it is larger", () => {
+      assert.equal(testedFun(integer1, integer2), integer2);
+    });
+
+    it("returns the first term when the terms are equal", () => {
+      assert.equal(testedFun(integer1, float1), integer1);
+    });
+
+    it("returns the larger term of different types", () => {
+      assert.equal(testedFun(atomA, integer1), atomA);
+    });
+
+    it("returns the larger map", () => {
+      assert.equal(testedFun(mapA1, mapB1), mapB1);
+    });
+
+    it("returns the first map when the maps are equal", () => {
+      assert.equal(testedFun(mapA1, mapA1Float), mapA1);
+    });
+  });
+
+  describe("min/2", () => {
+    const testedFun = Erlang["min/2"];
+
+    it("returns the first term when it is smaller", () => {
+      assert.equal(testedFun(integer1, integer2), integer1);
+    });
+
+    it("returns the second term when it is smaller", () => {
+      assert.equal(testedFun(integer2, integer1), integer1);
+    });
+
+    it("returns the first term when the terms are equal", () => {
+      assert.equal(testedFun(integer1, float1), integer1);
+    });
+
+    it("returns the smaller term of different types", () => {
+      assert.equal(testedFun(atomA, integer1), integer1);
+    });
+
+    it("returns the smaller map", () => {
+      assert.equal(testedFun(mapB1, mapA1), mapA1);
+    });
+
+    it("returns the first map when the maps are equal", () => {
+      assert.equal(testedFun(mapA1, mapA1Float), mapA1);
+    });
   });
 
   describe("monotonic_time/0", () => {
@@ -11309,11 +13779,73 @@ describe("Erlang", () => {
     });
   });
 
+  describe("or/2", () => {
+    const orFun = Erlang["or/2"];
+
+    it("true or true", () => {
+      assertBoxedTrue(orFun(Type.boolean(true), Type.boolean(true)));
+    });
+
+    it("true or false", () => {
+      assertBoxedTrue(orFun(Type.boolean(true), Type.boolean(false)));
+    });
+
+    it("false or true", () => {
+      assertBoxedTrue(orFun(Type.boolean(false), Type.boolean(true)));
+    });
+
+    it("false or false", () => {
+      assertBoxedFalse(orFun(Type.boolean(false), Type.boolean(false)));
+    });
+
+    it("raises ArgumentError if the first argument is not a boolean", () => {
+      assertBoxedError(
+        () => orFun(atomAbc, Type.boolean(true)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not a boolean", () => {
+      assertBoxedError(
+        () => orFun(Type.boolean(true), atomAbc),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the first argument decides the result but the second is not a boolean", () => {
+      assertBoxedError(
+        () => orFun(Type.boolean(true), Type.integer(1)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        orFun(Type.integer(1), Type.boolean(true));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("or", Type.list([Type.integer(1), Type.boolean(true)])),
+      ]);
+    });
+  });
+
   describe("pid_to_list/1", () => {
     const testedFun = Erlang["pid_to_list/1"];
 
+    beforeEach(() => {
+      ERTS.nodeTable.reset();
+    });
+
     it("single digit segments", () => {
-      const pid = Type.pid("hologram_client", [0, 1, 2], "client");
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [1, 2, 0]);
       const result = testedFun(pid);
 
       // "<0.1.2>" has codepoints [60, 48, 46, 49, 46, 50, 62]
@@ -11331,7 +13863,7 @@ describe("Erlang", () => {
     });
 
     it("multi-digit segments", () => {
-      const pid = Type.pid("hologram_client", [0, 11, 222], "client");
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
       const result = testedFun(pid);
 
       // "<0.11.222>" has codepoints [60, 48, 46, 49, 49, 46, 50, 50, 50, 62]
@@ -11349,6 +13881,16 @@ describe("Erlang", () => {
       ]);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("server node PID", () => {
+      const pid = Type.pid("server1", [11, 222, 5]);
+      const result = testedFun(pid);
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.toCodepoints(Type.bitstring("<1.11.222>")),
+      );
     });
 
     it("not a pid", () => {
@@ -11434,6 +13976,60 @@ describe("Erlang", () => {
       }
 
       assert.equal(caught.stacktrace, stacktrace);
+    });
+
+    it("renders the message of a throw with the given stacktrace", () => {
+      const stacktrace = Type.list([
+        Type.tuple([
+          Type.atom("my_mod"),
+          Type.atom("my_fun"),
+          Type.integer(2),
+          Type.list([
+            Type.tuple([Type.atom("file"), Type.charlist("my_file.ex")]),
+            Type.tuple([Type.atom("line"), Type.integer(7)]),
+          ]),
+        ]),
+      ]);
+
+      let caught;
+
+      try {
+        raise(Type.atom("throw"), Type.atom("my_reason"), stacktrace);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.include(caught.message, "my_file.ex:7:");
+    });
+
+    it("derives an error's struct against the given stacktrace", () => {
+      const map = Type.map([[Type.atom("a"), Type.integer(1)]]);
+
+      const stacktrace = Type.list([
+        Type.tuple([
+          Type.atom("maps"),
+          Type.atom("get"),
+          Type.list([Type.atom("b"), map]),
+          Type.list(),
+        ]),
+      ]);
+
+      let caught;
+
+      try {
+        raise(
+          Type.atom("error"),
+          Type.tuple([Type.atom("badkey"), Type.atom("b")]),
+          stacktrace,
+        );
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        Type.mapGet(caught.struct, Type.atom("term")),
+        map,
+      );
     });
 
     it("preserves a stacktrace entry with args in place of arity", () => {
@@ -11695,6 +14291,12 @@ describe("Erlang", () => {
       const result = testedFun(Type.integer(-10), Type.integer(-3));
 
       assert.deepStrictEqual(result, Type.integer(-1));
+    });
+
+    it("returns remainder of a big integer", () => {
+      const result = testedFun(Type.integer(2n ** 60n + 5n), Type.integer(8));
+
+      assert.deepStrictEqual(result, Type.integer(5));
     });
 
     it("returns 0 when dividend is evenly divisible", () => {
@@ -12243,6 +14845,32 @@ describe("Erlang", () => {
       assert.deepStrictEqual(error.kind, Type.atom("throw"));
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(error.value, value);
+    });
+
+    it("leaves out its own frame", () => {
+      const callerFrame = buildFrame("my_module", "my_fun");
+
+      const error = raiseWithFrames(() => {
+        CallStack.push(callerFrame);
+        wrapPort("throw", 1)(Type.atom("my_value"));
+      });
+
+      assert.deepStrictEqual(error.stacktrace, [callerFrame]);
+    });
+
+    it("leaves a caller that a tail call hid out of the trace", () => {
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+      const outerFrame = buildFrame("my_module", "my_outer_fun");
+
+      const error = raiseWithFrames(() => {
+        CallStack.push(outerFrame);
+        CallStack.push(callerFrame);
+
+        wrapPort("throw", 1)(Type.atom("my_value"));
+      });
+
+      assert.deepStrictEqual(error.stacktrace, [outerFrame]);
+      assert.isTrue(callerFrame.hidden);
     });
   });
 

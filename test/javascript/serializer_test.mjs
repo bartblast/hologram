@@ -4,10 +4,13 @@ import {
   assert,
   contextFixture,
   defineRuntimeGlobals,
+  nativeRecordFixture,
 } from "./support/helpers.mjs";
 
+import Deserializer from "../../assets/js/deserializer.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
+import NodeTable from "../../assets/js/erts/node_table.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -84,6 +87,22 @@ describe("Serializer", () => {
             assert.equal(serialize(term), expected);
           });
         });
+
+        describe("negative zero", () => {
+          it("top-level", () => {
+            const term = Type.float(-0);
+            const expected = '[4,"f-0"]';
+
+            assert.equal(serialize(term), expected);
+          });
+
+          it("nested", () => {
+            const term = {a: Type.float(-0)};
+            const expected = '[4,{"a":"f-0"}]';
+
+            assert.equal(serialize(term), expected);
+          });
+        });
       });
 
       describe("function", () => {
@@ -125,7 +144,7 @@ describe("Serializer", () => {
               );
 
               const expected =
-                '[4,{"type":"janonymous_function","arity":4,"asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"],"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"name":null,"uniq":1}]';
+                '[4,{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":{"t":"t","d":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"oldUniq":null}]';
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -163,7 +182,7 @@ describe("Serializer", () => {
               };
 
               const expected =
-                '[4,{"a":{"type":"janonymous_function","arity":4,"asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"],"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"name":null,"uniq":1}}]';
+                '[4,{"a":{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":{"t":"t","d":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"oldUniq":null}}]';
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -203,7 +222,7 @@ describe("Serializer", () => {
               );
 
               const expected =
-                '[4,{"type":"janonymous_function","arity":4,"asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":[],"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":[],"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}],"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"name":null,"uniq":1}]';
+                '[4,{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":{"t":"t","d":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"oldUniq":null}]';
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -245,7 +264,7 @@ describe("Serializer", () => {
               };
 
               const expected =
-                '[4,{"a":{"type":"janonymous_function","arity":4,"asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":[],"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":[],"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}],"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"name":null,"uniq":1}}]';
+                '[4,{"a":{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":{"t":"t","d":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"oldUniq":null}}]';
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -340,11 +359,104 @@ describe("Serializer", () => {
         });
       });
 
+      describe("native record", () => {
+        const pointJson =
+          '{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax","i1"],["ay","i2"]]}';
+
+        for (const destination of ["server", "client"]) {
+          describe(`to the ${destination}`, () => {
+            it("exported, fields in declaration order", () => {
+              const term = nativeRecordFixture(
+                [Type.bitstring("b"), Type.integer(1)],
+                {fieldNames: ["y", "x"]},
+              );
+
+              const expected =
+                '[4,{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ay","sb"],["ax","i1"]]}]';
+
+              assert.equal(serialize(term, destination), expected);
+            });
+
+            it("unexported", () => {
+              const term = nativeRecordFixture(undefined, {isExported: false});
+
+              const expected =
+                '[4,{"t":"nr","m":"anr","n":"apoint","e":"afalse","d":[["ax","i1"],["ay","i2"]]}]';
+
+              assert.equal(serialize(term, destination), expected);
+            });
+
+            it("empty", () => {
+              const term = nativeRecordFixture([], {
+                name: "empty",
+                fieldNames: [],
+              });
+
+              const expected =
+                '[4,{"t":"nr","m":"anr","n":"aempty","e":"atrue","d":[]}]';
+
+              assert.equal(serialize(term, destination), expected);
+            });
+
+            it("collections as values", () => {
+              const term = nativeRecordFixture([
+                Type.list([Type.integer(1)]),
+                Type.map([[Type.atom("a"), Type.tuple([Type.integer(2)])]]),
+              ]);
+
+              const expected =
+                '[4,{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax",{"t":"l","d":["i1"]}],["ay",{"t":"m","d":[["aa",{"t":"t","d":["i2"]}]]}]]}]';
+
+              assert.equal(serialize(term, destination), expected);
+            });
+
+            it("nested", () => {
+              const term = {b: nativeRecordFixture()};
+              const expected = `[4,{"b":${pointJson}}]`;
+
+              assert.equal(serialize(term, destination), expected);
+            });
+
+            it("as a map key", () => {
+              const term = Type.map([
+                [nativeRecordFixture(), Type.bitstring("held")],
+              ]);
+
+              const expected = `[4,{"t":"m","d":[[${pointJson},"sheld"]]}]`;
+
+              assert.equal(serialize(term, destination), expected);
+            });
+
+            it("in a record", () => {
+              const term = nativeRecordFixture([nativeRecordFixture()], {
+                name: "line",
+                fieldNames: ["from"],
+              });
+
+              const expected = `[4,{"t":"nr","m":"anr","n":"aline","e":"atrue","d":[["afrom",${pointJson}]]}]`;
+
+              assert.equal(serialize(term, destination), expected);
+            });
+          });
+        }
+
+        it("leaves the record's arrays untouched", () => {
+          const term = nativeRecordFixture();
+          const fieldNames = [...Type.nativeRecordFieldNames(term)];
+          const values = [...Type.nativeRecordValues(term)];
+
+          serialize(term);
+
+          assert.deepStrictEqual(Type.nativeRecordFieldNames(term), fieldNames);
+          assert.deepStrictEqual(Type.nativeRecordValues(term), values);
+        });
+      });
+
       describe("pid", () => {
-        describe("originating in server", () => {
+        describe("of a server node", () => {
           describe("top-level", () => {
-            const term = Type.pid('my_node@my_"host', [0, 11, 222], "server");
-            const expected = `[4,"pmy_node@my_\\"host${DELIMITER}0,11,222${DELIMITER}server"]`;
+            const term = Type.pid('my_node@my_"host', [11, 222, 3]);
+            const expected = `[4,"pmy_node@my_\\"host${DELIMITER}11,222,3"]`;
 
             it("server destination", () => {
               assert.equal(serialize(term, "server"), expected);
@@ -357,10 +469,10 @@ describe("Serializer", () => {
 
           describe("nested", () => {
             const term = {
-              a: Type.pid('my_node@my_"host', [0, 11, 222], "server"),
+              a: Type.pid('my_node@my_"host', [11, 222, 3]),
             };
 
-            const expected = `[4,{"a":"pmy_node@my_\\"host${DELIMITER}0,11,222${DELIMITER}server"}]`;
+            const expected = `[4,{"a":"pmy_node@my_\\"host${DELIMITER}11,222,3"}]`;
 
             it("server destination", () => {
               assert.equal(serialize(term, "server"), expected);
@@ -372,9 +484,9 @@ describe("Serializer", () => {
           });
         });
 
-        describe("originating in client", () => {
+        describe("of the client node", () => {
           describe("top-level", () => {
-            const term = Type.pid('my_node@my_"host', [0, 11, 222], "client");
+            const term = Type.pid(NodeTable.CLIENT_NODE, [11, 222, 0]);
 
             it("server destination", () => {
               assert.throw(
@@ -385,7 +497,7 @@ describe("Serializer", () => {
             });
 
             it("client destination", () => {
-              const expected = `[4,"pmy_node@my_\\"host${DELIMITER}0,11,222${DELIMITER}client"]`;
+              const expected = `[4,"phologram_client${DELIMITER}11,222,0"]`;
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -393,7 +505,7 @@ describe("Serializer", () => {
 
           describe("nested", () => {
             const term = {
-              a: Type.pid('my_node@my_"host', [0, 11, 222], "client"),
+              a: Type.pid(NodeTable.CLIENT_NODE, [11, 222, 0]),
             };
 
             it("server destination", () => {
@@ -405,7 +517,7 @@ describe("Serializer", () => {
             });
 
             it("client destination", () => {
-              const expected = `[4,{"a":"pmy_node@my_\\"host${DELIMITER}0,11,222${DELIMITER}client"}]`;
+              const expected = `[4,{"a":"phologram_client${DELIMITER}11,222,0"}]`;
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -414,10 +526,10 @@ describe("Serializer", () => {
       });
 
       describe("port", () => {
-        describe("originating in server", () => {
+        describe("of a server node", () => {
           describe("top-level", () => {
-            const term = Type.port('my_node@my_"host', [0, 11], "server");
-            const expected = `[4,"omy_node@my_\\"host${DELIMITER}0,11${DELIMITER}server"]`;
+            const term = Type.port('my_node@my_"host', [11, 3]);
+            const expected = `[4,"omy_node@my_\\"host${DELIMITER}11,3"]`;
 
             it("server destination", () => {
               assert.equal(serialize(term, "server"), expected);
@@ -430,10 +542,10 @@ describe("Serializer", () => {
 
           describe("nested", () => {
             const term = {
-              a: Type.port('my_node@my_"host', [0, 11], "server"),
+              a: Type.port('my_node@my_"host', [11, 3]),
             };
 
-            const expected = `[4,{"a":"omy_node@my_\\"host${DELIMITER}0,11${DELIMITER}server"}]`;
+            const expected = `[4,{"a":"omy_node@my_\\"host${DELIMITER}11,3"}]`;
 
             it("server destination", () => {
               assert.equal(serialize(term, "server"), expected);
@@ -445,9 +557,9 @@ describe("Serializer", () => {
           });
         });
 
-        describe("originating in client", () => {
+        describe("of the client node", () => {
           describe("top-level", () => {
-            const term = Type.port('my_node@my_"host', [0, 11], "client");
+            const term = Type.port(NodeTable.CLIENT_NODE, [11, 0]);
 
             it("server destination", () => {
               assert.throw(
@@ -458,7 +570,7 @@ describe("Serializer", () => {
             });
 
             it("client destination", () => {
-              const expected = `[4,"omy_node@my_\\"host${DELIMITER}0,11${DELIMITER}client"]`;
+              const expected = `[4,"ohologram_client${DELIMITER}11,0"]`;
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -466,7 +578,7 @@ describe("Serializer", () => {
 
           describe("nested", () => {
             const term = {
-              a: Type.port('my_node@my_"host', [0, 11], "client"),
+              a: Type.port(NodeTable.CLIENT_NODE, [11, 0]),
             };
 
             it("server destination", () => {
@@ -478,7 +590,7 @@ describe("Serializer", () => {
             });
 
             it("client destination", () => {
-              const expected = `[4,{"a":"omy_node@my_\\"host${DELIMITER}0,11${DELIMITER}client"}]`;
+              const expected = `[4,{"a":"ohologram_client${DELIMITER}11,0"}]`;
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -535,40 +647,128 @@ describe("Serializer", () => {
 
           assert.equal(serialize(term), expected);
         });
+
+        it("inside a list", () => {
+          const term = Type.list([Type.tuple([Type.atom("x")])]);
+          const expected = '[4,{"t":"l","d":[{"t":"t","d":["ax"]}]}]';
+
+          assert.equal(serialize(term), expected);
+        });
+
+        it("inside a map value", () => {
+          const term = Type.map([
+            [Type.atom("a"), Type.tuple([Type.atom("x")])],
+          ]);
+          const expected = '[4,{"t":"m","d":[["aa",{"t":"t","d":["ax"]}]]}]';
+
+          assert.equal(serialize(term), expected);
+        });
+
+        it("as a map key", () => {
+          const term = Type.map([
+            [Type.tuple([Type.atom("x")]), Type.atom("a")],
+          ]);
+          const expected = '[4,{"t":"m","d":[[{"t":"t","d":["ax"]},"aa"]]}]';
+
+          assert.equal(serialize(term), expected);
+        });
+
+        it("inside a tuple", () => {
+          const term = Type.tuple([Type.tuple([Type.atom("x")]), Type.tuple()]);
+
+          const expected =
+            '[4,{"t":"t","d":[{"t":"t","d":["ax"]},{"t":"t","d":[]}]}]';
+
+          assert.equal(serialize(term), expected);
+        });
+
+        it("the same tuple twice", () => {
+          const tuple = Type.tuple([Type.atom("x")]);
+          const term = Type.list([tuple, tuple]);
+
+          const expected =
+            '[4,{"t":"l","d":[{"t":"t","d":["ax"]},{"t":"t","d":["ax"]}]}]';
+
+          assert.equal(serialize(term), expected);
+        });
+
+        it("inside a native record", () => {
+          const term = nativeRecordFixture([
+            Type.tuple([Type.atom("x")]),
+            Type.integer(2),
+          ]);
+
+          const expected =
+            '[4,{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax",{"t":"t","d":["ax"]}],["ay","i2"]]}]';
+
+          assert.equal(serialize(term), expected);
+        });
       });
     });
 
     describe("JS terms", () => {
       describe("supported", () => {
-        describe("array", () => {
+        describe("array, written as a tuple", () => {
           it("top-level", () => {
             const term = [9, 8.76];
-            const expected = "[4,[9,8.76]]";
+            const expected = '[4,{"t":"t","d":["i9",8.76]}]';
 
             assert.equal(serialize(term), expected);
           });
 
           it("nested", () => {
             const term = {a: 9, b: [8, 7.65]};
-            const expected = '[4,{"a":9,"b":[8,7.65]}]';
+            const expected = '[4,{"a":"i9","b":{"t":"t","d":["i8",7.65]}}]';
 
             assert.equal(serialize(term), expected);
           });
+
+          it("round trip to the client gives an equal array back", () => {
+            const term = {a: [Type.integer(1), Type.atom("x")]};
+            const result = Deserializer.deserialize(serialize(term, "client"));
+
+            assert.deepStrictEqual(result, term);
+          });
         });
 
-        describe("BigInt, to the client", () => {
-          it("top-level", () => {
+        // A BigInt past 2^53 is an integer term.
+        describe("BigInt past 2^53", () => {
+          it("top-level, to the client", () => {
             assert.equal(
               serialize(9007199254740993n, "client"),
-              '[4,"n9007199254740993"]',
+              '[4,"i9007199254740993"]',
             );
           });
 
-          it("nested", () => {
+          it("nested, to the client", () => {
             assert.equal(
               serialize({a: -9007199254740993n}, "client"),
-              '[4,{"a":"n-9007199254740993"}]',
+              '[4,{"a":"i-9007199254740993"}]',
             );
+          });
+
+          it("top-level, to the server", () => {
+            assert.equal(
+              serialize(9007199254740993n, "server"),
+              '[4,"i9007199254740993"]',
+            );
+          });
+
+          it("nested, to the server", () => {
+            assert.equal(
+              serialize({a: -9007199254740993n}, "server"),
+              '[4,{"a":"i-9007199254740993"}]',
+            );
+          });
+        });
+
+        describe("BigInt inside the safe range, to the client", () => {
+          it("top-level", () => {
+            assert.equal(serialize(5n, "client"), '[4,"n5"]');
+          });
+
+          it("nested", () => {
+            assert.equal(serialize({a: -5n}, "client"), '[4,{"a":"n-5"}]');
           });
         });
 
@@ -580,7 +780,7 @@ describe("Serializer", () => {
           it("nested", () => {
             assert.equal(
               serialize({a: [false]}, "client"),
-              '[4,{"a":[false]}]',
+              '[4,{"a":{"t":"t","d":[false]}}]',
             );
           });
         });
@@ -639,19 +839,29 @@ describe("Serializer", () => {
           });
         });
 
+        // A safe integer number is an integer term.
         describe("integer", () => {
           it("top-level", () => {
             const term = 987;
-            const expected = "[4,987]";
+            const expected = '[4,"i987"]';
 
             assert.equal(serialize(term), expected);
           });
 
           it("nested", () => {
             const term = {a: 987};
-            const expected = '[4,{"a":987}]';
+            const expected = '[4,{"a":"i987"}]';
 
             assert.equal(serialize(term), expected);
+          });
+
+          it("round-trips through the deserializer to the same number", () => {
+            const term = {a: [987, -5, 0]};
+
+            assert.deepStrictEqual(
+              Deserializer.deserialize(serialize(term, "client")),
+              term,
+            );
           });
         });
 
@@ -674,14 +884,14 @@ describe("Serializer", () => {
         describe("object", () => {
           it("top-level", () => {
             const term = {a: 9, 'b"cd': 8.76};
-            const expected = '[4,{"a":9,"b\\"cd":8.76}]';
+            const expected = '[4,{"a":"i9","b\\"cd":8.76}]';
 
             assert.equal(serialize(term), expected);
           });
 
           it("nested", () => {
             const term = {a: 9, b: {c: 8.76, 'd"ef': 7}};
-            const expected = '[4,{"a":9,"b":{"c":8.76,"d\\"ef":7}}]';
+            const expected = '[4,{"a":"i9","b":{"c":8.76,"d\\"ef":"i7"}}]';
 
             assert.equal(serialize(term), expected);
           });
@@ -697,7 +907,7 @@ describe("Serializer", () => {
 
           it("nested", () => {
             const term = {a: 'x"yz', b: 2};
-            const expected = '[4,{"a":"jx\\"yz","b":2}]';
+            const expected = '[4,{"a":"jx\\"yz","b":"i2"}]';
 
             assert.equal(serialize(term), expected);
           });

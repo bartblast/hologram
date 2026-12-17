@@ -1,14 +1,19 @@
 defmodule Hologram.Compiler.Bytecode.Constant do
   @moduledoc false
 
+  require Hologram.NativeRecord
+
   alias Hologram.Compiler.Encoder
+  alias Hologram.NativeRecord
 
   @doc """
   Encodes a BEAM literal as the JavaScript expression that builds it with the client's Type and
   Bitstring classes.
 
-  Map pairs are sorted, so the output doesn't depend on the hash order of large maps.
-  Raises ArgumentError for a fun, pid, port or reference.
+  Map pairs are sorted, so the output doesn't depend on the hash order of large maps. An external
+  fun (`fun M:F/A`) becomes the capture of that function. A native record becomes a record built
+  from its definition, with its values in declaration order. Raises ArgumentError for a local fun,
+  pid, port or reference.
   """
   @spec encode(term) :: String.t()
   def encode(term)
@@ -58,7 +63,37 @@ defmodule Hologram.Compiler.Bytecode.Constant do
     "Type.map([#{pairs_js}])"
   end
 
-  def encode(term) do
+  # Only external funs are BEAM literals. Interpreter is a runtime global by the time module
+  # constants are evaluated.
+  def encode(term) when is_function(term) do
+    case Function.info(term, :type) do
+      {:type, :external} ->
+        info = Function.info(term)
+
+        "Interpreter.buildFunctionCapture(#{encode(info[:module])}, #{encode(info[:name])}, #{info[:arity]})"
+
+      {:type, :local} ->
+        raise_unencodable(term)
+    end
+  end
+
+  if NativeRecord.supported?() do
+    # The definition carries the field names in declaration order, which is part of a record's
+    # identity, and the values follow that order.
+    def encode(term) when :erlang.is_record(term) do
+      {module, name, exported?, pairs} = NativeRecord.to_parts(term)
+      {field_names, values} = Enum.unzip(pairs)
+
+      definition_js =
+        "Type.nativeRecordDefinition(#{encode(module)}, #{encode(name)}, #{exported?}, [#{encode_all(field_names)}])"
+
+      "Type.nativeRecord(#{definition_js}, [#{encode_all(values)}])"
+    end
+  end
+
+  def encode(term), do: raise_unencodable(term)
+
+  defp raise_unencodable(term) do
     raise ArgumentError, "can't encode #{inspect(term)} as a bytecode constant"
   end
 

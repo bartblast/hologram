@@ -2154,6 +2154,13 @@ export default class Hologram {
 
     Interpreter.defineManuallyPortedFunction(
       "FunctionClauseError",
+      "blame/2",
+      "public",
+      ManuallyPortedElixirFunctionClauseError["blame/2"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
+      "FunctionClauseError",
       "message/1",
       "public",
       ManuallyPortedElixirFunctionClauseError["message/1"],

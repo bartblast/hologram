@@ -13,8 +13,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
   @context_js ~s/Interpreter.buildContext({module: Type.alias("MovesTest")})/
 
   @fun_js "Type.anonymousFunction(2, [], #{@context_js})"
-  @pid_js ~s/Type.pid("nonode@nohost", [0, 11, 222], "server")/
-  @port_js ~s/Type.port("nonode@nohost", [0, 11], "server")/
+  @pid_js ~s/Type.pid("nonode@nohost", [11, 222, 0])/
+  @port_js ~s/Type.port("nonode@nohost", [11, 0])/
   @ref_js ~s/Type.reference("nonode@nohost", 0, [3, 2, 1])/
 
   defp beam_file(module, functions) do
@@ -86,7 +86,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       js = compile([{:jump, {:f, 3}}, {:jump, {:f, 1}}], 2)
 
       assert js =~ "\n{label = 3; continue body;}\n"
-      assert js =~ ~s/\nreturn Interpreter.raiseFunctionClauseError("m", "f", 2, [x0, x1]);\n/
+      assert js =~ ~s/\nreturn Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null);\n/
     end
 
     test "one-operand type tests" do
@@ -115,7 +115,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
 
     test "a failing test jumps to the fail label" do
       assert compile([{:test, :is_atom, {:f, 1}, [{:x, 0}]}]) =~
-               ~s/\nif (!(Type.isAtom(x0))) return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]);\n/
+               ~s/\nif (!(Type.isAtom(x0))) return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/
     end
 
     test "is_function2 with a literal arity" do
@@ -161,7 +161,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
                ~s/\nswitch (Type.isAtom(x0) ? Type.atomToString(x0) : null) {\n/ <>
                  ~s/case "a": {label = 3; continue body;}\n/ <>
                  ~s/case "b\\"c": {label = 4; continue body;}\n/ <>
-                 ~s/default: return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]);\n}\n/
+                 ~s/default: return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n}\n/
     end
 
     test "select_val on integers" do
@@ -171,7 +171,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
                "\nswitch (Type.isInteger(x0) ? Type.integerToBigInt(x0) : null) {\n" <>
                  "case -5n: {label = 3; continue body;}\n" <>
                  "case 100000000000000000000n: " <>
-                 ~s/return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]);\n/ <>
+                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/ <>
                  "default: {label = 3; continue body;}\n}\n"
     end
 
@@ -185,7 +185,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
                  "{label = 4; continue body;}\n" <>
                  "if (Type.isFloat(x0) && Object.is(Type.floatToNumber(x0), 1.0e20)) " <>
                  "{label = 4; continue body;}\n" <>
-                 ~s/return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]);\n/
+                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/
     end
 
     test "select_val on mixed values raises" do
@@ -203,7 +203,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
                "\nswitch (Type.tupleSize(x0)) {\n" <>
                  "case 1: {label = 3; continue body;}\n" <>
                  "case 2: {label = 4; continue body;}\n" <>
-                 ~s/default: return Interpreter.raiseFunctionClauseError("m", "f", 1, [x0]);\n}\n/
+                 ~s/default: return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n}\n/
     end
   end
 
@@ -368,7 +368,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       assert_runs_like_beam(source, calls, tmp_dir)
     end
 
-    test "no matching clause raises FunctionClauseError", %{tmp_dir: tmp_dir} do
+    test "no matching clause raises function_clause", %{tmp_dir: tmp_dir} do
       source = """
       -module(moves_test_clause).
       -export([int/2]).

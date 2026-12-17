@@ -537,21 +537,21 @@ describe("ErlangTermPrinter", () => {
     describe("pid, port, reference and fun, not checked against the BEAM's output", () => {
       it("pid", () => {
         assert.equal(
-          printValue(Type.pid("my_node@my_host", [0, 94, 0])),
+          printValue(Type.pid(NodeTable.CLIENT_NODE, [94, 0, 0])),
           "<0.94.0>",
         );
       });
 
       it("port", () => {
         assert.equal(
-          printValue(Type.port("my_node@my_host", [0, 5])),
+          printValue(Type.port(NodeTable.CLIENT_NODE, [5, 0])),
           "#Port<0.5>",
         );
       });
 
       it("reference", () => {
         assert.equal(
-          printValue(Type.reference(NodeTable.CLIENT_NODE, 4, [3, 2, 1])),
+          printValue(Type.reference(NodeTable.CLIENT_NODE, 0, [3, 2, 1])),
           "#Ref<0.1.2.3>",
         );
       });
@@ -613,6 +613,34 @@ describe("ErlangTermPrinter", () => {
           printValue(fun),
           `#Fun<Elixir.Ã©.${fun.uniq}.${fun.uniq}>`,
         );
+      });
+
+      it("compiled fun", () => {
+        const fun = Type.compiledFunction(
+          Type.atom("u"),
+          "-a/1-fun-0-",
+          1,
+          0,
+          111932525,
+          [],
+          (x) => x,
+        );
+
+        assert.equal(printValue(fun), "#Fun<u.0.111932525>");
+      });
+
+      it("compiled fun in an Elixir module", () => {
+        const fun = Type.compiledFunction(
+          Type.alias("MyModule"),
+          "-my_fun/1-fun-2-",
+          1,
+          2,
+          123,
+          [],
+          (x) => x,
+        );
+
+        assert.equal(printValue(fun), "#Fun<Elixir.MyModule.2.123>");
       });
 
       it("anonymous function with no module", () => {

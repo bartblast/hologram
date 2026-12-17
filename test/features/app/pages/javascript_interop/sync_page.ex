@@ -47,6 +47,12 @@ defmodule HologramFeatureTests.JavaScriptInterop.SyncPage do
       <button $click="eval_expression"> Evaluate expression </button>
     </p>
     <p>
+      <button $click="eval_nan"> Eval NaN </button>
+    </p>
+    <p>
+      <button $click="eval_neg_infinity"> Eval negative infinity </button>
+    </p>
+    <p>
       <button $click="exec_code"> Execute code </button>
     </p>
     <p>
@@ -138,6 +144,18 @@ defmodule HologramFeatureTests.JavaScriptInterop.SyncPage do
     result = JS.eval("3 + 4")
 
     put_state(component, :result, {result, is_integer(result)})
+  end
+
+  def action(:eval_nan, _params, component) do
+    result = JS.eval("NaN")
+
+    put_state(component, :result, {result, JS.call(:Number, :isNaN, [result])})
+  end
+
+  def action(:eval_neg_infinity, _params, component) do
+    result = JS.eval("-1 / 0")
+
+    put_state(component, :result, {result, JS.call(:Number, :isFinite, [result])})
   end
 
   def action(:exec_code, _params, component) do

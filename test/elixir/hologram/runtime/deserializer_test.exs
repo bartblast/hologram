@@ -38,6 +38,22 @@ defmodule Hologram.Runtime.DeserializerTest do
     name
   end
 
+  test "atoms_whitelist/0 has the atoms of JS interop native values" do
+    native_value_atoms = [
+      :bigint,
+      :function,
+      :infinity,
+      :nan,
+      :neg_infinity,
+      :number,
+      :object,
+      :symbol,
+      :undefined
+    ]
+
+    assert native_value_atoms -- atoms_whitelist() == []
+  end
+
   describe "deserialize/1, names that don't exist" do
     test "refuses an atom" do
       json = ~s'[4,"a#{missing_name("deserializer_missing_")}"]'
@@ -252,6 +268,10 @@ defmodule Hologram.Runtime.DeserializerTest do
       assert deserialize(4, "f123") === 123.0
     end
 
+    test "float, negative zero" do
+      assert deserialize(4, "f-0") === -0.0
+    end
+
     test "Elixir function capture" do
       data = "cCalendar.ISO#{@delimiter}parse_date#{@delimiter}2"
       assert deserialize(4, data) == (&Calendar.ISO.parse_date/2)
@@ -390,11 +410,128 @@ defmodule Hologram.Runtime.DeserializerTest do
     end
 
     test "pid" do
+      data = "pnonode@nohost#{@delimiter}11,222,0"
+      assert deserialize(4, data) == pid("0.11.222")
+    end
+
+    test "pid of another node" do
+      pid = :erlang.binary_to_term(<<131, 88, 119, 6, "a@host", 11::32, 222::32, 3::32>>)
+
+      assert deserialize(4, "pa@host#{@delimiter}11,222,3") == pid
+    end
+
+    test "pid with the largest fields" do
+      max = 4_294_967_295
+
+      pid =
+        :erlang.binary_to_term(<<131, 88, 119, 6, "a@host", max::32, max::32, max::32>>)
+
+      assert deserialize(4, "pa@host#{@delimiter}#{max},#{max},#{max}") == pid
+    end
+
+    test "pid with a field that doesn't fit 32 bits" do
+      data = "pnonode@nohost#{@delimiter}11,4294967296,0"
+
+      assert_error ArgumentError, "identifier field out of range: 4294967296", fn ->
+        deserialize(4, data)
+      end
+    end
+
+    test "pid with a negative field" do
+      data = "pnonode@nohost#{@delimiter}-1,222,0"
+
+      assert_error ArgumentError, "identifier field out of range: -1", fn ->
+        deserialize(4, data)
+      end
+    end
+
+    test "pid of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      pid =
+        :erlang.binary_to_term(
+          <<131, 88, 118, byte_size(node)::16, node::binary, 11::32, 222::32, 7::32>>
+        )
+
+      assert deserialize(4, "p#{node}#{@delimiter}11,222,7") == pid
+    end
+
+    test "pid with a node name over 255 characters" do
+      node = String.duplicate("a", 256)
+
+      assert_raise ArgumentError, fn ->
+        deserialize(4, "p#{node}#{@delimiter}11,222,0")
+      end
+    end
+
+    test "pid with a wrong number of fields" do
+      data = "pnonode@nohost#{@delimiter}11,222"
+
+      assert_error ArgumentError, ~s'expected 3 identifier fields, got: "11,222"', fn ->
+        deserialize(4, data)
+      end
+    end
+
+    test "pid in the older form that ends in an origin" do
       data = "pmy_node@my_host#{@delimiter}0,11,222#{@delimiter}server"
       assert deserialize(4, data) == pid("0.11.222")
     end
 
     test "port" do
+      data = "ononode@nohost#{@delimiter}11,0"
+      assert deserialize(4, data) == port("0.11")
+    end
+
+    test "port of another node with a 64-bit id" do
+      port = :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5_000_000_000::64, 3::32>>)
+
+      assert deserialize(4, "oa@host#{@delimiter}5000000000,3") == port
+    end
+
+    test "port with an id that doesn't fit 64 bits" do
+      data = "ononode@nohost#{@delimiter}18446744073709551616,0"
+
+      assert_error ArgumentError, "identifier field out of range: 18446744073709551616", fn ->
+        deserialize(4, data)
+      end
+    end
+
+    test "port with a creation that doesn't fit 32 bits" do
+      data = "ononode@nohost#{@delimiter}11,4294967296"
+
+      assert_error ArgumentError, "identifier field out of range: 4294967296", fn ->
+        deserialize(4, data)
+      end
+    end
+
+    test "port of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      port =
+        :erlang.binary_to_term(
+          <<131, 120, 118, byte_size(node)::16, node::binary, 11::64, 7::32>>
+        )
+
+      assert deserialize(4, "o#{node}#{@delimiter}11,7") == port
+    end
+
+    test "port with a node name over 255 characters" do
+      node = String.duplicate("a", 256)
+
+      assert_raise ArgumentError, fn ->
+        deserialize(4, "o#{node}#{@delimiter}11,0")
+      end
+    end
+
+    test "port with a wrong number of fields" do
+      data = "ononode@nohost#{@delimiter}11,0,0"
+
+      assert_error ArgumentError, ~s'expected 2 identifier fields, got: "11,0,0"', fn ->
+        deserialize(4, data)
+      end
+    end
+
+    test "port in the older form that ends in an origin" do
       data = "omy_node@my_host#{@delimiter}0,11#{@delimiter}server"
       assert deserialize(4, data) == port("0.11")
     end
@@ -402,6 +539,19 @@ defmodule Hologram.Runtime.DeserializerTest do
     test "reference" do
       data = %{"t" => "r", "n" => "jnonode@nohost", "c" => 0, "i" => [3, 2, 1]}
       assert deserialize(4, data) == ref("0.1.2.3")
+    end
+
+    test "reference of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      ref =
+        :erlang.binary_to_term(
+          <<131, 90, 3::16, 118, byte_size(node)::16, node::binary, 7::32, 3::32, 2::32, 1::32>>
+        )
+
+      data = %{"t" => "r", "n" => "j#{node}", "c" => 7, "i" => [3, 2, 1]}
+
+      assert deserialize(4, data) == ref
     end
 
     test "Regex struct" do
@@ -434,6 +584,118 @@ defmodule Hologram.Runtime.DeserializerTest do
     test "tuple" do
       data = %{"t" => "t", "d" => ["i1", "f2.34"]}
       assert deserialize(4, data) == {1, 2.34}
+    end
+  end
+
+  if String.to_integer(System.otp_release()) >= 29 do
+    describe "version 4, native records" do
+      # Field order not alphabetical on purpose: the pairs give the declaration order.
+      defp record_data(name, exported?, pairs) do
+        %{"t" => "nr", "m" => "anr", "n" => "a#{name}", "e" => "a#{exported?}", "d" => pairs}
+      end
+
+      test "exported record, fields in declaration order" do
+        data = record_data(:point, true, [["ay", "sb"], ["ax", "i1"]])
+        expected = :records.create(:nr, :point, [y: "b", x: 1], %{is_exported: true})
+
+        assert deserialize(4, data) === expected
+      end
+
+      test "unexported record" do
+        data = record_data(:point, false, [["ax", "i1"], ["ay", "i2"]])
+        expected = :records.create(:nr, :point, [x: 1, y: 2], %{is_exported: false})
+
+        assert deserialize(4, data) === expected
+      end
+
+      test "empty record" do
+        data = record_data(:empty, true, [])
+        expected = :records.create(:nr, :empty, [], %{is_exported: true})
+
+        assert deserialize(4, data) === expected
+      end
+
+      test "collections as values" do
+        data =
+          record_data(:point, true, [
+            ["ax", %{"t" => "l", "d" => ["i1"]}],
+            ["ay", %{"t" => "m", "d" => [["aa", %{"t" => "t", "d" => ["i2"]}]]}]
+          ])
+
+        expected = :records.create(:nr, :point, [x: [1], y: %{a: {2}}], %{is_exported: true})
+
+        assert deserialize(4, data) === expected
+      end
+
+      test "record in a list" do
+        data = %{"t" => "l", "d" => [record_data(:point, true, [["ax", "i1"]])]}
+        expected = [:records.create(:nr, :point, [x: 1], %{is_exported: true})]
+
+        assert deserialize(4, data) === expected
+      end
+
+      test "record as a map key" do
+        data = %{"t" => "m", "d" => [[record_data(:point, true, [["ax", "i1"]]), "sheld"]]}
+        expected = %{:records.create(:nr, :point, [x: 1], %{is_exported: true}) => "held"}
+
+        assert deserialize(4, data) === expected
+      end
+
+      test "record in a record" do
+        data = record_data(:line, true, [["afrom", record_data(:point, true, [["ax", "i1"]])]])
+        point = :records.create(:nr, :point, [x: 1], %{is_exported: true})
+        expected = :records.create(:nr, :line, [from: point], %{is_exported: true})
+
+        assert deserialize(4, data) === expected
+      end
+
+      test "Hologram.Query struct inside a record" do
+        query = %Hologram.Query{entity: Module1, trust: true}
+        record = :records.create(:nr, :point, [x: query], %{is_exported: true})
+
+        json = Serializer.serialize!(record)
+
+        assert_error Hologram.MisuseError,
+                     "a %Hologram.Query{} can't be sent to the server - send the values it is built from and build the query in the command",
+                     fn -> deserialize(json) end
+      end
+
+      test "refuses a module, name or field that doesn't exist" do
+        missing = "a#{missing_name("deserializer_missing_")}"
+
+        module_data = %{record_data(:point, true, [["ax", "i1"]]) | "m" => missing}
+        name_data = %{record_data(:point, true, [["ax", "i1"]]) | "n" => missing}
+        field_data = record_data(:point, true, [[missing, "i1"]])
+
+        assert_raise ArgumentError, fn -> deserialize(4, module_data) end
+        assert_raise ArgumentError, fn -> deserialize(4, name_data) end
+        assert_raise ArgumentError, fn -> deserialize(4, field_data) end
+      end
+
+      test "refuses a forged duplicate field" do
+        data = record_data(:point, true, [["ax", "i1"], ["ax", "i2"]])
+
+        assert_raise ArgumentError, fn -> deserialize(4, data) end
+      end
+
+      test "stored record" do
+        record = :records.create(:nr, :point, [y: "b", x: 1], %{is_exported: false})
+
+        assert record
+               |> Serializer.serialize_for_storage!()
+               |> deserialize_stored() === record
+      end
+
+      test "stored record whose module doesn't exist yet" do
+        name = missing_name("deserializer_missing_")
+        json = ~s'[4,{"t":"nr","m":"a#{name}","n":"apoint","e":"atrue","d":[["ax","i1"]]}]'
+
+        record = deserialize_stored(json)
+        module = String.to_existing_atom(name)
+        expected = :records.create(module, :point, [x: 1], %{is_exported: true})
+
+        assert record === expected
+      end
     end
   end
 

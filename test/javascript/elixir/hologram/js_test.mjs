@@ -87,6 +87,27 @@ describe("box()", () => {
     it("-0.0 -> integer", () => {
       assert.deepStrictEqual(box(-0.0), Type.integer(0));
     });
+
+    it("NaN -> Hologram.JS.NativeValue struct with :nan value", () => {
+      const expected = Type.nativeValueStruct("number", Type.atom("nan"));
+
+      assert.deepStrictEqual(box(NaN), expected);
+    });
+
+    it("Infinity -> Hologram.JS.NativeValue struct with :infinity value", () => {
+      const expected = Type.nativeValueStruct("number", Type.atom("infinity"));
+
+      assert.deepStrictEqual(box(Infinity), expected);
+    });
+
+    it("-Infinity -> Hologram.JS.NativeValue struct with :neg_infinity value", () => {
+      const expected = Type.nativeValueStruct(
+        "number",
+        Type.atom("neg_infinity"),
+      );
+
+      assert.deepStrictEqual(box(-Infinity), expected);
+    });
   });
 
   describe("string", () => {
@@ -445,6 +466,34 @@ describe("unbox()", () => {
       // Array.map passes (element, index, array) — extra args should be ignored
       assert.strictEqual(jsFunc(5, 0, [5, 10, 15]), 5);
     });
+
+    it("boxes a NaN argument as a Hologram.JS.NativeValue struct", () => {
+      const context = Interpreter.buildContext({module: "UnboxTestModule"});
+
+      // fn x -> x == %Hologram.JS.NativeValue{type: :number, value: :nan} end
+      const fun = Type.anonymousFunction(
+        1,
+        [
+          {
+            params: (_context) => [Type.variablePattern("x")],
+            guards: [],
+            body: (context) => {
+              return Type.boolean(
+                Interpreter.isStrictlyEqual(
+                  context.vars.x,
+                  Type.nativeValueStruct("number", Type.atom("nan")),
+                ),
+              );
+            },
+          },
+        ],
+        context,
+      );
+
+      const jsFunc = unbox(fun, callerModule);
+
+      assert.isTrue(jsFunc(NaN));
+    });
   });
 
   describe("atom", () => {
@@ -687,6 +736,24 @@ describe("unbox()", () => {
       assert.strictEqual(result, nativeBigInt);
     });
 
+    it("number :infinity -> Infinity", () => {
+      const term = Type.nativeValueStruct("number", Type.atom("infinity"));
+
+      assert.strictEqual(unbox(term, callerModule), Infinity);
+    });
+
+    it("number :nan -> NaN", () => {
+      const term = Type.nativeValueStruct("number", Type.atom("nan"));
+
+      assert.isNaN(unbox(term, callerModule));
+    });
+
+    it("number :neg_infinity -> -Infinity", () => {
+      const term = Type.nativeValueStruct("number", Type.atom("neg_infinity"));
+
+      assert.strictEqual(unbox(term, callerModule), -Infinity);
+    });
+
     it("function -> function", () => {
       const nativeFunction = () => 42;
       const boxedValue = box(nativeFunction);
@@ -858,6 +925,19 @@ describe("Elixir_Hologram_JS", () => {
         assert.deepStrictEqual(result, Type.integer(105));
 
         delete globalThis.__testGlobalFn__;
+      });
+
+      it("passes a NaN native value to the function as NaN", () => {
+        moduleProxy.__jsBindings__.set("isNaN", Number.isNaN);
+
+        const result = call(
+          Type.atom("nil"),
+          Type.atom("isNaN"),
+          Type.list([Type.nativeValueStruct("number", Type.atom("nan"))]),
+          Type.alias("CallTestModule"),
+        );
+
+        assert.deepStrictEqual(result, Type.boolean(true));
       });
 
       it("returns a Task struct when function returns a Promise", () => {
@@ -1199,6 +1279,12 @@ describe("Elixir_Hologram_JS", () => {
       const expression = Type.bitstring("1 + 2");
 
       assert.deepStrictEqual(evalFn(expression), Type.integer(3));
+    });
+
+    it("boxes NaN as a Hologram.JS.NativeValue struct", () => {
+      const expected = Type.nativeValueStruct("number", Type.atom("nan"));
+
+      assert.deepStrictEqual(evalFn(Type.bitstring("NaN")), expected);
     });
   });
 

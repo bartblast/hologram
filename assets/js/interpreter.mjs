@@ -24,7 +24,11 @@ const NO_MATCH = Symbol("NO_MATCH");
 // modules name erl_erts_errors, kernel modules name erl_kernel_errors, and the rest are stdlib
 // modules naming erl_stdlib_errors. Only the modules that depart from the stdlib default are
 // listed - a raise site whose module names a different formatter states it at the site.
-const BIF_FORMAT_MODULES = {erlang: "erl_erts_errors", os: "erl_kernel_errors"};
+const BIF_FORMAT_MODULES = {
+  erlang: "erl_erts_errors",
+  erts_internal: "erl_erts_errors",
+  os: "erl_kernel_errors",
+};
 
 // Atoms whose names match render without asking Elixir how to - see #inspectAtomAs().
 // ALIAS_REGEX mirrors Macro's valid_alias?/1: "Elixir" followed by dot-separated segments,
@@ -73,8 +77,50 @@ export default class Interpreter {
   // ScriptRegistry.defineLoaded()). A waiting copy remembers the script it came from.
   static definingScriptDigest = null;
 
-  // Clause heads of manually ported functions, keyed by "Module.function/arity".
+  // Clause heads keyed by "Module.function/arity": those of manually ported functions, registered
+  // when they are defined, and those of transpiled functions, registered when one raises
+  // function_clause (see raiseFunctionClauseError()).
   static #functionClauseHeads = {};
+
+  // The proxies a call to a module the client doesn't have reads its functions from, by the
+  // module's atom text (see missingModule()).
+  static #missingModules = new Map();
+
+  // The handler of every module proxy, including a missing module's (see missingModule()).
+  static #moduleProxyHandler = {
+    get(target, functionArityStr) {
+      if (functionArityStr in target) {
+        return target[functionArityStr];
+      }
+
+      const key = String(functionArityStr);
+      const separatorIndex = key.lastIndexOf("/");
+
+      // A missing function raises when it's called, not when it's read, so the raise carries the
+      // args, which are evaluated before it, as on the BEAM. A waiting call names the function the
+      // way the plain call does.
+      if (separatorIndex >= 0 && /^\d+$/.test(key.slice(separatorIndex + 1))) {
+        const functionName = key
+          .slice(0, separatorIndex)
+          .replace(/@async$/, "");
+
+        return (...args) =>
+          Interpreter.raiseUndefinedFunctionError(
+            target.__exModule__,
+            functionName,
+            args,
+          );
+      }
+
+      // Any other key names no function, so there are no args to carry.
+      Interpreter.raiseUndefinedFunctionError(target.__exModule__, key, []);
+    },
+  };
+
+  // The native record definitions compiled modules register, as a Map of module atom text to a Map
+  // of record name atom text to entry (see defineNativeRecord()). Nested rather than keyed by one
+  // joined string, since atom text can hold any separator.
+  static #nativeRecords = new Map();
 
   // For each module proxy, the digests of the scripts that defined a waiting copy of each of its
   // functions, by the copy's key, with null for a copy defined outside a script, like the
@@ -87,7 +133,7 @@ export default class Interpreter {
   // rebuilt their pages, so their copies can be stale (see releaseScriptCopies()).
   static #releasedScripts = new Set();
 
-  // The reflection functions, which a missing one gets a hint for in raiseUndefinedFunctionError().
+  // The reflection functions, which a missing one gets a hint for in #undefinedFunctionHint().
   // Keep in sync with Hologram.Compiler.DynamicCallSites.reflection_functions/0.
   static #REFLECTION_FUNCTIONS = new Set([
     "__changeset__/0",
@@ -96,7 +142,7 @@ export default class Interpreter {
   ]);
 
   // The functions every struct type has, which a missing one gets a hint of its own for in
-  // raiseUndefinedFunctionError().
+  // #undefinedFunctionHint().
   static #STRUCT_FUNCTIONS = new Set(["__struct__/0", "__struct__/1"]);
 
   // Deps: [:lists.keyfind/3]
@@ -112,26 +158,23 @@ export default class Interpreter {
       : defaultValue;
   }
 
-  // TODO: Remove when structural comparison is fully implemented.
-  // See: https://hexdocs.pm/elixir/main/Kernel.html#module-structural-comparison
-  // and :erlang.</2, :erlang.>/2 and similar
-  static assertStructuralComparisonSupportedType(term) {
+  // The attempted clauses FunctionClauseError.blame/2 sets for the given args
+  // (a JS array of terms). Returns null unless every clause head carries its
+  // rendered sources. None does with client stacktraces disabled, and one
+  // whose sources would spell a server-only default never does.
+  static blameClauseHeads(clauseHeads, args) {
     if (
-      !Type.isAtom(term) &&
-      !Type.isBitstring(term) &&
-      !Type.isFloat(term) &&
-      !Type.isInteger(term) &&
-      !Type.isList(term) &&
-      !Type.isNativeRecord(term) &&
-      !Type.isPid(term) &&
-      !Type.isTuple(term)
+      clauseHeads.length === 0 ||
+      clauseHeads.some((clauseHead) => !clauseHead.blame)
     ) {
-      const message = `Structural comparison currently supports only atoms, bitstrings, floats, integers, lists, native records, pids and tuples, got: ${Interpreter.inspect(
-        term,
-      )}`;
-
-      throw new HologramInterpreterError(message);
+      return null;
     }
+
+    return Type.list(
+      clauseHeads.map((clauseHead) =>
+        Interpreter.#blameClauseHead(clauseHead, args),
+      ),
+    );
   }
 
   // Turns an :error reason into the exception struct in its display form,
@@ -148,7 +191,10 @@ export default class Interpreter {
       stacktrace,
     );
 
-    return Type.tupleGet(result, 0);
+    return Interpreter.#addUndefinedFunctionHint(
+      reason,
+      Type.tupleGet(result, 0),
+    );
   }
 
   // Boxes the stacktrace carried on an error. A trace given to :erlang.raise/3
@@ -160,6 +206,88 @@ export default class Interpreter {
     return Type.isList(error.stacktrace)
       ? error.stacktrace
       : Type.list(error.stacktrace.map(CallStack.boxFrame));
+  }
+
+  // Takes the error a compiled function's catch block caught, before its handler runs. The error's
+  // trace shares the call stack's frames, and the catching function's frame is still live: the
+  // calls its handler makes move the frame's line, which would change the trace a rethrow or
+  // build_stacktrace gives. So that frame is replaced in the trace by a copy of it as it is now.
+  // A trace given to :erlang.raise/3 is already boxed and stays as it is. Returns the error.
+  static catchError(error) {
+    const stacktrace = error.stacktrace;
+
+    if (Array.isArray(stacktrace)) {
+      const frame = CallStack.peek();
+      const index = frame === undefined ? -1 : stacktrace.indexOf(frame);
+
+      if (index !== -1) {
+        stacktrace[index] = {...frame};
+      }
+    }
+
+    return error;
+  }
+
+  // The value a compiled catch expression gives for the error it caught, as
+  // on the BEAM: a throw gives its value, an exit {'EXIT', Reason} and an
+  // error {'EXIT', {Reason, Stacktrace}}.
+  static catchValue(error) {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const value = error.value;
+    const kind = Type.atomToString(error.kind);
+
+    if (kind === "throw") {
+      return value;
+    }
+
+    const reason =
+      kind === "exit"
+        ? value
+        : Type.tuple([value, Interpreter.boxStacktrace(error)]);
+
+    return Type.tuple([Type.atom("EXIT"), reason]);
+  }
+
+  // Raises the given reason with the given class and the stacktrace of the
+  // error a compiled handler caught, as the raw_raise instruction does. The
+  // caught error itself is raised again when neither the class nor the reason
+  // changed, which keeps its derived struct and message. With a class other
+  // than error, exit or throw nothing is raised and badarg is returned, as
+  // :erlang.raise/3 does.
+  static rawRaise(kind, value, error) {
+    if (
+      !Type.isAtom(kind) ||
+      !["error", "exit", "throw"].includes(Type.atomToString(kind))
+    ) {
+      return Type.atom("badarg");
+    }
+
+    if (
+      Type.atomToString(kind) === Type.atomToString(error.kind) &&
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      value === error.value
+    ) {
+      throw error;
+    }
+
+    const newError = new HologramBoxedError(value, kind);
+    const stacktrace = error.stacktrace;
+
+    newError.stacktrace = Array.isArray(stacktrace)
+      ? stacktrace.slice()
+      : stacktrace;
+
+    // The struct and message may read the raising frame, and the message shows
+    // the stacktrace, so they re-derive against the one it now carries.
+    newError.rederive(Interpreter.boxStacktrace(newError));
+
+    throw newError;
+  }
+
+  // Raises the given reason again with the class and stacktrace of the error a
+  // compiled handler caught, as the bif raise instruction does.
+  static reraise(error, value) {
+    Interpreter.rawRaise(error.kind, value, error);
   }
 
   static buildContext(data = {}) {
@@ -231,7 +359,7 @@ export default class Interpreter {
     );
   }
 
-  // Apart from the frame tracking unit tests, callAnonymousFunction() has no
+  // Apart from the frame tracking and compiled fun unit tests, callAnonymousFunction() has no
   // unit tests in interpreter_test.mjs, only:
   // * feature tests in test/features/test/function_calls/anonymous_function_test.exs,
   // * feature tests in test/features/test/function_calls/function_capture_test.exs,
@@ -240,8 +368,13 @@ export default class Interpreter {
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
   // each time Hologram.Compiler.Encoder's implementation changes.
   static callAnonymousFunction(fun, argsArray) {
-    if (argsArray.length !== fun.arity) {
-      Interpreter.raiseBadArityError(fun, argsArray);
+    if (!Interpreter.#canCallFun(fun, argsArray)) {
+      Interpreter.raiseFunCallError(fun, argsArray);
+    }
+
+    // A compiled fun's lambda pushes its own frame.
+    if (fun.lambda !== null) {
+      return fun.lambda(...argsArray, ...fun.env);
     }
 
     return Interpreter.#callAnonymousFunctionClauses(
@@ -256,8 +389,13 @@ export default class Interpreter {
   // calls that function's waiting version, so it needs no waiting body of its own. The caller
   // awaits the result.
   static asyncCallAnonymousFunction(fun, argsArray) {
-    if (argsArray.length !== fun.arity) {
-      Interpreter.raiseBadArityError(fun, argsArray);
+    if (!Interpreter.#canCallFun(fun, argsArray)) {
+      Interpreter.raiseFunCallError(fun, argsArray);
+    }
+
+    // A compiled fun has no waiting version, so its lambda runs here too.
+    if (fun.lambda !== null) {
+      return fun.lambda(...argsArray, ...fun.env);
     }
 
     // A capture of a function the client doesn't have, like a server-only one, runs its own body,
@@ -323,11 +461,13 @@ export default class Interpreter {
 
       frame = {
         module: definingModule,
+        moduleIsAtom: false,
         function: fun.name,
         arityOrArgs: fun.arity,
         file: ERTS.moduleMetadata[definingModule]?.file ?? null,
         line: null,
         errorInfo: null,
+        hidden: false,
       };
 
       CallStack.push(frame);
@@ -387,6 +527,29 @@ export default class Interpreter {
     }
   }
 
+  // Calls the fun in bytecode-compiled code's call_fun and call_fun2. Compiled code can't wait,
+  // and even a compiled fun can return a promise when it reaches a waiting function through
+  // apply/3 or an external call, so every fun goes through callAnonymousFunctionSync(), which
+  // also raises badfun for a term that isn't a fun.
+  static callFun(fun, argsArray) {
+    return Interpreter.callAnonymousFunctionSync(fun, argsArray);
+  }
+
+  // Calls the fun in bytecode-compiled code's tail fun call, made of call_fun or call_fun2
+  // followed by deallocate and return, which the BEAM drops the caller's frame on. The fun runs
+  // with that frame hidden. When the fun can't take the args, the BEAM instead keeps that frame,
+  // at the call's line, and the BEAM's interpreter also keeps the frame below it, the one the
+  // caller returns to. Hologram follows the interpreter, which the ARM JIT differs from here.
+  static callFunLast(fun, argsArray) {
+    if (!Interpreter.#canCallFun(fun, argsArray)) {
+      Interpreter.raiseFunCallError(fun, argsArray);
+    }
+
+    Interpreter.markTailCall();
+
+    return Interpreter.callAnonymousFunctionSync(fun, argsArray);
+  }
+
   // callNamedFunction() has no unit tests in interpreter_test.mjs, only:
   // * feature tests in test/features/test/function_calls/local_function_test.exs,
   // * feature tests in test/features/test/function_calls/remote_function_test.exs,
@@ -403,7 +566,7 @@ export default class Interpreter {
     const moduleProxy = Interpreter.#namedFunctionModuleProxy(
       module,
       functionNameStr,
-      arity,
+      argsArray,
       functionArityStr,
       context,
     );
@@ -424,7 +587,7 @@ export default class Interpreter {
     const moduleProxy = Interpreter.#namedFunctionModuleProxy(
       module,
       functionNameStr,
-      arity,
+      argsArray,
       functionArityStr,
       context,
     );
@@ -470,48 +633,14 @@ export default class Interpreter {
   }
 
   // Implements structural comparison, see: https://hexdocs.pm/elixir/main/Kernel.html#module-structural-comparison
-  // TODO: support comparing the remaining types: anonymous function, map, port, reference
   static compareTerms(term1, term2) {
-    Interpreter.assertStructuralComparisonSupportedType(term1);
-    Interpreter.assertStructuralComparisonSupportedType(term2);
+    return Interpreter.#compare(term1, term2, false);
+  }
 
-    const term1TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term1);
-    const term2TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term2);
-
-    if (term1TypeOrder !== term2TypeOrder) {
-      return term1TypeOrder < term2TypeOrder ? -1 : 1;
-    }
-
-    switch (Type.typeOf(term1)) {
-      case "atom":
-        return StringOrder.compare(
-          Type.atomToString(term1),
-          Type.atomToString(term2),
-        );
-
-      case "float":
-      case "integer": {
-        const value1 = Type.numberValue(term1);
-        const value2 = Type.numberValue(term2);
-
-        return value1 == value2 ? 0 : value1 < value2 ? -1 : 1;
-      }
-
-      case "bitstring":
-        return Bitstring.compare(term1, term2);
-
-      case "list":
-        return Interpreter.#compareLists(term1, term2);
-
-      case "native_record":
-        return Interpreter.#compareNativeRecords(term1, term2);
-
-      case "pid":
-        return Interpreter.#comparePids(term1, term2);
-
-      case "tuple":
-        return Interpreter.#compareTuples(term1, term2);
-    }
+  // Implements exact term order, where an integer and a float that are equal in value still differ
+  // (an integer comes first), like :erts_internal.cmp_term/2 and map key order.
+  static compareTermsExactly(term1, term2) {
+    return Interpreter.#compare(term1, term2, true);
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncComprehension().
@@ -642,6 +771,69 @@ export default class Interpreter {
     return Type.cons(head, tail);
   }
 
+  // Builds a native record as a put_record instruction without a source creates it. The module and
+  // name are atom texts (JS strings), fieldNames JS strings and values terms, both in instruction
+  // order. An external create raises {badrecord, {M, N}} when the record isn't registered or isn't
+  // exported. A local one always finds its entry, since a module registers its records before its
+  // functions. Then it raises {badfield, {{M, N}, F}} for the first given field the definition
+  // lacks, then {novalue, {{M, N}, F}} for the first field in declaration order with neither a
+  // given value nor a default. The record shares the entry's definition.
+  // Deps: [:erlang.error/1]
+  static createNativeRecord(module, name, external, fieldNames, values) {
+    const entry = Interpreter.nativeRecordEntry(module, name);
+
+    if (
+      external &&
+      (entry === undefined ||
+        !Type.nativeRecordDefinitionIsExported(entry.definition))
+    ) {
+      Erlang["error/1"](
+        Type.tuple([
+          Type.atom("badrecord"),
+          Type.tuple([Type.atom(module), Type.atom(name)]),
+        ]),
+      );
+    }
+
+    const definition = entry.definition;
+    const recordValues = [...entry.defaults];
+
+    fieldNames.forEach((fieldName, i) => {
+      const index = Type.nativeRecordDefinitionFieldIndex(
+        definition,
+        fieldName,
+      );
+
+      if (index === undefined) {
+        Interpreter.#raiseNativeRecordFieldError(
+          "badfield",
+          Type.atom(module),
+          Type.atom(name),
+          fieldName,
+        );
+      }
+
+      recordValues[index] = values[i];
+    });
+
+    const missingIndex = recordValues.indexOf(undefined);
+
+    if (missingIndex !== -1) {
+      const fieldName = Type.atomToString(
+        Type.nativeRecordDefinitionFieldNames(definition)[missingIndex],
+      );
+
+      Interpreter.#raiseNativeRecordFieldError(
+        "novalue",
+        Type.atom(module),
+        Type.atom(name),
+        fieldName,
+      );
+    }
+
+    return Type.nativeRecord(definition, recordValues);
+  }
+
   // Registers the async version of a ported Erlang function that calls
   // callbacks, which waiting code calls so that a callback awaiting a task is
   // waited for. It's keyed "<fun>@async/<arity>" next to the port, frames name
@@ -660,6 +852,7 @@ export default class Interpreter {
     globalThis[moduleJsName][`${functionName}@async/${arity}`] =
       Interpreter.#buildFrameTrackingWrapper(
         moduleExName,
+        true,
         functionName,
         arity,
         null,
@@ -770,6 +963,7 @@ export default class Interpreter {
 
     const wrapper = Interpreter.#buildFrameTrackingWrapper(
       moduleExName,
+      true,
       functionName,
       arity,
       null,
@@ -818,6 +1012,7 @@ export default class Interpreter {
 
     const wrapper = Interpreter.#buildFrameTrackingWrapper(
       moduleExName,
+      false,
       functionName,
       arity,
       null,
@@ -841,6 +1036,34 @@ export default class Interpreter {
     }
   }
 
+  // Registers a native record definition of a compiled module and returns its entry:
+  // {definition, defaults}, where definition is built by Type.nativeRecordDefinition() and defaults
+  // has a term, or undefined for a field without one, per field in declaration order. The module and
+  // name are atom texts (JS strings), fieldNames atom terms in declaration order. Defining a record
+  // again replaces its entry, as a reloaded module redefines its records.
+  static defineNativeRecord(module, name, isExported, fieldNames, defaults) {
+    const entry = Object.freeze({
+      definition: Type.nativeRecordDefinition(
+        Type.atom(module),
+        Type.atom(name),
+        isExported,
+        fieldNames,
+      ),
+      defaults: Object.freeze([...defaults]),
+    });
+
+    let moduleRecords = Interpreter.#nativeRecords.get(module);
+
+    if (moduleRecords === undefined) {
+      moduleRecords = new Map();
+      Interpreter.#nativeRecords.set(module, moduleRecords);
+    }
+
+    moduleRecords.set(name, entry);
+
+    return entry;
+  }
+
   static defineNotImplementedErlangFunction(moduleExName, functionName, arity) {
     const moduleJsName = Interpreter.moduleJsName(moduleExName);
 
@@ -858,10 +1081,10 @@ export default class Interpreter {
 
   // Deps: [:maps.get/2]
   static dotOperator(left, right) {
-    // if left argument is a boxed atom, treat the operator as a remote function call
-    if (Type.isAtom(left)) {
+    // if left argument is a module, treat the operator as a remote function call
+    if (Interpreter.#isDotOperatorModule(left)) {
       const functionArityStr = `${Type.atomToString(right)}/0`;
-      return Interpreter.moduleProxy(left)[functionArityStr]();
+      return Interpreter.#dotOperatorModuleProxy(left)[functionArityStr]();
     }
 
     // otherwise treat the operator as map key access
@@ -872,8 +1095,8 @@ export default class Interpreter {
   // version when it has one. The caller awaits the result.
   // Deps: [:maps.get/2]
   static asyncDotOperator(left, right) {
-    if (Type.isAtom(left)) {
-      const moduleProxy = Interpreter.moduleProxy(left);
+    if (Interpreter.#isDotOperatorModule(left)) {
+      const moduleProxy = Interpreter.#dotOperatorModuleProxy(left);
       const functionNameStr = Type.atomToString(right);
       const asyncFunctionArityStr = `${functionNameStr}@async/0`;
 
@@ -939,6 +1162,40 @@ export default class Interpreter {
     const structModule = Type.mapGet(jsError.struct, Type.atom("__struct__"));
 
     return Interpreter.inspect(structModule);
+  }
+
+  // Returns the value of the field (a JS string) in the native record, as a get_record_field
+  // instruction reads it. A null name accepts any record (an anonymous read). A null module checks
+  // only the name (a local read). A given module also checks the module and that the record is
+  // exported (an external read). On failure it raises {badrecord, Record} or
+  // {badfield, {{M, N}, F}} when raise is true, else returns undefined.
+  // Deps: [:erlang.error/1]
+  static getNativeRecordField(record, module, name, fieldName, raise) {
+    if (
+      !Type.isNativeRecord(record) ||
+      (name !== null &&
+        Type.atomToString(Type.nativeRecordName(record)) !== name) ||
+      (module !== null &&
+        (Type.atomToString(Type.nativeRecordModule(record)) !== module ||
+          !Type.nativeRecordIsExported(record)))
+    ) {
+      if (!raise) return undefined;
+
+      Erlang["error/1"](Type.tuple([Type.atom("badrecord"), record]));
+    }
+
+    const value = Type.nativeRecordGet(record, fieldName);
+
+    if (value === undefined && raise) {
+      Interpreter.#raiseNativeRecordFieldError(
+        "badfield",
+        Type.nativeRecordModule(record),
+        Type.nativeRecordName(record),
+        fieldName,
+      );
+    }
+
+    return value;
   }
 
   // See type ordering spec: https://hexdocs.pm/elixir/main/Kernel.html#module-term-ordering
@@ -1010,13 +1267,13 @@ export default class Interpreter {
         return Interpreter.#inspectFloat(term, opts);
 
       case "pid":
-        return `#PID<${term.segments.join(".")}>`;
+        return Interpreter.#inspectPid(term, opts);
 
       case "reference":
         return Interpreter.#inspectReference(term, opts);
 
       case "port":
-        return `#Port<${term.segments.join(".")}>`;
+        return Interpreter.#inspectPort(term, opts);
 
       // Elixir prints a native record in Erlang syntax, with :io_lib.format("~p", [record]).
       case "native_record":
@@ -1051,45 +1308,6 @@ export default class Interpreter {
     );
   }
 
-  static inspectModuleJsName(moduleJsName) {
-    if (moduleJsName.startsWith("Elixir_")) {
-      return moduleJsName.slice(7).replaceAll("_", ".");
-    }
-
-    if (moduleJsName === "Erlang") {
-      return ":erlang";
-    }
-
-    // Starts with "Erlang_"
-    return ":" + moduleJsName.slice(7).toLowerCase();
-  }
-
-  // Converts an integer (a BigInt) to a JS number the way the BEAM converts an integer to a
-  // float: below 2^64 with one rounding, above it by folding its 64-bit digits from the most
-  // significant one, rounding at each step, as erts big_to_double does. That can differ from
-  // Number() in the last bit. An integer too big for a double gives Infinity or -Infinity.
-  static integerToDouble(integer) {
-    const abs = integer < 0n ? -integer : integer;
-
-    if (abs < 2n ** 64n) {
-      return Number(integer);
-    }
-
-    const digits = [];
-
-    for (let rest = abs; rest > 0n; rest >>= 64n) {
-      digits.push(rest & 0xffffffffffffffffn);
-    }
-
-    let result = 0;
-
-    for (let i = digits.length - 1; i >= 0; i--) {
-      result = result * 2 ** 64 + Number(digits[i]);
-    }
-
-    return integer < 0n ? -result : result;
-  }
-
   static isEqual(left, right) {
     if (Type.isNumber(left)) {
       return (
@@ -1108,6 +1326,9 @@ export default class Interpreter {
 
       case "map":
         return $.#areMapsEqual(left, right);
+
+      case "anonymous_function":
+        return $.#areFunctionsEqual(left, right, false);
 
       case "native_record":
         return (
@@ -1133,7 +1354,32 @@ export default class Interpreter {
     return Interpreter.matchOperator(right, left, context, false) !== false;
   }
 
+  // Returns whether the term is a native record that code in the given module (atom text, or null
+  // for code outside the record's module) may access: an exported record, or one defined in that
+  // module.
+  static isNativeRecordAccessible(term, module) {
+    return (
+      Type.isNativeRecord(term) &&
+      (Type.nativeRecordIsExported(term) ||
+        (module !== null &&
+          Type.atomToString(Type.nativeRecordModule(term)) === module))
+    );
+  }
+
+  // Returns whether the term is a native record with the given module and name (atom texts).
+  static isNativeRecordOf(term, module, name) {
+    return (
+      Type.isNativeRecord(term) &&
+      Type.atomToString(Type.nativeRecordModule(term)) === module &&
+      Type.atomToString(Type.nativeRecordName(term)) === name
+    );
+  }
+
   static isStrictlyEqual(left, right) {
+    // The same term is always equal to itself (no term is NaN), and atoms are shared, so this
+    // settles every pair of equal atoms.
+    if (left === right) return true;
+
     const leftType = Type.typeOf(left);
 
     if (leftType !== Type.typeOf(right)) return false;
@@ -1141,7 +1387,7 @@ export default class Interpreter {
     // Cases ordered by expected frequency (most common first)
     switch (leftType) {
       case "atom":
-        return Type.atomToString(left) === Type.atomToString(right);
+        return false;
 
       case "map":
         return $.#areMapsStrictlyEqual(left, right);
@@ -1153,7 +1399,8 @@ export default class Interpreter {
         return $.#areListsStrictlyEqual(left, right);
 
       case "integer":
-        return Type.integerToBigInt(left) === Type.integerToBigInt(right);
+        // Canonical integers make loose == exact across a number and a BigInt
+        return Type.numberValue(left) == Type.numberValue(right);
 
       case "tuple":
         return $.#areCollectionsItemsStrictlyEqual(
@@ -1162,10 +1409,11 @@ export default class Interpreter {
         );
 
       case "anonymous_function":
-        return $.#areFunctionsEqual(left, right);
+        return $.#areFunctionsEqual(left, right, true);
 
       case "float":
-        return Type.floatToNumber(left) === Type.floatToNumber(right);
+        // Since OTP 27, 0.0 and -0.0 are different terms, while JS === treats them as one.
+        return Object.is(Type.floatToNumber(left), Type.floatToNumber(right));
 
       case "pid":
         return $.#areIdentifiersEqual(left, right);
@@ -1318,24 +1566,7 @@ export default class Interpreter {
     moduleType = "elixir",
   ) {
     if (!globalThis[moduleJsName]) {
-      const handler = {
-        get(target, functionArityStr) {
-          if (functionArityStr in target) {
-            return target[functionArityStr];
-          }
-
-          const [functionName, arity] = functionArityStr.split("/");
-
-          // A waiting call names the function the way the plain call does.
-          Interpreter.raiseUndefinedFunctionError(
-            target.__exModule__,
-            functionName.replace(/@async$/, ""),
-            Number(arity),
-          );
-        },
-      };
-
-      const moduleProxy = new Proxy({}, handler);
+      const moduleProxy = new Proxy({}, Interpreter.#moduleProxyHandler);
 
       globalThis[moduleJsName] = moduleProxy;
 
@@ -1350,29 +1581,69 @@ export default class Interpreter {
     }
   }
 
+  // Returns the proxy a call to a module the client doesn't have reads its functions from, so the
+  // call raises undef with its args, as on the BEAM. The proxy never becomes the module's global,
+  // so the module stays absent to moduleProxy() and everything that asks it, which gives the
+  // "module is not available" message, and a script that defines the module later still gets a
+  // real proxy from maybeInitModuleProxy().
+  static missingModule(moduleAtomText) {
+    let moduleProxy = Interpreter.#missingModules.get(moduleAtomText);
+
+    if (!moduleProxy) {
+      moduleProxy = new Proxy(
+        {__exModule__: Type.atom(moduleAtomText)},
+        Interpreter.#moduleProxyHandler,
+      );
+
+      Interpreter.#missingModules.set(moduleAtomText, moduleProxy);
+    }
+
+    return moduleProxy;
+  }
+
   static moduleExName(alias) {
     return Type.atomToString(alias).slice(7);
   }
 
   // Based on: Hologram.Compiler.Encoder.encode_as_class_name/1
+  // Gives every module a distinct name that is a valid JS identifier, the same one the server
+  // computes.
   static moduleJsName(alias) {
-    const aliasStr = Type.isAtom(alias) ? Type.atomToString(alias) : alias;
+    const name = Type.isAtom(alias) ? Type.atomToString(alias) : alias;
 
-    if (aliasStr === "erlang") {
+    if (name === "erlang") {
       return "Erlang";
     }
 
-    let segments = aliasStr.split(/[._]/);
+    if (name.startsWith("Elixir.")) {
+      const rest = name.slice(7);
 
-    if (segments[0] !== "Elixir") {
-      segments.unshift("Erlang");
+      if (/^[A-Z][A-Za-z0-9]*(\.[A-Z][A-Za-z0-9]*)*$/.test(rest)) {
+        return "Elixir_" + rest.replaceAll(".", "_");
+      }
+
+      return "Elixir$" + Interpreter.#escapeModuleName(rest);
     }
 
-    return segments.map((segment) => Utils.capitalize(segment)).join("_");
+    if (/^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(name)) {
+      const segments = name
+        .split("_")
+        .map((segment) => segment[0].toUpperCase() + segment.slice(1));
+
+      return "Erlang_" + segments.join("_");
+    }
+
+    return "Erlang$" + Interpreter.#escapeModuleName(name);
   }
 
   static moduleProxy(alias) {
     return globalThis[Interpreter.moduleJsName(alias)];
+  }
+
+  // Returns the entry defineNativeRecord() registered for the given module and record name (atom
+  // texts), or undefined when there is none.
+  static nativeRecordEntry(module, name) {
+    return Interpreter.#nativeRecords.get(module)?.get(name);
   }
 
   // Turns an :error reason into its exception struct, mirroring Elixir's
@@ -1382,34 +1653,34 @@ export default class Interpreter {
   // the raising frame's args and error_info.
   // Deps: [Exception.normalize/3]
   static normalizeError(reason, stacktrace = Type.list()) {
-    return Elixir_Exception["normalize/3"](
+    const struct = Elixir_Exception["normalize/3"](
       Type.atom("error"),
       reason,
       stacktrace,
     );
+
+    return Interpreter.#addUndefinedFunctionHint(reason, struct);
   }
 
   static raiseArgumentError(message) {
     Interpreter.raiseError("ArgumentError", message);
   }
 
+  // The next three raise the BEAM's raw reasons, which catch clauses match, and which normalize
+  // to BadArityError, BadFunctionError and BadMapError for rescue. args is a JS array of terms.
   static raiseBadArityError(fun, args) {
-    Interpreter.#raiseFieldBearingError("BadArityError", [
-      [Type.atom("args"), Type.list(args)],
-      [Type.atom("function"), fun],
+    Interpreter.#raiseFromRunningFunction([
+      "badarity",
+      Type.tuple([fun, Type.list(args)]),
     ]);
   }
 
   static raiseBadFunctionError(term) {
-    Interpreter.#raiseFieldBearingError("BadFunctionError", [
-      [Type.atom("term"), term],
-    ]);
+    Interpreter.#raiseFromRunningFunction(["badfun", term]);
   }
 
   static raiseBadMapError(term) {
-    Interpreter.#raiseFieldBearingError("BadMapError", [
-      [Type.atom("term"), term],
-    ]);
+    Interpreter.#raiseFromRunningFunction(["badmap", term]);
   }
 
   // Raises the reason attributed the way OTP BIFs report it: the raising
@@ -1464,14 +1735,22 @@ export default class Interpreter {
     throw error;
   }
 
-  // Raises the badarg attributed the way the BEAM reports a failed bitstring
+  // Raises the error, badarg unless the reason says otherwise (system_limit for a size
+  // too large), attributed the way the BEAM reports a failed bitstring
   // construction: no frame of its own is added, since the construction runs
   // inline in the enclosing function's body - instead that function's frame
   // gains an error_info entry naming :erl_erts_errors.format_bs_fail/2 and
   // carrying the {segment, type, error, value} cause tuple the formatter
   // diagnoses. When frame tracking is disabled the error_info stands on a
-  // frame of its own, so the message still derives.
-  static raiseBitstringConstructionError(index, segmentType, errorTag, value) {
+  // frame of its own, so the message still derives. The reason is badarg
+  // unless given, which only a too large size does, with system_limit.
+  static raiseBitstringConstructionError(
+    index,
+    segmentType,
+    errorTag,
+    value,
+    reason = "badarg",
+  ) {
     const errorInfo = Type.map([
       [
         Type.atom("cause"),
@@ -1486,7 +1765,7 @@ export default class Interpreter {
       [Type.atom("module"), Type.atom("erl_erts_errors")],
     ]);
 
-    const error = new HologramBoxedError(Type.atom("badarg"));
+    const error = new HologramBoxedError(Type.atom(reason));
     const [enclosingFrame, ...outerFrames] = error.stacktrace;
 
     // The captured frames are shared with the live call stack, so the
@@ -1562,6 +1841,31 @@ export default class Interpreter {
     Erlang["error/1"](errorStruct);
   }
 
+  // Raises a throw or an exit from throw/1 or exit/1, whose kind is also the
+  // function's name. The BEAM shows no frame of theirs, so the trace starts at
+  // their caller.
+  static raiseFromCaller(kind, value) {
+    const error = new HologramBoxedError(value, Type.atom(kind));
+    const frames = error.stacktrace;
+
+    let callerIndex = 0;
+
+    while (
+      callerIndex < frames.length &&
+      frames[callerIndex].module === "erlang" &&
+      frames[callerIndex].function === kind
+    ) {
+      ++callerIndex;
+    }
+
+    if (callerIndex > 0) {
+      error.stacktrace = frames.slice(callerIndex);
+      error.rederive(Interpreter.boxStacktrace(error));
+    }
+
+    throw error;
+  }
+
   // Raises the reason attributed to the caller: the port function's own
   // dispatch frame is dropped from the trace, mirroring the BIFs that the
   // BEAM reports without a frame of their own (e.g. maps:get/3).
@@ -1575,17 +1879,58 @@ export default class Interpreter {
     throw error;
   }
 
-  // Raises a FunctionClauseError attributed the way the BEAM reports a
-  // clause mismatch in a ported stdlib function: the raising frame carries
-  // the given identity with the args (the BEAM puts the failed call's args
-  // in the raising frame), or the bare arity when the server-side args are
-  // not representable on the client. The struct carries the same identity
-  // as semantic fields, so its transpiled message/1 callback derives the
-  // text, including the argument listing. The raising frame stands in place
-  // of the port function's own dispatch frame, which also lets it carry a
-  // different identity (e.g. :sets.union/2 reporting :sets.size/1). A
-  // capitalized module names an Elixir module and becomes an alias, like in
-  // CallStack.boxFrame().
+  // Raises badfun when fun isn't a fun, else badarity: the error of a call of fun with the args
+  // (a JS array of terms) that #canCallFun() rejects.
+  static raiseFunCallError(fun, argsArray) {
+    if (Type.isAnonymousFunction(fun)) {
+      Interpreter.raiseBadArityError(fun, argsArray);
+    } else {
+      Interpreter.raiseBadFunctionError(fun);
+    }
+  }
+
+  // Raises function_clause from a function compiled from BEAM bytecode, as the
+  // BEAM does: the raw reason is the atom and the raising frame carries the
+  // args with the file and line of the function head. That frame stands in
+  // place of the function's own, which its wrapper pushed (with stacktraces off
+  // there is no frame, and the trace holds only the raising one). The module is
+  // the atom text the wrapper registers, like "lists" or "Elixir.Foo".
+  static raiseFunctionClause(module, functionName, args, file, line) {
+    const error = new HologramBoxedError(Type.atom("function_clause"));
+
+    const raisingFrame = {
+      module,
+      moduleIsAtom: true,
+      function: functionName,
+      arityOrArgs: Type.list(args),
+      file,
+      line,
+      errorInfo: null,
+    };
+
+    error.stacktrace = [raisingFrame, ...error.stacktrace.slice(1)];
+
+    // The FunctionClauseError the struct normalizes to is built from the
+    // raising frame, which the constructor didn't have yet.
+    error.rederive(Interpreter.boxStacktrace(error));
+
+    throw error;
+  }
+
+  // Raises function_clause from a ported or transpiled function, as the BEAM
+  // does: the raw reason is the atom, which catch clauses match and which
+  // normalizes to a FunctionClauseError with nil args for rescue. The raising
+  // frame carries the given identity with the args (the BEAM puts the failed
+  // call's args in the raising frame), or the bare arity when the server-side
+  // args are not representable on the client. It stands in place of the port
+  // function's own dispatch frame, which also lets it carry a different
+  // identity (e.g. :sets.union/2 reporting :sets.size/1). A capitalized module
+  // names an Elixir module and becomes an alias, like in CallStack.boxFrame().
+  // The error report gets the args and the attempted clauses back from
+  // FunctionClauseError.blame/2, which reads the args from the raising frame
+  // and the clause heads registered under its identity. Heads given here are
+  // registered under it first, so a later raise of the caught reason with its
+  // stacktrace finds them too.
   static raiseFunctionClauseError(
     module,
     functionName,
@@ -1593,32 +1938,12 @@ export default class Interpreter {
     args = null,
     clauseHeads = null,
   ) {
-    const moduleTerm = Interpreter.#boxFrameIdentity(module);
-    const functionTerm = Interpreter.#boxFrameIdentity(functionName);
+    if (clauseHeads !== null && args !== null) {
+      const key = `${module}.${functionName}/${arity}`;
+      Interpreter.#functionClauseHeads[key] = clauseHeads;
+    }
 
-    const heads =
-      args === null
-        ? null
-        : (clauseHeads ??
-          Interpreter.functionClauseHeads(module, functionName, arity));
-
-    const clauses = heads
-      ? Interpreter.#blameClauseHeads(heads.clauses, args)
-      : null;
-
-    const kind = heads?.visibility === "private" ? "defp" : "def";
-
-    const struct = Type.struct("FunctionClauseError", [
-      [Type.atom("__exception__"), Type.boolean(true)],
-      [Type.atom("args"), args === null ? Type.nil() : Type.list(args)],
-      [Type.atom("arity"), Type.integer(arity)],
-      [Type.atom("clauses"), clauses ?? Type.nil()],
-      [Type.atom("function"), functionTerm],
-      [Type.atom("kind"), clauses ? Type.atom(kind) : Type.nil()],
-      [Type.atom("module"), moduleTerm],
-    ]);
-
-    const error = new HologramBoxedError(struct);
+    const error = new HologramBoxedError(Type.atom("function_clause"));
     const ownFrame = error.stacktrace[0];
 
     // A raise from the function's own dispatch keeps its file and line - the
@@ -1637,15 +1962,9 @@ export default class Interpreter {
     };
 
     error.stacktrace = [raisingFrame, ...error.stacktrace.slice(1)];
-    error.rederive(Type.list(error.stacktrace.map(CallStack.boxFrame)));
+    error.rederive(Interpreter.boxStacktrace(error));
 
     throw error;
-  }
-
-  // TODO: delete once every raise site builds a field-bearing struct instead
-  // of an eager message.
-  static raiseFunctionClauseErrorMsg(message) {
-    Interpreter.raiseError("FunctionClauseError", message);
   }
 
   static raiseMatchError(term) {
@@ -1682,50 +2001,34 @@ export default class Interpreter {
     ]);
   }
 
-  // Raises the way the BEAM reports a call to a function that isn't there. The
-  // reason is stated rather than left for the struct's message/1 callback to
-  // work out, since the callback asks the module whether it exports
-  // module_info/0, which a client module proxy never does.
-  // A missing reflection function gets a hint. A call that names the module
-  // reaches it like any other function, but a call on a module the code does
-  // not name ships it only for the types the page can see, and only when the
-  // compiler detects the call (see Hologram.Compiler.DynamicCallGate), so the
-  // message says what makes such a call detectable. A missing struct function
-  // gets a hint of its own: it is in no bundle, and loads with its type's
-  // chunks, so the message says what loads those. The hint follows the text
-  // the struct's message/1 callback derives, kept as the eager message.
-  static raiseUndefinedFunctionError(
-    module,
-    functionName,
-    arity,
-    isModuleAvailable = true,
-  ) {
-    const reason = isModuleAvailable
-      ? "function not exported"
-      : "module could not be loaded";
+  // Raises undef, the BEAM's reason for a call to a function that isn't there, which catch clauses
+  // match and which normalizes to UndefinedFunctionError for rescue. args is a JS array of terms.
+  // The missing function never ran, so its frame, carrying the args as on the BEAM, goes in front
+  // of its caller's, and a caller that tail-called it stays hidden. The struct's message/1 works
+  // out why the call failed by asking whether the module exports module_info/0, which a module the
+  // client has does, while one it doesn't have gives "is not available" (see
+  // :erlang.function_exported/3). The hint a missing reflection or struct function gets is added
+  // when the struct is derived (see #addUndefinedFunctionHint()).
+  static raiseUndefinedFunctionError(module, functionName, args) {
+    const error = new HologramBoxedError(Type.atom("undef"));
 
-    const fields = [
-      [Type.atom("arity"), Type.integer(arity)],
-      [Type.atom("function"), Type.atom(functionName)],
-      [Type.atom("message"), Type.nil()],
-      [Type.atom("module"), module],
-      [Type.atom("reason"), Type.atom(reason)],
-    ];
+    const raisingFrame = {
+      module: Type.atomToString(module),
+      moduleIsAtom: true,
+      function: functionName,
+      arityOrArgs: Type.list(args),
+      file: null,
+      line: null,
+      errorInfo: null,
+    };
 
-    const hint = Interpreter.#undefinedFunctionHint(functionName, arity);
+    error.stacktrace = [raisingFrame, ...error.stacktrace];
 
-    if (hint !== null) {
-      const struct = Type.struct("UndefinedFunctionError", [
-        [Type.atom("__exception__"), Type.boolean(true)],
-        ...fields,
-      ]);
+    // The UndefinedFunctionError the reason normalizes to is built from the
+    // raising frame, which the constructor didn't have yet.
+    error.rederive(Interpreter.boxStacktrace(error));
 
-      const message = `${Interpreter.resolveErrorMessage(struct)}. ${hint}`;
-
-      fields[2] = [Type.atom("message"), Type.bitstring(message)];
-    }
-
-    Interpreter.#raiseFieldBearingError("UndefinedFunctionError", fields);
+    throw error;
   }
 
   static raiseWithClauseError(term) {
@@ -1776,6 +2079,22 @@ export default class Interpreter {
     if (frame) {
       frame.file = file;
       frame.line = line;
+    }
+  }
+
+  // Like setFrameLocation(), before a tail call that the BEAM makes without
+  // keeping the caller's frame, so the frame is also hidden from traces until
+  // the function returns. The location is written only when given.
+  static markTailCall(file, line) {
+    const frame = CallStack.peek();
+
+    if (frame) {
+      if (line !== undefined) {
+        frame.file = file;
+        frame.line = line;
+      }
+
+      frame.hidden = true;
     }
   }
 
@@ -1934,6 +2253,40 @@ export default class Interpreter {
     }
   }
 
+  // Returns a copy of the native record with the given fields set, as a put_record instruction with
+  // a source updates it. fieldNames are JS strings and values terms, both in instruction order. The
+  // copy keeps the record's definition. A non-record raises {badrecord, Record}, a field the
+  // definition lacks {badfield, {{M, N}, F}}, the first such field in instruction order.
+  // Deps: [:erlang.error/1]
+  static updateNativeRecord(record, fieldNames, values) {
+    if (!Type.isNativeRecord(record)) {
+      Erlang["error/1"](Type.tuple([Type.atom("badrecord"), record]));
+    }
+
+    const definition = Type.nativeRecordDefinitionOf(record);
+    const recordValues = [...Type.nativeRecordValues(record)];
+
+    fieldNames.forEach((fieldName, i) => {
+      const index = Type.nativeRecordDefinitionFieldIndex(
+        definition,
+        fieldName,
+      );
+
+      if (index === undefined) {
+        Interpreter.#raiseNativeRecordFieldError(
+          "badfield",
+          Type.nativeRecordModule(record),
+          Type.nativeRecordName(record),
+          fieldName,
+        );
+      }
+
+      recordValues[index] = values[i];
+    });
+
+    return Type.nativeRecord(definition, recordValues);
+  }
+
   static updateVarsToMatchedValues(context) {
     Object.assign(context.vars, context.vars.__matched__);
     delete context.vars.__matched__;
@@ -2066,12 +2419,14 @@ export default class Interpreter {
       return false;
     }
 
-    const bytes1 = Bitstring.toBytes(bitstring1);
-    const bytes2 = Bitstring.toBytes(bitstring2);
-
-    if (bytes1.length !== bytes2.length) {
+    // Lengths first, so a long part compared with a short bitstring isn't
+    // aligned (copied) just to find they differ.
+    if (Bitstring.byteCount(bitstring1) !== Bitstring.byteCount(bitstring2)) {
       return false;
     }
+
+    const bytes1 = Bitstring.toBytes(bitstring1);
+    const bytes2 = Bitstring.toBytes(bitstring2);
 
     for (let i = 0; i < bytes1.length; i++) {
       if (bytes1[i] !== bytes2[i]) {
@@ -2102,7 +2457,16 @@ export default class Interpreter {
     return true;
   }
 
-  static #areFunctionsEqual(function1, function2) {
+  // A compiled fun is identified the way the BEAM identifies a local fun: by its module, index,
+  // oldUniq and arity, and its env, compared item by item with == or =:=. Any other fun that isn't
+  // a capture equals only itself.
+  static #areFunctionsEqual(function1, function2, isStrict) {
+    if (function1 === function2) return true;
+
+    if (function1.lambda !== null || function2.lambda !== null) {
+      return $.#areCompiledFunctionsEqual(function1, function2, isStrict);
+    }
+
     if (function1.capturedModule === null) return false;
 
     return (
@@ -2112,11 +2476,28 @@ export default class Interpreter {
     );
   }
 
+  static #areCompiledFunctionsEqual(function1, function2, isStrict) {
+    if (function1.lambda === null || function2.lambda === null) return false;
+
+    if (
+      Type.atomToString(function1.context.module) !==
+        Type.atomToString(function2.context.module) ||
+      function1.index !== function2.index ||
+      function1.oldUniq !== function2.oldUniq ||
+      function1.arity !== function2.arity
+    ) {
+      return false;
+    }
+
+    return isStrict
+      ? $.#areCollectionsItemsStrictlyEqual(function1.env, function2.env)
+      : $.#areCollectionsItemsEqual(function1.env, function2.env);
+  }
+
   static #areIdentifiersEqual(identifier1, identifier2) {
     return (
-      $.#areIntegerArraysEqual(identifier1.segments, identifier2.segments) &&
-      identifier1.origin === identifier2.origin &&
-      identifier1.node === identifier2.node
+      identifier1.node === identifier2.node &&
+      $.#areIntegerArraysEqual(identifier1.segments, identifier2.segments)
     );
   }
 
@@ -2245,6 +2626,18 @@ export default class Interpreter {
     context.stacktrace = $.boxStacktrace(error);
   }
 
+  // The pattern a bitstring generator uses to step over an element its own pattern doesn't match,
+  // built the way OTP's v3_core skip_segments builds it: each segment keeps its type, size and unit
+  // with its value replaced by a wildcard, a float segment skips as an integer of the same size, a
+  // string or binary literal skips its bit width, and a unicode string literal skips one code point
+  // per character. When this pattern doesn't match either, the generator stops, as on the BEAM.
+  static #bitstringGeneratorSkipPattern(segments, restSegment) {
+    return Type.bitstringPattern([
+      ...segments.flatMap((segment) => Interpreter.#skipSegments(segment)),
+      restSegment,
+    ]);
+  }
+
   // Recomputes against the actual arguments which parts of a clause head
   // matched - the marking the server's blame does, which no build-time
   // rendering can carry, since it depends on the call.
@@ -2275,24 +2668,6 @@ export default class Interpreter {
     return Type.tuple([Type.list(params), Type.list(guards)]);
   }
 
-  // Returns null unless every clause head carries its rendered sources. None
-  // does with client stacktraces disabled, and one whose sources would spell
-  // a server-only default never does.
-  static #blameClauseHeads(clauseHeads, args) {
-    if (
-      clauseHeads.length === 0 ||
-      clauseHeads.some((clauseHead) => !clauseHead.blame)
-    ) {
-      return null;
-    }
-
-    return Type.list(
-      clauseHeads.map((clauseHead) =>
-        Interpreter.#blameClauseHead(clauseHead, args),
-      ),
-    );
-  }
-
   static #blameGuard(guard, context) {
     if (guard.source !== undefined) {
       return Interpreter.#blameNode(
@@ -2321,23 +2696,53 @@ export default class Interpreter {
     ]);
   }
 
+  // Adds the hint a missing function gets (see #undefinedFunctionHint()) to the
+  // UndefinedFunctionError a raw undef reason normalizes or blames to, as an
+  // eager message following the text the struct's message/1 callback derives.
+  // Any other struct is given back as it is.
+  static #addUndefinedFunctionHint(reason, struct) {
+    if (
+      !Type.isAtom(reason) ||
+      Type.atomToString(reason) !== "undef" ||
+      !Type.isStruct(struct, "UndefinedFunctionError")
+    ) {
+      return struct;
+    }
+
+    const functionName = Type.mapGet(struct, Type.atom("function"));
+    const arity = Type.mapGet(struct, Type.atom("arity"));
+    const message = Type.mapGet(struct, Type.atom("message"));
+
+    if (
+      (message !== undefined && !Type.isNil(message)) ||
+      !Type.isAtom(functionName) ||
+      !Type.isInteger(arity)
+    ) {
+      return struct;
+    }
+
+    const hint = Interpreter.#undefinedFunctionHint(
+      Type.atomToString(functionName),
+      Type.integerToNumber(arity),
+    );
+
+    if (hint === null) {
+      return struct;
+    }
+
+    return Type.mapPut(
+      struct,
+      Type.atom("message"),
+      Type.bitstring(`${Interpreter.resolveErrorMessage(struct)}. ${hint}`),
+    );
+  }
+
   // Boxes the unboxed reason shorthand the raise helpers accept: a string for
   // an atom reason or a [tag, term] array for a tagged tuple reason.
   static #boxErrorReason(reason) {
     return typeof reason === "string"
       ? Type.atom(reason)
       : Type.tuple([Type.atom(reason[0]), ...reason.slice(1)]);
-  }
-
-  // Boxes an identity a frame reports: a capitalized name is an Elixir module
-  // alias, an absent one is nil - the way the BEAM reports a function it can't
-  // name.
-  static #boxFrameIdentity(name) {
-    if (name === null) {
-      return Type.nil();
-    }
-
-    return /^[A-Z]/.test(name) ? Type.alias(name) : Type.atom(name);
   }
 
   static #buildElixirFunction(
@@ -2350,6 +2755,7 @@ export default class Interpreter {
   ) {
     return Interpreter.#buildFrameTrackingWrapper(
       moduleExName,
+      false,
       functionName,
       arity,
       file,
@@ -2417,9 +2823,12 @@ export default class Interpreter {
 
   // Wraps a function so each invocation pushes its frame onto the shadow call
   // stack and pops it when the invocation exits, on every exit path - return,
-  // raise, or async settlement.
+  // raise, or async settlement. moduleIsAtom is true when module is the full
+  // atom text, as for Erlang functions, and false for an Elixir module's name
+  // without its prefix.
   static #buildFrameTrackingWrapper(
     module,
+    moduleIsAtom,
     functionName,
     arityOrArgs,
     file,
@@ -2435,11 +2844,13 @@ export default class Interpreter {
       if (popsFrameOnExit) {
         CallStack.push({
           module,
+          moduleIsAtom,
           function: functionName,
           arityOrArgs,
           file,
           line: null,
           errorInfo: null,
+          hidden: false,
         });
       }
 
@@ -2464,10 +2875,82 @@ export default class Interpreter {
     };
   }
 
+  // Whether fun is a fun that takes the given number of args.
+  static #canCallFun(fun, argsArray) {
+    return Type.isAnonymousFunction(fun) && argsArray.length === fun.arity;
+  }
+
+  // The atom text of a capture's module as the encoder and the runtime store
+  // it: an Erlang module with a leading colon, an Elixir one without its
+  // "Elixir." prefix.
+  static #capturedModuleAtomText(capturedModule) {
+    return capturedModule.startsWith(":")
+      ? capturedModule.slice(1)
+      : `Elixir.${capturedModule}`;
+  }
+
+  // With exact set, numbers compare in map key order: an integer precedes
+  // any float, and -0.0 precedes 0.0. Otherwise integers and floats compare
+  // by value, so 1 equals 1.0 and -0.0 equals 0.0.
+  static #compare(term1, term2, exact) {
+    const term1TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term1);
+    const term2TypeOrder = Interpreter.getStructuralComparisonTypeOrder(term2);
+
+    if (term1TypeOrder !== term2TypeOrder) {
+      return term1TypeOrder < term2TypeOrder ? -1 : 1;
+    }
+
+    switch (Type.typeOf(term1)) {
+      case "anonymous_function":
+        return Interpreter.#compareFunctions(term1, term2, exact);
+
+      case "atom":
+        if (term1 === term2) return 0;
+
+        return StringOrder.compare(
+          Type.atomToString(term1),
+          Type.atomToString(term2),
+        );
+
+      case "float":
+      case "integer":
+        return exact
+          ? Interpreter.#compareNumbersExactly(term1, term2)
+          : Interpreter.#compareNumberValues(
+              Type.numberValue(term1),
+              Type.numberValue(term2),
+            );
+
+      case "bitstring":
+        return Bitstring.compare(term1, term2);
+
+      case "list":
+        return Interpreter.#compareLists(term1, term2, exact);
+
+      case "map":
+        return Interpreter.#compareMaps(term1, term2, exact);
+
+      case "native_record":
+        return Interpreter.#compareNativeRecords(term1, term2, exact);
+
+      case "pid":
+        return Interpreter.#comparePids(term1, term2);
+
+      case "port":
+        return Interpreter.#comparePorts(term1, term2);
+
+      case "reference":
+        return Interpreter.#compareReferences(term1, term2);
+
+      case "tuple":
+        return Interpreter.#compareTuples(term1, term2, exact);
+    }
+  }
+
   // Compares two arrays of terms of the same length item by item.
-  static #compareArrays(items1, items2) {
+  static #compareArrays(items1, items2, exact) {
     for (let i = 0; i < items1.length; ++i) {
-      const itemOrder = Interpreter.compareTerms(items1[i], items2[i]);
+      const itemOrder = Interpreter.#compare(items1[i], items2[i], exact);
 
       if (itemOrder !== 0) {
         return itemOrder;
@@ -2483,11 +2966,82 @@ export default class Interpreter {
     return boolean1 ? 1 : -1;
   }
 
+  // Compiled funs compare the BEAM's way: by module, index, oldUniq, env
+  // length and then env items. Arity follows from the first three.
+  static #compareCompiledFunctions(function1, function2, exact) {
+    return (
+      StringOrder.compare(
+        Type.atomToString(function1.context.module),
+        Type.atomToString(function2.context.module),
+      ) ||
+      Interpreter.#compareNumberValues(function1.index, function2.index) ||
+      Interpreter.#compareNumberValues(function1.oldUniq, function2.oldUniq) ||
+      Interpreter.#compareNumberValues(
+        function1.env.length,
+        function2.env.length,
+      ) ||
+      Interpreter.#compareArrays(function1.env, function2.env, exact)
+    );
+  }
+
+  // Every compiled fun precedes every closure, which precedes every capture,
+  // since the BEAM puts local funs before external ones. Closures order by
+  // creation, and captures by module atom text, function name and arity, then
+  // by the module as stored, so that only equal captures compare 0.
+  static #compareFunctions(function1, function2, exact) {
+    if (function1 === function2) {
+      return 0;
+    }
+
+    const kindOrder = Interpreter.#compareNumberValues(
+      Interpreter.#functionKindOrder(function1),
+      Interpreter.#functionKindOrder(function2),
+    );
+
+    if (kindOrder !== 0) {
+      return kindOrder;
+    }
+
+    if (function1.lambda !== null) {
+      return Interpreter.#compareCompiledFunctions(function1, function2, exact);
+    }
+
+    if (function1.capturedModule === null) {
+      return Interpreter.#compareNumberValues(function1.uniq, function2.uniq);
+    }
+
+    return (
+      StringOrder.compare(
+        Interpreter.#capturedModuleAtomText(function1.capturedModule),
+        Interpreter.#capturedModuleAtomText(function2.capturedModule),
+      ) ||
+      StringOrder.compare(
+        function1.capturedFunction,
+        function2.capturedFunction,
+      ) ||
+      Interpreter.#compareNumberValues(function1.arity, function2.arity) ||
+      StringOrder.compare(function1.capturedModule, function2.capturedModule)
+    );
+  }
+
+  // Compares two arrays of the same length from the last item to the first.
+  static #compareIntegerArraysFromLast(array1, array2) {
+    for (let i = array1.length - 1; i >= 0; --i) {
+      const itemOrder = Interpreter.#compareNumberValues(array1[i], array2[i]);
+
+      if (itemOrder !== 0) {
+        return itemOrder;
+      }
+    }
+
+    return 0;
+  }
+
   // Lists compare element by element. When the shared elements are equal,
   // the tails decide: a proper list's tail is the empty list, an improper
   // list's tail is the last item Type.listItems gives for it, and elements
   // remaining in the longer list form a nonempty list tail.
-  static #compareLists(list1, list2) {
+  static #compareLists(list1, list2, exact) {
     const isProper1 = Type.isProperList(list1);
     const isProper2 = Type.isProperList(list2);
 
@@ -2500,9 +3054,10 @@ export default class Interpreter {
     const items2 = Type.listItems(list2);
 
     for (let i = 0; i < sharedCount; ++i) {
-      const itemOrder = Interpreter.compareTerms(
+      const itemOrder = Interpreter.#compare(
         Interpreter.#nextListItem(items1),
         Interpreter.#nextListItem(items2),
+        exact,
       );
 
       if (itemOrder !== 0) {
@@ -2521,38 +3076,122 @@ export default class Interpreter {
       const tail1 = isProper1 ? Type.list() : Interpreter.#nextListItem(items1);
       const tail2 = isProper2 ? Type.list() : Interpreter.#nextListItem(items2);
 
-      return Interpreter.compareTerms(tail1, tail2);
+      return Interpreter.#compare(tail1, tail2, exact);
     }
 
     if (exhausted1) {
       // The empty tail precedes any nonempty list remainder
       if (isProper1) return -1;
 
-      return Interpreter.compareTerms(
+      return Interpreter.#compare(
         Interpreter.#nextListItem(items1),
         Type.listDrop(list2, sharedCount),
+        exact,
       );
     }
 
     if (isProper2) return 1;
 
-    return Interpreter.compareTerms(
+    return Interpreter.#compare(
       Type.listDrop(list1, sharedCount),
       Interpreter.#nextListItem(items2),
+      exact,
     );
+  }
+
+  // Maps compare by size first, then by their keys and then by their values,
+  // both walked in key order. Keys always compare exactly, so 1 precedes 1.0
+  // and a map with key 1 precedes one with key 1.0. Values compare exactly
+  // only when the map is itself (part of) a key.
+  // Keys are ordered only as far as the result needs: the smallest key that
+  // only one map has decides, and with none, the values of the smallest key
+  // whose values differ.
+  // Inside a small map used as a key, the BEAM walks atom keys in atom table
+  // order, while here they come in text order.
+  static #compareMaps(map1, map2, exact) {
+    if (map1 === map2) {
+      return 0;
+    }
+
+    const size1 = Type.mapSize(map1);
+    const size2 = Type.mapSize(map2);
+
+    if (size1 !== size2) {
+      return size1 < size2 ? -1 : 1;
+    }
+
+    // [key, order, value] for each key only one map has, with the order the
+    // result gets when that key is the smallest of them.
+    const unsharedEntries = [];
+
+    // [key, value1, value2] for each key both maps have.
+    const sharedEntries = [];
+
+    // Map keys match exactly, so -0.0 and 0.0 are two keys.
+    for (const [key1, value1] of Type.mapEntries(map1)) {
+      const value2 = Type.mapGet(map2, key1);
+
+      if (value2 !== undefined) {
+        sharedEntries.push([key1, value1, value2]);
+      } else {
+        unsharedEntries.push([key1, -1, value1]);
+      }
+    }
+
+    for (const [key2, value2] of Type.mapEntries(map2)) {
+      if (!Type.mapHas(map1, key2)) {
+        unsharedEntries.push([key2, 1, value2]);
+      }
+    }
+
+    for (const group of Interpreter.#groupByKeyTypeOrder(unsharedEntries)) {
+      const keyOrder = Interpreter.#pairUnsharedMapKeys(group, sharedEntries);
+
+      if (keyOrder !== 0) {
+        return keyOrder;
+      }
+    }
+
+    for (const group of Interpreter.#groupByKeyTypeOrder(sharedEntries)) {
+      const valueOrder = Interpreter.#compareMapValuesInKeyOrder(group, exact);
+
+      if (valueOrder !== 0) {
+        return valueOrder;
+      }
+    }
+
+    return 0;
+  }
+
+  // Compares the values of [key, value1, value2] entries whose keys share a
+  // type, walking the keys in order.
+  static #compareMapValuesInKeyOrder(entries, exact) {
+    entries.sort(([key1], [key2]) => Interpreter.#compare(key1, key2, true));
+
+    for (const [, value1, value2] of entries) {
+      const valueOrder = Interpreter.#compare(value1, value2, exact);
+
+      if (valueOrder !== 0) {
+        return valueOrder;
+      }
+    }
+
+    return 0;
   }
 
   // Native records compare by module, then name, then export (not exported first), then field
   // count, then field names and then values, both in declaration order, the BEAM's order.
-  static #compareNativeRecords(record1, record2) {
+  static #compareNativeRecords(record1, record2, exact) {
     const order =
-      Interpreter.compareTerms(
+      Interpreter.#compare(
         Type.nativeRecordModule(record1),
         Type.nativeRecordModule(record2),
+        exact,
       ) ||
-      Interpreter.compareTerms(
+      Interpreter.#compare(
         Type.nativeRecordName(record1),
         Type.nativeRecordName(record2),
+        exact,
       ) ||
       Interpreter.#compareBooleans(
         Type.nativeRecordIsExported(record1),
@@ -2571,27 +3210,104 @@ export default class Interpreter {
     }
 
     return (
-      Interpreter.#compareArrays(fieldNames1, fieldNames2) ||
+      Interpreter.#compareArrays(fieldNames1, fieldNames2, exact) ||
       Interpreter.#compareArrays(
         Type.nativeRecordValues(record1),
         Type.nativeRecordValues(record2),
+        exact,
       )
     );
   }
 
-  static #comparePids(pid1, pid2) {
-    for (let i = 2; i >= 0; --i) {
-      if (pid1.segments[i] === pid2.segments[i]) {
-        continue;
-      }
-
-      return pid1.segments[i] < pid2.segments[i] ? -1 : 1;
-    }
-
-    return 0;
+  static #compareNumberValues(value1, value2) {
+    return value1 == value2 ? 0 : value1 < value2 ? -1 : 1;
   }
 
-  static #compareTuples(tuple1, tuple2) {
+  static #compareNumbersExactly(number1, number2) {
+    const isInteger1 = Type.isInteger(number1);
+
+    if (isInteger1 !== Type.isInteger(number2)) {
+      return isInteger1 ? -1 : 1;
+    }
+
+    const value1 = Type.numberValue(number1);
+    const value2 = Type.numberValue(number2);
+
+    const valueOrder = Interpreter.#compareNumberValues(value1, value2);
+
+    if (valueOrder !== 0 || isInteger1) {
+      return valueOrder;
+    }
+
+    const isNegativeZero1 = Object.is(value1, -0);
+    const isNegativeZero2 = Object.is(value2, -0);
+
+    if (isNegativeZero1 === isNegativeZero2) {
+      return 0;
+    }
+
+    return isNegativeZero1 ? -1 : 1;
+  }
+
+  // As on the BEAM: the serial, then the id, then the node name, then the
+  // creation. Segments hold [id, serial, creation].
+  static #comparePids(pid1, pid2) {
+    const [id1, serial1, creation1] = pid1.segments;
+    const [id2, serial2, creation2] = pid2.segments;
+
+    return (
+      Interpreter.#compareNumberValues(serial1, serial2) ||
+      Interpreter.#compareNumberValues(id1, id2) ||
+      StringOrder.compare(pid1.node, pid2.node) ||
+      Interpreter.#compareNumberValues(creation1, creation2)
+    );
+  }
+
+  // As on the BEAM: the node name, then the creation, then the id. Segments
+  // hold [id, creation].
+  static #comparePorts(port1, port2) {
+    const [id1, creation1] = port1.segments;
+    const [id2, creation2] = port2.segments;
+
+    return (
+      StringOrder.compare(port1.node, port2.node) ||
+      Interpreter.#compareNumberValues(creation1, creation2) ||
+      Interpreter.#compareNumberValues(id1, id2)
+    );
+  }
+
+  // As on the BEAM: the node name, then the creation, then the id words from
+  // the most significant (the last) to the least. A missing word counts as 0,
+  // so [5] and [5, 0, 0] are the same id.
+  static #compareReferences(ref1, ref2) {
+    const nodeOrder = StringOrder.compare(ref1.node, ref2.node);
+
+    if (nodeOrder !== 0) {
+      return nodeOrder;
+    }
+
+    const creationOrder = Interpreter.#compareNumberValues(
+      ref1.creation,
+      ref2.creation,
+    );
+
+    if (creationOrder !== 0) {
+      return creationOrder;
+    }
+
+    const length = Math.max(ref1.idWords.length, ref2.idWords.length);
+    const padWords = (words) => [
+      ...words,
+      ...Array(length - words.length).fill(0),
+    ];
+
+    return Interpreter.#compareIntegerArraysFromLast(
+      padWords(ref1.idWords),
+      padWords(ref2.idWords),
+    );
+  }
+
+  static #compareTuples(tuple1, tuple2, exact) {
     const size1 = Type.tupleSize(tuple1);
     const size2 = Type.tupleSize(tuple2);
 
@@ -2602,7 +3318,32 @@ export default class Interpreter {
     return Interpreter.#compareArrays(
       Type.tupleToArray(tuple1),
       Type.tupleToArray(tuple2),
+      exact,
     );
+  }
+
+  // Where a compiled fun was defined, as Elixir's Inspect.Function writes it: the module
+  // inspected as an atom (":u" for an Erlang module, "Enum" for an Elixir one), then
+  // ".name/arity" of the function definition when the lambda's name follows the
+  // "-name/arity-fun-N-" form (see Code.Identifier.extract_anonymous_fun_parent/1), or
+  // ".name" of the lambda itself otherwise, like "a" of fun a/1.
+  // Deps: [Macro.inspect_atom/3]
+  static #compiledFunctionPlace(fun) {
+    const moduleName = Interpreter.#inspectAtom(fun.context.module);
+
+    if (fun.name.startsWith("-")) {
+      const segments = fun.name.slice(1).split("/");
+      const trailingParts = segments.at(-1).split("-");
+
+      if (trailingParts.length === 4 && trailingParts[3] === "") {
+        const parentName = segments.slice(0, -1).join("/");
+        const parentArity = trailingParts[0];
+
+        return `${moduleName}.${Interpreter.inspectAtomAs("remote_call", parentName)}/${parentArity}`;
+      }
+    }
+
+    return `${moduleName}.${Interpreter.inspectAtomAs("remote_call", fun.name)}`;
   }
 
   // Gives a comprehension a copy of the caller's vars without the caller's
@@ -2613,6 +3354,29 @@ export default class Interpreter {
     delete comprehensionContext.vars.__matched__;
 
     return comprehensionContext;
+  }
+
+  // The proxy of the module a dot operator calls a function of, which is a missing module's when
+  // the client doesn't have the module (see missingModule()).
+  static #dotOperatorModuleProxy(module) {
+    return (
+      Interpreter.moduleProxy(module) ??
+      Interpreter.missingModule(Type.atomToString(module))
+    );
+  }
+
+  // Keeps ASCII letters, digits and underscores, and writes every other code
+  // point as its lowercase hex number between two dollar signs.
+  static #escapeModuleName(name) {
+    let result = "";
+
+    for (const char of name) {
+      result += /^[A-Za-z0-9_]$/.test(char)
+        ? char
+        : "$" + char.codePointAt(0).toString(16) + "$";
+    }
+
+    return result;
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update #asyncEvaluateCatchClauses().
@@ -2637,6 +3401,10 @@ export default class Interpreter {
   static #describeCallback(fun) {
     if (fun.capturedModule !== null) {
       return `the function &${fun.capturedModule}.${fun.capturedFunction}/${fun.arity}`;
+    }
+
+    if (fun.lambda !== null) {
+      return `the anonymous function in ${Interpreter.#compiledFunctionPlace(fun)}`;
     }
 
     if (!fun.context.module) {
@@ -2776,9 +3544,41 @@ export default class Interpreter {
     return false;
   }
 
+  // A compiled fun ranks 0, a closure 1 and a capture 2.
+  static #functionKindOrder(fun) {
+    if (fun.lambda !== null) return 0;
+
+    return fun.capturedModule === null ? 1 : 2;
+  }
+
+  // Groups entries whose first item is a key by the key's type, lowest type
+  // first, since keys of different types order by type alone.
+  static #groupByKeyTypeOrder(entries) {
+    const groups = new Map();
+
+    for (const entry of entries) {
+      const typeOrder = Interpreter.getStructuralComparisonTypeOrder(entry[0]);
+
+      if (groups.has(typeOrder)) {
+        groups.get(typeOrder).push(entry);
+      } else {
+        groups.set(typeOrder, [entry]);
+      }
+    }
+
+    return [...groups.keys()]
+      .sort((typeOrder1, typeOrder2) => typeOrder1 - typeOrder2)
+      .map((typeOrder) => groups.get(typeOrder));
+  }
+
   static #inspectAnonymousFunction(term, _opts) {
     if (term.capturedModule) {
       return `&${term.capturedModule}.${term.capturedFunction}/${term.arity}`;
+    }
+
+    if (term.lambda !== null) {
+      const place = Interpreter.#compiledFunctionPlace(term);
+      return `#Function<${term.index}.${term.oldUniq}/${term.arity} in ${place}>`;
     }
 
     const moduleName = Interpreter.moduleExName(term.context.module);
@@ -2837,9 +3637,10 @@ export default class Interpreter {
 
   // Mirrors Elixir's Inspect.Float: whole floats from 1.0 up to (not including)
   // 1.0e16 print as their integer digits plus ".0", the rest as the shortest
-  // round-tripping form. The BEAM has no Infinity or NaN, which reach this only
-  // from JavaScript, as the values a check refuses, so they print as JavaScript
-  // writes them.
+  // round-tripping form. No float term holds Infinity or NaN: JS interop boxes
+  // them as native values, and arithmetic and float segments refuse them. The
+  // branch for them only keeps a value from a runtime bug printable, as
+  // JavaScript writes it.
   // Deps: [:erlang.float_to_binary/2]
   static #inspectFloat(term, _opts) {
     const value = Type.floatToNumber(term);
@@ -2964,6 +3765,28 @@ export default class Interpreter {
     return "%{" + itemsStr + "}";
   }
 
+  static #inspectPid(term, _opts) {
+    const [id, serial, creation] = term.segments;
+
+    const localIncarnationId = NodeTable.getLocalIncarnationId(
+      term.node,
+      creation,
+    );
+
+    return `#PID<${localIncarnationId}.${id}.${serial}>`;
+  }
+
+  static #inspectPort(term, _opts) {
+    const [id, creation] = term.segments;
+
+    const localIncarnationId = NodeTable.getLocalIncarnationId(
+      term.node,
+      creation,
+    );
+
+    return `#Port<${localIncarnationId}.${id}>`;
+  }
+
   // Deps: [:maps.get/2]
   static #inspectRange(term, opts) {
     const first = Erlang_Maps["get/2"](Type.atom("first"), term);
@@ -3022,6 +3845,12 @@ export default class Interpreter {
     }
 
     return true;
+  }
+
+  // Whether the left side of a dot operator names a module. nil, true and false don't, so mod.fun
+  // raises badmap on them, as compiled Elixir does.
+  static #isDotOperatorModule(term) {
+    return Type.isAtom(term) && !Type.isNil(term) && !Type.isBoolean(term);
   }
 
   // Mirrors List.ascii_printable?/1 on a proper, nonempty list: 7..13 are the
@@ -3123,6 +3952,7 @@ export default class Interpreter {
 
       if (
         segmentType === "float" &&
+        chunkBitCount !== 0 &&
         chunkBitCount !== 16 &&
         chunkBitCount !== 32 &&
         chunkBitCount !== 64
@@ -3130,24 +3960,68 @@ export default class Interpreter {
         return $.#handleMatchFail(right, raiseMatchError);
       }
 
-      if (chunkOffset + chunkBitCount > rightBitCount) {
+      // A negative size, like a pinned -1, never matches, as on the BEAM.
+      if (chunkBitCount < 0 || chunkOffset + chunkBitCount > rightBitCount) {
         return $.#handleMatchFail(right, raiseMatchError);
       }
 
       const chunk = Bitstring.takeChunk(right, chunkOffset, chunkBitCount);
 
+      // A float segment matches only bits that decode to a float, whatever
+      // its value is: NaN and infinity bits never match, as on the BEAM.
+      let decodedFloat = null;
+
+      if (segmentType === "float") {
+        decodedFloat = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        if (decodedFloat === null) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
+      }
+
       if (Type.isVariablePattern(segmentValue)) {
-        const decodedChunk = Bitstring.decodeSegmentChunk(segment, chunk);
-        Interpreter.matchOperator(
+        const decodedChunk =
+          decodedFloat ?? Bitstring.decodeSegmentChunk(segment, chunk);
+
+        // A variable already bound in this pattern fails the match when the
+        // chunk gives it a different value.
+        const result = Interpreter.matchOperator(
           decodedChunk,
           segmentValue,
           context,
           raiseMatchError,
         );
+
+        if (result === false) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
       } else if (Type.isMatchPlaceholder(segmentValue)) {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns
+      } else if (segmentType === "float") {
+        // The BEAM decodes the chunk and compares the float with =:=, so a
+        // literal that doesn't fit the segment's size never matches, and -0.0
+        // doesn't match 0.0. The compiler turns integer literals into floats,
+        // so an integer here is a pinned one, which never matches a float.
+        if (!Type.isFloat(segmentValue)) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
+
+        if (
+          !Object.is(
+            Type.floatToNumber(decodedFloat),
+            Type.floatToNumber(segmentValue),
+          )
+        ) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
       } else {
+        // A pinned value the BEAM can't build into the segment, like a float in an integer
+        // segment, fails the match on the BEAM instead of raising.
+        if (Bitstring.findSegmentFailure(segment) !== null) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
+
         const segmentBitstring = Bitstring.fromSegments([segment]);
 
         if (!Interpreter.isStrictlyEqual(segmentBitstring, chunk)) {
@@ -3326,7 +4200,7 @@ export default class Interpreter {
   }
 
   static #matchVariablePattern(right, left, context, raiseMatchError) {
-    if (context.vars.__matched__[left.name]) {
+    if (Object.hasOwn(context.vars.__matched__, left.name)) {
       if (
         !Interpreter.isStrictlyEqual(context.vars.__matched__[left.name], right)
       ) {
@@ -3343,19 +4217,14 @@ export default class Interpreter {
   static #namedFunctionModuleProxy(
     module,
     functionNameStr,
-    arity,
+    args,
     functionArityStr,
     context,
   ) {
     const moduleProxy = Interpreter.moduleProxy(module);
 
     if (typeof moduleProxy === "undefined") {
-      Interpreter.raiseUndefinedFunctionError(
-        module,
-        functionNameStr,
-        arity,
-        false,
-      );
+      Interpreter.raiseUndefinedFunctionError(module, functionNameStr, args);
     }
 
     // A context with no module, like a function capture's, is no module's own code, so no private
@@ -3365,7 +4234,7 @@ export default class Interpreter {
       !moduleProxy.__exports__.has(functionArityStr) &&
       (context.module === null || !Interpreter.isEqual(module, context.module))
     ) {
-      Interpreter.raiseUndefinedFunctionError(module, functionNameStr, arity);
+      Interpreter.raiseUndefinedFunctionError(module, functionNameStr, args);
     }
 
     return moduleProxy;
@@ -3376,6 +4245,46 @@ export default class Interpreter {
   static #nextListItem(items) {
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
     return items.next().value;
+  }
+
+  // Takes the [key, order, value] entries of keys that only one map has, all
+  // of one type, and gives the order of the smallest key, or 0 when every key
+  // has an exactly equal one in the other map. Keys that encode differently
+  // but are exactly equal pair up and go to sharedEntries as
+  // [key, value1, value2].
+  static #pairUnsharedMapKeys(entries, sharedEntries) {
+    if (entries.every(([, order]) => order === entries[0][1])) {
+      return entries[0][1];
+    }
+
+    entries.sort(([key1], [key2]) => Interpreter.#compare(key1, key2, true));
+
+    let runStart = 0;
+
+    for (let i = 1; i <= entries.length; ++i) {
+      if (
+        i < entries.length &&
+        Interpreter.#compare(entries[i][0], entries[runStart][0], true) === 0
+      ) {
+        continue;
+      }
+
+      const run = entries.slice(runStart, i);
+      const fromMap1 = run.filter(([, order]) => order === -1);
+      const fromMap2 = run.filter(([, order]) => order === 1);
+
+      if (fromMap1.length !== fromMap2.length) {
+        return fromMap1.length > fromMap2.length ? -1 : 1;
+      }
+
+      fromMap1.forEach(([key, , value1], index) =>
+        sharedEntries.push([key, value1, fromMap2[index][2]]),
+      );
+
+      runStart = i;
+    }
+
+    return 0;
   }
 
   static #raiseCondClauseError() {
@@ -3393,6 +4302,33 @@ export default class Interpreter {
     ]);
 
     Erlang["error/1"](struct);
+  }
+
+  // Raises the reason from the function running, with a copy of its frame on top of the error's
+  // stacktrace, the way :erlang.error/1 puts it there: the function may rescue the error and
+  // carry on, recording other lines on its live frame. The reason is given unboxed, like
+  // raiseBifError()'s.
+  static #raiseFromRunningFunction(reason) {
+    const error = new HologramBoxedError(Interpreter.#boxErrorReason(reason));
+    const [runningFrame, ...outerFrames] = error.stacktrace;
+
+    if (runningFrame) {
+      error.stacktrace = [{...runningFrame}, ...outerFrames];
+    }
+
+    throw error;
+  }
+
+  // Raises {Tag, {{M, N}, F}}, where Tag is badfield or novalue, from the record's module and name
+  // (atom terms) and the field name (atom text).
+  // Deps: [:erlang.error/1]
+  static #raiseNativeRecordFieldError(tag, module, name, fieldName) {
+    Erlang["error/1"](
+      Type.tuple([
+        Type.atom(tag),
+        Type.tuple([Type.tuple([module, name]), Type.atom(fieldName)]),
+      ]),
+    );
   }
 
   // Runs the raise and puts the given line on the raising frame of the error
@@ -3450,8 +4386,78 @@ export default class Interpreter {
     moduleProxy[key] = fun;
   }
 
+  // The skip pattern segments that step over what the given generator pattern segment matches.
+  static #skipSegments(segment) {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const segmentType = segment.type;
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const value = segment.value;
+    const placeholder = Type.matchPlaceholder();
+    const isUnsized = segment.size === null;
+
+    // A string literal is a pattern node holding its text, not a term.
+    const text =
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      Type.typeOf(value) === undefined && value.type === "string"
+        ? // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          value.value
+        : null;
+
+    // A unicode string literal matches one code point per character.
+    if (
+      text !== null &&
+      isUnsized &&
+      ["utf8", "utf16", "utf32"].includes(segmentType)
+    ) {
+      return Array.from(text, () =>
+        Type.bitstringSegment(placeholder, {type: segmentType}),
+      );
+    }
+
+    if (
+      (text !== null || Type.isBitstring(value)) &&
+      isUnsized &&
+      (segmentType === "binary" || segmentType === "bitstring")
+    ) {
+      // Read from the value, not built: a pinned value the segment can't build, like a binary
+      // segment's non-byte bitstring, raises in fromSegments() but only fails the match on the BEAM.
+      const bitCount =
+        text === null
+          ? Bitstring.calculateBitCount(value)
+          : 8 * Bitstring.calculateTextByteCount(text);
+
+      return [
+        Type.bitstringSegment(placeholder, {
+          type: "bitstring",
+          size: Type.integer(bitCount),
+        }),
+      ];
+    }
+
+    return [
+      Type.bitstringSegment(placeholder, {
+        // A float segment skips as an integer of the same size.
+        type: segmentType === "float" ? "integer" : segmentType,
+        size:
+          segmentType === "float" && isUnsized
+            ? Type.integer(64)
+            : segment.size,
+        unit: segment.unit,
+        signedness: segment.signedness,
+        endianness: segment.endianness,
+      }),
+    ];
+  }
+
   // What the message of an UndefinedFunctionError adds for the given function,
   // or null for a function that gets no hint.
+  // A missing reflection function gets a hint. A call that names the module
+  // reaches it like any other function, but a call on a module the code does
+  // not name ships it only for the types the page can see, and only when the
+  // compiler detects the call (see Hologram.Compiler.DynamicCallGate), so the
+  // message says what makes such a call detectable. A missing struct function
+  // gets a hint of its own: it is in no bundle, and loads with its type's
+  // chunks, so the message says what loads those.
   static #undefinedFunctionHint(functionName, arity) {
     const key = `${functionName}/${arity}`;
 
@@ -3509,13 +4515,25 @@ export default class Interpreter {
         restSegment,
       ]);
 
+      const skipPattern = Interpreter.#bitstringGeneratorSkipPattern(
+        qualifier.match.segments,
+        restSegment,
+      );
+
       let remaining = source;
 
       while (true) {
         const contextClone = Interpreter.cloneContext(context);
 
         if (!Interpreter.isMatched(prefixPattern, remaining, contextClone)) {
-          break;
+          const skipContext = Interpreter.cloneContext(context);
+
+          if (!Interpreter.isMatched(skipPattern, remaining, skipContext)) {
+            break;
+          }
+
+          remaining = skipContext.vars.__matched__["$rest"];
+          continue;
         }
 
         remaining = contextClone.vars.__matched__["$rest"];
@@ -3609,13 +4627,25 @@ export default class Interpreter {
         restSegment,
       ]);
 
+      const skipPattern = Interpreter.#bitstringGeneratorSkipPattern(
+        qualifier.match.segments,
+        restSegment,
+      );
+
       let remaining = source;
 
       while (true) {
         const contextClone = Interpreter.cloneContext(context);
 
         if (!Interpreter.isMatched(prefixPattern, remaining, contextClone)) {
-          break;
+          const skipContext = Interpreter.cloneContext(context);
+
+          if (!Interpreter.isMatched(skipPattern, remaining, skipContext)) {
+            break;
+          }
+
+          remaining = skipContext.vars.__matched__["$rest"];
+          continue;
         }
 
         remaining = contextClone.vars.__matched__["$rest"];

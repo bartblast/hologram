@@ -5,6 +5,7 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedStrictEqual,
   buildKeyErrorMsg,
   componentRegistryEntryFixture,
   contextFixture,
@@ -882,6 +883,7 @@ describe("Renderer", () => {
         parentTagName,
       );
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(result.data.attrs, {
         attr_1: "aaa",
         attr_3: "111",
@@ -1001,6 +1003,7 @@ describe("Renderer", () => {
             parentTagName,
           );
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.deepStrictEqual(Object.keys(vdom.data.on), ["click"]);
 
           const stub = sinon
@@ -1009,6 +1012,7 @@ describe("Renderer", () => {
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           vdom.data.on.click("dummyEvent");
 
           sinon.assert.calledWith(
@@ -1056,6 +1060,7 @@ describe("Renderer", () => {
             parentTagName,
           );
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.deepStrictEqual(Object.keys(vdom.data.on), ["click"]);
         });
 
@@ -1094,6 +1099,7 @@ describe("Renderer", () => {
             parentTagName,
           );
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.deepStrictEqual(Object.keys(vdom.data.on), ["click", "focus"]);
 
           const stub = sinon
@@ -1102,7 +1108,9 @@ describe("Renderer", () => {
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           vdom.data.on.click("dummyClickEvent");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           vdom.data.on.focus("dummyFocusEvent");
 
           sinon.assert.calledWith(
@@ -1170,6 +1178,7 @@ describe("Renderer", () => {
             parentTagName,
           );
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.deepStrictEqual(Object.keys(vdom.data.on), ["keydown"]);
 
           const stub = sinon
@@ -1178,6 +1187,7 @@ describe("Renderer", () => {
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           vdom.data.on.keydown("dummyEvent");
 
           sinon.assert.calledTwice(stub);
@@ -1232,6 +1242,7 @@ describe("Renderer", () => {
               null,
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.deepStrictEqual(Object.keys(vdom.data.on), ["mousemove"]);
           });
 
@@ -1267,12 +1278,14 @@ describe("Renderer", () => {
               parentTagName,
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.deepStrictEqual(Object.keys(vdom.data.on), ["input"]);
 
             const stub = sinon
               .stub(Hologram, "handleUiEvent")
               .callsFake((..._args) => null);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.input("dummyEvent");
 
             sinon.assert.calledWith(
@@ -1320,12 +1333,14 @@ describe("Renderer", () => {
               parentTagName,
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.deepStrictEqual(Object.keys(vdom.data.on), ["change"]);
 
             const stub = sinon
               .stub(Hologram, "handleUiEvent")
               .callsFake((..._args) => null);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.change("dummyEvent");
 
             sinon.assert.calledWith(
@@ -1374,6 +1389,7 @@ describe("Renderer", () => {
               parentTagName,
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.deepStrictEqual(Object.keys(vdom.data.on), ["change"]);
           });
 
@@ -1403,12 +1419,14 @@ describe("Renderer", () => {
               parentTagName,
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.deepStrictEqual(Object.keys(vdom.data.on), ["input"]);
 
             const stub = sinon
               .stub(Hologram, "handleUiEvent")
               .callsFake((..._args) => null);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.input("dummyEvent");
 
             sinon.assert.calledWith(
@@ -1450,12 +1468,14 @@ describe("Renderer", () => {
               parentTagName,
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.deepStrictEqual(Object.keys(vdom.data.on), ["input"]);
 
             const stub = sinon
               .stub(Hologram, "handleUiEvent")
               .callsFake((..._args) => null);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.input("dummyEvent");
 
             sinon.assert.calledWith(
@@ -1507,6 +1527,7 @@ describe("Renderer", () => {
               .stub(Hologram, "handleUiEvent")
               .callsFake(() => null);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click("dummyEvent");
 
             assert.isTrue(stub.getCall(0).args[4]);
@@ -1527,6 +1548,7 @@ describe("Renderer", () => {
               .stub(Hologram, "handleUiEvent")
               .callsFake(() => null);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click("dummyEvent");
 
             assert.isFalse(stub.getCall(0).args[4]);
@@ -1575,10 +1597,12 @@ describe("Renderer", () => {
               .callsFake(() => null);
 
             // The key filter gates - a non-matching key never reaches handleUiEvent.
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Escape", currentTarget: {}});
             sinon.assert.notCalled(stub);
 
             // A matching key reaches handleUiEvent synchronously with allowDefault set.
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Enter", currentTarget: {}});
             sinon.assert.calledOnce(stub);
             assert.isTrue(stub.getCall(0).args[4]);
@@ -1638,7 +1662,9 @@ describe("Renderer", () => {
             const firstEvent = {currentTarget: element};
             const lastEvent = {currentTarget: element};
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click(firstEvent);
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click(lastEvent);
 
             // handleUiEvent runs synchronously on every event (so preventDefault is never
@@ -1699,10 +1725,12 @@ describe("Renderer", () => {
             });
 
             // A non-matching key is gated out before anything is scheduled.
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Escape", currentTarget: {}});
             sinon.assert.notCalled(Hologram.handleUiEvent);
 
             // A matching key schedules a debounced dispatch.
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Enter", currentTarget: {}});
             sinon.assert.notCalled(dispatch);
 
@@ -1757,6 +1785,7 @@ describe("Renderer", () => {
               parentTagName,
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom1.data.on.click({currentTarget: element});
 
             // A re-render with a changed param must reuse the same slot, so the next event
@@ -1769,6 +1798,7 @@ describe("Renderer", () => {
               parentTagName,
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom2.data.on.click({currentTarget: element});
 
             clock.tick(250);
@@ -1823,9 +1853,11 @@ describe("Renderer", () => {
               );
 
             // A non-matching key is gated out - the handler never dispatches.
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Escape"});
             sinon.assert.notCalled(stub);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Enter"});
             sinon.assert.calledOnce(stub);
 
@@ -1896,6 +1928,7 @@ describe("Renderer", () => {
                 (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
               );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Enter"});
             sinon.assert.calledOnce(stub);
 
@@ -1914,6 +1947,7 @@ describe("Renderer", () => {
 
             stub.resetHistory();
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Escape"});
             sinon.assert.calledOnce(stub);
 
@@ -1982,7 +2016,9 @@ describe("Renderer", () => {
 
             const element = {};
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click({currentTarget: element});
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click({currentTarget: element});
 
             // handleUiEvent runs on both events, so a spent binding still applies preventDefault /
@@ -2011,8 +2047,10 @@ describe("Renderer", () => {
             const element = {};
 
             // The first event is ignored (null dispatch), so once is not consumed.
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click({currentTarget: element});
             // The second event dispatches and spends the binding.
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click({currentTarget: element});
 
             sinon.assert.calledOnce(dispatch);
@@ -2043,7 +2081,9 @@ describe("Renderer", () => {
 
             const element = {};
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click({currentTarget: element});
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click({currentTarget: element});
             clock.tick(250);
 
@@ -2052,6 +2092,7 @@ describe("Renderer", () => {
             sinon.assert.calledOnce(dispatches[1]);
 
             // A later event finds the binding spent, so nothing further is scheduled or dispatched.
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click({currentTarget: element});
             clock.tick(250);
             assert.strictEqual(dispatches.length, 3);
@@ -2084,10 +2125,12 @@ describe("Renderer", () => {
             const element = {};
 
             // Leading edge dispatches and spends the binding.
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click({currentTarget: element});
             sinon.assert.calledOnce(dispatches[0]);
 
             // A second event within the window finds the binding spent, so nothing is held.
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click({currentTarget: element});
             sinon.assert.notCalled(dispatches[1]);
 
@@ -2135,6 +2178,7 @@ describe("Renderer", () => {
               .stub(Hologram, "handleUiEvent")
               .callsFake(() => null);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click("dummyEvent");
 
             assert.isTrue(stub.getCall(0).args[6]);
@@ -2155,6 +2199,7 @@ describe("Renderer", () => {
               .stub(Hologram, "handleUiEvent")
               .callsFake(() => null);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click("dummyEvent");
 
             assert.isFalse(stub.getCall(0).args[6]);
@@ -2203,10 +2248,12 @@ describe("Renderer", () => {
               .callsFake(() => null);
 
             // The key filter gates - a non-matching key never reaches handleUiEvent.
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Escape", currentTarget: {}});
             sinon.assert.notCalled(stub);
 
             // A matching key reaches handleUiEvent synchronously with forcePreventDefault set.
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Enter", currentTarget: {}});
             sinon.assert.calledOnce(stub);
             assert.isTrue(stub.getCall(0).args[6]);
@@ -2250,6 +2297,7 @@ describe("Renderer", () => {
               .stub(Hologram, "handleUiEvent")
               .callsFake(() => null);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click("dummyEvent");
 
             assert.isTrue(stub.getCall(0).args[5]);
@@ -2270,6 +2318,7 @@ describe("Renderer", () => {
               .stub(Hologram, "handleUiEvent")
               .callsFake(() => null);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click("dummyEvent");
 
             assert.isFalse(stub.getCall(0).args[5]);
@@ -2319,10 +2368,12 @@ describe("Renderer", () => {
               .callsFake(() => null);
 
             // The key filter gates - a non-matching key never reaches handleUiEvent.
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Escape", currentTarget: {}});
             sinon.assert.notCalled(stub);
 
             // A matching key reaches handleUiEvent synchronously with both flags set.
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Enter", currentTarget: {}});
             sinon.assert.calledOnce(stub);
             assert.isTrue(stub.getCall(0).args[4]);
@@ -2382,7 +2433,9 @@ describe("Renderer", () => {
             const firstEvent = {currentTarget: element};
             const lastEvent = {currentTarget: element};
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click(firstEvent);
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click(lastEvent);
 
             // handleUiEvent runs synchronously on every event. The first dispatches immediately
@@ -2444,12 +2497,15 @@ describe("Renderer", () => {
             const element = {};
 
             // A non-matching key is gated out before anything is scheduled.
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Escape", currentTarget: element});
             sinon.assert.notCalled(Hologram.handleUiEvent);
 
             // Matching keys are throttled: the first dispatches on the leading edge, a second is
             // held and dispatches on the trailing edge.
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Enter", currentTarget: element});
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Enter", currentTarget: element});
             sinon.assert.calledOnce(dispatches[0]);
             sinon.assert.notCalled(dispatches[1]);
@@ -2497,6 +2553,7 @@ describe("Renderer", () => {
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           vdom[0].children[1].data.on.click("dummyEvent");
 
           sinon.assert.calledWith(
@@ -2536,6 +2593,7 @@ describe("Renderer", () => {
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           vdom[0].children[1].data.on.click("dummyEvent");
 
           sinon.assert.calledWith(
@@ -2572,6 +2630,7 @@ describe("Renderer", () => {
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           vdom.children[0].children[0].children[1].data.on.click("dummyEvent");
 
           sinon.assert.calledWith(
@@ -2608,6 +2667,7 @@ describe("Renderer", () => {
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           vdom.children[0].children[0].children[1].data.on.click("dummyEvent");
 
           sinon.assert.calledOnce(stub);
@@ -2616,18 +2676,18 @@ describe("Renderer", () => {
           assert.equal(call.args[0], "dummyEvent");
           assert.equal(call.args[1], "click");
           assert.isTrue(Type.isList(call.args[2]));
-          assert.equal(call.args[2].data.length, 1);
-          assert.isTrue(Type.isTuple(call.args[2].data[0]));
-          assert.equal(call.args[2].data[0].data.length, 2);
+          assert.equal(Type.listLength(call.args[2]), 1);
+          assert.isTrue(Type.isTuple(Type.listHead(call.args[2])));
+          assert.equal(Type.tupleSize(Type.listHead(call.args[2])), 2);
 
           assert.deepStrictEqual(
-            call.args[2].data[0].data[0],
+            Type.tupleGet(Type.listHead(call.args[2]), 0),
             Type.atom("text"),
           );
 
           assert.isTrue(
             Interpreter.isStrictlyEqual(
-              call.args[2].data[0].data[1],
+              Type.tupleGet(Type.listHead(call.args[2]), 1),
               Type.bitstring("my_action"),
             ),
           );
@@ -2686,6 +2746,7 @@ describe("Renderer", () => {
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           vdom[0].children[1].children[1].data.on.click("dummyEvent");
 
           sinon.assert.calledOnce(stub);
@@ -2694,18 +2755,18 @@ describe("Renderer", () => {
           assert.equal(call.args[0], "dummyEvent");
           assert.equal(call.args[1], "click");
           assert.isTrue(Type.isList(call.args[2]));
-          assert.equal(call.args[2].data.length, 1);
-          assert.isTrue(Type.isTuple(call.args[2].data[0]));
-          assert.equal(call.args[2].data[0].data.length, 2);
+          assert.equal(Type.listLength(call.args[2]), 1);
+          assert.isTrue(Type.isTuple(Type.listHead(call.args[2])));
+          assert.equal(Type.tupleSize(Type.listHead(call.args[2])), 2);
 
           assert.deepStrictEqual(
-            call.args[2].data[0].data[0],
+            Type.tupleGet(Type.listHead(call.args[2]), 0),
             Type.atom("text"),
           );
 
           assert.isTrue(
             Interpreter.isStrictlyEqual(
-              call.args[2].data[0].data[1],
+              Type.tupleGet(Type.listHead(call.args[2]), 1),
               Type.bitstring("my_action"),
             ),
           );
@@ -3121,6 +3182,7 @@ describe("Renderer", () => {
         it("binds no event listener", () => {
           const result = render(elementWithKey("div", [keyAttr("t7:4")]));
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.deepStrictEqual(result.data.on, {});
         });
 
@@ -3181,6 +3243,7 @@ describe("Renderer", () => {
           const result = render(node);
 
           assert.equal(result.children.length, 0);
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.equal(result.data.hologramScript.code, "let x = 123; go();");
           assert.equal(result.key, "__hologramScript__:let x = 123; go();");
         });
@@ -3244,17 +3307,23 @@ describe("Renderer", () => {
           );
 
           // Should not have the value as an attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.attrs.value);
 
           // Should not have the temporary data-hologram-form-value attribute
           assert.isUndefined(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.attrs["data-hologram-form-input-value"],
           );
 
           // Should have hooks for handling the value property
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook, "object");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook.create, "function");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook.postpatch, "function");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook.update);
         });
 
@@ -3288,15 +3357,21 @@ describe("Renderer", () => {
           );
 
           // Should not have the value as an attribute (controlled)
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.attrs.value);
 
           // Should have the type attribute as a regular attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.attrs.type, "email");
 
           // Should have hooks for handling the value property
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook, "object");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook.create, "function");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook.postpatch, "function");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook.update);
         });
 
@@ -3322,9 +3397,11 @@ describe("Renderer", () => {
           );
 
           // Should have the type attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.attrs.type, "text");
 
           // Should not have hooks since there's no value attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook);
         });
 
@@ -3352,9 +3429,11 @@ describe("Renderer", () => {
           );
 
           // Should have the value as a normal attribute for non-input elements
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.attrs.value, "test_value");
 
           // Should not have hooks since it's not an input
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook);
         });
 
@@ -3380,17 +3459,23 @@ describe("Renderer", () => {
           );
 
           // Should not have the value as an attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.attrs.value);
 
           // Should not have the temporary data-hologram-form-value attribute (it gets removed after creating hooks)
           assert.isUndefined(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.attrs["data-hologram-form-input-value"],
           );
 
           // Should have hooks for handling the value property (empty string is still a valid value)
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook, "object");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook.create, "function");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook.postpatch, "function");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook.update);
         });
 
@@ -3419,14 +3504,17 @@ describe("Renderer", () => {
           );
 
           // Should not have the value as an attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.attrs.value);
 
           // Should not have the temporary data-hologram-form-value attribute
           assert.isUndefined(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.attrs["data-hologram-form-input-value"],
           );
 
           // Should not have hooks
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook);
         });
 
@@ -3462,9 +3550,11 @@ describe("Renderer", () => {
 
             // Call the create hook with mock vnode
             const mockVnode = {elm: input};
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.create(null, mockVnode);
 
             // Should set the value
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(input.value, "initial_value");
           });
 
@@ -3492,6 +3582,7 @@ describe("Renderer", () => {
             );
 
             // Simulate that we previously set a value
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             input.value = "old_value";
 
             // Call the postpatch hook
@@ -3499,9 +3590,11 @@ describe("Renderer", () => {
               elm: input,
               data: {hologramFormInputValue: "new_value"},
             };
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(input.value, "new_value");
           });
 
@@ -3532,6 +3625,7 @@ describe("Renderer", () => {
             );
 
             // Simulate that user has typed something different
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             input.value = "user_typed_text";
 
             // Call the postpatch hook with a new programmatic value
@@ -3539,9 +3633,11 @@ describe("Renderer", () => {
               elm: input,
               data: {hologramFormInputValue: "new_programmatic_value"},
             };
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(input.value, "new_programmatic_value");
           });
 
@@ -3569,6 +3665,7 @@ describe("Renderer", () => {
             );
 
             // Simulate that current value is something else
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             input.value = "current_value";
 
             // Call the postpatch hook
@@ -3576,9 +3673,11 @@ describe("Renderer", () => {
               elm: input,
               data: {hologramFormInputValue: "new_value"},
             };
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(input.value, "new_value");
           });
 
@@ -3606,6 +3705,7 @@ describe("Renderer", () => {
             );
 
             // Simulate input with any current value
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             input.value = "whatever";
 
             // Call the postpatch hook
@@ -3613,9 +3713,11 @@ describe("Renderer", () => {
               elm: input,
               data: {hologramFormInputValue: "first_value"},
             };
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(input.value, "first_value");
           });
 
@@ -3643,10 +3745,12 @@ describe("Renderer", () => {
             );
 
             // Set input to the same value as what will be set
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             input.value = "same_value";
 
             // Spy on the value setter to verify it's not called
             let setterCallCount = 0;
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             const originalValue = input.value;
             Object.defineProperty(input, "value", {
               get: () => originalValue,
@@ -3662,6 +3766,7 @@ describe("Renderer", () => {
               elm: input,
               data: {hologramFormInputValue: "same_value"},
             };
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(oldVnode, mockVnode);
 
             // Should not have called the setter since value didn't change
@@ -3697,17 +3802,21 @@ describe("Renderer", () => {
               parentTagName,
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             input.type = "color";
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             input.value = "#FF0000";
 
             const writes = recordValueWrites(input);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, {
               elm: input,
               data: {hologramFormInputValue: "#FF0000"},
             });
 
             assert.deepStrictEqual(writes, []);
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(input.value, "#ff0000");
           });
 
@@ -3740,17 +3849,21 @@ describe("Renderer", () => {
               parentTagName,
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             input.type = "color";
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             input.value = "#00ff00";
 
             const writes = recordValueWrites(input);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, {
               elm: input,
               data: {hologramFormInputValue: "#FF0000"},
             });
 
             assert.deepStrictEqual(writes, ["#FF0000"]);
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(input.value, "#ff0000");
           });
 
@@ -3785,18 +3898,22 @@ describe("Renderer", () => {
               parentTagName,
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             input.type = "range";
             input.setAttribute("max", "50");
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             input.value = "80";
 
             const writes = recordValueWrites(input);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, {
               elm: input,
               data: {hologramFormInputValue: "80"},
             });
 
             assert.deepStrictEqual(writes, []);
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(input.value, "50");
           });
 
@@ -3831,18 +3948,22 @@ describe("Renderer", () => {
               parentTagName,
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             input.type = "range";
             input.setAttribute("min", "20");
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             input.value = "5";
 
             const writes = recordValueWrites(input);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, {
               elm: input,
               data: {hologramFormInputValue: "5"},
             });
 
             assert.deepStrictEqual(writes, []);
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(input.value, "20");
           });
 
@@ -3874,10 +3995,13 @@ describe("Renderer", () => {
             );
 
             // A range with max="50" checked first, which holds 50 for 80
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             input.type = "range";
             input.setAttribute("max", "50");
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             input.value = "80";
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, {
               elm: input,
               data: {hologramFormInputValue: "80"},
@@ -3885,17 +4009,21 @@ describe("Renderer", () => {
 
             // A range without a max, moved to 50, where 80 fits
             const otherInput = document.createElement("input");
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             otherInput.type = "range";
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             otherInput.value = "50";
 
             const writes = recordValueWrites(otherInput);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, {
               elm: otherInput,
               data: {hologramFormInputValue: "80"},
             });
 
             assert.deepStrictEqual(writes, ["80"]);
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(otherInput.value, "80");
           });
 
@@ -3932,18 +4060,22 @@ describe("Renderer", () => {
               parentTagName,
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             input.type = "email";
             input.setAttribute("multiple", "");
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             input.value = "a@b.c , d@e.f";
 
             const writes = recordValueWrites(input);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, {
               elm: input,
               data: {hologramFormInputValue: "a@b.c , d@e.f"},
             });
 
             assert.deepStrictEqual(writes, []);
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(input.value, "a@b.c,d@e.f");
           });
 
@@ -3981,16 +4113,19 @@ describe("Renderer", () => {
             container.innerHTML = '<input type="color" @click="go" />';
             const parsedInput = container.firstChild;
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             parsedInput.value = "#FF0000";
 
             const writes = recordValueWrites(parsedInput);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, {
               elm: parsedInput,
               data: {hologramFormInputValue: "#FF0000"},
             });
 
             assert.deepStrictEqual(writes, []);
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(parsedInput.value, "#ff0000");
           });
         });
@@ -4021,17 +4156,23 @@ describe("Renderer", () => {
           );
 
           // Should not have the value as an attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.attrs.value);
 
           // Should not have the temporary data-hologram-form-value attribute
           assert.isUndefined(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.attrs["data-hologram-form-input-value"],
           );
 
           // Should have hooks for handling the value property
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook, "object");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook.create, "function");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook.postpatch, "function");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook.update);
         });
 
@@ -4057,9 +4198,11 @@ describe("Renderer", () => {
           );
 
           // Should have the rows attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.attrs.rows, "10");
 
           // Should not have hooks since there's no value attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook);
         });
 
@@ -4087,9 +4230,11 @@ describe("Renderer", () => {
           );
 
           // Should have the value as a normal attribute for non-textarea elements
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.attrs.value, "test_value");
 
           // Should not have hooks since it's not a textarea
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook);
         });
 
@@ -4115,17 +4260,23 @@ describe("Renderer", () => {
           );
 
           // Should not have the value as an attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.attrs.value);
 
           // Should not have the temporary data-hologram-form-value attribute (it gets removed after creating hooks)
           assert.isUndefined(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.attrs["data-hologram-form-input-value"],
           );
 
           // Should have hooks for handling the value property (empty string is still a valid value)
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook, "object");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook.create, "function");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook.postpatch, "function");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook.update);
         });
 
@@ -4154,14 +4305,17 @@ describe("Renderer", () => {
           );
 
           // Should not have the value as an attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.attrs.value);
 
           // Should not have the temporary data-hologram-form-value attribute
           assert.isUndefined(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.attrs["data-hologram-form-input-value"],
           );
 
           // Should not have hooks
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook);
         });
 
@@ -4197,9 +4351,11 @@ describe("Renderer", () => {
 
             // Call the create hook with mock vnode
             const mockVnode = {elm: textarea};
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.create(null, mockVnode);
 
             // Should set the value
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(textarea.value, "initial_value");
           });
 
@@ -4227,6 +4383,7 @@ describe("Renderer", () => {
             );
 
             // Simulate that we previously set a value
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             textarea.value = "old_value";
 
             // Call the postpatch hook
@@ -4234,9 +4391,11 @@ describe("Renderer", () => {
               elm: textarea,
               data: {hologramFormInputValue: "new_value"},
             };
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(textarea.value, "new_value");
           });
 
@@ -4267,6 +4426,7 @@ describe("Renderer", () => {
             );
 
             // Simulate that user has typed something different
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             textarea.value = "user_typed_text";
 
             // Call the postpatch hook with a new programmatic value
@@ -4274,9 +4434,11 @@ describe("Renderer", () => {
               elm: textarea,
               data: {hologramFormInputValue: "new_programmatic_value"},
             };
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(textarea.value, "new_programmatic_value");
           });
 
@@ -4304,6 +4466,7 @@ describe("Renderer", () => {
             );
 
             // Simulate that current value is something else
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             textarea.value = "current_value";
 
             // Call the postpatch hook
@@ -4311,9 +4474,11 @@ describe("Renderer", () => {
               elm: textarea,
               data: {hologramFormInputValue: "new_value"},
             };
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(textarea.value, "new_value");
           });
 
@@ -4341,6 +4506,7 @@ describe("Renderer", () => {
             );
 
             // Simulate textarea with any current value
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             textarea.value = "whatever";
 
             // Call the postpatch hook
@@ -4348,9 +4514,11 @@ describe("Renderer", () => {
               elm: textarea,
               data: {hologramFormInputValue: "first_value"},
             };
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(textarea.value, "first_value");
           });
 
@@ -4378,10 +4546,12 @@ describe("Renderer", () => {
             );
 
             // Set textarea to the same value as what will be set
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             textarea.value = "same_value";
 
             // Spy on the value setter to verify it's not called
             let setterCallCount = 0;
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             const originalValue = textarea.value;
             Object.defineProperty(textarea, "value", {
               get: () => originalValue,
@@ -4397,6 +4567,7 @@ describe("Renderer", () => {
               elm: textarea,
               data: {hologramFormInputValue: "same_value"},
             };
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(oldVnode, mockVnode);
 
             // Should not have called the setter since value didn't change
@@ -4426,16 +4597,19 @@ describe("Renderer", () => {
               parentTagName,
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             textarea.value = "line 1\r\nline 2";
 
             const writes = recordValueWrites(textarea);
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, {
               elm: textarea,
               data: {hologramFormInputValue: "line 1\r\nline 2"},
             });
 
             assert.deepStrictEqual(writes, []);
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(textarea.value, "line 1\nline 2");
           });
         });
@@ -4472,23 +4646,31 @@ describe("Renderer", () => {
           );
 
           // Should not have the checked as an attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.attrs.checked);
 
           // Should not have the temporary data-hologram-form-input-checked attribute
           assert.isUndefined(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.attrs["data-hologram-form-input-checked"],
           );
 
           // Should have the type attribute as a regular attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.attrs.type, "checkbox");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.deepStrictEqual(result.data.on, {});
 
           // Should have hooks set up
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isObject(result.data.hook);
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isFunction(result.data.hook.create);
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isFunction(result.data.hook.update);
 
           // Should have hologramFormInputChecked data
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.hologramFormInputChecked, true);
         });
 
@@ -4516,7 +4698,9 @@ describe("Renderer", () => {
           );
 
           // Should not have hooks
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook);
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hologramFormInputChecked);
         });
 
@@ -4550,6 +4734,7 @@ describe("Renderer", () => {
           );
 
           // Should have hologramFormInputChecked data set to false
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.hologramFormInputChecked, true);
         });
 
@@ -4583,6 +4768,7 @@ describe("Renderer", () => {
           );
 
           // Should have hologramFormInputChecked data set to false
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.hologramFormInputChecked, false);
         });
 
@@ -4616,6 +4802,7 @@ describe("Renderer", () => {
           );
 
           // Should have hologramFormInputChecked data set to false for nil
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.hologramFormInputChecked, false);
         });
 
@@ -4641,6 +4828,7 @@ describe("Renderer", () => {
           );
 
           // Should convert string "true" to boolean true
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.hologramFormInputChecked, true);
         });
 
@@ -4666,6 +4854,7 @@ describe("Renderer", () => {
           );
 
           // Should convert string "true" to boolean true
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.hologramFormInputChecked, true);
         });
 
@@ -4714,6 +4903,7 @@ describe("Renderer", () => {
               elm: mockInput,
               data: {hologramFormInputChecked: true},
             };
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.create(null, mockVnode);
 
             // Should set the checked property
@@ -4757,6 +4947,7 @@ describe("Renderer", () => {
               elm: mockInput,
               data: {hologramFormInputChecked: true},
             };
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.update(null, mockVnode);
 
             // Should always update the checked state
@@ -4812,6 +5003,7 @@ describe("Renderer", () => {
               elm: mockInput,
               data: {hologramFormInputChecked: true},
             };
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.update(oldVnode, mockVnode);
 
             // Should not have called the setter since checked didn't change
@@ -4851,13 +5043,17 @@ describe("Renderer", () => {
           );
 
           // Should have the value as a regular attribute (not controlled)
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.attrs.value, "option1");
 
           // Should have the type attribute as a regular attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.attrs.type, "radio");
 
           // Should not have hooks for value (since value is not controlled for radio)
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook);
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hologramFormInputValue);
         });
 
@@ -4891,11 +5087,13 @@ describe("Renderer", () => {
             parentTagName,
           );
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.deepStrictEqual(result.data.attrs, {
             type: "RADIO",
             value: "option1",
           });
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hologramFormInputValue);
         });
 
@@ -4929,23 +5127,31 @@ describe("Renderer", () => {
           );
 
           // Should not have the checked as an attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.attrs.checked);
 
           // Should not have the temporary data-hologram-form-input-checked attribute
           assert.isUndefined(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.attrs["data-hologram-form-input-checked"],
           );
 
           // Should have the type attribute as a regular attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.attrs.type, "radio");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.deepStrictEqual(result.data.on, {});
 
           // Should have hooks set up
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isObject(result.data.hook);
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isFunction(result.data.hook.create);
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isFunction(result.data.hook.update);
 
           // Should have hologramFormInputChecked data
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.hologramFormInputChecked, true);
         });
 
@@ -4985,20 +5191,27 @@ describe("Renderer", () => {
           );
 
           // Should have the value as a regular attribute (not controlled)
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.attrs.value, "option2");
 
           // Should have the type attribute as a regular attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.attrs.type, "radio");
 
           // Should not have the checked as an attribute (controlled)
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.attrs.checked);
 
           // Should have hooks set up for checked handling
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isObject(result.data.hook);
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isFunction(result.data.hook.create);
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isFunction(result.data.hook.update);
 
           // Should have hologramFormInputChecked data set to false
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.hologramFormInputChecked, false);
         });
 
@@ -5032,13 +5245,17 @@ describe("Renderer", () => {
           );
 
           // Should have the value as a regular attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.attrs.value, "option3");
 
           // Should have the type attribute as a regular attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.attrs.type, "radio");
 
           // Should not have hooks
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook);
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hologramFormInputChecked);
         });
 
@@ -5071,12 +5288,14 @@ describe("Renderer", () => {
             parentTagName,
           );
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.deepStrictEqual(Object.keys(vdom.data.on), ["change"]);
 
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake((..._args) => null);
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           vdom.data.on.change("dummyEvent");
 
           sinon.assert.calledWith(
@@ -5118,17 +5337,23 @@ describe("Renderer", () => {
           );
 
           // Should not have the value as an attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.attrs.value);
 
           // Should not have the temporary data-hologram-form-input-value attribute
           assert.isUndefined(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.attrs["data-hologram-form-input-value"],
           );
 
           // Should have hooks for handling the value property
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook, "object");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook.create, "function");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook.postpatch, "function");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook.update);
         });
 
@@ -5156,9 +5381,11 @@ describe("Renderer", () => {
           );
 
           // Should have the name attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(result.data.attrs.name, "choices");
 
           // Should not have hooks since there's no value attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook);
         });
 
@@ -5184,17 +5411,23 @@ describe("Renderer", () => {
           );
 
           // Should not have the value as an attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.attrs.value);
 
           // Should not have the temporary data-hologram-form-input-value attribute
           assert.isUndefined(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.attrs["data-hologram-form-input-value"],
           );
 
           // Should have hooks for handling the value property
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook, "object");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook.create, "function");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.strictEqual(typeof result.data.hook.postpatch, "function");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook.update);
         });
 
@@ -5222,14 +5455,17 @@ describe("Renderer", () => {
           );
 
           // Should not have the value as an attribute
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.attrs.value);
 
           // Should not have the temporary data-hologram-form-input-value attribute
           assert.isUndefined(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.attrs["data-hologram-form-input-value"],
           );
 
           // Should not have hooks
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.isUndefined(result.data.hook);
         });
 
@@ -5269,9 +5505,11 @@ describe("Renderer", () => {
 
             // Call the create hook with mock vnode
             const mockVnode = {elm: mockSelect};
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.create(null, mockVnode);
 
             // Should set the value
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(mockSelect.value, "option1");
           });
 
@@ -5299,6 +5537,7 @@ describe("Renderer", () => {
             );
 
             // Simulate that we previously set a value
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             mockSelect.value = "option1";
 
             // Call the postpatch hook
@@ -5306,9 +5545,11 @@ describe("Renderer", () => {
               elm: mockSelect,
               data: {hologramFormInputValue: "option2"},
             };
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hook.postpatch(null, mockVnode);
 
             // Should always update the value
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(mockSelect.value, "option2");
           });
         });
@@ -5336,12 +5577,14 @@ describe("Renderer", () => {
             parentTagName,
           );
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           assert.deepStrictEqual(Object.keys(vdom.data.on), ["change"]);
 
           const stub = sinon
             .stub(Hologram, "handleUiEvent")
             .callsFake((..._args) => null);
 
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
           vdom.data.on.change("dummyEvent");
 
           sinon.assert.calledWith(
@@ -5412,6 +5655,7 @@ describe("Renderer", () => {
               renderSelect("PL", [option(""), option("DE"), option("PL")]),
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(select.value, "PL");
           });
 
@@ -5421,6 +5665,7 @@ describe("Renderer", () => {
               renderSelect("IT", [option(""), option("FR"), option("IT")]),
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(select.value, "IT");
           });
 
@@ -5430,6 +5675,7 @@ describe("Renderer", () => {
               renderSelect("PL", [option(""), option("PL"), option("DE")]),
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(select.value, "PL");
           });
 
@@ -5439,6 +5685,7 @@ describe("Renderer", () => {
               renderSelect("PL", [option(""), option("PL")]),
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(select.value, "PL");
           });
 
@@ -5454,6 +5701,7 @@ describe("Renderer", () => {
               ]),
             );
 
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             assert.strictEqual(select.value, "PL");
           });
 
@@ -5658,6 +5906,7 @@ describe("Renderer", () => {
       ];
 
       assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         Object.keys(renderElement("div", attrsDom).data.attrs),
         ["\uFFFD", "😀"],
       );
@@ -5997,6 +6246,7 @@ describe("Renderer", () => {
       ];
 
       assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         Object.keys(renderElement("div", attrsDom).data.attrs),
         ["zzz", "aaa", "bbb", "yyy"],
       );
@@ -6014,6 +6264,7 @@ describe("Renderer", () => {
       ];
 
       assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         Object.keys(renderElement("div", attrsDom).data.attrs),
         ["aaa", "zzz", "bbb"],
       );
@@ -6065,9 +6316,13 @@ describe("Renderer", () => {
 
       const result = renderElement("input", attrsDom);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.isUndefined(result.data.attrs.value);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.isUndefined(result.data.attrs["data-hologram-form-input-value"]);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.strictEqual(result.data.hologramFormInputValue, "my_value");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.strictEqual(typeof result.data.hook, "object");
     });
 
@@ -8086,6 +8341,7 @@ describe("Renderer", () => {
         CallStack.reset();
       }
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(misuseError.type, "Hologram.MisuseError");
       assert.deepStrictEqual(misuseError.stacktrace, keyError.stacktrace);
     });
@@ -8426,7 +8682,7 @@ describe("Renderer", () => {
 
       assert.deepStrictEqual(result, ["10,11,10,12,10"]);
 
-      assert.deepStrictEqual(
+      assertBoxedStrictEqual(
         ComponentRegistry.entries,
         Type.map([
           [
@@ -8526,7 +8782,7 @@ describe("Renderer", () => {
         "34a_prop,35a_prop,34b_state,36a_prop,34c_state,abc,34x_state,36z_state,34y_state,35z_state,34z_state",
       ]);
 
-      assert.deepStrictEqual(
+      assertBoxedStrictEqual(
         ComponentRegistry.entries,
         Type.map([
           [
@@ -8766,6 +9022,7 @@ describe("Renderer", () => {
 
       const result = render(dynamicTag(Type.bitstring("button"), attrsDom));
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(Object.keys(result.data.on), ["click"]);
 
       const stub = sinon
@@ -8774,6 +9031,7 @@ describe("Renderer", () => {
           (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       result.data.on.click("dummyEvent");
 
       sinon.assert.calledWith(
@@ -9002,7 +9260,9 @@ describe("Renderer", () => {
       const result = render(dynamicTag(Type.bitstring("div"), attrsDom));
 
       assert.equal(result.key, "abc:0");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(result.data.attrs, {title: "aaa"});
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(typeof result.data.on.click, "function");
     });
 
@@ -9578,6 +9838,7 @@ describe("Renderer", () => {
         parentTagName,
       );
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(vdom.data.on, {});
 
       assert.equal(Renderer.listenerBindings.length, 1);
@@ -9752,6 +10013,7 @@ describe("Renderer", () => {
       );
 
       // A reach is delivered by a scroll listener, so nothing is added to the element's "on" map.
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(vdom.data.on, {});
 
       assert.equal(Renderer.reachBindings.length, 1);
@@ -9923,6 +10185,7 @@ describe("Renderer", () => {
       );
 
       // Element resize rides a ResizeObserver, so nothing is added to the element's "on" map.
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(vdom.data.on, {});
 
       assert.equal(Renderer.resizeBindings.length, 1);
@@ -10097,6 +10360,7 @@ describe("Renderer", () => {
         ],
       );
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(Object.keys(vdom.data.on), ["drop"]);
     });
 
@@ -10303,7 +10567,7 @@ describe("Renderer", () => {
         // <window $drop.once="my_action" $drop="my_action" />
         render(
           tag("window", [
-            ...onceDropNode.data[2].data,
+            ...Type.listToArray(Type.tupleGet(onceDropNode, 2)),
             Type.tuple([Type.bitstring("$drop"), actionSpecDom]),
           ]),
         );
@@ -10440,6 +10704,7 @@ describe("Renderer", () => {
         tag("div", [dropAttr, dataTransferAttr(dropEffect("move"))]),
       );
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(Object.keys(vdom.data.on), ["drop"]);
     });
 
@@ -10449,6 +10714,7 @@ describe("Renderer", () => {
         tag("div", [dropAttr, dataTransferAttr(dropEffect("move"))]),
       );
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(vdom.data.attrs, {});
     });
 
@@ -11039,10 +11305,12 @@ describe("Renderer", () => {
       ]);
 
       const store = buildStore();
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       store.data.set("text/uri-list", "https://example.com");
 
       dispatchDragStart(inner, store);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual([...store.data], [["text/plain", "Buy milk"]]);
 
       sinon.assert.calledOnceWithExactly(store.clearData, "text/uri-list");
@@ -11106,6 +11374,7 @@ describe("Renderer", () => {
 
       dispatchDragStart(child, store);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual([...store.data], [["text/plain", "Buy milk"]]);
     });
 
@@ -11123,6 +11392,7 @@ describe("Renderer", () => {
       dispatchDragStart(inner, store);
 
       assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         [...store.data],
         [["application/x-tag", "urgent"]],
       );
@@ -11149,6 +11419,7 @@ describe("Renderer", () => {
 
       dispatchDragStart(outer, store);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual([...store.data], [["application/x-task", "42"]]);
     });
 
@@ -11229,6 +11500,7 @@ describe("Renderer", () => {
 
       dispatchDragStart(inner, store);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual([...store.data], [["application/x-task", "42"]]);
     });
 
@@ -11272,6 +11544,7 @@ describe("Renderer", () => {
 
       dispatchDragStart(element, store);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual([...store.data], [["text/plain", "Buy bread"]]);
     });
 
@@ -11675,28 +11948,36 @@ describe("Renderer", () => {
       it("truthy expression renders autofocus and marks the element focused", () => {
         const result = render([exprAttr("$focused", Type.bitstring("yes"))]);
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.isTrue(result.data.attrs.autofocus);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.isTrue(result.data.hologramFocused);
       });
 
       it("false expression renders no autofocus and marks the element unfocused", () => {
         const result = render([exprAttr("$focused", Type.boolean(false))]);
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.notProperty(result.data.attrs, "autofocus");
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.isFalse(result.data.hologramFocused);
       });
 
       it("nil expression renders no autofocus and marks the element unfocused", () => {
         const result = render([exprAttr("$focused", Type.nil())]);
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.notProperty(result.data.attrs, "autofocus");
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.isFalse(result.data.hologramFocused);
       });
 
       it("bare $focused is true", () => {
         const result = render([boolAttr("$focused")]);
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.isTrue(result.data.attrs.autofocus);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.isTrue(result.data.hologramFocused);
       });
 
@@ -11706,7 +11987,9 @@ describe("Renderer", () => {
           exprAttr("$focused", Type.boolean(false)),
         ]);
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.notProperty(result.data.attrs, "autofocus");
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.isFalse(result.data.hologramFocused);
       });
 
@@ -11716,6 +11999,7 @@ describe("Renderer", () => {
           exprAttr("$focused", Type.boolean(false)),
         ]);
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.notProperty(result.data.attrs, "autofocus");
       });
 
@@ -11725,26 +12009,32 @@ describe("Renderer", () => {
           spreadAttr([[Type.atom("autofocus"), Type.boolean(false)]]),
         ]);
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.isTrue(result.data.attrs.autofocus);
       });
 
       it("binds no event listener", () => {
         const result = render([exprAttr("$focused", Type.boolean(true))]);
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.deepStrictEqual(result.data.on, {});
       });
 
       it("a literal autofocus alone doesn't mark the element", () => {
         const result = render([boolAttr("autofocus")]);
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.isTrue(result.data.attrs.autofocus);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.notProperty(result.data, "hologramFocused");
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.isFunction(result.data.hook.insert);
       });
 
       it("an element without autofocus or $focused gets no hooks", () => {
         const result = render([textAttr("id", "abc")]);
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.notProperty(result.data, "hook");
       });
     });
@@ -11755,6 +12045,7 @@ describe("Renderer", () => {
           render([exprAttr("$focused", Type.boolean(true))]),
         );
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         result.data.hook.insert(result);
 
         assert.deepStrictEqual(Renderer.focusCandidates, [result.elm]);
@@ -11763,6 +12054,7 @@ describe("Renderer", () => {
       it("insert collects a literal autofocus", () => {
         const result = patched(render([boolAttr("autofocus")]));
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         result.data.hook.insert(result);
 
         assert.deepStrictEqual(Renderer.focusCandidates, [result.elm]);
@@ -11773,6 +12065,7 @@ describe("Renderer", () => {
           render([exprAttr("autofocus", Type.boolean(true))]),
         );
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         result.data.hook.insert(result);
 
         assert.deepStrictEqual(Renderer.focusCandidates, [result.elm]);
@@ -11783,6 +12076,7 @@ describe("Renderer", () => {
           render([exprAttr("$focused", Type.boolean(false))]),
         );
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         result.data.hook.insert(result);
 
         assert.deepStrictEqual(Renderer.focusCandidates, []);
@@ -11794,6 +12088,7 @@ describe("Renderer", () => {
           render([exprAttr("$focused", Type.boolean(true))]),
         );
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newVnode.data.hook.update(oldVnode, newVnode);
 
         assert.deepStrictEqual(Renderer.focusCandidates, [newVnode.elm]);
@@ -11806,6 +12101,7 @@ describe("Renderer", () => {
           render([exprAttr("$focused", Type.boolean(true))]),
         );
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newVnode.data.hook.update(oldVnode, newVnode);
 
         assert.deepStrictEqual(Renderer.focusCandidates, [newVnode.elm]);
@@ -11817,6 +12113,7 @@ describe("Renderer", () => {
           render([exprAttr("$focused", Type.boolean(true))]),
         );
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newVnode.data.hook.update(oldVnode, newVnode);
 
         assert.deepStrictEqual(Renderer.focusCandidates, []);
@@ -11827,6 +12124,7 @@ describe("Renderer", () => {
         const oldVnode = render([boolAttr("autofocus")]);
         const newVnode = patched(render([boolAttr("autofocus")]));
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newVnode.data.hook.update(oldVnode, newVnode);
 
         assert.deepStrictEqual(Renderer.focusCandidates, []);
@@ -11838,6 +12136,7 @@ describe("Renderer", () => {
         const oldVnode = render([boolAttr("autofocus")]);
         const newVnode = patched(render([boolAttr("autofocus")]));
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newVnode.data.hook.update(oldVnode, newVnode);
 
         assert.deepStrictEqual(Renderer.focusCandidates, [newVnode.elm]);
@@ -11851,6 +12150,7 @@ describe("Renderer", () => {
           render([exprAttr("$focused", Type.boolean(true))]),
         );
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newVnode.data.hook.update(oldVnode, newVnode);
 
         assert.deepStrictEqual(Renderer.focusCandidates, [newVnode.elm]);
@@ -11864,6 +12164,7 @@ describe("Renderer", () => {
           render([exprAttr("$focused", Type.boolean(false))]),
         );
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newVnode.data.hook.update(oldVnode, newVnode);
 
         assert.deepStrictEqual(Renderer.focusCandidates, []);
@@ -11878,6 +12179,7 @@ describe("Renderer", () => {
           render([exprAttr("$focused", Type.boolean(true))]),
         );
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newVnode.data.hook.update(oldVnode, newVnode);
 
         assert.deepStrictEqual(Renderer.focusCandidates, []);
@@ -11890,6 +12192,7 @@ describe("Renderer", () => {
           render([exprAttr("$focused", Type.boolean(false))]),
         );
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newVnode.data.hook.update(oldVnode, newVnode);
 
         assert.deepStrictEqual(Renderer.blurCandidates, [newVnode.elm]);
@@ -11901,6 +12204,7 @@ describe("Renderer", () => {
           render([exprAttr("$focused", Type.boolean(false))]),
         );
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newVnode.data.hook.update(oldVnode, newVnode);
 
         assert.deepStrictEqual(Renderer.focusCandidates, []);
@@ -11913,6 +12217,7 @@ describe("Renderer", () => {
           render([exprAttr("$focused", Type.boolean(false))]),
         );
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newVnode.data.hook.update(oldVnode, newVnode);
 
         assert.deepStrictEqual(Renderer.blurCandidates, []);
@@ -11925,6 +12230,7 @@ describe("Renderer", () => {
         ]);
 
         const input = document.createElement("input");
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         input.value = "old";
 
         const newVnode = patched(
@@ -11935,13 +12241,19 @@ describe("Renderer", () => {
           input,
         );
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newVnode.data.hook.create(null, newVnode);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.strictEqual(newVnode.elm.value, "new");
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newVnode.elm.value = "old";
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newVnode.data.hook.update(oldVnode, newVnode);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newVnode.data.hook.postpatch(oldVnode, newVnode);
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.strictEqual(newVnode.elm.value, "new");
         assert.deepStrictEqual(Renderer.focusCandidates, [newVnode.elm]);
       });
@@ -11962,10 +12274,12 @@ describe("Renderer", () => {
           {checked: false},
         );
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newVnode.data.hook.create(null, newVnode);
         assert.isTrue(newVnode.elm.checked);
 
         newVnode.elm.checked = false;
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         newVnode.data.hook.update(oldVnode, newVnode);
 
         assert.isTrue(newVnode.elm.checked);
@@ -12155,6 +12469,7 @@ describe("Renderer", () => {
         const seen = [];
         const record = (event) =>
           seen.push([
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             event.type,
             event.target.id,
             FocusEvent.isRuntimeFocusChange,
@@ -12947,6 +13262,7 @@ describe("Renderer", () => {
         slots,
         defaultTarget,
         parentTagName,
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
       ).data.hologramScript.code;
     };
 
@@ -13059,6 +13375,7 @@ describe("Renderer", () => {
         slots,
         defaultTarget,
         parentTagName,
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
       ).children[0].text;
     };
 
@@ -13180,6 +13497,7 @@ describe("Renderer", () => {
           propA("</script>"),
         ]);
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.equal(result.data.hologramScript.code, "a_b = \\u{3C}/script>");
       });
 
@@ -13200,6 +13518,7 @@ describe("Renderer", () => {
           propA("</script>"),
         ]);
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.equal(result.data.hologramScript.code, "a_b = \\u{3C}/script>");
       });
 
@@ -13212,6 +13531,7 @@ describe("Renderer", () => {
           [expressionNode("</script>")],
         );
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.equal(result.data.hologramScript.code, "abc\\u{3C}/script>xyz");
       });
 
@@ -13221,6 +13541,7 @@ describe("Renderer", () => {
           propA("</style>"),
         ]);
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.equal(result.children[0].text, "a_b = \\00003C /style>");
       });
     });
@@ -13457,11 +13778,13 @@ describe("Renderer", () => {
           );
 
           assert.deepStrictEqual(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hologramFormInputValue,
             "abc < xyz",
           );
 
           assert.deepStrictEqual(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.attrs["data-hologram-form-input-value"],
             undefined,
           );
@@ -13501,11 +13824,13 @@ describe("Renderer", () => {
           );
 
           assert.deepStrictEqual(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hologramFormInputValue,
             "abc < xyz",
           );
 
           assert.deepStrictEqual(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.attrs["data-hologram-form-input-value"],
             undefined,
           );
@@ -13539,11 +13864,13 @@ describe("Renderer", () => {
           );
 
           assert.deepStrictEqual(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hologramFormInputValue,
             "abc < xyz",
           );
 
           assert.deepStrictEqual(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.attrs["data-hologram-form-input-value"],
             undefined,
           );
@@ -13577,11 +13904,13 @@ describe("Renderer", () => {
           );
 
           assert.deepStrictEqual(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.hologramFormInputValue,
             "abc < xyz",
           );
 
           assert.deepStrictEqual(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
             result.data.attrs["data-hologram-form-input-value"],
             undefined,
           );
@@ -13625,6 +13954,7 @@ describe("Renderer", () => {
 
     // The code of a script element, which its key has to hold whole.
     const scriptText = (childrenDom) => {
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const {hologramScript, key} = renderElement("script", childrenDom).data;
       assert.equal(key, `__hologramScript__:${hologramScript.code}`);
 
@@ -13636,6 +13966,7 @@ describe("Renderer", () => {
       const {children} = renderElement("style", childrenDom);
       assert.equal(children.length, 1);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       return children[0].text;
     };
 
@@ -14354,7 +14685,9 @@ describe("Renderer", () => {
         ]),
       );
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const code = result.data.hologramScript.code;
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(result.data.key, `__hologramScript__:${code}`);
 
       return code;
@@ -14630,6 +14963,7 @@ describe("Renderer", () => {
             Type.list([jsonTypeAttribute]),
             Type.list([textNode('"'), node, textNode('"')]),
           ]),
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
         ).data.hologramScript.code;
 
       it("after a value holding a double quote", () => {
@@ -14987,6 +15321,7 @@ describe("Renderer", () => {
           ]),
         );
 
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.equal(result.children[0].text, '"\\\'"');
       });
     });
@@ -15530,6 +15865,7 @@ describe("Renderer", () => {
         element("svg", [expressionNode(trustedHtml(html))]),
       );
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(result.children[0].data.hologramHtml, {
         html,
         module: null,
@@ -16319,9 +16655,12 @@ describe("Renderer", () => {
         componentNode("Module8", [], [expressionNode(Type.bitstring("1"))]),
       ]).map(([_tagName, node]) => render(node));
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(script.data.hologramScript.code, "abc1xyz");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(jsonScript.data.hologramScript.code, "abc1xyz");
       assert.equal(style.children.length, 1);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(style.children[0].text, "abc1xyz");
     });
 
@@ -16335,6 +16674,7 @@ describe("Renderer", () => {
         ),
       );
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(result.data.hologramScript.code, "ab");
     });
   });
@@ -16389,6 +16729,7 @@ describe("Renderer", () => {
         Type.alias("MyModule"),
       );
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(result.data.hologramHtml.module, "MyModule");
     });
 
@@ -16415,8 +16756,10 @@ describe("Renderer", () => {
       const result = render(node);
 
       assert.equal(result.children.length, 3);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(result.children[0].text, "a");
       assert.equal(result.children[1].sel, TRUSTED_HTML_SEL);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(result.children[2].text, "c");
     });
 
@@ -16569,6 +16912,7 @@ describe("Renderer", () => {
       const [div] = render(node);
 
       assert.equal(div.children[0].sel, TRUSTED_HTML_SEL);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(div.children[0].data.hologramHtml.html, "<b>bold</b>");
     });
 
@@ -17801,13 +18145,14 @@ describe("Renderer", () => {
           itemWithId(Type.float(1.5)),
           "%{id: 1.5} - the map has no :id that can be a key",
         ],
-        // The id comes first, the order the server inspects this struct in.
+        // The server prints id first. The client orders atom keys by when it first compared them, and
+        // the test setup numbers __struct__ early, so here __struct__ comes first.
         [
           Type.map([
             [Type.atom("id"), Type.nil()],
             [Type.atom("__struct__"), Type.alias("MyApp.Comment")],
           ]),
-          "%{id: nil, __struct__: MyApp.Comment} - the map has no :id that can be a key",
+          "%{__struct__: MyApp.Comment, id: nil} - the map has no :id that can be a key",
         ],
         [Type.list([Type.integer(1)]), "[1]"],
         [Type.nil(), "nil - nil, true and false can't be in an identifier"],
@@ -18238,6 +18583,7 @@ describe("Renderer", () => {
       const search = Type.atom("search");
       const vdom = render(refElement(search));
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(vdom.data.attrs, {});
 
       assert.deepStrictEqual(
@@ -18794,6 +19140,7 @@ describe("Renderer", () => {
 
       const result = Renderer.renderTree(treeDom);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(result.children[0].children[0].data.attrs, {
         hidden: true,
       });
@@ -18821,6 +19168,7 @@ describe("Renderer", () => {
       const divVnode = result.children[0].children[0];
 
       assert.equal(divVnode.key, "1a2b3c:4");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.isUndefined(divVnode.data.attrs["$key"]);
     });
 
@@ -18883,14 +19231,19 @@ describe("Renderer", () => {
 
       const inputVnode = result.children[0].children[0];
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.isUndefined(inputVnode.data.attrs.value);
 
       assert.isUndefined(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         inputVnode.data.attrs["data-hologram-form-input-value"],
       );
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.strictEqual(typeof inputVnode.data.hook.create, "function");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.strictEqual(typeof inputVnode.data.hook.postpatch, "function");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.isUndefined(inputVnode.data.hook.update);
     });
   });
@@ -19043,14 +19396,14 @@ describe("Renderer", () => {
     });
 
     it("PID", () => {
-      const term = Type.pid("my_node", [0, 11, 222], "server");
+      const term = Type.pid("my_node", [0, 11, 222]);
       const result = toText(term);
 
       assert.equal(result, dummyStringCharsProtocolResult);
     });
 
     it("port", () => {
-      const term = Type.port("my_node", [0, 11], "server");
+      const term = Type.port("my_node", [0, 11]);
       const result = toText(term);
 
       assert.equal(result, dummyStringCharsProtocolResult);
@@ -19169,6 +19522,30 @@ describe("Renderer", () => {
           Renderer.validateDeclaredState(state, componentProxy, "action :x"),
         "Hologram.StateError",
         'state "c" isn\'t declared in "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9", but action :x put it - declare it with state/2 or state/3',
+      );
+    });
+
+    it("undeclared function keys, the smallest in term order is named", () => {
+      const capture = Type.functionCapture(
+        ":lists",
+        "reverse",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      const closure = Type.anonymousFunction(1, [], contextFixture());
+
+      const state = Type.map([
+        [capture, Type.integer(1)],
+        [closure, Type.integer(2)],
+      ]);
+
+      assertBoxedError(
+        () =>
+          Renderer.validateDeclaredState(state, componentProxy, "action :x"),
+        "Hologram.StateError",
+        `state key #Function<${closure.uniq}.${closure.uniq}/1 in MyModule> isn't an atom, but action :x put it in "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9" - state is declared with atom names`,
       );
     });
   });

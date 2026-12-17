@@ -605,8 +605,7 @@ defmodule Hologram.Compiler do
   @doc """
   Builds the call graph of all modules in the given IR PLT, reading its module facts from a module info
   PLT built on the spot. That PLT stays up for as long as the call graph is used (it is linked to the
-  calling process, like every PLT); the compile task builds its own instead and passes it to
-  `build_call_graph/2`.
+  calling process, like every PLT).
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_call_graph_1/README.md
   """
@@ -622,9 +621,13 @@ defmodule Hologram.Compiler do
   def build_call_graph(ir_plt, module_info_plt) do
     call_graph = CallGraph.start(module_info_plt: module_info_plt)
 
+    # Each task reads its own module's IR: a caller holding every module's IR can stall while
+    # erased persistent terms are being freed, since the VM checks each process before freeing them.
     ir_plt
-    |> PLT.get_all()
-    |> TaskUtils.map_concurrently(fn {_module, ir} -> CallGraph.build(call_graph, ir) end)
+    |> PLT.keys()
+    |> TaskUtils.map_concurrently(fn module ->
+      CallGraph.build(call_graph, PLT.get!(ir_plt, module))
+    end)
 
     CallGraph.add_non_discoverable_edges(call_graph)
   end
@@ -7049,7 +7052,7 @@ defmodule Hologram.Compiler do
           |> Enum.sort()
           |> Enum.map_join(", ", fn {as, alias} -> ~s'"#{as}": #{alias}' end)
 
-        ~s'"#{module_name}": {#{entries}}'
+        "#{Encoder.encode_as_string(module_name)}: {#{entries}}"
       end)
 
     ~s'Interpreter.registerJsBindings({#{modules_arg}});'

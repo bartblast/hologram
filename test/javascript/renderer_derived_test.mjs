@@ -6,6 +6,7 @@ import {
   buildCantWaitErrorMsg,
   contextFixture,
   defineRuntimeGlobals,
+  nativeRecordFixture,
   setDataLayer,
   sinon,
 } from "./support/helpers.mjs";
@@ -220,7 +221,9 @@ describe("Renderer derived fields", () => {
     });
 
   const names = (rows) =>
-    rows.data.map((row) => Bitstring.toText(fieldOf(row, "c")));
+    Array.from(Type.listItems(rows), (row) =>
+      Bitstring.toText(fieldOf(row, "c")),
+    );
 
   beforeEach(() => {
     originalSync = globalThis.Hologram.sync;
@@ -384,7 +387,7 @@ describe("Renderer derived fields", () => {
             "double",
             Type.atom("integer"),
             ["step"],
-            (step) => Type.integer(step.value * 2n),
+            (step) => Type.integer(Type.integerToBigInt(step) * 2n),
             true,
           ),
         ],
@@ -439,7 +442,7 @@ describe("Renderer derived fields", () => {
             (step) => {
               computations += 1;
 
-              return Type.integer(step.value * 2n);
+              return Type.integer(Type.integerToBigInt(step) * 2n);
             },
             true,
           ),
@@ -459,7 +462,7 @@ describe("Renderer derived fields", () => {
             "double",
             Type.atom("integer"),
             ["step"],
-            (step) => Type.integer(step.value * 2n),
+            (step) => Type.integer(Type.integerToBigInt(step) * 2n),
             true,
           ),
         ],
@@ -481,7 +484,7 @@ describe("Renderer derived fields", () => {
             "double",
             Type.atom("integer"),
             ["step"],
-            (step) => Type.integer(step.value * 2n),
+            (step) => Type.integer(Type.integerToBigInt(step) * 2n),
             true,
           ),
         ],
@@ -527,7 +530,7 @@ describe("Renderer derived fields", () => {
             "double",
             Type.atom("integer"),
             ["step"],
-            (step) => Type.integer(step.value * 2n),
+            (step) => Type.integer(Type.integerToBigInt(step) * 2n),
             true,
           ),
         ],
@@ -627,6 +630,18 @@ describe("Renderer derived fields", () => {
         () => render(statefulNode("MyApp.StoredInTuple")),
         "Hologram.StateError",
         storedMessage("MyApp.StoredInTuple", "double", "copy"),
+      );
+    });
+
+    it("raises when init stores a derived field inside a native record before it is computed", () => {
+      defineStoring("MyApp.StoredInRecord", (double, _triple) => [
+        ["copy", nativeRecordFixture([Type.integer(1), double])],
+      ]);
+
+      assertBoxedError(
+        () => render(statefulNode("MyApp.StoredInRecord")),
+        "Hologram.StateError",
+        storedMessage("MyApp.StoredInRecord", "double", "copy"),
       );
     });
 
@@ -1334,12 +1349,12 @@ describe("Renderer derived fields", () => {
 
         render(componentNode("MyApp.DerivedIncluding"));
 
-        const tasks = fieldOf(renderedVar("projects").data[0], "tasks");
+        const tasks = fieldOf(Type.listHead(renderedVar("projects")), "tasks");
 
-        assert.equal(tasks.data.length, 2);
+        assert.equal(Type.listLength(tasks), 2);
 
         assert.deepStrictEqual(
-          fieldOf(tasks.data[0], "__struct__"),
+          fieldOf(Type.listHead(tasks), "__struct__"),
           Type.alias(TASK),
         );
       });
@@ -1357,7 +1372,7 @@ describe("Renderer derived fields", () => {
 
         render(componentNode("MyApp.DerivedNotIncluding"));
 
-        const project = fieldOf(renderedVar("tasks").data[0], "project");
+        const project = fieldOf(Type.listHead(renderedVar("tasks")), "project");
 
         assert.deepStrictEqual(
           fieldOf(project, "__struct__"),
@@ -1372,14 +1387,11 @@ describe("Renderer derived fields", () => {
     const UNREADY = "__hologram_unready__";
 
     const namesIn = (unready) =>
-      Object.values(unready.data)
-        .map(([name]) => name.value)
-        .sort();
+      Type.mapKeys(unready).map(Type.atomToString).toSorted();
 
     const unreadyNames = (vars) => namesIn(fieldOf(vars, UNREADY));
 
-    const hasUnready = (vars) =>
-      Object.hasOwn(vars.data, Type.encodeMapKey(Type.atom(UNREADY)));
+    const hasUnready = (vars) => Type.mapHas(vars, Type.atom(UNREADY));
 
     const structUnreadyNames = (componentStruct) =>
       namesIn(fieldOf(fieldOf(componentStruct, "__meta__"), "unready"));
@@ -1389,7 +1401,7 @@ describe("Renderer derived fields", () => {
         derived: [
           derivedEntry("ripe", Type.list([Type.alias(ROW)]), [], ripeRows),
           derivedEntry("ripe_count", Type.atom("integer"), ["ripe"], (ripe) =>
-            Type.integer(ripe.data.length),
+            Type.integer(Type.listLength(ripe)),
           ),
           derivedEntry("label", Type.atom("string"), [], () =>
             Type.bitstring("fruit"),
@@ -1453,9 +1465,14 @@ describe("Renderer derived fields", () => {
         );
       });
 
-      it("refuses a query inside a list, a tuple or a map", () => {
+      it("refuses a query inside a list, a tuple, a native record or a map", () => {
         assertRefused("MyApp.LazyArgList", Type.list([ripeRows()]));
         assertRefused("MyApp.LazyArgTuple", Type.tuple([ripeRows()]));
+
+        assertRefused(
+          "MyApp.LazyArgRecord",
+          nativeRecordFixture([Type.integer(1), ripeRows()]),
+        );
 
         assertRefused(
           "MyApp.LazyArgMap",
@@ -1531,10 +1548,13 @@ describe("Renderer derived fields", () => {
       render(statefulNode("MyApp.LazyRipeDeclared"));
 
       const keys = [initStruct, ComponentRegistry.getComponentStruct(CID)].map(
-        (componentStruct) => Object.keys(componentStruct.data).sort(),
+        (componentStruct) =>
+          Type.mapKeys(componentStruct).map(Type.atomToString).toSorted(),
       );
 
-      const declaredKeys = Object.keys(Type.componentStruct().data).sort();
+      const declaredKeys = Type.mapKeys(Type.componentStruct())
+        .map(Type.atomToString)
+        .toSorted();
 
       assert.deepStrictEqual(keys, [declaredKeys, declaredKeys]);
     });
@@ -1656,14 +1676,17 @@ describe("Renderer derived fields", () => {
             "found",
             Type.list([Type.alias(ROW)]),
             ["mode"],
-            (mode) => (mode.value === "none" ? Type.list() : searchFor(mode)),
+            (mode) =>
+              Type.atomToString(mode) === "none"
+                ? Type.list()
+                : searchFor(mode),
           ),
         ],
         props: [declaration("mode")],
       });
 
     const searchFor = (mode) =>
-      mode.value === "ripe" ? ripeRows() : Type.alias(ROW);
+      Type.atomToString(mode) === "ripe" ? ripeRows() : Type.alias(ROW);
 
     const renderSearch = (moduleName, mode) =>
       render(statefulNode(moduleName, [propDom("mode", Type.atom(mode))]));
@@ -1747,7 +1770,7 @@ describe("Renderer derived fields", () => {
         Type.list(readNames.map((name) => Type.atom(name)));
 
       const recorded = (entryDom, record) =>
-        Type.tuple([...entryDom.data, record]);
+        Type.tuple([...Type.tupleToArray(entryDom), record]);
 
       const spreadDom = (value) =>
         Type.tuple([Type.atom("spread"), Type.tuple([value])]);
@@ -1856,13 +1879,16 @@ describe("Renderer derived fields", () => {
         defineChild("MyApp.PropFieldChild", {
           derived: [
             derivedEntry("size", Type.atom("integer"), ["items"], (items) =>
-              Type.integer(items.data.length),
+              Type.integer(Type.listLength(items)),
             ),
             derivedEntry(
               "steps",
               Type.atom("integer"),
               ["size", "step"],
-              (size, step) => Type.integer(size.value + step.value),
+              (size, step) =>
+                Type.integer(
+                  Type.integerToBigInt(size) + Type.integerToBigInt(step),
+                ),
               true,
             ),
             derivedEntry("label", Type.atom("string"), [], () =>
@@ -2222,7 +2248,7 @@ describe("Renderer derived fields", () => {
         defineChild("MyApp.PropActionChild", {
           derived: [
             derivedEntry("size", Type.atom("integer"), ["items"], (items) =>
-              Type.integer(items.data.length),
+              Type.integer(Type.listLength(items)),
             ),
           ],
         });
@@ -2240,7 +2266,7 @@ describe("Renderer derived fields", () => {
         sinon
           .stub(Interpreter, "callNamedFunction")
           .callsFake((_module, _fun, args) => {
-            actionStruct = args.data[2];
+            actionStruct = Type.listToArray(args)[2];
 
             return actionStruct;
           });
@@ -2272,7 +2298,7 @@ describe("Renderer derived fields", () => {
                 Interpreter.raiseArgumentError("my message");
               }
 
-              return Type.integer(items.data.length);
+              return Type.integer(Type.listLength(items));
             }),
           ],
         });
@@ -2319,7 +2345,7 @@ describe("Renderer derived fields", () => {
                 Interpreter.raiseArgumentError("my message");
               }
 
-              return Type.integer(items.data.length);
+              return Type.integer(Type.listLength(items));
             }),
           ],
         });
@@ -2415,7 +2441,7 @@ describe("Renderer derived fields", () => {
 
       it("takes the modifiers of an event for no record", () => {
         const eventDom = Type.tuple([
-          ...propDom("$resize", Type.atom("pick")).data,
+          ...Type.tupleToArray(propDom("$resize", Type.atom("pick"))),
           Type.map([[Type.atom("once"), Type.boolean(true)]]),
         ]);
 
@@ -3161,7 +3187,7 @@ describe("Renderer derived fields", () => {
             "double",
             Type.atom("integer"),
             ["step"],
-            (step) => Type.integer(step.value * 2n),
+            (step) => Type.integer(Type.integerToBigInt(step) * 2n),
             true,
           ),
         ],
@@ -3175,7 +3201,7 @@ describe("Renderer derived fields", () => {
       sinon
         .stub(Interpreter, "callNamedFunction")
         .callsFake((_module, _fun, args) => {
-          actionStruct = args.data[2];
+          actionStruct = Type.listToArray(args)[2];
 
           return putState(actionStruct, "step", Type.integer(5));
         });
@@ -3208,7 +3234,7 @@ describe("Renderer derived fields", () => {
       sinon
         .stub(Interpreter, "callNamedFunction")
         .callsFake((_module, _fun, args) => {
-          actionStruct = args.data[2];
+          actionStruct = Type.listToArray(args)[2];
 
           return actionStruct;
         });
@@ -3236,7 +3262,7 @@ describe("Renderer derived fields", () => {
       sinon
         .stub(Interpreter, "callNamedFunction")
         .callsFake((_module, _fun, args) => {
-          actionStruct = args.data[2];
+          actionStruct = Type.listToArray(args)[2];
 
           return actionStruct;
         });

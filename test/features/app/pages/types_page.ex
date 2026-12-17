@@ -38,6 +38,7 @@ defmodule HologramFeatureTests.TypesPage do
       <button id="bitstring (non-binary)" $click="bitstring (non-binary)"> bitstring (non-binary) </button>
       <button id="bitstring (non-binary, not valid UTF-8)" $click="bitstring (non-binary, not valid UTF-8)"> bitstring (non-binary, not valid UTF-8) </button>
       <button id="float" $click="float"> float </button>
+      <button id="float (negative zero)" $click="float (negative zero)"> float (negative zero) </button>
       <button id="improper list (client origin)" $click="improper list (client origin)"> improper list (client origin) </button>
       <button id="improper list (server origin)" $click={command: :"improper list (server origin)"}> improper list (server origin) </button>
       <button id="integer" $click="integer"> integer </button>
@@ -122,6 +123,11 @@ defmodule HologramFeatureTests.TypesPage do
 
   def action(:float, _params, component) do
     term = 1.23
+    put_command(component, :echo, term: term)
+  end
+
+  def action(:"float (negative zero)", _params, component) do
+    term = -0.0
     put_command(component, :echo, term: term)
   end
 

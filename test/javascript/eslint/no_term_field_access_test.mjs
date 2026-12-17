@@ -62,9 +62,13 @@ ruleTester.run("no-term-field-access", rule, {
     {code: "x.bytes", errors: [fieldError("bytes")]},
     {code: "x.text", errors: [fieldError("text")]},
     {code: "x.leftoverBitCount", errors: [fieldError("leftoverBitCount")]},
+    {code: "x.bitOffset", errors: [fieldError("bitOffset")]},
     {code: "x.hex", errors: [fieldError("hex")]},
     {code: "x.recordDefinition", errors: [fieldError("recordDefinition")]},
     {code: "x.fieldValues", errors: [fieldError("fieldValues")]},
+    {code: "x.cellHead", errors: [fieldError("cellHead")]},
+    {code: "x.cellTail", errors: [fieldError("cellTail")]},
+    {code: "x.itemCount", errors: [fieldError("itemCount")]},
     {
       code: "const {recordDefinition, fieldValues} = record",
       errors: [fieldError("recordDefinition"), fieldError("fieldValues")],
@@ -109,5 +113,6 @@ ruleTester.run("no-term-field-access", rule, {
       code: '({type: "native_record", recordDefinition, fieldValues})',
       errors: [literalError],
     },
+    {code: '({type: "list", cellHead, cellTail})', errors: [literalError]},
   ],
 });

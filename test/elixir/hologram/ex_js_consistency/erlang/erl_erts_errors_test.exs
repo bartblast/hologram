@@ -535,6 +535,48 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a map"}
     end
 
+    test "erlang is_record/2: not an atom" do
+      stacktrace = [{:erlang, :is_record, [{}, 1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an atom"}
+    end
+
+    test "erlang is_record/3: not an atom" do
+      stacktrace = [{:erlang, :is_record, [{}, 1, 2], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not an atom"}
+    end
+
+    test "erlang is_record/3: not an integer" do
+      stacktrace = [{:erlang, :is_record, [{}, :a, 2.0], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not an integer"}
+    end
+
+    test "erlang is_record/3: not an atom and not an integer" do
+      stacktrace = [{:erlang, :is_record, [{}, 1, 2.0], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not an atom",
+               3 => "not an integer"
+             }
+    end
+
+    test "erlang is_record/3: not an atom with an atom size" do
+      stacktrace = [{:erlang, :is_record, [{}, 1, :b], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not an atom",
+               3 => "not an integer"
+             }
+    end
+
+    test "erlang is_record/3: bignum size" do
+      stacktrace = [{:erlang, :is_record, [{}, :a, 576_460_752_303_423_488], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
     test "erlang length: not a list" do
       stacktrace = [{:erlang, :length, [:x], @error_info}]
 
@@ -648,6 +690,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
                1 => "not an integer",
                2 => "not a tuple"
              }
+    end
+
+    test "erlang iolist_size: not an iodata term" do
+      stacktrace = [{:erlang, :iolist_size, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an iodata term"}
     end
 
     test "erlang iolist_to_binary: not an iodata term" do

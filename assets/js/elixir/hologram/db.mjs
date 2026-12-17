@@ -49,22 +49,26 @@ const ROLE_GRANT = "Hologram.Auth.RoleGrant";
 // Whether a transaction function's result is {tag, _}, or the bare :ok when the tag is "ok" -
 // the three shapes DB.transaction/2 takes.
 function resultTagged(result, tag) {
-  if (tag === "ok" && Type.isAtom(result) && result.value === "ok") {
+  if (
+    tag === "ok" &&
+    Type.isAtom(result) &&
+    Type.atomToString(result) === "ok"
+  ) {
     return true;
   }
 
   return (
     Type.isTuple(result) &&
-    result.data.length === 2 &&
-    Type.isAtom(result.data[0]) &&
-    result.data[0].value === tag
+    Type.tupleSize(result) === 2 &&
+    Type.isAtom(Type.tupleGet(result, 0)) &&
+    Type.atomToString(Type.tupleGet(result, 0)) === tag
   );
 }
 
 // A module reaches a verb as an alias, not as a struct - so its name is read off the alias rather
 // than through Model.structTypeName, which answers for a boxed struct.
 function aliasName(value) {
-  return value.value.replace(/^Elixir\./, "");
+  return Type.atomToString(value).replace(/^Elixir\./, "");
 }
 
 // The batch an action's writes go to, or a refusal naming why there is none. A write outside an
@@ -137,16 +141,18 @@ function baseRevisions(held, changes) {
 // since a locale's order folds the letter case two ids differ in. They carry no stamp yet: the
 // caller sets the one of the whole call, taken once no id is left to refuse.
 function edgeEntries(entity, entityType, relationshipOps) {
-  return Object.values(relationshipOps.data)
+  return Type.mapEntries(relationshipOps)
     .map(([key, op]) => {
-      validateId(key.data[1]);
+      const [relationship, targetId] = Type.tupleToArray(key);
+
+      validateId(targetId);
 
       return {
         entity_id: Bitstring.toText(structField(entity, "id")),
         entity_type: entityType,
-        op: `${op.value}_relationship`,
-        relationship: key.data[0].value,
-        target_id: Bitstring.toText(key.data[1]),
+        op: `${Type.atomToString(op)}_relationship`,
+        relationship: Type.atomToString(relationship),
+        target_id: Bitstring.toText(targetId),
       };
     })
     .sort((left, right) =>
@@ -159,7 +165,7 @@ function edgeEntries(entity, entityType, relationshipOps) {
 
 // One field off a boxed struct - an entity's, or its metadata's, which is a struct too.
 function structField(struct, name) {
-  return struct.data[Type.encodeMapKey(Type.atom(name))][1];
+  return Type.mapGet(struct, Type.atom(name));
 }
 
 // What a job records decides who it runs as, so no update may set it. The names are walked in the
@@ -184,7 +190,7 @@ function refuseFrameworkFields(entityType, names) {
 // which is why this is caught here, by name, before anything is built.
 function refuseServerOnlyValues(entity, entityType) {
   for (const name of Model.entry(entityType).serverOnly) {
-    const value = entity.data[Type.encodeMapKey(Type.atom(name))]?.[1];
+    const value = Type.mapGet(entity, Type.atom(name));
 
     if (
       value !== undefined &&
@@ -245,11 +251,13 @@ function splitAttributeOps(attributeOps) {
   const changes = {};
   const deltas = {};
 
-  for (const [name, op] of Object.values(attributeOps.data)) {
-    if (op.data[0].value === "put") {
-      changes[name.value] = op.data[1];
+  for (const [name, op] of Type.mapEntries(attributeOps)) {
+    const [kind, value] = Type.tupleToArray(op);
+
+    if (Type.atomToString(kind) === "put") {
+      changes[Type.atomToString(name)] = value;
     } else {
-      deltas[name.value] = op.data[1];
+      deltas[Type.atomToString(name)] = value;
     }
   }
 
@@ -269,8 +277,8 @@ function entityNotFound() {
 function isEntityNotFound(result) {
   return (
     Type.isTuple(result) &&
-    Type.isAtom(result.data[1]) &&
-    result.data[1].value === "entity_not_found"
+    Type.isAtom(Type.tupleGet(result, 1)) &&
+    Type.atomToString(Type.tupleGet(result, 1)) === "entity_not_found"
   );
 }
 
@@ -304,8 +312,8 @@ function refuseUnsynced(verb, entityType) {
 // here: none of those reasons can be produced on this tier, because they are questions about
 // OTHER rows. They arrive as the batch's rejection instead.
 function refusalLines(entityType, violations, values) {
-  const pairs = Object.values(violations.data).flatMap(([name, reasons]) =>
-    reasons.data.map((reason) => Type.tuple([name, reason])),
+  const pairs = Type.mapEntries(violations).flatMap(([name, reasons]) =>
+    Array.from(Type.listItems(reasons), (reason) => Type.tuple([name, reason])),
   );
 
   return pairs
@@ -315,36 +323,37 @@ function refusalLines(entityType, violations, values) {
 }
 
 function violationLine(entityType, values, pair) {
-  const [name, reason] = pair.data;
+  const [name, reason] = Type.tupleToArray(pair);
+  const fieldName = Type.atomToString(name);
   const spelled = Interpreter.inspect(name);
-  const isReference = referenceFieldNames(entityType).includes(name.value);
+  const isReference = referenceFieldNames(entityType).includes(fieldName);
 
-  if (Type.isAtom(reason) && reason.value === "required") {
+  if (Type.isAtom(reason) && Type.atomToString(reason) === "required") {
     return `  * ${isReference ? "reference" : "attribute"} ${spelled} is required`;
   }
 
-  if (Type.isAtom(reason) && reason.value === "unknown") {
+  if (Type.isAtom(reason) && Type.atomToString(reason) === "unknown") {
     return `  * ${spelled} is not a declared attribute or to-one reference`;
   }
 
   if (isReference) {
-    return `  * reference ${spelled} must be a valid entity id, got: ${Interpreter.inspect(values[name.value] ?? Type.nil())}`;
+    return `  * reference ${spelled} must be a valid entity id, got: ${Interpreter.inspect(values[fieldName] ?? Type.nil())}`;
   }
 
   const requirement = requirementDescription(reason);
 
   // A field the values do not hold has no received value to show - a move's amount is not among
   // the values.
-  return name.value in values
-    ? `  * attribute ${spelled} ${requirement}, got: ${Interpreter.inspect(values[name.value])}`
+  return fieldName in values
+    ? `  * attribute ${spelled} ${requirement}, got: ${Interpreter.inspect(values[fieldName])}`
     : `  * attribute ${spelled} ${requirement}`;
 }
 
 function requirementDescription(reason) {
-  const [key, value] = reason.data;
+  const [key, value] = Type.tupleToArray(reason);
   const spelled = Interpreter.inspect(value);
 
-  switch (key.value) {
+  switch (Type.atomToString(key)) {
     case "format":
       return `must match ${spelled}`;
 
@@ -352,22 +361,22 @@ function requirementDescription(reason) {
       return `must be in ${spelled}`;
 
     case "length":
-      return `must be exactly ${characters(value.value)}`;
+      return `must be exactly ${characters(Type.integerToBigInt(value))}`;
 
     case "max":
       return `must be at most ${spelled}`;
 
     case "max_bytes":
-      return `must hold at most ${value.value} bytes (the most its unique index can carry)`;
+      return `must hold at most ${Type.integerToBigInt(value)} bytes (the most its unique index can carry)`;
 
     case "max_length":
-      return `must be at most ${characters(value.value)}`;
+      return `must be at most ${characters(Type.integerToBigInt(value))}`;
 
     case "min":
       return `must be at least ${spelled}`;
 
     case "min_length":
-      return `must be at least ${characters(value.value)}`;
+      return `must be at least ${characters(Type.integerToBigInt(value))}`;
 
     case "type":
       return `must be of type ${spelled}`;
@@ -394,9 +403,9 @@ function referenceFieldNames(entityType) {
 // what it was ASKED to write - an increment has none, and its line names no received value.
 function structValues(entity) {
   return Object.fromEntries(
-    Object.values(entity.data)
+    Type.mapEntries(entity)
       .filter(([key]) => Type.isAtom(key))
-      .map(([key, value]) => [key.value, value]),
+      .map(([key, value]) => [Type.atomToString(key), value]),
   );
 }
 
@@ -404,15 +413,20 @@ function putValues(entity) {
   const ops = structField(structField(entity, "__meta__"), "attribute_ops");
 
   return Object.fromEntries(
-    Object.values(ops.data)
-      .filter(([_name, op]) => op.data[0].value === "put")
-      .map(([name, op]) => [name.value, op.data[1]]),
+    Type.mapEntries(ops)
+      .filter(
+        ([_name, op]) => Type.atomToString(Type.tupleGet(op, 0)) === "put",
+      )
+      .map(([name, op]) => [Type.atomToString(name), Type.tupleGet(op, 1)]),
   );
 }
 
 function changeValues(changes) {
   return Object.fromEntries(
-    mapNewPairs(changes).map(([name, value]) => [name.value, value]),
+    mapNewPairs(changes).map(([name, value]) => [
+      Type.atomToString(name),
+      value,
+    ]),
   );
 }
 
@@ -523,28 +537,36 @@ function raiseEntityNotFound(verb, entityType, inspectedId) {
 // through: a list by :maps.from_list/1, refused as that refuses it and with the last of a repeated
 // key winning, a struct or any other enumerable as the list it enumerates to, and a map as it is.
 function mapNewPairs(term) {
-  if (
-    Type.isMap(term) &&
-    !Object.hasOwn(term.data, Type.encodeMapKey(Type.atom("__struct__")))
-  ) {
-    return Object.values(term.data);
+  if (Type.isMap(term) && !Type.mapHas(term, Type.atom("__struct__"))) {
+    return Type.mapEntries(term);
   }
 
   const list = Type.isList(term) ? term : Elixir_Enum["to_list/1"](term);
 
-  const pairs =
-    Type.isProperList(list) &&
-    list.data.every((item) => Type.isTuple(item) && item.data.length === 2);
-
-  if (!pairs) {
+  if (!Type.isProperList(list) || !allPairs(list)) {
     Interpreter.raiseBifError("badarg", "maps", "from_list", [list]);
   }
 
   return [
     ...new Map(
-      list.data.map(({data}) => [Type.encodeMapKey(data[0]), data]),
+      Array.from(Type.listItems(list), (item) => {
+        const pair = Type.tupleToArray(item);
+
+        return [Type.encodeMapKey(pair[0]), pair];
+      }),
     ).values(),
   ];
+}
+
+// Whether every item of the proper list is a 2-tuple.
+function allPairs(list) {
+  for (const item of Type.listItems(list)) {
+    if (!Type.isTuple(item) || Type.tupleSize(item) !== 2) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 // A key or an id as a refusal prints it, with maps sorted so the text doesn't depend on their order.
@@ -580,12 +602,12 @@ function validateChangeNames(entityType, pairs) {
   }
 
   const keys = pairs
-    .map(([key]) => ({key, text: printedKey(key)}))
-    .sort((left, right) => StringOrder.compare(left.text, right.text));
+    .map(([key]) => ({key, printed: printedKey(key)}))
+    .sort((left, right) => StringOrder.compare(left.printed, right.printed));
 
   const atomNames = keys
     .filter(({key}) => Type.isAtom(key))
-    .map(({key}) => key.value);
+    .map(({key}) => Type.atomToString(key));
 
   // A derived field has no column - it's computed from its definition - so it is refused in the
   // words the stages refuse it, before it would be called something that can't be updated.
@@ -602,11 +624,11 @@ function validateChangeNames(entityType, pairs) {
   const settable = atomNames.length === 0 ? [] : settableFieldNames(entityType);
 
   const unknown = keys.filter(
-    ({key}) => !Type.isAtom(key) || !settable.includes(key.value),
+    ({key}) => !Type.isAtom(key) || !settable.includes(Type.atomToString(key)),
   );
 
   if (unknown.length > 0) {
-    const listed = unknown.map(({text}) => text).join(", ");
+    const listed = unknown.map(({printed}) => printed).join(", ");
 
     Interpreter.raiseMisuseError(
       `invalid changes for ${entityType} - only declared attributes and to-one relationships can be updated: ${listed}`,
@@ -660,7 +682,7 @@ function refusedAmounts(deltas) {
 function validateMoves(entityType, held, deltas) {
   const moved = Object.entries(deltas).map(([name, amount]) => [
     Type.atom(name),
-    Type.integer(BigInt(held[name]) + amount.value),
+    Type.integer(BigInt(held[name]) + Type.integerToBigInt(amount)),
   ]);
 
   return moved.length === 0
@@ -674,7 +696,9 @@ function validateMoves(entityType, held, deltas) {
 // The counters whose amount no column holds, or whose move lands on a value failing its declaration.
 // One this client holds no value for has nowhere to land, so it says nothing here.
 function unmovableCounters(entityType, held, deltas) {
-  const refused = refusedAmounts(deltas).map(([name]) => name.value);
+  const refused = refusedAmounts(deltas).map(([name]) =>
+    Type.atomToString(name),
+  );
 
   const movable = Object.fromEntries(
     Object.entries(deltas).filter(
@@ -688,7 +712,9 @@ function unmovableCounters(entityType, held, deltas) {
     ...refused,
     ...(Type.isAtom(validation)
       ? []
-      : Object.values(validation.data[1].data).map(([name]) => name.value)),
+      : Type.mapKeys(Type.tupleGet(validation, 1)).map((name) =>
+          Type.atomToString(name),
+        )),
   ];
 }
 
@@ -798,9 +824,7 @@ function deleteRow(entityType, id) {
 // stores are the same instant derived from one number.
 function writeEntry(entity, entityType, stamp) {
   return {
-    entity_id: Bitstring.toText(
-      entity.data[Type.encodeMapKey(Type.atom("id"))][1],
-    ),
+    entity_id: Bitstring.toText(structField(entity, "id")),
     entity_type: entityType,
     new_data: Model.unboxRow(entityType, entity),
     op: "create",
@@ -830,21 +854,18 @@ function storedEntity(entity, entityType, stamp) {
     [Type.atom("waiting"), Type.map([])],
   ]);
 
-  const stored = Type.cloneMap(entity);
-
-  for (const [key, value] of [
-    [Type.atom("__meta__"), metadata],
-    [Type.atom("created_at"), timestamp],
-    [Type.atom("server_created_at"), Type.nil()],
-    [Type.atom("server_created_seq"), Type.nil()],
-    [Type.atom("server_updated_at"), Type.nil()],
-    [Type.atom("server_updated_seq"), Type.nil()],
-    [Type.atom("updated_at"), timestamp],
-  ]) {
-    stored.data[Type.encodeMapKey(key)] = [key, value];
-  }
-
-  return stored;
+  return Type.mapMerge(
+    entity,
+    Type.map([
+      [Type.atom("__meta__"), metadata],
+      [Type.atom("created_at"), timestamp],
+      [Type.atom("server_created_at"), Type.nil()],
+      [Type.atom("server_created_seq"), Type.nil()],
+      [Type.atom("server_updated_at"), Type.nil()],
+      [Type.atom("server_updated_seq"), Type.nil()],
+      [Type.atom("updated_at"), timestamp],
+    ]),
+  );
 }
 
 function validateId(id) {
@@ -859,16 +880,18 @@ const Elixir_Hologram_DB = {
   "create!/1": (entity) => {
     const result = Elixir_Hologram_DB["create/1"](entity);
 
-    if (Type.isAtom(result.data[0]) && result.data[0].value === "ok") {
-      return result.data[1];
+    const [tag, value] = Type.tupleToArray(result);
+
+    if (Type.isAtom(tag) && Type.atomToString(tag) === "ok") {
+      return value;
     }
 
     const entityType = Model.structTypeName(entity);
 
     raiseWriteError(
       `cannot create ${entityType}:\n` +
-        refusalLines(entityType, result.data[1], structValues(entity)),
-      result.data[1],
+        refusalLines(entityType, value, structValues(entity)),
+      value,
     );
   },
 
@@ -1032,7 +1055,7 @@ const Elixir_Hologram_DB = {
     const result = Elixir_Hologram_DB["update/1"](entity);
 
     if (resultTagged(result, "ok")) {
-      return result.data[1];
+      return Type.tupleGet(result, 1);
     }
 
     const entityType = Model.structTypeName(entity);
@@ -1044,8 +1067,8 @@ const Elixir_Hologram_DB = {
 
     raiseWriteError(
       `cannot update ${entityType} ${id}:\n` +
-        refusalLines(entityType, result.data[1], putValues(entity)),
-      result.data[1],
+        refusalLines(entityType, Type.tupleGet(result, 1), putValues(entity)),
+      Type.tupleGet(result, 1),
     );
   },
 
@@ -1053,7 +1076,7 @@ const Elixir_Hologram_DB = {
     const result = Elixir_Hologram_DB["update/3"](entityType, id, changes);
 
     if (resultTagged(result, "ok")) {
-      return result.data[1];
+      return Type.tupleGet(result, 1);
     }
 
     const type = aliasName(entityType);
@@ -1064,8 +1087,8 @@ const Elixir_Hologram_DB = {
 
     raiseWriteError(
       `cannot update ${type} ${Interpreter.inspect(id)}:\n` +
-        refusalLines(type, result.data[1], changeValues(changes)),
-      result.data[1],
+        refusalLines(type, Type.tupleGet(result, 1), changeValues(changes)),
+      Type.tupleGet(result, 1),
     );
   },
 
@@ -1076,8 +1099,8 @@ const Elixir_Hologram_DB = {
     const relationshipOps = structField(metadata, "relationship_ops");
 
     if (
-      Object.keys(attributeOps.data).length === 0 &&
-      Object.keys(relationshipOps.data).length === 0
+      Type.mapSize(attributeOps) === 0 &&
+      Type.mapSize(relationshipOps) === 0
     ) {
       Interpreter.raiseMisuseError(
         "update takes recorded changes - put values with put_attribute, move counters with " +
@@ -1089,7 +1112,7 @@ const Elixir_Hologram_DB = {
 
     refuseFrameworkFields(
       entityType,
-      Object.values(attributeOps.data).map(([key]) => key.value),
+      Type.mapKeys(attributeOps).map((key) => Type.atomToString(key)),
     );
 
     validateId(structField(entity, "id"));
@@ -1125,7 +1148,9 @@ const Elixir_Hologram_DB = {
       id,
       changes,
       deltas,
-      Object.values(relationshipOps.data).map(([key]) => key.data[0].value),
+      Type.mapKeys(relationshipOps).map((key) =>
+        Type.atomToString(Type.tupleGet(key, 0)),
+      ),
       () => unmovableCounters(entityType, held, deltas),
     );
 
@@ -1194,7 +1219,9 @@ const Elixir_Hologram_DB = {
     if (carried) {
       refuseFrameworkFields(
         type,
-        pairs.filter(([key]) => Type.isAtom(key)).map(([key]) => key.value),
+        pairs
+          .filter(([key]) => Type.isAtom(key))
+          .map(([key]) => Type.atomToString(key)),
       );
 
       validateChangeNames(type, pairs);
@@ -1205,7 +1232,7 @@ const Elixir_Hologram_DB = {
     // Refused in the order update/1 refuses them, which it would do again with the row in hand.
     if (carried) {
       const values = Object.fromEntries(
-        pairs.map(([key, value]) => [key.value, value]),
+        pairs.map(([key, value]) => [Type.atomToString(key), value]),
       );
 
       refuseServerOnlyNames(type, Object.keys(values));

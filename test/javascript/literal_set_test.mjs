@@ -148,12 +148,26 @@ describe("LiteralSet", () => {
 
       set.has(term);
 
-      assert.equal(term.text, "abc");
+      assert.equal(Bitstring.cachedText(term), "abc");
     });
 
     it("tells a float from an integer of the same value", () => {
       assert.isFalse(literalSet([Type.integer(1)]).has(Type.float(1.0)));
       assert.isFalse(literalSet([Type.float(1.0)]).has(Type.integer(1)));
+    });
+
+    it("tells negative zero from positive zero", () => {
+      const set = literalSet([Type.float(-0.0), Type.float(1.0)]);
+
+      assert.isFalse(set.has(Type.float(0.0)));
+      assert.isTrue(set.has(Type.float(-0.0)));
+    });
+
+    it("tells positive zero from negative zero", () => {
+      const set = literalSet([Type.float(0.0), Type.float(1.0)]);
+
+      assert.isFalse(set.has(Type.float(-0.0)));
+      assert.isTrue(set.has(Type.float(0.0)));
     });
 
     it("tells apart bitstrings that differ only in their bit count", () => {

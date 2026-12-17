@@ -256,6 +256,7 @@ describe("Hologram", () => {
       await Hologram.defineDataModel();
 
       sinon.assert.calledOnce(define);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(globalThis.Hologram.sync.type, Type);
       assert.isUndefined(globalThis.Hologram.pendingDataModel);
     });
@@ -294,6 +295,7 @@ describe("Hologram", () => {
 
       await promise;
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(globalThis.Hologram.sync.type, Type);
       assert.isUndefined(globalThis.Hologram.pendingDataModel);
     });
@@ -1101,7 +1103,7 @@ describe("Hologram", () => {
         Hologram.executeAction(actionFor(cid1));
 
         assert.strictEqual(
-          callNamedFunctionStub.firstCall.args[2].data[2],
+          Type.listToArray(callNamedFunctionStub.firstCall.args[2])[2],
           struct,
         );
       });
@@ -1178,7 +1180,7 @@ describe("Hologram", () => {
         let isParent = true;
 
         callNamedFunctionStub.callsFake((module, fun, args, context) => {
-          if (fun.value !== "action") {
+          if (Type.atomToString(fun) !== "action") {
             return callNamedFunctionStub.wrappedMethod.call(
               Interpreter,
               module,
@@ -1202,8 +1204,8 @@ describe("Hologram", () => {
       const executedActionNames = () =>
         callNamedFunctionStub
           .getCalls()
-          .filter((call) => call.args[1].value === "action")
-          .map((call) => call.args[2].data[0].value);
+          .filter((call) => Type.atomToString(call.args[1]) === "action")
+          .map((call) => Type.atomToString(Type.listHead(call.args[2])));
 
       // Answers the error that executing the action raised, or rejected with.
       const execute = async () => {
@@ -1599,13 +1601,15 @@ describe("Hologram", () => {
         // Runs each action's body by the action's name.
         const running = (bodies) =>
           callNamedFunctionStub.callsFake((_module, _fun, args, _context) =>
-            bodies[args.data[0].value](),
+            bodies[Type.atomToString(Type.listHead(args))](),
           );
 
         const callsOf = (name) =>
           callNamedFunctionStub
             .getCalls()
-            .filter((call) => call.args[2].data[0].value === name).length;
+            .filter(
+              (call) => Type.atomToString(Type.listHead(call.args[2])) === name,
+            ).length;
 
         const pending = () =>
           Batches.pending.map((batch) => [
@@ -2252,7 +2256,7 @@ describe("Hologram", () => {
 
       // Only the action is stubbed: building the next page's path calls the page's module.
       callNamedFunctionStub.callsFake((module, fun, args, context) =>
-        fun.value === "action"
+        Type.atomToString(fun) === "action"
           ? Type.componentStruct({nextPage: module7})
           : callNamedFunctionStub.wrappedMethod.call(
               Interpreter,
@@ -2349,7 +2353,9 @@ describe("Hologram", () => {
         Type.componentStruct({nextAction: nextAction, state: Type.map()});
 
       const executedActionNames = () =>
-        callNamedFunctionStub.getCalls().map((call) => call.args[2].data[0]);
+        callNamedFunctionStub
+          .getCalls()
+          .map((call) => Type.listHead(call.args[2]));
 
       beforeEach(() => {
         // The fake clock would hold a microtask until it ticks, and a zero-delay next action runs
@@ -2778,7 +2784,7 @@ describe("Hologram", () => {
         // Only the action awaits. Everything else goes through, the router helper a next page's
         // path is built with among them.
         callNamedFunctionStub.callsFake((module, fun, args, context) =>
-          fun.value === "action"
+          Type.atomToString(fun) === "action"
             ? new Promise((resolve) => {
                 settle = resolve;
               })
@@ -3739,7 +3745,7 @@ describe("Hologram", () => {
         const action = executeActionStub.firstCall.args[0];
 
         assert.deepStrictEqual(
-          action.data["atom(name)"][1],
+          Type.mapGet(action, Type.atom("name")),
           Type.atom("false"),
         );
       });
@@ -5196,7 +5202,7 @@ describe("Hologram", () => {
     it("follows a redirect by asking for the page it names", async () => {
       fetchPageStub.callsFake((toParam, _onSuccess, _onNotPage) => {
         assert.equal(
-          toParam.data[0].value,
+          Type.atomToString(Type.tupleGet(toParam, 0)),
           "Elixir.Hologram.Test.Fixtures.Module7",
         );
         return null;
@@ -5591,6 +5597,7 @@ describe("Hologram", () => {
         );
 
         const block = document.createElement("script");
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         block.type = "application/json";
         block.id = "hologram-boot-data";
 
@@ -6454,7 +6461,7 @@ describe("Hologram", () => {
           );
 
           assert.equal(
-            Hologram.loadingPageModule().value,
+            Type.atomToString(Hologram.loadingPageModule()),
             "Elixir.Hologram.Test.Fixtures.Module7",
           );
         } finally {
@@ -7331,7 +7338,7 @@ describe("Hologram", () => {
             sinon.assert.calledOnce(fetchPageStub);
 
             assert.deepStrictEqual(
-              fetchPageStub.firstCall.args[0].data[0],
+              Type.tupleGet(fetchPageStub.firstCall.args[0], 0),
               snapshotModule,
             );
 
@@ -7371,7 +7378,7 @@ describe("Hologram", () => {
             sinon.assert.calledOnce(fetchPageStub);
 
             assert.deepStrictEqual(
-              fetchPageStub.firstCall.args[0].data[0],
+              Type.tupleGet(fetchPageStub.firstCall.args[0], 0),
               snapshotModule,
             );
           });
@@ -7859,7 +7866,9 @@ describe("Hologram", () => {
         } finally {
           fetchStub.restore();
           consoleErrorStub.restore();
-          LiveReload.pageBundleDigests.delete(pageSnapshot.pageModule.value);
+          LiveReload.pageBundleDigests.delete(
+            Type.atomToString(pageSnapshot.pageModule),
+          );
           sessionStorage.clear();
           ComponentRegistry.clear();
           App.instanceId = instanceId;
@@ -8012,7 +8021,7 @@ describe("Hologram", () => {
         Hologram.historyId = originalHistoryId;
         Hologram.pagePath = originalPagePath;
         Hologram.virtualDocument = null;
-        LiveReload.pageBundleDigests.delete(errorPageModule.value);
+        LiveReload.pageBundleDigests.delete(Type.atomToString(errorPageModule));
         removeBundleScripts();
         sessionStorage.clear();
         ComponentRegistry.clear();
@@ -8175,7 +8184,9 @@ describe("Hologram", () => {
         Hologram.historyId = originalHistoryId;
         Hologram.pagePath = originalPagePath;
         Hologram.virtualDocument = null;
-        LiveReload.pageBundleDigests.delete(receiptsPageModule.value);
+        LiveReload.pageBundleDigests.delete(
+          Type.atomToString(receiptsPageModule),
+        );
         removeBundleScripts();
         sessionStorage.clear();
         ComponentRegistry.clear();
@@ -9508,7 +9519,7 @@ describe("Hologram", () => {
         ScriptRegistry.statuses.clear();
         MountGate.require([]);
         MountGate.cancel();
-        LiveReload.pageBundleDigests.delete(pageModule.value);
+        LiveReload.pageBundleDigests.delete(Type.atomToString(pageModule));
 
         sessionStorage.clear();
         ComponentRegistry.clear();
@@ -9713,7 +9724,7 @@ describe("Hologram", () => {
           delete window.requestAnimationFrame;
           delete globalThis.Hologram.assetManifest;
           AssetPathRegistry.entries = assetPathEntries;
-          LiveReload.pageBundleDigests.delete(mountedModule.value);
+          LiveReload.pageBundleDigests.delete(Type.atomToString(mountedModule));
           Hologram.isMounting = false;
           Hologram.isPageShown = false;
           renderStub.restore();
@@ -9776,7 +9787,7 @@ describe("Hologram", () => {
           delete window.requestAnimationFrame;
           delete globalThis.Hologram.assetManifest;
           AssetPathRegistry.entries = assetPathEntries;
-          LiveReload.pageBundleDigests.delete(mountedModule.value);
+          LiveReload.pageBundleDigests.delete(Type.atomToString(mountedModule));
           Hologram.isMounting = false;
           Hologram.isPageShown = false;
           renderStub.restore();
@@ -9847,10 +9858,13 @@ describe("Hologram", () => {
       // A page module the tab holds the code of, under bundle page-1: restored and mounted once.
       // Registration lasts, so each test registers a module of its own.
       const registerPage = async (pageModule) => {
-        seedSnapshot(`history-register-${pageModule.value}`, pageModule);
+        seedSnapshot(
+          `history-register-${Type.atomToString(pageModule)}`,
+          pageModule,
+        );
 
         await Hologram.handlePopstateEvent({
-          state: `history-register-${pageModule.value}`,
+          state: `history-register-${Type.atomToString(pageModule)}`,
         });
 
         await flushPromises();
@@ -9938,7 +9952,7 @@ describe("Hologram", () => {
         MountGate.cancel();
 
         for (const pageModule of registeredModules) {
-          LiveReload.pageBundleDigests.delete(pageModule.value);
+          LiveReload.pageBundleDigests.delete(Type.atomToString(pageModule));
         }
 
         globalThis.Hologram.assetManifest = originalAssetManifest;
@@ -11111,7 +11125,9 @@ describe("Hologram", () => {
         ScriptRegistry.statuses.clear();
         MountGate.require([]);
         MountGate.cancel();
-        LiveReload.pageBundleDigests.delete(restoredPageModule.value);
+        LiveReload.pageBundleDigests.delete(
+          Type.atomToString(restoredPageModule),
+        );
 
         sessionStorage.clear();
         ComponentRegistry.clear();
@@ -11610,7 +11626,7 @@ describe("Hologram", () => {
         ScriptRegistry.statuses.clear();
         MountGate.require([]);
         MountGate.cancel();
-        LiveReload.pageBundleDigests.delete(pageModule.value);
+        LiveReload.pageBundleDigests.delete(Type.atomToString(pageModule));
         Hologram.virtualDocument = null;
 
         sessionStorage.clear();
@@ -11942,7 +11958,7 @@ describe("Hologram", () => {
         ScriptRegistry.statuses.clear();
         MountGate.require([]);
         MountGate.cancel();
-        LiveReload.pageBundleDigests.delete(pageModule.value);
+        LiveReload.pageBundleDigests.delete(Type.atomToString(pageModule));
 
         sessionStorage.clear();
         ComponentRegistry.clear();
@@ -12528,7 +12544,9 @@ describe("Hologram", () => {
             delete window.requestAnimationFrame;
             delete globalThis.Hologram.assetManifest;
             AssetPathRegistry.entries = assetPathEntries;
-            LiveReload.pageBundleDigests.delete(mountedModule.value);
+            LiveReload.pageBundleDigests.delete(
+              Type.atomToString(mountedModule),
+            );
             Hologram.isMounting = false;
             Hologram.isPageShown = false;
             moveSpy.restore();
@@ -12726,7 +12744,7 @@ describe("Hologram", () => {
         ScriptRegistry.statuses.clear();
         MountGate.require([]);
         MountGate.cancel();
-        LiveReload.pageBundleDigests.delete(errorPageModule.value);
+        LiveReload.pageBundleDigests.delete(Type.atomToString(errorPageModule));
 
         sessionStorage.clear();
         ComponentRegistry.clear();
@@ -12938,7 +12956,7 @@ describe("Hologram", () => {
         ScriptRegistry.statuses.clear();
         MountGate.require([]);
         MountGate.cancel();
-        LiveReload.pageBundleDigests.delete(pageModule.value);
+        LiveReload.pageBundleDigests.delete(Type.atomToString(pageModule));
 
         sessionStorage.clear();
         ComponentRegistry.clear();
@@ -13975,6 +13993,7 @@ describe("Hologram", () => {
       removeBlock();
 
       const block = document.createElement("script");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       block.type = "application/json";
       block.id = "hologram-boot-data";
       block.textContent = JSON.stringify({pageDigest: "page-1", ...pageFields});
@@ -14452,6 +14471,7 @@ describe("Hologram", () => {
       const pageModule = Type.atom("Elixir.Hologram.Test.Fixtures.FirstPage");
 
       const block = document.createElement("script");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       block.type = "application/json";
       block.id = "hologram-boot-data";
 
@@ -14510,7 +14530,7 @@ describe("Hologram", () => {
         block.remove();
         Hologram.readBootData();
         ComponentRegistry.clear();
-        LiveReload.pageBundleDigests.delete(pageModule.value);
+        LiveReload.pageBundleDigests.delete(Type.atomToString(pageModule));
       }
     });
   });
@@ -14794,7 +14814,7 @@ describe("Hologram", () => {
       assert.deepStrictEqual(queuedActions[0], expectedAction);
     });
 
-    it("processes components in the order they appear in the registry", () => {
+    it("processes components in the registry's key order, which is the server's for string cids", () => {
       ComponentRegistry.entries = Type.map([
         [cid2, entry2],
         [cid6, entry6],
@@ -14806,9 +14826,9 @@ describe("Hologram", () => {
       const queuedActions = ActionQueue.entries.map((entry) => entry.action);
       assert.equal(queuedActions.length, 3);
 
-      assert.deepStrictEqual(queuedActions[0], action2);
-      assert.deepStrictEqual(queuedActions[1], action6);
-      assert.deepStrictEqual(queuedActions[2], action1);
+      assert.deepStrictEqual(queuedActions[0], action1);
+      assert.deepStrictEqual(queuedActions[1], action2);
+      assert.deepStrictEqual(queuedActions[2], action6);
     });
 
     it("clears next_action from the component struct in the registry after queueing", () => {
@@ -14972,6 +14992,7 @@ describe("Hologram", () => {
 
     const appendBlock = (instanceId, nonce = null, extraAttrs = {}) => {
       const block = document.createElement("script");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       block.type = "application/json";
       block.id = "hologram-boot-data";
 
@@ -15305,6 +15326,7 @@ describe("Hologram", () => {
 
       const appendBlock = (instanceId, nonce) => {
         const block = document.createElement("script");
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         block.type = "application/json";
         block.id = "hologram-boot-data";
         block.nonce = nonce;
@@ -15545,7 +15567,8 @@ describe("Hologram", () => {
       let block, originalFields, registriesRendered;
 
       const isServedPageModule = (pageModule) =>
-        pageModule?.value === servedPageModule.value;
+        pageModule != null &&
+        Type.atomToString(pageModule) === Type.atomToString(servedPageModule);
 
       const stubFirstRender = () => {
         const renderPageStub = sinon
@@ -15576,6 +15599,7 @@ describe("Hologram", () => {
         );
 
         block = document.createElement("script");
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
         block.type = "application/json";
         block.id = "hologram-boot-data";
 
@@ -16208,6 +16232,7 @@ describe("Hologram", () => {
       );
 
       const block = document.createElement("script");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       block.type = "application/json";
       block.id = "hologram-boot-data";
 
@@ -16252,7 +16277,7 @@ describe("Hologram", () => {
 
       clearIdentityTracker();
       ComponentRegistry.clear();
-      LiveReload.pageBundleDigests.delete(pageModule.value);
+      LiveReload.pageBundleDigests.delete(Type.atomToString(pageModule));
       App.instanceId = instanceId;
       Hologram.domEpoch = 0;
       Hologram.registryEpoch = 0;
@@ -16485,6 +16510,7 @@ describe("Hologram", () => {
       ];
 
       block = document.createElement("script");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       block.type = "application/json";
       block.id = "hologram-boot-data";
       block.textContent = JSON.stringify(bootData);
@@ -16736,6 +16762,24 @@ describe("Hologram", () => {
 
       // Now the action should have been executed
       sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
+    });
+
+    // The delay is read with Type.integerToNumber, which also reads a float delay.
+    it("schedules an action with a float delay after that delay", () => {
+      const action = Type.actionStruct({
+        name: Type.atom("test_action"),
+        params: Type.map(),
+        target: cid1,
+        delay: Type.float(50.0),
+      });
+
+      Hologram.scheduleAction(action);
+
+      clock.tick(49);
+      sinon.assert.notCalled(executeActionStub);
+
+      clock.tick(1);
+      sinon.assert.calledOnceWithExactly(executeActionStub, action, 0, 0);
     });
 
     // The ordinary case: nothing is in flight, so the page on screen is the page the registry
@@ -17835,6 +17879,7 @@ describe("Hologram", () => {
       originalPendingScripts = globalThis.Hologram.pendingScripts;
 
       block = document.createElement("script");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
       block.type = "application/json";
       block.id = "hologram-boot-data";
 

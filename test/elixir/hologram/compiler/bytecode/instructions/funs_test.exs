@@ -1,0 +1,481 @@
+defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
+  use Hologram.Test.BasicCase, async: true
+  import Hologram.Test.BytecodeRunner
+
+  alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Instructions.Calls
+  alias Hologram.Compiler.Bytecode.Instructions.Funs
+  alias Hologram.Compiler.Bytecode.Instructions.Moves
+
+  @families [Moves, Calls, Funs]
+
+  defp beam_file(module, functions) do
+    %BeamFile{
+      module: module,
+      exports: MapSet.new(functions, &{&1.name, &1.arity}),
+      functions: functions
+    }
+  end
+
+  defp function(name, arity, entry, body, location \\ nil) do
+    %{name: name, arity: arity, entry: entry, fail: entry - 1, location: location, body: body}
+  end
+
+  # f/1 with the given body, and g/3, which returns its first arg.
+  defp compile(body, location \\ nil) do
+    :m
+    |> beam_file([function(:f, 1, 2, body, location), function(:g, 3, 4, [:return])])
+    |> Bytecode.compile(@families)
+  end
+
+  defp assert_keys(binary, keys) do
+    used = instruction_keys(binary)
+    assert Enum.all?(keys, &(&1 in used)), "#{inspect(keys)} not all in #{inspect(used)}"
+  end
+
+  describe "encoding" do
+    test "make_fun3 with no env" do
+      body = [{:make_fun3, {:m, :g, 3}, 0, 123, {:x, 0}, {:list, []}}, :return]
+
+      assert compile(body, {~c"m.erl", 3}) =~
+               ~s/const c0 = Type.atom("m");\n/ <>
+                 ~s/const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {\n/ <>
+                 ~s/x0 = Type.compiledFunction(c0, "g", 3, 0, 123, [], f1);\nreturn x0;\n});\n/
+    end
+
+    test "make_fun3 with env from x and y registers and a constant" do
+      body = [
+        {:make_fun3, {:m, :g, 3}, 2, 456, {:y, 0}, {:list, [{:x, 1}, {:y, 2}, {:atom, :a}]}},
+        :return
+      ]
+
+      assert compile(body) =~
+               ~s/(x0) => {\nlet x1, y0, y2;\n/ <>
+                 ~s/y0 = Type.compiledFunction(c0, "g", 0, 2, 456, [x1, y2, c1], f1);\n/
+    end
+
+    test "make_fun3 of a lambda whose name needs escaping" do
+      js =
+        :m
+        |> beam_file([
+          function(:f, 0, 2, [
+            {:make_fun3, {:m, :"-f/0-fun-0-", 1}, 0, 7, {:x, 0}, {:list, []}},
+            :return
+          ]),
+          function(:"-f/0-fun-0-", 1, 4, [:return])
+        ])
+        |> Bytecode.compile(@families)
+
+      assert js =~ ~s/\nx0 = Type.compiledFunction(c0, "-f\/0-fun-0-", 1, 0, 7, [], f1);\n/
+    end
+
+    # erlang:is_builtin/3 holds for erts_debug:copy_shared/2, so it has no JS name.
+    test "make_fun3 of a function the BEAM implements in C reads the module proxy at call time" do
+      js =
+        :erts_debug
+        |> beam_file([
+          function(:f, 0, 2, [
+            {:make_fun3, {:erts_debug, :copy_shared, 2}, 0, 7, {:x, 0}, {:list, []}},
+            :return
+          ]),
+          function(:copy_shared, 2, 4, [:return])
+        ])
+        |> Bytecode.compile(@families)
+
+      assert js =~
+               ~s/\nx0 = Type.compiledFunction(c0, "copy_shared", 2, 0, 7, [], / <>
+                 ~s/(...args) => Erlang_Erts_Debug["copy_shared\/2"](...args));\n/
+    end
+
+    test "call_fun takes the fun from the register after the args" do
+      assert compile([{:call_fun, 2}, :return]) =~
+               ~s/(x0) => {\nlet x1, x2;\nx0 = Interpreter.callFun(x2, [x0, x1]);\nreturn x0;\n/
+    end
+
+    test "call_fun of arity 0 records x0" do
+      js =
+        :m
+        |> beam_file([function(:f, 0, 2, [{:call_fun, 0}, :return])])
+        |> Bytecode.compile(@families)
+
+      assert js =~ ~s/"f", 0, () => {\nlet x0;\nx0 = Interpreter.callFun(x0, []);\n/
+    end
+
+    test "call_fun2 with each tag kind" do
+      for tag <- [{:atom, :safe}, {:atom, :unsafe}, {:f, 4}] do
+        body = [{:call_fun2, tag, 1, {:tr, {:x, 1}, {:t_fun, 1, :any, :any}}}, :return]
+
+        assert compile(body) =~
+                 ~s/(x0) => {\nlet x1;\nx0 = Interpreter.callFun(x1, [x0]);\nreturn x0;\n/
+      end
+    end
+
+    test "call_fun2 with the fun in a y register" do
+      assert compile([{:call_fun2, {:atom, :safe}, 1, {:y, 0}}, :return]) =~
+               ~s/\nx0 = Interpreter.callFun(y0, [x0]);\n/
+    end
+
+    test "a fun call writes the location first when it is set" do
+      body = [{:call_fun, 1}, {:call_fun2, {:atom, :safe}, 1, {:x, 1}}, :return]
+
+      assert compile(body, {~c"m.erl", 8}) =~
+               ~s/\nInterpreter.setFrameLocation("m.erl", 8);\n/ <>
+                 ~s/x0 = Interpreter.callFun(x1, [x0]);\n/ <>
+                 ~s/Interpreter.setFrameLocation("m.erl", 8);\n/ <>
+                 ~s/x0 = Interpreter.callFun(x1, [x0]);\n/
+    end
+
+    test "a tail fun call becomes callFunLast, which the location is written before" do
+      body = [{:call_fun, 1}, {:deallocate, 0}, :return]
+
+      assert compile(body, {~c"m.erl", 8}) =~
+               ~s/(x0) => {\nlet x1;\nInterpreter.setFrameLocation("m.erl", 8);\n/ <>
+                 ~s/return Interpreter.callFunLast(x1, [x0]);\n}/
+    end
+
+    test "a tail call_fun2 becomes callFunLast" do
+      body = [{:call_fun2, {:atom, :safe}, 1, {:y, 0}}, {:deallocate, 1}, :return]
+
+      assert compile(body) =~ ~s/\nreturn Interpreter.callFunLast(y0, [x0]);\n}/
+    end
+
+    test "a fun call with a label before its return stays a call" do
+      js = compile([{:call_fun, 1}, {:deallocate, 0}, {:label, 3}, :return])
+
+      assert js =~ ~s/\nx0 = Interpreter.callFun(x1, [x0]);\ncase 3:\nreturn x0;\n/
+      refute js =~ "callFunLast"
+    end
+  end
+
+  describe "running" do
+    @moduletag :tmp_dir
+
+    test "call_fun", %{tmp_dir: tmp_dir} do
+      # Funs can't be call args, so run/1 passes call/2 a fun from inc/0. Both are exported, so
+      # the compiler knows nothing about the fun call/2 gets.
+      source = """
+      -module(funs_test_call_fun).
+      -export([run/1, call/2, inc/0]).
+      run(X) -> call(inc(), X).
+      call(F, X) -> F(X).
+      inc() -> fun(X) -> X + 1 end.
+      """
+
+      assert_keys(compile_erlang(source), [:make_fun3, :call_fun])
+
+      assert_runs_like_beam(source, [{:run, [1]}, {:run, [1.5]}], tmp_dir)
+    end
+
+    test "call_fun2 with a safe tag, on a local fun and a literal external fun",
+         %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_safe).
+      -export([s/2]).
+      s(X, L) -> F = case X of 1 -> fun(A) -> A end; _ -> fun lists:reverse/1 end, F(L).
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+      assert Enum.any?(bodies.s, &match?({:call_fun2, {:atom, :safe}, 1, _fun}, &1))
+      assert {:move, {:literal, &:lists.reverse/1}, {:x, 0}} in bodies.s
+
+      assert_runs_like_beam(source, [{:s, [1, [1, 2]]}, {:s, [2, [1, 2]]}], tmp_dir)
+    end
+
+    test "call_fun2 with a label tag", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_label).
+      -export([t/2]).
+      t(L, X) -> F = fun(Y) -> {L, Y} end, G = id(F), {F(X), G(X)}.
+      id(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+      assert Enum.any?(bodies.t, &match?({:call_fun2, {:f, _label}, 1, _fun}, &1))
+
+      assert_runs_like_beam(source, [{:t, [:l, :x]}], tmp_dir)
+    end
+
+    test "closures, a nested closure, a local function and a named recursive fun",
+         %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_closures).
+      -export([one/2, several/4, nested/3, local/1, fact/1]).
+      one(X, Y) -> call(fun(A) -> {X, A} end, Y).
+      several(X, Y, Z, W) -> call(fun(A) -> {X, Y, Z, A} end, W).
+      nested(X, Y, Z) -> call(call(fun(A) -> fun(B) -> {X, A, B} end end, Y), Z).
+      local(X) -> call(fun h/1, X).
+      fact(N) -> call(fact(), N).
+      call(F, X) -> F(X).
+      h(X) -> {h, X}.
+      fact() -> fun Fact(0) -> 1; Fact(N) -> N * Fact(N - 1) end.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [:make_fun3, :call_fun])
+
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+
+      assert Enum.any?(
+               bodies.local,
+               &match?({:make_fun3, {:funs_test_closures, :h, 1}, _, _, _, {:list, []}}, &1)
+             )
+
+      calls = [
+        {:one, [:x, :y]},
+        {:several, [1, 2.5, "z", :w]},
+        {:nested, [:x, :y, :z]},
+        {:local, [:a]},
+        {:fact, [5]},
+        {:fact, [30]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "compiled funs passed to hand-written functions", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_lists).
+      -export([map/2, fold/2]).
+      map(K, L) -> lists:map(fun(X) -> {K, X} end, L).
+      fold(K, L) -> lists:foldl(fun(X, Acc) -> [{K, X} | Acc] end, [], L).
+      """
+
+      assert_keys(compile_erlang(source), [:make_fun3])
+
+      assert_runs_like_beam(source, [{:map, [:k, [1, 2, 3]]}, {:fold, [:k, [1, 2]]}], tmp_dir)
+    end
+
+    test "a fun of a variable module made with erlang:make_fun/3", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_make_fun).
+      -export([mf/2, id/1]).
+      mf(M, X) -> F = fun M:id/1, F(X).
+      id(X) -> {id, X}.
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+      assert {:call_ext, 3, {:extfunc, :erlang, :make_fun, 3}} in bodies.mf
+
+      assert_runs_like_beam(source, [{:mf, [:funs_test_make_fun, :a]}], tmp_dir)
+    end
+
+    test "equality of compiled funs and a compiled fun as a map key", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_equality).
+      -export([same/1, eqx/2, eq/2, key/2]).
+      same(X) -> F = a(X), F =:= F.
+      eqx(X, Y) -> a(X) =:= a(Y).
+      eq(X, Y) -> a(X) == a(Y).
+      key(X, Y) -> maps:find(a(Y), \#{a(X) => found}).
+      a(X) -> fun(Y) -> {X, Y} end.
+      """
+
+      calls = [
+        {:same, [1]},
+        {:eqx, [1, 1]},
+        {:eqx, [1, 2]},
+        {:eqx, [1, 1.0]},
+        {:eq, [1, 1.0]},
+        {:eq, [1, 2]},
+        {:key, [1, 1]},
+        {:key, [1, 2]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "order of compiled funs", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_order).
+      -export([lt/2, lt_aa/2, lt_ab/1, lt_ba/1, lt_af/2, lt_fa/2, keys/2, sort/1]).
+      lt(F, G) -> F < G.
+      lt_aa(X, Y) -> a(X) < a(Y).
+      lt_ab(X) -> a(X) < b().
+      lt_ba(X) -> b() < a(X).
+      lt_af(X, F) -> a(X) < F.
+      lt_fa(F, X) -> F < a(X).
+      keys(X, Y) -> \#{a(X) => x} < \#{a(Y) => x}.
+      sort(F) -> [T || {_, T} <- lists:sort([{F, c}, {b(), b}, {a(2), a2}, {a(1), a1}])].
+      a(X) -> fun(Y) -> {X, Y} end.
+      b() -> fun() -> ok end.
+      """
+
+      reverse = &:lists.reverse/1
+
+      calls = [
+        {:lt_aa, [1, 2]},
+        {:lt_aa, [2, 1]},
+        {:lt_ab, [9]},
+        {:lt_ba, [1]},
+        {:lt_af, [1, reverse]},
+        {:lt_fa, [reverse, 1]},
+        {:lt, [reverse, &:lists.sort/1]},
+        {:lt, [&Enum.map/2, &:lists.map/2]},
+        {:lt_aa, [1, 1.0]},
+        {:keys, [1, 1.0]},
+        {:sort, [reverse]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "calling a term that isn't a fun", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_badfun).
+      -export([call/2]).
+      call(F, X) -> F(X).
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:call, [:foo, 1]}]
+
+      assert run_beam(binary, calls) == [{:error, :error, {:badfun, :foo}}]
+      assert run_js(binary, calls, tmp_dir) == [{:error, :error, {:badfun, :foo}}]
+    end
+
+    test "calling a fun with the wrong number of args", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_badarity).
+      -export([run/1]).
+      run(X) -> call(two(), X).
+      call(F, X) -> F(X).
+      two() -> fun(A, B) -> {A, B} end.
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:run, [1]}]
+
+      assert [{:error, :error, {:badarity, {fun, [1]}}}] = run_beam(binary, calls)
+      assert is_function(fun, 2)
+
+      assert [{:error, :error, {:badarity, {{:js_term, :anonymous_function, _text}, [1]}}}] =
+               run_js(binary, calls, tmp_dir)
+    end
+
+    # Mirrors "stacktraces leave out the frames of callers that made a tail call" in
+    # calls_test.exs. fl tail-calls the fun, fg too through call_fun2, and ev and evt call it
+    # through apply/2, evt as a tail call. A fun that raises leaves fl out, while badfun and
+    # badarity keep fl, or evt, at the call's line, and the frame that one returns to: w, which
+    # wc under w2 returns to as well, as wc tail-called fl. Hologram follows the BEAM's
+    # interpreter, which the JITs differ from in a few calls, so on a JIT those calls are checked
+    # against the interpreter's results.
+    test "stacktraces of tail fun calls", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_tail_frames).
+      -export([t/2, fl/2, fg/2, ev/2, evt/2, id/1]).
+      t(Via, Kind) ->
+          try
+              R = w(Via, Kind),
+              {ok, R}
+          catch
+              C:Reason:St ->
+                  {C, tag(Reason), [{F, A, L} || {funs_test_tail_frames, F, A, [_, {line, L}]} <- St]}
+          end.
+      w(fl, Kind) ->
+          R = funs_test_tail_frames:fl(mk(Kind), x),
+          {R};
+      w(ev, Kind) ->
+          R = funs_test_tail_frames:ev(mk(Kind), [x]),
+          {R};
+      w(evt, Kind) ->
+          R = funs_test_tail_frames:evt(mk(Kind), [x]),
+          {R};
+      w(w2, Kind) ->
+          R = wc(Kind),
+          {R};
+      w(fg, Kind) ->
+          R = funs_test_tail_frames:fg(mk(Kind), x),
+          {R}.
+      wc(Kind) ->
+          funs_test_tail_frames:fl(mk(Kind), x).
+      fl(F, X) ->
+          id(X),
+          F(X).
+      fg(F, X) when is_function(F, 1) ->
+          id(X),
+          F(X).
+      ev(F, A) ->
+          R = apply(F, A),
+          {R}.
+      evt(F, A) ->
+          id(F),
+          apply(F, A).
+      id(X) ->
+          X.
+      mk(ok) -> fun(X) -> X end;
+      mk(raise) -> fun(_) -> erlang:error(boom) end;
+      mk(badfun) -> 1;
+      mk(badarity) -> fun(A, B) -> {A, B} end.
+      tag({T, _}) -> T;
+      tag(R) -> R.
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+
+      assert [{:call_fun, 1}, {:deallocate, _n}, :return] =
+               Enum.drop_while(bodies.fl, &(not match?({:call_fun, _arity}, &1)))
+
+      assert [{:call_fun2, _tag, 1, _fun}, {:deallocate, _n}, :return] =
+               Enum.drop_while(bodies.fg, &(not match?({:call_fun2, _tag, _arity, _fun}, &1)))
+
+      assert {:call_ext, 2, {:extfunc, :erlang, :apply, 2}} in bodies.ev
+      assert {:call_ext_last, 2, {:extfunc, :erlang, :apply, 2}, 2} in bodies.evt
+
+      calls =
+        for via <- [:fl, :ev, :evt, :w2], kind <- [:ok, :raise, :badfun, :badarity] do
+          {:t, [via, kind]}
+        end ++ [{:t, [:fg, :ok]}, {:t, [:fg, :raise]}]
+
+      setup_js = """
+      globalThis.Hologram.config.stacktraces = true;
+
+      for (const key of ["apply/2", "error/1"]) {
+        const [name, arity] = key.split("/");
+        Interpreter.defineErlangFunction("erlang", name, Number(arity), Erlang[key]);
+      }
+      """
+
+      assert_runs_like_beam(source, calls, tmp_dir,
+        setup_js: setup_js,
+        beam_results: interpreter_results()
+      )
+    end
+  end
+
+  # The BEAM interpreter's results for the calls of "stacktraces of tail fun calls" that the
+  # running JIT gives other results for: the ARM JIT drops the frame a failed tail call returns
+  # to, and the x86 JIT shows ev twice when apply/2 fails. None when the BEAM runs no JIT.
+  # Windows reports no chip, so any JIT that isn't ARM's is taken as x86's.
+  defp interpreter_results do
+    arm? =
+      :system_architecture
+      |> :erlang.system_info()
+      |> to_string()
+      |> String.starts_with?("aarch64")
+
+    traces =
+      cond do
+        :erlang.system_info(:emu_flavor) != :jit ->
+          []
+
+        arm? ->
+          [
+            fl: [{:fl, 2, 30}, {:w, 2, 12}, {:t, 2, 5}],
+            evt: [{:evt, 2, 39}, {:w, 2, 18}, {:t, 2, 5}],
+            w2: [{:fl, 2, 30}, {:w, 2, 21}, {:t, 2, 5}]
+          ]
+
+        true ->
+          [ev: [{:ev, 2, 35}, {:w, 2, 15}, {:t, 2, 5}]]
+      end
+
+    for {via, trace} <- traces, kind <- [:badfun, :badarity], into: %{} do
+      {{:t, [via, kind]}, {:ok, {:error, kind, trace}}}
+    end
+  end
+end

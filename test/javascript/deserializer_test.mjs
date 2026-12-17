@@ -4,11 +4,13 @@ import {
   assert,
   contextFixture,
   defineRuntimeGlobals,
+  nativeRecordFixture,
 } from "./support/helpers.mjs";
 
 import Deserializer from "../../assets/js/deserializer.mjs";
 import Erlang_Re from "../../assets/js/erlang/re.mjs";
 import ERTS from "../../assets/js/erts.mjs";
+import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
@@ -180,6 +182,18 @@ describe("Deserializer", () => {
             testNestedDeserialization(term);
           });
         });
+
+        describe("negative zero", () => {
+          const term = Type.float(-0);
+
+          it("top-level", () => {
+            testTopLevelDeserialization(term);
+          });
+
+          it("nested", () => {
+            testNestedDeserialization(term);
+          });
+        });
       });
 
       describe("function", () => {
@@ -286,11 +300,13 @@ describe("Deserializer", () => {
 
           it("top-level", () => {
             const serialized = serialize(term, "client");
+            const base = ERTS.funSequence.current();
             const deserialized = deserialize(serialized);
 
             assert.deepStrictEqual(deserialized, {
               ...term,
               clauses: deserialized.clauses,
+              uniq: base + term.uniq,
             });
 
             assert.equal(deserialized.clauses.length, 2);
@@ -319,12 +335,14 @@ describe("Deserializer", () => {
           it("nested", () => {
             const nestedTerm = {t: term};
             const serialized = serialize(nestedTerm, "client");
+            const base = ERTS.funSequence.current();
             const deserialized = deserialize(serialized);
 
             assert.deepStrictEqual(deserialized, {
               t: {
                 ...term,
                 clauses: deserialized.t.clauses,
+                uniq: base + term.uniq,
               },
             });
 
@@ -350,6 +368,109 @@ describe("Deserializer", () => {
             ]);
 
             assert.deepStrictEqual(callResult, expectedCallResult);
+          });
+
+          // A page load starts the fun sequence over, so a fun restored from a snapshot saved by
+          // an earlier page load must not share its uniq with a fun made after the restore.
+          describe("restored after a page load", () => {
+            const buildClosure = () =>
+              Type.anonymousFunction(
+                0,
+                [
+                  {
+                    params: (_context) => [],
+                    guards: [],
+                    body: (_context) => Type.atom("ok"),
+                  },
+                ],
+                context,
+              );
+
+            // Starts the fun sequence over, as a page load does, and reads the serialized value.
+            const restore = (serialized) => {
+              ERTS.funSequence.reset();
+              return deserialize(serialized);
+            };
+
+            const assertDistinct = (restored, made) => {
+              assert.notEqual(restored.uniq, made.uniq);
+              assert.notEqual(Interpreter.compareTerms(restored, made), 0);
+
+              const map = Type.map([
+                [restored, Type.integer(1)],
+                [made, Type.integer(2)],
+              ]);
+
+              assert.equal(Type.mapSize(map), 2);
+            };
+
+            it("top-level", () => {
+              const restored = restore(serialize(buildClosure(), "client"));
+              const made = buildClosure();
+
+              assertDistinct(restored, made);
+            });
+
+            it("map key", () => {
+              const fun = buildClosure();
+              const term = Type.map([[fun, Type.atom("restored")]]);
+
+              const restoredMap = restore(serialize(term, "client"));
+              const [restored] = Type.mapKeys(restoredMap);
+              const made = buildClosure();
+
+              assertDistinct(restored, made);
+
+              const map = Type.mapPut(restoredMap, made, Type.atom("made"));
+
+              assert.equal(Type.mapSize(map), 2);
+
+              assert.deepStrictEqual(
+                Type.mapGet(map, restored),
+                Type.atom("restored"),
+              );
+            });
+
+            it("keeps the order of the restored funs", () => {
+              const f = buildClosure();
+              const g = buildClosure();
+
+              const [restoredG, restoredF] = restore(
+                serialize([g, f], "client"),
+              );
+
+              assert.equal(Interpreter.compareTerms(restoredF, restoredG), -1);
+            });
+
+            it("orders a fun made after the restore after every restored one", () => {
+              const f = buildClosure();
+              const g = buildClosure();
+
+              const restoredFuns = restore(serialize([g, f], "client"));
+              const made = buildClosure();
+
+              for (const restored of restoredFuns) {
+                assert.equal(Interpreter.compareTerms(restored, made), -1);
+              }
+            });
+
+            it("restores copies of one fun as one fun", () => {
+              const fun = buildClosure();
+              const term = [fun, Type.map([[fun, Type.atom("value")]])];
+
+              const [restored, restoredMap] = restore(
+                serialize(term, "client"),
+              );
+
+              const [restoredKey] = Type.mapKeys(restoredMap);
+
+              assert.strictEqual(restoredKey, restored);
+
+              assert.deepStrictEqual(
+                Type.mapGet(restoredMap, restored),
+                Type.atom("value"),
+              );
+            });
           });
         });
       });
@@ -409,27 +530,103 @@ describe("Deserializer", () => {
         });
       });
 
-      describe("pid", () => {
-        const term = Type.pid('my_node@my_"host', [0, 11, 222], "server");
+      describe("native record", () => {
+        const term = nativeRecordFixture(
+          [Type.bitstring("b"), Type.integer(1)],
+          {isExported: false, fieldNames: ["y", "x"]},
+        );
 
-        it("top-level", () => {
-          testTopLevelDeserialization(term);
+        for (const destination of ["server", "client"]) {
+          it(`top-level, to the ${destination}`, () => {
+            const deserialized = deserialize(serialize(term, destination));
+
+            assert.isTrue(Interpreter.isStrictlyEqual(deserialized, term));
+          });
+
+          it(`in a record, to the ${destination}`, () => {
+            const outer = nativeRecordFixture([term], {
+              name: "line",
+              fieldNames: ["from"],
+            });
+
+            const deserialized = deserialize(serialize(outer, destination));
+
+            assert.isTrue(Interpreter.isStrictlyEqual(deserialized, outer));
+          });
+        }
+      });
+
+      describe("pid", () => {
+        describe("of a server node", () => {
+          const term = Type.pid('my_node@my_"host', [11, 222, 3]);
+
+          it("top-level", () => {
+            testTopLevelDeserialization(term);
+          });
+
+          it("nested", () => {
+            testNestedDeserialization(term);
+          });
+
+          it("client destination", () => {
+            testTopLevelDeserialization(term, "client");
+          });
         });
 
-        it("nested", () => {
-          testNestedDeserialization(term);
+        it("of the client node, client destination", () => {
+          const term = Type.pid(NodeTable.CLIENT_NODE, [11, 222, 0]);
+
+          testTopLevelDeserialization(term, "client");
+        });
+
+        it("refuses text with an origin part", () => {
+          const serialized = `[4,"pmy_node@my_host${Serializer.DELIMITER}0,11,222${Serializer.DELIMITER}server"]`;
+
+          assert.throw(
+            () => deserialize(serialized),
+            HologramRuntimeError,
+            `can't deserialize pid: expected node and segments, got: my_node@my_host${Serializer.DELIMITER}0,11,222${Serializer.DELIMITER}server`,
+          );
         });
       });
 
       describe("port", () => {
-        const term = Type.port('my_node@my_"host', [0, 11], "server");
+        describe("of a server node", () => {
+          const term = Type.port('my_node@my_"host', [11, 3]);
 
-        it("top-level", () => {
-          testTopLevelDeserialization(term);
+          it("top-level", () => {
+            testTopLevelDeserialization(term);
+          });
+
+          it("nested", () => {
+            testNestedDeserialization(term);
+          });
+
+          it("client destination", () => {
+            testTopLevelDeserialization(term, "client");
+          });
         });
 
-        it("nested", () => {
-          testNestedDeserialization(term);
+        it("with an id over 2^53", () => {
+          const term = Type.port("my_node@my_host", [9007199254740993n, 3]);
+
+          testTopLevelDeserialization(term, "client");
+        });
+
+        it("of the client node, client destination", () => {
+          const term = Type.port(NodeTable.CLIENT_NODE, [11, 0]);
+
+          testTopLevelDeserialization(term, "client");
+        });
+
+        it("refuses text with an origin part", () => {
+          const serialized = `[4,"omy_node@my_host${Serializer.DELIMITER}0,11${Serializer.DELIMITER}server"]`;
+
+          assert.throw(
+            () => deserialize(serialized),
+            HologramRuntimeError,
+            `can't deserialize port: expected node and segments, got: my_node@my_host${Serializer.DELIMITER}0,11${Serializer.DELIMITER}server`,
+          );
         });
       });
 
@@ -801,12 +998,27 @@ describe("Deserializer", () => {
       });
 
       it("pid", () => {
-        const serialized = `[4,"pnonode@nohost${Serializer.DELIMITER}0,11,222${Serializer.DELIMITER}server"]`;
+        const serialized = `[4,"pnonode@nohost${Serializer.DELIMITER}11,222,0"]`;
 
         assert.deepStrictEqual(
           deserialize(serialized),
-          Type.pid("nonode@nohost", [0, 11, 222], "server"),
+          Type.pid("nonode@nohost", [11, 222, 0]),
         );
+      });
+
+      it("port", () => {
+        const serialized = `[4,"ononode@nohost${Serializer.DELIMITER}11,0"]`;
+
+        assert.deepStrictEqual(
+          deserialize(serialized),
+          Type.port("nonode@nohost", [11, 0]),
+        );
+      });
+
+      it("float, negative zero", () => {
+        const serialized = '[4,"f-0.0"]';
+
+        assert.deepStrictEqual(deserialize(serialized), Type.float(-0));
       });
 
       it("improper list", () => {
@@ -820,6 +1032,116 @@ describe("Deserializer", () => {
             Type.integer(3),
           ]),
         );
+      });
+
+      describe("native record", () => {
+        it("exported, fields in declaration order", () => {
+          const serialized =
+            '[4,{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ay","sb"],["ax","i1"]]}]';
+
+          const expected = nativeRecordFixture(
+            [Type.bitstring("b"), Type.integer(1)],
+            {fieldNames: ["y", "x"]},
+          );
+
+          const deserialized = deserialize(serialized);
+
+          assert.isTrue(Type.isNativeRecord(deserialized));
+          assert.isTrue(Interpreter.isStrictlyEqual(deserialized, expected));
+        });
+
+        it("unexported", () => {
+          const serialized =
+            '[4,{"t":"nr","m":"anr","n":"apoint","e":"afalse","d":[["ax","i1"],["ay","i2"]]}]';
+
+          const deserialized = deserialize(serialized);
+
+          assert.isFalse(Type.nativeRecordIsExported(deserialized));
+
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(
+              deserialized,
+              nativeRecordFixture(undefined, {isExported: false}),
+            ),
+          );
+        });
+
+        it("empty", () => {
+          const serialized =
+            '[4,{"t":"nr","m":"anr","n":"aempty","e":"atrue","d":[]}]';
+
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(
+              deserialize(serialized),
+              nativeRecordFixture([], {name: "empty", fieldNames: []}),
+            ),
+          );
+        });
+
+        it("module that is an Elixir alias", () => {
+          const serialized =
+            '[4,{"t":"nr","m":"aElixir.MyModule","n":"apoint","e":"atrue","d":[["ax","i1"],["ay","i2"]]}]';
+
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(
+              deserialize(serialized),
+              nativeRecordFixture(undefined, {module: "Elixir.MyModule"}),
+            ),
+          );
+        });
+
+        it("collections as values", () => {
+          const serialized =
+            '[4,{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax",{"t":"l","d":["i1"]}],["ay",{"t":"m","d":[["aa",{"t":"t","d":["i2"]}]]}]]}]';
+
+          const expected = nativeRecordFixture([
+            Type.list([Type.integer(1)]),
+            Type.map([[Type.atom("a"), Type.tuple([Type.integer(2)])]]),
+          ]);
+
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(deserialize(serialized), expected),
+          );
+        });
+
+        it("in a list", () => {
+          const serialized =
+            '[4,{"t":"l","d":[{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax","i1"],["ay","i2"]]}]}]';
+
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(
+              deserialize(serialized),
+              Type.list([nativeRecordFixture()]),
+            ),
+          );
+        });
+
+        it("as a map key", () => {
+          const serialized =
+            '[4,{"t":"m","d":[[{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax","i1"],["ay","i2"]]},"sheld"]]}]';
+
+          const expected = Type.map([
+            [nativeRecordFixture(), Type.bitstring("held")],
+          ]);
+
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(deserialize(serialized), expected),
+          );
+        });
+
+        it("in a record", () => {
+          const serialized =
+            '[4,{"t":"nr","m":"anr","n":"aline","e":"atrue","d":[["afrom",{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax","i1"],["ay","i2"]]}]]}]';
+
+          const expected = nativeRecordFixture([nativeRecordFixture()], {
+            name: "line",
+            fieldNames: ["from"],
+          });
+
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(deserialize(serialized), expected),
+          );
+        });
       });
 
       it("reference", () => {
@@ -840,8 +1162,7 @@ describe("Deserializer", () => {
 
         assert.isTrue(Type.isStruct(regex, "Regex"));
 
-        const rePattern =
-          regex.data[Type.encodeMapKey(Type.atom("re_pattern"))][1];
+        const rePattern = Type.mapGet(regex, Type.atom("re_pattern"));
 
         assert.isNotNull(ERTS.regexPatternRegistry.lookupByTerm(rePattern));
 

@@ -74,15 +74,65 @@ defmodule Hologram.Compiler.Bytecode.ConstantTest do
                ~s/Type.tuple([Type.atom("ok"), Type.list([Type.map([[Type.atom("a"), Type.tuple([])]]), Type.bitstring("x")])])/
     end
 
-    test "fun" do
-      assert_raise ArgumentError, ~r/^can't encode &:erlang.abs\/1 as a bytecode constant$/, fn ->
-        encode(&:erlang.abs/1)
+    test "external fun of an Erlang module" do
+      assert encode(&:erlang.abs/1) ==
+               ~s/Interpreter.buildFunctionCapture(Type.atom("erlang"), Type.atom("abs"), 1)/
+    end
+
+    test "external fun of an Elixir module" do
+      assert encode(&Enum.map/2) ==
+               ~s/Interpreter.buildFunctionCapture(Type.atom("Elixir.Enum"), Type.atom("map"), 2)/
+    end
+
+    test "external fun with a name that needs escaping" do
+      fun = Function.capture(:my_mod, :"a\"b", 0)
+
+      assert encode(fun) ==
+               ~s/Interpreter.buildFunctionCapture(Type.atom("my_mod"), Type.atom("a\\"b"), 0)/
+    end
+
+    test "external fun inside a list" do
+      assert encode([&:lists.reverse/1]) ==
+               ~s/Type.list([Interpreter.buildFunctionCapture(Type.atom("lists"), Type.atom("reverse"), 1)])/
+    end
+
+    test "local fun" do
+      assert_raise ArgumentError, ~r/^can't encode #Function<.+> as a bytecode constant$/, fn ->
+        encode(fn x -> x end)
       end
     end
 
     test "pid" do
       assert_raise ArgumentError, ~r/^can't encode #PID<.+> as a bytecode constant$/, fn ->
         encode(self())
+      end
+    end
+  end
+
+  if String.to_integer(System.otp_release()) >= 29 do
+    describe "encode/1, native records" do
+      # Field order not alphabetical on purpose: the values follow the declaration order.
+      test "exported record with nested values" do
+        inner = :records.create(:nr, :inner, [a: 1], %{is_exported: true})
+        record = :records.create(:nr, :point, [y: [inner], x: {:ok, "b"}], %{is_exported: true})
+
+        assert encode(record) ==
+                 ~s/Type.nativeRecord(Type.nativeRecordDefinition(Type.atom("nr"), Type.atom("point"), true, [Type.atom("y"), Type.atom("x")]), [Type.list([Type.nativeRecord(Type.nativeRecordDefinition(Type.atom("nr"), Type.atom("inner"), true, [Type.atom("a")]), [Type.integer(1n)])]), Type.tuple([Type.atom("ok"), Type.bitstring("b")])])/
+      end
+
+      test "unexported record" do
+        record =
+          :records.create(Hologram.Test.ConstantRecord, :point, [x: 1], %{is_exported: false})
+
+        assert encode(record) ==
+                 ~s/Type.nativeRecord(Type.nativeRecordDefinition(Type.atom("Elixir.Hologram.Test.ConstantRecord"), Type.atom("point"), false, [Type.atom("x")]), [Type.integer(1n)])/
+      end
+
+      test "empty record" do
+        record = :records.create(:nr, :empty, [], %{is_exported: true})
+
+        assert encode(record) ==
+                 ~s/Type.nativeRecord(Type.nativeRecordDefinition(Type.atom("nr"), Type.atom("empty"), true, []), [])/
       end
     end
   end

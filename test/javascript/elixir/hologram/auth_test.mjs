@@ -4365,6 +4365,22 @@ describe("Elixir_Hologram_Auth", () => {
           Type.boolean(false),
         );
       });
+
+      it("keeps a bare name reading the stored timestamp when no value can land", () => {
+        defineUpdate(
+          "update:title",
+          rule({new: {predicates: [["updated_at", "==", STORED_AT]]}}),
+        );
+
+        const entry = globalThis.Hologram.sync.model[DOCUMENT];
+
+        entry.attributes.updated_at = "datetime";
+        entry.constraints.title = {max_length: 3, optional: true};
+
+        Model.reset();
+
+        assert.deepStrictEqual(asksTitle("too long"), Type.boolean(true));
+      });
     });
 
     describe("a server-only value", () => {

@@ -150,6 +150,22 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
       assert :unicode_util.cp([[], []]) == []
     end
 
+    test "flattens nested lists followed by a binary" do
+      assert :unicode_util.cp([[97], [98], "c"]) == [97, 98 | "c"]
+    end
+
+    test "flattens a nested list followed by a nested improper list" do
+      assert :unicode_util.cp([[97], [98 | "c"]]) == [97, 98 | "c"]
+    end
+
+    test "flattens a doubly nested list followed by a binary" do
+      assert :unicode_util.cp([[97, [98]], "c"]) == [97, 98 | "c"]
+    end
+
+    test "flattens nested lists of several integers followed by a binary" do
+      assert :unicode_util.cp([[97, 98], [99], "d"]) == [97, 98, 99 | "d"]
+    end
+
     # Section: with improper lists
 
     test "handles improper list with integer tail" do

@@ -141,4 +141,14 @@ defmodule HologramFeatureTests.FunctionCalls.RemoteFunctionTest do
                           |> click(button("Error in body"))
                         end
   end
+
+  feature "missing module", %{session: session} do
+    session
+    |> visit(RemoteFunctionPage)
+    |> click(button("Missing module"))
+    |> assert_text(
+      css("#result"),
+      ~s'{:fallback, "function HologramFeatureTests.NonexistentModule.run/0 is undefined (module HologramFeatureTests.NonexistentModule is not available)"}'
+    )
+  end
 end

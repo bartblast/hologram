@@ -6,7 +6,6 @@ import {
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
-import AtomOrder from "../../../assets/js/persistent_map/atom_order.mjs";
 import FlatMap from "../../../assets/js/persistent_map/flat_map.mjs";
 import HashMap from "../../../assets/js/persistent_map/hash_map.mjs";
 import PersistentMap from "../../../assets/js/persistent_map/persistent_map.mjs";
@@ -41,6 +40,18 @@ function fromKeys(keys) {
   return map;
 }
 
+function compiled(module, index, oldUniq, env, arity = 1) {
+  return Type.compiledFunction(
+    Type.atom(module),
+    "-f/1-fun-0-",
+    arity,
+    index,
+    oldUniq,
+    env,
+    () => null,
+  );
+}
+
 function assertHasIntegers(map, count) {
   assert.equal(PersistentMap.size(map), count);
 
@@ -51,10 +62,6 @@ function assertHasIntegers(map, count) {
 }
 
 describe("PersistentMap", () => {
-  beforeEach(() => {
-    AtomOrder.reset();
-  });
-
   describe("delete()", () => {
     it("removes a key from a flat map", () => {
       const map = PersistentMap.delete(fromIntegers(5), integer(2));
@@ -236,24 +243,62 @@ describe("PersistentMap", () => {
       }
     });
 
-    it("finds a map key whose tied keys are stored in another order", () => {
+    it("finds a map key by one keyed with a separately built capture of the same function", () => {
       const capture1 = Type.functionCapture("Enum", "reverse", 1, [], context);
       const capture2 = Type.functionCapture("Enum", "reverse", 1, [], context);
 
-      const key1 = Type.map([
-        [capture1, integer(1)],
-        [capture2, integer(2)],
-      ]);
-
-      const key2 = Type.map([
-        [capture2, integer(2)],
-        [capture1, integer(1)],
-      ]);
+      const key1 = Type.map([[capture1, integer(1)]]);
+      const key2 = Type.map([[capture2, integer(1)]]);
 
       for (const count of [3, 40]) {
         const map = PersistentMap.put(fromIntegers(count), key1, atom("x"));
 
         assert.deepStrictEqual(PersistentMap.get(map, key2), atom("x"));
+      }
+    });
+  });
+
+  describe("compiled fun keys", () => {
+    it("keeps separately built compiled funs with the same identity as one key in both layouts", () => {
+      for (const count of [3, 40]) {
+        let map = fromIntegers(count);
+        map = PersistentMap.put(
+          map,
+          compiled("Elixir.M", 0, 123, [atom("a")]),
+          atom("x"),
+        );
+        map = PersistentMap.put(
+          map,
+          compiled("Elixir.M", 0, 123, [atom("a")]),
+          atom("y"),
+        );
+
+        assert.equal(PersistentMap.size(map), count + 1);
+
+        assert.deepStrictEqual(
+          PersistentMap.get(map, compiled("Elixir.M", 0, 123, [atom("a")])),
+          atom("y"),
+        );
+      }
+    });
+
+    it("keeps compiled funs that differ in env, index, oldUniq or module as separate keys in both layouts", () => {
+      const funs = [
+        compiled("Elixir.M", 0, 123, [atom("a")]),
+        compiled("Elixir.M", 0, 123, [atom("b")]),
+        compiled("Elixir.M", 1, 123, [atom("a")]),
+        compiled("Elixir.M", 0, 124, [atom("a")]),
+        compiled("Elixir.N", 0, 123, [atom("a")]),
+      ];
+
+      for (const count of [3, 40]) {
+        let map = fromIntegers(count);
+
+        for (const fun of funs) {
+          map = PersistentMap.put(map, fun, atom("v"));
+        }
+
+        assert.equal(PersistentMap.size(map), count + funs.length);
       }
     });
   });

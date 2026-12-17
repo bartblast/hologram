@@ -61,6 +61,14 @@ defmodule HologramFeatureTests.TypesTest do
     |> assert_text(css("#result"), inspect(1.23))
   end
 
+  # The term starts on the client, and JavaScript prints -0 as "0".
+  feature "float, negative zero", %{session: session} do
+    session
+    |> visit(TypesPage)
+    |> click(css("button[id='float (negative zero)']"))
+    |> assert_text(css("#result"), inspect(-0.0))
+  end
+
   describe "function" do
     feature "anonymous (client origin, non-capture)", %{session: session} do
       assert_js_error session,
@@ -219,16 +227,12 @@ defmodule HologramFeatureTests.TypesTest do
                       end
     end
 
+    # The browser numbers the server's node 1, as it does for references.
     feature "server origin", %{session: session} do
-      expected =
-        "0.11.222"
-        |> pid()
-        |> inspect()
-
       session
       |> visit(TypesPage)
       |> click(css("button[id='pid (server origin)']"))
-      |> assert_text(css("#result"), expected)
+      |> assert_text(css("#result"), "#PID<1.11.222>")
     end
   end
 

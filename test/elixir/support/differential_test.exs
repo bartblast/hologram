@@ -10,7 +10,7 @@ defmodule Hologram.Test.DifferentialTest do
   @moduletag :tmp_dir
 
   # Each function raises its reason on the BEAM. The setup JS replaces the ones the compiler can't
-  # reach the raise helper through with a JS function raising the helper's struct.
+  # reach the raise helper through with a JS function calling the helper.
   @errors_source """
   -module(differential_test_errors).
   -export([badmatch/1, case_clause/1, try_clause/1, with_clause/1, badmap/1, badfun/1,
@@ -47,14 +47,14 @@ defmodule Hologram.Test.DifferentialTest do
   defp compare_errors(calls, tmp_dir, setup_js) do
     binary = compile_erlang(@errors_source)
     beam_results = run_beam_with_stacktrace(binary, calls)
-    js_results = run_js(binary, calls, tmp_dir, setup_js: setup_js)
+    js_results = run_js_with_stacktrace(binary, calls, tmp_dir, setup_js: setup_js)
 
     beam_results
     |> Enum.zip(js_results)
     |> Enum.map(fn {beam_result, js_result} -> compare(beam_result, js_result) end)
   end
 
-  test "each struct the JS runtime raises matches its BEAM reason", %{tmp_dir: tmp_dir} do
+  test "each error the JS runtime raises matches its BEAM reason", %{tmp_dir: tmp_dir} do
     calls = [
       {:badmatch, [1]},
       {:case_clause, [[2]]},
@@ -92,46 +92,63 @@ defmodule Hologram.Test.DifferentialTest do
     assert compare_errors([{:clause_bare, [[]]}], tmp_dir, @errors_setup_js) == [:same]
   end
 
-  test "a bare function_clause on JS is different when bare ones aren't allowed" do
+  test "a bare function_clause on JS is different in a strict comparison" do
     beam = {:error, :error, :function_clause, [{:lists, :last, [[]], []}]}
-    js = {:error, :error, :function_clause}
+    js = {:error, :error, :function_clause, []}
 
-    assert compare(beam, js, bare_function_clause: false) ==
-             {:different, {:error, :error, {:function_clause, :lists, :last, [[]]}}, js}
+    assert compare(beam, js, strict: true) ==
+             {:different, {:error, :error, {:function_clause, :lists, :last, [[]]}, nil},
+              {:error, :error, :function_clause, nil}}
   end
 
-  test "a FunctionClauseError with only a message is a bare function_clause" do
-    beam = {:error, :error, :function_clause, [{:lists, :last, [[]], []}]}
-    js = {:error, :error, %{__struct__: FunctionClauseError, __exception__: true, message: "x"}}
+  test "a struct on JS is different from its BEAM reason in a strict comparison" do
+    struct = %MatchError{term: 1}
+    beam = {:error, :error, {:badmatch, 1}, []}
+    js = {:error, :error, struct, []}
 
     assert compare(beam, js) == :same
+
+    assert compare(beam, js, strict: true) ==
+             {:different, {:error, :error, {:badmatch, 1}, nil}, {:error, :error, struct, nil}}
+  end
+
+  test "only a strict comparison compares the error_info" do
+    beam = {:error, :error, :badarg, [{:erlang, :hd, [1], [error_info: %{cause: :a}]}]}
+    js = {:error, :error, :badarg, [{:erlang, :hd, [1], [error_info: %{cause: :b}]}]}
+
+    assert compare(beam, beam, strict: true) == :same
+    assert compare(beam, js) == :same
+
+    assert compare(beam, js, strict: true) ==
+             {:different, {:error, :error, :badarg, %{cause: :a}},
+              {:error, :error, :badarg, %{cause: :b}}}
   end
 
   test "a struct thrown or exited on JS isn't mapped to a reason" do
     struct = %MatchError{term: 1}
 
-    assert compare({:error, :throw, struct, []}, {:error, :throw, struct}) == :same
+    assert compare({:error, :throw, struct, []}, {:error, :throw, struct, []}) == :same
 
     assert {:different, _beam, _js} =
-             compare({:error, :exit, {:badmatch, 1}, []}, {:error, :exit, struct})
+             compare({:error, :exit, {:badmatch, 1}, []}, {:error, :exit, struct, []})
   end
 
   test "function_clause of another function is different" do
     beam = {:error, :error, :function_clause, [{:lists, :last, [[]], []}]}
-    js = {:error, :error, %FunctionClauseError{module: :lists, function: :nth, arity: 1}}
+    js = {:error, :error, :function_clause, [{:lists, :nth, 1, []}]}
 
     assert {:different, _beam, _js} = compare(beam, js)
   end
 
   test "function_clause with a different arity is different" do
     beam = {:error, :error, :function_clause, [{:lists, :last, [[]], []}]}
-    js = {:error, :error, %FunctionClauseError{module: :lists, function: :last, arity: 2}}
+    js = {:error, :error, :function_clause, [{:lists, :last, 2, []}]}
 
     assert {:different, _beam, _js} = compare(beam, js)
   end
 
   test "errors of different kinds are different" do
-    assert {:different, _beam, _js} = compare({:error, :throw, :a, []}, {:error, :error, :a})
+    assert {:different, _beam, _js} = compare({:error, :throw, :a, []}, {:error, :error, :a, []})
   end
 
   test "equal values are the same" do
@@ -169,7 +186,7 @@ defmodule Hologram.Test.DifferentialTest do
 
   test "undef errors naming different functions are different" do
     beam = {:error, :error, :undef, [{:missing_a, :h, [], []}]}
-    js = {:error, :error, %UndefinedFunctionError{module: :missing_b, function: :h, arity: 0}}
+    js = {:error, :error, :undef, [{:missing_b, :h, [], []}]}
 
     assert compare(beam, js) ==
              {:different, {:error, :error, {:undef, :missing_a, :h, 0}},
@@ -177,8 +194,7 @@ defmodule Hologram.Test.DifferentialTest do
   end
 
   test "a raised tuple shaped like an undef or function_clause error matches no such error" do
-    undef_js =
-      {:error, :error, %UndefinedFunctionError{module: :missing_a, function: :h, arity: 0}}
+    undef_js = {:error, :error, :undef, [{:missing_a, :h, [], []}]}
 
     assert {:different, _beam, _js} =
              compare({:error, :error, {:undef, :missing_a, :h, 0}, []}, undef_js)
@@ -186,22 +202,22 @@ defmodule Hologram.Test.DifferentialTest do
     clause_beam = {:error, :error, :function_clause, [{:lists, :last, [[]], []}]}
 
     assert {:different, _beam, _js} =
-             compare(clause_beam, {:error, :error, {:function_clause, :lists, :last, [[]]}})
+             compare(clause_beam, {:error, :error, {:function_clause, :lists, :last, [[]]}, []})
 
-    literal = {:error, :error, {:undef, :missing_a, :h, 0}}
-    assert compare({:error, :error, {:undef, :missing_a, :h, 0}, []}, literal) == :same
+    literal = {:error, :error, {:undef, :missing_a, :h, 0}, []}
+    assert compare(literal, literal) == :same
   end
 
   test "a thrown or exited tuple shaped like an undef or function_clause error matches itself" do
     for kind <- [:throw, :exit],
         value <- [{:undef, :missing_a, :h, 0}, {:function_clause, :lists, :last, [[]]}] do
-      assert compare({:error, kind, value, []}, {:error, kind, value}) == :same
+      assert compare({:error, kind, value, []}, {:error, kind, value, []}) == :same
     end
   end
 
   test "undef errors naming functions called nil in different modules are different" do
     beam = {:error, :error, :undef, [{:missing_a, nil, [], []}]}
-    js = {:error, :error, %UndefinedFunctionError{module: :missing_b, function: nil, arity: 0}}
+    js = {:error, :error, :undef, [{:missing_b, nil, [], []}]}
 
     assert {:different, _beam, _js} = compare(beam, js)
   end
@@ -209,11 +225,11 @@ defmodule Hologram.Test.DifferentialTest do
   test "an undef error naming a function matches one that names none" do
     beam = {:error, :error, :undef, [{:missing_a, :h, [1], []}]}
 
-    assert compare(beam, {:error, :error, %UndefinedFunctionError{}}) == :same
+    assert compare(beam, {:error, :error, :undef, []}) == :same
 
     assert compare(
              {:error, :error, :undef, []},
-             {:error, :error, %UndefinedFunctionError{module: :m, function: :h, arity: 0}}
+             {:error, :error, :undef, [{:m, :h, [], []}]}
            ) == :same
   end
 
