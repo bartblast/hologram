@@ -4,13 +4,13 @@ import ActionLock from "./action_lock.mjs";
 import Bitstring from "./bitstring.mjs";
 import CallStack from "./erts/call_stack.mjs";
 import createTermComparer from "./term_comparer.mjs";
+import DeepWalk, {MAX_DEPTH} from "./deep_walk.mjs";
 import ERTS from "./erts.mjs";
 import ErlangTermPrinter from "./erlang_term_printer.mjs";
 import FlatMap from "./persistent_map/flat_map.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
 import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import LiteralSet from "./literal_set.mjs";
-import {MAX_DEPTH} from "./deep_walk.mjs";
 import NodeTable from "./erts/node_table.mjs";
 import PerformanceTimer from "./performance_timer.mjs";
 import ScriptEvaluator from "./script_evaluator.mjs";
@@ -1265,47 +1265,20 @@ export default class Interpreter {
   // TODO: use String.Chars (to_string/1) protocol for structs
   // TODO: implement opts param
   static inspect(term, opts = Type.keywordList()) {
-    // Cases ordered by expected frequency (most common first)
     switch (Type.typeOf(term)) {
-      case "atom":
-        return Interpreter.#inspectAtom(term, opts);
-
-      case "map":
-        return Interpreter.#inspectMap(term, opts);
-
-      case "bitstring":
-        return Interpreter.#inspectBitstring(term, opts);
-
       case "list":
-        return Interpreter.#inspectList(term, opts);
-
-      case "integer":
-        return Type.integerToBigInt(term).toString();
-
+      case "map":
       case "tuple":
-        return Interpreter.#inspectTuple(term, opts);
+        return DeepWalk.fold(
+          term,
+          (nested, depth, results) =>
+            Interpreter._inspectStep(nested, depth, results, opts),
+          Interpreter.#inspectedChildrenOf,
+        );
 
-      case "anonymous_function":
-        return Interpreter.#inspectAnonymousFunction(term, opts);
-
-      case "float":
-        return Interpreter.#inspectFloat(term, opts);
-
-      case "pid":
-        return Interpreter.#inspectPid(term, opts);
-
-      case "reference":
-        return Interpreter.#inspectReference(term, opts);
-
-      case "port":
-        return Interpreter.#inspectPort(term, opts);
-
-      // Elixir prints a native record in Erlang syntax, with :io_lib.format("~p", [record]).
-      case "native_record":
-        return ErlangTermPrinter.print(term);
-
+      // The other terms have nothing to walk, so they're spared its cost
       default:
-        return Interpreter.#inspectUnboxed(term);
+        return Interpreter._inspectStep(term, 0, null, opts);
     }
   }
 
@@ -2378,6 +2351,60 @@ export default class Interpreter {
 
       case "tuple":
         return Interpreter.#compareTuples(term1, term2, depth, exact);
+    }
+  }
+
+  // It isn't a # method for the same reason as the steps below.
+  static _inspectStep(term, depth, results, opts) {
+    // Cases ordered by expected frequency (most common first)
+    switch (Type.typeOf(term)) {
+      case "atom":
+        return Interpreter.#inspectAtom(term, opts);
+
+      case "map":
+        if (depth === MAX_DEPTH) return DeepWalk.cut(term, results);
+
+        return Interpreter.#inspectMap(term, depth, results, opts);
+
+      case "bitstring":
+        return Interpreter.#inspectBitstring(term, opts);
+
+      case "list":
+        if (depth === MAX_DEPTH && !Type.isEmptyList(term)) {
+          return DeepWalk.cut(term, results);
+        }
+
+        return Interpreter.#inspectList(term, depth, results, opts);
+
+      case "integer":
+        return Type.integerToBigInt(term).toString();
+
+      case "tuple":
+        if (depth === MAX_DEPTH) return DeepWalk.cut(term, results);
+
+        return Interpreter.#inspectTuple(term, depth, results, opts);
+
+      case "anonymous_function":
+        return Interpreter.#inspectAnonymousFunction(term, opts);
+
+      case "float":
+        return Interpreter.#inspectFloat(term, opts);
+
+      case "pid":
+        return Interpreter.#inspectPid(term, opts);
+
+      case "reference":
+        return Interpreter.#inspectReference(term, opts);
+
+      case "port":
+        return Interpreter.#inspectPort(term, opts);
+
+      // Elixir prints a native record in Erlang syntax, with :io_lib.format("~p", [record]).
+      case "native_record":
+        return ErlangTermPrinter.print(term);
+
+      default:
+        return Interpreter.#inspectUnboxed(term);
     }
   }
 
@@ -3844,6 +3871,24 @@ export default class Interpreter {
     return `<<${leftoverBitsStr})>>`;
   }
 
+  // Returns the terms _inspectStep() goes into from the given term, or null for a term it prints as
+  // a whole. A keyword list doesn't show its tuples, so their keys and values count as its items.
+  static #inspectedChildrenOf(term) {
+    switch (Type.typeOf(term)) {
+      case "anonymous_function":
+      case "native_record":
+        return null;
+
+      case "list":
+        return !Type.isEmptyList(term) && Type.isKeywordList(term)
+          ? Type.listToArray(term).flatMap((item) => Type.tupleToArray(item))
+          : DeepWalk.childrenOf(term);
+
+      default:
+        return DeepWalk.childrenOf(term);
+    }
+  }
+
   // Mirrors Elixir's Inspect.Float: whole floats from 1.0 up to (not including)
   // 1.0e16 print as their integer digits plus ".0", the rest as the shortest
   // round-tripping form. No float term holds Infinity or NaN: JS interop boxes
@@ -3869,21 +3914,37 @@ export default class Interpreter {
     );
   }
 
-  static #inspectKeywordList(term, opts) {
-    return (
-      "[" +
-      Array.from(
-        Type.listItems(term),
-        (item) =>
-          Interpreter.inspect(Type.tupleGet(item, 0), opts).substring(1) +
-          ": " +
-          Interpreter.inspect(Type.tupleGet(item, 1), opts),
-      ).join(", ") +
-      "]"
-    );
+  // The texts are put together with +=, as join() would copy the nested text again at every level.
+  static #inspectItems(items, depth, results, opts) {
+    let text = "";
+
+    for (const item of items) {
+      if (text !== "") text += ", ";
+      text += Interpreter._inspectStep(item, depth + 1, results, opts);
+    }
+
+    return text;
   }
 
-  static #inspectList(term, opts) {
+  // The keys and values count as nested directly in the list, see #inspectedChildrenOf().
+  static #inspectKeywordList(term, depth, results, opts) {
+    let text = "";
+
+    for (const item of Type.listItems(term)) {
+      const [key, value] = Type.tupleToArray(item);
+
+      if (text !== "") text += ", ";
+
+      text +=
+        Interpreter.#inspectAtom(key, opts).substring(1) +
+        ": " +
+        Interpreter._inspectStep(value, depth + 1, results, opts);
+    }
+
+    return `[${text}]`;
+  }
+
+  static #inspectList(term, depth, results, opts) {
     if (Interpreter.#isPrintableCharlist(term)) {
       const text = Array.from(Type.listItems(term), (item) =>
         String.fromCodePoint(Type.integerToNumber(item)),
@@ -3893,38 +3954,37 @@ export default class Interpreter {
     }
 
     if (!Type.isEmptyList(term) && Type.isKeywordList(term)) {
-      return Interpreter.#inspectKeywordList(term, opts);
+      return Interpreter.#inspectKeywordList(term, depth, results, opts);
     }
 
     if (Type.isProperList(term)) {
-      return (
-        "[" +
-        Array.from(Type.listItems(term), (elem) =>
-          Interpreter.inspect(elem, opts),
-        ).join(", ") +
-        "]"
-      );
+      return `[${Interpreter.#inspectItems(Type.listItems(term), depth, results, opts)}]`;
     }
 
     const items = Type.listToArray(term);
 
-    return (
-      "[" +
-      items
-        .slice(0, -1)
-        .map((elem) => Interpreter.inspect(elem, opts))
-        .join(", ") +
-      " | " +
-      Interpreter.inspect(items.at(-1), opts) +
-      "]"
+    const headsText = Interpreter.#inspectItems(
+      items.slice(0, -1),
+      depth,
+      results,
+      opts,
     );
+
+    const tailText = Interpreter._inspectStep(
+      items.at(-1),
+      depth + 1,
+      results,
+      opts,
+    );
+
+    return `[${headsText} | ${tailText}]`;
   }
 
   // TODO: inspect structs
   // Deps: [:lists.sort/1, :maps.to_list/1]
-  static #inspectMap(term, opts) {
+  static #inspectMap(term, depth, results, opts) {
     if (Type.isRange(term)) {
-      return Interpreter.#inspectRange(term, opts);
+      return Interpreter.#inspectRange(term, depth, results, opts);
     }
 
     const optCustomOptions =
@@ -3952,23 +4012,14 @@ export default class Interpreter {
 
     let itemsStr = "";
 
-    if (isAtomKeyMap) {
-      itemsStr = pairs
-        .map(
-          ([key, value]) =>
-            `${Interpreter.inspectAtomAs("key", Type.atomToString(key))} ${Interpreter.inspect(value, opts)}`,
-        )
-        .join(", ");
-    } else {
-      itemsStr = pairs
-        .map(
-          ([key, value]) =>
-            `${Interpreter.inspect(key, opts)} => ${Interpreter.inspect(
-              value,
-              opts,
-            )}`,
-        )
-        .join(", ");
+    for (const [key, value] of pairs) {
+      if (itemsStr !== "") itemsStr += ", ";
+
+      itemsStr += isAtomKeyMap
+        ? Interpreter.inspectAtomAs("key", Type.atomToString(key)) + " "
+        : Interpreter._inspectStep(key, depth + 1, results, opts) + " => ";
+
+      itemsStr += Interpreter._inspectStep(value, depth + 1, results, opts);
     }
 
     return "%{" + itemsStr + "}";
@@ -3997,17 +4048,18 @@ export default class Interpreter {
   }
 
   // Deps: [:maps.get/2]
-  static #inspectRange(term, opts) {
+  static #inspectRange(term, depth, results, opts) {
     const first = Erlang_Maps["get/2"](Type.atom("first"), term);
     const last = Erlang_Maps["get/2"](Type.atom("last"), term);
     const step = Erlang_Maps["get/2"](Type.atom("step"), term);
 
-    const stepStr =
-      Type.integerToNumber(step) > 1
-        ? `//${Interpreter.inspect(step, opts)}`
-        : "";
+    const inspectNested = (nested) =>
+      Interpreter._inspectStep(nested, depth + 1, results, opts);
 
-    return `${Interpreter.inspect(first, opts)}..${Interpreter.inspect(last, opts)}${stepStr}`;
+    const stepStr =
+      Type.integerToNumber(step) > 1 ? `//${inspectNested(step)}` : "";
+
+    return `${inspectNested(first)}..${inspectNested(last)}${stepStr}`;
   }
 
   static #inspectReference(term, _opts) {
@@ -4019,14 +4071,8 @@ export default class Interpreter {
     return `#Reference<${localIncarnationId}.${term.idWords.toReversed().join(".")}>`;
   }
 
-  static #inspectTuple(term, opts) {
-    return (
-      "{" +
-      Type.tupleToArray(term)
-        .map((elem) => Interpreter.inspect(elem, opts))
-        .join(", ") +
-      "}"
-    );
+  static #inspectTuple(term, depth, results, opts) {
+    return `{${Interpreter.#inspectItems(Type.tupleToArray(term), depth, results, opts)}}`;
   }
 
   // A value no boxed type describes - a query term, which the query stages

@@ -15,6 +15,7 @@ import {
   buildUndefinedFunctionErrorMsg,
   buildWithClauseErrorMsg,
   contextFixture,
+  DEEP_NESTING,
   DEEP_TERM_SHAPES,
   deepTermFixture,
   defineRuntimeGlobals,
@@ -9678,6 +9679,168 @@ describe("Interpreter", () => {
         );
 
         assert.equal(result, "{1, 2, 3}");
+      });
+    });
+
+    describe("deeply nested terms", () => {
+      // Each shape wraps a term and puts the given text before and after the term's own text.
+      const shapes = {
+        improperList: {
+          after: " | 1]",
+          before: "[",
+          wrap: (term) => Type.improperList([term, Type.integer(1)]),
+        },
+        // The tuple keeps the tail from being the rest of the list
+        improperListTail: {
+          after: "}]",
+          before: "[1 | {",
+          wrap: (term) =>
+            Type.improperList([Type.integer(1), Type.tuple([term])]),
+        },
+        keywordList: {
+          after: ", b: 1]",
+          before: "[a: ",
+          wrap: (term) =>
+            Type.keywordList([
+              [Type.atom("a"), term],
+              [Type.atom("b"), Type.integer(1)],
+            ]),
+        },
+        list: {
+          after: ", 1]",
+          before: "[",
+          wrap: (term) => Type.list([term, Type.integer(1)]),
+        },
+        mapKey: {
+          after: " => 1}",
+          before: "%{",
+          wrap: (term) => Type.map([[term, Type.integer(1)]]),
+        },
+        mapValue: {
+          after: "}",
+          before: "%{a: ",
+          wrap: (term) => Type.map([[Type.atom("a"), term]]),
+        },
+        tuple: {
+          after: ", 3}",
+          before: "{2, ",
+          wrap: (term) => Type.tuple([Type.integer(2), term, Type.integer(3)]),
+        },
+      };
+
+      const mix = Object.values(shapes);
+
+      const build = (wrappers, depth, leaf, leafText) => {
+        const after = [];
+        const before = [];
+        let term = leaf;
+
+        for (let i = 0; i < depth; ++i) {
+          const wrapper = wrappers[i % wrappers.length];
+
+          after.push(wrapper.after);
+          before.push(wrapper.before);
+          term = wrapper.wrap(term);
+        }
+
+        return {
+          term,
+          expected: before.reverse().join("") + leafText + after.join(""),
+        };
+      };
+
+      for (const [name, wrappers] of [
+        ...Object.entries(shapes).map(([name, shape]) => [name, [shape]]),
+        ["mix", mix],
+      ]) {
+        it(name, () => {
+          const {term, expected} = build(
+            wrappers,
+            DEEP_NESTING,
+            Type.integer(5),
+            "5",
+          );
+
+          // Not assert.equal(), as a failure would print both texts
+          assert.isTrue(Interpreter.inspect(term) === expected);
+        });
+
+        it(`${name}, around the 100th level`, () => {
+          for (const depth of [99, 100, 101, 102, 200, 201]) {
+            const {term, expected} = build(
+              wrappers,
+              depth,
+              Type.integer(5),
+              "5",
+            );
+
+            assert.equal(Interpreter.inspect(term), expected);
+          }
+        });
+      }
+
+      it("every kind of term around the 100th level", () => {
+        const leaves = [
+          [Type.list(), "[]"],
+          [Type.tuple([]), "{}"],
+          [Type.map(), "%{}"],
+          [Type.list([Type.integer(97)]), '~c"a"'],
+          [Type.range(1, 5, 2), "1..5//2"],
+          [Type.bitstring("a"), '"a"'],
+          [Type.float(1.5), "1.5"],
+          [nativeRecordFixture(), "#nr:point{x = 1,y = 2}"],
+          [
+            Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
+            "&MyModule.my_fun/2",
+          ],
+          [{entity: "MyApp.Task"}, '{"entity":"MyApp.Task"}'],
+        ];
+
+        for (const [leaf, leafText] of leaves) {
+          for (const depth of [99, 100, 101, 200]) {
+            const {term, expected} = build(
+              [shapes.tuple],
+              depth,
+              leaf,
+              leafText,
+            );
+
+            assert.equal(Interpreter.inspect(term), expected);
+          }
+        }
+      });
+
+      it("the same nested term in several places", () => {
+        const {term, expected} = build(mix, 250, Type.integer(5), "5");
+
+        const result = Interpreter.inspect(
+          Type.list([term, Type.tuple([term]), term]),
+        );
+
+        assert.equal(result, `[${expected}, {${expected}}, ${expected}]`);
+      });
+
+      it("opts reach the nested terms", () => {
+        const leaf = Type.map([
+          [Type.atom("__exception__"), Type.integer(1)],
+          [Type.atom("__struct__"), Type.integer(2)],
+        ]);
+
+        const opts = Type.keywordList([
+          [
+            Type.atom("custom_options"),
+            Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
+          ],
+        ]);
+
+        const {term, expected} = build(
+          mix,
+          250,
+          leaf,
+          "%{__exception__: 1, __struct__: 2}",
+        );
+
+        assert.equal(Interpreter.inspect(term, opts), expected);
       });
     });
 
