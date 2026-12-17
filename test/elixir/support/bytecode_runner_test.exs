@@ -70,10 +70,10 @@ defmodule Hologram.Test.BytecodeRunnerTest do
 
   test "a JS-built arg comes back as its inspect text", %{tmp_dir: tmp_dir} do
     binary = compile_erlang(@identity_source)
-    pid_js = ~s/Type.pid("my_node@my_host", [0, 11, 222], "client")/
+    pid_js = ~s/Type.pid("my_node@my_host", [11, 222, 0])/
 
     assert run_js(binary, [{:id, [{:js, pid_js}]}], tmp_dir) == [
-             {:ok, {:js_term, :pid, "#PID<0.11.222>"}}
+             {:ok, {:js_term, :pid, "#PID<1.11.222>"}}
            ]
   end
 

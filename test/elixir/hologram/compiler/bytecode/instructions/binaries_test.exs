@@ -3,6 +3,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
   import Bitwise
   import Hologram.Test.BytecodeRunner
 
+  alias Hologram.Commons.SystemUtils
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Instructions.Binaries
@@ -11,6 +12,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
   alias Hologram.Compiler.Bytecode.Instructions.Moves
 
   @families [Moves, Calls, Collections, Binaries]
+
+  # The full Erlang/OTP version, like [29, 2], which System.otp_release/0 doesn't give.
+  @otp_version [:code.root_dir(), "releases", System.otp_release(), "OTP_VERSION"]
+               |> Path.join()
+               |> File.read!()
+               |> String.trim()
+               |> String.split(".")
+               |> Enum.map(&String.to_integer/1)
 
   defp beam_file(module, functions) do
     %BeamFile{
@@ -664,29 +673,44 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       )
     end
 
-    test "float segments", %{tmp_dir: tmp_dir} do
-      source = """
-      -module(binaries_test_float).
-      -export([f/2]).
-      f(F, N) -> <<F:16/float, F:32/float, F:64/float, F:N/float, F:32/float-little>>.
-      """
+    @float_source """
+    -module(binaries_test_float).
+    -export([f/2]).
+    f(F, N) -> <<F:16/float, F:32/float, F:64/float, F:N/float, F:32/float-little>>.
+    """
 
-      binary = compile_erlang(source)
-      assert_segment_types(binary, [:float])
+    @float_calls [
+      {:f, [1.5, 64]},
+      {:f, [-0.0, 16]},
+      {:f, [3, 32]},
+      {:f, [1.0e300, 32]},
+      {:f, [-1.0e300, 16]},
+      {:f, [1.0e-7, 64]}
+    ]
 
-      assert_runs_like_beam(
-        source,
-        [
-          {:f, [1.5, 64]},
-          {:f, [-0.0, 16]},
-          {:f, [3, 32]},
-          {:f, [1.0e300, 32]},
-          {:f, [-1.0e300, 16]},
-          {:f, [1.0e-7, 64]},
-          {:f, [630_918_205_588_208_619_497_209_109_652_036_999_327, 64]}
-        ],
-        tmp_dir
-      )
+    @float_big_integer_call {:f, [630_918_205_588_208_619_497_209_109_652_036_999_327, 64]}
+
+    if SystemUtils.otp_version() >= 29 do
+      test "float segments", %{tmp_dir: tmp_dir} do
+        assert_segment_types(compile_erlang(@float_source), [:float])
+
+        assert_runs_like_beam(@float_source, [@float_big_integer_call | @float_calls], tmp_dir)
+      end
+    else
+      # The client converts integers of 2^64 or more to floats the way Erlang/OTP 29 does, while
+      # Erlang/OTP 28 rounds at each 64-bit digit, so that call is checked against 29's result.
+      test "float segments", %{tmp_dir: tmp_dir} do
+        binary = compile_erlang(@float_source)
+        assert_segment_types(binary, [:float])
+
+        assert_runs_like_beam(@float_source, @float_calls, tmp_dir)
+
+        assert run_js(binary, [@float_big_integer_call], tmp_dir) == [
+                 {:ok,
+                  <<124, 0, 127, 128, 0, 0, 71, 253, 170, 102, 210, 199, 221, 247, 71, 253, 170,
+                    102, 210, 199, 221, 247, 0, 0, 128, 127>>}
+               ]
+      end
     end
 
     test "binary and string segments", %{tmp_dir: tmp_dir} do
@@ -900,9 +924,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       n(_) -> no.
       """
 
-      binary = compile_erlang(source)
-
-      assert_match_commands(binary, [
+      assert_match_commands(compile_erlang(source), [
         :ensure_at_least,
         :skip,
         :get_tail,
@@ -910,7 +932,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
         {:integer, []},
         {:integer, [:little]},
         {:integer, [:little, :signed]},
-        {:integer, [:native]},
         {:integer, [:signed]}
       ])
 
@@ -932,6 +953,36 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
             do: {name, [arg]}
 
       assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    @native_source """
+    -module(binaries_test_match_native).
+    -export([w/1]).
+    w(<<W:8/native, V:16/native-signed, R/bits>>) -> {W, V, R};
+    w(_) -> no.
+    """
+
+    @native_calls [
+      {:w, [<<1, 2, 3, 4>>]},
+      {:w, [<<255, 254, 253>>]},
+      {:w, [<<1, 2>>]},
+      {:w, [:a]}
+    ]
+
+    if @otp_version >= [29, 2] do
+      # Erlang/OTP 29.2 matches a native integer with bs_get_integer2, not a bs_match command.
+      test "native integer matches with bs_get_integer2", %{tmp_dir: tmp_dir} do
+        assert_keys(compile_erlang(@native_source), [{:test, :bs_get_integer2}])
+
+        assert_runs_like_beam(@native_source, @native_calls, tmp_dir)
+      end
+    else
+      test "native integer matches with a bs_match command", %{tmp_dir: tmp_dir} do
+        binary = compile_erlang(@native_source)
+        assert_match_commands(binary, [{:integer, [:native]}, {:integer, [:native, :signed]}])
+
+        assert_runs_like_beam(@native_source, @native_calls, tmp_dir)
+      end
     end
 
     test "variable-size integer matches", %{tmp_dir: tmp_dir} do
