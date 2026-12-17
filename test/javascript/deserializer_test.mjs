@@ -1142,6 +1142,127 @@ describe("Deserializer", () => {
             Interpreter.isStrictlyEqual(deserialize(serialized), expected),
           );
         });
+
+        // The deserializer's definitions outlive each test, so a test that depends on which record
+        // arrives first uses a record name found nowhere else in this file.
+        describe("definition", () => {
+          const definitionOf = Type.nativeRecordDefinitionOf;
+
+          const serializeRecord = ({
+            module = "nr",
+            name = "point",
+            isExported = true,
+            fieldNames = ["x", "y"],
+          } = {}) => {
+            const fields = fieldNames.map((fieldName, index) => [
+              `a${fieldName}`,
+              `i${index + 1}`,
+            ]);
+
+            return JSON.stringify([
+              4,
+              {
+                t: "nr",
+                m: `a${module}`,
+                n: `a${name}`,
+                e: `a${isExported}`,
+                d: fields,
+              },
+            ]);
+          };
+
+          const testSeparateDefinitions = (opts1, opts2) => {
+            const record1 = deserialize(serializeRecord(opts1));
+            const record2 = deserialize(serializeRecord(opts2));
+
+            assert.notStrictEqual(definitionOf(record1), definitionOf(record2));
+
+            for (const [record, opts] of [
+              [record1, opts1],
+              [record2, opts2],
+            ]) {
+              const fieldNames = opts.fieldNames ?? ["x", "y"];
+
+              const values = fieldNames.map((_fieldName, index) =>
+                Type.integer(index + 1),
+              );
+
+              assert.deepStrictEqual(
+                Type.nativeRecordFieldNames(record),
+                fieldNames.map((fieldName) => Type.atom(fieldName)),
+              );
+
+              assert.isTrue(
+                Interpreter.isStrictlyEqual(
+                  record,
+                  nativeRecordFixture(values, opts),
+                ),
+              );
+            }
+          };
+
+          it("shared by records of one type in one message", () => {
+            const serialized =
+              '[4,{"t":"l","d":[{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax","i1"],["ay","i2"]]},{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax","i3"],["ay","i4"]]}]}]';
+
+            const [record1, record2] = Type.listToArray(
+              deserialize(serialized),
+            );
+
+            assert.strictEqual(definitionOf(record1), definitionOf(record2));
+
+            assert.deepStrictEqual(Type.nativeRecordValues(record1), [
+              Type.integer(1),
+              Type.integer(2),
+            ]);
+
+            assert.deepStrictEqual(Type.nativeRecordValues(record2), [
+              Type.integer(3),
+              Type.integer(4),
+            ]);
+          });
+
+          it("shared by records of one type in separate messages", () => {
+            const record1 = deserialize(serializeRecord());
+            const record2 = deserialize(serializeRecord());
+
+            assert.strictEqual(definitionOf(record1), definitionOf(record2));
+          });
+
+          it("separate for a different module", () => {
+            testSeparateDefinitions({}, {module: "other_nr"});
+          });
+
+          it("separate for a different name", () => {
+            testSeparateDefinitions({}, {name: "other_point"});
+          });
+
+          it("separate for a different export flag", () => {
+            testSeparateDefinitions({}, {isExported: false});
+          });
+
+          it("separate for a different field name", () => {
+            testSeparateDefinitions({}, {fieldNames: ["x", "z"]});
+          });
+
+          it("separate for a different field order", () => {
+            testSeparateDefinitions({}, {fieldNames: ["y", "x"]});
+          });
+
+          it("separate for an extra field, shorter record first", () => {
+            testSeparateDefinitions(
+              {name: "short_first", fieldNames: ["x"]},
+              {name: "short_first", fieldNames: ["x", "y"]},
+            );
+          });
+
+          it("separate for an extra field, longer record first", () => {
+            testSeparateDefinitions(
+              {name: "long_first", fieldNames: ["x", "y"]},
+              {name: "long_first", fieldNames: ["x"]},
+            );
+          });
+        });
       });
 
       it("reference", () => {

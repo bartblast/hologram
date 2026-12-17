@@ -92,6 +92,8 @@ export default [
       "assets/js/type.mjs",
       "test/javascript/bitstring_test.mjs",
       "test/javascript/type_test.mjs",
+      // Measures the storage itself, so it reads a term's fields as they are
+      "assets/js/memory_size.mjs",
     ],
     rules: {"hologram/no-term-field-access": "error"},
   },

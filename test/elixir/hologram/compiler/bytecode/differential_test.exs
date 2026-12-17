@@ -116,6 +116,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     equal_lists = [{[1], [:a], [2.5]}, {[1, 2, 3], [:a, :b, :c], ["x", "y", "z"]}]
 
     %{
+      {:concat, 1} => Enum.map(floats(), &[[&1]]),
       {:keymap, 3} =>
         for(
           fun <- made_funs(1),
@@ -196,6 +197,55 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       {:update_with, 3} => for(fun <- made_funs(1), key <- [1, 2, 3], do: [key, fun, map]),
       {:update_with, 4} => for(fun <- made_funs(1), key <- [1, 2, 3], do: [key, fun, :init, map])
     }
+  end
+
+  # concat/1 writes a float with float_to_list/1, whose text has to match the BEAM's digit for
+  # digit: random bits, floats written with 1 to 17 digits, and integers over a power of two, some
+  # of which lie exactly halfway between two 21-digit numbers.
+
+  @floats_per_kind 100
+
+  @floats_seed 2529
+
+  defp floats do
+    rand = :rand.seed_s(:exsss, @floats_seed)
+
+    {floats, _rand} =
+      Enum.flat_map_reduce([&bits_float/1, &digits_float/1, &tie_float/1], rand, fn kind, rand ->
+        Enum.map_reduce(1..@floats_per_kind, rand, fn _index, rand -> kind.(rand) end)
+      end)
+
+    [0.0, -0.0, 5.0e-324, 1.797_693_134_862_315_7e308] ++ floats
+  end
+
+  # Any finite float: the exponent bits stay below 2047, which infinity and NaN use.
+  defp bits_float(rand) do
+    {[sign, exponent, fraction], rand} = uniform([0..1, 0..2046, 0..(2 ** 52 - 1)], rand)
+    <<float::float>> = <<sign::1, exponent::11, fraction::52>>
+
+    {float, rand}
+  end
+
+  defp digits_float(rand) do
+    {[digits, dropped_digits, exponent], rand} =
+      uniform([(10 ** 16)..(10 ** 17 - 1), 0..16, -30..30], rand)
+
+    {String.to_float("#{div(digits, 10 ** dropped_digits)}.0e#{exponent}"), rand}
+  end
+
+  defp tie_float(rand) do
+    {[integer, power], rand} = uniform([1..(2 ** 53), 1..16], rand)
+
+    {integer / 2 ** power, rand}
+  end
+
+  # A random integer from each range.
+  defp uniform(ranges, rand) do
+    Enum.map_reduce(ranges, rand, fn min..max//1, rand ->
+      {value, rand} = :rand.uniform_s(max - min + 1, rand)
+
+      {min + value - 1, rand}
+    end)
   end
 
   # The specs can't build valid trees and sets, so these are built on the BEAM. Their keys are
