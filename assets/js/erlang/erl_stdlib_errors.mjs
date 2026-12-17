@@ -37,6 +37,7 @@ const Erlang_Erl_Stdlib_Errors = {
       bad_binary_pattern: "not a valid pattern",
       bad_char_data: "not valid character data (an iodata term)",
       bad_encoding: "not a valid encoding",
+      bad_endianness: "must be 'big' or 'little'",
       bad_iterator: "not a valid iterator",
       bad_options: "invalid options",
       bad_replacement: "not a valid replacement",
@@ -68,15 +69,15 @@ const Erlang_Erl_Stdlib_Errors = {
   // atom from the frame's error_info map (:none when absent) - only the
   // replace/4 clause consults it. The matches clauses delegate to the match
   // clauses, like OTP's do. Clauses for functions with no client port
-  // (bin_to_list, decode_hex, decode_unsigned, encode_hex, encode_unsigned,
-  // join, list_to_bin, longest_common_prefix, longest_common_suffix, unhex)
-  // are omitted, and so is the part/3 clause - like any unknown function, they
-  // fall through to the function clause error, which on the server only
-  // unknown functions reach. The part/2 clause inlines the part/3 diagnosis
-  // OTP's delegates to.
+  // (bin_to_list, decode_hex, encode_hex, encode_unsigned, join, list_to_bin,
+  // longest_common_prefix, longest_common_suffix, unhex) are omitted, and so is
+  // the part/3 clause - like any unknown function, they fall through to the
+  // function clause error, which on the server only unknown functions reach.
+  // The part/2 clause inlines the part/3 diagnosis OTP's delegates to.
   // Start _format_binary_error/3
   "_format_binary_error/3": (fun, argsOrArity, cause) => {
     const mustBeBinary = Erlang_Erl_Stdlib_Errors["_must_be_binary/1"];
+    const mustBeEndianness = Erlang_Erl_Stdlib_Errors["_must_be_endianness/1"];
     const mustBePattern = Erlang_Erl_Stdlib_Errors["_must_be_pattern/1"];
     const mustBePosition = Erlang_Erl_Stdlib_Errors["_must_be_position/1"];
 
@@ -156,6 +157,16 @@ const Erlang_Erl_Stdlib_Errors = {
 
         if (args?.length === 2) {
           return [mustBeBinary(args[0]), mustBeNonNegInteger(args[1])];
+        }
+        break;
+
+      case "decode_unsigned":
+        if (args?.length === 1) {
+          return [mustBeBinary(args[0])];
+        }
+
+        if (args?.length === 2) {
+          return [mustBeBinary(args[0]), mustBeEndianness(args[1])];
         }
         break;
 
@@ -285,7 +296,7 @@ const Erlang_Erl_Stdlib_Errors = {
     );
   },
   // End _format_binary_error/3
-  // Deps: [:erl_stdlib_errors._must_be_binary/1, :erl_stdlib_errors._must_be_binary_replacement/1, :erl_stdlib_errors._must_be_non_neg_integer/1, :erl_stdlib_errors._must_be_pattern/1, :erl_stdlib_errors._must_be_position/1]
+  // Deps: [:erl_stdlib_errors._must_be_binary/1, :erl_stdlib_errors._must_be_binary_replacement/1, :erl_stdlib_errors._must_be_endianness/1, :erl_stdlib_errors._must_be_non_neg_integer/1, :erl_stdlib_errors._must_be_pattern/1, :erl_stdlib_errors._must_be_position/1]
 
   // Mirrors OTP's private format_error_map/3, which the three OTP error
   // modules define identically - the client keeps the one implementation in
@@ -795,6 +806,15 @@ const Erlang_Erl_Stdlib_Errors = {
       : "bad_replacement";
   },
   // End _must_be_binary_replacement/1
+  // Deps: []
+
+  // Mirrors OTP's private must_be_endianness/1.
+  // Start _must_be_endianness/1
+  "_must_be_endianness/1": (term) =>
+    Type.isAtom(term) && ["big", "little"].includes(Type.atomToString(term))
+      ? ""
+      : "bad_endianness",
+  // End _must_be_endianness/1
   // Deps: []
 
   // Mirrors OTP's private must_be_fun/2.

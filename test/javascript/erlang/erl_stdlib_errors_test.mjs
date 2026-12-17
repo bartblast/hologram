@@ -271,6 +271,72 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("binary decode_unsigned/1: not a binary", () => {
+      const stacktrace = binaryStacktrace(
+        "decode_unsigned",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("binary decode_unsigned/2: bad endianness", () => {
+      const stacktrace = binaryStacktrace(
+        "decode_unsigned",
+        Type.list([Type.bitstring("abc"), Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("must be 'big' or 'little'")],
+        ]),
+      );
+    });
+
+    it("binary decode_unsigned/2: bad subject and endianness", () => {
+      const stacktrace = binaryStacktrace(
+        "decode_unsigned",
+        Type.list([Type.atom("x"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a binary")],
+          [Type.integer(2), Type.bitstring("must be 'big' or 'little'")],
+        ]),
+      );
+    });
+
+    it("binary decode_unsigned/2: bitstring subject", () => {
+      const stacktrace = binaryStacktrace(
+        "decode_unsigned",
+        Type.list([Type.bitstring([0, 0, 1]), Type.atom("little")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("is a bitstring (expected a binary)"),
+          ],
+        ]),
+      );
+    });
+
     it("binary first: empty binary", () => {
       const stacktrace = binaryStacktrace(
         "first",

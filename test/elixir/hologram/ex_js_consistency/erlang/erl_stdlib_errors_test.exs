@@ -84,6 +84,37 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "binary decode_unsigned/1: not a binary" do
+      stacktrace = [{:binary, :decode_unsigned, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "binary decode_unsigned/2: bad endianness" do
+      stacktrace = [{:binary, :decode_unsigned, ["abc", :x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "must be 'big' or 'little'"
+             }
+    end
+
+    test "binary decode_unsigned/2: bad subject and endianness" do
+      stacktrace = [{:binary, :decode_unsigned, [:x, 1], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a binary",
+               2 => "must be 'big' or 'little'"
+             }
+    end
+
+    test "binary decode_unsigned/2: bitstring subject" do
+      stacktrace = [{:binary, :decode_unsigned, [<<1::3>>, :little], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "is a bitstring (expected a binary)"
+             }
+    end
+
     test "binary first: empty binary" do
       stacktrace = [{:binary, :first, [""], @error_info}]
 

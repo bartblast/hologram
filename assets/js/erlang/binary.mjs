@@ -445,6 +445,40 @@ const Erlang_Binary = {
   // End copy/2
   // Deps: []
 
+  // Start decode_unsigned/1
+  "decode_unsigned/1": (subject) => {
+    if (!Type.isBinary(subject)) {
+      Interpreter.raiseBifError("badarg", "binary", "decode_unsigned", [
+        subject,
+      ]);
+    }
+
+    return Erlang_Binary["decode_unsigned/2"](subject, Type.atom("big"));
+  },
+  // End decode_unsigned/1
+  // Deps: [:binary.decode_unsigned/2]
+
+  // Start decode_unsigned/2
+  "decode_unsigned/2": (subject, endianness) => {
+    const endiannessText = Type.isAtom(endianness)
+      ? Type.atomToString(endianness)
+      : null;
+
+    if (
+      !Type.isBinary(subject) ||
+      (endiannessText !== "big" && endiannessText !== "little")
+    ) {
+      Interpreter.raiseBifError("badarg", "binary", "decode_unsigned", [
+        subject,
+        endianness,
+      ]);
+    }
+
+    return Bitstring.toInteger(subject, "unsigned", endiannessText);
+  },
+  // End decode_unsigned/2
+  // Deps: []
+
   // Start first/1
   "first/1": (subject) => {
     if (!Type.isBinary(subject) || Bitstring.isEmpty(subject)) {
