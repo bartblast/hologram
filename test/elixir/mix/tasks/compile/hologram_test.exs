@@ -4933,6 +4933,28 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert_data_layer_pages_match_cold(opts)
     end
 
+    test "a module a page calls, compiled for the first time, is in the page's bundle", %{
+      opts: opts
+    } do
+      Code.ensure_loaded!(Module4)
+      beam_path = :code.which(Module4)
+      bytecode = File.read!(beam_path)
+
+      # No compile kept has ever built the module.
+      start_cold(opts)
+      remove_beam(Module4)
+      run(opts)
+      refute Map.has_key?(cache_state().module_infos, Module4)
+
+      File.write!(beam_path, bytecode)
+      report_compiled(Module4)
+
+      assert count_built_bundles(fn -> run(opts) end) == 1
+      added_js = page_bundle_js(Module3)
+      assert_data_layer_pages_match_cold(opts)
+      assert page_bundle_js(Module3) == added_js
+    end
+
     test "an implementation for a built-in type, removed and restored, is in the bundle of a page calling its protocol again",
          %{opts: opts} do
       # The test env consolidates protocols, but a compile without the beam of an implementation
@@ -4948,7 +4970,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       put_beam_back.()
 
       refute removed_js == first_js
-      run(opts)
+      assert count_built_bundles(fn -> run(opts) end) == 1
       assert page_bundle_js(Module15) == first_js
     end
 
@@ -4964,7 +4986,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(Keyword.put(opts, :bundles_built, record_built))
 
       assert Map.has_key?(cache_state().module_infos, impl)
-      refute Module15 in List.flatten(recorded_built.())
+
+      built_pages =
+        recorded_built.()
+        |> List.flatten()
+        |> Enum.reject(&(&1 in [:runtime, :data_model, :chunks]))
+
+      assert built_pages == []
     end
 
     test "a run with no changes rebuilds no page", %{opts: opts} do
