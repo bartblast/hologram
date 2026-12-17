@@ -4,6 +4,7 @@ defmodule HologramFeatureTests.Events.ChangeTest do
   alias HologramFeatureTests.Events.Change.Page1
   alias HologramFeatureTests.Events.Change.Page2
   alias HologramFeatureTests.Events.Change.Page3
+  alias HologramFeatureTests.Events.Change.Page4
 
   feature "text input", %{session: session} do
     session
@@ -144,5 +145,26 @@ defmodule HologramFeatureTests.Events.ChangeTest do
       css("#result"),
       ~s'{:form, %{event: %{"elements" => true, "localName" => "my_text"}}}'
     )
+  end
+
+  # Chrome on Windows can send two input events for one emoji picked from the emoji picker,
+  # the first one with only half of the emoji's surrogate pair in the input.
+  feature "text input that gets an emoji in two halves", %{session: session} do
+    session
+    |> visit(Page4)
+    |> assert_text(css("#byte_size"), "0")
+    |> execute_script("""
+      const input = document.querySelector("#text_input_elem");
+      input.value = "\\uD83D";
+      input.dispatchEvent(new Event("input", {bubbles: true}));
+    """)
+    |> assert_text(css("#byte_size"), "3")
+    |> execute_script("""
+      const input = document.querySelector("#text_input_elem");
+      input.value += "\\uDE00";
+      input.dispatchEvent(new Event("input", {bubbles: true}));
+    """)
+    |> assert_text(css("#byte_size"), "4")
+    |> assert_input_value("#text_input_elem", "😀")
   end
 end
