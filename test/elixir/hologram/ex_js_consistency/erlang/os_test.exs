@@ -75,6 +75,25 @@ defmodule Hologram.ExJsConsistency.Erlang.OsTest do
     end
   end
 
+  describe "getpid/0" do
+    test "returns the OS pid as a charlist of digits" do
+      result = :os.getpid()
+
+      assert result != []
+      assert Enum.all?(result, &(&1 in ?0..?9))
+    end
+  end
+
+  describe "perf_counter/0" do
+    test "returns an integer that doesn't go back" do
+      first = :os.perf_counter()
+      second = :os.perf_counter()
+
+      assert is_integer(first)
+      assert second >= first
+    end
+  end
+
   describe "putenv/2" do
     test "returns true" do
       assert :os.putenv(env_name(), ~c"value") == true
@@ -128,6 +147,46 @@ defmodule Hologram.ExJsConsistency.Erlang.OsTest do
 
       assert frame_of(fn -> :os.putenv(name, value) end) ==
                {:os, :putenv, [:a, :b], [error_info: %{module: :erl_kernel_errors}]}
+    end
+  end
+
+  # The JS test file also has a client-only test: a valid signal raises ArgumentError on the client,
+  # which answers like a BEAM without signals, while the BEAM on macOS and Linux returns :ok.
+  describe "set_signal/2" do
+    test "raises ArgumentError when the signal is an unknown atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid signal name"),
+                   {:os, :set_signal, [:bad, :ignore]}
+    end
+
+    test "raises ArgumentError when the signal is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:os, :set_signal, [1, :ignore]}
+    end
+
+    test "raises ArgumentError when the option is invalid" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid signal handling option"),
+                   {:os, :set_signal, [:sigterm, :bad]}
+    end
+
+    test "raises ArgumentError when both the signal and the option are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not an atom"},
+                     {2, "invalid signal handling option"}
+                   ]),
+                   {:os, :set_signal, [1, 2]}
+    end
+
+    test "error frame carries badopt cause when the option is invalid" do
+      signal = wrap_term(:sigterm)
+      option = wrap_term(:bad)
+
+      assert frame_of(fn -> :os.set_signal(signal, option) end) ==
+               {:os, :set_signal, [:sigterm, :bad],
+                [error_info: %{module: :erl_kernel_errors, cause: :badopt}]}
     end
   end
 
@@ -197,6 +256,22 @@ defmodule Hologram.ExJsConsistency.Erlang.OsTest do
 
       assert top_frame ==
                {:os, :system_time, [:invalid], [error_info: %{module: :erl_kernel_errors}]}
+    end
+  end
+
+  describe "timestamp/0" do
+    test "returns the OS system time as {MegaSecs, Secs, MicroSecs}" do
+      before = :os.system_time(:microsecond)
+      {mega_secs, secs, micro_secs} = :os.timestamp()
+      after_micro = :os.system_time(:microsecond)
+
+      assert secs in 0..999_999
+      assert micro_secs in 0..999_999
+
+      micro = mega_secs * 1_000_000_000_000 + secs * 1_000_000 + micro_secs
+
+      assert micro >= before
+      assert micro <= after_micro
     end
   end
 

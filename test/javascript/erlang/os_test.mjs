@@ -8,6 +8,7 @@ import {
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
+import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Os from "../../../assets/js/erlang/os.mjs";
 import OsEnv from "../../../assets/js/erts/os_env.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -117,6 +118,28 @@ describe("Erlang_Os", () => {
     });
   });
 
+  describe("getpid/0", () => {
+    const getpid = Erlang_Os["getpid/0"];
+
+    it("returns the OS pid as a charlist of digits", () => {
+      assert.deepStrictEqual(getpid(), Type.charlist("0"));
+    });
+  });
+
+  describe("perf_counter/0", () => {
+    const perfCounter = Erlang_Os["perf_counter/0"];
+
+    it("returns the performance counter in nanoseconds", () => {
+      const before = Type.integerToBigInt(Erlang["monotonic_time/0"]());
+      const result = perfCounter();
+      const after = Type.integerToBigInt(Erlang["monotonic_time/0"]());
+
+      assert.isTrue(Type.isInteger(result));
+      assert.isAtLeast(Type.integerToBigInt(result), before);
+      assert.isAtMost(Type.integerToBigInt(result), after);
+    });
+  });
+
   describe("putenv/2", () => {
     const getenv = Erlang_Os["getenv/1"];
     const putenv = Erlang_Os["putenv/2"];
@@ -189,6 +212,75 @@ describe("Erlang_Os", () => {
 
       assert.deepStrictEqual(error.stacktrace, [
         envFrame("putenv", [name, value]),
+      ]);
+    });
+  });
+
+  describe("set_signal/2", () => {
+    const setSignal = Erlang_Os["set_signal/2"];
+
+    // Client-only, with no Elixir consistency twin - the BEAM on macOS and Linux handles signals
+    // and returns :ok, while the client answers like a BEAM without signals.
+    it("raises ArgumentError for a valid signal", () => {
+      assertBoxedError(
+        () => setSignal(Type.atom("sigterm"), Type.atom("ignore")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid signal name"),
+      );
+    });
+
+    it("raises ArgumentError when the signal is an unknown atom", () => {
+      assertBoxedError(
+        () => setSignal(Type.atom("bad"), Type.atom("ignore")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid signal name"),
+      );
+    });
+
+    it("raises ArgumentError when the signal is not an atom", () => {
+      assertBoxedError(
+        () => setSignal(Type.integer(1), Type.atom("ignore")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError when the option is invalid", () => {
+      assertBoxedError(
+        () => setSignal(Type.atom("sigterm"), Type.atom("bad")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid signal handling option"),
+      );
+    });
+
+    it("raises ArgumentError when both the signal and the option are invalid", () => {
+      assertBoxedError(
+        () => setSignal(Type.integer(1), Type.integer(2)),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not an atom"],
+          [2, "invalid signal handling option"],
+        ]),
+      );
+    });
+
+    it("error frame carries badopt cause when the option is invalid", () => {
+      const signal = Type.atom("sigterm");
+      const option = Type.atom("bad");
+      const error = catchError(() => setSignal(signal, option));
+
+      assert.deepStrictEqual(error.stacktrace, [
+        {
+          module: "os",
+          function: "set_signal",
+          arityOrArgs: Type.list([signal, option]),
+          file: null,
+          line: null,
+          errorInfo: Type.map([
+            [Type.atom("module"), Type.atom("erl_kernel_errors")],
+            [Type.atom("cause"), Type.atom("badopt")],
+          ]),
+        },
       ]);
     });
   });
@@ -286,6 +378,37 @@ describe("Erlang_Os", () => {
           ]),
         },
       ]);
+    });
+  });
+
+  describe("timestamp/0", () => {
+    const timestamp = Erlang_Os["timestamp/0"];
+
+    it("returns the OS system time as {MegaSecs, Secs, MicroSecs}", () => {
+      const before = Type.integerToBigInt(
+        Erlang_Os["system_time/1"](Type.atom("microsecond")),
+      );
+
+      const result = timestamp();
+
+      const after = Type.integerToBigInt(
+        Erlang_Os["system_time/1"](Type.atom("microsecond")),
+      );
+
+      const [megaSecs, secs, microSecs] = Type.tupleToArray(result).map(
+        (part) => Type.integerToBigInt(part),
+      );
+
+      assert.isAtLeast(secs, 0n);
+      assert.isBelow(secs, 1_000_000n);
+      assert.isAtLeast(microSecs, 0n);
+      assert.isBelow(microSecs, 1_000_000n);
+
+      const micro =
+        megaSecs * 1_000_000_000_000n + secs * 1_000_000n + microSecs;
+
+      assert.isAtLeast(micro, before);
+      assert.isAtMost(micro, after);
     });
   });
 
