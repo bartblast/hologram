@@ -13520,4 +13520,32 @@ describe("Bitstring", () => {
       });
     });
   });
+
+  describe("wellFormedText()", () => {
+    it("returns the text of a bitstring created from text", () => {
+      assert.equal(Bitstring.wellFormedText(Type.bitstring("aé")), "aé");
+    });
+
+    it("decodes a bitstring created from bytes and keeps its text", () => {
+      const bitstring = Bitstring.fromBytes([0x61, 0xc3, 0xa9]);
+
+      assert.equal(Bitstring.wellFormedText(bitstring), "aé");
+      assert.equal(Bitstring.cachedText(bitstring), "aé");
+    });
+
+    it("returns null for invalid UTF-8", () => {
+      assert.isNull(Bitstring.wellFormedText(Bitstring.fromBytes([0xff])));
+    });
+
+    it("replaces a lone surrogate with U+FFFD and keeps the new text", () => {
+      const bitstring = Type.bitstring("a\ud800");
+
+      assert.equal(Bitstring.wellFormedText(bitstring), "a\ufffd");
+      assert.equal(Bitstring.cachedText(bitstring), "a\ufffd");
+    });
+
+    it("returns null for a bitstring with leftover bits", () => {
+      assert.isNull(Bitstring.wellFormedText(Type.bitstring([1, 0, 1])));
+    });
+  });
 });

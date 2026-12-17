@@ -57,7 +57,7 @@ const WRITABLE_BUFFER_ENDS = new WeakMap();
 // every page. The one exception is the parts :binary.split/3 cuts, which are decoded right away.
 //
 // The text is set by fromText(), fromSegmentWithStringValue() and fromSegmentWithIntegerValue(),
-// with bytes null, and by maybeSetTextFromBytes() and #serializableText(), which decode toBytes().
+// with bytes null, and by maybeSetTextFromBytes() and wellFormedText(), which decode toBytes().
 // So a bitstring whose text is a string has bitOffset 0 and null or aligned bytes.
 export default class Bitstring {
   // Lazy for the same reason ERTS.INIT_PID is: bitstring and erts import one another, so reading
@@ -426,7 +426,7 @@ export default class Bitstring {
   // a comma or a parenthesis can't run into the next item of a list or tuple key and make two
   // different keys equal. A bitstring that isn't text keys by its hex form, which holds neither.
   static encodeMapKey(bitstring) {
-    const text = $.#serializableText(bitstring);
+    const text = $.wellFormedText(bitstring);
 
     return text === null
       ? $.#serializeAsHex(bitstring)
@@ -1296,7 +1296,7 @@ export default class Bitstring {
 
   // A bitstring that is a valid string travels as the string itself, any other one as hex.
   static serialize(bitstring) {
-    const text = $.#serializableText(bitstring);
+    const text = $.wellFormedText(bitstring);
 
     return text === null ? $.#serializeAsHex(bitstring) : `s${text}`;
   }
@@ -1574,6 +1574,24 @@ export default class Bitstring {
     }
 
     return true;
+  }
+
+  // The text a bitstring's bytes hold, or null when they aren't valid UTF-8 or aren't whole bytes.
+  //
+  // A string holding a lone surrogate, half of a pair, is not valid text in any encoding: JSON
+  // escapes it and the server refuses it. Its bytes are valid, since the encoder writes U+FFFD for
+  // the surrogate, so the text is taken from the bytes again, which also makes the bitstring equal
+  // to one built from those bytes.
+  static wellFormedText(bitstring) {
+    if (!$.isText(bitstring)) {
+      return null;
+    }
+
+    if (!bitstring.text.isWellFormed()) {
+      bitstring.text = $.#decoder.decode($.toBytes(bitstring));
+    }
+
+    return bitstring.text;
   }
 
   static #calculateSegmentValueBitCount(value) {
@@ -2633,24 +2651,6 @@ export default class Bitstring {
     }
 
     return floor;
-  }
-
-  // The text a bitstring is written as, or null when it is written as hex.
-  //
-  // A string holding a lone surrogate, half of a pair, is not valid text in any encoding: JSON
-  // escapes it and the server refuses it. Its bytes are valid, since the encoder writes U+FFFD for
-  // the surrogate, so the text is taken from the bytes again, which also makes the bitstring equal
-  // to one built from those bytes.
-  static #serializableText(bitstring) {
-    if (!$.isText(bitstring)) {
-      return null;
-    }
-
-    if (!bitstring.text.isWellFormed()) {
-      bitstring.text = $.#decoder.decode($.toBytes(bitstring));
-    }
-
-    return bitstring.text;
   }
 
   static #serializeAsHex(bitstring) {

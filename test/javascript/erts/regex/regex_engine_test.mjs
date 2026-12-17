@@ -1,8 +1,9 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert, defineRuntimeGlobals, sinon} from "../../support/helpers.mjs";
 
 import Bitstring from "../../../../assets/js/bitstring.mjs";
+import ERTS from "../../../../assets/js/erts.mjs";
 import RegexEngine from "../../../../assets/js/erts/regex/regex_engine.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
@@ -11,10 +12,33 @@ defineRuntimeGlobals();
 const match = (source, subject, opts = {}, runOpts = {}) =>
   RegexEngine.match(RegexEngine.compile(source, opts), subject, runOpts);
 
+// Runs the function and returns how many times it called the UTF-8 decoder.
+const countDecodeCalls = (fun) => {
+  const decodeSpy = sinon.spy(ERTS.utf8Decoder, "decode");
+
+  try {
+    fun();
+    return decodeSpy.callCount;
+  } finally {
+    decodeSpy.restore();
+  }
+};
+
 describe("RegexEngine", () => {
   describe("charDataToText()", () => {
     it("converts a binary, decoding UTF-8", () => {
       assert.equal(RegexEngine.charDataToText(Type.bitstring("aé")), "aé");
+    });
+
+    it("keeps the decoded text on the binary", () => {
+      const binary = Bitstring.fromBytes([0x61, 0xc3, 0xa9]);
+      RegexEngine.charDataToText(binary);
+
+      assert.equal(Bitstring.cachedText(binary), "aé");
+    });
+
+    it("returns null on a non-binary bitstring", () => {
+      assert.isNull(RegexEngine.charDataToText(Type.bitstring([1, 0, 1])));
     });
 
     it("converts a nested list with an improper binary tail", () => {
@@ -106,13 +130,13 @@ describe("RegexEngine", () => {
     });
   });
 
-  describe("compileBytes()", () => {
+  describe("compileBinary()", () => {
     // (*UTF)é: ASCII verb bytes followed by the 2-byte UTF-8 encoding of é
     const utfVerbBytes = [0x28, 0x2a, 0x55, 0x54, 0x46, 0x29];
 
     it("expands bytes as latin-1 without the unicode option", () => {
-      const compiled = RegexEngine.compileBytes(
-        new Uint8Array([0x61, 0xe9]),
+      const compiled = RegexEngine.compileBinary(
+        Bitstring.fromBytes([0x61, 0xe9]),
         {},
       );
 
@@ -121,17 +145,20 @@ describe("RegexEngine", () => {
     });
 
     it("decodes bytes as UTF-8 with the unicode option", () => {
-      const compiled = RegexEngine.compileBytes(new Uint8Array([0xc3, 0xa9]), {
-        unicode: true,
-      });
+      const compiled = RegexEngine.compileBinary(
+        Bitstring.fromBytes([0xc3, 0xa9]),
+        {
+          unicode: true,
+        },
+      );
 
       assert.equal(compiled.source, "é");
       assert.isTrue(compiled.opts.unicode);
     });
 
     it("switches to UTF-8 with a UTF start option verb", () => {
-      const compiled = RegexEngine.compileBytes(
-        new Uint8Array([...utfVerbBytes, 0xc3, 0xa9]),
+      const compiled = RegexEngine.compileBinary(
+        Bitstring.fromBytes([...utfVerbBytes, 0xc3, 0xa9]),
         {},
       );
 
@@ -140,8 +167,8 @@ describe("RegexEngine", () => {
     });
 
     it("keeps latin-1 with a UTF start option verb when UTF is disabled", () => {
-      const result = RegexEngine.compileBytes(
-        new Uint8Array([...utfVerbBytes, 0x61]),
+      const result = RegexEngine.compileBinary(
+        Bitstring.fromBytes([...utfVerbBytes, 0x61]),
         {never_utf: true},
       );
 
@@ -154,9 +181,12 @@ describe("RegexEngine", () => {
     });
 
     it("returns a UTF-8 error with byte position in unicode mode", () => {
-      const result = RegexEngine.compileBytes(new Uint8Array([0x61, 0xff]), {
-        unicode: true,
-      });
+      const result = RegexEngine.compileBinary(
+        Bitstring.fromBytes([0x61, 0xff]),
+        {
+          unicode: true,
+        },
+      );
 
       assert.deepEqual(result, {
         error: {
@@ -167,8 +197,8 @@ describe("RegexEngine", () => {
     });
 
     it("returns a UTF-8 error from the UTF start option verb switch", () => {
-      const result = RegexEngine.compileBytes(
-        new Uint8Array([...utfVerbBytes, 0xff]),
+      const result = RegexEngine.compileBinary(
+        Bitstring.fromBytes([...utfVerbBytes, 0xff]),
         {},
       );
 
@@ -181,8 +211,8 @@ describe("RegexEngine", () => {
     });
 
     it("converts parse error positions to byte offsets in unicode mode", () => {
-      const result = RegexEngine.compileBytes(
-        new Uint8Array([0xc3, 0xa9, 0x28]),
+      const result = RegexEngine.compileBinary(
+        Bitstring.fromBytes([0xc3, 0xa9, 0x28]),
         {unicode: true},
       );
 
@@ -192,11 +222,36 @@ describe("RegexEngine", () => {
     });
 
     it("keeps parse error positions as byte offsets in latin-1 mode", () => {
-      const result = RegexEngine.compileBytes(new Uint8Array([0xe9, 0x28]), {});
+      const result = RegexEngine.compileBinary(
+        Bitstring.fromBytes([0xe9, 0x28]),
+        {},
+      );
 
       assert.deepEqual(result, {
         error: {message: "missing closing parenthesis", position: 2},
       });
+    });
+
+    it("doesn't decode a pattern that holds its text in unicode mode", () => {
+      const pattern = Type.bitstring("é+");
+
+      const callCount = countDecodeCalls(() => {
+        const compiled = RegexEngine.compileBinary(pattern, {unicode: true});
+        assert.equal(compiled.source, "é+");
+      });
+
+      assert.equal(callCount, 0);
+    });
+
+    it("doesn't decode an ASCII pattern that holds its text in byte mode", () => {
+      const pattern = Type.bitstring("a+");
+
+      const callCount = countDecodeCalls(() => {
+        const compiled = RegexEngine.compileBinary(pattern, {});
+        assert.equal(compiled.source, "a+");
+      });
+
+      assert.equal(callCount, 0);
     });
   });
 
@@ -1089,81 +1144,148 @@ describe("RegexEngine", () => {
     });
   });
 
-  describe("subjectTextFromBinary()", () => {
+  describe("textFromBinary()", () => {
     it("maps every byte to one JS char in byte mode", () => {
       const binary = Bitstring.fromBytes([0x61, 0xe9, 0xff]);
 
-      assert.equal(RegexEngine.subjectTextFromBinary(binary, false), "aéÿ");
+      assert.equal(RegexEngine.textFromBinary(binary, false), "aéÿ");
     });
 
     it("maps the UTF-8 bytes of a text binary in byte mode", () => {
       assert.equal(
-        RegexEngine.subjectTextFromBinary(Type.bitstring("é"), false),
+        RegexEngine.textFromBinary(Type.bitstring("é"), false),
         "\u00c3\u00a9",
       );
     });
 
     it("decodes UTF-8 in unicode mode", () => {
       assert.equal(
-        RegexEngine.subjectTextFromBinary(Type.bitstring("aé"), true),
+        RegexEngine.textFromBinary(Type.bitstring("aé"), true),
         "aé",
       );
     });
 
     it("returns null for a non-UTF-8 binary in unicode mode", () => {
       assert.isNull(
-        RegexEngine.subjectTextFromBinary(Bitstring.fromBytes([0xff]), true),
+        RegexEngine.textFromBinary(Bitstring.fromBytes([0xff]), true),
       );
     });
 
     it("returns the same text again for a 64-byte binary in byte mode", () => {
       const binary = Bitstring.fromBytes(new Array(64).fill(0xe9));
 
-      assert.equal(
-        RegexEngine.subjectTextFromBinary(binary, false),
-        "é".repeat(64),
-      );
+      assert.equal(RegexEngine.textFromBinary(binary, false), "é".repeat(64));
 
-      assert.equal(
-        RegexEngine.subjectTextFromBinary(binary, false),
-        "é".repeat(64),
-      );
+      assert.equal(RegexEngine.textFromBinary(binary, false), "é".repeat(64));
     });
 
     it("returns the same text again for a 64-byte binary in unicode mode", () => {
       const binary = Type.bitstring("é".repeat(32));
 
-      assert.equal(
-        RegexEngine.subjectTextFromBinary(binary, true),
-        "é".repeat(32),
-      );
+      assert.equal(RegexEngine.textFromBinary(binary, true), "é".repeat(32));
 
-      assert.equal(
-        RegexEngine.subjectTextFromBinary(binary, true),
-        "é".repeat(32),
-      );
+      assert.equal(RegexEngine.textFromBinary(binary, true), "é".repeat(32));
     });
 
     it("returns null again for a 64-byte non-UTF-8 binary in unicode mode", () => {
       const binary = Bitstring.fromBytes(new Array(64).fill(0xff));
 
-      assert.isNull(RegexEngine.subjectTextFromBinary(binary, true));
-      assert.isNull(RegexEngine.subjectTextFromBinary(binary, true));
+      assert.isNull(RegexEngine.textFromBinary(binary, true));
+      assert.isNull(RegexEngine.textFromBinary(binary, true));
     });
 
     it("returns each mode's text for the same 64-byte binary", () => {
       const binary = Type.bitstring("é".repeat(32));
 
-      assert.equal(
-        RegexEngine.subjectTextFromBinary(binary, true),
-        "é".repeat(32),
-      );
+      assert.equal(RegexEngine.textFromBinary(binary, true), "é".repeat(32));
 
       assert.equal(
-        RegexEngine.subjectTextFromBinary(binary, false),
+        RegexEngine.textFromBinary(binary, false),
         "\u00c3\u00a9".repeat(32),
       );
     });
+
+    it("returns empty text for an empty binary in both modes", () => {
+      assert.equal(RegexEngine.textFromBinary(Type.bitstring(""), false), "");
+      assert.equal(RegexEngine.textFromBinary(Type.bitstring(""), true), "");
+
+      assert.equal(
+        RegexEngine.textFromBinary(Bitstring.fromBytes([]), false),
+        "",
+      );
+
+      assert.equal(
+        RegexEngine.textFromBinary(Bitstring.fromBytes([]), true),
+        "",
+      );
+    });
+
+    it("takes a lone surrogate as U+FFFD in both modes", () => {
+      assert.equal(
+        RegexEngine.textFromBinary(Type.bitstring("a\ud800"), false),
+        "a\u00ef\u00bf\u00bd",
+      );
+
+      assert.equal(
+        RegexEngine.textFromBinary(Type.bitstring("a\ud800"), true),
+        "a\ufffd",
+      );
+    });
+
+    // Sizes below and above the one from which texts are cached
+    for (const charCount of [3, 100]) {
+      describe(`with ${charCount} characters`, () => {
+        const asciiText = "a".repeat(charCount);
+        const nonAsciiText = "é".repeat(charCount);
+
+        const fromText = (text) =>
+          Bitstring.fromBytes(new TextEncoder().encode(text));
+
+        it("keeps the decoded text on an ASCII binary in both modes", () => {
+          for (const unicode of [false, true]) {
+            const binary = fromText(asciiText);
+
+            assert.equal(
+              RegexEngine.textFromBinary(binary, unicode),
+              asciiText,
+            );
+
+            assert.equal(Bitstring.cachedText(binary), asciiText);
+          }
+        });
+
+        it("keeps the decoded text on a non-ASCII binary in unicode mode", () => {
+          const binary = fromText(nonAsciiText);
+
+          assert.equal(RegexEngine.textFromBinary(binary, true), nonAsciiText);
+          assert.equal(Bitstring.cachedText(binary), nonAsciiText);
+        });
+
+        it("doesn't set the text of a non-ASCII binary in byte mode", () => {
+          const binary = fromText(nonAsciiText);
+
+          assert.equal(
+            RegexEngine.textFromBinary(binary, false),
+            "\u00c3\u00a9".repeat(charCount),
+          );
+
+          assert.isNull(Bitstring.cachedText(binary));
+        });
+
+        it("doesn't decode a binary that holds its text", () => {
+          const asciiBinary = Type.bitstring(asciiText);
+          const nonAsciiBinary = Type.bitstring(nonAsciiText);
+
+          const callCount = countDecodeCalls(() => {
+            RegexEngine.textFromBinary(asciiBinary, false);
+            RegexEngine.textFromBinary(asciiBinary, true);
+            RegexEngine.textFromBinary(nonAsciiBinary, true);
+          });
+
+          assert.equal(callCount, 0);
+        });
+      });
+    }
   });
 
   describe("textFromLatin1Bytes()", () => {
