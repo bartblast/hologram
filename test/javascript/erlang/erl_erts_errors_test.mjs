@@ -33,6 +33,17 @@ function erlangStacktrace(functionName, argsOrArity) {
   ]);
 }
 
+function persistentTermStacktrace(functionName, args) {
+  return Type.list([
+    Type.tuple([
+      Type.atom("persistent_term"),
+      Type.atom(functionName),
+      args,
+      errorInfo,
+    ]),
+  ]);
+}
+
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/erl_erts_errors_test.exs
 // Always update both together.
@@ -1864,6 +1875,56 @@ describe("Erlang_Erl_Erts_Errors", () => {
         result,
         Type.map([[Type.integer(1), Type.bitstring("invalid modifier")]]),
       );
+    });
+
+    it("persistent_term get: missing key", () => {
+      const stacktrace = persistentTermStacktrace(
+        "get",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("no persistent term stored with this key"),
+          ],
+        ]),
+      );
+    });
+
+    it("persistent_term get: missing key with a system_limit reason", () => {
+      const stacktrace = persistentTermStacktrace(
+        "get",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("system_limit"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("no persistent term stored with this key"),
+          ],
+        ]),
+      );
+    });
+
+    // Client-only, with no Elixir consistency twin - OTP raises a FunctionClauseError here.
+    it("persistent_term put_new: no formatter clause", () => {
+      const stacktrace = persistentTermStacktrace(
+        "put_new",
+        Type.list([Type.atom("a"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
     });
 
     it("raises FunctionClauseError when the stacktrace is empty", () => {

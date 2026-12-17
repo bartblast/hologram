@@ -815,6 +815,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid modifier"}
     end
 
+    test "persistent_term get: missing key" do
+      stacktrace = [{:persistent_term, :get, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "no persistent term stored with this key"
+             }
+    end
+
+    test "persistent_term get: missing key with a system_limit reason" do
+      stacktrace = [{:persistent_term, :get, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:system_limit, stacktrace) == %{
+               1 => "no persistent term stored with this key"
+             }
+    end
+
     test "raises FunctionClauseError when the stacktrace is empty" do
       expected_msg =
         build_function_clause_error_msg(":erl_erts_errors.format_error/2", [:badarg, []])

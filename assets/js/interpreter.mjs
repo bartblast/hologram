@@ -28,6 +28,7 @@ const BIF_FORMAT_MODULES = {
   erlang: "erl_erts_errors",
   erts_internal: "erl_erts_errors",
   os: "erl_kernel_errors",
+  persistent_term: "erl_erts_errors",
 };
 
 // Atoms whose names match render without asking Elixir how to - see #inspectAtomAs().

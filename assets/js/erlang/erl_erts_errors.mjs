@@ -741,8 +741,9 @@ const Erlang_Erl_Erts_Errors = {
 
     let fragments = [];
 
-    // Mirrors OTP's system_limit clause: the reason's explanation is clear
-    // enough, so the arguments get no detailed fragments.
+    // Mirrors the system_limit clause of OTP's format_erlang_error/4: the
+    // reason's explanation is clear enough, so the arguments get no detailed
+    // fragments.
     const isSystemLimit =
       Type.isAtom(reason) && Type.atomToString(reason) === "system_limit";
 
@@ -752,6 +753,18 @@ const Erlang_Erl_Erts_Errors = {
         frame.arityOrArgs,
         cause,
       );
+    } else if (
+      // Mirrors OTP's format_pt_error/2, which ignores the reason. OTP has only
+      // the get/1 clause and raises on any other call, which Elixir turns into
+      // the plain "argument error" text - the client gets the same text from
+      // the empty fragment list.
+      moduleName === "persistent_term" &&
+      Type.isAtom(frame.function) &&
+      Type.atomToString(frame.function) === "get" &&
+      Type.isProperList(frame.arityOrArgs) &&
+      Type.listLength(frame.arityOrArgs) === 1
+    ) {
+      fragments = ["no persistent term stored with this key"];
     }
 
     return Erlang_Erl_Erts_Errors["_format_error_map/3"](
