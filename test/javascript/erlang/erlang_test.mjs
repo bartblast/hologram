@@ -30,6 +30,7 @@ import {defineModule3Fixture as defineErlangModule3Fixture} from "../support/fix
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import Deserializer from "../../../assets/js/deserializer.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Os from "../../../assets/js/erlang/os.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
@@ -8579,6 +8580,33 @@ describe("Erlang", () => {
           Type.nativeRecordDefinitionOf(record1),
           Type.nativeRecordDefinitionOf(record2),
         );
+      });
+
+      it("decodes a record into one that shares its definition with a record from the server's JSON", () => {
+        const fromJson = Deserializer.deserialize(
+          '[4,{"t":"nr","m":"amy_mod","n":"amy_rec","e":"atrue","d":[["ax","i1"]]}]',
+        );
+
+        // #my_mod:my_rec{x = 2}
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 1, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+          109, 121, 95, 114, 101, 99, 119, 1, 120, 97, 2,
+        ]);
+
+        const fromEtf = binary_to_term(binary);
+
+        assert.strictEqual(
+          Type.nativeRecordDefinitionOf(fromEtf),
+          Type.nativeRecordDefinitionOf(fromJson),
+        );
+
+        assert.deepStrictEqual(Type.nativeRecordValues(fromJson), [
+          Type.integer(1),
+        ]);
+
+        assert.deepStrictEqual(Type.nativeRecordValues(fromEtf), [
+          Type.integer(2),
+        ]);
       });
 
       it("raises ArgumentError for RECORD_EXT with an exported byte other than 0 and 1", () => {
