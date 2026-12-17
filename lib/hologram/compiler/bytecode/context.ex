@@ -1,10 +1,14 @@
 defmodule Hologram.Compiler.Bytecode.Context do
   @moduledoc false
 
+  require Hologram.NativeRecord
+
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
+  alias Hologram.NativeRecord
 
   # The state the instruction families get while one function of a module is compiled.
   # functions and the constants are module-wide; the other fields belong to the current function.
@@ -13,10 +17,11 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # {file, line} of the last line instruction, or nil, and head_location the line of the function
   # head (its func_info), or nil. registers holds the registers the function
   # uses, locals the other function-local JS variables, labels the labels a jump can target,
-  # jumps? whether the function jumps to one of them and catch the JS of the function's catch
-  # block, or nil.
+  # jumps? whether the function jumps to one of them, catch the JS of the function's catch
+  # block, or nil, and calls what the function's code calls or refers to.
   @type t :: %Context{
           arity: arity | nil,
+          calls: MapSet.t(call),
           catch: String.t() | nil,
           constant_order: [term],
           constants: %{term => {String.t(), String.t()}},
@@ -33,11 +38,17 @@ defmodule Hologram.Compiler.Bytecode.Context do
           registers: MapSet.t(register)
         }
 
+  # What compiled code calls or refers to: a function of the same module called by its JS name or
+  # made into a lambda, a function reached through a module proxy, a fun or function only known at
+  # run time, or the native record definitions of a module.
+  @type call :: {:local, {atom, arity}} | mfa | :callback | {:records, module}
+
   @type register :: {:x | :y | :fr, non_neg_integer}
 
   # The sets are built in the constructors: a MapSet default reads as concrete to Dialyzer and
   # won't unify with the opaque MapSet.t() in the type (see Hologram.Compiler.IR).
   defstruct arity: nil,
+            calls: nil,
             catch: nil,
             constant_order: [],
             constants: %{},
@@ -68,6 +79,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
       |> Map.new(fn {function, index} -> {{function.name, function.arity}, "f#{index}"} end)
 
     %Context{
+      calls: MapSet.new(),
       functions: function_names,
       labels: MapSet.new(),
       locals: MapSet.new(),
@@ -89,6 +101,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
     %{
       context
       | arity: function.arity,
+        calls: MapSet.new(),
         catch: nil,
         entry: function.entry,
         fail: function.fail,
@@ -138,15 +151,17 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   @doc """
   Returns the JS name of the constant holding the given term, interning the term on its first
-  use.
+  use. Every use records the external funs and the native records the term holds as calls of the
+  current function, since the module's functions share its constants.
 
-  Raises `Hologram.CompileError` naming the term and the function when the term can't be encoded.
+  Raises `Hologram.Compiler.Bytecode.UnsupportedError` naming the term and the function when the
+  term can't be encoded.
   """
   @spec constant(t, term) :: {String.t(), t}
   def constant(%Context{constants: constants} = context, term) do
     case constants do
       %{^term => {name, _js}} ->
-        {name, context}
+        {name, put_term_calls(term, context)}
 
       _no_constant ->
         name = "c#{map_size(constants)}"
@@ -155,8 +170,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
           try do
             Constant.encode(term)
           rescue
-            ArgumentError ->
-              reraise Hologram.CompileError,
+            UnsupportedError ->
+              reraise UnsupportedError,
                       [
                         message:
                           "the bytecode compiler can't compile the literal #{inspect(term)} " <>
@@ -165,13 +180,22 @@ defmodule Hologram.Compiler.Bytecode.Context do
                       __STACKTRACE__
           end
 
-        {name,
-         %{
-           context
-           | constants: Map.put(constants, term, {name, js}),
-             constant_order: [term | context.constant_order]
-         }}
+        new_context = %{
+          context
+          | constants: Map.put(constants, term, {name, js}),
+            constant_order: [term | context.constant_order]
+        }
+
+        {name, put_term_calls(term, new_context)}
     end
+  end
+
+  @doc """
+  Records something the current function calls or refers to.
+  """
+  @spec put_call(t, call) :: t
+  def put_call(%Context{calls: calls} = context, call) do
+    %{context | calls: MapSet.put(calls, call)}
   end
 
   @doc """
@@ -269,6 +293,37 @@ defmodule Hologram.Compiler.Bytecode.Context do
     |> Atom.to_string()
     |> Encoder.encode_as_string()
   end
+
+  # Only external funs are BEAM literals: Constant.encode/1 raises for a local one.
+  defp put_term_calls(term, context) when is_function(term) do
+    info = Function.info(term)
+    put_call(context, {info[:module], info[:name], info[:arity]})
+  end
+
+  # A list may be improper.
+  defp put_term_calls([head | tail], context),
+    do: put_term_calls(tail, put_term_calls(head, context))
+
+  defp put_term_calls(term, context) when is_tuple(term) do
+    term
+    |> Tuple.to_list()
+    |> put_term_calls(context)
+  end
+
+  defp put_term_calls(term, context) when is_map(term) do
+    term
+    |> Map.to_list()
+    |> put_term_calls(context)
+  end
+
+  if NativeRecord.supported?() do
+    defp put_term_calls(term, context) when :erlang.is_record(term) do
+      {module, _name, _exported?, pairs} = NativeRecord.to_parts(term)
+      put_term_calls(pairs, put_call(context, {:records, module}))
+    end
+  end
+
+  defp put_term_calls(_term, context), do: context
 
   defp function_label(%Context{module: module, function: function, arity: arity}) do
     Exception.format_mfa(module, function, arity)

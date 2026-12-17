@@ -3,6 +3,9 @@ defmodule Hologram.CompilerTest do
   use Hologram.DB
 
   import Hologram.Compiler
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
+
+  require Hologram.NativeRecord
 
   alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.CryptographicUtils
@@ -10,6 +13,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Commons.SystemUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
+  alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Digraph
   alias Hologram.Compiler.Encoder
@@ -20,6 +24,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Entity.Model
   alias Hologram.Entity.ServerOnly
   alias Hologram.Migration.History
+  alias Hologram.NativeRecord
   alias Hologram.Policy
   alias Hologram.Query
   alias Hologram.Query.Placeholder
@@ -178,6 +183,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Compiler.Module47
   alias Hologram.Test.Fixtures.Compiler.Module48
   alias Hologram.Test.Fixtures.Compiler.Module49
+  alias Hologram.Test.Fixtures.Compiler.Module51
   alias Hologram.Test.Fixtures.Compiler.Module8
   alias Hologram.Test.Fixtures.Compiler.Module9
 
@@ -553,6 +559,26 @@ defmodule Hologram.CompilerTest do
     |> PLT.put(Hologram.JS, info)
   end
 
+  # The compiled Erlang modules in the given script, each as the JS of its IIFE, in order.
+  defp erlang_iifes(js) do
+    ~r/^\(\(\) => \{$.*?^\}\)\(\);$/ms
+    |> Regex.scan(js)
+    |> List.flatten()
+  end
+
+  # The functions of the given Erlang module that the script defines, sorted.
+  defp defined_erlang_functions(js, module) do
+    ~r/Interpreter\.defineErlangFunction\("#{module}", "([^"]+)", (\d+),/
+    |> Regex.scan(js, capture: :all_but_first)
+    |> Enum.map(&Enum.join(&1, "/"))
+    |> Enum.sort()
+  end
+
+  # An Erlang info PLT holding the given modules.
+  defp erlang_info_plt(modules) do
+    PLT.put(PLT.start(), Enum.map(modules, &{&1, CompiledErlang.info(&1, @erlang_js_dir)}))
+  end
+
   # The given term as a sync frame carries it, decoded.
   defp serialized(term) do
     term
@@ -563,6 +589,46 @@ defmodule Hologram.CompilerTest do
   # An entry without the members whose terms the runtime script and a sync frame spell differently.
   defp without_terms(entry) do
     Map.drop(entry, ["constraints", "defaults"])
+  end
+
+  # The vertices the walk that grows the graph reached.
+  defp reached_vertices(call_graph) do
+    Agent.get(call_graph.pid, & &1.reach.reached_vertices)
+  end
+
+  # Like write_erlang_module/3, for the source of an Elixir module.
+  defp write_elixir_module(source, module, dir) do
+    [{^module, binary}] = Code.compile_string(source)
+
+    # Compiling loads the module too, and only one older version of a module can stay loaded.
+    :code.delete(module)
+    :code.purge(module)
+
+    write_beam(binary, module, dir)
+  end
+
+  # Compiles the Erlang module's source to a BEAM file in the dir, puts the dir on the code path and
+  # loads the module. Each test uses a module name of its own, since the whole VM shares them.
+  defp write_erlang_module(source, module, dir) do
+    source
+    |> compile_erlang()
+    |> write_beam(module, dir)
+  end
+
+  defp write_beam(binary, module, dir) do
+    dir
+    |> Path.join("#{module}.beam")
+    |> File.write!(binary)
+
+    path = String.to_charlist(dir)
+    true = :code.add_patha(path)
+    {:module, ^module} = :code.load_file(module)
+
+    on_exit(fn ->
+      :code.del_path(path)
+      :code.delete(module)
+      :code.purge(module)
+    end)
   end
 
   defp write_js_input(test_tmp_dir, relative_path, content) do
@@ -1169,6 +1235,57 @@ defmodule Hologram.CompilerTest do
       assert with_plt == without_plt
       assert checks_without_plt > 0
       assert checks_with_plt == 0
+    end
+  end
+
+  describe "build_bundle_call_graph!/2" do
+    test "grows the graph of all modules by the Erlang modules the runtime reaches", %{
+      ir_plt: ir_plt
+    } do
+      call_graph = build_bundle_call_graph!(ir_plt)
+      erlang_info_plt = call_graph.erlang_info_plt
+
+      assert CallGraph.has_vertex?(call_graph, {Compiler, :build_call_graph, 1})
+
+      assert PLT.member?(erlang_info_plt, :code)
+
+      assert CallGraph.has_edge?(
+               call_graph,
+               {:code, :ensure_modules_loaded, 1},
+               {:code, :ensure_modules_loaded_1, 1}
+             )
+
+      # Hand-ported functions aren't compiled.
+      assert {:reverse, 1} in PLT.get!(erlang_info_plt, :lists).skipped
+    end
+
+    test "walks from the broadcast callers", %{ir_plt: ir_plt} do
+      broadcast_caller = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module6
+
+      reached_vertices =
+        ir_plt
+        |> build_bundle_call_graph!()
+        |> reached_vertices()
+
+      assert {broadcast_caller, :notify, 0} in reached_vertices
+    end
+
+    test "walks from the given pages", %{ir_plt: ir_plt} do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+      vertex = {page, :template, 0}
+
+      reached_vertices =
+        ir_plt
+        |> build_bundle_call_graph!()
+        |> reached_vertices()
+
+      page_reached_vertices =
+        ir_plt
+        |> build_bundle_call_graph!([page])
+        |> reached_vertices()
+
+      refute vertex in reached_vertices
+      assert vertex in page_reached_vertices
     end
   end
 
@@ -4557,6 +4674,326 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "build_chunk_js/5, compiled Erlang functions" do
+    setup do
+      # Renders a chunk script of the given functions, with the infos of the given Erlang modules.
+      render = fn mfas, modules, ir_plt ->
+        build_chunk_js(mfas, ir_plt, PLT.start(), @async_sets,
+          erlang_info_plt: erlang_info_plt(modules),
+          js_dir: @js_dir
+        )
+      end
+
+      [render: render]
+    end
+
+    @tag :tmp_dir
+    test "renders the functions with the local ones they call, one IIFE per module", %{
+      ir_plt: ir_plt,
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiler_test_erlang_render
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_render).
+        -export([run/1, other/1, unused/1]).
+        run(X) -> {helper(X), 1}.
+        other(X) -> {helper(X), 2}.
+        unused(X) -> {X, 3}.
+        helper(X) -> [X].
+        """,
+        module,
+        tmp_dir
+      )
+
+      mfas = [{:queue, :peek, 1}, {module, :run, 1}, {module, :other, 1}]
+      result = render.(mfas, [module, :queue], ir_plt)
+
+      assert [module_js, queue_js] = erlang_iifes(result)
+
+      for function <- ["run", "other", "helper"] do
+        assert module_js =~
+                 ~s/Interpreter.defineErlangFunction("compiler_test_erlang_render", "#{function}", 1,/
+      end
+
+      refute module_js =~ ~s/"unused"/
+      assert queue_js =~ ~s/Interpreter.defineErlangFunction("queue", "peek", 1,/
+      refute result =~ "defineNotImplementedErlangFunction"
+    end
+
+    test "renders a hand-ported function as the port", %{ir_plt: ir_plt, render: render} do
+      result = render.([{:lists, :reverse, 1}], [:lists], ir_plt)
+
+      assert result =~ Encoder.encode_erlang_function(:lists, :reverse, 1, @erlang_js_dir)
+      assert erlang_iifes(result) == []
+    end
+
+    @tag :tmp_dir
+    test "renders a function that is neither ported nor compiled as not implemented", %{
+      ir_plt: ir_plt,
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiler_test_erlang_render_stubs
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_render_stubs).
+        -export([wait/0]).
+        wait() -> receive X -> X end.
+        """,
+        module,
+        tmp_dir
+      )
+
+      mfas = [
+        # implemented in C
+        {:erlang, :process_info, 2},
+        # a table lookup
+        {:unicode_util, :is_wide_cp, 1},
+        # uses an instruction that can't be compiled yet
+        {module, :wait, 0},
+        # not defined by its module
+        {module, :undefined, 0}
+      ]
+
+      result = render.(mfas, [:erlang, :unicode_util, module], ir_plt)
+
+      for {stub_module, function, arity} <- mfas do
+        assert result =~
+                 ~s/Interpreter.defineNotImplementedErlangFunction("#{stub_module}", "#{function}", #{arity});/
+      end
+
+      assert erlang_iifes(result) == []
+    end
+
+    test "calls a hand-ported local function through the module proxy", %{
+      ir_plt: ir_plt,
+      render: render
+    } do
+      assert {:lists, :reverse, 2} in CompiledErlang.info(:lists, @erlang_js_dir).compiled[
+               {:umerge, 2}
+             ]
+
+      result = render.([{:lists, :umerge, 2}, {:lists, :reverse, 2}], [:lists], ir_plt)
+
+      assert [module_js] = erlang_iifes(result)
+      assert module_js =~ ~s/Interpreter.defineErlangFunction("lists", "umerge", 2,/
+      assert module_js =~ ~s/Erlang_Lists["reverse\/2"](/
+      refute module_js =~ ~s/defineErlangFunction("lists", "reverse"/
+    end
+
+    test "renders the compiled functions after the ports and the not implemented functions", %{
+      ir_plt: ir_plt,
+      render: render
+    } do
+      mfas = [{:queue, :peek, 1}, {:lists, :reverse, 1}, {:erlang, :process_info, 2}]
+      result = render.(mfas, [:erlang, :lists, :queue], ir_plt)
+
+      port_js = Encoder.encode_erlang_function(:lists, :reverse, 1, @erlang_js_dir)
+      stub_js = Encoder.encode_erlang_function(:erlang, :process_info, 2, @erlang_js_dir)
+      [compiled_js] = erlang_iifes(result)
+
+      assert result =~ Enum.join([port_js, stub_js, compiled_js], "\n\n")
+    end
+
+    @tag :tmp_dir
+    test "calls a skipped local function through the module proxy", %{
+      ir_plt: ir_plt,
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiler_test_erlang_render_proxy
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_render_proxy).
+        -export([run/0]).
+        run() -> {wait()}.
+        wait() -> receive X -> X end.
+        """,
+        module,
+        tmp_dir
+      )
+
+      result = render.([{module, :run, 0}, {module, :wait, 0}], [module], ir_plt)
+
+      assert [module_js] = erlang_iifes(result)
+      assert module_js =~ ~s/Erlang_Compiler_Test_Erlang_Render_Proxy["wait\/0"]()/
+      refute module_js =~ ~s/defineErlangFunction("#{module}", "wait"/
+
+      assert result =~
+               ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "wait", 0);/
+    end
+
+    if NativeRecord.supported?() do
+      @tag :tmp_dir
+      test "renders only the records for a records vertex", %{
+        ir_plt: ir_plt,
+        render: render,
+        tmp_dir: tmp_dir
+      } do
+        module = :compiler_test_erlang_render_records
+
+        write_erlang_module(
+          """
+          -module(compiler_test_erlang_render_records).
+          -export([run/0]).
+          -record #point{x = 0}.
+          run() -> #point{x = 1}.
+          """,
+          module,
+          tmp_dir
+        )
+
+        result = render.([CallGraph.records_vertex(module)], [module], ir_plt)
+
+        assert [module_js] = erlang_iifes(result)
+        assert module_js =~ ~s/Interpreter.defineNativeRecord("#{module}", "point"/
+        refute result =~ "defineErlangFunction"
+        refute result =~ "defineNotImplementedErlangFunction"
+      end
+    end
+
+    test "compiles nothing without the Erlang infos", %{ir_plt: ir_plt} do
+      mfas = [{:queue, :peek, 1}]
+      result = build_chunk_js(mfas, ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
+
+      assert result =~ ~s/Interpreter.defineNotImplementedErlangFunction("queue", "peek", 1);/
+      assert erlang_iifes(result) == []
+    end
+
+    test "keeps what it compiled in the PLT given for it", %{ir_plt: ir_plt} do
+      compiled_erlang_plt = PLT.start()
+
+      render = fn opts ->
+        build_chunk_js([{:queue, :peek, 1}], ir_plt, PLT.start(), @async_sets, [
+          {:js_dir, @js_dir} | opts
+        ])
+      end
+
+      erlang_info_plt = erlang_info_plt([:queue])
+      expected = render.(erlang_info_plt: erlang_info_plt)
+      opts = [compiled_erlang_plt: compiled_erlang_plt, erlang_info_plt: erlang_info_plt]
+
+      assert expected =~ ~s/Interpreter.defineErlangFunction("queue", "peek", 1,/
+      assert render.(opts) == expected
+
+      # With no BEAM to read any more, from the disk or the PLT, the compiled code can only come from
+      # the PLT.
+      PLT.delete(compiled_erlang_plt, {:beam_file, :queue})
+      info = PLT.get!(erlang_info_plt, :queue)
+      PLT.put(erlang_info_plt, :queue, %{info | beam_path: ~c"/nonexistent.beam"})
+
+      assert render.(opts) == expected
+    end
+  end
+
+  describe "Elixir module named without the Elixir prefix" do
+    setup %{tmp_dir: tmp_dir} do
+      module = :compiler_test_unprefixed
+
+      write_elixir_module(
+        """
+        defmodule :compiler_test_unprefixed do
+          def run(x), do: {helper(x), :queue.peek(x)}
+
+          def wait do
+            receive do
+              x -> x
+            end
+          end
+
+          defp helper(x), do: [x]
+        end
+        """,
+        module,
+        tmp_dir
+      )
+
+      [module: module, mfas: [{module, :run, 1}, {module, :wait, 0}]]
+    end
+
+    # Asserts that the script holds the compiled code of run/1 and a stub of wait/0, which uses an
+    # instruction that can't be compiled yet.
+    defp assert_unprefixed_module_rendered(js, module) do
+      assert [module_js] = erlang_iifes(js)
+      assert module_js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1,/
+      assert module_js =~ ~s/Interpreter.defineErlangFunction("#{module}", "helper", 1,/
+      refute module_js =~ ~s/"wait"/
+
+      assert js =~ ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "wait", 0);/
+    end
+
+    @tag :tmp_dir
+    test "is rendered from its BEAM file in a page script", %{
+      ir_plt: ir_plt,
+      mfas: mfas,
+      module: module
+    } do
+      opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir]
+
+      mfas
+      |> build_page_js(ir_plt, PLT.start(), @async_sets, opts)
+      |> assert_unprefixed_module_rendered(module)
+    end
+
+    @tag :tmp_dir
+    test "is rendered from its BEAM file in the runtime script", %{
+      ir_plt: ir_plt,
+      mfas: mfas,
+      module: module
+    } do
+      opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir, subsystems: []]
+
+      mfas
+      |> build_runtime_js(ir_plt, PLT.start(), @async_sets, [], opts)
+      |> assert_unprefixed_module_rendered(module)
+    end
+
+    @tag :tmp_dir
+    test "is built into the call graph from its BEAM file", %{
+      ir_plt: ir_plt,
+      module: module,
+      module_info_plt: module_info_plt
+    } do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+
+      call_graph =
+        CallGraph.start(
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
+        )
+
+      CallGraph.build_for_module(call_graph, ir_plt, page)
+      CallGraph.add_edge(call_graph, {page, :template, 0}, {module, :run, 1})
+
+      diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
+      build_reach!(call_graph, ir_plt, diff)
+
+      assert CallGraph.has_edge?(call_graph, {module, :run, 1}, {:queue, :peek, 1})
+
+      page_mfas =
+        call_graph
+        |> CallGraph.get_graph()
+        |> CallGraph.list_page_mfas(page, PLT.start(), module_info_plt)
+
+      assert {module, :run, 1} in page_mfas
+
+      js =
+        build_page_js(page_mfas, ir_plt, PLT.start(), @async_sets,
+          erlang_info_plt: call_graph.erlang_info_plt,
+          js_dir: @js_dir
+        )
+
+      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1,/
+      assert js =~ ~s/Interpreter.defineErlangFunction("queue", "peek", 1,/
+    end
+  end
+
   describe "build_chunk_reach!/4" do
     setup %{module_info_plt: module_info_plt} do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
@@ -4633,6 +5070,52 @@ defmodule Hologram.CompilerTest do
                {struct, :__struct__, 1}
              ]
     end
+  end
+
+  @tag :tmp_dir
+  test "build_chunk_reach!/4, Erlang modules", %{
+    module_info_plt: module_info_plt,
+    tmp_dir: tmp_dir
+  } do
+    page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+    module = :compiler_test_erlang_chunks
+
+    write_erlang_module(
+      """
+      -module(compiler_test_erlang_chunks).
+      -export([run/1]).
+      run(X) -> queue:peek(X).
+      """,
+      module,
+      tmp_dir
+    )
+
+    call_graph =
+      CallGraph.start(
+        erlang_info_plt: PLT.start(),
+        erlang_js_dir: @erlang_js_dir,
+        module_info_plt: module_info_plt
+      )
+
+    protocol = Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
+
+    struct_impl =
+      Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1.Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
+
+    ir_plt = build_missing_ir!(PLT.start(), [page, protocol])
+    CallGraph.build_for_module(call_graph, ir_plt, page)
+    CallGraph.build_for_module(call_graph, ir_plt, protocol)
+
+    # Only the implementation's chunk reaches the Erlang module.
+    CallGraph.add_edge(call_graph, {page, :action, 3}, {protocol, :my_fun, 1})
+    CallGraph.add_edge(call_graph, {struct_impl, :my_fun, 1}, {module, :run, 1})
+
+    result = build_chunk_reach!(call_graph, ir_plt, [page], [])
+
+    assert module in result.built_modules
+    assert :queue in result.built_modules
+    assert PLT.member?(call_graph.erlang_info_plt, module)
+    assert CallGraph.has_edge?(call_graph, {module, :run, 1}, {:queue, :peek, 1})
   end
 
   describe "build_chunk_registry_plt/4" do
@@ -5437,6 +5920,195 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "build_reach!/3, Erlang modules" do
+    setup %{module_info_plt: module_info_plt} do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+
+      call_graph =
+        CallGraph.start(
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
+        )
+
+      ir_plt = build_missing_ir!(PLT.start(), [page])
+      CallGraph.build_for_module(call_graph, ir_plt, page)
+
+      # Grows the graph with the page's template calling the given functions.
+      build_reach = fn callees ->
+        Enum.each(callees, &CallGraph.add_edge(call_graph, {page, :template, 0}, &1))
+        diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
+
+        build_reach!(call_graph, ir_plt, diff)
+      end
+
+      [
+        build_reach: build_reach,
+        call_graph: call_graph,
+        erlang_info_plt: call_graph.erlang_info_plt,
+        ir_plt: ir_plt
+      ]
+    end
+
+    @tag :tmp_dir
+    test "adds the edges of a compiled function", %{
+      build_reach: build_reach,
+      call_graph: call_graph,
+      erlang_info_plt: erlang_info_plt,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiler_test_erlang_edges
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_edges).
+        -export([run/2]).
+        run(F, X) -> {helper(F(X)), lists:reverse(X), 'Elixir.Enum':reverse(X)}.
+        helper(X) -> {X}.
+        """,
+        module,
+        tmp_dir
+      )
+
+      built_modules = build_reach.([{module, :run, 2}])
+
+      assert module in built_modules
+      assert Enum in built_modules
+      assert CallGraph.has_vertex?(call_graph, {Enum, :reverse, 1})
+      assert %{compiled: %{{:run, 2} => _calls}} = PLT.get!(erlang_info_plt, module)
+
+      edges = CallGraph.edges(call_graph)
+
+      for callee <- [
+            CallGraph.callback_call_vertex(),
+            {module, :helper, 1},
+            {:lists, :reverse, 1},
+            {Enum, :reverse, 1}
+          ] do
+        assert {{module, :run, 2}, callee} in edges
+      end
+    end
+
+    test "gives a hand-ported function's module an entry and the port no edges", %{
+      build_reach: build_reach,
+      call_graph: call_graph,
+      erlang_info_plt: erlang_info_plt
+    } do
+      assert :lists in build_reach.([{:lists, :reverse, 1}])
+
+      assert {:reverse, 1} in PLT.get!(erlang_info_plt, :lists).skipped
+
+      edges = CallGraph.edges(call_graph)
+      refute Enum.any?(edges, fn {source, _target} -> source == {:lists, :reverse, 1} end)
+    end
+
+    @tag :tmp_dir
+    test "builds what Elixir code that only Erlang code calls reaches", %{
+      build_reach: build_reach,
+      call_graph: call_graph,
+      ir_plt: ir_plt,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiler_test_erlang_rounds
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_rounds).
+        -export([run/1]).
+        run(X) -> 'Elixir.Hologram.Test.Fixtures.Compiler.Module51':my_fun(X).
+        """,
+        module,
+        tmp_dir
+      )
+
+      built_modules = build_reach.([{module, :run, 1}])
+
+      assert module in built_modules
+      assert Module51 in built_modules
+      assert :queue in built_modules
+      assert PLT.member?(ir_plt, Module51)
+      refute PLT.member?(ir_plt, module)
+
+      assert CallGraph.has_edge?(call_graph, {module, :run, 1}, {Module51, :my_fun, 1})
+      assert CallGraph.has_edge?(call_graph, {Module51, :my_fun, 1}, {:queue, :peek, 1})
+      assert {:queue, :peek, 1} in reached_vertices(call_graph)
+    end
+
+    if NativeRecord.supported?() do
+      @tag :tmp_dir
+      test "adds an edge to the records of the module that defines them", %{
+        build_reach: build_reach,
+        call_graph: call_graph,
+        erlang_info_plt: erlang_info_plt,
+        tmp_dir: tmp_dir
+      } do
+        module = :compiler_test_erlang_records
+
+        write_erlang_module(
+          """
+          -module(compiler_test_erlang_records).
+          -export([run/0]).
+          -record #point{x = 0}.
+          run() -> #point{x = 1}.
+          """,
+          module,
+          tmp_dir
+        )
+
+        build_reach.([{module, :run, 0}])
+        records_vertex = CallGraph.records_vertex(module)
+
+        assert PLT.get!(erlang_info_plt, module).records?
+        assert CallGraph.has_edge?(call_graph, {module, :run, 0}, records_vertex)
+        assert records_vertex in reached_vertices(call_graph)
+      end
+    end
+
+    @tag :tmp_dir
+    test "adds no edges of a skipped function", %{
+      build_reach: build_reach,
+      call_graph: call_graph,
+      erlang_info_plt: erlang_info_plt,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiler_test_erlang_skipped
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_skipped).
+        -export([wait/0]).
+        wait() -> receive X -> queue:peek(X) end.
+        """,
+        module,
+        tmp_dir
+      )
+
+      built_modules = build_reach.([{module, :wait, 0}])
+
+      assert module in built_modules
+      assert {:wait, 0} in PLT.get!(erlang_info_plt, module).skipped
+      assert {module, :wait, 0} in reached_vertices(call_graph)
+
+      edges = CallGraph.edges(call_graph)
+      refute Enum.any?(edges, fn {source, _target} -> source == {module, :wait, 0} end)
+    end
+
+    test "gives a module with no BEAM file an entry", %{
+      build_reach: build_reach,
+      call_graph: call_graph,
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      module = :compiler_test_erlang_missing
+
+      assert module in build_reach.([{module, :run, 0}])
+      assert PLT.get!(erlang_info_plt, module).digest == :missing
+
+      diff = %{added_modules: [], edited_modules: [], removed_modules: []}
+      assert build_reach!(call_graph, ir_plt, diff) == []
+    end
+  end
+
   describe "build_runtime_js/6" do
     setup do
       on_exit(fn ->
@@ -5485,6 +6157,22 @@ defmodule Hologram.CompilerTest do
       assert with_plt == without_plt
       assert checks_without_plt > 0
       assert checks_with_plt == 0
+    end
+
+    test "renders nothing for the records vertex of a module that defines no records", %{
+      encode_plt: encode_plt,
+      ir_plt: ir_plt
+    } do
+      mfas = [{:lists, :reverse, 1}]
+      mfas_with_records = [CallGraph.records_vertex(:lists) | mfas]
+
+      for erlang_info_plt <- [erlang_info_plt([:lists]), nil] do
+        opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir, subsystems: []]
+        expected = build_runtime_js(mfas, ir_plt, encode_plt, @async_sets, [], opts)
+
+        assert build_runtime_js(mfas_with_records, ir_plt, encode_plt, @async_sets, [], opts) ==
+                 expected
+      end
     end
 
     test "renders reachable function defs", %{
@@ -7384,6 +8072,83 @@ defmodule Hologram.CompilerTest do
         mfas_by_signature: mfas_by_signature,
         opts: [js_dir: @js_dir, module_info_plt: module_info_plt]
       ]
+    end
+
+    @tag :tmp_dir
+    test "gives the runtime, a page and a chunk a copy of a local function they share", %{
+      ir_plt: ir_plt,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiler_test_erlang_render_copies
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_render_copies).
+        -export([run/1, other/1]).
+        run(X) -> {helper(X), 1}.
+        other(X) -> {helper(X), 2}.
+        helper(X) -> [X].
+        """,
+        module,
+        tmp_dir
+      )
+
+      # Each script gets a PLT of its own for the compiled code, to see that it's used.
+      [runtime_plt, page_plt, chunk_plt] = for _script <- 1..3, do: PLT.start()
+
+      build_opts = fn compiled_erlang_plt ->
+        [
+          compiled_erlang_plt: compiled_erlang_plt,
+          erlang_info_plt: erlang_info_plt([module]),
+          js_dir: @js_dir,
+          subsystems: [],
+          tmp_dir: tmp_dir
+        ]
+      end
+
+      runtime_mfas = [{module, :run, 1}, {module, :helper, 1}]
+      other_mfas = [{module, :other, 1}]
+
+      runtime_path =
+        create_runtime_entry_file(
+          runtime_mfas,
+          ir_plt,
+          PLT.start(),
+          @async_sets,
+          [],
+          build_opts.(runtime_plt)
+        )
+
+      [{Module24, page_path}] =
+        create_page_entry_files(
+          [{Module24, other_mfas}],
+          ir_plt,
+          PLT.start(),
+          @async_sets,
+          MapSet.new(),
+          build_opts.(page_plt)
+        )
+
+      [{_signature, _digest, chunk_path}] =
+        create_chunk_entry_files(
+          %{MapSet.new([Module24]) => other_mfas},
+          ir_plt,
+          PLT.start(),
+          @async_sets,
+          build_opts.(chunk_plt)
+        )
+
+      for {path, plt, functions, defined_functions} <- [
+            {runtime_path, runtime_plt, [helper: 1, run: 1], ["helper/1", "run/1"]},
+            {page_path, page_plt, [other: 1], ["helper/1", "other/1"]},
+            {chunk_path, chunk_plt, [other: 1], ["helper/1", "other/1"]}
+          ] do
+        js = File.read!(path)
+
+        assert [module_js] = erlang_iifes(js)
+        assert defined_erlang_functions(module_js, module) == defined_functions
+        assert PLT.get!(plt, {:js, module, functions}) == module_js
+      end
     end
 
     test "creates an entry file for each signature, named by its digest", %{
@@ -9737,6 +10502,37 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "list_changed_erlang_modules/1" do
+    test "lists the edited, the removed and the returned modules, sorted" do
+      erlang_info_plt = PLT.start()
+
+      call_graph =
+        CallGraph.start(erlang_info_plt: erlang_info_plt, erlang_js_dir: @erlang_js_dir)
+
+      missing_module = :compiler_test_nonexistent_1
+      removed_module = :compiler_test_nonexistent_2
+
+      for {module, digest} <- [
+            {:lists, "edited"},
+            {:maps, CompiledErlang.digest(:maps, @erlang_js_dir)},
+            {:sets, :missing},
+            {missing_module, :missing},
+            {removed_module, "my_digest"}
+          ] do
+        info = CompiledErlang.info(module, @erlang_js_dir)
+        PLT.put(erlang_info_plt, module, %{info | digest: digest})
+      end
+
+      assert list_changed_erlang_modules(call_graph) == [removed_module, :lists, :sets]
+    end
+
+    test "no Erlang modules" do
+      call_graph = CallGraph.start(erlang_info_plt: PLT.start(), erlang_js_dir: @erlang_js_dir)
+
+      assert list_changed_erlang_modules(call_graph) == []
+    end
+  end
+
   describe "list_component_usages/1" do
     test "collects plain and nested usages, in template order" do
       usages =
@@ -9920,6 +10716,14 @@ defmodule Hologram.CompilerTest do
 
     assert list_components(plt) == [Module11, Module3]
     assert count_calls({PLT, :get_all, 1}, fn -> list_components(plt) end) == 0
+  end
+
+  describe "list_erlang_digests/1" do
+    test "gives the digest in each entry" do
+      plt = PLT.start(items: [module_1: %{digest: "my_digest"}, module_2: %{digest: :missing}])
+
+      assert list_erlang_digests(plt) == %{module_1: "my_digest", module_2: :missing}
+    end
   end
 
   describe "list_ir_modules/2" do
@@ -11111,6 +11915,39 @@ defmodule Hologram.CompilerTest do
                )
 
       assert Enum.sort(rebuilt) == Enum.sort(page_modules)
+    end
+  end
+
+  describe "patch_erlang_modules!/2" do
+    @tag :tmp_dir
+    test "puts the modules' new infos and edges into the call graph", %{tmp_dir: tmp_dir} do
+      module = :compiler_test_patch_erlang_modules
+      erlang_info_plt = PLT.start()
+
+      call_graph =
+        CallGraph.start(erlang_info_plt: erlang_info_plt, erlang_js_dir: @erlang_js_dir)
+
+      PLT.put(erlang_info_plt, module, CompiledErlang.info(module, @erlang_js_dir))
+      CallGraph.add_edge(call_graph, {Module1, :my_fun, 0}, {module, :run, 1})
+
+      write_erlang_module(
+        """
+        -module(compiler_test_patch_erlang_modules).
+        -export([run/1]).
+        run(X) -> lists:reverse(X).
+        """,
+        module,
+        tmp_dir
+      )
+
+      assert patch_erlang_modules!(call_graph, [module]) == call_graph
+
+      edges = CallGraph.edges(call_graph)
+      assert {{Module1, :my_fun, 0}, {module, :run, 1}} in edges
+      assert {{module, :run, 1}, {:lists, :reverse, 1}} in edges
+
+      assert PLT.get!(erlang_info_plt, module) == CompiledErlang.info(module, @erlang_js_dir)
+      assert list_changed_erlang_modules(call_graph) == []
     end
   end
 

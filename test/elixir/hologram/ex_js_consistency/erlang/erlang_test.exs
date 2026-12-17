@@ -8423,6 +8423,372 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "md5/1" do
+    test "hashes the RFC 1321 test vectors" do
+      vectors = [
+        {"", "d41d8cd98f00b204e9800998ecf8427e"},
+        {"a", "0cc175b9c0f1b6a831c399e269772661"},
+        {"abc", "900150983cd24fb0d6963f7d28e17f72"},
+        {"message digest", "f96b697d7cb7938d525a2f31aaf161d0"},
+        {"abcdefghijklmnopqrstuvwxyz", "c3fcd3d76192e4007dfb496cca67e13b"},
+        {"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+         "d174ab98d277d9f5a5611c2c9f419d9f"},
+        {"12345678901234567890123456789012345678901234567890123456789012345678901234567890",
+         "57edf4a22be3c955ac49da2e2107b67a"}
+      ]
+
+      for {data, digest} <- vectors do
+        assert :erlang.md5(data) == Base.decode16!(digest, case: :lower)
+      end
+    end
+
+    test "hashes data with a length around the padding and block edges" do
+      digests = [
+        {55, "ef1772b6dff9a122358552954ad0df65"},
+        {56, "3b0c8ac703f828b04c6c197006d17218"},
+        {57, "652b906d60af96844ebd21b674f35e93"},
+        {63, "b06521f39153d618550606be297466d5"},
+        {64, "014842d480b571495a4a0363793f7367"},
+        {65, "c743a45e0d2e6a95cb859adae0248435"},
+        {119, "8a7bd0732ed6a28ce75f6dabc90e1613"},
+        {120, "5f61c0ccad4cac44c75ff505e1f1e537"},
+        {128, "e510683b3f5ffe4093d021808bc6ff70"}
+      ]
+
+      for {length, digest} <- digests do
+        data = String.duplicate("a", length)
+
+        assert :erlang.md5(data) == Base.decode16!(digest, case: :lower)
+      end
+    end
+
+    test "hashes bytes that are not valid UTF-8" do
+      assert :erlang.md5(<<255, 0, 128, 254>>) ==
+               Base.decode16!("9fbe01ce18f44006eab926b7c4cda950", case: :lower)
+    end
+
+    test "hashes an iolist like the binary it makes" do
+      iolist = ["he", [?l, ["lo"]], ?\s | "world"]
+
+      assert :erlang.md5(iolist) ==
+               Base.decode16!("5eb63bbbe01eeed093cb22bb8f5acdc3", case: :lower)
+    end
+
+    test "hashes a binary that starts inside a byte of a bigger bitstring" do
+      <<_prefix::4, data::binary-11, _suffix::4>> = wrap_term(<<5::4, "hello world", 5::4>>)
+
+      assert :erlang.md5(data) == Base.decode16!("5eb63bbbe01eeed093cb22bb8f5acdc3", case: :lower)
+    end
+
+    test "hashes a large binary" do
+      data = for i <- 0..99_999, into: <<>>, do: <<rem(i, 251)>>
+
+      assert :erlang.md5(data) == Base.decode16!("28cb595c158e9b74e34ae9e8da710fff", case: :lower)
+    end
+
+    test "raises ArgumentError if the argument is an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :md5, [:abc]}
+    end
+
+    test "raises ArgumentError if the argument is a bitstring that is not a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :md5, [<<5::3>>]}
+    end
+
+    test "raises ArgumentError if the list has a byte out of range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :md5, [[256]]}
+    end
+
+    test "raises ArgumentError if the improper tail of the list is an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :md5, [["a" | 1]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.md5(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :md5, [:abc], @erts_info}
+    end
+  end
+
+  describe "md5_final/1" do
+    test "gives the digest of empty data for a fresh context" do
+      assert :erlang.md5_final(:erlang.md5_init()) ==
+               Base.decode16!("d41d8cd98f00b204e9800998ecf8427e", case: :lower)
+    end
+
+    test "gives the same digest when called twice" do
+      context = :erlang.md5_update(:erlang.md5_init(), "abc")
+      digest = Base.decode16!("900150983cd24fb0d6963f7d28e17f72", case: :lower)
+
+      assert :erlang.md5_final(context) == digest
+      assert :erlang.md5_final(context) == digest
+    end
+
+    test "leaves the context usable for another update" do
+      context = :erlang.md5_update(:erlang.md5_init(), "hello ")
+      :erlang.md5_final(context)
+
+      digest =
+        context
+        |> :erlang.md5_update("world")
+        |> :erlang.md5_final()
+
+      assert digest == Base.decode16!("5eb63bbbe01eeed093cb22bb8f5acdc3", case: :lower)
+    end
+
+    test "finishes a context with a full buffer" do
+      context =
+        :erlang.md5_init()
+        |> :erlang.md5_update(String.duplicate("a", 60))
+        |> :erlang.md5_update("bbbb")
+
+      assert :erlang.md5_final(context) ==
+               Base.decode16!("be178d750c9dc9ab2b8b304a41ce263e", case: :lower)
+    end
+
+    # The context has another layout before OTP 29. The client follows OTP 29.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "wraps the byte count at 2^64" do
+        # 2^64 - 64 hashed bytes and 64 pending ones
+        context =
+          Base.decode16!("0123456789ABCDEFFEDCBA9876543210") <>
+            <<0xFFFFFFFFFFFFFFC0::little-64, 64::little-64>> <> String.duplicate("a", 64)
+
+        assert :erlang.md5_final(context) ==
+                 Base.decode16!("9c06142d8ff072ddb52ff1e2e4029467", case: :lower)
+      end
+    end
+
+    test "raises ArgumentError if the context is not a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   {:erlang, :md5_final, [:abc]}
+    end
+
+    test "raises ArgumentError if the context has a wrong size" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid MD5 context"),
+                   {:erlang, :md5_final, ["abc"]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.md5_final(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :md5_final, [:abc], @erts_info}
+    end
+  end
+
+  describe "md5_init/0" do
+    # The context has another layout before OTP 29. The client follows OTP 29.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "returns the initial context" do
+        expected =
+          Base.decode16!("0123456789ABCDEFFEDCBA9876543210") <> :binary.copy(<<0>>, 80)
+
+        assert :erlang.md5_init() == expected
+      end
+    else
+      test "returns the initial context" do
+        expected =
+          Base.decode16!("0123456789ABCDEFFEDCBA9876543210") <> :binary.copy(<<0>>, 76)
+
+        assert :erlang.md5_init() == expected
+      end
+    end
+  end
+
+  describe "md5_update/2" do
+    test "gives the digest of the whole data wherever it is split" do
+      data = for i <- 0..129, into: <<>>, do: <<i>>
+      digest = Base.decode16!("7c05c285d0263c40a0437421b387a2a1", case: :lower)
+
+      for size <- 0..130 do
+        {part_1, part_2} = :erlang.split_binary(data, size)
+
+        context =
+          :erlang.md5_init()
+          |> :erlang.md5_update(part_1)
+          |> :erlang.md5_update(part_2)
+
+        assert :erlang.md5_final(context) == digest
+      end
+    end
+
+    test "returns an equal context for empty data" do
+      context = :erlang.md5_update(:erlang.md5_init(), "abc")
+
+      assert :erlang.md5_update(context, "") == context
+    end
+
+    test "hashes an iolist like the binary it makes" do
+      iolist = ["he", [?l, ["lo"]], ?\s | "world"]
+      context = :erlang.md5_update(:erlang.md5_init(), iolist)
+
+      assert :erlang.md5_final(context) ==
+               Base.decode16!("5eb63bbbe01eeed093cb22bb8f5acdc3", case: :lower)
+    end
+
+    test "doesn't change the given context" do
+      context = :erlang.md5_update(:erlang.md5_init(), "abc")
+      :erlang.md5_update(context, String.duplicate("a", 100))
+
+      assert :erlang.md5_final(context) ==
+               Base.decode16!("900150983cd24fb0d6963f7d28e17f72", case: :lower)
+    end
+
+    test "continues from a context with a full buffer" do
+      context =
+        :erlang.md5_init()
+        |> :erlang.md5_update(String.duplicate("a", 60))
+        |> :erlang.md5_update("bbbb")
+
+      assert :erlang.md5_update(context, "") == context
+
+      digest =
+        context
+        |> :erlang.md5_update("c")
+        |> :erlang.md5_final()
+
+      assert digest == Base.decode16!("296e768251a6a590e0a3bae7bfee85f0", case: :lower)
+    end
+
+    # The context has another layout before OTP 29. The client follows OTP 29.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "context after 3 bytes" do
+        context = :erlang.md5_update(:erlang.md5_init(), "abc")
+
+        expected =
+          Base.decode16!("0123456789abcdeffedcba9876543210", case: :lower) <>
+            <<0::little-64, 3::little-64>> <> "abc" <> :binary.copy(<<0>>, 61)
+
+        assert context == expected
+      end
+
+      test "context after 64 bytes" do
+        context = :erlang.md5_update(:erlang.md5_init(), String.duplicate("a", 64))
+
+        expected =
+          Base.decode16!("56ffd48962d95c1233deca6925e33300", case: :lower) <>
+            <<64::little-64, 0::little-64>> <> :binary.copy(<<0>>, 64)
+
+        assert context == expected
+      end
+
+      test "context after 65 bytes" do
+        context = :erlang.md5_update(:erlang.md5_init(), String.duplicate("a", 65))
+
+        expected =
+          Base.decode16!("56ffd48962d95c1233deca6925e33300", case: :lower) <>
+            <<64::little-64, 1::little-64>> <> "a" <> :binary.copy(<<0>>, 63)
+
+        assert context == expected
+      end
+
+      test "context after 60 and 4 bytes" do
+        context =
+          :erlang.md5_init()
+          |> :erlang.md5_update(String.duplicate("a", 60))
+          |> :erlang.md5_update(String.duplicate("b", 4))
+
+        expected =
+          Base.decode16!("0123456789abcdeffedcba9876543210", case: :lower) <>
+            <<0::little-64, 64::little-64>> <> String.duplicate("a", 60) <> "bbbb"
+
+        assert context == expected
+      end
+
+      test "context after 60 and 5 bytes" do
+        context =
+          :erlang.md5_init()
+          |> :erlang.md5_update(String.duplicate("a", 60))
+          |> :erlang.md5_update(String.duplicate("b", 5))
+
+        expected =
+          Base.decode16!("dda901dc94839f3f051e1a97fd115e3c", case: :lower) <>
+            <<64::little-64, 1::little-64>> <> "b" <> String.duplicate("a", 59) <> "bbbb"
+
+        assert context == expected
+      end
+
+      test "wraps the byte count at 2^64" do
+        # 2^64 - 64 hashed bytes and 60 pending ones
+        full_context =
+          Base.decode16!("0123456789ABCDEFFEDCBA9876543210") <>
+            <<0xFFFFFFFFFFFFFFC0::little-64, 60::little-64>> <> String.duplicate("a", 64)
+
+        context = :erlang.md5_update(full_context, String.duplicate("a", 10))
+
+        expected =
+          Base.decode16!("56ffd48962d95c1233deca6925e33300", case: :lower) <>
+            <<0::little-64, 6::little-64>> <> String.duplicate("a", 64)
+
+        assert context == expected
+      end
+    end
+
+    test "raises ArgumentError if the context is not a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   {:erlang, :md5_update, [:abc, "data"]}
+    end
+
+    test "raises ArgumentError if the context has a wrong size" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid MD5 context"),
+                   {:erlang, :md5_update, ["abc", "data"]}
+    end
+
+    test "raises ArgumentError if the data is not iodata" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an iodata term"),
+                   {:erlang, :md5_update, [:erlang.md5_init(), :abc]}
+    end
+
+    test "raises ArgumentError if both the context and the data are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "invalid MD5 context"},
+                     {2, "not an iodata term"}
+                   ]),
+                   {:erlang, :md5_update, ["abc", :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      context = wrap_term(:a)
+      data = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.md5_update(context, data)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :md5_update, [:a, :abc], @erts_info}
+    end
+  end
+
   describe "min/2" do
     test "returns the first term when it is smaller" do
       left = wrap_term(1)

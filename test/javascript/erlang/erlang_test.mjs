@@ -4140,6 +4140,19 @@ describe("Erlang", () => {
         ),
       ]);
     });
+
+    describe("client-only behaviour", () => {
+      it("replaces a lone surrogate in the subject's text with U+FFFD for the whole range", () => {
+        // The lone surrogate takes 3 bytes.
+        const result = binary_part(
+          Bitstring.fromText("a\ud800"),
+          Type.integer(0),
+          Type.integer(4),
+        );
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+    });
   });
 
   describe("binary_to_atom/1", () => {
@@ -11414,6 +11427,16 @@ describe("Erlang", () => {
         ertsErrorFrame("iolist_to_binary", Type.list([Type.atom("abc")])),
       ]);
     });
+
+    describe("client-only behaviour", () => {
+      it("replaces a lone surrogate with U+FFFD in the text of a list's only binary", () => {
+        const result = iolist_to_binary(
+          Type.list([Bitstring.fromText("a\ud800")]),
+        );
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+    });
   });
 
   describe("is_atom/1", () => {
@@ -12292,6 +12315,27 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("list_to_binary", Type.list([Type.atom("abc")])),
       ]);
+    });
+
+    describe("client-only behaviour", () => {
+      it("replaces a lone surrogate with U+FFFD in the text of a list's only binary", () => {
+        const result = list_to_binary(
+          Type.list([Bitstring.fromText("a\ud800")]),
+        );
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+
+      it("replaces a lone surrogate with U+FFFD in the text of a nested list's only binary", () => {
+        const result = list_to_binary(
+          Type.list([
+            Type.list(),
+            Type.list([Type.list([Bitstring.fromText("a\ud800")])]),
+          ]),
+        );
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
     });
   });
 
@@ -14943,6 +14987,490 @@ describe("Erlang", () => {
 
     it("returns the first map when the maps are equal", () => {
       assert.equal(testedFun(mapA1, mapA1Float), mapA1);
+    });
+  });
+
+  describe("md5/1", () => {
+    const md5 = Erlang["md5/1"];
+
+    it("hashes the RFC 1321 test vectors", () => {
+      const vectors = [
+        ["", "d41d8cd98f00b204e9800998ecf8427e"],
+        ["a", "0cc175b9c0f1b6a831c399e269772661"],
+        ["abc", "900150983cd24fb0d6963f7d28e17f72"],
+        ["message digest", "f96b697d7cb7938d525a2f31aaf161d0"],
+        ["abcdefghijklmnopqrstuvwxyz", "c3fcd3d76192e4007dfb496cca67e13b"],
+        [
+          "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+          "d174ab98d277d9f5a5611c2c9f419d9f",
+        ],
+        [
+          "12345678901234567890123456789012345678901234567890123456789012345678901234567890",
+          "57edf4a22be3c955ac49da2e2107b67a",
+        ],
+      ];
+
+      for (const [data, digest] of vectors) {
+        assertBoxedStrictEqual(
+          md5(Type.bitstring(data)),
+          Bitstring.fromHex(digest),
+        );
+      }
+    });
+
+    it("hashes data with a length around the padding and block edges", () => {
+      const digests = [
+        [55, "ef1772b6dff9a122358552954ad0df65"],
+        [56, "3b0c8ac703f828b04c6c197006d17218"],
+        [57, "652b906d60af96844ebd21b674f35e93"],
+        [63, "b06521f39153d618550606be297466d5"],
+        [64, "014842d480b571495a4a0363793f7367"],
+        [65, "c743a45e0d2e6a95cb859adae0248435"],
+        [119, "8a7bd0732ed6a28ce75f6dabc90e1613"],
+        [120, "5f61c0ccad4cac44c75ff505e1f1e537"],
+        [128, "e510683b3f5ffe4093d021808bc6ff70"],
+      ];
+
+      for (const [length, digest] of digests) {
+        assertBoxedStrictEqual(
+          md5(Type.bitstring("a".repeat(length))),
+          Bitstring.fromHex(digest),
+        );
+      }
+    });
+
+    it("hashes bytes that are not valid UTF-8", () => {
+      assertBoxedStrictEqual(
+        md5(Bitstring.fromBytes([255, 0, 128, 254])),
+        Bitstring.fromHex("9fbe01ce18f44006eab926b7c4cda950"),
+      );
+    });
+
+    it("hashes an iolist like the binary it makes", () => {
+      const iolist = Type.improperList([
+        Type.bitstring("he"),
+        Type.list([Type.integer(108), Type.list([Type.bitstring("lo")])]),
+        Type.integer(32),
+        Type.bitstring("world"),
+      ]);
+
+      assertBoxedStrictEqual(
+        md5(iolist),
+        Bitstring.fromHex("5eb63bbbe01eeed093cb22bb8f5acdc3"),
+      );
+    });
+
+    it("hashes a binary that starts inside a byte of a bigger bitstring", () => {
+      // "hello world" between two 4-bit integers
+      const bitstring = Bitstring.fromHex("568656c6c6f20776f726c645");
+      const data = Bitstring.takeChunk(bitstring, 4, 88);
+
+      assertBoxedStrictEqual(
+        md5(data),
+        Bitstring.fromHex("5eb63bbbe01eeed093cb22bb8f5acdc3"),
+      );
+    });
+
+    it("hashes a large binary", () => {
+      const bytes = Uint8Array.from({length: 100_000}, (_byte, i) => i % 251);
+
+      assertBoxedStrictEqual(
+        md5(Bitstring.fromBytes(bytes)),
+        Bitstring.fromHex("28cb595c158e9b74e34ae9e8da710fff"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is an atom", () => {
+      assertBoxedError(
+        () => md5(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is a bitstring that is not a binary", () => {
+      assertBoxedError(
+        () => md5(Type.bitstring([1, 0, 1])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError if the list has a byte out of range", () => {
+      assertBoxedError(
+        () => md5(Type.list([Type.integer(256)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError if the improper tail of the list is an integer", () => {
+      const iolist = Type.improperList([Type.bitstring("a"), Type.integer(1)]);
+
+      assertBoxedError(
+        () => md5(iolist),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        md5(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("md5", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("md5_final/1", () => {
+    const md5_final = Erlang["md5_final/1"];
+    const md5_init = Erlang["md5_init/0"];
+    const md5_update = Erlang["md5_update/2"];
+
+    it("gives the digest of empty data for a fresh context", () => {
+      assertBoxedStrictEqual(
+        md5_final(md5_init()),
+        Bitstring.fromHex("d41d8cd98f00b204e9800998ecf8427e"),
+      );
+    });
+
+    it("gives the same digest when called twice", () => {
+      const context = md5_update(md5_init(), Type.bitstring("abc"));
+      const digest = Bitstring.fromHex("900150983cd24fb0d6963f7d28e17f72");
+
+      assertBoxedStrictEqual(md5_final(context), digest);
+      assertBoxedStrictEqual(md5_final(context), digest);
+    });
+
+    it("leaves the context usable for another update", () => {
+      const context = md5_update(md5_init(), Type.bitstring("hello "));
+      md5_final(context);
+
+      assertBoxedStrictEqual(
+        md5_final(md5_update(context, Type.bitstring("world"))),
+        Bitstring.fromHex("5eb63bbbe01eeed093cb22bb8f5acdc3"),
+      );
+    });
+
+    it("finishes a context with a full buffer", () => {
+      const context = md5_update(
+        md5_update(md5_init(), Type.bitstring("a".repeat(60))),
+        Type.bitstring("bbbb"),
+      );
+
+      assertBoxedStrictEqual(
+        md5_final(context),
+        Bitstring.fromHex("be178d750c9dc9ab2b8b304a41ce263e"),
+      );
+    });
+
+    it("wraps the byte count at 2^64", () => {
+      // 2^64 - 64 hashed bytes and 64 pending ones
+      const context = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "c0ffffffffffffff" +
+          "4000000000000000" +
+          "61".repeat(64),
+      );
+
+      assertBoxedStrictEqual(
+        md5_final(context),
+        Bitstring.fromHex("9c06142d8ff072ddb52ff1e2e4029467"),
+      );
+    });
+
+    // JS only: no MD5 function makes such a context, and the BEAM reads out of bounds on it.
+    it("raises ArgumentError if the pending byte count is above 64", () => {
+      const context = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "0000000000000000" +
+          "4100000000000000" +
+          "00".repeat(64),
+      );
+
+      assertBoxedError(
+        () => md5_final(context),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the context is not a binary", () => {
+      assertBoxedError(
+        () => md5_final(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the context has a wrong size", () => {
+      assertBoxedError(
+        () => md5_final(Type.bitstring("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid MD5 context"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        md5_final(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("md5_final", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("md5_init/0", () => {
+    it("returns the initial context", () => {
+      const expected = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" + "00".repeat(80),
+      );
+
+      assert.deepStrictEqual(Erlang["md5_init/0"](), expected);
+    });
+  });
+
+  describe("md5_update/2", () => {
+    const md5_final = Erlang["md5_final/1"];
+    const md5_init = Erlang["md5_init/0"];
+    const md5_update = Erlang["md5_update/2"];
+
+    it("gives the digest of the whole data wherever it is split", () => {
+      const data = Bitstring.fromBytes(
+        Uint8Array.from({length: 130}, (_byte, i) => i),
+      );
+
+      const digest = Bitstring.fromHex("7c05c285d0263c40a0437421b387a2a1");
+
+      for (let size = 0; size <= 130; size++) {
+        const part1 = Bitstring.takeChunk(data, 0, 8 * size);
+        const part2 = Bitstring.takeChunk(data, 8 * size, 8 * (130 - size));
+        const context = md5_update(md5_update(md5_init(), part1), part2);
+
+        assertBoxedStrictEqual(md5_final(context), digest);
+      }
+    });
+
+    it("returns an equal context for empty data", () => {
+      const context = md5_update(md5_init(), Type.bitstring("abc"));
+
+      assertBoxedStrictEqual(md5_update(context, Type.bitstring("")), context);
+    });
+
+    it("hashes an iolist like the binary it makes", () => {
+      const iolist = Type.improperList([
+        Type.bitstring("he"),
+        Type.list([Type.integer(108), Type.list([Type.bitstring("lo")])]),
+        Type.integer(32),
+        Type.bitstring("world"),
+      ]);
+
+      assertBoxedStrictEqual(
+        md5_final(md5_update(md5_init(), iolist)),
+        Bitstring.fromHex("5eb63bbbe01eeed093cb22bb8f5acdc3"),
+      );
+    });
+
+    it("doesn't change the given context", () => {
+      const context = md5_update(md5_init(), Type.bitstring("abc"));
+      md5_update(context, Type.bitstring("a".repeat(100)));
+
+      assertBoxedStrictEqual(
+        md5_final(context),
+        Bitstring.fromHex("900150983cd24fb0d6963f7d28e17f72"),
+      );
+    });
+
+    it("continues from a context with a full buffer", () => {
+      const context = md5_update(
+        md5_update(md5_init(), Type.bitstring("a".repeat(60))),
+        Type.bitstring("bbbb"),
+      );
+
+      assertBoxedStrictEqual(md5_update(context, Type.bitstring("")), context);
+
+      assertBoxedStrictEqual(
+        md5_final(md5_update(context, Type.bitstring("c"))),
+        Bitstring.fromHex("296e768251a6a590e0a3bae7bfee85f0"),
+      );
+    });
+
+    it("context after 3 bytes", () => {
+      const context = md5_update(md5_init(), Type.bitstring("abc"));
+
+      const expected = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "0000000000000000" +
+          "0300000000000000" +
+          "616263" +
+          "00".repeat(61),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    it("context after 64 bytes", () => {
+      const context = md5_update(md5_init(), Type.bitstring("a".repeat(64)));
+
+      const expected = Bitstring.fromHex(
+        "56ffd48962d95c1233deca6925e33300" +
+          "4000000000000000" +
+          "0000000000000000" +
+          "00".repeat(64),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    it("context after 65 bytes", () => {
+      const context = md5_update(md5_init(), Type.bitstring("a".repeat(65)));
+
+      const expected = Bitstring.fromHex(
+        "56ffd48962d95c1233deca6925e33300" +
+          "4000000000000000" +
+          "0100000000000000" +
+          "61" +
+          "00".repeat(63),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    it("context after 60 and 4 bytes", () => {
+      const context = md5_update(
+        md5_update(md5_init(), Type.bitstring("a".repeat(60))),
+        Type.bitstring("b".repeat(4)),
+      );
+
+      const expected = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "0000000000000000" +
+          "4000000000000000" +
+          "61".repeat(60) +
+          "62".repeat(4),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    it("context after 60 and 5 bytes", () => {
+      const context = md5_update(
+        md5_update(md5_init(), Type.bitstring("a".repeat(60))),
+        Type.bitstring("b".repeat(5)),
+      );
+
+      const expected = Bitstring.fromHex(
+        "dda901dc94839f3f051e1a97fd115e3c" +
+          "4000000000000000" +
+          "0100000000000000" +
+          "62" +
+          "61".repeat(59) +
+          "62".repeat(4),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    it("wraps the byte count at 2^64", () => {
+      // 2^64 - 64 hashed bytes and 60 pending ones
+      const fullContext = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "c0ffffffffffffff" +
+          "3c00000000000000" +
+          "61".repeat(64),
+      );
+
+      const context = md5_update(fullContext, Type.bitstring("a".repeat(10)));
+
+      const expected = Bitstring.fromHex(
+        "56ffd48962d95c1233deca6925e33300" +
+          "0000000000000000" +
+          "0600000000000000" +
+          "61".repeat(64),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    // JS only: no MD5 function makes such a context, and the BEAM writes out of bounds on it.
+    it("raises ArgumentError if the pending byte count is above 64", () => {
+      const context = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "0000000000000000" +
+          "4100000000000000" +
+          "00".repeat(64),
+      );
+
+      assertBoxedError(
+        () => md5_update(context, Type.bitstring("abc")),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the context is not a binary", () => {
+      assertBoxedError(
+        () => md5_update(Type.atom("abc"), Type.bitstring("data")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the context has a wrong size", () => {
+      assertBoxedError(
+        () => md5_update(Type.bitstring("abc"), Type.bitstring("data")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid MD5 context"),
+      );
+    });
+
+    it("raises ArgumentError if the data is not iodata", () => {
+      assertBoxedError(
+        () => md5_update(md5_init(), Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError if both the context and the data are invalid", () => {
+      assertBoxedError(
+        () => md5_update(Type.bitstring("abc"), Type.atom("abc")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "invalid MD5 context"],
+          [2, "not an iodata term"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        md5_update(Type.atom("a"), Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "md5_update",
+          Type.list([Type.atom("a"), Type.atom("abc")]),
+        ),
+      ]);
     });
   });
 

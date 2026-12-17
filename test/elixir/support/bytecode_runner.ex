@@ -109,6 +109,8 @@ defmodule Hologram.Test.BytecodeRunner do
   the timeout kills node and raises. Options:
 
     * `:families` - the instruction families to compile with (default: the real ones)
+    * `:functions`, `:skip` - the options of `Hologram.Compiler.Bytecode.compile/3` for the main
+      module (default: compile all functions, skip none)
     * `:other_modules` - BEAM binaries of modules the main module calls, compiled with the same
       families and put before the main module's JS (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
@@ -153,7 +155,9 @@ defmodule Hologram.Test.BytecodeRunner do
       |> Enum.map(&without_module_info(beam_file(&1)))
 
     beam_files = [beam_file | other_beam_files]
-    module_js = Enum.map_join(beam_files, "\n", &Bytecode.compile(&1, families))
+    main_js = Bytecode.compile(beam_file, families, Keyword.take(opts, [:functions, :skip]))
+    other_js = Enum.map(other_beam_files, &Bytecode.compile(&1, families))
+    module_js = Enum.join([main_js | other_js], "\n")
 
     imports =
       Enum.flat_map(beam_files, &(&1.imports ++ absent_local_calls(&1))) ++

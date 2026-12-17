@@ -1268,6 +1268,25 @@ export default class Bitstring {
     }
   }
 
+  // The number of bytes the bitstring keeps in memory: the size of the larger buffer it's a part of,
+  // or its own size when there is none. The BEAM holds a bitstring of up to 512 bits on the heap and
+  // counts only its whole bytes, a larger one counts the last partial byte too. Never aligns the
+  // bytes, since that would replace the part by a copy and change the answer.
+  static referencedByteCount(bitstring) {
+    $.maybeSetBytesFromText(bitstring);
+
+    const bufferByteCount = bitstring.bytes.buffer.byteLength;
+
+    // Not bytes.length, since a part that starts mid-byte can span one byte more than it holds.
+    if (bufferByteCount > $.byteCount(bitstring)) {
+      return bufferByteCount;
+    }
+
+    const bitCount = $.calculateBitCount(bitstring);
+
+    return bitCount <= 512 ? Math.floor(bitCount / 8) : Math.ceil(bitCount / 8);
+  }
+
   // Makes the text the bitstring holds match its bytes, where a lone surrogate is U+FFFD, and returns
   // the bitstring. For functions that return their argument where a part built from its bytes would
   // do. Never decodes when the text has no lone surrogate or isn't decoded yet.
@@ -1776,14 +1795,15 @@ export default class Bitstring {
       buffer = null;
 
       // When doubling doesn't fit, a smaller reserve still keeps the next appends in place,
-      // which an exact-size buffer wouldn't.
+      // which an exact-size buffer wouldn't. The error isn't checked, since Firefox throws the
+      // plain string "out of memory" instead of a RangeError for a buffer it can't allocate.
       if (isAtWrittenEnd) {
         for (const factor of [2, 1.25]) {
           try {
             buffer = new ArrayBuffer(Math.ceil(factor * neededByteCount));
             break;
-          } catch (error) {
-            if (!(error instanceof RangeError)) throw error;
+          } catch {
+            // Goes on to the smaller reserve
           }
         }
       }

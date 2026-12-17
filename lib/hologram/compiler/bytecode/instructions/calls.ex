@@ -89,30 +89,17 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   end
 
   def encode({:call_ext, _arity, {:extfunc, module, name, arity}}, context) do
-    {args, args_context} = args(context, arity)
-    {x0, new_context} = Context.register(args_context, {:x, 0})
-
-    {[
-       Context.location_js(context),
-       x0,
-       " = ",
-       external_target(context, module, name, arity, args),
-       ";"
-     ], new_context}
+    {target, target_context} = external_target(context, module, name, arity)
+    {x0, new_context} = Context.register(target_context, {:x, 0})
+    {[Context.location_js(context), x0, " = ", target, ";"], new_context}
   end
 
   def encode({:call_ext_last, arity, mfa, _dealloc}, context),
     do: encode({:call_ext_only, arity, mfa}, context)
 
   def encode({:call_ext_only, _arity, {:extfunc, module, name, arity}}, context) do
-    {args, new_context} = args(context, arity)
-
-    {[
-       tail_call_js(context, module, name, arity),
-       "return ",
-       external_target(context, module, name, arity, args),
-       ";"
-     ], new_context}
+    {target, new_context} = external_target(context, module, name, arity)
+    {[tail_call_js(context, module, name, arity), "return ", target, ";"], new_context}
   end
 
   # The hand-written apply/3 gives the BEAM's badarg and undef errors and checks exports.
@@ -146,9 +133,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
   # A bif0 can't fail, so it needs no location.
   def encode({:bif, name, :nofail, args, dst}, context) do
-    {args, args_context} = operands(context, args)
-    {dst, new_context} = Context.operand(args_context, dst)
-    {"#{dst} = #{bif_target(name, args)};", new_context}
+    {target, target_context} = bif_target(context, name, args)
+    {dst, new_context} = Context.operand(target_context, dst)
+    {"#{dst} = #{target};", new_context}
   end
 
   def encode({:bif, name, fail, args, dst}, context),
@@ -214,32 +201,32 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       do: {[], context}
 
   defp encode_bif(name, {:f, 0}, args, dst, context) do
-    {args, args_context} = operands(context, args)
-    {dst, new_context} = Context.operand(args_context, dst)
-    {[Context.location_js(context), dst, " = ", bif_target(name, args), ";"], new_context}
+    {target, target_context} = bif_target(context, name, args)
+    {dst, new_context} = Context.operand(target_context, dst)
+    {[Context.location_js(context), dst, " = ", target, ";"], new_context}
   end
 
   # A boxed error means the guard failed. Any other JS error is a bug or a function that isn't
   # ported yet and keeps propagating. Nothing escapes, so no location is written.
   defp encode_bif(name, {:f, label}, args, dst, context) do
-    {args, args_context} = operands(context, args)
-    {dst, dst_context} = Context.operand(args_context, dst)
+    {target, target_context} = bif_target(context, name, args)
+    {dst, dst_context} = Context.operand(target_context, dst)
     {jump, new_context} = Context.jump(dst_context, label)
 
-    {"try { #{dst} = #{bif_target(name, args)}; } catch (error) { " <>
+    {"try { #{dst} = #{target}; } catch (error) { " <>
        "if (!(error instanceof HologramBoxedError)) throw error; #{jump} }", new_context}
   end
 
   # error/1 always throws, so nothing follows the raise. It's called from the function itself, so
   # the error is attributed to it, as on the BEAM.
   defp badarith_check(context, fr) do
-    {reason, new_context} = Context.constant(context, :badarith)
+    {reason, reason_context} = Context.constant(context, :badarith)
 
     {[
        "if (!Number.isFinite(#{fr})) {\n",
        Context.location_js(context),
        ~s/Erlang["error\/1"](#{reason});\n}/
-     ], new_context}
+     ], Context.put_call(reason_context, {:erlang, :error, 1})}
   end
 
   # The BEAM drops the caller's frame on a tail call, but keeps it for a BIF, which runs without a
@@ -252,23 +239,28 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     end
   end
 
-  defp bif_target(name, args) do
-    key = Encoder.encode_as_string("#{name}/#{length(args)}")
-    "Erlang[#{key}](#{Enum.join(args, ", ")})"
+  defp bif_target(context, name, args) do
+    arity = length(args)
+    {args, args_context} = operands(context, args)
+    key = Encoder.encode_as_string("#{name}/#{arity}")
+
+    {"Erlang[#{key}](#{Enum.join(args, ", ")})",
+     Context.put_call(args_context, {:erlang, name, arity})}
   end
 
   defp operands(context, operands),
     do: Enum.map_reduce(operands, context, &Context.operand(&2, &1))
 
-  # A local function the BEAM implements in C has no JS name, so it's called through the module
-  # proxy, like an external function.
+  # A local function left out of the output (implemented in C or skipped) has no JS name, so it's
+  # called through the module proxy, like an external function.
   defp local_target(context, {module, name, arity}) do
-    {args, new_context} = args(context, arity)
-
     if Map.has_key?(context.functions, {name, arity}) do
-      {"#{Context.local_function(context, {module, name, arity})}(#{args})", new_context}
+      {args, args_context} = args(context, arity)
+
+      {"#{Context.local_function(context, {module, name, arity})}(#{args})",
+       Context.put_call(args_context, {:local, {name, arity}})}
     else
-      {external_target(context, module, name, arity, args), new_context}
+      external_target(context, module, name, arity)
     end
   end
 
@@ -276,14 +268,30 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   defp apply_target(context, arity) do
     {args, args_context} = args(context, arity)
     {module, module_context} = Context.register(args_context, {:x, arity})
-    {name, new_context} = Context.register(module_context, {:x, arity + 1})
+    {name, name_context} = Context.register(module_context, {:x, arity + 1})
+
+    new_context = put_external_call(name_context, {:erlang, :apply, 3})
 
     {~s/Erlang["apply\/3"](#{module}, #{name}, Type.list([#{args}]))/, new_context}
   end
 
-  defp external_target(context, module, name, arity, args) do
-    "#{Encoder.encode_module_ref(module, context.module)}[#{Encoder.encode_as_string("#{name}/#{arity}")}](#{args})"
+  defp external_target(context, module, name, arity) do
+    {args, args_context} = args(context, arity)
+    key = Encoder.encode_as_string("#{name}/#{arity}")
+    new_context = put_external_call(args_context, {module, name, arity})
+
+    {"#{Encoder.encode_module_ref(module, context.module)}[#{key}](#{args})", new_context}
   end
+
+  # apply/3 calls a function known only at run time, whether erlc emits it as an apply instruction
+  # or, when the length of the args list isn't known, as an external call.
+  defp put_external_call(context, {:erlang, :apply, 3} = mfa) do
+    context
+    |> Context.put_call(mfa)
+    |> Context.put_call(:callback)
+  end
+
+  defp put_external_call(context, mfa), do: Context.put_call(context, mfa)
 
   defp args(context, arity) do
     {names, new_context} =

@@ -393,10 +393,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
       source = """
       -module(exceptions_test_js_error).
       -export([h/1]).
-      h(X) -> try erlang:md5(X) catch _:_ -> caught end.
+      h(X) -> try erlang:process_info(X, status) catch _:_ -> caught end.
       """
 
-      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "md5", 1);/
+      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "process_info", 2);/
 
       assert [{:crash, message}] =
                run_js(compile_erlang(source), [{:h, ["a"]}], tmp_dir, setup_js: setup_js)

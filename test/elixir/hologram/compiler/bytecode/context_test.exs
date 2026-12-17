@@ -3,6 +3,7 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
   import Hologram.Compiler.Bytecode.Context
 
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.UnsupportedError
 
   @function %{
     name: :"a'b",
@@ -77,6 +78,17 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     end
   end
 
+  test "put_call/2 records each call once, for the current function only", %{context: context} do
+    with_calls =
+      context
+      |> put_call(:callback)
+      |> put_call({:local, {:g, 0}})
+      |> put_call(:callback)
+
+    assert with_calls.calls == MapSet.new([:callback, {:local, {:g, 0}}])
+    assert for_function(with_calls, @other_function).calls == MapSet.new()
+  end
+
   describe "operand/2" do
     test "registers", %{context: context} do
       {names, context} =
@@ -129,10 +141,24 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
       assert map_size(after_again.constants) == 2
     end
 
-    test "raises CompileError naming the literal and the function", %{context: context} do
+    test "records the calls of a new and of an already interned term", %{context: context} do
+      term = {:a, [(&:lists.last/1) | &:maps.keys/1]}
+      calls = MapSet.new([{:lists, :last, 1}, {:maps, :keys, 1}])
+
+      {_name, after_first} = constant(context, term)
+      assert after_first.calls == calls
+
+      next = for_function(after_first, @other_function)
+      {_name, after_second} = constant(next, term)
+
+      assert next.calls == MapSet.new()
+      assert after_second.calls == calls
+    end
+
+    test "raises UnsupportedError naming the literal and the function", %{context: context} do
       pid = self()
 
-      assert_raise Hologram.CompileError,
+      assert_raise UnsupportedError,
                    "the bytecode compiler can't compile the literal #{inspect(pid)} yet, " <>
                      ~s/in :"m\\"n"."a'b"\/2/,
                    fn -> constant(context, pid) end

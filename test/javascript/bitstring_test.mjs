@@ -886,49 +886,55 @@ describe("Bitstring", () => {
         );
       });
 
-      it("reserves less room when doubling the buffer fails", () => {
-        let acc = appendBuild(Type.bitstring(""), byte(2, 1));
-        acc = appendBuild(acc, byte(2, 2));
+      // Firefox throws the plain string for a buffer it can't allocate.
+      for (const [errorName, error] of [
+        ["a RangeError", new RangeError("Array buffer allocation failed")],
+        ["a string", "out of memory"],
+      ]) {
+        it(`reserves less room when doubling the buffer fails with ${errorName}`, () => {
+          let acc = appendBuild(Type.bitstring(""), byte(2, 1));
+          acc = appendBuild(acc, byte(2, 2));
 
-        const capacity = acc.bytes.buffer.byteLength;
-        const fillCount = capacity - acc.bytes.length;
+          const capacity = acc.bytes.buffer.byteLength;
+          const fillCount = capacity - acc.bytes.length;
 
-        for (let i = 0; i < fillCount; i++) {
-          acc = appendBuild(acc, byte(2, 3));
-        }
-
-        assert.strictEqual(acc.bytes.length, capacity);
-
-        const neededByteCount = acc.bytes.length + 1;
-        const RealArrayBuffer = globalThis.ArrayBuffer;
-
-        globalThis.ArrayBuffer = class extends RealArrayBuffer {
-          constructor(byteLength) {
-            if (byteLength >= 2 * neededByteCount) {
-              throw new RangeError("Array buffer allocation failed");
-            }
-
-            super(byteLength);
+          for (let i = 0; i < fillCount; i++) {
+            acc = appendBuild(acc, byte(2, 3));
           }
-        };
 
-        let result;
+          assert.strictEqual(acc.bytes.length, capacity);
 
-        try {
-          result = appendBuild(acc, byte(2, 4));
-        } finally {
-          globalThis.ArrayBuffer = RealArrayBuffer;
-        }
+          const neededByteCount = acc.bytes.length + 1;
+          const RealArrayBuffer = globalThis.ArrayBuffer;
 
-        assert.strictEqual(
-          result.bytes.buffer.byteLength,
-          Math.ceil(1.25 * neededByteCount),
-        );
+          globalThis.ArrayBuffer = class extends RealArrayBuffer {
+            constructor(byteLength) {
+              if (byteLength >= 2 * neededByteCount) {
+                throw error;
+              }
 
-        const next = appendBuild(result, byte(2, 5));
+              super(byteLength);
+            }
+          };
 
-        assert.strictEqual(next.bytes.buffer, result.bytes.buffer);
-      });
+          let result;
+
+          try {
+            result = appendBuild(acc, byte(2, 4));
+          } finally {
+            globalThis.ArrayBuffer = RealArrayBuffer;
+          }
+
+          assert.strictEqual(
+            result.bytes.buffer.byteLength,
+            Math.ceil(1.25 * neededByteCount),
+          );
+
+          const next = appendBuild(result, byte(2, 5));
+
+          assert.strictEqual(next.bytes.buffer, result.bytes.buffer);
+        });
+      }
 
       it("a view ending where its buffer's written bits end grows in place", () => {
         let grown = appendBuild(Type.bitstring(""), byte(2, 1));
@@ -10323,6 +10329,56 @@ describe("Bitstring", () => {
 
       Bitstring.maybeSetTextFromBytes(bitstring);
       assert.equal(bitstring.text, "\uFEFF");
+    });
+  });
+
+  describe("referencedByteCount()", () => {
+    const testReferencedByteCount = (bitstring, expected) =>
+      assert.strictEqual(Bitstring.referencedByteCount(bitstring), expected);
+
+    it("bitstring made from text", () => {
+      testReferencedByteCount(Bitstring.fromText("aż"), 3);
+    });
+
+    it("empty bitstring", () => {
+      testReferencedByteCount(Bitstring.fromText(""), 0);
+      testReferencedByteCount(Bitstring.fromBytes([]), 0);
+    });
+
+    it("bitstring with its own bytes", () => {
+      testReferencedByteCount(Bitstring.fromBytes([1, 2, 3]), 3);
+    });
+
+    it("part of a larger bitstring", () => {
+      const whole = Bitstring.fromBytes(new Uint8Array(100));
+
+      testReferencedByteCount(Bitstring.takeChunk(whole, 8, 16), 100);
+    });
+
+    it("part that doesn't start at bit 0 stays unaligned", () => {
+      const whole = Bitstring.fromBytes(new Uint8Array(100));
+
+      // Spans all 100 bytes, but holds 99
+      const part = Bitstring.takeChunk(whole, 1, 8 * 99);
+      const partBytes = part.bytes;
+
+      testReferencedByteCount(part, 100);
+
+      assert.strictEqual(part.bytes, partBytes);
+      assert.strictEqual(part.bitOffset, 1);
+    });
+
+    it("leftover bits, up to 512 bits", () => {
+      testReferencedByteCount(Bitstring.fromBytes([0b10100000], 3), 0);
+      testReferencedByteCount(Bitstring.fromBytes(new Uint8Array(64), 7), 63);
+    });
+
+    it("512 bits", () => {
+      testReferencedByteCount(Bitstring.fromBytes(new Uint8Array(64)), 64);
+    });
+
+    it("leftover bits, above 512 bits", () => {
+      testReferencedByteCount(Bitstring.fromBytes(new Uint8Array(65), 1), 65);
     });
   });
 
