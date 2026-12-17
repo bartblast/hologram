@@ -4336,6 +4336,45 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("compiledLambda()", () => {
+    const lambda = () => Type.atom("result");
+
+    beforeEach(() => {
+      Interpreter.defineCompiledLambda(
+        "compiled_lambda_test",
+        "-f/1-fun-0-",
+        2,
+        3,
+        123,
+        lambda,
+      );
+    });
+
+    it("registered lambda", () => {
+      const entry = Interpreter.compiledLambda("compiled_lambda_test", 3, 123);
+
+      assert.deepStrictEqual(entry, {
+        name: "-f/1-fun-0-",
+        totalArity: 2,
+        lambda: lambda,
+      });
+    });
+
+    it("unknown module", () => {
+      assert.isNull(
+        Interpreter.compiledLambda("compiled_lambda_test_other", 3, 123),
+      );
+    });
+
+    it("unknown index", () => {
+      assert.isNull(Interpreter.compiledLambda("compiled_lambda_test", 4, 123));
+    });
+
+    it("unknown old uniq", () => {
+      assert.isNull(Interpreter.compiledLambda("compiled_lambda_test", 3, 124));
+    });
+  });
+
   describe("comprehension()", () => {
     let context, prevIntoFun, prevToListFun;
 
@@ -6809,6 +6848,45 @@ describe("Interpreter", () => {
 
         assert.deepStrictEqual(CallStack.snapshot(), []);
       });
+    });
+  });
+
+  describe("defineCompiledLambda()", () => {
+    const define = (index, oldUniq, lambda) =>
+      Interpreter.defineCompiledLambda(
+        "define_compiled_lambda_test",
+        "-f/1-fun-0-",
+        1,
+        index,
+        oldUniq,
+        lambda,
+      );
+
+    const registered = (index, oldUniq) =>
+      Interpreter.compiledLambda("define_compiled_lambda_test", index, oldUniq)
+        .lambda;
+
+    it("defining a lambda again replaces it", () => {
+      const lambda = () => Type.atom("new");
+
+      define(0, 1, () => Type.atom("old"));
+      define(0, 1, lambda);
+
+      assert.strictEqual(registered(0, 1), lambda);
+    });
+
+    it("keeps the lambdas of one module and of its versions separate", () => {
+      const lambda1 = () => Type.atom("a");
+      const lambda2 = () => Type.atom("b");
+      const lambda3 = () => Type.atom("c");
+
+      define(1, 1, lambda1);
+      define(2, 1, lambda2);
+      define(1, 2, lambda3);
+
+      assert.strictEqual(registered(1, 1), lambda1);
+      assert.strictEqual(registered(2, 1), lambda2);
+      assert.strictEqual(registered(1, 2), lambda3);
     });
   });
 

@@ -89,6 +89,18 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     assert for_function(with_calls, @other_function).calls == MapSet.new()
   end
 
+  test "put_lambda/3 records each lambda once, for the whole module", %{context: context} do
+    lambdas =
+      context
+      |> put_lambda({:"-f/1-fun-0-", 2, 0, 7}, "f1")
+      |> put_lambda({:"-f/1-fun-0-", 2, 0, 7}, "f1")
+      |> for_function(@other_function)
+      |> put_lambda({:g, 0, 1, 7}, "f2")
+      |> Map.fetch!(:lambdas)
+
+    assert lambdas == %{{:"-f/1-fun-0-", 2, 0, 7} => "f1", {:g, 0, 1, 7} => "f2"}
+  end
+
   describe "operand/2" do
     test "registers", %{context: context} do
       {names, context} =

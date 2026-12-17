@@ -78,6 +78,10 @@ export default class Interpreter {
   // ScriptRegistry.defineLoaded()). A waiting copy remembers the script it came from.
   static definingScriptDigest = null;
 
+  // The lambdas of compiled funs, as a Map of module atom text to a Map of "index/oldUniq" to entry
+  // (see defineCompiledLambda()).
+  static #compiledLambdas = new Map();
+
   // Clause heads keyed by "Module.function/arity": those of manually ported functions, registered
   // when they are defined, and those of transpiled functions, registered when one raises
   // function_clause (see raiseFunctionClauseError()).
@@ -644,6 +648,15 @@ export default class Interpreter {
     return Interpreter.#compare(term1, term2, true);
   }
 
+  // Returns the entry defineCompiledLambda() registered for the given module (atom text), index and
+  // oldUniq: {name, totalArity, lambda}, or null when there is none.
+  static compiledLambda(module, index, oldUniq) {
+    return (
+      Interpreter.#compiledLambdas.get(module)?.get(`${index}/${oldUniq}`) ??
+      null
+    );
+  }
+
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncComprehension().
   // Deps: [Enum.into/2, Enum.to_list/1]
   static comprehension(qualifiers, collectable, unique, mapper, context) {
@@ -859,6 +872,32 @@ export default class Interpreter {
         null,
         jsFunction,
       );
+  }
+
+  // Registers the function a compiled module's funs are made of, so a fun restored from its saved
+  // form finds its code. The module and name are atom texts (JS strings), and totalArity counts the
+  // env values in. index and oldUniq identify a lambda in one version of a module, since erlc
+  // derives oldUniq from the module's code. Defining a lambda again replaces it, as every bundle
+  // holding the module registers its own copy.
+  static defineCompiledLambda(
+    module,
+    name,
+    totalArity,
+    index,
+    oldUniq,
+    lambda,
+  ) {
+    let moduleLambdas = Interpreter.#compiledLambdas.get(module);
+
+    if (moduleLambdas === undefined) {
+      moduleLambdas = new Map();
+      Interpreter.#compiledLambdas.set(module, moduleLambdas);
+    }
+
+    moduleLambdas.set(
+      `${index}/${oldUniq}`,
+      Object.freeze({name, totalArity, lambda}),
+    );
   }
 
   static defineElixirFunction(

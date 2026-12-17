@@ -28,7 +28,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
     {module_js, module_context} = Context.constant(context, module)
     {env_js, env_context} = Enum.map_reduce(env, module_context, &Context.operand(&2, &1))
     {dst, dst_context} = Context.operand(env_context, dst)
-    {lambda_js, new_context} = lambda(dst_context, mfa)
+    {lambda_js, lambda_context} = lambda(dst_context, mfa)
+
+    new_context =
+      Context.put_lambda(lambda_context, {name, total_arity, index, old_uniq}, lambda_js)
 
     name_js =
       name
