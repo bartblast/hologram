@@ -59,6 +59,32 @@ export {h as vnode} from "../../../assets/js/vendor/snabbdom/build/index.js";
 export const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
+// The depth the tests of deeply nested terms use. Plain recursion overflows the stack well before it.
+export const DEEP_NESTING = 50_000;
+
+// How deepTermFixture() can wrap a term, once for each level.
+const DEEP_TERM_WRAPPERS = {
+  compiledFun: (term) =>
+    Type.compiledFunction(
+      Type.atom("my_module"),
+      "-f/1-fun-0-",
+      1,
+      0,
+      123,
+      [term],
+      () => null,
+    ),
+  improperList: (term) => Type.improperList([term, Type.integer(1)]),
+  list: (term) => Type.list([term]),
+  mapKey: (term) => Type.map([[term, Type.integer(1)]]),
+  mapValue: (term) => Type.map([[Type.atom("a"), term]]),
+  nativeRecord: (term) => nativeRecordFixture([term, Type.integer(1)]),
+  tuple: (term) => Type.tuple([term]),
+};
+
+// "mix" goes through all the other shapes in turn.
+export const DEEP_TERM_SHAPES = [...Object.keys(DEEP_TERM_WRAPPERS), "mix"];
+
 // What a boxed error names itself: the exception module and what it says about
 // itself. Its message carries the whole report a browser prints for an error
 // nobody caught, so the two parts are put back together here.
@@ -474,6 +500,26 @@ export function contextFixture(data = {}) {
     stacktrace: stacktrace,
     vars: vars,
   });
+}
+
+// Builds the leaf nested the given number of levels deep in containers of the given shape, one of
+// DEEP_TERM_SHAPES.
+export function deepTermFixture(
+  shape,
+  {depth = DEEP_NESTING, leaf = Type.integer(1)} = {},
+) {
+  const wrappers =
+    shape === "mix"
+      ? Object.values(DEEP_TERM_WRAPPERS)
+      : [DEEP_TERM_WRAPPERS[shape]];
+
+  let term = leaf;
+
+  for (let i = 0; i < depth; ++i) {
+    term = wrappers[i % wrappers.length](term);
+  }
+
+  return term;
 }
 
 function defineElixirArithmeticErrorModule() {
