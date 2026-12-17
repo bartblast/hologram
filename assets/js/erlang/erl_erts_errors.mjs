@@ -569,6 +569,7 @@ const Erlang_Erl_Erts_Errors = {
         return [mustBeList(args[0], "invalid modifier")];
       }
 
+      case "universaltime_to_localtime":
       case "universaltime_to_posixtime":
         return ["bad_universaltime"];
 

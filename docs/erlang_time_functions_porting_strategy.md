@@ -23,7 +23,7 @@ These are the **only** functions that should directly use JavaScript APIs:
 | `:os.system_time/0` | `Date.now()` | Convert to nanoseconds |
 | `:erlang.monotonic_time/0` | `performance.now()` | Convert to nanoseconds |
 
-All other functions should delegate to these rather than calling JS APIs directly.
+All other functions should delegate to these rather than calling JS APIs directly. The one exception is the time zone conversion in `:erlang.universaltime_to_localtime/1`, which needs the local getters of `Date`, but never reads the clock.
 
 ### Layer 2: Utility
 
@@ -32,6 +32,7 @@ All other functions should delegate to these rather than calling JS APIs directl
 | `:erlang.convert_time_unit/3` | Pure math conversion between time units |
 | `:erlang.universaltime_to_posixtime/1` | Pure calendar math (ERTS `gregday`), validates the datetime with `:erlang._parse_datetime/2` |
 | `:erlang.posixtime_to_universaltime/1` | Pure calendar math (ERTS `seconds_to_univ`), takes a signed 64-bit integer |
+| `:erlang.universaltime_to_localtime/1` | Local getters of a `Date` built from the UTC datetime, validates the datetime with `:erlang._parse_datetime/2`, moves years from 10000 up into 9600..9999 by a multiple of 400 because `Date` stops at year 275760 |
 
 Supported units: `second`, `millisecond`, `microsecond`, `nanosecond`, `native`
 
@@ -45,6 +46,9 @@ Supported units: `second`, `millisecond`, `microsecond`, `nanosecond`, `native`
 | `:erlang.system_time/0` | Delegate to `:os.system_time/0` (see Background) |
 | `:erlang.universaltime/0` | `posixtime_to_universaltime(os.system_time() div 1_000_000_000)` |
 | `:erlang.timestamp/0` | `{us div 10^12, (us div 10^6) rem 10^6, us rem 10^6}` where `us = os.system_time() div 1000` |
+| `:erlang.localtime/0` | `universaltime_to_localtime(universaltime())` |
+| `:erlang.date/0` | The date element of `localtime()` |
+| `:erlang.time/0` | The time element of `localtime()` |
 
 ### Layer 4: Unit variants
 
@@ -57,12 +61,6 @@ Most `/1` variants delegate to their `/0` counterpart + `convert_time_unit/3`:
 | `:erlang.system_time/1` | Delegate to `:os.system_time/1` (same rationale as `/0` variant) |
 | `:erlang.time_offset/1` | `convert_time_unit(erlang.time_offset(), :native, unit)` |
 
-### Layer 5: Independent
-
-| Function | Implementation |
-|----------|----------------|
-| `:erlang.localtime/0` | `new Date()` with local timezone methods, returns `{{Year, Month, Day}, {Hour, Minute, Second}}` |
-
 ## Dependency Graph
 
 ```
@@ -74,6 +72,7 @@ Layer 2 (Utility):
     :erlang.convert_time_unit/3  (no dependencies, pure math)
     :erlang._parse_datetime/2  ──►  :erlang.universaltime_to_posixtime/1  (pure math)
     :erlang.posixtime_to_universaltime/1  (no dependencies, pure math)
+    :erlang._parse_datetime/2  ──►  :erlang.universaltime_to_localtime/1  (local time zone)
 
 Layer 3 (Derived):
     :os.system_time/0  ──────►  :erlang.system_time/0
@@ -87,6 +86,13 @@ Layer 3 (Derived):
     :erlang.posixtime_to_universaltime/1
 
     :os.system_time/0  ──────►  :erlang.timestamp/0
+
+    :erlang.universaltime/0
+            +                          ──►  :erlang.localtime/0
+    :erlang.universaltime_to_localtime/1
+
+    :erlang.localtime/0  ────►  :erlang.date/0
+    :erlang.localtime/0  ────►  :erlang.time/0
 
 Layer 4 (Unit variants):
     :foo/0 + :erlang.convert_time_unit/3  ──►  :foo/1
@@ -103,11 +109,14 @@ If you're implementing multiple functions, this order respects dependencies:
 4. `:erlang.time_offset/0`
 5. `:erlang.system_time/0`
 6. All `/1` variants
-7. `:erlang.localtime/0`
-8. `:erlang.universaltime_to_posixtime/1`
-9. `:erlang.posixtime_to_universaltime/1`
-10. `:erlang.universaltime/0`
-11. `:erlang.timestamp/0`
+7. `:erlang.universaltime_to_posixtime/1`
+8. `:erlang.posixtime_to_universaltime/1`
+9. `:erlang.universaltime/0`
+10. `:erlang.timestamp/0`
+11. `:erlang.universaltime_to_localtime/1`
+12. `:erlang.localtime/0`
+13. `:erlang.date/0`
+14. `:erlang.time/0`
 
 ## Why This Strategy?
 

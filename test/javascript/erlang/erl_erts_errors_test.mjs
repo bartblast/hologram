@@ -1880,6 +1880,22 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang universaltime_to_localtime: not a valid universal time", () => {
+      const stacktrace = erlangStacktrace(
+        "universaltime_to_localtime",
+        Type.list([Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a valid universal time")],
+        ]),
+      );
+    });
+
     it("erlang universaltime_to_posixtime: not a valid universal time", () => {
       const stacktrace = erlangStacktrace(
         "universaltime_to_posixtime",

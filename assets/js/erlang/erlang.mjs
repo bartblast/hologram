@@ -1937,6 +1937,14 @@ const Erlang = {
   // End convert_time_unit/3
   // Deps: [:erlang._is_valid_time_unit/1]
 
+  // Start date/0
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "date/0": () => {
+    return Type.tupleGet(Erlang["localtime/0"](), 0);
+  },
+  // End date/0
+  // Deps: [:erlang.localtime/0]
+
   // Start delete_element/2
   "delete_element/2": (index, tuple) => {
     const raiseBadarg = () => {
@@ -3305,32 +3313,10 @@ const Erlang = {
   // Start localtime/0
   // See: docs/erlang_time_functions_porting_strategy.md
   "localtime/0": () => {
-    const now = new Date();
-
-    const year = now.getFullYear();
-    const month = now.getMonth() + 1; // JavaScript months are 0-indexed
-    const day = now.getDate();
-
-    const hour = now.getHours();
-    const minute = now.getMinutes();
-    const second = now.getSeconds();
-
-    const date = Type.tuple([
-      Type.integer(year),
-      Type.integer(month),
-      Type.integer(day),
-    ]);
-
-    const time = Type.tuple([
-      Type.integer(hour),
-      Type.integer(minute),
-      Type.integer(second),
-    ]);
-
-    return Type.tuple([date, time]);
+    return Erlang["universaltime_to_localtime/1"](Erlang["universaltime/0"]());
   },
   // End localtime/0
-  // Deps: []
+  // Deps: [:erlang.universaltime/0, :erlang.universaltime_to_localtime/1]
 
   // Start make_fun/3
   "make_fun/3": (module, functionName, arity) => {
@@ -3858,6 +3844,14 @@ const Erlang = {
   // End throw/1
   // Deps: []
 
+  // Start time/0
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "time/0": () => {
+    return Type.tupleGet(Erlang["localtime/0"](), 1);
+  },
+  // End time/0
+  // Deps: [:erlang.localtime/0]
+
   // Start time_offset/0
   // See: docs/erlang_time_functions_porting_strategy.md
   "time_offset/0": () => {
@@ -4007,6 +4001,47 @@ const Erlang = {
   },
   // End universaltime/0
   // Deps: [:erlang.posixtime_to_universaltime/1, :os.system_time/0]
+
+  // Start universaltime_to_localtime/1
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "universaltime_to_localtime/1": (datetime) => {
+    const parts = Erlang["_parse_datetime/2"](datetime, 1902);
+
+    if (parts === null) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "universaltime_to_localtime",
+        [datetime],
+      );
+    }
+
+    const [year, month, day, hour, minute, second] = parts.map(Number);
+
+    // JS Date stops at year 275760, so far years are moved into 9600..9999 by
+    // a multiple of 400. The Gregorian calendar repeats every 400 years, down
+    // to the weekdays, so the time zone's current rule gives the same offset.
+    const yearShift = year >= 10000 ? Math.floor((year - 9600) / 400) * 400 : 0;
+
+    const instant = new Date(
+      Date.UTC(year - yearShift, month - 1, day, hour, minute, second),
+    );
+
+    return Type.tuple([
+      Type.tuple([
+        Type.integer(instant.getFullYear() + yearShift),
+        Type.integer(instant.getMonth() + 1), // JavaScript months are 0-indexed
+        Type.integer(instant.getDate()),
+      ]),
+      Type.tuple([
+        Type.integer(instant.getHours()),
+        Type.integer(instant.getMinutes()),
+        Type.integer(instant.getSeconds()),
+      ]),
+    ]);
+  },
+  // End universaltime_to_localtime/1
+  // Deps: [:erlang._parse_datetime/2]
 
   // Start universaltime_to_posixtime/1
   "universaltime_to_posixtime/1": (datetime) => {
