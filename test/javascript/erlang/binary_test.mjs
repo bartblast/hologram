@@ -422,6 +422,15 @@ describe("Erlang_Binary", () => {
       });
     });
 
+    it("empty binary, the largest count", () => {
+      const result = testedFun(
+        textBasedEmptyBinary,
+        Type.integer(2n ** 64n - 1n),
+      );
+
+      assertBoxedStrictEqual(result, textBasedEmptyBinary);
+    });
+
     describe("invalid arguments", () => {
       const subject = Type.bitstring("hello");
 
@@ -457,6 +466,86 @@ describe("Erlang_Binary", () => {
           "ArgumentError",
           buildArgumentErrorMsg(2, "out of range"),
         );
+      });
+
+      it("raises ArgumentError if count doesn't fit in 64 bits", () => {
+        assertBoxedError(
+          () => testedFun(Bitstring.fromText("a"), Type.integer(2n ** 64n)),
+          "ArgumentError",
+          "argument error",
+        );
+      });
+
+      it("raises ArgumentError if count doesn't fit in 64 bits and the binary is empty", () => {
+        assertBoxedError(
+          () => testedFun(textBasedEmptyBinary, Type.integer(2n ** 64n)),
+          "ArgumentError",
+          "argument error",
+        );
+      });
+
+      it("raises SystemLimitError if the result is too large, text-based", () => {
+        assertBoxedError(
+          () => testedFun(Bitstring.fromText("ab"), Type.integer(2n ** 61n)),
+          "SystemLimitError",
+          "a system limit has been reached",
+        );
+      });
+
+      it("raises SystemLimitError if the result is too large, bytes-based", () => {
+        assertBoxedError(
+          () =>
+            testedFun(Bitstring.fromBytes([255, 254]), Type.integer(2n ** 61n)),
+          "SystemLimitError",
+          "a system limit has been reached",
+        );
+      });
+    });
+
+    describe("client-only behaviour", () => {
+      const partOfLargerBinary = () =>
+        Bitstring.fromBytes(
+          new Uint8Array([97, 98, 99, 100, 101]).subarray(1, 4),
+        );
+
+      const assertOwnCopy = (subject) => {
+        const result = testedFun(subject, integer1);
+
+        assert.notStrictEqual(result, subject);
+        assert.equal(Bitstring.toText(result), "bcd");
+
+        const resultBytes = Bitstring.toBytes(result);
+
+        assert.notStrictEqual(
+          resultBytes.buffer,
+          Bitstring.toBytes(subject).buffer,
+        );
+        assert.equal(resultBytes.buffer.byteLength, 3);
+      };
+
+      it("one time gives a different term for a text-based binary", () => {
+        const subject = Bitstring.fromText("hello");
+        const result = testedFun(subject, integer1);
+
+        assert.notStrictEqual(result, subject);
+        assertBoxedStrictEqual(result, subject);
+      });
+
+      it("one time gives a part of a larger binary its own buffer, text not decoded", () => {
+        assertOwnCopy(partOfLargerBinary());
+      });
+
+      it("one time gives a part of a larger binary its own buffer, text already decoded", () => {
+        const subject = partOfLargerBinary();
+        Bitstring.maybeSetTextFromBytes(subject);
+
+        assertOwnCopy(subject);
+      });
+
+      it("one time replaces a lone surrogate in the subject's text with U+FFFD", () => {
+        const result = testedFun(Bitstring.fromText("a\ud800"), integer1);
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
       });
     });
 

@@ -256,6 +256,10 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
       assert :binary.copy(<<255, 254>>, 2) == <<255, 254, 255, 254>>
     end
 
+    test "empty binary, the largest count" do
+      assert :binary.copy("", 2 ** 64 - 1) == ""
+    end
+
     test "raises ArgumentError if the first argument is not a bitstring" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a binary"),
@@ -278,6 +282,28 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "out of range"),
                    {:binary, :copy, ["hello", -1]}
+    end
+
+    test "raises ArgumentError if count doesn't fit in 64 bits" do
+      assert_error ArgumentError, "argument error", {:binary, :copy, ["a", 2 ** 64]}
+    end
+
+    test "raises ArgumentError if count doesn't fit in 64 bits and the binary is empty" do
+      assert_error ArgumentError, "argument error", {:binary, :copy, ["", 2 ** 64]}
+    end
+
+    # The BEAM raises system_limit at this size before allocating anything. Never test a smaller count
+    # that is still too large, the BEAM would try to allocate the result.
+    test "raises SystemLimitError if the result is too large, text-based" do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:binary, :copy, ["ab", 2 ** 61]}
+    end
+
+    test "raises SystemLimitError if the result is too large, bytes-based" do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:binary, :copy, [<<255, 254>>, 2 ** 61]}
     end
 
     test "error frame carries args and error_info" do

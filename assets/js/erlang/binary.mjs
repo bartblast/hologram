@@ -378,30 +378,51 @@ const Erlang_Binary = {
 
     const countValue = Type.integerToBigInt(count);
 
-    if (countValue === 0n) {
+    // The BEAM reads the count as an unsigned 64-bit integer.
+    if (countValue >= 2n ** 64n) {
+      Interpreter.raiseBifError("badarg", "binary", "copy", [subject, count]);
+    }
+
+    if (countValue === 0n || Bitstring.isEmpty(subject)) {
       return Bitstring.fromText("");
     }
 
+    // A copy must not keep the larger binary the subject may be a part of in memory. It's made from
+    // the bytes, since the engine may return the same string for a text repeated once.
     if (countValue === 1n) {
-      return subject;
+      return Bitstring.fromBytes(Bitstring.toBytes(subject).slice());
     }
+
+    // The engine throws a RangeError for a string or a buffer it can't make that large.
+    const buildOrRaiseSystemLimit = (build) => {
+      try {
+        return build();
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+
+        Interpreter.raiseBifError("system_limit", "binary", "copy", [
+          subject,
+          count,
+        ]);
+      }
+    };
 
     const countNumber = Number(countValue);
     const text = Bitstring.cachedText(subject);
 
     if (text !== null) {
-      return Bitstring.fromText(text.repeat(countNumber));
+      return Bitstring.fromText(
+        buildOrRaiseSystemLimit(() => text.repeat(countNumber)),
+      );
     }
 
     const sourceBytes = Bitstring.toBytes(subject);
-
-    if (sourceBytes.length === 0) {
-      return Bitstring.fromText("");
-    }
-
     const sourceLength = sourceBytes.length;
     const totalLength = sourceLength * countNumber;
-    const resultBytes = new Uint8Array(totalLength);
+
+    const resultBytes = buildOrRaiseSystemLimit(
+      () => new Uint8Array(totalLength),
+    );
 
     for (let i = 0; i < countNumber; i++) {
       resultBytes.set(sourceBytes, i * sourceLength);
