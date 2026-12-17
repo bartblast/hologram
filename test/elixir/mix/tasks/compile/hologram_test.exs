@@ -1673,8 +1673,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   # Compiles on top of what the last compile left, and returns what the compile built and kept: the
   # digest of each bundle, what it built and how many bundles that was, the modules with kept IR, the
-  # functions with a kept encoding, the modules the bundles reach and the names of the files in the
-  # static dir.
+  # functions with a kept encoding, the functions each bundle holds (of the pages, only those built in
+  # this VM), the modules the bundles reach and the names of the files in the static dir.
   defp build_incrementally(opts) do
     {record_built, recorded_built} = record_calls()
 
@@ -1693,6 +1693,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       encode_plt: encode_plt,
       ir_plt: ir_plt,
       module_info_plt: module_info_plt,
+      page_mfas_plt: page_mfas_plt,
       pages_plt: pages_plt,
       runtime: runtime
     } = Cache.get()
@@ -1709,6 +1710,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
       chunks.mfas_by_signature
       |> Map.values()
       |> Enum.concat()
+
+    mfas_by_chunk =
+      for {signature, mfas} <- chunks.mfas_by_signature,
+          do: {{:chunk, Enum.sort(signature)}, mfas}
+
+    mfas_by_page =
+      for {page_module, mfas} <- PLT.get_all(page_mfas_plt), do: {{:page, page_module}, mfas}
 
     modules_by_page =
       pages_plt
@@ -1738,6 +1746,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       built: {built_count, built_entries},
       encoded_mfas: encoded_mfas,
       ir_modules: ir_modules,
+      mfas_by_bundle: Map.new([{:runtime, runtime.mfas} | mfas_by_page ++ mfas_by_chunk]),
       reached_modules: MapSet.new(reached_modules),
       static_files: static_files
     }
@@ -1969,9 +1978,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
     {length(bundles), entries}
   end
 
-  # What sets an incremental build apart from the build from scratch of the same sources, by name.
-  defp list_differences(vm, record, scratch_record) do
-    differences = [
+  # What sets an incremental build, which built the given bundles, apart from the build from scratch of
+  # the same sources, by name.
+  defp list_differences(vm, built_bundles, record, scratch_record) do
+    needed = list_needed(vm, built_bundles, scratch_record)
+
+    [
       changed_bundles: list_changed_bundles(record, scratch_record),
       # Compared, so that a wrong page state can't hide a leftover.
       reached_modules:
@@ -1982,19 +1994,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
       leftover_encodings: list_missing(scratch_record.encoded_mfas, record.encoded_mfas),
       # The digests above are only recorded ones, so they can name a bundle whose file is gone.
       missing_static_files: list_missing(record.static_files, scratch_record.static_files),
-      leftover_static_files: list_missing(scratch_record.static_files, record.static_files)
+      leftover_static_files: list_missing(scratch_record.static_files, record.static_files),
+      missing_ir: list_missing(record.ir_modules, needed.ir_modules),
+      missing_encodings: list_missing(record.encoded_mfas, needed.encoded_mfas)
     ]
-
-    # The dumps hold no IR and no encodings, so a new VM has only those the bundles it rebuilt need.
-    if vm == :running_vm do
-      differences ++
-        [
-          missing_ir: list_missing(record.ir_modules, scratch_record.reached_modules),
-          missing_encodings: list_missing(record.encoded_mfas, scratch_record.encoded_mfas)
-        ]
-    else
-      differences
-    end
   end
 
   # The wanted items the set does not hold, sorted.
@@ -2002,6 +2005,27 @@ defmodule Mix.Tasks.Compile.HologramTest do
     wanted
     |> MapSet.difference(set)
     |> Enum.sort()
+  end
+
+  # The modules whose IR a build has to keep, and the functions whose encodings it has to: all that the
+  # bundles reach in the VM that built them all. The dumps hold neither, so a new VM has to keep only
+  # those that the bundles it built are made of.
+  defp list_needed(:running_vm, _built_bundles, scratch_record) do
+    %{encoded_mfas: scratch_record.encoded_mfas, ir_modules: scratch_record.reached_modules}
+  end
+
+  defp list_needed(_new_vm, built_bundles, scratch_record) do
+    # A bundle holds functions with no encoding too, like the ones ported to JavaScript.
+    encoded_mfas =
+      built_bundles
+      |> Enum.flat_map(&Map.fetch!(scratch_record.mfas_by_bundle, &1))
+      |> MapSet.new()
+      |> MapSet.intersection(scratch_record.encoded_mfas)
+
+    %{
+      encoded_mfas: encoded_mfas,
+      ir_modules: MapSet.new(encoded_mfas, fn {module, _function, _arity} -> module end)
+    }
   end
 
   setup_all do
@@ -8128,21 +8152,24 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       # Only those bundles are built, and none after a restart with no edit: a build that builds them
       # all would have the bundles of a build from scratch too.
-      expected_built =
-        Enum.map(incremental_records, fn
-          {{:restarted_vm, _step} = build, _record} -> {build, expected_built([])}
-          {{_vm, step} = build, _record} -> {build, expected_built(changed_bundles[step])}
-        end)
+      bundles_to_build = fn
+        {:restarted_vm, _step} -> []
+        {_vm, step} -> changed_bundles[step]
+      end
 
       assert Enum.map(incremental_records, fn {build, record} -> {build, record.built} end) ==
-               expected_built
+               Enum.map(incremental_records, fn {build, _record} ->
+                 {build, expected_built(bundles_to_build.(build))}
+               end)
 
       scratch_records_by_step = Map.new(scratch_records)
 
       differences =
-        for {{vm, step}, record} <- incremental_records,
+        for {{vm, step} = build, record} <- incremental_records,
             scratch_record = scratch_records_by_step[step],
-            {name, [_item | _items] = items} <- list_differences(vm, record, scratch_record) do
+            built_bundles = bundles_to_build.(build),
+            {name, [_item | _items] = items} <-
+              list_differences(vm, built_bundles, record, scratch_record) do
           {vm, step, name, items}
         end
 
