@@ -166,6 +166,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "binary list_to_bin: not an iodata term" do
+      stacktrace = [{:binary, :list_to_bin, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an iodata term"
+             }
+    end
+
     test "binary match/2: bad subject and pattern" do
       stacktrace = [{:binary, :match, [:x, :y], @error_info}]
 

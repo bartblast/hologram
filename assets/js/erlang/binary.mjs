@@ -543,6 +543,23 @@ const Erlang_Binary = {
   // End last/1
   // Deps: []
 
+  // Start list_to_bin/1
+  "list_to_bin/1": (ioList) => {
+    try {
+      return Erlang["list_to_binary/1"](ioList);
+    } catch (error) {
+      if (error.struct) {
+        // Re-raise with this function's own identity - the BEAM reports the
+        // called function's frame, not the delegate's.
+        Interpreter.raiseBifError("badarg", "binary", "list_to_bin", [ioList]);
+      }
+
+      throw error;
+    }
+  },
+  // End list_to_bin/1
+  // Deps: [:erlang.list_to_binary/1]
+
   // Start match/2
   "match/2": (subject, pattern) => {
     try {
@@ -856,10 +873,8 @@ const Erlang_Binary = {
 
   // Start part/3
   "part/3": (subject, pos, len) => {
-    let part;
-
     try {
-      part = Erlang["binary_part/3"](subject, pos, len);
+      return Erlang["binary_part/3"](subject, pos, len);
     } catch (error) {
       if (error.struct) {
         // Re-raise with this function's own identity - the BEAM reports the
@@ -873,9 +888,6 @@ const Erlang_Binary = {
 
       throw error;
     }
-
-    // The whole range gives back the subject itself.
-    return Bitstring.replaceLoneSurrogates(part);
   },
   // End part/3
   // Deps: [:erlang.binary_part/3]

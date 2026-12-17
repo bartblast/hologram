@@ -179,6 +179,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:binary, :compile_pattern, 1}, {:erlang, :make_ref, 0}},
     {{:binary, :decode_unsigned, 1}, {:binary, :decode_unsigned, 2}},
     {{:binary, :encode_unsigned, 1}, {:binary, :encode_unsigned, 2}},
+    {{:binary, :list_to_bin, 1}, {:erlang, :list_to_binary, 1}},
     {{:binary, :match, 2}, {:binary, :match, 3}},
     {{:binary, :match, 3}, {:binary, :_aho_corasick_search, 3}},
     {{:binary, :match, 3}, {:binary, :_boyer_moore_search, 4}},

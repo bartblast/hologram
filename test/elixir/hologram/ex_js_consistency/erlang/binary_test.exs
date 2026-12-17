@@ -884,6 +884,90 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
     end
   end
 
+  describe "list_to_bin/1" do
+    test "returns an empty binary for an empty list" do
+      assert :binary.list_to_bin([]) == ""
+    end
+
+    test "returns the binary of a list with one binary" do
+      assert :binary.list_to_bin(["abc"]) == "abc"
+    end
+
+    test "joins binaries, bytes and nested lists" do
+      assert :binary.list_to_bin(["a", 98, [99 | "d"]]) == "abcd"
+    end
+
+    test "joins an improper list with a binary tail" do
+      assert :binary.list_to_bin(["a" | "b"]) == "ab"
+    end
+
+    test "joins bytes that aren't valid UTF-8" do
+      assert :binary.list_to_bin([255, <<254, 253>>]) == <<255, 254, 253>>
+    end
+
+    test "raises ArgumentError when the argument is an empty binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:binary, :list_to_bin, [""]}
+    end
+
+    test "raises ArgumentError when the argument is a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:binary, :list_to_bin, ["abc"]}
+    end
+
+    test "raises ArgumentError when the argument is an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:binary, :list_to_bin, [:a]}
+    end
+
+    test "raises ArgumentError when the list contains an integer greater than 255" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:binary, :list_to_bin, [[256]]}
+    end
+
+    test "raises ArgumentError when the list contains a negative integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:binary, :list_to_bin, [[-1]]}
+    end
+
+    test "raises ArgumentError when an improper list has an integer tail" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:binary, :list_to_bin, [[1 | 2]]}
+    end
+
+    test "raises ArgumentError when the list contains an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:binary, :list_to_bin, [[:a]]}
+    end
+
+    test "raises ArgumentError when the list contains a bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:binary, :list_to_bin, [[<<1::3>>]]}
+    end
+
+    test "error frame carries args and error_info" do
+      io_list = wrap_term([:a])
+
+      top_frame =
+        try do
+          :binary.list_to_bin(io_list)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:binary, :list_to_bin, [[:a]], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
   describe "match/2" do
     test "delegates to match/3 with empty options" do
       # Verifies default options (no :global) - finds first match only

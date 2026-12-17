@@ -1473,6 +1473,139 @@ describe("Erlang_Binary", () => {
     });
   });
 
+  describe("list_to_bin/1", () => {
+    const list_to_bin = Erlang_Binary["list_to_bin/1"];
+
+    it("returns an empty binary for an empty list", () => {
+      const result = list_to_bin(Type.list());
+
+      assertBoxedStrictEqual(result, textBasedEmptyBinary);
+    });
+
+    it("returns the binary of a list with one binary", () => {
+      const result = list_to_bin(Type.list([Type.bitstring("abc")]));
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("abc"));
+    });
+
+    it("joins binaries, bytes and nested lists", () => {
+      const result = list_to_bin(
+        Type.list([
+          Type.bitstring("a"),
+          Type.integer(98),
+          Type.improperList([Type.integer(99), Type.bitstring("d")]),
+        ]),
+      );
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("abcd"));
+    });
+
+    it("joins an improper list with a binary tail", () => {
+      const result = list_to_bin(
+        Type.improperList([Type.bitstring("a"), Type.bitstring("b")]),
+      );
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("ab"));
+    });
+
+    it("joins bytes that aren't valid UTF-8", () => {
+      const result = list_to_bin(
+        Type.list([Type.integer(255), Bitstring.fromBytes([254, 253])]),
+      );
+
+      assertBoxedStrictEqual(result, Bitstring.fromBytes([255, 254, 253]));
+    });
+
+    it("raises ArgumentError when the argument is an empty binary", () => {
+      assertBoxedError(
+        () => list_to_bin(Type.bitstring("")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError when the argument is a binary", () => {
+      assertBoxedError(
+        () => list_to_bin(Type.bitstring("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError when the argument is an atom", () => {
+      assertBoxedError(
+        () => list_to_bin(Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains an integer greater than 255", () => {
+      assertBoxedError(
+        () => list_to_bin(Type.list([Type.integer(256)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains a negative integer", () => {
+      assertBoxedError(
+        () => list_to_bin(Type.list([Type.integer(-1)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError when an improper list has an integer tail", () => {
+      assertBoxedError(
+        () =>
+          list_to_bin(Type.improperList([Type.integer(1), Type.integer(2)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains an atom", () => {
+      assertBoxedError(
+        () => list_to_bin(Type.list([Type.atom("a")])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains a bitstring", () => {
+      assertBoxedError(
+        () => list_to_bin(Type.list([Type.bitstring([0, 0, 1])])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const ioList = Type.list([Type.atom("a")]);
+
+      let caught;
+
+      try {
+        list_to_bin(ioList);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("list_to_bin", Type.list([ioList])),
+      ]);
+    });
+
+    describe("client-only behaviour", () => {
+      it("replaces a lone surrogate with U+FFFD in the text of a list's only binary", () => {
+        const result = list_to_bin(Type.list([Bitstring.fromText("a\ud800")]));
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+    });
+  });
+
   describe("match/2", () => {
     const match = Erlang_Binary["match/2"];
 
@@ -2707,6 +2840,15 @@ describe("Erlang_Binary", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         binaryErrorFrame("part", Type.list([subject, posLenArg])),
       ]);
+    });
+
+    describe("client-only behaviour", () => {
+      it("replaces a lone surrogate in the subject's text with U+FFFD for the whole range", () => {
+        // The lone surrogate takes 3 bytes.
+        const result = part(Bitstring.fromText("a\ud800"), posLen(0, 4));
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
     });
   });
 

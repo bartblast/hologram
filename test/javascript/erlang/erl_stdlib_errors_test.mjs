@@ -447,6 +447,20 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("binary list_to_bin: not an iodata term", () => {
+      const stacktrace = binaryStacktrace(
+        "list_to_bin",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an iodata term")]]),
+      );
+    });
+
     it("binary match/2: bad subject and pattern", () => {
       const stacktrace = binaryStacktrace(
         "match",
