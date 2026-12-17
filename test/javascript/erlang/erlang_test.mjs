@@ -168,6 +168,463 @@ function ertsErrorFrame(functionName, args) {
 }
 
 describe("Erlang", () => {
+  // The expected bytes are what :erlang.term_to_binary/1 gives on OTP 29.2.
+  describe("_encode_external_term/2", () => {
+    const decode = (bytes) =>
+      Erlang["binary_to_term/1"](Bitstring.fromBytes(bytes));
+
+    const encode = (term) => Erlang["_encode_external_term/2"](term, {});
+
+    const assertEncoded = (term, expected) =>
+      assert.deepStrictEqual(encode(term), Uint8Array.from(expected));
+
+    // Comparing large arrays with deepStrictEqual is slow.
+    const assertLargeEncoded = (term, expected) =>
+      assert.isTrue(Buffer.from(expected).equals(encode(term)));
+
+    describe("integers", () => {
+      it("0", () => {
+        assertEncoded(Type.integer(0), [131, 97, 0]);
+      });
+
+      it("255", () => {
+        assertEncoded(Type.integer(255), [131, 97, 255]);
+      });
+
+      it("256", () => {
+        assertEncoded(Type.integer(256), [131, 98, 0, 0, 1, 0]);
+      });
+
+      it("-1", () => {
+        assertEncoded(Type.integer(-1), [131, 98, 255, 255, 255, 255]);
+      });
+
+      it("2^31 - 1", () => {
+        assertEncoded(Type.integer(2 ** 31 - 1), [131, 98, 127, 255, 255, 255]);
+      });
+
+      it("2^31", () => {
+        assertEncoded(Type.integer(2 ** 31), [131, 110, 4, 0, 0, 0, 0, 128]);
+      });
+
+      it("-2^31", () => {
+        assertEncoded(Type.integer(-(2 ** 31)), [131, 98, 128, 0, 0, 0]);
+      });
+
+      it("-2^31 - 1", () => {
+        assertEncoded(
+          Type.integer(-(2 ** 31) - 1),
+          [131, 110, 4, 1, 1, 0, 0, 128],
+        );
+      });
+
+      it("2^53, the first integer held as a BigInt", () => {
+        assertEncoded(
+          Type.integer(2n ** 53n),
+          [131, 110, 7, 0, 0, 0, 0, 0, 0, 0, 32],
+        );
+      });
+
+      it("-2^64", () => {
+        assertEncoded(
+          Type.integer(-(2n ** 64n)),
+          [131, 110, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+        );
+      });
+
+      it("an odd number of hex digits", () => {
+        assertEncoded(
+          Type.integer(0x1234567890abcdef0n),
+          [131, 110, 9, 0, 240, 222, 188, 10, 137, 103, 69, 35, 1],
+        );
+      });
+
+      it("magnitude of 255 bytes", () => {
+        assertEncoded(Type.integer(2n ** 2040n - 1n), [
+          131,
+          110,
+          255,
+          0,
+          ...new Array(255).fill(255),
+        ]);
+      });
+
+      it("magnitude of 256 bytes", () => {
+        assertEncoded(Type.integer(2n ** 2040n), [
+          131,
+          111,
+          0,
+          0,
+          1,
+          0,
+          0,
+          ...new Array(255).fill(0),
+          1,
+        ]);
+      });
+
+      it("negative, magnitude of 256 bytes", () => {
+        assertEncoded(Type.integer(1n - 2n ** 2048n), [
+          131,
+          111,
+          0,
+          0,
+          1,
+          0,
+          1,
+          ...new Array(256).fill(255),
+        ]);
+      });
+    });
+
+    describe("floats", () => {
+      it("1.5", () => {
+        assertEncoded(Type.float(1.5), [131, 70, 63, 248, 0, 0, 0, 0, 0, 0]);
+      });
+
+      it("0.0", () => {
+        assertEncoded(Type.float(0.0), [131, 70, 0, 0, 0, 0, 0, 0, 0, 0]);
+      });
+
+      it("-0.0", () => {
+        assertEncoded(Type.float(-0.0), [131, 70, 128, 0, 0, 0, 0, 0, 0, 0]);
+      });
+
+      it("the largest one", () => {
+        assertEncoded(
+          Type.float(Number.MAX_VALUE),
+          [131, 70, 127, 239, 255, 255, 255, 255, 255, 255],
+        );
+      });
+
+      it("the smallest positive one", () => {
+        assertEncoded(
+          Type.float(Number.MIN_VALUE),
+          [131, 70, 0, 0, 0, 0, 0, 0, 0, 1],
+        );
+      });
+    });
+
+    describe("atoms", () => {
+      it("ASCII name", () => {
+        assertEncoded(atomAbc, [131, 119, 3, 97, 98, 99]);
+      });
+
+      it("empty name", () => {
+        assertEncoded(Type.atom(""), [131, 119, 0]);
+      });
+
+      it("module alias", () => {
+        assertEncoded(
+          Type.alias("Enum"),
+          [131, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117, 109],
+        );
+      });
+
+      it("name with multi-byte characters", () => {
+        assertEncoded(
+          Type.atom("zażółć"),
+          [131, 119, 10, 122, 97, 197, 188, 195, 179, 197, 130, 196, 135],
+        );
+      });
+
+      it("name with a character outside the BMP", () => {
+        assertEncoded(Type.atom("😀"), [131, 119, 4, 240, 159, 152, 128]);
+      });
+
+      it("name of 255 bytes", () => {
+        assertEncoded(Type.atom("a".repeat(255)), [
+          131,
+          119,
+          255,
+          ...new Array(255).fill(97),
+        ]);
+      });
+
+      it("name of 256 bytes", () => {
+        assertEncoded(Type.atom("ż".repeat(128)), [
+          131,
+          118,
+          1,
+          0,
+          ...new Array(128).fill([197, 188]).flat(),
+        ]);
+      });
+
+      it("the same atom twice", () => {
+        assertEncoded(
+          Type.tuple([atomA, atomB, atomA]),
+          [131, 104, 3, 119, 1, 97, 119, 1, 98, 119, 1, 97],
+        );
+      });
+    });
+
+    describe("lists", () => {
+      it("empty", () => {
+        assertEncoded(Type.list(), [131, 106]);
+      });
+
+      it("only integers from 0 to 255", () => {
+        assertEncoded(
+          Type.list([Type.integer(0), Type.integer(97), Type.integer(255)]),
+          [131, 107, 0, 3, 0, 97, 255],
+        );
+      });
+
+      it("with an integer over 255", () => {
+        assertEncoded(
+          Type.list([Type.integer(1), Type.integer(256)]),
+          [131, 108, 0, 0, 0, 2, 97, 1, 98, 0, 0, 1, 0, 106],
+        );
+      });
+
+      it("with a negative integer", () => {
+        assertEncoded(
+          Type.list([Type.integer(1), Type.integer(-1)]),
+          [131, 108, 0, 0, 0, 2, 97, 1, 98, 255, 255, 255, 255, 106],
+        );
+      });
+
+      it("with a float that equals a byte", () => {
+        assertEncoded(
+          Type.list([integer1, float1]),
+          [131, 108, 0, 0, 0, 2, 97, 1, 70, 63, 240, 0, 0, 0, 0, 0, 0, 106],
+        );
+      });
+
+      it("65535 bytes", () => {
+        assertLargeEncoded(Type.list(new Array(65535).fill(Type.integer(7))), [
+          131,
+          107,
+          255,
+          255,
+          ...new Array(65535).fill(7),
+        ]);
+      });
+
+      it("65536 bytes", () => {
+        assertLargeEncoded(Type.list(new Array(65536).fill(Type.integer(7))), [
+          131,
+          108,
+          0,
+          1,
+          0,
+          0,
+          ...new Array(65536).fill([97, 7]).flat(),
+          106,
+        ]);
+      });
+
+      it("improper, only bytes", () => {
+        assertEncoded(
+          Type.improperList([integer1, integer2]),
+          [131, 108, 0, 0, 0, 1, 97, 1, 97, 2],
+        );
+      });
+
+      it("improper, several heads", () => {
+        assertEncoded(
+          Type.improperList([integer1, integer2, atomA]),
+          [131, 108, 0, 0, 0, 2, 97, 1, 97, 2, 119, 1, 97],
+        );
+      });
+
+      it("nested 100,000 deep", () => {
+        let term = Type.list();
+
+        for (let i = 0; i < 100_000; i++) {
+          term = Type.list([term]);
+        }
+
+        assertLargeEncoded(term, [
+          131,
+          ...new Array(100_000).fill([108, 0, 0, 0, 1]).flat(),
+          106,
+          ...new Array(100_000).fill(106),
+        ]);
+      });
+    });
+
+    describe("tuples", () => {
+      it("empty", () => {
+        assertEncoded(Type.tuple(), [131, 104, 0]);
+      });
+
+      it("with elements", () => {
+        assertEncoded(
+          Type.tuple([integer1, atomA]),
+          [131, 104, 2, 97, 1, 119, 1, 97],
+        );
+      });
+
+      it("255 elements", () => {
+        assertEncoded(Type.tuple(new Array(255).fill(integer1)), [
+          131,
+          104,
+          255,
+          ...new Array(255).fill([97, 1]).flat(),
+        ]);
+      });
+
+      it("256 elements", () => {
+        assertEncoded(Type.tuple(new Array(256).fill(integer1)), [
+          131,
+          105,
+          0,
+          0,
+          1,
+          0,
+          ...new Array(256).fill([97, 1]).flat(),
+        ]);
+      });
+
+      it("is left unchanged", () => {
+        const term = Type.tuple([integer1, Type.tuple([atomA])]);
+        encode(term);
+
+        assertBoxedStrictEqual(
+          term,
+          Type.tuple([integer1, Type.tuple([atomA])]),
+        );
+      });
+    });
+
+    describe("maps", () => {
+      it("empty", () => {
+        assertEncoded(Type.map(), [131, 116, 0, 0, 0, 0]);
+      });
+
+      it("keys of many types, put in another order than the BEAM's", () => {
+        // %{[1] => {1}, {1} => "t", :k => nil, "z" => 1, 10 => 2, 3 => 4}
+        const term = Type.map([
+          [Type.list([integer1]), Type.tuple([integer1])],
+          [Type.tuple([integer1]), Type.bitstring("t")],
+          [Type.atom("k"), Type.nil()],
+          [Type.bitstring("z"), integer1],
+          [integer10, integer2],
+          [integer3, integer4],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 6, 97, 3, 97, 4, 97, 10, 97, 2, 119, 1, 107, 119,
+            3, 110, 105, 108, 104, 1, 97, 1, 109, 0, 0, 0, 1, 116, 107, 0, 1, 1,
+            104, 1, 97, 1, 109, 0, 0, 0, 1, 122, 97, 1,
+          ],
+        );
+      });
+
+      it("nested", () => {
+        // %{1 => :x, 2.0 => [], "b" => %{a: 1}}
+        const term = Type.map([
+          [integer1, atomX],
+          [float2, Type.list()],
+          [Type.bitstring("b"), mapA1],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 3, 97, 1, 119, 1, 120, 70, 64, 0, 0, 0, 0, 0, 0,
+            0, 106, 109, 0, 0, 0, 1, 98, 116, 0, 0, 0, 1, 119, 1, 97, 97, 1,
+          ],
+        );
+      });
+
+      // The order of the pairs differs from the BEAM's here, see PersistentMap.
+      it("over 32 keys", () => {
+        const term = Type.map(
+          Array.from({length: 1000}, (_, i) => [
+            Type.integer(i),
+            Type.tuple([Type.integer(i)]),
+          ]),
+        );
+
+        const bytes = encode(term);
+
+        assert.deepStrictEqual(
+          bytes.slice(0, 6),
+          Uint8Array.from([131, 116, 0, 0, 3, 232]),
+        );
+
+        assertBoxedStrictEqual(decode(bytes), term);
+      });
+    });
+
+    describe("bitstrings", () => {
+      it("empty binary", () => {
+        assertEncoded(Type.bitstring(""), [131, 109, 0, 0, 0, 0]);
+      });
+
+      it("binary created from text", () => {
+        assertEncoded(
+          Type.bitstring("abc"),
+          [131, 109, 0, 0, 0, 3, 97, 98, 99],
+        );
+      });
+
+      it("binary that isn't valid UTF-8", () => {
+        assertEncoded(
+          Bitstring.fromBytes([255, 0]),
+          [131, 109, 0, 0, 0, 2, 255, 0],
+        );
+      });
+
+      it("under 1 byte", () => {
+        assertEncoded(Type.bitstring([1, 0, 1]), [131, 77, 0, 0, 0, 1, 3, 160]);
+      });
+
+      it("bytes and leftover bits", () => {
+        assertEncoded(
+          Bitstring.fromBytes([1, 2, 6], 7),
+          [131, 77, 0, 0, 0, 3, 7, 1, 2, 6],
+        );
+      });
+
+      it("part of a binary, at a byte boundary", () => {
+        assertEncoded(
+          Bitstring.takeChunk(Type.bitstring("xabcx"), 8, 24),
+          [131, 109, 0, 0, 0, 3, 97, 98, 99],
+        );
+      });
+
+      it("part of a binary, at a bit offset, whole bytes", () => {
+        assertEncoded(
+          Bitstring.takeChunk(Bitstring.fromBytes([0xab, 0xcd, 0xef]), 4, 16),
+          [131, 109, 0, 0, 0, 2, 188, 222],
+        );
+      });
+
+      it("part of a binary, at a bit offset, with leftover bits", () => {
+        assertEncoded(
+          Bitstring.takeChunk(Bitstring.fromBytes([0xab, 0xcd, 0xef]), 4, 20),
+          [131, 77, 0, 0, 0, 3, 4, 188, 222, 240],
+        );
+      });
+    });
+
+    it("terms that hold terms of other types", () => {
+      // {[{[], [[1, :a]]}], "x", [%{1 => {2}}]}
+      const term = Type.tuple([
+        Type.list([
+          Type.tuple([Type.list(), Type.list([Type.list([integer1, atomA])])]),
+        ]),
+        Type.bitstring("x"),
+        Type.list([Type.map([[integer1, Type.tuple([integer2])]])]),
+      ]);
+
+      assertEncoded(
+        term,
+        [
+          131, 104, 3, 108, 0, 0, 0, 1, 104, 2, 106, 108, 0, 0, 0, 1, 108, 0, 0,
+          0, 2, 97, 1, 119, 1, 97, 106, 106, 106, 109, 0, 0, 0, 1, 120, 108, 0,
+          0, 0, 1, 116, 0, 0, 0, 1, 97, 1, 104, 1, 97, 2, 106,
+        ],
+      );
+    });
+  });
+
   describe("_parse_datetime/2", () => {
     const parseDatetime = Erlang["_parse_datetime/2"];
 

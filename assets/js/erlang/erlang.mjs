@@ -39,6 +39,295 @@ MFAs for sorting:
 */
 
 const Erlang = {
+  // Returns the term in the external term format, with the version byte, as a Uint8Array.
+  // Start _encode_external_term/2
+  "_encode_external_term/2": (term, _options) => {
+    const VERSION_MAGIC = 131;
+
+    const NEW_FLOAT_EXT = 70;
+    const BIT_BINARY_EXT = 77;
+    const SMALL_INTEGER_EXT = 97;
+    const INTEGER_EXT = 98;
+    const SMALL_TUPLE_EXT = 104;
+    const LARGE_TUPLE_EXT = 105;
+    const NIL_EXT = 106;
+    const STRING_EXT = 107;
+    const LIST_EXT = 108;
+    const BINARY_EXT = 109;
+    const SMALL_BIG_EXT = 110;
+    const LARGE_BIG_EXT = 111;
+    const MAP_EXT = 116;
+    const ATOM_UTF8_EXT = 118;
+    const SMALL_ATOM_UTF8_EXT = 119;
+
+    const MAX_STRING_LENGTH = 65535;
+
+    // Atoms tend to repeat, like the keys of maps in a list, and encoding a name is slow.
+    const atomNameBytes = new Map();
+
+    let buffer = new Uint8Array(256);
+    let dataView = new DataView(buffer.buffer);
+    let size = 0;
+
+    // Makes room for the given number of bytes after the ones already written.
+    const reserve = (byteCount) => {
+      if (size + byteCount <= buffer.length) return;
+
+      const largerBuffer = new Uint8Array(
+        Math.max(size + byteCount, 2 * buffer.length),
+      );
+
+      largerBuffer.set(buffer);
+
+      buffer = largerBuffer;
+      dataView = new DataView(buffer.buffer);
+    };
+
+    const writeUint8 = (value) => {
+      reserve(1);
+      buffer[size++] = value;
+    };
+
+    const writeUint16 = (value) => {
+      reserve(2);
+      dataView.setUint16(size, value);
+      size += 2;
+    };
+
+    const writeUint32 = (value) => {
+      reserve(4);
+      dataView.setUint32(size, value);
+      size += 4;
+    };
+
+    const writeBytes = (bytes) => {
+      reserve(bytes.length);
+      buffer.set(bytes, size);
+      size += bytes.length;
+    };
+
+    const isByte = (item) => Type.isInteger(item) && item >= 0 && item <= 255;
+
+    // Faster than items.every(isByte).
+    const areBytes = (items) => {
+      for (let i = 0; i < items.length; i++) {
+        if (!isByte(items[i])) return false;
+      }
+
+      return true;
+    };
+
+    const encodeInteger = (integer) => {
+      if (isByte(integer)) {
+        writeUint8(SMALL_INTEGER_EXT);
+        writeUint8(Type.integerToNumber(integer));
+      } else if (integer >= -0x80000000 && integer <= 0x7fffffff) {
+        writeUint8(INTEGER_EXT);
+        writeUint32(Type.integerToNumber(integer));
+      } else {
+        encodeBigInteger(Type.integerToBigInt(integer));
+      }
+    };
+
+    // The digits are the lowercase ones BigInt.prototype.toString gives.
+    const hexDigitValue = (digits, index) => {
+      const code = digits.charCodeAt(index);
+      return code < 58 ? code - 48 : code - 87;
+    };
+
+    const encodeBigInteger = (value) => {
+      const isNegative = value < 0n;
+
+      // Read from hex digits, since shifting a BigInt byte by byte copies it each time.
+      const digits = (isNegative ? -value : value).toString(16);
+      const byteCount = Math.ceil(digits.length / 2);
+
+      if (byteCount <= 255) {
+        writeUint8(SMALL_BIG_EXT);
+        writeUint8(byteCount);
+      } else {
+        writeUint8(LARGE_BIG_EXT);
+        writeUint32(byteCount);
+      }
+
+      writeUint8(isNegative ? 1 : 0);
+      reserve(byteCount);
+
+      // The lowest byte goes first. The highest one has a single digit when the count is odd.
+      for (let i = digits.length - 1; i >= 0; i -= 2) {
+        const highDigit = i > 0 ? hexDigitValue(digits, i - 1) : 0;
+        buffer[size++] = (highDigit << 4) | hexDigitValue(digits, i);
+      }
+    };
+
+    const encodeFloat = (float) => {
+      writeUint8(NEW_FLOAT_EXT);
+      reserve(8);
+      dataView.setFloat64(size, Type.floatToNumber(float));
+      size += 8;
+    };
+
+    const encodeAtom = (atom) => {
+      let nameBytes = atomNameBytes.get(atom);
+
+      if (nameBytes === undefined) {
+        nameBytes = ERTS.utf8Encoder.encode(Type.atomToString(atom));
+        atomNameBytes.set(atom, nameBytes);
+      }
+
+      if (nameBytes.length <= 255) {
+        writeUint8(SMALL_ATOM_UTF8_EXT);
+        writeUint8(nameBytes.length);
+      } else {
+        writeUint8(ATOM_UTF8_EXT);
+        writeUint16(nameBytes.length);
+      }
+
+      writeBytes(nameBytes);
+    };
+
+    const encodeBitstring = (bitstring) => {
+      const bytes = Bitstring.toBytes(bitstring);
+      const leftoverBitCount = Bitstring.leftoverBitCount(bitstring);
+
+      writeUint8(leftoverBitCount === 0 ? BINARY_EXT : BIT_BINARY_EXT);
+      writeUint32(bytes.length);
+
+      if (leftoverBitCount !== 0) {
+        writeUint8(leftoverBitCount);
+      }
+
+      writeBytes(bytes);
+    };
+
+    // The functions below write the start of a term that holds other terms and return those terms,
+    // in the order they follow it, or null when nothing follows.
+
+    const startList = (list) => {
+      const items = Type.listToArray(list);
+      const isProper = Type.isProperList(list);
+
+      if (isProper && items.length <= MAX_STRING_LENGTH && areBytes(items)) {
+        writeUint8(STRING_EXT);
+        writeUint16(items.length);
+        reserve(items.length);
+
+        // Faster than buffer.set() with a plain array.
+        for (let i = 0; i < items.length; i++) {
+          buffer[size++] = Type.integerToNumber(items[i]);
+        }
+
+        return null;
+      }
+
+      writeUint8(LIST_EXT);
+      writeUint32(isProper ? items.length : items.length - 1);
+
+      // An improper list's tail is already the last item.
+      if (isProper) {
+        items.push(Type.list());
+      }
+
+      return items;
+    };
+
+    const startTuple = (tuple) => {
+      const elements = Type.tupleToArray(tuple);
+
+      if (elements.length <= 255) {
+        writeUint8(SMALL_TUPLE_EXT);
+        writeUint8(elements.length);
+      } else {
+        writeUint8(LARGE_TUPLE_EXT);
+        writeUint32(elements.length);
+      }
+
+      return elements;
+    };
+
+    const startMap = (map) => {
+      writeUint8(MAP_EXT);
+      writeUint32(Type.mapSize(map));
+
+      const keys = Type.mapKeys(map);
+      const values = Type.mapValues(map);
+      const keysAndValues = [];
+
+      for (let i = 0; i < keys.length; i++) {
+        keysAndValues.push(keys[i], values[i]);
+      }
+
+      return keysAndValues;
+    };
+
+    // Writes the term, or only its start when it holds other terms, which are then returned.
+    // Returns null when the term is complete.
+    const encodeTerm = (term) => {
+      switch (Type.typeOf(term)) {
+        case "atom":
+          encodeAtom(term);
+          return null;
+
+        case "bitstring":
+          encodeBitstring(term);
+          return null;
+
+        case "float":
+          encodeFloat(term);
+          return null;
+
+        case "integer":
+          encodeInteger(term);
+          return null;
+
+        case "list":
+          if (Type.isEmptyList(term)) {
+            writeUint8(NIL_EXT);
+            return null;
+          }
+
+          return startList(term);
+
+        case "map":
+          return startMap(term);
+
+        case "tuple":
+          return startTuple(term);
+
+        default:
+          throw new HologramInterpreterError(
+            `encoding ${Interpreter.inspect(term)} in the external term format is not yet implemented in Hologram`,
+          );
+      }
+    };
+
+    writeUint8(VERSION_MAGIC);
+
+    // The terms being written and the index of the next one. The stack holds the same for each
+    // term around them. The BEAM has no nesting limit, so this can't be recursion.
+    const stack = [];
+    let terms = [term];
+    let index = 0;
+
+    while (true) {
+      if (index < terms.length) {
+        const innerTerms = encodeTerm(terms[index++]);
+
+        if (innerTerms !== null) {
+          stack.push({terms, index});
+          terms = innerTerms;
+          index = 0;
+        }
+      } else if (stack.length > 0) {
+        ({terms, index} = stack.pop());
+      } else {
+        return buffer.slice(0, size);
+      }
+    }
+  },
+  // End _encode_external_term/2
+  // Deps: []
+
   // Start _is_valid_time_unit/1
   "_is_valid_time_unit/1": (unit) => {
     const validAtomUnits = [
