@@ -26,7 +26,10 @@ const Erlang_Erl_Erts_Errors = {
 
     const texts = {
       bad_base: "not an integer in the range 2 through 36",
+      bad_isdst: "not 'true', 'false', or 'undefined'",
+      bad_localtime: "not a valid local time",
       bad_time_unit: "invalid time unit",
+      bad_universaltime: "not a valid universal time",
       bad_encode_option: "not one of the atoms: latin1, utf8, or unicode",
       bad_ext_term: "invalid external representation of a term",
       bad_unicode: "invalid UTF8 encoding",
@@ -137,6 +140,15 @@ const Erlang_Erl_Erts_Errors = {
     // check instead.
     const mustBeTimeUnit = (term) =>
       Erlang["_is_valid_time_unit/1"](term) ? "" : "bad_time_unit";
+
+    const mustBeLocaltime = (term) =>
+      Erlang["_parse_datetime/2"](term, 1902) === null ? "bad_localtime" : "";
+
+    const mustBeIsdst = (term) =>
+      Type.isAtom(term) &&
+      ["true", "false", "undefined"].includes(Type.atomToString(term))
+        ? ""
+        : "bad_isdst";
 
     // Mirrors OTP's element clause, shared by the delete_element,
     // insert_element, and setelement delegations.
@@ -518,6 +530,18 @@ const Erlang_Erl_Erts_Errors = {
       case "list_to_tuple":
         return ["not_list"];
 
+      case "localtime_to_universaltime": {
+        if (args?.length === 1) {
+          return [mustBeLocaltime(args[0])];
+        }
+
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        return [mustBeLocaltime(args[0]), mustBeIsdst(args[1])];
+      }
+
       case "make_tuple": {
         if (args?.length !== 2) {
           return [];
@@ -533,6 +557,14 @@ const Erlang_Erl_Erts_Errors = {
 
       case "pid_to_list":
         return ["not_pid"];
+
+      case "posixtime_to_universaltime": {
+        if (args?.length !== 1) {
+          return [];
+        }
+
+        return ["not_integer"];
+      }
 
       case "ref_to_list":
         return ["not_ref"];
@@ -565,6 +597,15 @@ const Erlang_Erl_Erts_Errors = {
         return [mustBeList(args[0], "invalid modifier")];
       }
 
+      case "universaltime_to_localtime":
+      case "universaltime_to_posixtime": {
+        if (args?.length !== 1) {
+          return [];
+        }
+
+        return ["bad_universaltime"];
+      }
+
       case "length":
         return ["not_list"];
 
@@ -585,7 +626,7 @@ const Erlang_Erl_Erts_Errors = {
     }
   },
   // End _format_erlang_error/3
-  // Deps: [:erlang._is_valid_time_unit/1]
+  // Deps: [:erlang._is_valid_time_unit/1, :erlang._parse_datetime/2]
 
   // Mirrors OTP's private format_error_map/3, which the three OTP error
   // modules define identically - the client keeps the one implementation in

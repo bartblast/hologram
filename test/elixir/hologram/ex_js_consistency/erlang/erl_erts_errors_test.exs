@@ -490,6 +490,41 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a list"}
     end
 
+    test "erlang localtime_to_universaltime/1: not a valid local time" do
+      stacktrace = [{:erlang, :localtime_to_universaltime, [:bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid local time"
+             }
+    end
+
+    test "erlang localtime_to_universaltime/2: not a valid local time" do
+      stacktrace = [{:erlang, :localtime_to_universaltime, [:bad, true], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid local time"
+             }
+    end
+
+    test "erlang localtime_to_universaltime/2: bad DST flag" do
+      stacktrace = [
+        {:erlang, :localtime_to_universaltime, [{{2026, 7, 15}, {12, 0, 0}}, :bad], @error_info}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not 'true', 'false', or 'undefined'"
+             }
+    end
+
+    test "erlang localtime_to_universaltime/2: not a valid local time and bad DST flag" do
+      stacktrace = [{:erlang, :localtime_to_universaltime, [:bad, :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid local time",
+               2 => "not 'true', 'false', or 'undefined'"
+             }
+    end
+
     test "erlang tuple_to_list: not a tuple" do
       stacktrace = [{:erlang, :tuple_to_list, [:a], @error_info}]
 
@@ -732,6 +767,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
     end
 
+    test "erlang posixtime_to_universaltime: arity instead of args" do
+      stacktrace = [{:erlang, :posixtime_to_universaltime, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang posixtime_to_universaltime: not an integer" do
+      stacktrace = [{:erlang, :posixtime_to_universaltime, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an integer"}
+    end
+
     test "erlang ref_to_list: not a reference" do
       stacktrace = [{:erlang, :ref_to_list, [:a], @error_info}]
 
@@ -813,6 +860,34 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       stacktrace = [{:erlang, :unique_integer, [[:bad]], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid modifier"}
+    end
+
+    test "erlang universaltime_to_localtime: arity instead of args" do
+      stacktrace = [{:erlang, :universaltime_to_localtime, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang universaltime_to_localtime: not a valid universal time" do
+      stacktrace = [{:erlang, :universaltime_to_localtime, [:bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid universal time"
+             }
+    end
+
+    test "erlang universaltime_to_posixtime: arity instead of args" do
+      stacktrace = [{:erlang, :universaltime_to_posixtime, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang universaltime_to_posixtime: not a valid universal time" do
+      stacktrace = [{:erlang, :universaltime_to_posixtime, [:bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid universal time"
+             }
     end
 
     test "raises FunctionClauseError when the stacktrace is empty" do
