@@ -674,7 +674,7 @@ const Erlang_Re = {
             }
 
             if (capture.start === 0 && capture.end === subjectText.length) {
-              return Bitstring.replaceLoneSurrogates(subjectBinary);
+              return subjectBinary;
             }
 
             // In byte mode a capture of a binary subject shares its bytes,

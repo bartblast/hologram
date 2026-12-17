@@ -2489,17 +2489,10 @@ export default class Interpreter {
     const text1 = Bitstring.cachedText(bitstring1);
     const text2 = Bitstring.cachedText(bitstring2);
 
+    // Cached texts are always well-formed, so different ones have different
+    // bytes, and the bytes don't have to be made.
     if (text1 !== null && text2 !== null) {
-      if (text1 === text2) {
-        return true;
-      }
-
-      // Different well-formed texts have different bytes, so the bytes don't
-      // have to be made. A lone surrogate is encoded as U+FFFD, so texts
-      // holding one can differ and still have the same bytes.
-      if (text1.isWellFormed() && text2.isWellFormed()) {
-        return false;
-      }
+      return text1 === text2;
     }
 
     if (

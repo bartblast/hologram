@@ -6572,15 +6572,19 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   describe "remove_runtime_mfas!/2" do
-    test "removes the runtime MFAs and keeps the rest", %{ir_plt: ir_plt} do
-      call_graph = Compiler.build_call_graph(ir_plt)
-      runtime_mfas = list_runtime_mfas(call_graph)
+    test "removes the runtime MFAs and keeps the rest", %{
+      full_call_graph: full_call_graph,
+      runtime_mfas: runtime_mfas
+    } do
+      call_graph = CallGraph.clone(full_call_graph)
 
       CallGraph.add_edge(call_graph, :my_vertex_1, :my_vertex_2)
 
       CallGraph.remove_runtime_mfas!(call_graph, runtime_mfas)
 
       assert CallGraph.has_edge?(call_graph, :my_vertex_1, :my_vertex_2)
+
+      assert runtime_mfas != []
 
       Enum.each(runtime_mfas, fn mfa ->
         refute CallGraph.has_vertex?(call_graph, mfa)

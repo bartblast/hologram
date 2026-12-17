@@ -1345,6 +1345,34 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang is_function/2: non-integer arity", () => {
+      const stacktrace = erlangStacktrace(
+        "is_function",
+        Type.list([Type.atom("f"), Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not an integer")]]),
+      );
+    });
+
+    it("erlang is_function/2: negative arity", () => {
+      const stacktrace = erlangStacktrace(
+        "is_function",
+        Type.list([Type.atom("f"), Type.integer(-1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("out of range")]]),
+      );
+    });
+
     it("erlang is_map_key: not a map", () => {
       const stacktrace = erlangStacktrace(
         "is_map_key",
