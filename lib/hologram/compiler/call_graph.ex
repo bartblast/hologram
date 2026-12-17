@@ -185,6 +185,9 @@ defmodule Hologram.Compiler.CallGraph do
   # TODO: Determine automatically based on deps annotations next to function implementations
   @erlang_mfa_edges [
     {{:binary, :compile_pattern, 1}, {:erlang, :make_ref, 0}},
+    {{:binary, :decode_unsigned, 1}, {:binary, :decode_unsigned, 2}},
+    {{:binary, :encode_unsigned, 1}, {:binary, :encode_unsigned, 2}},
+    {{:binary, :list_to_bin, 1}, {:erlang, :list_to_binary, 1}},
     {{:binary, :match, 2}, {:binary, :match, 3}},
     {{:binary, :match, 3}, {:binary, :_aho_corasick_search, 3}},
     {{:binary, :match, 3}, {:binary, :_boyer_moore_search, 4}},
@@ -195,6 +198,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:binary, :matches, 3}, {:binary, :compile_pattern, 1}},
     {{:binary, :matches, 3}, {:binary, :match, 3}},
     {{:binary, :part, 2}, {:erlang, :binary_part, 3}},
+    {{:binary, :part, 3}, {:erlang, :binary_part, 3}},
     {{:binary, :replace, 3}, {:binary, :replace, 4}},
     {{:binary, :replace, 4}, {:binary, :compile_pattern, 1}},
     {{:binary, :replace, 4}, {:binary, :match, 3}},
@@ -221,6 +225,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_stdlib_errors, :_format_binary_error, 3}, {:erl_stdlib_errors, :_must_be_binary, 1}},
     {{:erl_stdlib_errors, :_format_binary_error, 3},
      {:erl_stdlib_errors, :_must_be_binary_replacement, 1}},
+    {{:erl_stdlib_errors, :_format_binary_error, 3},
+     {:erl_stdlib_errors, :_must_be_endianness, 1}},
+    {{:erl_stdlib_errors, :_format_binary_error, 3}, {:erl_stdlib_errors, :_must_be_integer, 1}},
     {{:erl_stdlib_errors, :_format_binary_error, 3},
      {:erl_stdlib_errors, :_must_be_non_neg_integer, 1}},
     {{:erl_stdlib_errors, :_format_binary_error, 3}, {:erl_stdlib_errors, :_must_be_pattern, 1}},

@@ -271,6 +271,133 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("binary decode_unsigned/1: not a binary", () => {
+      const stacktrace = binaryStacktrace(
+        "decode_unsigned",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("binary decode_unsigned/2: bad endianness", () => {
+      const stacktrace = binaryStacktrace(
+        "decode_unsigned",
+        Type.list([Type.bitstring("abc"), Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("must be 'big' or 'little'")],
+        ]),
+      );
+    });
+
+    it("binary decode_unsigned/2: bad subject and endianness", () => {
+      const stacktrace = binaryStacktrace(
+        "decode_unsigned",
+        Type.list([Type.atom("x"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a binary")],
+          [Type.integer(2), Type.bitstring("must be 'big' or 'little'")],
+        ]),
+      );
+    });
+
+    it("binary decode_unsigned/2: bitstring subject", () => {
+      const stacktrace = binaryStacktrace(
+        "decode_unsigned",
+        Type.list([Type.bitstring([0, 0, 1]), Type.atom("little")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("is a bitstring (expected a binary)"),
+          ],
+        ]),
+      );
+    });
+
+    it("binary encode_unsigned/1: not an integer", () => {
+      const stacktrace = binaryStacktrace(
+        "encode_unsigned",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an integer")]]),
+      );
+    });
+
+    it("binary encode_unsigned/1: negative integer", () => {
+      const stacktrace = binaryStacktrace(
+        "encode_unsigned",
+        Type.list([Type.integer(-1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("out of range")]]),
+      );
+    });
+
+    it("binary encode_unsigned/2: bad endianness", () => {
+      const stacktrace = binaryStacktrace(
+        "encode_unsigned",
+        Type.list([Type.integer(1), Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("must be 'big' or 'little'")],
+        ]),
+      );
+    });
+
+    it("binary encode_unsigned/2: bad value and endianness", () => {
+      const stacktrace = binaryStacktrace(
+        "encode_unsigned",
+        Type.list([Type.atom("x"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an integer")],
+          [Type.integer(2), Type.bitstring("must be 'big' or 'little'")],
+        ]),
+      );
+    });
+
     it("binary first: empty binary", () => {
       const stacktrace = binaryStacktrace(
         "first",
@@ -316,6 +443,52 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
             Type.integer(1),
             Type.bitstring("a zero-sized binary is not allowed"),
           ],
+        ]),
+      );
+    });
+
+    it("binary list_to_bin: not an iodata term", () => {
+      const stacktrace = binaryStacktrace(
+        "list_to_bin",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an iodata term")]]),
+      );
+    });
+
+    it("binary longest_common_prefix: not a flat list of binaries", () => {
+      const stacktrace = binaryStacktrace(
+        "longest_common_prefix",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a flat list of binaries")],
+        ]),
+      );
+    });
+
+    it("binary longest_common_suffix: not a flat list of binaries", () => {
+      const stacktrace = binaryStacktrace(
+        "longest_common_suffix",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a flat list of binaries")],
         ]),
       );
     });
@@ -606,6 +779,113 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         Type.map([
           [Type.integer(1), Type.bitstring("not a binary")],
           [Type.integer(2), Type.bitstring("not a valid {Pos,Length} tuple")],
+        ]),
+      );
+    });
+
+    it("binary part/3: length out of range", () => {
+      const stacktrace = binaryStacktrace(
+        "part",
+        Type.list([Type.bitstring("abcde"), Type.integer(4), Type.integer(2)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("out of range")]]),
+      );
+    });
+
+    it("binary part/3: position past the end", () => {
+      const stacktrace = binaryStacktrace(
+        "part",
+        Type.list([Type.bitstring("abcde"), Type.integer(6), Type.integer(0)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("out of range")]]),
+      );
+    });
+
+    it("binary part/3: negative position", () => {
+      const stacktrace = binaryStacktrace(
+        "part",
+        Type.list([Type.bitstring("abcde"), Type.integer(-1), Type.integer(2)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("out of range")]]),
+      );
+    });
+
+    it("binary part/3: position past the end and non-integer length", () => {
+      const stacktrace = binaryStacktrace(
+        "part",
+        Type.list([Type.bitstring("abcde"), Type.integer(6), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not an integer")]]),
+      );
+    });
+
+    it("binary part/3: no valid argument", () => {
+      const stacktrace = binaryStacktrace(
+        "part",
+        Type.list([Type.atom("a"), Type.atom("x"), Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a binary")],
+          [Type.integer(2), Type.bitstring("not an integer")],
+          [Type.integer(3), Type.bitstring("not an integer")],
+        ]),
+      );
+    });
+
+    it("binary referenced_byte_size: not a binary", () => {
+      const stacktrace = binaryStacktrace(
+        "referenced_byte_size",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("binary referenced_byte_size: bitstring subject", () => {
+      const stacktrace = binaryStacktrace(
+        "referenced_byte_size",
+        Type.list([Type.bitstring([0, 0, 1])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("is a bitstring (expected a binary)"),
+          ],
         ]),
       );
     });

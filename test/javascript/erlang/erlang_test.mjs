@@ -4140,6 +4140,19 @@ describe("Erlang", () => {
         ),
       ]);
     });
+
+    describe("client-only behaviour", () => {
+      it("replaces a lone surrogate in the subject's text with U+FFFD for the whole range", () => {
+        // The lone surrogate takes 3 bytes.
+        const result = binary_part(
+          Bitstring.fromText("a\ud800"),
+          Type.integer(0),
+          Type.integer(4),
+        );
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+    });
   });
 
   describe("binary_to_atom/1", () => {
@@ -11414,6 +11427,16 @@ describe("Erlang", () => {
         ertsErrorFrame("iolist_to_binary", Type.list([Type.atom("abc")])),
       ]);
     });
+
+    describe("client-only behaviour", () => {
+      it("replaces a lone surrogate with U+FFFD in the text of a list's only binary", () => {
+        const result = iolist_to_binary(
+          Type.list([Bitstring.fromText("a\ud800")]),
+        );
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+    });
   });
 
   describe("is_atom/1", () => {
@@ -12292,6 +12315,27 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("list_to_binary", Type.list([Type.atom("abc")])),
       ]);
+    });
+
+    describe("client-only behaviour", () => {
+      it("replaces a lone surrogate with U+FFFD in the text of a list's only binary", () => {
+        const result = list_to_binary(
+          Type.list([Bitstring.fromText("a\ud800")]),
+        );
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+
+      it("replaces a lone surrogate with U+FFFD in the text of a nested list's only binary", () => {
+        const result = list_to_binary(
+          Type.list([
+            Type.list(),
+            Type.list([Type.list([Bitstring.fromText("a\ud800")])]),
+          ]),
+        );
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
     });
   });
 
