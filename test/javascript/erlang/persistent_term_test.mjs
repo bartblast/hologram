@@ -116,13 +116,13 @@ describe("Erlang_Persistent_Term", () => {
       put(Type.atom("b"), Type.float(1.5));
 
       // The slot, the key string and the {key, value} tuple.
-      const entrySize = 48 + (24 + 8) + (48 + 2 * 8);
+      const entrySize = 24 + (12 + 4) + (24 + 2 * 4);
 
       assert.deepStrictEqual(
         info(),
         Type.map([
           [Type.atom("count"), Type.integer(2)],
-          [Type.atom("memory"), Type.integer(2 * entrySize + 56)],
+          [Type.atom("memory"), Type.integer(2 * entrySize + 32)],
         ]),
       );
     });

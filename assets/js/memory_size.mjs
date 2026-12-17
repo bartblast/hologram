@@ -2,45 +2,46 @@
 
 import Type from "./type.mjs";
 
-// The costs are in bytes, measured on 64-bit Node. A container's cost includes the slots for its
-// items, so atoms (interned, so the atom table keeps them anyway) and integers in the safe range
-// count as nothing themselves, though an integer that doesn't fit in signed 32 bits may take more
-// than its slot.
+// The costs are in bytes, measured in desktop Chrome, which compresses pointers to 4 bytes. Other
+// browsers can differ, and Node takes about twice as much for most terms. A container's cost
+// includes the slots for its items, so atoms (interned, so the atom table keeps them anyway) and
+// integers in the safe range count as nothing themselves, though an integer that doesn't fit in
+// signed 31 bits can take up to 12 bytes more than its slot.
 
-const BIGINT_COST = 16;
+const BIGINT_COST = 8;
 const BIGINT_WORD_COST = 8;
 
-const BITSTRING_COST = 72;
+const BITSTRING_COST = 36;
 // The Uint8Array and its buffer object, without the buffer's bytes.
-const BYTES_COST = 200;
+const BYTES_COST = 112;
 
-const FLOAT_COST = 56;
+const FLOAT_COST = 32;
 
-const FUN_COST = 264;
-const FUN_VALUE_COST = 8;
+const FUN_COST = 128;
+const FUN_VALUE_COST = 4;
 
-const IDENTIFIER_COST = 120;
+const IDENTIFIER_COST = 60;
 
-const LIST_CELL_COST = 64;
+const LIST_CELL_COST = 32;
 
 // A flat map holds up to 32 keys, a bigger map is a hash trie (see PersistentMap).
 const FLAT_MAP_MAX_SIZE = 32;
-const FLAT_MAP_COST = 184;
-const FLAT_MAP_ENTRY_COST = 16;
-const HASH_MAP_ENTRY_COST = 104;
+const FLAT_MAP_COST = 88;
+const FLAT_MAP_ENTRY_COST = 8;
+const HASH_MAP_ENTRY_COST = 56;
 
-const NATIVE_RECORD_COST = 96;
-const NATIVE_RECORD_FIELD_COST = 8;
+const NATIVE_RECORD_COST = 48;
+const NATIVE_RECORD_FIELD_COST = 4;
 // The definition's index by field name grows in steps, so this is the average.
-const NATIVE_RECORD_DEFINITION_COST = 264;
-const NATIVE_RECORD_DEFINITION_FIELD_COST = 40;
+const NATIVE_RECORD_DEFINITION_COST = 140;
+const NATIVE_RECORD_DEFINITION_FIELD_COST = 18;
 
-const REFERENCE_COST = 128;
+const REFERENCE_COST = 64;
 
-const STRING_COST = 24;
+const STRING_COST = 12;
 
-const TUPLE_COST = 48;
-const TUPLE_ITEM_COST = 8;
+const TUPLE_COST = 24;
+const TUPLE_ITEM_COST = 4;
 
 // Estimates the memory terms take in the browser. It's a rough number, for spotting growth or
 // limiting a cache, and not the one the BEAM gives.
@@ -83,7 +84,7 @@ export default class MemorySize {
   static stringSize(string) {
     const bytesPerChar = /[\u0100-\uffff]/.test(string) ? 2 : 1;
 
-    return STRING_COST + Math.ceil((string.length * bytesPerChar) / 8) * 8;
+    return STRING_COST + Math.ceil((string.length * bytesPerChar) / 4) * 4;
   }
 
   static #bitstringSize(bitstring, visited) {

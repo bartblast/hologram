@@ -63,8 +63,8 @@ describe("MemoryStorage", () => {
         my_long_key: Type.integer(1),
       };
 
-      const entrySize = 48 + (24 + 8) + 56;
-      const longKeyEntrySize = 48 + (24 + 16);
+      const entrySize = 24 + (12 + 8) + 32;
+      const longKeyEntrySize = 24 + (12 + 12);
 
       assert.equal(MemoryStorage.memorySize(), entrySize + longKeyEntrySize);
     });
@@ -73,7 +73,7 @@ describe("MemoryStorage", () => {
       const value = Type.float(1.5);
       MemoryStorage.data = {key_1: value, key_2: value};
 
-      assert.equal(MemoryStorage.memorySize(), 2 * (48 + (24 + 8)) + 56);
+      assert.equal(MemoryStorage.memorySize(), 2 * (24 + (12 + 8)) + 32);
     });
   });
 

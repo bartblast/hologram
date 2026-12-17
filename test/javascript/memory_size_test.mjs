@@ -13,7 +13,7 @@ import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-const FLOAT_SIZE = 56;
+const FLOAT_SIZE = 32;
 
 describe("MemorySize", () => {
   describe("estimate()", () => {
@@ -30,7 +30,7 @@ describe("MemorySize", () => {
     });
 
     it("adds up the given terms", () => {
-      assert.equal(estimate(Type.float(1.5), Type.tuple()), FLOAT_SIZE + 48);
+      assert.equal(estimate(Type.float(1.5), Type.tuple()), FLOAT_SIZE + 24);
     });
 
     it("leaves the given array unchanged", () => {
@@ -50,15 +50,15 @@ describe("MemorySize", () => {
       });
 
       it("outside the safe range, up to 64 bits", () => {
-        assert.equal(estimate(Type.integer(2n ** 64n - 1n)), 24);
+        assert.equal(estimate(Type.integer(2n ** 64n - 1n)), 16);
       });
 
       it("outside the safe range, over 64 bits", () => {
-        assert.equal(estimate(Type.integer(2n ** 64n)), 32);
+        assert.equal(estimate(Type.integer(2n ** 64n)), 24);
       });
 
       it("outside the safe range, negative", () => {
-        assert.equal(estimate(Type.integer(-(2n ** 64n - 1n))), 24);
+        assert.equal(estimate(Type.integer(-(2n ** 64n - 1n))), 16);
       });
     });
 
@@ -68,13 +68,13 @@ describe("MemorySize", () => {
 
     describe("tuple", () => {
       it("empty", () => {
-        assert.equal(estimate(Type.tuple()), 48);
+        assert.equal(estimate(Type.tuple()), 24);
       });
 
       it("non-empty", () => {
         const tuple = Type.tuple([Type.integer(1), Type.float(1.5)]);
 
-        assert.equal(estimate(tuple), 48 + 2 * 8 + FLOAT_SIZE);
+        assert.equal(estimate(tuple), 24 + 2 * 4 + FLOAT_SIZE);
       });
     });
 
@@ -86,7 +86,7 @@ describe("MemorySize", () => {
       it("proper", () => {
         const list = Type.list([Type.integer(1), Type.float(1.5)]);
 
-        assert.equal(estimate(list), 2 * 64 + FLOAT_SIZE);
+        assert.equal(estimate(list), 2 * 32 + FLOAT_SIZE);
       });
 
       it("improper", () => {
@@ -96,13 +96,13 @@ describe("MemorySize", () => {
           Type.float(1.5),
         ]);
 
-        assert.equal(estimate(list), 2 * 64 + FLOAT_SIZE);
+        assert.equal(estimate(list), 2 * 32 + FLOAT_SIZE);
       });
     });
 
     describe("map", () => {
       it("empty", () => {
-        assert.equal(estimate(Type.map()), 184);
+        assert.equal(estimate(Type.map()), 88);
       });
 
       it("counts keys and values", () => {
@@ -111,11 +111,11 @@ describe("MemorySize", () => {
           [Type.atom("a"), Type.integer(1)],
         ]);
 
-        assert.equal(estimate(map), 184 + 2 * 16 + 2 * FLOAT_SIZE);
+        assert.equal(estimate(map), 88 + 2 * 8 + 2 * FLOAT_SIZE);
       });
 
       it("32 keys", () => {
-        assert.equal(estimate(Type.map(integerEntries(32))), 184 + 32 * 16);
+        assert.equal(estimate(Type.map(integerEntries(32))), 88 + 32 * 8);
       });
 
       it("33 keys", () => {
@@ -123,31 +123,31 @@ describe("MemorySize", () => {
           [Type.float(1.5), Type.float(2.5)],
         ]);
 
-        assert.equal(estimate(Type.map(entries)), 33 * 104 + 2 * FLOAT_SIZE);
+        assert.equal(estimate(Type.map(entries)), 33 * 56 + 2 * FLOAT_SIZE);
       });
     });
 
     describe("bitstring", () => {
       it("text only", () => {
-        assert.equal(estimate(Type.bitstring("abc")), 72 + 24 + 8);
+        assert.equal(estimate(Type.bitstring("abc")), 36 + 12 + 4);
       });
 
       it("text with a wide character", () => {
         // 5 characters of 2 bytes
-        assert.equal(estimate(Type.bitstring("abcdż")), 72 + 24 + 16);
+        assert.equal(estimate(Type.bitstring("abcdż")), 36 + 12 + 12);
       });
 
       it("bytes only", () => {
         const bitstring = Bitstring.fromBytes(new Uint8Array(10));
 
-        assert.equal(estimate(bitstring), 72 + 200 + 10);
+        assert.equal(estimate(bitstring), 36 + 112 + 10);
       });
 
       it("bytes that aren't valid UTF-8, after a decoding attempt", () => {
         const bitstring = Bitstring.fromBytes(new Uint8Array([255, 255]));
         Bitstring.maybeSetTextFromBytes(bitstring);
 
-        assert.equal(estimate(bitstring), 72 + 200 + 2);
+        assert.equal(estimate(bitstring), 36 + 112 + 2);
       });
 
       it("text, bytes and hex", () => {
@@ -159,14 +159,14 @@ describe("MemorySize", () => {
         Bitstring.maybeResolveHex(bitstring);
 
         // 5 characters of text and 10 of hex
-        assert.equal(estimate(bitstring), 72 + (24 + 8) + (24 + 16) + 200 + 5);
+        assert.equal(estimate(bitstring), 36 + (12 + 8) + (12 + 12) + 112 + 5);
       });
 
       it("a view counts its whole buffer", () => {
         const bytes = new Uint8Array(1000);
         const bitstring = Bitstring.fromBytes(bytes.subarray(10, 12));
 
-        assert.equal(estimate(bitstring), 72 + 200 + 1000);
+        assert.equal(estimate(bitstring), 36 + 112 + 1000);
       });
 
       it("two views of one buffer count the buffer once", () => {
@@ -177,7 +177,7 @@ describe("MemorySize", () => {
           Bitstring.fromBytes(bytes.subarray(20, 22)),
         );
 
-        assert.equal(size, 2 * (72 + 200) + 1000);
+        assert.equal(size, 2 * (36 + 112) + 1000);
       });
 
       it("doesn't fill the caches", () => {
@@ -196,8 +196,8 @@ describe("MemorySize", () => {
     });
 
     describe("native record", () => {
-      const recordSize = 96 + 2 * 8;
-      const definitionSize = 264 + 2 * 40;
+      const recordSize = 48 + 2 * 4;
+      const definitionSize = 140 + 2 * 18;
 
       it("counts the values and the definition", () => {
         const record = nativeRecordFixture([Type.integer(1), Type.float(1.5)]);
@@ -231,17 +231,17 @@ describe("MemorySize", () => {
     });
 
     it("pid", () => {
-      assert.equal(estimate(Type.pid("my_node@my_host", [1, 2, 3])), 120);
+      assert.equal(estimate(Type.pid("my_node@my_host", [1, 2, 3])), 60);
     });
 
     it("port", () => {
-      assert.equal(estimate(Type.port("my_node@my_host", [1, 2])), 120);
+      assert.equal(estimate(Type.port("my_node@my_host", [1, 2])), 60);
     });
 
     it("reference", () => {
       assert.equal(
         estimate(Type.reference("my_node@my_host", 0, [1, 2, 3])),
-        128,
+        64,
       );
     });
 
@@ -253,7 +253,7 @@ describe("MemorySize", () => {
 
         const fun = Type.anonymousFunction(1, [], context);
 
-        assert.equal(estimate(fun), 264 + 2 * 8 + FLOAT_SIZE);
+        assert.equal(estimate(fun), 128 + 2 * 4 + FLOAT_SIZE);
       });
 
       it("with a stacktrace in scope", () => {
@@ -263,7 +263,7 @@ describe("MemorySize", () => {
 
         const fun = Type.anonymousFunction(1, [], context);
 
-        assert.equal(estimate(fun), 264 + 64 + FLOAT_SIZE);
+        assert.equal(estimate(fun), 128 + 32 + FLOAT_SIZE);
       });
 
       it("with a variable entry that isn't a term", () => {
@@ -273,7 +273,7 @@ describe("MemorySize", () => {
 
         const fun = Type.anonymousFunction(1, [], context);
 
-        assert.equal(estimate(fun), 264 + 2 * 8);
+        assert.equal(estimate(fun), 128 + 2 * 4);
       });
 
       it("compiled, with captured values", () => {
@@ -287,7 +287,7 @@ describe("MemorySize", () => {
           () => null,
         );
 
-        assert.equal(estimate(fun), 264 + 2 * 8 + FLOAT_SIZE);
+        assert.equal(estimate(fun), 128 + 2 * 4 + FLOAT_SIZE);
       });
     });
 
@@ -313,7 +313,7 @@ describe("MemorySize", () => {
 
       assert.equal(
         estimate(Type.tuple([float, float]), float),
-        48 + 2 * 8 + FLOAT_SIZE,
+        24 + 2 * 4 + FLOAT_SIZE,
       );
     });
 
@@ -325,7 +325,7 @@ describe("MemorySize", () => {
         Type.cons(Type.integer(4), tail),
       );
 
-      assert.equal(size, 4 * 64);
+      assert.equal(size, 4 * 32);
     });
 
     it("deeply shared terms", () => {
@@ -336,13 +336,13 @@ describe("MemorySize", () => {
         tuple = Type.tuple([tuple, tuple]);
       }
 
-      assert.equal(estimate(tuple), 48 + 100 * (48 + 2 * 8));
+      assert.equal(estimate(tuple), 24 + 100 * (24 + 2 * 4));
     });
 
     it("long list", () => {
       const list = Type.list(new Array(200_000).fill(Type.integer(1)));
 
-      assert.equal(estimate(list), 200_000 * 64);
+      assert.equal(estimate(list), 200_000 * 32);
     });
 
     it("deeply nested term", () => {
@@ -352,36 +352,36 @@ describe("MemorySize", () => {
         tuple = Type.tuple([tuple]);
       }
 
-      assert.equal(estimate(tuple), 48 + 200_000 * (48 + 8));
+      assert.equal(estimate(tuple), 24 + 200_000 * (24 + 4));
     });
 
     it("huge tuple", () => {
       const tuple = Type.tuple(new Array(200_000).fill(Type.integer(1)));
 
-      assert.equal(estimate(tuple), 48 + 200_000 * 8);
+      assert.equal(estimate(tuple), 24 + 200_000 * 4);
     });
   });
 
   describe("stringSize()", () => {
     it("empty", () => {
-      assert.equal(MemorySize.stringSize(""), 24);
+      assert.equal(MemorySize.stringSize(""), 12);
     });
 
-    it("rounds up to 8 bytes", () => {
-      assert.equal(MemorySize.stringSize("12345678"), 32);
-      assert.equal(MemorySize.stringSize("123456789"), 40);
+    it("rounds up to 4 bytes", () => {
+      assert.equal(MemorySize.stringSize("1234"), 16);
+      assert.equal(MemorySize.stringSize("12345"), 20);
     });
 
     it("characters up to U+00FF take 1 byte", () => {
-      assert.equal(MemorySize.stringSize("\u00ff".repeat(8)), 32);
+      assert.equal(MemorySize.stringSize("\u00ff".repeat(8)), 20);
     });
 
     it("a character past U+00FF makes every character take 2 bytes", () => {
-      assert.equal(MemorySize.stringSize("1234567\u0100"), 40);
+      assert.equal(MemorySize.stringSize("1234567\u0100"), 28);
     });
 
     it("a character past U+FFFF counts as 2 characters", () => {
-      assert.equal(MemorySize.stringSize("123456\u{1f600}"), 40);
+      assert.equal(MemorySize.stringSize("123456\u{1f600}"), 28);
     });
   });
 });

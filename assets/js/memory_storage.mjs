@@ -4,8 +4,8 @@
 import MemorySize from "./memory_size.mjs";
 
 // The bytes an entry takes in the store's object, without its key string and value. The object grows
-// in steps, so this is the average, measured on 64-bit Node.
-const ENTRY_COST = 48;
+// in steps, so this is the average, measured in desktop Chrome (see MemorySize).
+const ENTRY_COST = 24;
 
 export default class MemoryStorage {
   // Made public to make tests easier
