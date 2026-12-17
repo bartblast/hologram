@@ -1,0 +1,125 @@
+defmodule HologramFeatureTests.ExternalTermFormatPage do
+  use Hologram.Page
+
+  import Hologram.Commons.KernelUtils, only: [inspect: 1]
+  import Hologram.Commons.TestUtils, only: [pid: 1, port: 1]
+  import Kernel, except: [inspect: 1]
+
+  route "/external-term-format"
+
+  layout HologramFeatureTests.Components.DefaultLayout
+
+  state :capture_binary, :any
+  state :compressed_binary, :any
+  state :identifiers, :any
+  state :result, :any
+
+  # The binaries and identifiers are made on the server and reach the browser in the page's state.
+  def init(_params, component, _server) do
+    put_state(component,
+      capture_binary: :erlang.term_to_binary(&__MODULE__.double/1),
+      compressed_binary: :erlang.term_to_binary(repetitive_term(), [:compressed]),
+      identifiers: identifiers(),
+      result: nil
+    )
+  end
+
+  def template do
+    ~HOLO"""
+    <p>
+      <button $click="encode_mixed_term"> Encode mixed term </button>
+      <button $click="encode_large_map"> Encode large map </button>
+      <button $click="encode_compressed"> Encode compressed </button>
+      <button $click="decode_compressed"> Decode compressed </button>
+      <button $click="call_decoded_capture"> Call decoded capture </button>
+    </p>
+    <p>
+      Result: <strong id="result"><code>{inspect(@result)}</code></strong>
+    </p>
+    """
+  end
+
+  def action(:encode_mixed_term, _params, component) do
+    binary = :erlang.term_to_binary({mixed_term(), component.state.identifiers})
+
+    put_command(component, :check_mixed_term, binary: binary)
+  end
+
+  def action(:encode_large_map, _params, component) do
+    binary = :erlang.term_to_binary(large_map(), [:deterministic])
+
+    put_command(component, :check_large_map, binary: binary)
+  end
+
+  def action(:encode_compressed, _params, component) do
+    binary = :erlang.term_to_binary(repetitive_term(), [:compressed])
+
+    put_command(component, :check_compressed, binary: binary)
+  end
+
+  def action(:decode_compressed, _params, component) do
+    binary = component.state.compressed_binary
+    result = {compressed?(binary), :erlang.binary_to_term(binary) === repetitive_term()}
+
+    put_state(component, :result, result)
+  end
+
+  # The direct call puts double/1 in the page's bundle, the decoded capture can't do that.
+  def action(:call_decoded_capture, _params, component) do
+    fun = :erlang.binary_to_term(component.state.capture_binary)
+
+    put_state(component, :result, {double(1), fun.(21)})
+  end
+
+  def action(:put_result, params, component) do
+    put_state(component, :result, params.result)
+  end
+
+  def command(:check_mixed_term, params, server) do
+    result = :erlang.binary_to_term(params.binary) === {mixed_term(), identifiers()}
+
+    put_action(server, :put_result, result: result)
+  end
+
+  def command(:check_large_map, params, server) do
+    result = params.binary === :erlang.term_to_binary(large_map(), [:deterministic])
+
+    put_action(server, :put_result, result: result)
+  end
+
+  def command(:check_compressed, params, server) do
+    binary = params.binary
+    result = {compressed?(binary), :erlang.binary_to_term(binary) === repetitive_term()}
+
+    put_action(server, :put_result, result: result)
+  end
+
+  def double(number), do: number * 2
+
+  # 80 is the tag of a compressed term.
+  defp compressed?(binary), do: match?(<<131, 80, _rest::binary>>, binary)
+
+  defp identifiers, do: [pid("0.11.222"), port("0.7")]
+
+  # Over 32 keys, where the BEAM and the browser store the pairs in different orders.
+  defp large_map do
+    1..40
+    |> Map.new(&{&1, Integer.to_string(&1)})
+    |> Map.merge(%{:b => 1, :a => 2, 1.0 => 3, "key" => 4, {:nested, 1} => %{z: 1, y: 2}})
+  end
+
+  defp mixed_term do
+    %{
+      :atom => :zażółć,
+      :bitstring => <<5::3>>,
+      :capture => &:lists.reverse/1,
+      :floats => [1.0, -2.5e-10],
+      :integers => [0, 255, 256, -1, 2_147_483_648, -123_456_789_012_345_678_901_234_567_890],
+      :lists => [[], ~c"abc", [1, :a], [1 | 2]],
+      "binary" => "zażółć",
+      {1, 2} => {nil, true, {}}
+    }
+  end
+
+  defp repetitive_term, do: List.duplicate({:item, "Hologram", 1.5}, 200)
+end
