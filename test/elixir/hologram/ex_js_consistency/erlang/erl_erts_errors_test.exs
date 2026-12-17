@@ -517,6 +517,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang is_function/2: non-integer arity" do
+      stacktrace = [{:erlang, :is_function, [:f, :x], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not an integer"}
+    end
+
+    test "erlang is_function/2: negative arity" do
+      stacktrace = [{:erlang, :is_function, [:f, -1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
+    end
+
     test "erlang is_map_key: not a map" do
       stacktrace = [{:erlang, :is_map_key, [:k, :x], @error_info}]
 
