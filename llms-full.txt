@@ -9420,7 +9420,7 @@ Values are automatically converted when crossing the Elixir/JavaScript boundary.
 
 | JavaScript Type | Elixir Type |
 |-----------------|-------------|
-| number | integer / float* |
+| number | integer / float / opaque native value* |
 | boolean | boolean |
 | null | nil |
 | undefined | opaque native value |
@@ -9433,9 +9433,9 @@ Values are automatically converted when crossing the Elixir/JavaScript boundary.
 | Function | opaque native value |
 | Symbol | opaque native value |
 
-* Determined by `Number.isInteger()`: values like `42` or `3.0` become `integer`, values like `3.14` become `float`.
+* Determined by `Number.isInteger()`: values like `42` or `3.0` become `integer`, values like `3.14` become `float`. `NaN`, `Infinity` and `-Infinity` become an opaque native value with `type: :number` and `value` set to `:nan`, `:infinity` or `:neg_infinity`.
 
-**Opaque native values** are JavaScript values that don't have a direct Elixir equivalent. They are represented as `Hologram.JS.NativeValue` structs and can be passed back to JS interop functions. You can pattern match on the `type` field (`:bigint`, `:function`, `:object`, `:symbol`, `:undefined`).
+**Opaque native values** are JavaScript values that don't have a direct Elixir equivalent. They are represented as `Hologram.JS.NativeValue` structs and can be passed back to JS interop functions. You can pattern match on the `type` field (`:bigint`, `:function`, `:number`, `:object`, `:symbol`, `:undefined`). Elixir orders any struct above any number, so `JS.eval("NaN") > 100` is `true`. Match on the struct before you compare a number that may be `NaN` or infinite.
 
 #### DOM Patching
 

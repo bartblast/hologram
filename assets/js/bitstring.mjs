@@ -23,13 +23,25 @@ class MatchContext {
   }
 }
 
+// Maps an ArrayBuffer that build() allocated for an append to the bit position in it (counted
+// from bit 0 of byte 0) after which no bitstring's bits reach. The bits past it were never written
+// and are 0, so an append to the bitstring that ends there can write them in place. It counts
+// bits, not bytes: a bitstring that ends mid-byte and a longer one that ends in the same byte
+// mustn't both look like the end. Module-level, not a static private field, so esbuild's es2021
+// target leaves it as is.
+const WRITABLE_BUFFER_ENDS = new WeakMap();
+
 // A bitstring term is {type: "bitstring", text, bytes, bitOffset, leftoverBitCount, hex}:
 //
 //   text: the decoded string, false when the bytes aren't valid UTF-8, null when not decoded yet
 //   bytes: null while only the text is set, otherwise a Uint8Array holding the bits, which start at
 //     bit bitOffset of bytes[0] (0 is the most significant bit) and span exactly
 //     ceil((bitOffset + bitCount) / 8) bytes. The array may be shared with other bitstrings, as a
-//     subarray of their bytes, so it is never changed.
+//     subarray of their bytes. Its bits up to the bitstring's last bit never change, but the bits
+//     after it in the last byte may: build() grows an appended bitstring in place, and an append
+//     to a bitstring that ends mid-byte writes into that byte. So code reads the bytes through
+//     toBytes(), which makes a clean copy when those bits are set, right before using them, or
+//     masks the last byte.
 //   bitOffset: 0 to 7. Always 0 while bytes is null and for a bitstring with no bits, whose bytes
 //     is an empty array.
 //   leftoverBitCount: the bit count modulo 8
@@ -78,8 +90,8 @@ export default class Bitstring {
   //     a utf segment
   //
   // A string segment holds a binary constant, taken whole whatever its size. An append segment
-  // holds the bitstring the others are appended to, which the BEAM may grow in place - here it is
-  // copied, since terms are never mutated (growing in place is #2432).
+  // holds the bitstring the others are appended to. Like the BEAM, build() grows it in place when
+  // nothing has been appended past its end, so an accumulator loop takes linear time.
   //
   // The BEAM checks the segments in three passes and raises on the first failed check: the sizes,
   // whole binaries' types and utf8 and utf32 code points first, then the append segment, then the
@@ -106,6 +118,13 @@ export default class Bitstring {
 
     for (const segment of segments) {
       $.#checkBuildSegmentSecondPass(segment);
+    }
+
+    if (segments[0]?.[0] === "append") {
+      return $.#buildAppend(
+        segments[0][4],
+        segments.slice(1).map((segment) => $.#buildSegment(segment)),
+      );
     }
 
     return $.concat(segments.map((segment) => $.#buildSegment(segment)));
@@ -1097,6 +1116,113 @@ export default class Bitstring {
     return $.takeChunk(context.bitstring, offset, context.bitCount - offset);
   }
 
+  // Reads a UTF-16 code point from a match context as an integer term and moves past it: one
+  // 16-bit unit, or a high surrogate unit followed by a low one. Gives null and leaves the
+  // position when fewer bits are left or the units don't make a code point.
+  static matchUtf16(context, isLittle) {
+    const offset = context.offset;
+    const bitsLeft = context.bitCount - offset;
+
+    if (bitsLeft < 16) {
+      return null;
+    }
+
+    const bitOffset = context.bytesBitOffset + offset;
+    const high = $.#readUnsignedBytes(context.bytes, bitOffset, 2, isLittle);
+
+    if (high < 0xd800 || high > 0xdfff) {
+      context.offset = offset + 16;
+      return Type.integer(high);
+    }
+
+    if (high > 0xdbff || bitsLeft < 32) {
+      return null;
+    }
+
+    const low = $.#readUnsignedBytes(
+      context.bytes,
+      bitOffset + 16,
+      2,
+      isLittle,
+    );
+
+    if (low < 0xdc00 || low > 0xdfff) {
+      return null;
+    }
+
+    context.offset = offset + 32;
+
+    return Type.integer(0x10000 + (high - 0xd800) * 0x400 + (low - 0xdc00));
+  }
+
+  // Reads a UTF-32 code point from a match context as an integer term and moves past it. Gives
+  // null and leaves the position when fewer than 32 bits are left or the value is a surrogate or
+  // past 0x10FFFF.
+  static matchUtf32(context, isLittle) {
+    const offset = context.offset;
+
+    if (context.bitCount - offset < 32) {
+      return null;
+    }
+
+    const codePoint = $.#readUnsignedBytes(
+      context.bytes,
+      context.bytesBitOffset + offset,
+      4,
+      isLittle,
+    );
+
+    if ((codePoint >= 0xd800 && codePoint <= 0xdfff) || codePoint > 0x10ffff) {
+      return null;
+    }
+
+    context.offset = offset + 32;
+
+    return Type.integer(codePoint);
+  }
+
+  // Reads a UTF-8 code point from a match context as an integer term and moves past its bytes.
+  // Gives null and leaves the position when the bytes from the position don't start a valid
+  // sequence, including one cut short by the end.
+  static matchUtf8(context) {
+    const offset = context.offset;
+    const bitsLeft = context.bitCount - offset;
+
+    if (bitsLeft < 8) {
+      return null;
+    }
+
+    const bitOffset = context.bytesBitOffset + offset;
+    const firstByte = $.#readUnsignedBits(context.bytes, bitOffset, 8);
+
+    // ASCII needs no copy.
+    if (firstByte < 0x80) {
+      context.offset = offset + 8;
+      return Type.integer(firstByte);
+    }
+
+    const sequenceBytes = new Uint8Array(Math.min(4, Math.floor(bitsLeft / 8)));
+    sequenceBytes[0] = firstByte;
+
+    for (let i = 1; i < sequenceBytes.length; i++) {
+      sequenceBytes[i] = $.#readUnsignedBits(
+        context.bytes,
+        bitOffset + i * 8,
+        8,
+      );
+    }
+
+    const byteCount = $.#utf8SequenceByteCount(sequenceBytes, 0);
+
+    if (byteCount === 0) {
+      return null;
+    }
+
+    context.offset = offset + byteCount * 8;
+
+    return Type.integer($.decodeUtf8CodePoint(sequenceBytes, 0, byteCount));
+  }
+
   static maybeResolveHex(bitstring) {
     if (bitstring.hex === null) {
       let hex = "";
@@ -1566,6 +1692,103 @@ export default class Bitstring {
     }
 
     return true;
+  }
+
+  // Appends the parts to the accumulator. When the accumulator ends where its buffer's written
+  // bits end and the buffer has room, the parts are written right after it and the result is a
+  // longer view on the same buffer, so every earlier view keeps its bits. Otherwise the
+  // accumulator is copied into a new buffer, with room for as much again when it ended where its
+  // buffer's written bits end (a loop that ran out of room), so growth is amortized.
+  static #buildAppend(acc, parts) {
+    // First, since a part may be the accumulator itself, and toBytes() may replace its bytes.
+    let partBitCount = 0;
+
+    for (const part of parts) {
+      $.toBytes(part);
+      partBitCount += $.calculateBitCount(part);
+    }
+
+    if (partBitCount === 0) {
+      return acc;
+    }
+
+    $.maybeSetBytesFromText(acc);
+
+    const accBitCount = $.calculateBitCount(acc);
+    const resultBitCount = accBitCount + partBitCount;
+
+    let buffer = acc.bytes.buffer;
+    let byteOffset = acc.bytes.byteOffset;
+    let bitOffset = acc.bitOffset;
+    let endBit = 8 * byteOffset + bitOffset + accBitCount;
+
+    const isAtWrittenEnd = WRITABLE_BUFFER_ENDS.get(buffer) === endBit;
+
+    if (!isAtWrittenEnd || 8 * buffer.byteLength < endBit + partBitCount) {
+      const accBytes = $.toBytes(acc);
+      const neededByteCount = Math.ceil(resultBitCount / 8);
+
+      buffer = null;
+
+      // When doubling doesn't fit, a smaller reserve still keeps the next appends in place,
+      // which an exact-size buffer wouldn't.
+      if (isAtWrittenEnd) {
+        for (const factor of [2, 1.25]) {
+          try {
+            buffer = new ArrayBuffer(Math.ceil(factor * neededByteCount));
+            break;
+          } catch (error) {
+            if (!(error instanceof RangeError)) throw error;
+          }
+        }
+      }
+
+      buffer ??= new ArrayBuffer(neededByteCount);
+      new Uint8Array(buffer).set(accBytes);
+
+      byteOffset = 0;
+      bitOffset = 0;
+      endBit = accBitCount;
+    }
+
+    const newEndBit = endBit + partBitCount;
+    const resultBytes = new Uint8Array(buffer, 0, Math.ceil(newEndBit / 8));
+
+    let position = endBit;
+
+    for (const part of parts) {
+      const bitCount = $.calculateBitCount(part);
+
+      if (bitCount === 0) continue;
+
+      // Not >>> 3, which wraps past 2^32 bits (512 MiB)
+      const positionByte = Math.floor(position / 8);
+
+      if (position % 8 === 0) {
+        $.#appendBitstringAtByteBoundary(resultBytes, positionByte, part);
+      } else {
+        // ORs into the byte it starts in, whose bits past position are 0
+        $.#appendBitstringNotAtByteBoundary(
+          resultBytes,
+          positionByte,
+          position,
+          part,
+        );
+      }
+
+      position += bitCount;
+    }
+
+    WRITABLE_BUFFER_ENDS.set(buffer, newEndBit);
+
+    return {
+      type: "bitstring",
+      text: null,
+      bytes: resultBytes.subarray(byteOffset),
+      bitOffset,
+      leftoverBitCount: resultBitCount % 8,
+      hex: null,
+    };
   }
 
   static #buildCodeUnits(codeUnits, byteCountPerUnit, isLittleEndian) {
@@ -2375,6 +2598,22 @@ export default class Bitstring {
     value = Math.floor(value / 2 ** (endByteIndex * 8 - endOffset));
 
     return value % 2 ** bitCount;
+  }
+
+  // Reads byteCount * 8 bits (at most 32) from the bit offset as an unsigned number, in 8-bit
+  // groups, the first group the most significant unless isLittle.
+  static #readUnsignedBytes(bytes, offset, byteCount, isLittle) {
+    if (!isLittle) {
+      return $.#readUnsignedBits(bytes, offset, byteCount * 8);
+    }
+
+    let value = 0;
+
+    for (let i = byteCount - 1; i >= 0; i--) {
+      value = value * 256 + $.#readUnsignedBits(bytes, offset + i * 8, 8);
+    }
+
+    return value;
   }
 
   static #roundHalfToEven(value) {

@@ -26,6 +26,10 @@ defmodule HologramFeatureTests.JavaScriptInterop.DispatchActionPage do
     put_state(component, :result, {params.amount, params.label})
   end
 
+  def action(:dispatch_with_value_param, params, component) do
+    put_state(component, :result, params)
+  end
+
   def action(:dispatch_without_params, _params, component) do
     put_state(component, :result, :dispatched)
   end

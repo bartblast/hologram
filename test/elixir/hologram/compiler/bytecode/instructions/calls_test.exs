@@ -2,6 +2,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Test.BytecodeRunner
 
+  alias Hologram.Commons.SystemUtils
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Instructions.Calls
@@ -167,7 +168,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "call_ext" do
       assert compile([{:call_ext, 1, {:extfunc, :lists, :reverse, 1}}, :return]) =~
-               ~s/(x0) => {\nx0 = Erlang_Lists["reverse\/1"](x0);\nreturn x0;\n});\n/
+               ~s/(x0) => {\nx0 = (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["reverse\/1"](x0);\nreturn x0;\n});\n/
     end
 
     test "call_ext_last and call_ext_only" do
@@ -177,13 +178,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
           ] do
         assert compile([instruction]) =~
                  ~s/(x0) => {\nInterpreter.markTailCall();\n/ <>
-                   ~s/return Erlang_Lists["reverse\/1"](x0);\n});\n/
+                   ~s/return (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["reverse\/1"](x0);\n});\n/
       end
     end
 
     test "an external call to an Elixir module" do
       assert compile([{:call_ext_only, 1, {:extfunc, :"Elixir.Enum", :reverse, 1}}]) =~
-               ~s/\nreturn Elixir_Enum["reverse\/1"](x0);\n/
+               ~s/\nreturn (globalThis.Elixir_Enum ?? Interpreter.missingModule("Elixir.Enum"))["reverse\/1"](x0);\n/
     end
 
     test "an external call to a function whose name needs escaping, with several args" do
@@ -210,9 +211,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       assert compile(body, {~c"m.erl", 9}) =~
                ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 9);\n/ <>
-                 ~s/x0 = Erlang_Lists["reverse\/1"](x0);\n/ <>
+                 ~s/x0 = (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["reverse\/1"](x0);\n/ <>
                  ~s/Interpreter.markTailCall("m.erl", 9);\n/ <>
-                 ~s/return Erlang_Lists["reverse\/1"](x0);\n});\n/
+                 ~s/return (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["reverse\/1"](x0);\n});\n/
     end
 
     test "an external tail call to a BIF writes the location and keeps the frame" do
@@ -736,28 +737,48 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       end
     end
 
-    test "fconv and fdiv", %{tmp_dir: tmp_dir} do
-      source = """
-      -module(calls_test_fdiv).
-      -export([d/2]).
-      d(X, Y) -> X / Y.
-      """
+    @fdiv_source """
+    -module(calls_test_fdiv).
+    -export([d/2]).
+    d(X, Y) -> X / Y.
+    """
 
-      assert_keys(compile_erlang(source), [:fconv, {:bif, :fdiv}])
+    @fdiv_calls [
+      {:d, [7, 2]},
+      {:d, [7.5, 2.5]},
+      {:d, [7, 2.0]},
+      {:d, [7.0, 2]},
+      {:d, [-1, 3]},
+      {:d, [Integer.pow(2, 1000), 3]}
+    ]
 
-      calls = [
-        {:d, [7, 2]},
-        {:d, [7.5, 2.5]},
-        {:d, [7, 2.0]},
-        {:d, [7.0, 2]},
-        {:d, [-1, 3]},
-        {:d, [Integer.pow(2, 1000), 3]},
-        {:d, [Integer.pow(2, 120) + Integer.pow(2, 67) + 1, 1]},
-        {:d, [Integer.pow(2, 200) + Integer.pow(2, 147) + 1, 1]},
-        {:d, [-(Integer.pow(2, 120) + Integer.pow(2, 67) + 1), 1]}
-      ]
+    @fdiv_big_integer_calls [
+      {:d, [Integer.pow(2, 120) + Integer.pow(2, 67) + 1, 1]},
+      {:d, [Integer.pow(2, 200) + Integer.pow(2, 147) + 1, 1]},
+      {:d, [-(Integer.pow(2, 120) + Integer.pow(2, 67) + 1), 1]}
+    ]
 
-      assert_runs_like_beam(source, calls, tmp_dir)
+    if SystemUtils.otp_version() >= 29 do
+      test "fconv and fdiv", %{tmp_dir: tmp_dir} do
+        assert_keys(compile_erlang(@fdiv_source), [:fconv, {:bif, :fdiv}])
+
+        assert_runs_like_beam(@fdiv_source, @fdiv_calls ++ @fdiv_big_integer_calls, tmp_dir)
+      end
+    else
+      # The client converts integers of 2^64 or more to floats the way Erlang/OTP 29 does, while
+      # Erlang/OTP 28 rounds at each 64-bit digit, so those calls are checked against 29's results.
+      test "fconv and fdiv", %{tmp_dir: tmp_dir} do
+        binary = compile_erlang(@fdiv_source)
+        assert_keys(binary, [:fconv, {:bif, :fdiv}])
+
+        assert_runs_like_beam(@fdiv_source, @fdiv_calls, tmp_dir)
+
+        assert run_js(binary, @fdiv_big_integer_calls, tmp_dir) == [
+                 {:ok, 1.329_227_995_784_916_2e36},
+                 {:ok, 1.606_938_044_258_990_6e60},
+                 {:ok, -1.329_227_995_784_916_2e36}
+               ]
+      end
     end
 
     test "float ops that raise badarith", %{tmp_dir: tmp_dir} do
@@ -1001,11 +1022,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert {:call_ext_only, 1, {:extfunc, :nomod, :g, 1}} in bodies.mid
       assert {:apply_last, 1, 0} in bodies.mida
 
-      # The client has no nomod module, and a call to a module it doesn't have at all isn't undef
-      # yet, so the test gives it an empty one.
       setup_js = """
       globalThis.Hologram.config.stacktraces = true;
-      Interpreter.maybeInitModuleProxy("nomod", "Erlang_Nomod", "erlang");
 
       for (const key of ["apply/3", "error/1", "error/3"]) {
         const [name, arity] = key.split("/");
@@ -1014,6 +1032,48 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       """
 
       calls = for kind <- [:direct, :apply], do: {:t, [kind, :nomod]}
+
+      assert_runs_like_beam(source, calls, tmp_dir, setup_js: setup_js)
+    end
+
+    test "a call to a module the client doesn't have raises undef", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_missing_module).
+      -export([t/1]).
+      t(Kind) ->
+          try
+              R =
+                  case Kind of
+                      call_ext -> ext(a, b);
+                      call_ext_only -> ext_only(a, b)
+                  end,
+              {ok, R}
+          catch
+              error:undef:St ->
+                  [{M, F, A, _Loc} | _] = St,
+                  {M, F, A, erlang:function_exported(nomod, module_info, 0)}
+          end.
+      ext(X, Y) ->
+          R = nomod:g(X, Y),
+          {R}.
+      ext_only(X, Y) ->
+          nomod:g(X, Y).
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+
+      assert {:call_ext, 2, {:extfunc, :nomod, :g, 2}} in bodies.ext
+      assert {:call_ext_only, 2, {:extfunc, :nomod, :g, 2}} in bodies.ext_only
+
+      setup_js = """
+      for (const key of ["error/1", "error/3", "function_exported/3"]) {
+        const [name, arity] = key.split("/");
+        Interpreter.defineErlangFunction("erlang", name, Number(arity), Erlang[key]);
+      }
+      """
+
+      calls = for kind <- [:call_ext, :call_ext_only], do: {:t, [kind]}
 
       assert_runs_like_beam(source, calls, tmp_dir, setup_js: setup_js)
     end

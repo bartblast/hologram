@@ -1,9 +1,9 @@
 defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
   @moduledoc false
 
-  # Binary construction (#2281) and matching (#2425). A match context is a mutable runtime object
-  # that lives only in registers and local call args, and a match position is a plain JS number,
-  # so neither is a term.
+  # Binary construction (#2281) and matching (#2425, UTF matching #2473). A match context is a
+  # mutable runtime object that lives only in registers and local call args, and a match position
+  # is a plain JS number, so neither is a term.
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
@@ -21,11 +21,17 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
       {:test, :bs_get_integer2},
       :bs_get_position,
       :bs_get_tail,
+      {:test, :bs_get_utf16},
+      {:test, :bs_get_utf32},
+      {:test, :bs_get_utf8},
       :bs_init_writable,
       :bs_match,
       {:test, :bs_match_string},
       :bs_set_position,
       {:test, :bs_skip_bits2},
+      {:test, :bs_skip_utf16},
+      {:test, :bs_skip_utf32},
+      {:test, :bs_skip_utf8},
       {:test, :bs_start_match3},
       :bs_start_match4,
       {:gc_bif, :bit_size},
@@ -39,8 +45,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
   @spec encode(BeamFile.instruction(), Context.t()) :: {iodata, Context.t()}
   def encode(instruction, context)
 
-  # Terms are never mutated, so the writable binary is a plain empty one: the bs_create_bin that
-  # appends to it builds a new bitstring.
+  # The writable binary is a plain empty one: Bitstring.build/1 grows the accumulator in place
+  # while nothing has been appended past its end.
   def encode(:bs_init_writable, context) do
     {x0, new_context} = Context.register(context, {:x, 0})
     {~s/#{x0} = Type.bitstring("");/, new_context}
@@ -225,6 +231,25 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
     {"if (!Bitstring.matchString(#{match_context}, #{bits}, #{string})) #{jump}", new_context}
   end
 
+  # A UTF get or skip moves the position only on success. The get writes Dst after the check,
+  # since Dst can be the match context's register and the fail label the func_info label.
+  def encode({:test, op, {:f, label}, [match_context, _live, flags, dst]}, context)
+      when op in [:bs_get_utf8, :bs_get_utf16, :bs_get_utf32] and label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {dst, dst_context} = Context.operand(match_context_context, dst)
+    {jump, new_context} = Context.jump(dst_context, label)
+
+    {"{const v = #{utf_match_js(op, match_context, flags)}; if (v === null) #{jump} #{dst} = v;}",
+     new_context}
+  end
+
+  def encode({:test, op, {:f, label}, [match_context, _live, flags]}, context)
+      when op in [:bs_skip_utf8, :bs_skip_utf16, :bs_skip_utf32] and label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {jump, new_context} = Context.jump(match_context_context, label)
+    {"if (#{utf_match_js(op, match_context, flags)} === null) #{jump}", new_context}
+  end
+
   # byte_size and bit_size are the only BIFs that can take a match context, and they give its
   # remaining size. Any other term goes through Calls, with the BIF's errors, location and fail
   # label. A match context can't make them fail, so its branch needs no location or jump.
@@ -323,6 +348,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
     {"{const c = Bitstring.startMatch(#{src}); if (c === null) #{jump} #{dst} = c;}", new_context}
   end
 
+  # UTF-8 has no byte order.
+  defp utf_match_js(op, match_context, _flags) when op in [:bs_get_utf8, :bs_skip_utf8],
+    do: "Bitstring.matchUtf8(#{match_context})"
+
+  defp utf_match_js(op, match_context, flags) when op in [:bs_get_utf16, :bs_skip_utf16],
+    do: "Bitstring.matchUtf16(#{match_context}, #{little?(flags)})"
+
+  defp utf_match_js(op, match_context, flags) when op in [:bs_get_utf32, :bs_skip_utf32],
+    do: "Bitstring.matchUtf32(#{match_context}, #{little?(flags)})"
+
   defp construction(context, {:f, 0}, build), do: {[Context.location_js(context), build], context}
 
   # A boxed error means the guard failed, a too-large segment's system_limit included. Any other
@@ -341,8 +376,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
     {segment_js("string", index, unit, flags, value, "null"), new_context}
   end
 
-  # Bitstring.build/1 copies an append segment into a new bitstring instead of growing it in place
-  # as the BEAM may (#2432).
+  # Bitstring.build/1 grows an append segment's bitstring in place when nothing has been appended
+  # past its end, and copies it otherwise, like the BEAM.
   defp segment(context, [{:atom, type}, index, unit, flags, src, size]) do
     {value, value_context} = Context.operand(context, src)
     {size, new_context} = size(value_context, size)

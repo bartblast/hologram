@@ -10,6 +10,8 @@ import {
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
+import Interpreter from "../../assets/js/interpreter.mjs";
+import KeyHash from "../../assets/js/persistent_map/key_hash.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -688,6 +690,450 @@ describe("Bitstring", () => {
             );
           });
         });
+      });
+    });
+
+    describe("append growth", () => {
+      const byte = (index, value) =>
+        integer(index, Type.integer(value), Type.integer(8));
+
+      const bits = (index, value, size) =>
+        integer(index, Type.integer(value), Type.integer(size));
+
+      const appendBuild = (acc, ...parts) =>
+        Bitstring.build([
+          append(acc, 1),
+          ...parts.map((part, i) => {
+            part[1] = i + 2;
+            return part;
+          }),
+        ]);
+
+      // The bits a bitstring holds, read in place without aligning it, as a string of 0s and 1s.
+      const rawBits = (bitstring) => {
+        Bitstring.maybeSetBytesFromText(bitstring);
+
+        const bitCount = Bitstring.calculateBitCount(bitstring);
+        let result = "";
+
+        for (let i = 0; i < bitCount; i++) {
+          const position = bitstring.bitOffset + i;
+
+          result +=
+            (bitstring.bytes[Math.floor(position / 8)] >>>
+              (7 - (position % 8))) &
+            1;
+        }
+
+        return result;
+      };
+
+      const bitsString = (bytes, bitCount = 8 * bytes.length) =>
+        Array.from(bytes, (b) => b.toString(2).padStart(8, "0"))
+          .join("")
+          .slice(0, bitCount);
+
+      const fresh = (bitString) =>
+        Bitstring.fromBits(Array.from(bitString, Number));
+
+      const assertHoldsBits = (bitstring, bitString) => {
+        assert.strictEqual(rawBits(bitstring), bitString);
+
+        assert.strictEqual(
+          bitsString(Bitstring.toBytes(bitstring)),
+          bitString.padEnd(8 * Math.ceil(bitString.length / 8), "0"),
+        );
+
+        assert.strictEqual(Bitstring.compare(bitstring, fresh(bitString)), 0);
+      };
+
+      it("a byte loop grows in place, moving to a new buffer only to double", () => {
+        let acc = Type.bitstring("");
+        const buffers = new Set();
+        let inPlaceStepCount = 0;
+
+        for (let i = 0; i < 1000; i++) {
+          const next = appendBuild(acc, byte(2, i % 256));
+
+          if (next.bytes.buffer === acc.bytes.buffer) inPlaceStepCount++;
+
+          buffers.add(next.bytes.buffer);
+          acc = next;
+        }
+
+        assert.deepStrictEqual(
+          Bitstring.toBytes(acc),
+          Uint8Array.from({length: 1000}, (_, i) => i % 256),
+        );
+
+        assert.isBelow(buffers.size, 20);
+        assert.isAbove(inPlaceStepCount, 900);
+      });
+
+      it("a lone append segment returns the accumulator itself", () => {
+        const acc = Type.bitstring("abc");
+
+        assert.strictEqual(Bitstring.build([append(acc)]), acc);
+        assert.strictEqual(acc.text, "abc");
+      });
+
+      it("an append with an empty part returns the accumulator itself", () => {
+        const acc = Type.bitstring("abc");
+
+        assert.strictEqual(
+          Bitstring.build([append(acc), binary(2, Type.bitstring(""))]),
+          acc,
+        );
+
+        assert.strictEqual(acc.text, "abc");
+      });
+
+      it("appends a view not starting at bit 0 to itself", () => {
+        const acc = Bitstring.takeChunk(
+          Bitstring.fromBytes(new Uint8Array([0xab])),
+          4,
+          4,
+        );
+
+        assertBuildsBytes(
+          [append(acc, 1), ["binary", 2, 1, false, acc, null]],
+          [0xbb],
+        );
+      });
+
+      it("appends a byte-aligned bitstring to itself", () => {
+        let acc = appendBuild(Type.bitstring(""), byte(2, 0xab));
+        acc = appendBuild(acc, byte(2, 0xcd));
+
+        const result = Bitstring.build([append(acc), binary(2, acc)]);
+
+        assert.deepStrictEqual(
+          Bitstring.toBytes(result),
+          new Uint8Array([0xab, 0xcd, 0xab, 0xcd]),
+        );
+
+        assert.deepStrictEqual(
+          Bitstring.toBytes(acc),
+          new Uint8Array([0xab, 0xcd]),
+        );
+      });
+
+      it("appends to a text-only accumulator", () => {
+        assertBuildsBytes(
+          [append(Type.bitstring("abc")), byte(2, 0x64)],
+          [0x61, 0x62, 0x63, 0x64],
+        );
+      });
+
+      it("appends a utf8 part", () => {
+        const acc = appendBuild(Type.bitstring("a"), byte(2, 0x62));
+
+        const result = Bitstring.build([
+          append(acc),
+          ["utf8", 2, 1, false, Type.integer(0x263a), null],
+        ]);
+
+        assert.strictEqual(Bitstring.toText(result), "ab\u263a");
+      });
+
+      it("a second append to the same accumulator copies", () => {
+        let acc = appendBuild(Type.bitstring(""), byte(2, 1));
+        acc = appendBuild(acc, byte(2, 2));
+
+        const first = appendBuild(acc, byte(2, 3));
+        const second = appendBuild(acc, byte(2, 4));
+
+        assert.strictEqual(first.bytes.buffer, acc.bytes.buffer);
+        assert.notStrictEqual(second.bytes.buffer, acc.bytes.buffer);
+
+        assert.deepStrictEqual(Bitstring.toBytes(acc), new Uint8Array([1, 2]));
+
+        assert.deepStrictEqual(
+          Bitstring.toBytes(first),
+          new Uint8Array([1, 2, 3]),
+        );
+
+        assert.deepStrictEqual(
+          Bitstring.toBytes(second),
+          new Uint8Array([1, 2, 4]),
+        );
+      });
+
+      it("moves to a new buffer past the capacity", () => {
+        let acc = appendBuild(Type.bitstring(""), byte(2, 1));
+        acc = appendBuild(acc, byte(2, 2));
+
+        const capacity = acc.bytes.buffer.byteLength;
+        const expected = [1, 2];
+        const fillCount = capacity - acc.bytes.length;
+
+        for (let i = 0; i < fillCount; i++) {
+          expected.push(expected.length + 1);
+          acc = appendBuild(acc, byte(2, expected.length));
+        }
+
+        assert.strictEqual(acc.bytes.length, capacity);
+
+        const buffer = acc.bytes.buffer;
+        expected.push(expected.length + 1);
+
+        const result = appendBuild(acc, byte(2, expected.length));
+
+        assert.notStrictEqual(result.bytes.buffer, buffer);
+        assert.deepStrictEqual(
+          Bitstring.toBytes(result),
+          new Uint8Array(expected),
+        );
+      });
+
+      it("reserves less room when doubling the buffer fails", () => {
+        let acc = appendBuild(Type.bitstring(""), byte(2, 1));
+        acc = appendBuild(acc, byte(2, 2));
+
+        const capacity = acc.bytes.buffer.byteLength;
+        const fillCount = capacity - acc.bytes.length;
+
+        for (let i = 0; i < fillCount; i++) {
+          acc = appendBuild(acc, byte(2, 3));
+        }
+
+        assert.strictEqual(acc.bytes.length, capacity);
+
+        const neededByteCount = acc.bytes.length + 1;
+        const RealArrayBuffer = globalThis.ArrayBuffer;
+
+        globalThis.ArrayBuffer = class extends RealArrayBuffer {
+          constructor(byteLength) {
+            if (byteLength >= 2 * neededByteCount) {
+              throw new RangeError("Array buffer allocation failed");
+            }
+
+            super(byteLength);
+          }
+        };
+
+        let result;
+
+        try {
+          result = appendBuild(acc, byte(2, 4));
+        } finally {
+          globalThis.ArrayBuffer = RealArrayBuffer;
+        }
+
+        assert.strictEqual(
+          result.bytes.buffer.byteLength,
+          Math.ceil(1.25 * neededByteCount),
+        );
+
+        const next = appendBuild(result, byte(2, 5));
+
+        assert.strictEqual(next.bytes.buffer, result.bytes.buffer);
+      });
+
+      it("a view ending where its buffer's written bits end grows in place", () => {
+        let grown = appendBuild(Type.bitstring(""), byte(2, 1));
+        grown = appendBuild(grown, byte(2, 2), byte(3, 3));
+
+        const context = Bitstring.startMatch(grown);
+        Bitstring.matchInteger(context, 8, false, false);
+        const tail = Bitstring.matchTail(context);
+
+        const result = appendBuild(tail, byte(2, 4));
+
+        assert.strictEqual(result.bytes.buffer, grown.bytes.buffer);
+        assert.deepStrictEqual(
+          Bitstring.toBytes(result),
+          new Uint8Array([2, 3, 4]),
+        );
+
+        assert.deepStrictEqual(
+          Bitstring.toBytes(grown),
+          new Uint8Array([1, 2, 3]),
+        );
+      });
+
+      it("an accumulator not starting at bit 0 that ends on a byte boundary", () => {
+        let grown = appendBuild(Type.bitstring(""), byte(2, 0xab));
+        grown = appendBuild(grown, byte(2, 0xcd));
+
+        const acc = Bitstring.takeChunk(grown, 4, 12);
+        const result = appendBuild(acc, byte(2, 0xef));
+
+        assertHoldsBits(result, "1011" + "11001101" + "11101111");
+        assertHoldsBits(grown, "1010101111001101");
+      });
+
+      [1, 4].forEach((size) => {
+        it(`a loop of ${size}-bit appends grows in place`, () => {
+          let acc = Type.bitstring("");
+          let expected = "";
+          let inPlaceStepCount = 0;
+
+          for (let i = 0; i < 200; i++) {
+            const value = (i * 7) % 2 ** size;
+            const next = appendBuild(acc, bits(2, value, size));
+
+            if (next.bytes.buffer === acc.bytes.buffer) inPlaceStepCount++;
+
+            expected += value.toString(2).padStart(size, "0");
+            acc = next;
+          }
+
+          assert.isAbove(inPlaceStepCount, 180);
+          assertHoldsBits(acc, expected);
+        });
+      });
+
+      it("a prefix ending mid-byte copies, and the full byte keeps its bits", () => {
+        let full = appendBuild(Type.bitstring(""), byte(2, 0x12));
+        full = appendBuild(full, byte(2, 0xab));
+
+        const prefix = Bitstring.takeChunk(full, 0, 12);
+        const result = appendBuild(prefix, bits(2, 0, 4));
+
+        assert.notStrictEqual(result.bytes.buffer, full.bytes.buffer);
+        assertHoldsBits(result, "000100101010" + "0000");
+        assertHoldsBits(full, "0001001010101011");
+      });
+
+      it("a value ending mid-byte keeps its bits when appended to in place", () => {
+        let value = appendBuild(Type.bitstring(""), byte(2, 0x12));
+        value = appendBuild(value, bits(2, 0xa, 4));
+
+        const copy = fresh("000100101010");
+        const keyBefore = Bitstring.encodeMapKey(value);
+        const hashBefore = KeyHash.hash(value);
+        const printedBefore = Interpreter.inspect(value);
+
+        const result = appendBuild(value, bits(2, 0xf, 4));
+
+        assert.strictEqual(result.bytes.buffer, value.bytes.buffer);
+        assertHoldsBits(result, "0001001010101111");
+
+        // Each reader gets its own view of the value, so each one meets the byte the append wrote
+        // into, rather than a clean copy an earlier reader left on the term.
+        const view = () => Bitstring.takeChunk(result, 0, 12);
+
+        assertHoldsBits(view(), "000100101010");
+        assert.strictEqual(Interpreter.compareTerms(view(), copy), 0);
+        assert.isTrue(Interpreter.isStrictlyEqual(view(), copy));
+        assert.strictEqual(Bitstring.encodeMapKey(view()), keyBefore);
+        assert.strictEqual(KeyHash.hash(view()), hashBefore);
+        assert.strictEqual(Interpreter.inspect(view()), printedBefore);
+        assertHoldsBits(value, "000100101010");
+      });
+
+      it("appends a value ending mid-byte to itself in place", () => {
+        const acc = appendBuild(Type.bitstring(""), bits(2, 0b110, 3));
+        const result = Bitstring.build([
+          append(acc, 1),
+          ["binary", 2, 1, false, acc, null],
+        ]);
+
+        assert.strictEqual(result.bytes.buffer, acc.bytes.buffer);
+        assertHoldsBits(result, "110110");
+        assertHoldsBits(acc, "110");
+      });
+
+      it("a match context opened before an in-place append reads the old last bits", () => {
+        let value = appendBuild(Type.bitstring(""), byte(2, 0x12));
+        value = appendBuild(value, bits(2, 0xa, 4));
+
+        const context = Bitstring.startMatch(value);
+        Bitstring.matchInteger(context, 8, false, false);
+
+        const result = appendBuild(value, bits(2, 0xf, 4));
+
+        assert.strictEqual(result.bytes.buffer, value.bytes.buffer);
+
+        assert.deepStrictEqual(
+          Bitstring.matchInteger(context, 4, false, false),
+          Type.integer(0xa),
+        );
+
+        assert.strictEqual(context.offset, context.bitCount);
+      });
+
+      it("random builds over shared values hold their bits", () => {
+        // mulberry32, seeded so a failure reproduces
+        let seed = 2432;
+
+        const random = (n) => {
+          seed = (seed + 0x6d2b79f5) | 0;
+          let t = seed;
+          t = Math.imul(t ^ (t >>> 15), t | 1);
+          t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+
+          return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * n);
+        };
+
+        for (let round = 0; round < 1000; round++) {
+          const pool = [[Type.bitstring(""), ""]];
+
+          for (let step = 0; step < 40; step++) {
+            const [value, expected] =
+              pool[random(3) ? pool.length - 1 : random(pool.length)];
+
+            if (random(4) === 0 && expected.length > 0) {
+              const offset = random(expected.length);
+              const size = random(expected.length - offset + 1);
+
+              pool.push([
+                Bitstring.takeChunk(value, offset, size),
+                expected.slice(offset, offset + size),
+              ]);
+
+              continue;
+            }
+
+            const parts = [];
+            let resultExpected = expected;
+
+            for (let i = 0, count = 1 + random(2); i < count; i++) {
+              const [other, otherExpected] = pool[random(pool.length)];
+
+              if (random(3) === 0 && otherExpected.length < 400) {
+                parts.push(["binary", 0, 1, false, other, null]);
+                resultExpected += otherExpected;
+              } else {
+                const size = 1 + random(20);
+                const integerValue = random(2 ** size);
+
+                parts.push(bits(0, integerValue, size));
+                resultExpected += integerValue.toString(2).padStart(size, "0");
+              }
+            }
+
+            if (resultExpected.length > 4000) break;
+
+            pool.push([appendBuild(value, ...parts), resultExpected]);
+
+            if (random(5) === 0) {
+              Bitstring.toBytes(pool[random(pool.length)][0]);
+            }
+          }
+
+          for (const [value, expected] of pool) {
+            assertHoldsBits(value, expected);
+          }
+        }
+      });
+
+      it("a failed append leaves the next one growing in place", () => {
+        let acc = appendBuild(Type.bitstring(""), byte(2, 1));
+        acc = appendBuild(acc, byte(2, 2));
+
+        assert.throws(() =>
+          Bitstring.build([append(acc), integer(2, atomA, Type.integer(8))]),
+        );
+
+        const result = appendBuild(acc, byte(2, 3));
+
+        assert.strictEqual(result.bytes.buffer, acc.bytes.buffer);
+        assert.deepStrictEqual(
+          Bitstring.toBytes(result),
+          new Uint8Array([1, 2, 3]),
+        );
       });
     });
   });
@@ -9411,6 +9857,330 @@ describe("Bitstring", () => {
       );
 
       assert.strictEqual(context.offset, 12);
+    });
+  });
+
+  describe("matchUtf16()", () => {
+    it("BMP unit, big-endian", () => {
+      const context = Bitstring.startMatch(Bitstring.fromBytes([0x20, 0xac]));
+
+      const result = Bitstring.matchUtf16(context, false);
+
+      assert.deepStrictEqual(result, Type.integer(0x20ac));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("BMP unit, little-endian", () => {
+      const context = Bitstring.startMatch(Bitstring.fromBytes([0xac, 0x20]));
+
+      const result = Bitstring.matchUtf16(context, true);
+
+      assert.deepStrictEqual(result, Type.integer(0x20ac));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("surrogate pair, big-endian", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0xd8, 0x3d, 0xde, 0x00, 0x41]),
+      );
+
+      const result = Bitstring.matchUtf16(context, false);
+
+      assert.deepStrictEqual(result, Type.integer(0x1f600));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("surrogate pair, little-endian", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x3d, 0xd8, 0x00, 0xde]),
+      );
+
+      const result = Bitstring.matchUtf16(context, true);
+
+      assert.deepStrictEqual(result, Type.integer(0x1f600));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("highest surrogate pair", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0xdb, 0xff, 0xdf, 0xff]),
+      );
+
+      const result = Bitstring.matchUtf16(context, false);
+
+      assert.deepStrictEqual(result, Type.integer(0x10ffff));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("unit just past the surrogates", () => {
+      const context = Bitstring.startMatch(Bitstring.fromBytes([0xe0, 0x00]));
+
+      const result = Bitstring.matchUtf16(context, false);
+
+      assert.deepStrictEqual(result, Type.integer(0xe000));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("unaligned position", () => {
+      // 3 bits, then D83D DE00, then 5 bits.
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes(bitstringView([0xd8, 0x3d, 0xde, 0x00], 3).bytes),
+      );
+
+      context.offset = 3;
+
+      const result = Bitstring.matchUtf16(context, false);
+
+      assert.deepStrictEqual(result, Type.integer(0x1f600));
+      assert.strictEqual(context.offset, 35);
+    });
+
+    it("view not starting at bit 0", () => {
+      const context = Bitstring.startMatch(bitstringView([0xac, 0x20], 3));
+
+      const result = Bitstring.matchUtf16(context, true);
+
+      assert.deepStrictEqual(result, Type.integer(0x20ac));
+      assert.strictEqual(context.offset, 16);
+    });
+
+    it("failures leave the offset", () => {
+      const cases = [
+        ["lone low surrogate", [0xdc, 0x00, 0x00, 0x41], false],
+        ["lone low surrogate, little-endian", [0x00, 0xdc, 0x41, 0x00], true],
+        ["high surrogate at the end", [0xd8, 0x3d], false],
+        [
+          "high surrogate and 15 bits",
+          Bitstring.fromBytes([0xd8, 0x3d, 0xde, 0x00], 7),
+          false,
+        ],
+        ["high surrogate and a non-low unit", [0xd8, 0x3d, 0x00, 0x41], false],
+        [
+          "high surrogate and another high one",
+          [0xd8, 0x3d, 0xd8, 0x3d],
+          false,
+        ],
+        [
+          "high surrogate and a non-low unit, little-endian",
+          [0x3d, 0xd8, 0x41, 0x00],
+          true,
+        ],
+        ["15 bits", Bitstring.fromBytes([0x00, 0x41], 7), false],
+        ["empty", [], false],
+      ];
+
+      for (const [name, bytes, isLittle] of cases) {
+        const bitstring = Array.isArray(bytes)
+          ? Bitstring.fromBytes([0xff, ...bytes])
+          : Bitstring.concat([Bitstring.fromBytes([0xff]), bytes]);
+
+        const context = Bitstring.startMatch(bitstring);
+        context.offset = 8;
+
+        assert.isNull(Bitstring.matchUtf16(context, isLittle), name);
+        assert.strictEqual(context.offset, 8, name);
+      }
+    });
+  });
+
+  describe("matchUtf32()", () => {
+    it("big-endian", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x00, 0x01, 0xf6, 0x00, 0x41]),
+      );
+
+      const result = Bitstring.matchUtf32(context, false);
+
+      assert.deepStrictEqual(result, Type.integer(0x1f600));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("little-endian", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x00, 0xf6, 0x01, 0x00]),
+      );
+
+      const result = Bitstring.matchUtf32(context, true);
+
+      assert.deepStrictEqual(result, Type.integer(0x1f600));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("0x10FFFF", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x00, 0x10, 0xff, 0xff]),
+      );
+
+      const result = Bitstring.matchUtf32(context, false);
+
+      assert.deepStrictEqual(result, Type.integer(0x10ffff));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("unaligned position", () => {
+      // 3 bits, then U+1F600, then 5 bits.
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes(bitstringView([0x00, 0x01, 0xf6, 0x00], 3).bytes),
+      );
+
+      context.offset = 3;
+
+      const result = Bitstring.matchUtf32(context, false);
+
+      assert.deepStrictEqual(result, Type.integer(0x1f600));
+      assert.strictEqual(context.offset, 35);
+    });
+
+    it("view not starting at bit 0", () => {
+      const context = Bitstring.startMatch(
+        bitstringView([0x00, 0xf6, 0x01, 0x00], 3),
+      );
+
+      const result = Bitstring.matchUtf32(context, true);
+
+      assert.deepStrictEqual(result, Type.integer(0x1f600));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("failures leave the offset", () => {
+      const cases = [
+        ["surrogate", [0x00, 0x00, 0xd8, 0x00], false],
+        ["surrogate, little-endian", [0xff, 0xdf, 0x00, 0x00], true],
+        ["0x110000", [0x00, 0x11, 0x00, 0x00], false],
+        ["0x110000, little-endian", [0x00, 0x00, 0x11, 0x00], true],
+        ["0xFFFFFFFF", [0xff, 0xff, 0xff, 0xff], false],
+        ["31 bits", Bitstring.fromBytes([0x00, 0x00, 0x00, 0x41], 7), false],
+        ["empty", [], false],
+      ];
+
+      for (const [name, bytes, isLittle] of cases) {
+        const bitstring = Array.isArray(bytes)
+          ? Bitstring.fromBytes([0xff, ...bytes])
+          : Bitstring.concat([Bitstring.fromBytes([0xff]), bytes]);
+
+        const context = Bitstring.startMatch(bitstring);
+        context.offset = 8;
+
+        assert.isNull(Bitstring.matchUtf32(context, isLittle), name);
+        assert.strictEqual(context.offset, 8, name);
+      }
+    });
+  });
+
+  describe("matchUtf8()", () => {
+    const widths = [
+      ["1 byte", [0x41], 0x41],
+      ["2 bytes", [0xc3, 0xa9], 0xe9],
+      ["3 bytes", [0xe2, 0x82, 0xac], 0x20ac],
+      ["4 bytes", [0xf0, 0x9f, 0x98, 0x80], 0x1f600],
+      ["0x10FFFF", [0xf4, 0x8f, 0xbf, 0xbf], 0x10ffff],
+    ];
+
+    for (const [name, bytes, codePoint] of widths) {
+      it(name, () => {
+        const context = Bitstring.startMatch(
+          Bitstring.fromBytes([...bytes, 0x41]),
+        );
+
+        const result = Bitstring.matchUtf8(context);
+
+        assert.deepStrictEqual(result, Type.integer(codePoint));
+        assert.strictEqual(context.offset, bytes.length * 8);
+      });
+    }
+
+    it("non-zero position", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x41, 0xc3, 0xa9]),
+      );
+
+      context.offset = 8;
+
+      const result = Bitstring.matchUtf8(context);
+
+      assert.deepStrictEqual(result, Type.integer(0xe9));
+      assert.strictEqual(context.offset, 24);
+    });
+
+    it("leaves the bits after the code point", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0xf4, 0x8f, 0xbf, 0xbf, 0x20], 3),
+      );
+
+      const result = Bitstring.matchUtf8(context);
+
+      assert.deepStrictEqual(result, Type.integer(0x10ffff));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("ASCII before leftover bits", () => {
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes([0x41, 0x20], 3),
+      );
+
+      const result = Bitstring.matchUtf8(context);
+
+      assert.deepStrictEqual(result, Type.integer(0x41));
+      assert.strictEqual(context.offset, 8);
+    });
+
+    it("unaligned position", () => {
+      // 3 bits, then U+20AC, then 5 bits.
+      const context = Bitstring.startMatch(
+        Bitstring.fromBytes(bitstringView([0xe2, 0x82, 0xac], 3).bytes),
+      );
+
+      context.offset = 3;
+
+      const result = Bitstring.matchUtf8(context);
+
+      assert.deepStrictEqual(result, Type.integer(0x20ac));
+      assert.strictEqual(context.offset, 27);
+    });
+
+    it("view not starting at bit 0", () => {
+      const context = Bitstring.startMatch(
+        bitstringView([0xf0, 0x9f, 0x98, 0x80], 3),
+      );
+
+      const result = Bitstring.matchUtf8(context);
+
+      assert.deepStrictEqual(result, Type.integer(0x1f600));
+      assert.strictEqual(context.offset, 32);
+    });
+
+    it("failures leave the offset", () => {
+      const cases = [
+        ["empty", []],
+        ["7 bits", Bitstring.fromBytes([0x41], 7)],
+        ["continuation byte as lead", [0x80, 0x80]],
+        ["0xFF", [0xff, 0x80]],
+        ["0xC1", [0xc1, 0xbf]],
+        ["0xF5", [0xf5, 0x80, 0x80, 0x80]],
+        ["overlong 2 bytes", [0xc0, 0x80]],
+        ["overlong 3 bytes", [0xe0, 0x80, 0x80]],
+        ["overlong 4 bytes", [0xf0, 0x80, 0x80, 0x80]],
+        ["surrogate", [0xed, 0xa0, 0x80]],
+        ["past 0x10FFFF", [0xf4, 0x90, 0x80, 0x80]],
+        ["cut short", [0xe2, 0x82]],
+        [
+          "cut short by leftover bits",
+          Bitstring.fromBytes([0xe2, 0x82, 0xac], 7),
+        ],
+        ["broken continuation", [0xe2, 0x41, 0x41]],
+      ];
+
+      for (const [name, bytes] of cases) {
+        const bitstring = Array.isArray(bytes)
+          ? Bitstring.fromBytes([0x41, ...bytes])
+          : Bitstring.concat([Bitstring.fromBytes([0x41]), bytes]);
+
+        const context = Bitstring.startMatch(bitstring);
+        context.offset = 8;
+
+        assert.isNull(Bitstring.matchUtf8(context), name);
+        assert.strictEqual(context.offset, 8, name);
+      }
     });
   });
 
