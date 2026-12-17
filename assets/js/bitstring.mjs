@@ -1451,11 +1451,16 @@ export default class Bitstring {
 
       buffer = null;
 
+      // When doubling doesn't fit, a smaller reserve still keeps the next appends in place,
+      // which an exact-size buffer wouldn't.
       if (isAtWrittenEnd) {
-        try {
-          buffer = new ArrayBuffer(2 * neededByteCount);
-        } catch (error) {
-          if (!(error instanceof RangeError)) throw error;
+        for (const factor of [2, 1.25]) {
+          try {
+            buffer = new ArrayBuffer(Math.ceil(factor * neededByteCount));
+            break;
+          } catch (error) {
+            if (!(error instanceof RangeError)) throw error;
+          }
         }
       }
 

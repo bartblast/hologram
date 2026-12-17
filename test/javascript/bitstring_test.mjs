@@ -883,6 +883,45 @@ describe("Bitstring", () => {
         );
       });
 
+      it("reserves less room when doubling the buffer fails", () => {
+        let acc = appendBuild(Type.bitstring(""), byte(2, 1));
+        acc = appendBuild(acc, byte(2, 2));
+
+        while (acc.bytes.length < acc.bytes.buffer.byteLength) {
+          acc = appendBuild(acc, byte(2, 3));
+        }
+
+        const neededByteCount = acc.bytes.length + 1;
+        const RealArrayBuffer = globalThis.ArrayBuffer;
+
+        globalThis.ArrayBuffer = class extends RealArrayBuffer {
+          constructor(byteLength) {
+            if (byteLength >= 2 * neededByteCount) {
+              throw new RangeError("Array buffer allocation failed");
+            }
+
+            super(byteLength);
+          }
+        };
+
+        let result;
+
+        try {
+          result = appendBuild(acc, byte(2, 4));
+        } finally {
+          globalThis.ArrayBuffer = RealArrayBuffer;
+        }
+
+        assert.strictEqual(
+          result.bytes.buffer.byteLength,
+          Math.ceil(1.25 * neededByteCount),
+        );
+
+        const next = appendBuild(result, byte(2, 5));
+
+        assert.strictEqual(next.bytes.buffer, result.bytes.buffer);
+      });
+
       it("a view ending where its buffer's written bits end grows in place", () => {
         let grown = appendBuild(Type.bitstring(""), byte(2, 1));
         grown = appendBuild(grown, byte(2, 2), byte(3, 3));
