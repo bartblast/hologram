@@ -3674,6 +3674,24 @@ const Erlang = {
   // End max/2
   // Deps: []
 
+  // The context has the layout of OTP 29: the state as four 32-bit integers, the count of hashed
+  // bytes and the count of pending bytes as 64-bit integers (all little-endian), and the 64-byte
+  // buffer with the pending bytes.
+  // Start md5_init/0
+  "md5_init/0": () => {
+    const context = new Uint8Array(96);
+
+    // The initial state words: 0x67452301, 0xefcdab89, 0x98badcfe and 0x10325476.
+    context.set([
+      0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98,
+      0x76, 0x54, 0x32, 0x10,
+    ]);
+
+    return Bitstring.fromBytes(context);
+  },
+  // End md5_init/0
+  // Deps: []
+
   // Start min/2
   "min/2": (term1, term2) => {
     switch (Interpreter.compareTerms(term1, term2)) {

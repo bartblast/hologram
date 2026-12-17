@@ -1740,6 +1740,126 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang md5: not an iodata term", () => {
+      const stacktrace = erlangStacktrace("md5", Type.list([Type.atom("a")]));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an iodata term")]]),
+      );
+    });
+
+    it("erlang md5_final: context not a binary", () => {
+      const stacktrace = erlangStacktrace(
+        "md5_final",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("erlang md5_final: context with a wrong size", () => {
+      const stacktrace = erlangStacktrace(
+        "md5_final",
+        Type.list([Type.bitstring("abc")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid MD5 context")]]),
+      );
+    });
+
+    it("erlang md5_final: valid context", () => {
+      const stacktrace = erlangStacktrace(
+        "md5_final",
+        Type.list([Erlang["md5_init/0"]()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang md5_update: context not a binary", () => {
+      const stacktrace = erlangStacktrace(
+        "md5_update",
+        Type.list([Type.atom("a"), Type.bitstring("data")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("erlang md5_update: context with a wrong size", () => {
+      const stacktrace = erlangStacktrace(
+        "md5_update",
+        Type.list([Type.bitstring("abc"), Type.bitstring("data")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid MD5 context")]]),
+      );
+    });
+
+    it("erlang md5_update: data not iodata", () => {
+      const stacktrace = erlangStacktrace(
+        "md5_update",
+        Type.list([Erlang["md5_init/0"](), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not an iodata term")]]),
+      );
+    });
+
+    it("erlang md5_update: bad context and data", () => {
+      const stacktrace = erlangStacktrace(
+        "md5_update",
+        Type.list([Type.bitstring("abc"), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("invalid MD5 context")],
+          [Type.integer(2), Type.bitstring("not an iodata term")],
+        ]),
+      );
+    });
+
+    it("erlang md5_update: valid args", () => {
+      const stacktrace = erlangStacktrace(
+        "md5_update",
+        Type.list([Erlang["md5_init/0"](), Type.bitstring("data")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang monotonic_time: invalid time unit", () => {
       const stacktrace = erlangStacktrace(
         "monotonic_time",

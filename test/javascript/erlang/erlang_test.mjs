@@ -14946,6 +14946,16 @@ describe("Erlang", () => {
     });
   });
 
+  describe("md5_init/0", () => {
+    it("returns the initial context", () => {
+      const expected = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" + "00".repeat(80),
+      );
+
+      assert.deepStrictEqual(Erlang["md5_init/0"](), expected);
+    });
+  });
+
   describe("min/2", () => {
     const testedFun = Erlang["min/2"];
 

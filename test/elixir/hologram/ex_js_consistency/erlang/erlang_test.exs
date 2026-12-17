@@ -8423,6 +8423,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "md5_init/0" do
+    # The context has another layout before OTP 29. The client follows OTP 29.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "returns the initial context" do
+        expected =
+          Base.decode16!("0123456789ABCDEFFEDCBA9876543210") <> :binary.copy(<<0>>, 80)
+
+        assert :erlang.md5_init() == expected
+      end
+    else
+      test "returns the initial context" do
+        expected =
+          Base.decode16!("0123456789ABCDEFFEDCBA9876543210") <> :binary.copy(<<0>>, 76)
+
+        assert :erlang.md5_init() == expected
+      end
+    end
+  end
+
   describe "min/2" do
     test "returns the first term when it is smaller" do
       left = wrap_term(1)
