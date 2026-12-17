@@ -1,7 +1,7 @@
 defmodule Hologram.Compiler.BytecodeTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Compiler.Bytecode
-  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, instruction_keys: 1, run_js: 4]
 
   require Hologram.NativeRecord
 
@@ -258,6 +258,184 @@ defmodule Hologram.Compiler.BytecodeTest do
 
     assert compile(beam_file, [AnyTest, Basic]) =~
              "if (!(x0 < x1)) return Interpreter.raiseFunctionClause(\"m\", \"g\", [], null, null);\n// any test\n"
+  end
+
+  describe "compile/3 with :functions and :skip" do
+    @source """
+    -module(compile_test).
+    -export([a/1, b/1, d/1, e/1]).
+    a(X) -> [a_constant | c(X)].
+    b(X) -> {b_constant, X}.
+    c(X) -> {c_constant, d(X)}.
+    d([X | T]) -> [c(T) | X];
+    d(X) -> X.
+    e(X) -> Y = self(), fun(Z) -> {e_constant, X, Y, b(Z)} end.
+    """
+
+    test "compiles the given functions and the local functions they reach" do
+      js = compile_source(@source, functions: MapSet.new(a: 1))
+
+      assert defined(js) == ["a/1", "c/1", "d/1"]
+    end
+
+    test "leaves out the constants of other functions" do
+      js = compile_source(@source, functions: MapSet.new(b: 1))
+
+      assert defined(js) == ["b/1"]
+      assert js =~ ~s/const c0 = Type.atom("b_constant");/
+      refute js =~ "a_constant"
+      refute js =~ "c_constant"
+      refute js =~ "e_constant"
+    end
+
+    test "compiles the function of a lambda and the local functions it reaches" do
+      js = compile_source(@source, functions: MapSet.new(e: 1))
+
+      assert defined(js) == ["-e/1-fun-0-/3", "b/1", "e/1"]
+    end
+
+    test "gives the same output as without options for all functions" do
+      beam_file = read_source(@source)
+      functions = MapSet.new(beam_file.functions, &{&1.name, &1.arity})
+
+      assert compile(beam_file, families(), functions: functions) == compile(beam_file)
+    end
+
+    test "leaves out a skipped function and calls it through the module proxy" do
+      js = compile_source(@source, functions: MapSet.new(a: 1), skip: MapSet.new(c: 1))
+
+      assert defined(js) == ["a/1"]
+      assert js =~ ~s/Erlang_Compile_Test["c\/1"](x0)/
+    end
+
+    test "skips a function given in both options" do
+      assert @source
+             |> compile_source(functions: MapSet.new(a: 1, b: 1), skip: MapSet.new(a: 1))
+             |> defined() == ["b/1"]
+    end
+
+    test "skips a function without :functions" do
+      js = compile_source(@source, skip: MapSet.new(c: 1))
+
+      refute "c/1" in defined(js)
+      assert "a/1" in defined(js)
+      assert "d/1" in defined(js)
+    end
+
+    test "makes a fun of a skipped function through the module proxy" do
+      js =
+        compile_source(@source, functions: MapSet.new(e: 1), skip: MapSet.new("-e/1-fun-0-": 3))
+
+      assert defined(js) == ["e/1"]
+      assert js =~ ~s/(...args) => Erlang_Compile_Test["-e\/1-fun-0-\/3"](...args)/
+    end
+
+    test "leaves out given functions that are BIFs or don't exist" do
+      beam_file = %BeamFile{
+        module: :erlang,
+        exports: MapSet.new(),
+        functions: [%{@count | name: :abs, body: [:return]}, @g]
+      }
+
+      functions = MapSet.new(abs: 1, g: 0, missing: 0)
+
+      js = compile(beam_file, @families, functions: functions)
+
+      assert defined(js) == ["g/0"]
+    end
+
+    test "raises for an unsupported function only when it compiles it" do
+      source = """
+      -module(compile_test).
+      -export([f/0, g/1, h/1]).
+      f() -> receive X -> X end.
+      g(X) -> {f(), X}.
+      h(X) -> X.
+      """
+
+      js = compile_source(source, functions: MapSet.new(h: 1))
+
+      assert defined(js) == ["h/1"]
+
+      assert source
+             |> compile_source(functions: MapSet.new(g: 1), skip: MapSet.new(f: 0))
+             |> defined() == ["g/1"]
+
+      assert_raise UnsupportedError, ~r/in :compile_test\.f\/0$/, fn ->
+        compile_source(source, functions: MapSet.new(g: 1))
+      end
+    end
+
+    test "registers records when no function is compiled" do
+      beam_file = %{
+        @beam_file
+        | records: [%{name: :point, exported?: true, fields: [x: {:default, 0}]}]
+      }
+
+      assert compile(beam_file, @families, functions: MapSet.new()) ==
+               normalize_newlines("""
+               (() => {
+               Interpreter.defineNativeRecord("m", "point", true, [Type.atom("x")], [Type.integer(0n)]);
+               })();
+               """)
+    end
+
+    @tag :tmp_dir
+    test "compiled code runs a skipped local function's JS port", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(compile_test).
+      -export([call/1, tail_call/1, make_fun/1]).
+      call(X) -> [local(X)].
+      tail_call(X) -> local({X}).
+      make_fun(X) -> {apply_fun(fun local/1, X)}.
+      apply_fun(F, X) -> [F(X)].
+      local(X) -> {compiled, X}.
+      """
+
+      setup_js = """
+      Interpreter.defineErlangFunction("compile_test", "local", 1, (x0) =>
+        Type.tuple([Type.atom("ported"), x0]),
+      );
+      """
+
+      calls = [call: [1], tail_call: [2], make_fun: [3]]
+
+      opts = [
+        functions: MapSet.new(call: 1, tail_call: 1, make_fun: 1),
+        skip: MapSet.new(local: 1),
+        setup_js: setup_js
+      ]
+
+      binary = compile_erlang(source)
+
+      assert :make_fun3 in instruction_keys(binary)
+
+      assert run_js(binary, calls, tmp_dir, opts) == [
+               {:ok, [{:ported, 1}]},
+               {:ok, {:ported, {2}}},
+               {:ok, {[{:ported, 3}]}}
+             ]
+    end
+
+    defp read_source(source) do
+      source
+      |> compile_erlang()
+      |> BeamFile.read()
+    end
+
+    defp compile_source(source, opts) do
+      source
+      |> read_source()
+      |> compile(families(), opts)
+    end
+
+    # The functions the JS defines, sorted.
+    defp defined(js) do
+      ~r/defineErlangFunction\("[^"]+", "([^"]+)", (\d+)/
+      |> Regex.scan(js, capture: :all_but_first)
+      |> Enum.map(&Enum.join(&1, "/"))
+      |> Enum.sort()
+    end
   end
 
   describe "list_calls/2" do

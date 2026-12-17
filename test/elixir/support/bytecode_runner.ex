@@ -77,6 +77,8 @@ defmodule Hologram.Test.BytecodeRunner do
   output. Options:
 
     * `:families` - the instruction families to compile with (default: the real ones)
+    * `:functions`, `:skip` - the options of `Hologram.Compiler.Bytecode.compile/3` for the main
+      module (default: compile all functions, skip none)
     * `:other_modules` - BEAM binaries of modules the main module calls, compiled with the same
       families and put before the main module's JS (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
@@ -145,7 +147,9 @@ defmodule Hologram.Test.BytecodeRunner do
       opts
       |> Keyword.get(:other_modules, [])
       |> Enum.map(&other_module_js(&1, families))
-      |> Enum.concat([Bytecode.compile(beam_file, families)])
+      |> Enum.concat([
+        Bytecode.compile(beam_file, families, Keyword.take(opts, [:functions, :skip]))
+      ])
       |> Enum.join("\n")
 
     script_path = Path.join(tmp_dir, "run.mjs")

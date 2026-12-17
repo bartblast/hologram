@@ -251,8 +251,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   defp operands(context, operands),
     do: Enum.map_reduce(operands, context, &Context.operand(&2, &1))
 
-  # A local function the BEAM implements in C has no JS name, so it's called through the module
-  # proxy, like an external function.
+  # A local function left out of the output (implemented in C or skipped) has no JS name, so it's
+  # called through the module proxy, like an external function.
   defp local_target(context, {module, name, arity}) do
     if Map.has_key?(context.functions, {name, arity}) do
       {args, args_context} = args(context, arity)
