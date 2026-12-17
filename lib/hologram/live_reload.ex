@@ -25,7 +25,7 @@ defmodule Hologram.LiveReload do
   starts the pass), using the given endpoint. The options go to the Hologram compile task:
   `:next_batch` and `:bundles_built` (see `Mix.Tasks.Compile.Hologram`). Returns `:ok` when the
   code compiled, and the error as lines of toned segments (see `Hologram.LiveReload.Diagnostic`)
-  when the Elixir compile or the Hologram compile refused it.
+  when the compile of the app's code or the Hologram compile refused it.
   """
   @callback reload(String.t() | nil, any, keyword) :: :ok | {:error, [[Diagnostic.segment()]]}
 
@@ -50,9 +50,17 @@ defmodule Hologram.LiveReload do
   # Phoenix's default live reload patterns list.
   @asset_extensions ~w(.css .js .png .jpeg .jpg .gif .svg)
 
+  # The compilers of the app's code, in the order Mix runs them: the Erlang ones, which Phoenix
+  # doesn't list in an endpoint's :reloadable_compilers by default, then the ones it does.
+  @code_compilers [:leex, :yecc, :erlang, :elixir, :app]
+
   # The file events that tell a dir was created, removed or renamed, as the watcher's backends name
   # them on each OS.
   @dir_change_events ~w(created deleted moved_from moved_to removed renamed)a
+
+  # Erlang modules and headers, and the yecc and leex grammars Erlang modules are generated from.
+  # An .erl file is told from one generated from a grammar first (see generated_erlang_module?/1).
+  @erlang_extensions ~w(.hrl .yrl .xrl)
 
   # The priv/static subdirs whose files are not the app's assets: the dir Hologram's bundles went to
   # before they moved to Hologram's build dir, which the first compile after the move removes, and
@@ -630,19 +638,20 @@ defmodule Hologram.LiveReload do
   end
 
   @doc """
-  Reloads the application after a file change by recompiling the Elixir code and then running the
-  Hologram compile with the given options, `:next_batch` and `:bundles_built`, through which the
-  scheduler orders the pages and reloads the tabs batch by batch (see `handle_call/3`). The compile
-  validates the data model and has the dev database apply the finalized migrations it hasn't (see
-  `reload_database/2`) before it builds anything, then has it build the indexes the queries it
-  derived need (see `reload_indexes/0`). The runtime registries are reloaded once more at the end,
-  for a compile that built no bundle. Clients only ever reload into a database brought along,
-  since that happens before the first batch is built and its tabs told to reload.
+  Reloads the application after a file change by recompiling the app's code (see `reload_code/1`)
+  and then running the Hologram compile with the given options, `:next_batch` and
+  `:bundles_built`, through which the scheduler orders the pages and reloads the tabs batch by
+  batch (see `handle_call/3`). The compile validates the data model and has the dev database apply
+  the finalized migrations it hasn't (see `reload_database/2`) before it builds anything, then has
+  it build the indexes the queries it derived need (see `reload_indexes/0`). The runtime registries
+  are reloaded once more at the end, for a compile that built no bundle. Clients only ever reload
+  into a database brought along, since that happens before the first batch is built and its tabs
+  told to reload.
 
-  Returns `:ok` when the code compiled, and `{:error, lines}` when the Elixir compile or the
-  Hologram compile refused it, the lines being what the overlay shows (see
+  Returns `:ok` when the code compiled, and `{:error, lines}` when the compile of the app's code
+  or the Hologram compile refused it, the lines being what the overlay shows (see
   `Hologram.LiveReload.Diagnostic`). The Hologram compile's error is logged here, once: Phoenix
-  prints the Elixir compile's output itself.
+  prints the output of the compile of the app's code itself.
   """
   @spec reload(String.t() | nil, any, keyword) :: :ok | {:error, [[Diagnostic.segment()]]}
   def reload(_file_path, endpoint, opts) do
@@ -657,6 +666,38 @@ defmodule Hologram.LiveReload do
       reload_runtime()
       :ok
     end
+  end
+
+  @doc """
+  Recompiles the app's changed Elixir and Erlang code and loads it, through the code reloader of the
+  given Phoenix endpoint. The endpoint's `:reloadable_compilers` get the Erlang compilers they lack
+  first (see `with_erlang_compilers/1`), and Phoenix's own compile on each request runs them too
+  from then on.
+
+  Returns `:ok` when the code compiled, and `{:error, lines}` when a compiler refused it, the lines
+  being what the overlay shows (see `Hologram.LiveReload.Diagnostic`).
+  """
+  @spec reload_code(module) :: :ok | {:error, [[Diagnostic.segment()]]}
+  def reload_code(endpoint) do
+    ensure_erlang_compilers(endpoint)
+
+    case Phoenix.CodeReloader.reload(endpoint) do
+      :ok -> :ok
+      {:error, output} -> {:error, Diagnostic.to_lines(output)}
+    end
+
+    # TODO: this will be used in Hologram standalone version
+    # Code.put_compiler_option(:ignore_module_conflict, true)
+    # Kernel.ParallelCompiler.compile_to_path([file_path], Mix.Project.compile_path())
+    # Code.put_compiler_option(:ignore_module_conflict, false)
+    #
+    # TODO: compiling here rather than through Phoenix would hand back the
+    # compiler's diagnostics as structs, which Phoenix flattens to a string
+    # before returning them. Broadcasting those instead of text would leave
+    # Hologram.LiveReload.Diagnostic with nothing to read by shape - severity,
+    # location and the stacktrace would all arrive as data. What the overlay
+    # would take on in exchange is drawing the source excerpt itself, since
+    # Elixir prints that rather than returning it.
   end
 
   @doc """
@@ -733,27 +774,33 @@ defmodule Hologram.LiveReload do
   watched too (see `watched_static_dir/0`).
 
   In a single-app project the directories are the project's own
-  `:elixirc_paths`, joined to the project's directory.
+  `:elixirc_paths`, `:erlc_paths` and `:erlc_include_path`, joined to the
+  project's directory. The Erlang ones are left out when they don't exist:
+  Mix gives both options a default, and most apps have no such directory.
 
   In an umbrella project they are the union of every child app's
-  `:elixirc_paths`, joined to that child app's directory - so changes in any
+  directories, joined to that child app's directory - so changes in any
   child app trigger a reload.
   """
   @spec watched_dirs :: [String.t()]
   def watched_dirs do
-    case Mix.Project.apps_paths() do
-      nil ->
-        project_dir = active_project_dir()
-        Enum.map(Mix.Project.config()[:elixirc_paths], &Path.join(project_dir, &1))
+    dirs =
+      case Mix.Project.apps_paths() do
+        nil ->
+          active_project_source_dirs()
 
-      apps_paths ->
-        # Paths returned by Mix.Project.apps_paths/0 are relative to the umbrella
-        # root, which is the cwd while the umbrella project is active.
-        Enum.flat_map(apps_paths, fn {app, app_path} ->
-          abs_app_path = Path.expand(app_path)
-          Enum.map(app_elixirc_paths(app, abs_app_path), &Path.join(abs_app_path, &1))
-        end)
-    end
+        apps_paths ->
+          # Paths returned by Mix.Project.apps_paths/0 are relative to the umbrella
+          # root, which is the cwd while the umbrella project is active.
+          Enum.flat_map(apps_paths, fn {app, app_path} ->
+            Mix.Project.in_project(app, Path.expand(app_path), fn _module ->
+              active_project_source_dirs()
+            end)
+          end)
+      end
+
+    # An app can keep its Erlang headers next to its modules, in one dir listed in both options.
+    Enum.uniq(dirs)
   end
 
   @doc """
@@ -784,15 +831,39 @@ defmodule Hologram.LiveReload do
     Path.join(Reflection.otp_app_dir(), "priv/static")
   end
 
-  defp active_project_dir do
-    # Mix keeps cwd at the active project's root.
-    File.cwd!()
+  @doc """
+  Returns the given list of an endpoint's `:reloadable_compilers` with the compilers of Erlang code
+  it lacks: `:leex`, `:yecc` and `:erlang`. Phoenix runs the compilers in the order of this list, so
+  each goes right before the first listed one that Mix runs after it, or to the end when there is
+  none. Phoenix skips those the project itself doesn't use.
+
+  ## Examples
+
+      iex> with_erlang_compilers([:gettext, :elixir, :app])
+      [:gettext, :leex, :yecc, :erlang, :elixir, :app]
+  """
+  @spec with_erlang_compilers([atom]) :: [atom]
+  def with_erlang_compilers(compilers) do
+    compilers
+    |> put_code_compiler(:erlang)
+    |> put_code_compiler(:yecc)
+    |> put_code_compiler(:leex)
   end
 
-  defp app_elixirc_paths(app, app_path) do
-    Mix.Project.in_project(app, app_path, fn _module ->
-      Mix.Project.config()[:elixirc_paths]
-    end)
+  # The Erlang dirs are only those that exist, since a missing dir fails the watcher's backend.
+  defp active_project_source_dirs do
+    # Mix keeps cwd at the active project's root.
+    project_dir = File.cwd!()
+    config = Mix.Project.config()
+
+    elixir_dirs = Enum.map(config[:elixirc_paths], &Path.expand(&1, project_dir))
+
+    erlang_dirs =
+      [config[:erlc_include_path] | config[:erlc_paths]]
+      |> Enum.map(&Path.expand(&1, project_dir))
+      |> Enum.filter(&File.dir?/1)
+
+    elixir_dirs ++ erlang_dirs
   end
 
   # The tabs' SSE streams forward it, and each tab reloads when its page is among the pages, or
@@ -822,6 +893,20 @@ defmodule Hologram.LiveReload do
         | cursor_digest: cursor_digest,
           pass: %{state.pass | cursor_digest_checked?: true, cursor_digest_moved?: moved?}
       }
+    end
+  end
+
+  # Written to the running endpoint, where Phoenix's code reloader reads the list on each reload, and
+  # not to the app env before it starts: an endpoint can be given its config in the supervisor, and a
+  # module reading the endpoint's env with Application.compile_env would refuse the next boot over
+  # the changed value. Phoenix.Config is private to Phoenix, but permanent/3 is the same from Phoenix
+  # 1.7.0 to 1.8.18, and the list it writes outlives a config change that doesn't set it.
+  defp ensure_erlang_compilers(endpoint) do
+    compilers = endpoint.config(:reloadable_compilers)
+    new_compilers = with_erlang_compilers(compilers)
+
+    if new_compilers != compilers do
+      Phoenix.Config.permanent(endpoint, :reloadable_compilers, new_compilers)
     end
   end
 
@@ -928,6 +1013,17 @@ defmodule Hologram.LiveReload do
     state
   end
 
+  defp put_code_compiler(compilers, compiler) do
+    if compiler in compilers do
+      compilers
+    else
+      [^compiler | later_compilers] = Enum.drop_while(@code_compilers, &(&1 != compiler))
+      index = Enum.find_index(compilers, &(&1 in later_compilers)) || length(compilers)
+
+      List.insert_at(compilers, index, compiler)
+    end
+  end
+
   # The digest returning clients' cursors name the rules by, nil when the model has no entity types
   # or the digest can't be read: under a hold, with no secret key base or with a model the runtime
   # can't load.
@@ -935,26 +1031,6 @@ defmodule Hologram.LiveReload do
     if Model.entity_types() != [], do: Policy.cursor_digest()
   rescue
     _error -> nil
-  end
-
-  defp reload_code(endpoint) do
-    case Phoenix.CodeReloader.reload(endpoint) do
-      :ok -> :ok
-      {:error, output} -> {:error, Diagnostic.to_lines(output)}
-    end
-
-    # TODO: this will be used in Hologram standalone version
-    # Code.put_compiler_option(:ignore_module_conflict, true)
-    # Kernel.ParallelCompiler.compile_to_path([file_path], Mix.Project.compile_path())
-    # Code.put_compiler_option(:ignore_module_conflict, false)
-    #
-    # TODO: compiling here rather than through Phoenix would hand back the
-    # compiler's diagnostics as structs, which Phoenix flattens to a string
-    # before returning them. Broadcasting those instead of text would leave
-    # Hologram.LiveReload.Diagnostic with nothing to read by shape - severity,
-    # location and the stacktrace would all arrive as data. What the overlay
-    # would take on in exchange is drawing the source excerpt itself, since
-    # Elixir prints that rather than returning it.
   end
 
   defp reload_runtime do
@@ -984,7 +1060,10 @@ defmodule Hologram.LiveReload do
   # are told about it as CSS, as another asset or not at all, or nothing live reload acts on.
   defp classify_file_event(file_path, events) do
     case Path.extname(file_path) do
-      ".ex" ->
+      ".erl" ->
+        if generated_erlang_module?(file_path), do: :ignore, else: {:code, file_path}
+
+      extension when extension == ".ex" or extension in @erlang_extensions ->
         {:code, file_path}
 
       ".holo" ->
@@ -1018,6 +1097,26 @@ defmodule Hologram.LiveReload do
   # with each file, and the files' own events tell the tabs about them.
   defp dir_change_kind(events) do
     if Enum.any?(events, &(&1 in @dir_change_events)), do: :other
+  end
+
+  # Whether a yecc or leex grammar generates the module. The grammar's own event starts the pass that
+  # generates it, so the module's events aren't acted on: a pass over a broken grammar creates the
+  # module's file and deletes it again, and each would start the next failing pass, for as long as the
+  # grammar stays broken. Mix puts the module in the source dir the grammar was found in, which can be
+  # any number of levels above the grammar. The dir is searched by its path relative to the project,
+  # as Mix does, since the search reads brackets and braces in the path as a pattern. A project that
+  # generates the module some other way, without the grammar's compiler, gets no pass when the module
+  # changes, only when another code file does.
+  defp generated_erlang_module?(file_path) do
+    module_name = Path.basename(file_path, ".erl")
+
+    file_path
+    |> Path.relative_to_cwd()
+    |> Path.dirname()
+    |> List.wrap()
+    |> Mix.Utils.extract_files([:xrl, :yrl])
+    |> Enum.map(&Path.rootname/1)
+    |> Enum.any?(&(Path.basename(&1) == module_name))
   end
 
   # The segments that follow the last "priv", "static" pair, or nil when there is none.
