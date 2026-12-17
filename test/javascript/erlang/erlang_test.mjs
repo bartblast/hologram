@@ -13500,6 +13500,677 @@ describe("Erlang", () => {
     });
   });
 
+  describe("localtime_to_universaltime/2", () => {
+    const localtime_to_universaltime = Erlang["localtime_to_universaltime/2"];
+
+    const datetime = (year, month, day, hour, minute, second) =>
+      Type.tuple([
+        Type.tuple([
+          Type.integer(year),
+          Type.integer(month),
+          Type.integer(day),
+        ]),
+        Type.tuple([
+          Type.integer(hour),
+          Type.integer(minute),
+          Type.integer(second),
+        ]),
+      ]);
+
+    it("raises ArgumentError if the year is below 1902", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            datetime(1901, 12, 31, 23, 59, 59),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the year is above 2147483646", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            datetime(2147483647, 1, 1, 0, 0, 0),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the month is out of range", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            datetime(2023, 13, 1, 0, 0, 0),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the day doesn't exist", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            datetime(2023, 2, 29, 0, 0, 0),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the hour is 24", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            datetime(2023, 1, 1, 24, 0, 0),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the minute is 60", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            datetime(2023, 1, 1, 0, 60, 0),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the second is 60", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            datetime(2023, 1, 1, 0, 0, 60),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not a tuple", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(atomA, Type.atom("undefined")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument has the wrong shape", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            Type.tuple([Type.tuple([Type.integer(2023), integer1, integer1])]),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the date has the wrong shape", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            Type.tuple([
+              Type.tuple([Type.integer(2023), integer1]),
+              Type.tuple([integer0, integer0, integer0]),
+            ]),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the time has the wrong shape", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            Type.tuple([
+              Type.tuple([Type.integer(2023), integer1, integer1]),
+              Type.tuple([integer0, integer0]),
+            ]),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if an element is not an integer", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            Type.tuple([
+              Type.tuple([Type.integer(2023), integer1, integer1]),
+              Type.tuple([integer0, integer0, float1]),
+            ]),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the flag is a different atom", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 0, 0),
+            Type.atom("nil"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not 'true', 'false', or 'undefined'"),
+      );
+    });
+
+    it("raises ArgumentError if the flag is not an atom", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(datetime(2026, 7, 15, 12, 0, 0), integer1),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not 'true', 'false', or 'undefined'"),
+      );
+    });
+
+    it("raises ArgumentError if both arguments are invalid", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(atomA, atomB),
+        "ArgumentError",
+        "errors were found at the given arguments:\n\n  * 1st argument: not a valid local time\n  * 2nd argument: not 'true', 'false', or 'undefined'\n",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        Erlang["localtime_to_universaltime/2"](atomA, atomB);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("localtime_to_universaltime", Type.list([atomA, atomB])),
+      ]);
+    });
+
+    describe("client-only behaviour", () => {
+      const withTimeZone = (timeZone, fun) => {
+        const originalTimeZone = process.env.TZ;
+
+        try {
+          process.env.TZ = timeZone;
+
+          return fun();
+        } finally {
+          if (originalTimeZone === undefined) {
+            delete process.env.TZ;
+          } else {
+            process.env.TZ = originalTimeZone;
+          }
+        }
+      };
+
+      it("Europe/Warsaw: in summer with undefined flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 0, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 10, 0, 0));
+      });
+
+      it("Europe/Warsaw: in summer with true flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 10, 0, 0));
+      });
+
+      it("Europe/Warsaw: in summer with false flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 0, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 11, 0, 0));
+      });
+
+      it("Europe/Warsaw: in winter with undefined flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 1, 15, 12, 0, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 1, 15, 11, 0, 0));
+      });
+
+      it("Europe/Warsaw: in winter with true flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 1, 15, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 1, 15, 10, 0, 0));
+      });
+
+      it("Europe/Warsaw: in winter with false flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 1, 15, 12, 0, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 1, 15, 11, 0, 0));
+      });
+
+      it("Europe/Warsaw: skipped time with undefined flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 3, 29, 2, 30, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 3, 29, 1, 30, 0));
+      });
+
+      it("Europe/Warsaw: skipped time with true flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 3, 29, 2, 30, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 3, 29, 0, 30, 0));
+      });
+
+      it("Europe/Warsaw: skipped time with false flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 3, 29, 2, 30, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 3, 29, 1, 30, 0));
+      });
+
+      it("Europe/Warsaw: repeated time with undefined flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 10, 25, 2, 30, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 10, 25, 0, 30, 0));
+      });
+
+      it("Europe/Warsaw: repeated time with true flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 10, 25, 2, 30, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 10, 25, 0, 30, 0));
+      });
+
+      it("Europe/Warsaw: repeated time with false flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 10, 25, 2, 30, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 10, 25, 1, 30, 0));
+      });
+
+      it("Europe/Warsaw: true flag in a year without DST", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(1970, 7, 1, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(1970, 7, 1, 10, 0, 0));
+      });
+
+      it("Europe/Warsaw: local mean time", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(1910, 7, 1, 13, 24, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(1910, 7, 1, 12, 0, 0));
+      });
+
+      it("Europe/Warsaw: universal date in the previous year", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2027, 1, 1, 0, 30, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 12, 31, 23, 30, 0));
+      });
+
+      it("Europe/Warsaw: highest year with undefined flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2147483646, 7, 15, 12, 0, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2147483646, 7, 15, 10, 0, 0));
+      });
+
+      it("Europe/Warsaw: highest year with false flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2147483646, 7, 15, 12, 0, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2147483646, 7, 15, 11, 0, 0));
+      });
+
+      it("Europe/Warsaw: first year with the year shift", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(10000, 1, 1, 0, 30, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(9999, 12, 31, 23, 30, 0));
+      });
+
+      it("America/New_York: skipped time", () => {
+        const result = withTimeZone("America/New_York", () =>
+          localtime_to_universaltime(
+            datetime(2026, 3, 8, 2, 30, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 3, 8, 7, 30, 0));
+      });
+
+      it("America/New_York: repeated time", () => {
+        const result = withTimeZone("America/New_York", () =>
+          localtime_to_universaltime(
+            datetime(2026, 11, 1, 1, 30, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 11, 1, 5, 30, 0));
+      });
+
+      it("America/New_York: last year without the year shift", () => {
+        const result = withTimeZone("America/New_York", () =>
+          localtime_to_universaltime(
+            datetime(9999, 12, 31, 21, 0, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(10000, 1, 1, 2, 0, 0));
+      });
+
+      it("Australia/Sydney: in summer with false flag", () => {
+        const result = withTimeZone("Australia/Sydney", () =>
+          localtime_to_universaltime(
+            datetime(2026, 1, 15, 12, 0, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 1, 15, 2, 0, 0));
+      });
+
+      it("Australia/Sydney: in winter with true flag", () => {
+        const result = withTimeZone("Australia/Sydney", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 1, 0, 0));
+      });
+
+      it("Asia/Tokyo: with undefined flag", () => {
+        const result = withTimeZone("Asia/Tokyo", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 1, 12, 0, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 1, 3, 0, 0));
+      });
+
+      it("Asia/Tokyo: with false flag", () => {
+        const result = withTimeZone("Asia/Tokyo", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 1, 12, 0, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 1, 3, 0, 0));
+      });
+
+      it("Asia/Tokyo: true flag is ignored when there is no DST around the date", () => {
+        const result = withTimeZone("Asia/Tokyo", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 1, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 1, 3, 0, 0));
+      });
+
+      it("Africa/Lagos: true flag is ignored in a zone with only standard offset changes", () => {
+        const result = withTimeZone("Africa/Lagos", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 11, 0, 0));
+      });
+
+      it("America/Mexico_City: past DST date with true flag", () => {
+        const result = withTimeZone("America/Mexico_City", () =>
+          localtime_to_universaltime(
+            datetime(2022, 7, 1, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2022, 7, 1, 17, 0, 0));
+      });
+
+      it("America/Mexico_City: past DST date with false flag", () => {
+        const result = withTimeZone("America/Mexico_City", () =>
+          localtime_to_universaltime(
+            datetime(2022, 7, 1, 12, 0, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2022, 7, 1, 18, 0, 0));
+      });
+
+      it("America/Mexico_City: true flag after DST was abolished", () => {
+        const result = withTimeZone("America/Mexico_City", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 1, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 1, 17, 0, 0));
+      });
+
+      it("America/Mexico_City: false flag after DST was abolished", () => {
+        const result = withTimeZone("America/Mexico_City", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 1, 12, 0, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 1, 18, 0, 0));
+      });
+
+      it("Europe/Moscow: past DST date with undefined flag", () => {
+        const result = withTimeZone("Europe/Moscow", () =>
+          localtime_to_universaltime(
+            datetime(2009, 7, 1, 12, 0, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2009, 7, 1, 8, 0, 0));
+      });
+
+      it("Europe/Moscow: past DST date with true flag", () => {
+        const result = withTimeZone("Europe/Moscow", () =>
+          localtime_to_universaltime(
+            datetime(2009, 7, 1, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2009, 7, 1, 8, 0, 0));
+      });
+
+      it("Europe/Moscow: past DST date with false flag", () => {
+        const result = withTimeZone("Europe/Moscow", () =>
+          localtime_to_universaltime(
+            datetime(2009, 7, 1, 12, 0, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2009, 7, 1, 9, 0, 0));
+      });
+
+      it("UTC: with undefined flag", () => {
+        const result = withTimeZone("UTC", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 34, 56),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 12, 34, 56));
+      });
+
+      it("UTC: with true flag", () => {
+        const result = withTimeZone("UTC", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 34, 56),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 12, 34, 56));
+      });
+
+      it("UTC: with false flag", () => {
+        const result = withTimeZone("UTC", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 34, 56),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 12, 34, 56));
+      });
+
+      it("UTC: leap day", () => {
+        const result = withTimeZone("UTC", () =>
+          localtime_to_universaltime(
+            datetime(2024, 2, 29, 12, 0, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2024, 2, 29, 12, 0, 0));
+      });
+
+      it("UTC: lowest year", () => {
+        const result = withTimeZone("UTC", () =>
+          localtime_to_universaltime(
+            datetime(1902, 1, 1, 0, 0, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(1902, 1, 1, 0, 0, 0));
+      });
+
+      it("UTC: highest datetime", () => {
+        const result = withTimeZone("UTC", () =>
+          localtime_to_universaltime(
+            datetime(2147483646, 12, 31, 23, 59, 59),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(
+          result,
+          datetime(2147483646, 12, 31, 23, 59, 59),
+        );
+      });
+    });
+  });
+
   describe("make_fun/3", () => {
     const make_fun = Erlang["make_fun/3"];
 

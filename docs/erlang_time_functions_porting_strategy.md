@@ -23,7 +23,7 @@ These are the **only** functions that should directly use JavaScript APIs:
 | `:os.system_time/0` | `Date.now()` | Convert to nanoseconds |
 | `:erlang.monotonic_time/0` | `performance.now()` | Convert to nanoseconds |
 
-All other functions should delegate to these rather than calling JS APIs directly. The one exception is the time zone conversion in `:erlang.universaltime_to_localtime/1`, which needs the local getters of `Date`, but never reads the clock.
+All other functions should delegate to these rather than calling JS APIs directly. The exceptions are the time zone conversions in `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2`, which need the local time support of `Date`, but never read the clock.
 
 ### Layer 2: Utility
 
@@ -33,6 +33,7 @@ All other functions should delegate to these rather than calling JS APIs directl
 | `:erlang.universaltime_to_posixtime/1` | Pure calendar math (ERTS `gregday`), validates the datetime with `:erlang._parse_datetime/2` |
 | `:erlang.posixtime_to_universaltime/1` | Pure calendar math (ERTS `seconds_to_univ`), takes a signed 64-bit integer |
 | `:erlang.universaltime_to_localtime/1` | Local getters of a `Date` built from the UTC datetime, validates the datetime with `:erlang._parse_datetime/2`, moves years from 10000 up into 9600..9999 by a multiple of 400 because `Date` stops at year 275760 |
+| `:erlang.localtime_to_universaltime/2` | Local `Date` constructor, with a `true` or `false` DST flag takes the offset of the nearest instant with that DST state, searched like in `mktime` from glibc 2.39+, and ignores the flag if there is none within about 7 years 3 months, validates the datetime with `:erlang._parse_datetime/2`, moves far years the same way |
 
 Supported units: `second`, `millisecond`, `microsecond`, `nanosecond`, `native`
 
@@ -73,6 +74,7 @@ Layer 2 (Utility):
     :erlang._parse_datetime/2  ──►  :erlang.universaltime_to_posixtime/1  (pure math)
     :erlang.posixtime_to_universaltime/1  (no dependencies, pure math)
     :erlang._parse_datetime/2  ──►  :erlang.universaltime_to_localtime/1  (local time zone)
+    :erlang._parse_datetime/2  ──►  :erlang.localtime_to_universaltime/2  (local time zone)
 
 Layer 3 (Derived):
     :os.system_time/0  ──────►  :erlang.system_time/0
@@ -117,6 +119,7 @@ If you're implementing multiple functions, this order respects dependencies:
 12. `:erlang.localtime/0`
 13. `:erlang.date/0`
 14. `:erlang.time/0`
+15. `:erlang.localtime_to_universaltime/2`
 
 ## Why This Strategy?
 

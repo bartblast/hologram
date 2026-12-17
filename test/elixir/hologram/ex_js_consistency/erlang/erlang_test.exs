@@ -7867,6 +7867,119 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "localtime_to_universaltime/2" do
+    test "raises ArgumentError if the year is below 1902" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime,
+                    [{{1901, 12, 31}, {23, 59, 59}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the year is above 2147483646" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime,
+                    [{{2_147_483_647, 1, 1}, {0, 0, 0}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the month is out of range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime,
+                    [{{2023, 13, 1}, {0, 0, 0}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the day doesn't exist" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime,
+                    [{{2023, 2, 29}, {0, 0, 0}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the hour is 24" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime,
+                    [{{2023, 1, 1}, {24, 0, 0}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the minute is 60" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime,
+                    [{{2023, 1, 1}, {0, 60, 0}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the second is 60" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime,
+                    [{{2023, 1, 1}, {0, 0, 60}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the first argument is not a tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [:a, :undefined]}
+    end
+
+    test "raises ArgumentError if the first argument has the wrong shape" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the date has the wrong shape" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1}, {0, 0, 0}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the time has the wrong shape" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}, {0, 0}}, :undefined]}
+    end
+
+    test "raises ArgumentError if an element is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime,
+                    [{{2023, 1, 1}, {0, 0, 1.0}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the flag is a different atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not 'true', 'false', or 'undefined'"),
+                   {:erlang, :localtime_to_universaltime, [{{2026, 7, 15}, {12, 0, 0}}, nil]}
+    end
+
+    test "raises ArgumentError if the flag is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not 'true', 'false', or 'undefined'"),
+                   {:erlang, :localtime_to_universaltime, [{{2026, 7, 15}, {12, 0, 0}}, 1]}
+    end
+
+    test "raises ArgumentError if both arguments are invalid" do
+      assert_error ArgumentError,
+                   "errors were found at the given arguments:\n\n  * 1st argument: not a valid local time\n  * 2nd argument: not 'true', 'false', or 'undefined'\n",
+                   {:erlang, :localtime_to_universaltime, [:a, :b]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.localtime_to_universaltime(arg, :b)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :localtime_to_universaltime, [:a, :b], @erts_info}
+    end
+  end
+
   describe "make_fun/3" do
     test "creates a function capture from an Elixir module function with no args" do
       assert :erlang.make_fun(Module1, :fun_0, 0) == (&Module1.fun_0/0)

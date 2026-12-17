@@ -1174,6 +1174,65 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang localtime_to_universaltime/2: not a valid local time", () => {
+      const stacktrace = erlangStacktrace(
+        "localtime_to_universaltime",
+        Type.list([Type.atom("bad"), Type.atom("true")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a valid local time")]]),
+      );
+    });
+
+    it("erlang localtime_to_universaltime/2: bad DST flag", () => {
+      const stacktrace = erlangStacktrace(
+        "localtime_to_universaltime",
+        Type.list([
+          Type.tuple([
+            Type.tuple([Type.integer(2026), Type.integer(7), Type.integer(15)]),
+            Type.tuple([Type.integer(12), Type.integer(0), Type.integer(0)]),
+          ]),
+          Type.atom("bad"),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("not 'true', 'false', or 'undefined'"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang localtime_to_universaltime/2: not a valid local time and bad DST flag", () => {
+      const stacktrace = erlangStacktrace(
+        "localtime_to_universaltime",
+        Type.list([Type.atom("bad"), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a valid local time")],
+          [
+            Type.integer(2),
+            Type.bitstring("not 'true', 'false', or 'undefined'"),
+          ],
+        ]),
+      );
+    });
+
     it("erlang tuple_to_list: not a tuple", () => {
       const stacktrace = erlangStacktrace(
         "tuple_to_list",

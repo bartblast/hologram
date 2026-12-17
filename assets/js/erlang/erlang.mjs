@@ -3318,6 +3318,175 @@ const Erlang = {
   // End localtime/0
   // Deps: [:erlang.universaltime/0, :erlang.universaltime_to_localtime/1]
 
+  // Ports ERTS's local_to_univ, which calls the C function mktime. The search
+  // for the DST state follows mktime from glibc 2.39+, since servers usually run
+  // Linux.
+  //
+  // The second argument says how to read the local time:
+  // - undefined: as JS Date resolves it, whether that's DST or not
+  // - true: as DST, so in winter it's converted with the summer offset
+  // - false: as standard time, so in summer it's converted with the winter
+  //   offset
+  //
+  // true and false count only if the time zone has the wanted state within
+  // about 7 years 3 months of the given time. Otherwise the flag is ignored and
+  // the result is the same as for undefined. E.g. Asia/Tokyo last had DST in
+  // 1951, so "noon in DST" makes no sense there in 2026.
+  //
+  // This differs on purpose from the server in two cases:
+  // - When the search finds nothing, glibc guesses that DST is one hour ahead
+  //   of standard time. That would give a DST time in a zone that has no DST
+  //   around that date.
+  // - ERTS reads every time as standard time when the C library says that the
+  //   zone has no DST. On Linux that follows the zone's current rule once a
+  //   current time has been converted, so in zones without DST today, past DST
+  //   dates can come out an hour off, e.g. 2022-07-01 in America/Mexico_City or
+  //   2009-07-01 in Europe/Moscow. calendar:local_time_to_universal_time_dst/1
+  //   then returns [] for them, as if those local times never existed. Here
+  //   they give the true answer, for undefined too.
+  //
+  // Other known differences from the server:
+  // - true and false can be off, usually by an hour, when a zone changed its
+  //   standard offset or had DST all year, e.g. Europe/Warsaw in 1941,
+  //   Europe/Moscow in 2011, Europe/Istanbul in 2016. Such a change can look like
+  //   DST, and the search can land on it from nearby years, so those are affected
+  //   too, not only the year of the change.
+  // - true and false can be wrong in zones where the tz database treats the
+  //   period with the lower offset as DST (Europe/Dublin in winter,
+  //   Africa/Casablanca in Ramadan).
+  // - A local time skipped by a standard offset change, e.g. 2011-03-27 02:30 in
+  //   Europe/Moscow, is converted with the offset from before the change, while
+  //   the server can raise badarg.
+  // - For a local time that happens twice, undefined gives the earlier instant,
+  //   while the server's pick depends on its platform.
+  // - The browser and the server can have different time zone data.
+  // Start localtime_to_universaltime/2
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "localtime_to_universaltime/2": (datetime, isDstFlag) => {
+    const parts = Erlang["_parse_datetime/2"](datetime, 1902);
+
+    const flag = Type.isAtom(isDstFlag) ? Type.atomToString(isDstFlag) : null;
+
+    if (parts === null || !["true", "false", "undefined"].includes(flag)) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "localtime_to_universaltime",
+        [datetime, isDstFlag],
+      );
+    }
+
+    const [year, month, day, hour, minute, second] = parts.map(Number);
+
+    // JS Date stops at year 275760, so far years are moved into 9600..9999 by
+    // a multiple of 400. The Gregorian calendar repeats every 400 years, down
+    // to the weekdays, so the time zone's current rule gives the same offset.
+    const yearShift = year >= 10000 ? Math.floor((year - 9600) / 400) * 400 : 0;
+
+    const dateArgs = [year - yearShift, month - 1, day, hour, minute, second];
+
+    // All instants and offsets below are in milliseconds.
+    const wallTime = Date.UTC(...dateArgs);
+
+    // JS resolves a local time that happens twice to the earlier instant, and
+    // a skipped one with the offset from before the transition.
+    const resolvedInstant = new Date(...dateArgs).getTime();
+
+    const offsetAt = (instant) => {
+      const date = new Date(instant);
+
+      // getTimezoneOffset() can't be used, since it returns minutes and local
+      // mean time offsets have seconds.
+      return (
+        Date.UTC(
+          date.getFullYear(),
+          date.getMonth(),
+          date.getDate(),
+          date.getHours(),
+          date.getMinutes(),
+          date.getSeconds(),
+        ) - instant
+      );
+    };
+
+    const januaryAndJulyOffsets = (localYear) => [
+      offsetAt(new Date(localYear, 0, 1).getTime()),
+      offsetAt(new Date(localYear, 6, 1).getTime()),
+    ];
+
+    // JS has no DST flag, so it's derived from the offsets: the lower one of
+    // January 1 and July 1 is taken as that year's standard offset, and anything
+    // above it as DST. Checking both dates covers both hemispheres.
+    const isDstAt = (instant) =>
+      offsetAt(instant) >
+      Math.min(...januaryAndJulyOffsets(new Date(instant).getFullYear()));
+
+    // Looks for the nearest instant with the wanted DST state, the same way as
+    // glibc's mktime. Returns null if there is none within the search window.
+    const findInstantWithDst = (isDst) => {
+      if (isDstAt(resolvedInstant) === isDst) {
+        return resolvedInstant;
+      }
+
+      // 601200 seconds is the shortest DST period that glibc found in the tz
+      // database (America/Recife in 2000), so the steps can't jump over one.
+      const stride = 601_200_000;
+
+      // glibc's search window is 457243209 seconds, the longest period in the tz
+      // database without a change of the DST state next to a DST difference
+      // other than one hour (America/Cambridge_Bay, 1965 to 1980). The search
+      // goes both ways, so each way covers half of it, about 7 years 3 months.
+      // The extra stride prevents stopping just short of that.
+      const maxDelta = 457_243_209_000 / 2 + stride;
+
+      for (let delta = stride; delta < maxDelta; delta += stride) {
+        for (const instant of [
+          resolvedInstant - delta,
+          resolvedInstant + delta,
+        ]) {
+          if (isDstAt(instant) === isDst) {
+            return instant;
+          }
+        }
+      }
+
+      return null;
+    };
+
+    const resolveWithDst = (isDst) => {
+      const instant = findInstantWithDst(isDst);
+
+      // The zone doesn't have the wanted state around that date, so the flag
+      // makes no sense and is ignored.
+      if (instant === null) {
+        return resolvedInstant;
+      }
+
+      // The found instant only provides the offset, the local time stays as
+      // given.
+      return wallTime - offsetAt(instant);
+    };
+
+    const result = new Date(
+      flag === "undefined" ? resolvedInstant : resolveWithDst(flag === "true"),
+    );
+
+    return Type.tuple([
+      Type.tuple([
+        Type.integer(result.getUTCFullYear() + yearShift),
+        Type.integer(result.getUTCMonth() + 1), // JavaScript months are 0-indexed
+        Type.integer(result.getUTCDate()),
+      ]),
+      Type.tuple([
+        Type.integer(result.getUTCHours()),
+        Type.integer(result.getUTCMinutes()),
+        Type.integer(result.getUTCSeconds()),
+      ]),
+    ]);
+  },
+  // End localtime_to_universaltime/2
+  // Deps: [:erlang._parse_datetime/2]
+
   // Start make_fun/3
   "make_fun/3": (module, functionName, arity) => {
     const raiseBadarg = () => {
