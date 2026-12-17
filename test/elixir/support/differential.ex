@@ -790,12 +790,16 @@ defmodule Hologram.Test.Differential do
     differences
     |> Enum.take(@max_reported_differences)
     |> Enum.map_join(fn {{name, args}, beam, js} ->
-      "\n\n  #{name}(#{Enum.map_join(args, ", ", &inspect_term/1)})" <>
+      "\n\n  #{name}(#{Enum.map_join(args, ", ", &inspect_arg/1)})" <>
         "\n    BEAM: #{inspect_term(beam)}\n    JS:   #{inspect_term(js)}"
     end)
   end
 
-  defp inspect_term(term), do: inspect(term, inspect_fun: &inspect_made_fun/2)
+  # In full, so the call can be pasted into :args.
+  defp inspect_arg(arg), do: inspect_term(arg, limit: :infinity, printable_limit: :infinity)
+
+  defp inspect_term(term, opts \\ []),
+    do: inspect(term, [inspect_fun: &inspect_made_fun/2] ++ opts)
 
   # A made-up fun prints as the expression building it, so a failing call can be pasted into :args.
   # Called for each nested term too.

@@ -701,6 +701,31 @@ defmodule Hologram.Test.DifferentialTest do
     assert error.message =~ "BEAM: {:ok, [%{a: {#{fun_text}}}]}"
   end
 
+  test "assert_module_runs_like_beam/3 prints a call's args in full and cuts its results", %{
+    tmp_dir: tmp_dir
+  } do
+    list = Enum.to_list(1001..1300)
+    text = String.duplicate("a", 5_000)
+    fun = MadeFun.build(1, {{:value, list}})
+
+    error =
+      assert_raise ExUnit.AssertionError, fn ->
+        assert_module_runs_like_beam(run_binary(), tmp_dir,
+          only: [{:rev, 1}],
+          calls: 0,
+          args: %{{:rev, 1} => [[list], [[text]], [[fun]]]},
+          setup_js: @planted_setup_js
+        )
+      end
+
+    list_text = "[#{Enum.join(list, ", ")}]"
+
+    assert error.message =~ "rev(#{list_text})"
+    assert error.message =~ ~s/rev(["#{text}"])/
+    assert error.message =~ "rev([MadeFun.build(1, {{:value, #{list_text}}})])"
+    assert error.message =~ ~r/BEAM: {:ok, \[1300, 1299, .*, \.\.\.\]}/
+  end
+
   test "assert_module_runs_like_beam/3 flunks on a known entry with no difference", %{
     tmp_dir: tmp_dir
   } do

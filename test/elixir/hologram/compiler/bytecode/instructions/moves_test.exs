@@ -379,7 +379,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
     end
 
     # A boolean result folds into a bif, which calls_test.exs covers, so the comparisons return yes
-    # or no. Local funs, pids, ports and refs are left out: they can't be encoded as JS args.
+    # or no. Local funs other than made-up ones, pids, ports and refs are left out: they can't be
+    # encoded as JS args.
     test "comparisons", %{tmp_dir: tmp_dir} do
       source = """
       -module(moves_test_compare).

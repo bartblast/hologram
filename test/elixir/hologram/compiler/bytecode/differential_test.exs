@@ -46,12 +46,15 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   test ":sets", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:sets, tmp_dir,
+      args: sets_args(),
       skipped: [
         # every call that doesn't raise reaches a function the client lacks: lists:filtermap/2 for a
-        # version 2 set, proplists:get_value/3 for a version 1 set
+        # version 2 set, proplists:get_value/3 for a version 1 set, and erlang:phash/2 too when that
+        # one isn't empty
         filtermap: 2,
         # every call that doesn't raise reaches a function the client lacks:
-        # erts_internal:mc_iterator/1 for a version 2 set, proplists:get_value/3 for a version 1 set
+        # erts_internal:mc_iterator/1 for a version 2 set, proplists:get_value/3 for a version 1 set,
+        # and erlang:phash/2 too when that one isn't empty
         map: 2
       ]
     )
@@ -155,6 +158,18 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     }
   end
 
+  # The specs can't build valid version 1 sets, so these are built on the BEAM. The largest one has
+  # more than the 16 buckets a set starts with. Skipped functions keep their args for when they
+  # compile.
+  defp sets_args do
+    sets =
+      for list <- [[], [1, :a, "x"], Enum.to_list(1..100)], do: :sets.from_list(list, version: 1)
+
+    [filter: 2, filtermap: 2, map: 2]
+    |> args_of(for(fun <- made_funs(1), set <- sets, do: [fun, set]))
+    |> Map.put({:fold, 3}, for(fun <- made_funs(2), set <- sets, do: [fun, :acc, set]))
+  end
+
   # The functions taking a key or two maps call their fun only for a key that is found or shared too.
   defp maps_args do
     map = %{1 => :a, 2 => :b, 3 => :c}
@@ -169,9 +184,14 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     %{
       {:intersect_with, 3} => with_maps,
-      # Always differs, since the BEAM compares 1 and 2 first and the client 2 and 3, so the :known
-      # entry doesn't depend on the seed.
-      {:iterator, 2} => [[map, MadeFun.build(2, {{:raise, :error}})]],
+      # The first always differs, since the BEAM compares 1 and 2 first and the client 2 and 3, so the
+      # :known entry doesn't depend on the seed. The second has one pair to compare, so it raises
+      # alike.
+      {:iterator, 2} =>
+        for(
+          map <- [map, %{1 => :a, 2 => :b}],
+          do: [map, MadeFun.build(2, {{:raise, :error}})]
+        ),
       {:merge_with, 3} => with_maps,
       {:update_with, 3} => for(fun <- made_funs(1), key <- [1, 2, 3], do: [key, fun, map]),
       {:update_with, 4} => for(fun <- made_funs(1), key <- [1, 2, 3], do: [key, fun, :init, map])
@@ -327,15 +347,16 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     end
   end
 
-  # The fixed funs the hand-picked args use: one returning its args, a predicate, one for filtermap/2
-  # and one that raises for some args.
+  # The fixed funs the hand-picked args use: one returning its args, a predicate, one for filtermap/2,
+  # one that raises for some args and one that always raises.
   defp made_funs(arity) do
     Enum.map(
       [
         {:args},
         {{:value, true}, {:value, false}},
         {{:value, true}, {:value, {true, :new}}, {:value, false}},
-        {{:value, true}, {:raise, :error}}
+        {{:value, true}, {:raise, :error}},
+        {{:raise, :error}}
       ],
       &MadeFun.build(arity, &1)
     )
