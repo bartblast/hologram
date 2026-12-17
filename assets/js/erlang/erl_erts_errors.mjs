@@ -558,8 +558,13 @@ const Erlang_Erl_Erts_Errors = {
       case "pid_to_list":
         return ["not_pid"];
 
-      case "posixtime_to_universaltime":
+      case "posixtime_to_universaltime": {
+        if (args?.length !== 1) {
+          return [];
+        }
+
         return ["not_integer"];
+      }
 
       case "ref_to_list":
         return ["not_ref"];
@@ -593,8 +598,13 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "universaltime_to_localtime":
-      case "universaltime_to_posixtime":
+      case "universaltime_to_posixtime": {
+        if (args?.length !== 1) {
+          return [];
+        }
+
         return ["bad_universaltime"];
+      }
 
       case "length":
         return ["not_list"];

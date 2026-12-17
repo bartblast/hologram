@@ -1757,6 +1757,17 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang posixtime_to_universaltime: arity instead of args", () => {
+      const stacktrace = erlangStacktrace(
+        "posixtime_to_universaltime",
+        Type.integer(1),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang posixtime_to_universaltime: not an integer", () => {
       const stacktrace = erlangStacktrace(
         "posixtime_to_universaltime",
@@ -1953,6 +1964,17 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang universaltime_to_localtime: arity instead of args", () => {
+      const stacktrace = erlangStacktrace(
+        "universaltime_to_localtime",
+        Type.integer(1),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang universaltime_to_localtime: not a valid universal time", () => {
       const stacktrace = erlangStacktrace(
         "universaltime_to_localtime",
@@ -1967,6 +1989,17 @@ describe("Erlang_Erl_Erts_Errors", () => {
           [Type.integer(1), Type.bitstring("not a valid universal time")],
         ]),
       );
+    });
+
+    it("erlang universaltime_to_posixtime: arity instead of args", () => {
+      const stacktrace = erlangStacktrace(
+        "universaltime_to_posixtime",
+        Type.integer(1),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
     });
 
     it("erlang universaltime_to_posixtime: not a valid universal time", () => {
