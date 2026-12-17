@@ -5,11 +5,14 @@ import {
   assertBoxedError,
   assertBoxedStrictEqual,
   buildFunctionClauseErrorMsg,
+  DEEP_NESTING,
+  deepCharDataFixture,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Filename from "../../../assets/js/erlang/filename.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -1286,6 +1289,25 @@ describe("Erlang_Filename", () => {
       ]);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("deeply nested list", () => {
+      // ?t = 116, ?o = 111
+      const filename = deepCharDataFixture({
+        leaf: Type.list([Type.bitstring("path"), Type.atom("to")]),
+      });
+
+      const result = flatten(filename);
+
+      const expected = Type.list([
+        ...Array(DEEP_NESTING).fill(Type.integer(1)),
+        Type.bitstring("path"),
+        Type.integer(116),
+        Type.integer(111),
+        ...Array(DEEP_NESTING).fill(Type.integer(2)),
+      ]);
+
+      assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
     });
 
     it("raises FunctionClauseError if the argument is not a binary, atom, or list", () => {

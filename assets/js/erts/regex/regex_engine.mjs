@@ -609,49 +609,59 @@ export default class RegexEngine {
   }
 
   static #textFromListCharData(list) {
+    // What's left of the lists that are still open, the innermost last. The walk
+    // doesn't recurse, as char data can nest deeper than the JS stack allows.
+    const pending = [list];
+
     let text = "";
-    let last;
 
-    for (const element of Type.listItems(list)) {
-      last = element;
+    while (pending.length > 0) {
+      let rest = pending.pop();
 
-      if (Type.isInteger(element)) {
-        const codePoint = Type.integerToNumber(element);
+      while (Type.isList(rest) && !Type.isEmptyList(rest)) {
+        const item = Type.listHead(rest);
+        rest = Type.listTail(rest);
 
-        if (
-          codePoint < 0 ||
-          codePoint > 0x10ffff ||
-          (codePoint >= 0xd800 && codePoint <= 0xdfff)
-        ) {
+        if (Type.isInteger(item)) {
+          const codePoint = Type.integerToNumber(item);
+
+          if (
+            codePoint < 0 ||
+            codePoint > 0x10ffff ||
+            (codePoint >= 0xd800 && codePoint <= 0xdfff)
+          ) {
+            return null;
+          }
+
+          text += String.fromCodePoint(codePoint);
+        } else if (Type.isBitstring(item)) {
+          const itemText = $.#textFromBinaryCharData(item);
+
+          if (itemText === null) {
+            return null;
+          }
+
+          text += itemText;
+        } else if (Type.isList(item)) {
+          pending.push(rest);
+          rest = item;
+        } else {
           return null;
         }
-
-        text += String.fromCodePoint(codePoint);
-      } else if (Type.isBitstring(element)) {
-        const elementText = $.#textFromBinaryCharData(element);
-
-        if (elementText === null) {
-          return null;
-        }
-
-        text += elementText;
-      } else if (Type.isList(element)) {
-        const elementText = $.#textFromListCharData(element);
-
-        if (elementText === null) {
-          return null;
-        }
-
-        text += elementText;
-      } else {
-        return null;
       }
-    }
 
-    // The loop ran the element rules on an improper list's tail too, but a tail may only be a
-    // binary, so any other tail makes the whole chardata invalid.
-    if (!Type.isProperList(list) && !Type.isBitstring(last)) {
-      return null;
+      // An improper list's tail is never a list, so only a binary is allowed there.
+      if (!Type.isList(rest)) {
+        const tailText = Type.isBitstring(rest)
+          ? $.#textFromBinaryCharData(rest)
+          : null;
+
+        if (tailText === null) {
+          return null;
+        }
+
+        text += tailText;
+      }
     }
 
     return text;

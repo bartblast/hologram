@@ -106,46 +106,52 @@ const Erlang_Filename = {
 
   // Start _do_flatten/2
   "_do_flatten/2": (filename, tail) => {
-    if (Type.isList(filename)) {
-      const flattenElement = (acc, elem) => {
-        if (Type.isList(elem)) {
-          return Erlang_Filename["_do_flatten/2"](elem, acc);
+    if (
+      !Type.isList(filename) &&
+      !Type.isAtom(filename) &&
+      !Type.isBinary(filename)
+    ) {
+      Interpreter.raiseFunctionClauseError("filename", "do_flatten", 2, [
+        filename,
+        tail,
+      ]);
+    }
+
+    // The lists that are still open around the current one, the innermost last,
+    // each with the number of its items that are left. The walk doesn't recurse,
+    // as a filename can nest deeper than the JS stack allows.
+    const pending = [];
+
+    let items = [filename];
+    let itemsLeft = 1;
+    let result = tail;
+
+    while (true) {
+      while (itemsLeft > 0) {
+        const item = items[--itemsLeft];
+
+        if (Type.isList(item)) {
+          pending.push({items, itemsLeft});
+
+          items = Type.listToArray(item);
+          itemsLeft = items.length;
+        } else if (Type.isAtom(item)) {
+          const codePoints = Type.listToArray(Erlang["atom_to_list/1"](item));
+
+          for (let i = codePoints.length - 1; i >= 0; --i) {
+            result = Type.cons(codePoints[i], result);
+          }
+        } else {
+          result = Type.cons(item, result);
         }
+      }
 
-        if (Type.isAtom(elem)) {
-          const atomAsCharlist = Erlang["atom_to_list/1"](elem);
-          const combined = [
-            ...Type.listToArray(atomAsCharlist),
-            ...Type.listToArray(acc),
-          ];
-          return Type.list(combined);
-        }
+      if (pending.length === 0) {
+        return result;
+      }
 
-        const combined = [elem, ...Type.listToArray(acc)];
-        return Type.list(combined);
-      };
-
-      return Type.listToArray(filename).reduceRight(flattenElement, tail);
+      ({items, itemsLeft} = pending.pop());
     }
-
-    if (Type.isAtom(filename)) {
-      const atomAsCharlist = Erlang["atom_to_list/1"](filename);
-      const combined = [
-        ...Type.listToArray(atomAsCharlist),
-        ...Type.listToArray(tail),
-      ];
-      return Type.list(combined);
-    }
-
-    if (Type.isBinary(filename)) {
-      const combined = [filename, ...Type.listToArray(tail)];
-      return Type.list(combined);
-    }
-
-    Interpreter.raiseFunctionClauseError("filename", "do_flatten", 2, [
-      filename,
-      tail,
-    ]);
   },
   // End _do_flatten/2
   // Deps: [:erlang.atom_to_list/1]

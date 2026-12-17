@@ -9,6 +9,14 @@ defmodule Hologram.ExJsConsistency.Erlang.FilenameTest do
 
   @moduletag :consistency
 
+  # The depth the tests of deeply nested terms use, the same as in the JavaScript tests.
+  @deep_nesting 50_000
+
+  # Flattens to an integer 1 for each level, the leaf, then an integer 2 for each level.
+  defp deep_char_data(leaf) do
+    Enum.reduce(1..@deep_nesting, leaf, fn _index, char_data -> [1, char_data, 2] end)
+  end
+
   describe "basename/1" do
     test "path with multiple segments" do
       assert :filename.basename("path/to/file.txt") == "file.txt"
@@ -605,6 +613,16 @@ defmodule Hologram.ExJsConsistency.Erlang.FilenameTest do
       # ?t = 116, ?o = 111
       assert :filename.flatten([<<"path">>, [47, :to], 63, [<<"file.txt">>]]) ==
                [<<"path">>, 47, 116, 111, 63, <<"file.txt">>]
+    end
+
+    test "deeply nested list" do
+      # ?t = 116, ?o = 111
+      filename = deep_char_data(["path", :to])
+
+      expected =
+        List.duplicate(1, @deep_nesting) ++ ["path", 116, 111] ++ List.duplicate(2, @deep_nesting)
+
+      assert :filename.flatten(filename) == expected
     end
 
     test "raises FunctionClauseError if the argument is not a binary, atom, or list" do

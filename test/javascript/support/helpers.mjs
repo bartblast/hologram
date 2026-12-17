@@ -522,6 +522,24 @@ export function deepTermFixture(
   return term;
 }
 
+// Builds nested proper lists with the leaf the given number of levels deep, which flatten to an
+// integer 1 for each level, the leaf, then an integer 2 for each level.
+export function deepCharDataFixture({
+  depth = DEEP_NESTING,
+  leaf = Type.list(),
+} = {}) {
+  const integer1 = Type.integer(1);
+  const integer2 = Type.integer(2);
+
+  let charData = leaf;
+
+  for (let i = 0; i < depth; ++i) {
+    charData = Type.list([integer1, charData, integer2]);
+  }
+
+  return charData;
+}
+
 // Builds an iolist with the leaf nested the given number of levels deep, which gives a byte 1 for
 // each level, the leaf's bytes, then a byte 2 for each level. Every other level is an improper list.
 export function deepIolistFixture({
