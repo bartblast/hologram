@@ -9849,8 +9849,69 @@ describe("Erlang", () => {
       assertBoxedFalse(is_function(term, Type.integer(4)));
     });
 
+    it("returns false for an integer arity above 255", () => {
+      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+
+      assertBoxedFalse(is_function(term, Type.integer(300)));
+    });
+
     it("non-function", () => {
-      assertBoxedFalse(is_function(Type.atom("abc")));
+      assertBoxedFalse(is_function(Type.atom("abc"), Type.integer(3)));
+    });
+
+    it("raises ArgumentError when the arity is an atom", () => {
+      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+
+      assertBoxedError(
+        () => is_function(term, Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when the arity is a float equal to the function's arity", () => {
+      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+
+      assertBoxedError(
+        () => is_function(term, Type.float(3.0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when the arity is negative", () => {
+      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+
+      assertBoxedError(
+        () => is_function(term, Type.integer(-1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError for a bad arity when the first argument is not a function", () => {
+      assertBoxedError(
+        () => is_function(Type.atom("abc"), Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        is_function(Type.atom("abc"), Type.atom("a"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "is_function",
+          Type.list([Type.atom("abc"), Type.atom("a")]),
+        ),
+      ]);
     });
   });
 

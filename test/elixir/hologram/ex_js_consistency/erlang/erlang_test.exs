@@ -6487,8 +6487,56 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.is_function(term, 4) == false
     end
 
+    test "returns false for an integer arity above 255" do
+      term = fn x, y, z -> {x, y, z} end
+      assert :erlang.is_function(term, 300) == false
+    end
+
     test "non-function" do
       assert :erlang.is_function(:abc, 3) == false
+    end
+
+    test "raises ArgumentError when the arity is an atom" do
+      term = fn x, y, z -> {x, y, z} end
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an integer"),
+                   {:erlang, :is_function, [term, :a]}
+    end
+
+    test "raises ArgumentError when the arity is a float equal to the function's arity" do
+      term = fn x, y, z -> {x, y, z} end
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an integer"),
+                   {:erlang, :is_function, [term, 3.0]}
+    end
+
+    test "raises ArgumentError when the arity is negative" do
+      term = fn x, y, z -> {x, y, z} end
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :is_function, [term, -1]}
+    end
+
+    test "raises ArgumentError for a bad arity when the first argument is not a function" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an integer"),
+                   {:erlang, :is_function, [:abc, :a]}
+    end
+
+    test "error frame carries args and error_info" do
+      arity = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.is_function(:abc, arity)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :is_function, [:abc, :a], @erts_info}
     end
   end
 

@@ -2487,6 +2487,13 @@ const Erlang = {
 
   // Start is_function/2
   "is_function/2": (term, arity) => {
+    if (!Type.isInteger(arity) || arity.value < 0n) {
+      Interpreter.raiseBifError("badarg", "erlang", "is_function", [
+        term,
+        arity,
+      ]);
+    }
+
     return Type.boolean(
       Type.isAnonymousFunction(term) && term.arity === Number(arity.value),
     );
