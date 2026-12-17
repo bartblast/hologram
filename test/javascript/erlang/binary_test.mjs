@@ -14,8 +14,8 @@ import {
   callsInOrder,
   catchAsync,
   contextFixture,
+  countDecodeCalls,
   defineRuntimeGlobals,
-  sinon,
   syncFunFixture,
 } from "../support/helpers.mjs";
 
@@ -42,18 +42,6 @@ const textBasedEmptyBinary = Bitstring.fromText("");
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/ex_js_consistency/erlang/binary_test.exs
 // Always update both together.
-
-// Runs the function and returns how many times it called the UTF-8 decoder.
-function countDecodeCalls(fun) {
-  const decodeSpy = sinon.spy(ERTS.utf8Decoder, "decode");
-
-  try {
-    fun();
-    return decodeSpy.callCount;
-  } finally {
-    decodeSpy.restore();
-  }
-}
 
 function binaryErrorFrame(functionName, args, cause = null) {
   const errorInfoData = [[Type.atom("module"), Type.atom("erl_stdlib_errors")]];
@@ -2734,6 +2722,29 @@ describe("Erlang_Binary", () => {
         );
 
         assert.strictEqual(result, subject);
+      });
+
+      it("doesn't make the replacement's bytes when nothing matches", () => {
+        const textReplacement = Bitstring.fromText("[]");
+        replace(subject, noMatchPattern, textReplacement, Type.list());
+
+        // Still the same as a fresh term, so it holds no bytes
+        assert.deepStrictEqual(textReplacement, Bitstring.fromText("[]"));
+      });
+
+      it("doesn't make the replacement's bytes when the parts hold text", () => {
+        const textReplacement = Bitstring.fromText("[]");
+
+        const result = replace(
+          subject,
+          Bitstring.fromText("o"),
+          textReplacement,
+          Type.list([Type.atom("global")]),
+        );
+
+        // Still the same as a fresh term, so it holds no bytes
+        assert.deepStrictEqual(textReplacement, Bitstring.fromText("[]"));
+        assertBoxedStrictEqual(result, Bitstring.fromText("hell[] w[]rld"));
       });
 
       it("decodes nothing when the function ignores the matched part", () => {

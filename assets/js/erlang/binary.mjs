@@ -890,8 +890,6 @@ const Erlang_Binary = {
     };
 
     const interleaveReplacement = (partsList, replacementBin) => {
-      Bitstring.maybeSetBytesFromText(replacementBin);
-
       const items = [];
 
       for (const part of Type.listItems(partsList)) {

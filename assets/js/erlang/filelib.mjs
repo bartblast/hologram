@@ -74,7 +74,7 @@ const Erlang_Filelib = {
 
       if (!Type.isBinary(part)) return null;
 
-      return Bitstring.cachedText(part);
+      return Bitstring.toText(part);
     };
 
     // Main Logic

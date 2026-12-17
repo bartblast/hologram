@@ -291,6 +291,31 @@ describe("Erlang_Filelib", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    describe("client-only behaviour", () => {
+      const cwd = Type.bitstring("/home");
+
+      it("single . component in a binary that holds only bytes", () => {
+        const filename = Bitstring.fromBytes([46]);
+        const result = safeRelativePath(filename, cwd);
+
+        assert.deepStrictEqual(result, Type.list());
+      });
+
+      it("single .. component in a binary that holds only bytes", () => {
+        const filename = Bitstring.fromBytes([46, 46]);
+        const result = safeRelativePath(filename, cwd);
+
+        assert.deepStrictEqual(result, Type.atom("unsafe"));
+      });
+
+      it("root path in a binary that holds only bytes", () => {
+        const filename = Bitstring.fromBytes([47]);
+        const result = safeRelativePath(filename, cwd);
+
+        assert.deepStrictEqual(result, Type.atom("unsafe"));
+      });
+    });
+
     it("raises FunctionClauseError if the first argument is not a valid filename type", () => {
       const filename = Type.integer(123);
       const cwd = Type.bitstring("/home");

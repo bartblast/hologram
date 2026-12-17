@@ -1,9 +1,12 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "../../support/helpers.mjs";
+import {
+  assert,
+  countDecodeCalls,
+  defineRuntimeGlobals,
+} from "../../support/helpers.mjs";
 
 import Bitstring from "../../../../assets/js/bitstring.mjs";
-import ERTS from "../../../../assets/js/erts.mjs";
 import RegexEngine from "../../../../assets/js/erts/regex/regex_engine.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
@@ -11,18 +14,6 @@ defineRuntimeGlobals();
 
 const match = (source, subject, opts = {}, runOpts = {}) =>
   RegexEngine.match(RegexEngine.compile(source, opts), subject, runOpts);
-
-// Runs the function and returns how many times it called the UTF-8 decoder.
-const countDecodeCalls = (fun) => {
-  const decodeSpy = sinon.spy(ERTS.utf8Decoder, "decode");
-
-  try {
-    fun();
-    return decodeSpy.callCount;
-  } finally {
-    decodeSpy.restore();
-  }
-};
 
 describe("RegexEngine", () => {
   describe("charDataToText()", () => {

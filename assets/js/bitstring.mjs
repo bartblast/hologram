@@ -54,7 +54,8 @@ const WRITABLE_BUFFER_ENDS = new WeakMap();
 // A bitstring keeps the form it was created in, text or bytes. The other form is made when it's
 // first needed and then kept on the term too. A bitstring created from text doesn't get its bytes
 // up front, since most such strings are only rendered, and encoding them all costs script time on
-// every page. The one exception is the parts :binary.split/3 cuts, which are decoded right away.
+// every page. Some functions that cut a binary into parts, like :binary.split/3, decode the parts
+// right away.
 //
 // The text is set by fromText(), fromSegmentWithStringValue() and fromSegmentWithIntegerValue(),
 // with bytes null, and by maybeSetTextFromBytes() and wellFormedText(), which decode toBytes().
