@@ -20,6 +20,8 @@ import {
   syncFunFixture,
 } from "../support/helpers.mjs";
 
+import Bitstring from "../../../assets/js/bitstring.mjs";
+import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -496,6 +498,64 @@ describe("Erlang_Maps", () => {
       const result = get(key, map);
 
       assert.deepStrictEqual(result, value);
+    });
+
+    describe("decoded identifier keys", () => {
+      // NEW_PID_EXT of nonode@nohost, ID=11, Serial=222, Creation=0
+      const pidBinary = Bitstring.fromBytes([
+        131, 88, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104, 111,
+        115, 116, 0, 0, 0, 11, 0, 0, 0, 222, 0, 0, 0, 0,
+      ]);
+
+      // V4_PORT_EXT of nonode@nohost, ID=11, Creation=0
+      const portBinary = Bitstring.fromBytes([
+        131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104, 111,
+        115, 116, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 0, 0,
+      ]);
+
+      // NEWER_REFERENCE_EXT of nonode@nohost, Creation=0, ID=[1, 2, 3]
+      const refBinary = Bitstring.fromBytes([
+        131, 90, 0, 3, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
+        111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
+      ]);
+
+      // The identifiers as the server sends them.
+      const pid = Type.pid("nonode@nohost", [11, 222, 0]);
+      const port = Type.port("nonode@nohost", [11, 0]);
+      const ref = Type.reference("nonode@nohost", 0, [1, 2, 3]);
+
+      const buildMap = (size) =>
+        Type.map([
+          [pid, Type.atom("pid")],
+          [port, Type.atom("port")],
+          [ref, Type.atom("ref")],
+          ...Array.from({length: size - 3}, (_, i) => [
+            Type.integer(i),
+            Type.integer(i),
+          ]),
+        ]);
+
+      for (const size of [3, 40]) {
+        it(`finds the values in a map of ${size} keys`, async () => {
+          const map = buildMap(size);
+          const binaryToTerm = Erlang["binary_to_term/1"];
+
+          assert.deepStrictEqual(
+            get(await binaryToTerm(pidBinary), map),
+            Type.atom("pid"),
+          );
+
+          assert.deepStrictEqual(
+            get(await binaryToTerm(portBinary), map),
+            Type.atom("port"),
+          );
+
+          assert.deepStrictEqual(
+            get(await binaryToTerm(refBinary), map),
+            Type.atom("ref"),
+          );
+        });
+      }
     });
 
     it("raises BadMapError if the second argument is not a map", () => {

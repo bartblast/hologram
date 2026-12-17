@@ -288,6 +288,26 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> assert_text(css("#call_result"), "{7, true}")
     end
 
+    feature "returning NaN", %{session: session} do
+      session
+      |> visit(SyncPage)
+      |> click(button("Eval NaN"))
+      |> assert_text(
+        css("#call_result"),
+        "{%{__struct__: Hologram.JS.NativeValue, type: :number, value: :nan}, true}"
+      )
+    end
+
+    feature "returning negative infinity", %{session: session} do
+      session
+      |> visit(SyncPage)
+      |> click(button("Eval negative infinity"))
+      |> assert_text(
+        css("#call_result"),
+        "{%{__struct__: Hologram.JS.NativeValue, type: :number, value: :neg_infinity}, false}"
+      )
+    end
+
     feature "async (Promise -> Task)", %{session: session} do
       session
       |> visit(AsyncPage)
@@ -389,6 +409,18 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
         "Hologram.dispatchAction('dispatch_with_params', 'page', {amount: 42, label: 'test'});"
       )
       |> assert_text(css("#call_result"), ~s({42, "test"}))
+    end
+
+    feature "with an infinity param", %{session: session} do
+      session
+      |> visit(DispatchActionPage)
+      |> execute_script(
+        "Hologram.dispatchAction('dispatch_with_value_param', 'page', {value: Infinity});"
+      )
+      |> assert_text(
+        css("#call_result"),
+        "%{value: %{__struct__: Hologram.JS.NativeValue, type: :number, value: :infinity}}"
+      )
     end
 
     feature "without params", %{session: session} do

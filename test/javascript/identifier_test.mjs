@@ -265,7 +265,7 @@ describe("Identifier", () => {
 
     it("a pid", () => {
       assert.deepStrictEqual(
-        Identifier.check(Type.pid("nonode@nohost", [0, 11, 222], "server")),
+        Identifier.check(Type.pid("nonode@nohost", [0, 11, 222])),
         {hint: null},
       );
     });

@@ -2835,7 +2835,8 @@ describe("Elixir_Hologram_Query_Stage", () => {
       Type.list(
         entries.map(([name, value]) =>
           Type.tuple([
-            typeof name === "string" || Array.isArray(name)
+            typeof name === "string" ||
+            (Array.isArray(name) && typeof name[0] === "string")
               ? nameTerm(name)
               : name,
             value,
@@ -2851,7 +2852,10 @@ describe("Elixir_Hologram_Query_Stage", () => {
     const attribute = (name) =>
       Type.tuple([
         Type.atom("attribute"),
-        typeof name === "string" || Array.isArray(name) ? nameTerm(name) : name,
+        typeof name === "string" ||
+        (Array.isArray(name) && typeof name[0] === "string")
+          ? nameTerm(name)
+          : name,
       ]);
 
     const op = (operator, value) => Type.tuple([Type.atom(operator), value]);
