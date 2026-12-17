@@ -3341,7 +3341,7 @@ const Erlang = {
   // Deps: [:erlang._parse_datetime/2, :erlang.localtime_to_universaltime/2]
 
   // Ports ERTS's local_to_univ, which calls the C function mktime. The search
-  // for the DST state follows mktime from glibc 2.39+, since servers usually run
+  // for the DST state follows mktime from glibc 2.37+, since servers usually run
   // Linux.
   //
   // The second argument says how to read the local time:

@@ -7762,6 +7762,21 @@ describe("Erlang", () => {
       }
     });
 
+    it("matches localtime/0", () => {
+      const localtime = Erlang["localtime/0"];
+
+      let before, result, after;
+
+      // Repeated when the second changes between the calls
+      do {
+        before = localtime();
+        result = date();
+        after = localtime();
+      } while (!Interpreter.isStrictlyEqual(before, after));
+
+      assertBoxedStrictEqual(result, Type.tupleGet(before, 0));
+    });
+
     describe("client-only behaviour", () => {
       const withClock = (nanoseconds, timeZone, fun) => {
         const originalSystemTime = Erlang_Os["system_time/0"];
@@ -13517,6 +13532,27 @@ describe("Erlang", () => {
         ]),
       ]);
 
+    // No time zone changes its offset near noon on these dates
+    it("reverses universaltime_to_localtime/1 in January", () => {
+      const universaltime = datetime(2026, 1, 15, 12, 0, 0);
+      const localtime = Erlang["universaltime_to_localtime/1"](universaltime);
+
+      assertBoxedStrictEqual(
+        localtime_to_universaltime(localtime),
+        universaltime,
+      );
+    });
+
+    it("reverses universaltime_to_localtime/1 in July", () => {
+      const universaltime = datetime(2026, 7, 15, 12, 0, 0);
+      const localtime = Erlang["universaltime_to_localtime/1"](universaltime);
+
+      assertBoxedStrictEqual(
+        localtime_to_universaltime(localtime),
+        universaltime,
+      );
+    });
+
     it("raises ArgumentError if the year is below 1902", () => {
       assertBoxedError(
         () => localtime_to_universaltime(datetime(1901, 12, 31, 23, 59, 59)),
@@ -16130,6 +16166,21 @@ describe("Erlang", () => {
       }
     });
 
+    it("matches localtime/0", () => {
+      const localtime = Erlang["localtime/0"];
+
+      let before, result, after;
+
+      // Repeated when the second changes between the calls
+      do {
+        before = localtime();
+        result = time();
+        after = localtime();
+      } while (!Interpreter.isStrictlyEqual(before, after));
+
+      assertBoxedStrictEqual(result, Type.tupleGet(before, 1));
+    });
+
     describe("client-only behaviour", () => {
       const withClock = (nanoseconds, timeZone, fun) => {
         const originalSystemTime = Erlang_Os["system_time/0"];
@@ -16291,6 +16342,23 @@ describe("Erlang", () => {
         assert.isTrue(Type.isInteger(element));
         assert.isTrue(Type.integerToBigInt(element) >= 0n);
       }
+    });
+
+    it("matches the system time", () => {
+      const systemTime = Erlang_Os["system_time/1"];
+      const second = Type.atom("second");
+
+      const before = Type.integerToBigInt(systemTime(second));
+      const result = timestamp();
+      const after = Type.integerToBigInt(systemTime(second));
+
+      const [megaSecs, secs] = Type.tupleToArray(result).map(
+        Type.integerToBigInt,
+      );
+
+      const seconds = megaSecs * 1_000_000n + secs;
+
+      assert.isTrue(seconds >= before && seconds <= after);
     });
 
     describe("client-only behaviour", () => {
@@ -16723,6 +16791,21 @@ describe("Erlang", () => {
           assert.isTrue(Type.isInteger(element));
         }
       }
+    });
+
+    it("matches the system time", () => {
+      const systemTime = Erlang_Os["system_time/1"];
+      const second = Type.atom("second");
+
+      const before = Type.integerToBigInt(systemTime(second));
+      const result = universaltime();
+      const after = Type.integerToBigInt(systemTime(second));
+
+      const seconds = Type.integerToBigInt(
+        Erlang["universaltime_to_posixtime/1"](result),
+      );
+
+      assert.isTrue(seconds >= before && seconds <= after);
     });
 
     describe("client-only behaviour", () => {

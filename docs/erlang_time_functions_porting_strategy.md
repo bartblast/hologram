@@ -16,14 +16,14 @@ In Erlang, this formula is fundamental because Erlang System Time and OS System 
 
 ### Layer 1: Base Functions (JS API abstraction)
 
-These are the **only** functions that should directly use JavaScript APIs:
+These are the **only** functions that should read the JavaScript clocks:
 
 | Function | JS API | Notes |
 |----------|--------|-------|
 | `:os.system_time/0` | `Date.now()` | Convert to nanoseconds |
 | `:erlang.monotonic_time/0` | `performance.now()` | Convert to nanoseconds |
 
-All other functions should delegate to these rather than calling JS APIs directly. The exceptions are the time zone conversions in `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2`, which need the local time support of `Date`, but never read the clock.
+All other functions should delegate to these rather than calling JS APIs directly. The exceptions are the time zone conversions in `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2`, which use `Date` for its local time support, but never read the clock.
 
 ### Layer 2: Utility
 
@@ -33,7 +33,7 @@ All other functions should delegate to these rather than calling JS APIs directl
 | `:erlang.universaltime_to_posixtime/1` | Pure calendar math (ERTS `gregday`), validates the datetime with `:erlang._parse_datetime/2` |
 | `:erlang.posixtime_to_universaltime/1` | Pure calendar math (ERTS `seconds_to_univ`), takes a signed 64-bit integer |
 | `:erlang.universaltime_to_localtime/1` | Local getters of a `Date` built from the UTC datetime, validates the datetime with `:erlang._parse_datetime/2`, moves years from 10000 up into 9600..9999 by a multiple of 400 because `Date` stops at year 275760 |
-| `:erlang.localtime_to_universaltime/2` | Local `Date` constructor, with a `true` or `false` DST flag takes the offset of the nearest instant with that DST state, searched like in `mktime` from glibc 2.39+, and ignores the flag if there is none within about 7 years 3 months, validates the datetime with `:erlang._parse_datetime/2`, moves far years the same way |
+| `:erlang.localtime_to_universaltime/2` | Local `Date` constructor, with a `true` or `false` DST flag takes the offset of the nearest instant with that DST state, searched like in `mktime` from glibc 2.37+, and ignores the flag if there is none within about 7 years 3 months, validates the datetime with `:erlang._parse_datetime/2`, moves far years the same way |
 
 Supported units: `second`, `millisecond`, `microsecond`, `nanosecond`, `native`
 
@@ -129,7 +129,7 @@ If you're implementing multiple functions, this order respects dependencies:
 
 ## Why This Strategy?
 
-1. **Single abstraction point**: Only two functions interact with JS APIs. Any future changes to the underlying JS APIs only require updating these two functions.
+1. **Single abstraction point**: Only the two base functions read the JS clocks, so any future change to how the clocks are read only requires updating these two functions. The time zone conversions `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2` use `Date` too, but without reading the clock.
 2. **Mirrors Erlang's design**: Base functions provide raw values, derived functions build on top.
 3. **Consistency**: All `/1` variants work the same way (delegate to `/0` + convert).
 4. **Testability**: Derived functions can be tested by verifying they correctly delegate to the base functions.
