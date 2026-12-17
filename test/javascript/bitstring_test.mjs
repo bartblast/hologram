@@ -10572,9 +10572,6 @@ describe("Bitstring", () => {
       });
 
       describe("16-bit", () => {
-
-
-
         it("non-zero, normalized number", () => {
           const bitstring = {
             type: "bitstring",
@@ -10743,9 +10740,6 @@ describe("Bitstring", () => {
       });
 
       describe("16-bit", () => {
-
-
-
         it("non-zero, normalized number", () => {
           const bitstring = {
             type: "bitstring",
