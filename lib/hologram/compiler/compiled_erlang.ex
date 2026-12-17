@@ -15,6 +15,7 @@ defmodule Hologram.Compiler.CompiledErlang do
   A function that is neither compiled nor hand-ported raises on the client when it's called.
   """
 
+  alias Hologram.Commons.TaskUtils
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
@@ -108,6 +109,21 @@ defmodule Hologram.Compiler.CompiledErlang do
       nil ->
         :missing
     end
+  end
+
+  @doc """
+  Returns the digest of each of the given modules as it is now (see `digest/2`), by module.
+
+  The cache of the code path directories is cleared first, or a BEAM file added to one of them after
+  it was cached wouldn't be found. Mix caches the directories of the dependencies.
+  """
+  @spec digests([module], Path.t()) :: %{module => binary | :missing}
+  def digests(modules, erlang_js_dir) do
+    :code.clear_cache()
+
+    modules
+    |> TaskUtils.map_concurrently(&{&1, digest(&1, erlang_js_dir)})
+    |> Map.new()
   end
 
   @doc """

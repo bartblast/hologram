@@ -13,6 +13,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Commons.SystemUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
+  alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Digraph
   alias Hologram.Compiler.Encoder
@@ -10068,6 +10069,37 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "list_changed_erlang_modules/1" do
+    test "lists the edited, the removed and the returned modules, sorted" do
+      erlang_info_plt = PLT.start()
+
+      call_graph =
+        CallGraph.start(erlang_info_plt: erlang_info_plt, erlang_js_dir: @erlang_js_dir)
+
+      missing_module = :compiler_test_nonexistent_1
+      removed_module = :compiler_test_nonexistent_2
+
+      for {module, digest} <- [
+            {:lists, "edited"},
+            {:maps, CompiledErlang.digest(:maps, @erlang_js_dir)},
+            {:sets, :missing},
+            {missing_module, :missing},
+            {removed_module, "my_digest"}
+          ] do
+        info = CompiledErlang.info(module, @erlang_js_dir)
+        PLT.put(erlang_info_plt, module, %{info | digest: digest})
+      end
+
+      assert list_changed_erlang_modules(call_graph) == [removed_module, :lists, :sets]
+    end
+
+    test "no Erlang modules" do
+      call_graph = CallGraph.start(erlang_info_plt: PLT.start(), erlang_js_dir: @erlang_js_dir)
+
+      assert list_changed_erlang_modules(call_graph) == []
+    end
+  end
+
   describe "list_component_usages/1" do
     test "collects plain and nested usages, in template order" do
       usages =
@@ -10251,6 +10283,14 @@ defmodule Hologram.CompilerTest do
 
     assert list_components(plt) == [Module11, Module3]
     assert count_calls({PLT, :get_all, 1}, fn -> list_components(plt) end) == 0
+  end
+
+  describe "list_erlang_digests/1" do
+    test "gives the digest in each entry" do
+      plt = PLT.start(items: [module_1: %{digest: "my_digest"}, module_2: %{digest: :missing}])
+
+      assert list_erlang_digests(plt) == %{module_1: "my_digest", module_2: :missing}
+    end
   end
 
   describe "list_ir_modules/2" do
@@ -11442,6 +11482,39 @@ defmodule Hologram.CompilerTest do
                )
 
       assert Enum.sort(rebuilt) == Enum.sort(page_modules)
+    end
+  end
+
+  describe "patch_erlang_modules!/2" do
+    @tag :tmp_dir
+    test "puts the modules' new infos and edges into the call graph", %{tmp_dir: tmp_dir} do
+      module = :compiler_test_patch_erlang_modules
+      erlang_info_plt = PLT.start()
+
+      call_graph =
+        CallGraph.start(erlang_info_plt: erlang_info_plt, erlang_js_dir: @erlang_js_dir)
+
+      PLT.put(erlang_info_plt, module, CompiledErlang.info(module, @erlang_js_dir))
+      CallGraph.add_edge(call_graph, {Module1, :my_fun, 0}, {module, :run, 1})
+
+      write_erlang_module(
+        """
+        -module(compiler_test_patch_erlang_modules).
+        -export([run/1]).
+        run(X) -> lists:reverse(X).
+        """,
+        module,
+        tmp_dir
+      )
+
+      assert patch_erlang_modules!(call_graph, [module]) == call_graph
+
+      edges = CallGraph.edges(call_graph)
+      assert {{Module1, :my_fun, 0}, {module, :run, 1}} in edges
+      assert {{module, :run, 1}, {:lists, :reverse, 1}} in edges
+
+      assert PLT.get!(erlang_info_plt, module) == CompiledErlang.info(module, @erlang_js_dir)
+      assert list_changed_erlang_modules(call_graph) == []
     end
   end
 

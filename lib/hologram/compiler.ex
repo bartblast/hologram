@@ -2310,6 +2310,23 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Lists the Erlang modules of the call graph's Erlang info PLT whose digest isn't the one in their
+  entry any more (see `CompiledErlang.digest/2`), sorted: the edited ones, the ones whose BEAM file
+  is gone, and the ones that have one now and had none.
+  """
+  @spec list_changed_erlang_modules(CallGraph.t()) :: [module]
+  def list_changed_erlang_modules(call_graph) do
+    old_digests = list_erlang_digests(call_graph.erlang_info_plt)
+
+    old_digests
+    |> Map.keys()
+    |> CompiledErlang.digests(call_graph.erlang_js_dir)
+    |> Enum.reject(fn {module, digest} -> old_digests[module] == digest end)
+    |> Enum.map(fn {module, _digest} -> module end)
+    |> Enum.sort()
+  end
+
+  @doc """
   Returns every component usage found in the given IR, as `{component_module, props, has_spread?}`
   tuples, in the order they appear in the template.
 
@@ -2339,6 +2356,16 @@ defmodule Hologram.Compiler do
   @spec list_components(PLT.t()) :: list(module)
   def list_components(module_info_plt) do
     list_modules_where(module_info_plt, :component?)
+  end
+
+  @doc """
+  Returns the digest in each entry of the given Erlang info PLT, by module.
+  """
+  @spec list_erlang_digests(PLT.t()) :: %{module => binary | :missing}
+  def list_erlang_digests(erlang_info_plt) do
+    erlang_info_plt
+    |> PLT.get_all()
+    |> Map.new(fn {module, info} -> {module, info.digest} end)
   end
 
   @doc """
@@ -3041,6 +3068,20 @@ defmodule Hologram.Compiler do
     else
       {pages_to_rebuild, kept_pages}
     end
+  end
+
+  @doc """
+  Brings the given Erlang modules of the call graph, the ones `list_changed_erlang_modules/1` found,
+  in line with their BEAM files as they are now (see `CallGraph.patch_erlang_modules/2`).
+  """
+  @spec patch_erlang_modules!(CallGraph.t(), [module]) :: CallGraph.t()
+  def patch_erlang_modules!(call_graph, modules) do
+    infos =
+      modules
+      |> TaskUtils.map_concurrently(&{&1, CompiledErlang.info(&1, call_graph.erlang_js_dir)})
+      |> Map.new()
+
+    CallGraph.patch_erlang_modules(call_graph, infos)
   end
 
   @doc """

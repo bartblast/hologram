@@ -311,6 +311,49 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     end
   end
 
+  describe "digests/2" do
+    @tag :tmp_dir
+    test "gives each module's digest", %{tmp_dir: tmp_dir} do
+      missing_module = :compiled_erlang_test_nonexistent
+
+      assert digests([:lists, missing_module], tmp_dir) == %{
+               :lists => digest(:lists, tmp_dir),
+               missing_module => :missing
+             }
+    end
+
+    test "no modules" do
+      assert digests([], "/nonexistent") == %{}
+    end
+
+    @tag :tmp_dir
+    test "finds a BEAM file added to a cached code path directory", %{tmp_dir: tmp_dir} do
+      module = :compiled_erlang_test_digests_cached
+      path = String.to_charlist(tmp_dir)
+
+      true = :code.add_patha(path, :cache)
+      on_exit(fn -> :code.del_path(path) end)
+
+      # The first lookup lists the directory.
+      assert digests([module], tmp_dir) == %{module => :missing}
+
+      binary =
+        compile_erlang("""
+        -module(#{module}).
+        -export([run/0]).
+        run() -> 1.
+        """)
+
+      tmp_dir
+      |> Path.join("#{module}.beam")
+      |> File.write!(binary)
+
+      assert digest(module, tmp_dir) == :missing
+      assert %{^module => digest} = digests([module], tmp_dir)
+      assert is_binary(digest)
+    end
+  end
+
   describe "hand_ported_functions/2" do
     test "module with ports" do
       result = hand_ported_functions(:lists, @erlang_js_dir)

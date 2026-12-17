@@ -1883,27 +1883,42 @@ defmodule Hologram.Compiler.CallGraph do
   def patch(call_graph, ir_plt, diff) do
     TaskUtils.map_concurrently(diff.removed_modules, &remove_module_vertices(call_graph, &1))
 
-    # One phase at a time, each over every edited module: building one edited module adds edges to the
-    # vertices of another, and removing those vertices after that would lose the edges. The edges from
-    # the edited modules themselves are left to the build, since the old ones can be out of date.
-    edited_modules = MapSet.new(diff.edited_modules)
-
-    kept_edges =
-      diff.edited_modules
-      |> TaskUtils.map_concurrently(&remote_incoming_edges(call_graph, &1))
-      |> Enum.concat()
-      |> Enum.reject(fn {from_vertex, _to_vertex} ->
-        MapSet.member?(edited_modules, vertex_module(from_vertex))
-      end)
-
-    TaskUtils.map_concurrently(diff.edited_modules, &remove_module_vertices(call_graph, &1))
-    TaskUtils.map_concurrently(diff.edited_modules, &build_for_module(call_graph, ir_plt, &1))
-
-    add_edges(call_graph, kept_edges)
+    rebuild_modules(
+      call_graph,
+      diff.edited_modules,
+      &build_for_module(call_graph, ir_plt, &1)
+    )
 
     TaskUtils.map_concurrently(diff.added_modules, &build_for_module(call_graph, ir_plt, &1))
 
     refresh_protocol_dispatch_edges(call_graph, diff.added_modules ++ diff.edited_modules)
+
+    call_graph
+  end
+
+  @doc """
+  Replaces the edges of the changed Erlang modules with those of their new infos, given by module
+  (see `Hologram.Compiler.CompiledErlang.info/2`), and puts the infos into the call graph's Erlang
+  info PLT.
+
+  The edges from other modules to the changed ones are kept, also to a module whose BEAM file is
+  gone: its callers aren't built again, so their edges must be there when the file is back.
+
+  A changed module's edges that aren't built from its info are removed too, so
+  `add_non_discoverable_edges/1` must be called after this.
+  """
+  @spec patch_erlang_modules(t, %{module => CompiledErlang.info()}) :: t
+  def patch_erlang_modules(call_graph, infos) when infos == %{}, do: call_graph
+
+  def patch_erlang_modules(call_graph, infos) do
+    erlang_info_plt = PLT.put(call_graph.erlang_info_plt, Map.to_list(infos))
+
+    # Each task reads its module's info from the PLT: one that captured the infos would copy them all.
+    rebuild_modules(
+      call_graph,
+      Map.keys(infos),
+      &build_erlang_module(call_graph, &1, PLT.get!(erlang_info_plt, &1))
+    )
 
     call_graph
   end
@@ -3394,6 +3409,26 @@ defmodule Hologram.Compiler.CallGraph do
   # Runs the function on the agent's graph inside the agent, so that only its result is copied out.
   defp read_graph(pid, fun) do
     Agent.get(pid, &fun.(&1.graph), :infinity)
+  end
+
+  # One phase at a time, each over every module: building one module adds edges to the vertices of
+  # another, and removing those vertices after that would lose the edges. The edges from the rebuilt
+  # modules themselves are left to the build, since the old ones can be out of date.
+  defp rebuild_modules(call_graph, modules, build_module) do
+    rebuilt_modules = MapSet.new(modules)
+
+    kept_edges =
+      modules
+      |> TaskUtils.map_concurrently(&remote_incoming_edges(call_graph, &1))
+      |> Enum.concat()
+      |> Enum.reject(fn {from_vertex, _to_vertex} ->
+        MapSet.member?(rebuilt_modules, vertex_module(from_vertex))
+      end)
+
+    TaskUtils.map_concurrently(modules, &remove_module_vertices(call_graph, &1))
+    TaskUtils.map_concurrently(modules, build_module)
+
+    add_edges(call_graph, kept_edges)
   end
 
   # When modules that are protocol implementations are added or edited, the protocol

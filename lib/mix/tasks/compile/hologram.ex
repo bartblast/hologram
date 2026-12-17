@@ -59,8 +59,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   `mix` command, say) reuses what this one built, and the running app reads what it derived:
 
     * the call graph dump and the module info dump - the before picture: the graph of what the
-      pages reach and the module infos it was brought in line with, which the next compile diffs
-      the beams against.
+      pages reach, with what it holds of each Erlang module, and the module infos it was brought
+      in line with, which the next compile diffs the beams against.
 
     * the compile state dump - the after picture: what each page, the runtime bundle and the
       chunk bundles were built from, the pages still to build, what the compile derived for the
@@ -465,6 +465,11 @@ defmodule Mix.Tasks.Compile.Hologram do
       # beams alone goes by the diff of the beams.
       ir_diff = put_struct_dependents(module_digests_diff, struct_dependents)
 
+      # The Erlang modules of the graph whose digests changed since it was built: with their BEAM files,
+      # their hand ports or what compiles them (see Hologram.Compiler.CompiledErlang.digest/2). The
+      # module infos hold no Erlang module, so the diff of the beams has none of these.
+      changed_erlang_modules = Compiler.list_changed_erlang_modules(call_graph)
+
       # Before the patch, while the removed and edited modules still have their vertices and their
       # callers: every way a page's bundle depends on a module is a path to that module, so the
       # pages whose bundles can change are the ones these modules reach back to. Added modules get no
@@ -479,7 +484,8 @@ defmodule Mix.Tasks.Compile.Hologram do
           call_graph,
           module_digests_diff.removed_modules ++
             module_digests_diff.edited_modules ++
-            changed_entity_types
+            changed_entity_types ++
+            changed_erlang_modules
         )
 
       # The walk below starts from the pages and reads each page's layout.
@@ -510,17 +516,25 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       call_graph
       |> CallGraph.patch(ir_plt, graph_diff)
+      |> Compiler.patch_erlang_modules!(changed_erlang_modules)
       |> CallGraph.add_non_discoverable_edges()
+
+      # A changed Erlang module counts as edited whatever happened to its BEAM file, since its callers
+      # still call it. Only here: the steps above read IR, which an Erlang module has none of.
+      walk_diff = %{
+        graph_diff
+        | edited_modules: graph_diff.edited_modules ++ changed_erlang_modules
+      }
 
       # Nothing patched and nothing walked: the graph is the one the last finished compile ended with,
       # so what that compile derived from the graph alone still holds.
       graph_unchanged? =
-        graph_diff == %{added_modules: [], edited_modules: [], removed_modules: []}
+        walk_diff == %{added_modules: [], edited_modules: [], removed_modules: []}
 
       # Grows the graph by the modules the patched functions start reaching, their IR included. A
       # compile whose patch touched nothing the graph holds reaches nothing new and does not walk.
       built_modules =
-        if graph_unchanged?, do: [], else: Compiler.build_reach!(call_graph, ir_plt, graph_diff)
+        if graph_unchanged?, do: [], else: Compiler.build_reach!(call_graph, ir_plt, walk_diff)
 
       # What the chunks hold is derived from the graph alone, so a compile that left the graph as it
       # was keeps it. With no chunk state kept (after a change of the bundle inputs, or after a
@@ -741,13 +755,14 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # Derived before the graph is split into runtime and page parts, so that the
       # applications reached from pages are named as well. Kept whenever the runtime's MFAs are:
-      # the walk built nothing then, and no dependency was edited.
+      # the walk built nothing then, and no dependency was edited. A changed Erlang module counts as
+      # a built one: it can belong to a dependency and call into others.
       app_versions =
         build_app_versions(
           cache.app_versions,
           call_graph_for_runtime,
           module_digests_diff,
-          built_modules ++ chunk_built_modules(chunk_reach)
+          built_modules ++ chunk_built_modules(chunk_reach) ++ changed_erlang_modules
         )
 
       call_graph_for_pages = build_pages_graph(call_graph_for_runtime, runtime_mfas)
@@ -990,6 +1005,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       dump_before_picture(before_dump_stamp, call_graph, new_module_info_plt,
         call_graph_dump_path: call_graph_dump_path,
+        changed_erlang_modules: changed_erlang_modules,
         dumps_pending?: dumps_pending?,
         graph_unchanged?: graph_unchanged?,
         infos_changed?: infos_changed?,
@@ -1513,9 +1529,11 @@ defmodule Mix.Tasks.Compile.Hologram do
   # load_before_state/3). While both dumps on disk are the ones this VM wrote or loaded (the module
   # info dump's stamp is the given one), the graph dump describes this graph when the graph is
   # unchanged, and the module info dump these infos when the scan changed no entry; each is written
-  # only when it would say something else. The graph changes only with the infos, so a graph dump is
-  # never written without the module info dump. Another VM's dump written meanwhile (the stamp
-  # moved), or a deleted graph dump, is written over. The first compile in a VM loaded both under
+  # only when it would say something else. The graph changes only with the infos or with an Erlang
+  # module, which the infos hold none of. A changed Erlang module counts as a change of the infos, so
+  # a graph dump is never written without the module info dump, whose stamp tells another VM that the
+  # dumps aren't its own any more. Another VM's dump written meanwhile (the stamp moved), or a
+  # deleted graph dump, is written over. The first compile in a VM loaded both under
   # the compiler lock, so they are its own too; a build dir with no module info dump has none to
   # own, and one with a module info dump but no graph dump loaded neither, so both are written then.
   # So are both while a stopped compile's marker was there when this compile started.
@@ -1527,7 +1545,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       CallGraph.dump(call_graph, opts[:call_graph_dump_path])
     end
 
-    if opts[:infos_changed?] or not own_dumps? do
+    if opts[:infos_changed?] or opts[:changed_erlang_modules] != [] or not own_dumps? do
       Compiler.dump_module_info_plt(module_info_plt, opts[:module_info_plt_dump_path])
     end
   end
@@ -2841,9 +2859,13 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # The JavaScript inputs are the served bundles' own records, so that a file saved while the compile
-  # ran is recorded as the bundle that read it saw it.
+  # ran is recorded as the bundle that read it saw it. So are the Erlang digests the graph's own.
   defp maybe_record_compile_inputs(served_bundles_info, dump_path, opts) do
-    if MapSet.size(Cache.get().pending_pages) == 0 do
+    cache = Cache.get()
+
+    if MapSet.size(cache.pending_pages) == 0 do
+      erlang_digests = Compiler.list_erlang_digests(cache.call_graph.erlang_info_plt)
+
       js_inputs =
         served_bundles_info
         |> Enum.flat_map(& &1.js_inputs)
@@ -2851,6 +2873,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       opts
       |> CompileInputs.build()
+      |> Map.put(:erlang_digests, erlang_digests)
       |> Map.put(:js_inputs, js_inputs)
       |> CompileInputs.dump(dump_path)
     end

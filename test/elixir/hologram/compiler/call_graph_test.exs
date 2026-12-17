@@ -5950,6 +5950,77 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  describe "patch_erlang_modules/2" do
+    setup do
+      [call_graph: start(erlang_info_plt: PLT.start())]
+    end
+
+    test "replaces the edges of the changed modules and keeps their callers' edges", %{
+      call_graph: call_graph
+    } do
+      call_graph
+      |> build_erlang_module(:module_1, erlang_info(%{{:run, 0} => [{:old, :run, 0}]}))
+      |> add_edge({Module1, :my_fun, 0}, {:module_1, :run, 0})
+      |> add_edge({Module1, :my_fun, 0}, {:module_2, :run, 0})
+
+      info = erlang_info(%{{:run, 0} => [{:new, :run, 0}]})
+      assert patch_erlang_modules(call_graph, %{module_1: info}) == call_graph
+
+      sorted_edges =
+        call_graph
+        |> edges()
+        |> Enum.sort()
+
+      assert sorted_edges == [
+               {{Module1, :my_fun, 0}, {:module_1, :run, 0}},
+               {{Module1, :my_fun, 0}, {:module_2, :run, 0}},
+               {{:module_1, :run, 0}, {:new, :run, 0}}
+             ]
+
+      assert PLT.get!(call_graph.erlang_info_plt, :module_1) == info
+    end
+
+    test "replaces the edges between two changed modules", %{call_graph: call_graph} do
+      call_graph
+      |> build_erlang_module(:module_1, erlang_info(%{{:run, 0} => [{:module_2, :old, 0}]}))
+      |> build_erlang_module(:module_2, erlang_info(%{{:run, 0} => [{:module_1, :run, 0}]}))
+
+      patch_erlang_modules(call_graph, %{
+        module_1: erlang_info(%{{:run, 0} => [{:module_2, :run, 0}]}),
+        module_2: erlang_info(%{{:run, 0} => [{:module_1, :run, 0}]})
+      })
+
+      sorted_edges =
+        call_graph
+        |> edges()
+        |> Enum.sort()
+
+      assert sorted_edges == [
+               {{:module_1, :run, 0}, {:module_2, :run, 0}},
+               {{:module_2, :run, 0}, {:module_1, :run, 0}}
+             ]
+    end
+
+    test "keeps the callers' edges to a module that has no compiled function any more", %{
+      call_graph: call_graph
+    } do
+      call_graph
+      |> build_erlang_module(:module_1, erlang_info(%{{:run, 0} => [{:old, :run, 0}]}))
+      |> add_edge({Module1, :my_fun, 0}, {:module_1, :run, 0})
+
+      patch_erlang_modules(call_graph, %{module_1: %{erlang_info(%{}) | digest: :missing}})
+
+      assert edges(call_graph) == [{{Module1, :my_fun, 0}, {:module_1, :run, 0}}]
+    end
+
+    test "no changed modules", %{call_graph: call_graph} do
+      add_edge(call_graph, {Module1, :my_fun, 0}, {:module_1, :run, 0})
+
+      assert patch_erlang_modules(call_graph, %{}) == call_graph
+      assert edges(call_graph) == [{{Module1, :my_fun, 0}, {:module_1, :run, 0}}]
+    end
+  end
+
   describe "protocol_dispatch_dependency_vertices/3" do
     test "retains dispatch helpers of reached protocol functions", %{
       full_call_graph: call_graph

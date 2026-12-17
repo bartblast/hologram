@@ -1,5 +1,6 @@
 defmodule Mix.Tasks.Compile.HologramTest do
   use Hologram.Test.BasicCase, async: false
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
   import Mix.Tasks.Compile.Hologram
 
   alias Hologram.Auth.RoleGrant
@@ -104,6 +105,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   # A function's JavaScript is produced by one call of this, however it is reached.
   @encode_function_mfa {Hologram.Compiler.Encoder, :encode_elixir_function_versions, 6}
+
+  # The tests write its BEAM file to a dir of their own, which is on the code path only while they run.
+  @erlang_module :compile_task_test_erlang_module
 
   @num_pages Enum.count(Reflection.list_pages())
 
@@ -626,6 +630,52 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end)
   end
 
+  # Has the given function call @erlang_module, which has no BEAM file yet, as a compile that met the
+  # call would have left the kept call graph.
+  defp call_missing_erlang_module({caller_module, _function, _arity} = caller) do
+    call_graph = kept_call_graph()
+
+    info = CompiledErlang.info(@erlang_module, call_graph.erlang_js_dir)
+    assert info.digest == :missing
+
+    CallGraph.add_edge(call_graph, caller, {@erlang_module, :run, 1})
+    PLT.put(call_graph.erlang_info_plt, @erlang_module, info)
+
+    # Walks the caller again, so that the function it calls now counts as reached.
+    diff = %{added_modules: [], edited_modules: [caller_module], removed_modules: []}
+    Compiler.build_reach!(call_graph, cache_state().ir_plt, diff)
+  end
+
+  defp erlang_beam_path do
+    Path.join([@test_dir, "erlang_ebin", "#{@erlang_module}.beam"])
+  end
+
+  # What @erlang_module's run/1 calls in the kept call graph.
+  defp erlang_module_callees do
+    for {{@erlang_module, :run, 1}, callee} <- CallGraph.edges(cache_state().call_graph) do
+      callee
+    end
+  end
+
+  # Fakes an edit of the Erlang module since the given call graph was built: its entry gets a digest
+  # the BEAM file does not have.
+  defp fake_erlang_edit(%{erlang_info_plt: erlang_info_plt}, module) do
+    info = PLT.get!(erlang_info_plt, module)
+    PLT.put(erlang_info_plt, module, %{info | digest: "edited"})
+  end
+
+  # Writes the BEAM file of @erlang_module with the given definition of run/1.
+  defp write_erlang_beam(run_function) do
+    binary =
+      compile_erlang("""
+      -module(#{@erlang_module}).
+      -export([run/1]).
+      #{run_function}
+      """)
+
+    File.write!(erlang_beam_path(), binary)
+  end
+
   # How many bundles are built while the given function runs, the pages', the runtime's and the
   # chunks' alike: each one built is moved into the static dir by a private function, whose local
   # calls are counted. The calls of the bundling functions do not tell: the chunks are bundled in
@@ -803,6 +853,17 @@ defmodule Mix.Tasks.Compile.HologramTest do
     receive do
       {:ir_builds, modules} -> modules
     end
+  end
+
+  # The kept call graph with what the compile task puts into it for each compile.
+  defp kept_call_graph do
+    %{call_graph: call_graph, module_info_plt: module_info_plt} = cache_state()
+
+    %{
+      call_graph
+      | erlang_js_dir: Path.join(@lib_js_dir, "erlang"),
+        module_info_plt: module_info_plt
+    }
   end
 
   # The data model bundle files in the static dir, sorted.
@@ -2795,7 +2856,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       |> Cache.put_data_layer()
 
       Cache.put_chunks(%{chunks | held_types: MapSet.new()})
-      run(opts)
+
+      # The app versions are listed again too, since what that walk built can name an application.
+      assert count_calls({Compiler, :build_app_versions, 1}, fn -> run(opts) end) == 1
 
       assert cache_state().chunks.mfas_by_signature == chunks.mfas_by_signature
     end
@@ -6610,8 +6673,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "a run with no changes copies no module info", %{opts: opts} do
       run(opts)
 
-      # The chunk registry PLT and the page digest PLT are copied, each for its dump.
-      assert count_calls({PLT, :get_all, 1}, fn -> run(opts) end) == 2
+      # The chunk registry PLT and the page digest PLT are copied, each for its dump, and the Erlang
+      # info PLT twice, to compare its digests and to record them.
+      assert count_calls({PLT, :get_all, 1}, fn -> run(opts) end) == 4
     end
 
     test "a run with no changes reads no key of the encode PLT", %{opts: opts} do
@@ -6982,6 +7046,201 @@ defmodule Mix.Tasks.Compile.HologramTest do
       end
 
       assert cache_state().editable_modules == nil
+    end
+  end
+
+  describe "Erlang modules changed between compiles" do
+    setup %{opts: opts} do
+      on_exit(&Cache.reset/0)
+      run(opts)
+
+      erlang_dir = Path.join(@test_dir, "erlang_ebin")
+      clean_dir(erlang_dir)
+
+      path = String.to_charlist(erlang_dir)
+      true = :code.add_patha(path)
+      on_exit(fn -> :code.del_path(path) end)
+
+      :ok
+    end
+
+    test "rebuilds the pages reaching an added, edited, removed and returned module", %{
+      opts: opts
+    } do
+      vertex = {@erlang_module, :run, 1}
+      call_missing_erlang_module({Module1, :template, 0})
+      num_pages = count_pages_reaching(Module1)
+
+      assert num_pages < @num_pages
+
+      write_erlang_beam("run(X) -> lists:reverse(X).")
+      assert count_built_bundles(fn -> run(opts) end) == num_pages
+      assert erlang_module_callees() == [{:lists, :reverse, 1}]
+      assert count_pages_reaching(@erlang_module) == num_pages
+
+      write_erlang_beam("run(X) -> erlang:hd(X).")
+      assert count_built_bundles(fn -> run(opts) end) == num_pages
+      assert erlang_module_callees() == [{:erlang, :hd, 1}]
+
+      File.rm!(erlang_beam_path())
+      assert count_built_bundles(fn -> run(opts) end) == num_pages
+      assert erlang_module_callees() == []
+      assert CallGraph.has_edge?(cache_state().call_graph, {Module1, :template, 0}, vertex)
+
+      write_erlang_beam("run(X) -> lists:reverse(X).")
+      assert count_built_bundles(fn -> run(opts) end) == num_pages
+      assert erlang_module_callees() == [{:lists, :reverse, 1}]
+      assert CallGraph.has_edge?(cache_state().call_graph, {Module1, :template, 0}, vertex)
+    end
+
+    test "builds the Elixir module an edited module starts calling", %{opts: opts} do
+      call_missing_erlang_module({Module1, :template, 0})
+      refute @unreached_module in CallGraph.modules(cache_state().call_graph)
+
+      write_erlang_beam("run(_X) -> '#{@unreached_module}':my_fun_1().")
+      run(opts)
+
+      %{call_graph: call_graph, ir_plt: ir_plt} = cache_state()
+
+      assert erlang_module_callees() == [{@unreached_module, :my_fun_1, 0}]
+      assert @unreached_module in CallGraph.modules(call_graph)
+      assert PLT.member?(ir_plt, @unreached_module)
+    end
+
+    test "a run after one that saw the edit builds nothing and does not walk the graph", %{
+      opts: opts
+    } do
+      call_missing_erlang_module({Module1, :template, 0})
+      write_erlang_beam("run(X) -> lists:reverse(X).")
+      run(opts)
+
+      mfa = {CallGraph, :build_reach, 3}
+
+      assert count_calls(mfa, fn ->
+               assert count_built_bundles(fn ->
+                        assert count_dumps(fn -> run(opts) end) == [0, 0]
+                      end) == 0
+             end) == 0
+    end
+
+    test "rebundles the runtime when it carries the module", %{opts: opts} do
+      runtime_mfas = cache_state().runtime.mfas
+      assert Enum.any?(runtime_mfas, &match?({:lists, _function, _arity}, &1))
+
+      fake_erlang_edit(cache_state().call_graph, :lists)
+
+      assert count_calls({Compiler, :create_runtime_entry_file, 6}, fn -> run(opts) end) == 1
+
+      # The edges that aren't built from the module's info are put back too.
+      assert cache_state().runtime.mfas == runtime_mfas
+      test_runtime_bundle(opts)
+    end
+
+    test "lists what an edited module calls among the runtime's functions", %{opts: opts} do
+      call_missing_erlang_module({Collectable.List, :into, 1})
+
+      write_erlang_beam("run(X) -> helper(X).\nhelper(X) -> {X, node()}.")
+      run(opts)
+      assert {@erlang_module, :helper, 1} in cache_state().runtime.mfas
+
+      write_erlang_beam("run(X) -> {X}.")
+      run(opts)
+      assert {@erlang_module, :run, 1} in cache_state().runtime.mfas
+      refute {@erlang_module, :helper, 1} in cache_state().runtime.mfas
+    end
+
+    test "rebundles only the chunks that carry the module", %{opts: opts} do
+      call_missing_erlang_module({@chunk_only_impl, :to_string, 1})
+      write_erlang_beam("run(X) -> lists:reverse(X).")
+      run(opts)
+
+      chunks = cache_state().chunks
+      carrying = signatures_carrying(chunks, @erlang_module)
+
+      assert carrying != []
+      assert length(carrying) < map_size(chunks.bundle_infos)
+
+      write_erlang_beam("run(X) -> {lists:reverse(X)}.")
+      assert count_built_bundles(fn -> run(opts) end) == length(carrying)
+    end
+
+    test "names the application an edited module starts calling", %{opts: opts} do
+      call_missing_erlang_module({Module1, :template, 0})
+      run(opts)
+      refute Keyword.has_key?(cache_state().app_versions, :tools)
+
+      :ok = Application.ensure_loaded(:tools)
+      write_erlang_beam("run(X) -> cover:compile(X).")
+      run(opts)
+
+      assert Keyword.has_key?(cache_state().app_versions, :tools)
+    end
+
+    test "lists the app versions again when an edit adds no module to the graph", %{opts: opts} do
+      fake_erlang_edit(cache_state().call_graph, :lists)
+
+      assert count_calls({Compiler, :build_app_versions, 1}, fn -> run(opts) end) == 1
+    end
+
+    test "brings the graph in line with Elixir and Erlang modules edited together", %{opts: opts} do
+      call_missing_erlang_module({Module1, :template, 0})
+      write_erlang_beam("run(X) -> {lists:reverse(X), '#{Module2}':template()}.")
+      run(opts)
+
+      call_graph = cache_state().call_graph
+      graph = CallGraph.get_graph(call_graph)
+
+      fake_edit(Module2)
+      fake_erlang_edit(call_graph, @erlang_module)
+      fake_erlang_edit(call_graph, :lists)
+      run(opts)
+
+      %{call_graph: new_call_graph, module_infos: module_infos} = cache_state()
+
+      assert CallGraph.get_graph(new_call_graph) == graph
+      assert module_infos[Module2].digest != "edited"
+      assert PLT.get!(new_call_graph.erlang_info_plt, @erlang_module).digest != "edited"
+      assert PLT.get!(new_call_graph.erlang_info_plt, :lists).digest != "edited"
+    end
+
+    test "a run after one that failed past the patch of the graph sees the edit", %{opts: opts} do
+      call_missing_erlang_module({Module1, :template, 0})
+      num_pages = count_pages_reaching(Module1)
+      write_erlang_beam("run(X) -> lists:reverse(X).")
+      run(opts)
+
+      write_erlang_beam("run(X) -> erlang:hd(X).")
+
+      # What a compile that fails there leaves in the cache: the patched graph and no module infos.
+      Compiler.patch_erlang_modules!(kept_call_graph(), [@erlang_module])
+      Cache.clear_module_infos()
+
+      assert count_built_bundles(fn -> run(opts) end) == num_pages
+      assert erlang_module_callees() == [{:erlang, :hd, 1}]
+    end
+
+    # The module info dump's stamp is what tells another VM that the dumps moved.
+    test "writes the call graph and the module infos", %{opts: opts} do
+      fake_erlang_edit(cache_state().call_graph, :lists)
+
+      assert count_dumps(fn -> run(opts) end) == [1, 1]
+    end
+
+    test "a new VM sees an edit made since the last compile", %{opts: opts} do
+      call_missing_erlang_module({Module1, :template, 0})
+      num_pages = count_pages_reaching(Module1)
+
+      write_erlang_beam("run(X) -> lists:reverse(X).")
+      run(opts)
+
+      Cache.reset()
+      write_erlang_beam("run(X) -> erlang:hd(X).")
+
+      assert count_built_bundles(fn -> assert run(opts) == :ok end) == num_pages
+      assert erlang_module_callees() == [{:erlang, :hd, 1}]
+
+      Cache.reset()
+      assert run(opts) == :noop
     end
   end
 
