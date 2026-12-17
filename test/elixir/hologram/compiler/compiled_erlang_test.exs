@@ -1,0 +1,493 @@
+defmodule Hologram.Compiler.CompiledErlangTest do
+  use Hologram.Test.BasicCase, async: true
+  import Hologram.Compiler.CompiledErlang
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
+
+  alias Hologram.Compiler
+  alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.CompiledErlang
+  alias Hologram.Framework
+  alias Hologram.NativeRecord
+  alias Hologram.Reflection
+
+  @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
+
+  @table_functions [
+    case_table: 1,
+    compose_pair: 2,
+    is_control: 1,
+    is_ext_pict: 1,
+    is_extend: 1,
+    is_indic_consonant: 1,
+    is_spacing_mark: 1,
+    is_wide_cp: 1,
+    lookup_category: 1,
+    subcat_letter: 1,
+    unicode_table: 1
+  ]
+
+  # Writes the module's BEAM file to the dir and puts the dir on the code path. Each test uses a
+  # module name of its own, since the code path is shared by the whole VM.
+  defp write_beam(source, module, dir) do
+    dir
+    |> Path.join("#{module}.beam")
+    |> File.write!(compile_erlang(source))
+
+    path = String.to_charlist(dir)
+    true = :code.add_patha(path)
+    on_exit(fn -> :code.del_path(path) end)
+  end
+
+  defp write_port(content, module, dir) do
+    js_dir = Path.join(dir, "js")
+    File.mkdir_p!(js_dir)
+
+    js_dir
+    |> Path.join("#{module}.mjs")
+    |> File.write!(content)
+  end
+
+  describe "beam_path/1" do
+    test "module loaded from a file" do
+      path = beam_path(:lists)
+
+      loaded_path =
+        :lists
+        |> :code.which()
+        |> Path.expand()
+
+      assert is_list(path)
+      assert Path.basename(path) == "lists.beam"
+      assert to_string(path) == loaded_path
+    end
+
+    test "preloaded module" do
+      assert :code.which(:erlang) == :preloaded
+
+      path = beam_path(:erlang)
+
+      assert Path.basename(path) == "erlang.beam"
+      assert File.regular?(path)
+    end
+
+    test "missing module" do
+      assert beam_path(:compiled_erlang_test_nonexistent) == nil
+    end
+
+    @tag :tmp_dir
+    test "relative code path directory", %{tmp_dir: tmp_dir} do
+      module = :compiled_erlang_test_relative
+      relative_dir = Path.relative_to_cwd(tmp_dir)
+
+      write_beam(
+        """
+        -module(compiled_erlang_test_relative).
+        -export([run/0]).
+        run() -> ok.
+        """,
+        module,
+        relative_dir
+      )
+
+      on_exit(fn ->
+        :code.delete(module)
+        :code.purge(module)
+      end)
+
+      beam_file = Path.join(tmp_dir, "#{module}.beam")
+
+      assert Path.type(relative_dir) == :relative
+      assert beam_path(module) == String.to_charlist(beam_file)
+
+      {:module, ^module} = :code.load_file(module)
+
+      assert beam_path(module) == String.to_charlist(beam_file)
+    end
+
+    @tag :tmp_dir
+    test "cover-compiled module", %{tmp_dir: tmp_dir} do
+      module = :compiled_erlang_test_cover
+
+      source = """
+      -module(compiled_erlang_test_cover).
+      -export([run/0]).
+      run() -> ok.
+      """
+
+      write_beam(source, module, tmp_dir)
+
+      # Loads the module the way :cover does, without starting it for the whole VM.
+      {:module, ^module} = :code.load_binary(module, :cover_compiled, compile_erlang(source))
+
+      on_exit(fn ->
+        :code.delete(module)
+        :code.purge(module)
+      end)
+
+      beam_file = Path.join(tmp_dir, "#{module}.beam")
+
+      assert :code.which(module) == :cover_compiled
+      assert beam_path(module) == String.to_charlist(beam_file)
+    end
+
+    @tag :tmp_dir
+    test "loaded module whose file is gone", %{tmp_dir: tmp_dir} do
+      module = :compiled_erlang_test_gone
+
+      write_beam(
+        """
+        -module(compiled_erlang_test_gone).
+        -export([run/0]).
+        run() -> ok.
+        """,
+        module,
+        tmp_dir
+      )
+
+      {:module, ^module} = :code.load_file(module)
+
+      on_exit(fn ->
+        :code.delete(module)
+        :code.purge(module)
+      end)
+
+      beam_file = Path.join(tmp_dir, "#{module}.beam")
+      assert beam_path(module) == String.to_charlist(beam_file)
+
+      File.rm!(beam_file)
+
+      assert is_list(:code.which(module))
+      assert beam_path(module) == nil
+    end
+  end
+
+  describe "compiled?/2" do
+    test "compiled function" do
+      assert compiled?(info(:queue, @erlang_js_dir), {:in, 2})
+    end
+
+    test "skipped function" do
+      refute compiled?(info(:lists, @erlang_js_dir), {:reverse, 1})
+    end
+
+    test "function the module doesn't define" do
+      refute compiled?(info(:queue, @erlang_js_dir), {:nonexistent, 0})
+    end
+
+    test "function of a missing module" do
+      refute compiled?(info(:compiled_erlang_test_nonexistent, @erlang_js_dir), {:run, 0})
+    end
+  end
+
+  # A new module of the bytecode compiler has to join the list.
+  test "compiler_modules/0" do
+    {:ok, modules} = :application.get_key(:hologram, :modules)
+
+    bytecode_modules =
+      Enum.filter(modules, fn module ->
+        module == Bytecode or String.starts_with?(inspect(module), "Hologram.Compiler.Bytecode.")
+      end)
+
+    assert Enum.sort(compiler_modules()) ==
+             Enum.sort([CompiledErlang, NativeRecord | bytecode_modules])
+  end
+
+  describe "digest/2" do
+    setup %{tmp_dir: tmp_dir} = context do
+      # Test-only: one module name per test.
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      module = :"compiled_erlang_test_digest_#{context.line}"
+
+      write_beam(
+        """
+        -module(#{module}).
+        -export([run/0]).
+        run() -> 1.
+        """,
+        module,
+        tmp_dir
+      )
+
+      [js_dir: Path.join(tmp_dir, "js"), module: module]
+    end
+
+    @tag :tmp_dir
+    test "stays the same when nothing changes", %{js_dir: js_dir, module: module} do
+      digest = digest(module, js_dir)
+
+      assert is_binary(digest)
+      assert digest(module, js_dir) == digest
+    end
+
+    @tag :tmp_dir
+    test "changes with the BEAM file", %{js_dir: js_dir, module: module, tmp_dir: tmp_dir} do
+      digest = digest(module, js_dir)
+
+      binary =
+        compile_erlang("""
+        -module(#{module}).
+        -export([run/0]).
+        run() -> 2.
+        """)
+
+      tmp_dir
+      |> Path.join("#{module}.beam")
+      |> File.write!(binary)
+
+      assert digest(module, js_dir) != digest
+    end
+
+    @tag :tmp_dir
+    test "changes with the ported functions, not with the rest of the port file", %{
+      js_dir: js_dir,
+      module: module,
+      tmp_dir: tmp_dir
+    } do
+      no_port_digest = digest(module, js_dir)
+
+      write_port("// Start run/0\n// End run/0\n", module, tmp_dir)
+      port_digest = digest(module, js_dir)
+
+      write_port("// Start run/0\n// changed\n// End run/0\n", module, tmp_dir)
+      changed_port_digest = digest(module, js_dir)
+
+      assert port_digest != no_port_digest
+      assert changed_port_digest == port_digest
+    end
+
+    @tag :tmp_dir
+    test "changes with the path of the BEAM file", %{
+      js_dir: js_dir,
+      module: module,
+      tmp_dir: tmp_dir
+    } do
+      digest = digest(module, js_dir)
+
+      other_dir = Path.join(tmp_dir, "other")
+      File.mkdir_p!(other_dir)
+
+      other_path = String.to_charlist(other_dir)
+      true = :code.add_patha(other_path)
+      on_exit(fn -> :code.del_path(other_path) end)
+
+      tmp_dir
+      |> Path.join("#{module}.beam")
+      |> File.rename!(Path.join(other_dir, "#{module}.beam"))
+
+      other_digest = digest(module, js_dir)
+
+      assert is_binary(other_digest)
+      assert other_digest != digest
+    end
+
+    @tag :tmp_dir
+    test "covers the code of the compiler's modules and the OTP version", %{
+      js_dir: js_dir,
+      module: module
+    } do
+      path = beam_path(module)
+
+      beam_digest =
+        path
+        |> File.read!()
+        |> :erlang.md5()
+
+      compiler_digests = Enum.map(compiler_modules(), & &1.module_info(:md5))
+      otp_version = {System.otp_release(), :erlang.system_info(:version)}
+
+      expected =
+        {path, beam_digest, [], compiler_digests, otp_version}
+        |> :erlang.term_to_binary(minor_version: 2)
+        |> :erlang.md5()
+
+      assert digest(module, js_dir) == expected
+    end
+
+    @tag :tmp_dir
+    test "missing module", %{js_dir: js_dir} do
+      assert digest(:compiled_erlang_test_nonexistent, js_dir) == :missing
+    end
+  end
+
+  describe "hand_ported_functions/2" do
+    test "module with ports" do
+      result = hand_ported_functions(:lists, @erlang_js_dir)
+
+      assert MapSet.member?(result, {:reverse, 1})
+      assert MapSet.member?(result, {:map, 2})
+      refute MapSet.member?(result, {:nonexistent, 1})
+    end
+
+    test "module without a port file" do
+      assert hand_ported_functions(:queue, @erlang_js_dir) == MapSet.new()
+    end
+
+    @tag :tmp_dir
+    test "port file that can't be read", %{tmp_dir: tmp_dir} do
+      tmp_dir
+      |> Path.join("my_module.mjs")
+      |> File.mkdir_p!()
+
+      assert_raise File.Error, fn -> hand_ported_functions(:my_module, tmp_dir) end
+    end
+
+    @tag :tmp_dir
+    test "async versions and operators", %{tmp_dir: tmp_dir} do
+      content = """
+      const Erlang = {
+        // Start map/2
+        "map/2": (fun, list) => list,
+        // End map/2
+        // Deps: []
+
+        // Start async map/2
+        "map@async/2": async (fun, list) => list,
+        // End async map/2
+
+        // Start async only_async/1
+        "only_async@async/1": async (list) => list,
+        // End async only_async/1
+
+        // Start /=/2
+        "/=/2": (left, right) => left,
+        // End /=/2
+        // Deps: []
+      };
+      """
+
+      write_port(content, :my_module, tmp_dir)
+
+      js_dir = Path.join(tmp_dir, "js")
+
+      assert hand_ported_functions(:my_module, js_dir) ==
+               MapSet.new(map: 2, "/=": 2)
+    end
+
+    # A marked function without code the renderer can extract would be neither compiled nor ported.
+    test "every marked function has a port" do
+      mfas = Framework.list_ported_erlang_funs(@erlang_js_dir)
+
+      without_port =
+        Enum.filter(mfas, fn {module, function, arity} ->
+          Compiler.get_erlang_function_js(module, function, arity, @erlang_js_dir) == nil
+        end)
+
+      assert mfas != []
+      assert without_port == []
+    end
+  end
+
+  describe "info/2" do
+    @tag :tmp_dir
+    test "splits the functions into compiled ones with their calls and skipped ones", %{
+      tmp_dir: tmp_dir
+    } do
+      module = :compiled_erlang_test_info
+
+      write_beam(
+        """
+        -module(compiled_erlang_test_info).
+        -export([run/1, ported/1, wait/0]).
+        run(X) -> local(ported(X)).
+        local(X) -> queue:in(X, queue:new()).
+        ported(X) -> {X}.
+        wait() -> receive X -> X end.
+        """,
+        module,
+        tmp_dir
+      )
+
+      write_port("// Start ported/1\n// End ported/1\n", module, tmp_dir)
+      js_dir = Path.join(tmp_dir, "js")
+
+      info = info(module, js_dir)
+
+      beam_file = Path.join(tmp_dir, "#{module}.beam")
+
+      assert info.beam_path == String.to_charlist(beam_file)
+      assert info.digest == digest(module, js_dir)
+      assert info.skipped == MapSet.new(ported: 1, wait: 0)
+
+      assert MapSet.new(info.compiled, fn {function, _calls} -> function end) ==
+               MapSet.new(local: 1, module_info: 0, module_info: 1, run: 1)
+
+      assert info.compiled[{:run, 1}] == MapSet.new(local: {:local, 1}, local: {:ported, 1})
+      assert info.compiled[{:local, 1}] == MapSet.new([{:queue, :in, 2}, {:queue, :new, 0}])
+    end
+
+    test "C functions are skipped, the others of their module are compiled" do
+      info = info(:erlang, @erlang_js_dir)
+      hand_ported = hand_ported_functions(:erlang, @erlang_js_dir)
+
+      # Not ported, so only the C check can skip it.
+      refute MapSet.member?(hand_ported, {:halt, 2})
+      assert MapSet.member?(info.skipped, {:halt, 2})
+      refute compiled?(info, {:halt, 2})
+
+      assert compiled?(info, {:halt, 0})
+    end
+
+    test "only the table lookups and the ported functions of :unicode_util are skipped" do
+      info = info(:unicode_util, @erlang_js_dir)
+      hand_ported = hand_ported_functions(:unicode_util, @erlang_js_dir)
+
+      defined_functions =
+        info.compiled
+        |> Map.keys()
+        |> MapSet.new()
+        |> MapSet.union(info.skipped)
+
+      expected =
+        @table_functions
+        |> MapSet.new()
+        |> MapSet.union(hand_ported)
+        |> MapSet.intersection(defined_functions)
+
+      undefined_table_functions =
+        Enum.reject(@table_functions, &MapSet.member?(defined_functions, &1))
+
+      # is_spacing_mark/1 is new in OTP 29.2.
+      assert undefined_table_functions in [[], [is_spacing_mark: 1]]
+      assert info.skipped == expected
+      assert MapSet.member?(info.skipped, {:lookup_category, 1})
+      assert compiled?(info, {:gc_h_lv_lvt, 3})
+    end
+
+    @tag :tmp_dir
+    test "a function named like a table lookup is compiled in another module", %{
+      tmp_dir: tmp_dir
+    } do
+      module = :compiled_erlang_test_table
+
+      write_beam(
+        """
+        -module(compiled_erlang_test_table).
+        -export([case_table/1]).
+        case_table(X) -> X.
+        """,
+        module,
+        tmp_dir
+      )
+
+      info = info(module, @erlang_js_dir)
+
+      assert compiled?(info, {:case_table, 1})
+    end
+
+    test "functions the compiler can't compile yet are skipped" do
+      info = info(:gen_server, @erlang_js_dir)
+
+      assert MapSet.member?(info.skipped, {:loop, 5})
+      assert compiled?(info, {:call, 2})
+    end
+
+    test "missing module" do
+      assert info(:compiled_erlang_test_nonexistent, @erlang_js_dir) == %{
+               beam_path: nil,
+               compiled: %{},
+               digest: :missing,
+               skipped: MapSet.new()
+             }
+    end
+  end
+end
