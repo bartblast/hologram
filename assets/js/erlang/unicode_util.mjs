@@ -10,588 +10,6 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Unicode_Util = {
-  // Start _cpl/2
-  "_cpl/2": (list, restList) => {
-    const isCP = Erlang_Unicode_Util["_is_cp/1"];
-
-    // [C] when is_integer(C)
-    if (isCP(list)) {
-      return Type.improperList([
-        list,
-        Erlang_Unicode_Util["_cpl_1_cont/1"](restList),
-      ]);
-    }
-
-    if (Type.isList(list) && !Type.isEmptyList(list)) {
-      const items = Type.listToArray(list);
-
-      // Inline optimized index-based logic to avoid O(n²) slicing behavior
-      const result = [];
-      let idx = 0;
-
-      // Fast path: collect consecutive codepoints iteratively
-      while (idx < items.length && isCP(items[idx])) {
-        result.push(items[idx]);
-        idx++;
-      }
-
-      // If we collected all remaining elements as codepoints
-      if (idx >= items.length) {
-        if (result.length === 0) {
-          // When we've exhausted the nested list, check if restList starts with a binary
-          if (
-            !Type.isEmptyList(restList) &&
-            Type.isBinary(Type.listHead(restList))
-          ) {
-            return restList;
-          }
-
-          return Erlang_Unicode_Util["cp/1"](restList);
-        }
-
-        // Merge collected codepoints with restList
-        if (
-          !Type.isEmptyList(restList) &&
-          Type.isBinary(Type.listHead(restList))
-        ) {
-          if (Type.listLength(restList) === 1) {
-            return Type.improperList([...result, Type.listHead(restList)]);
-          }
-
-          return Type.list([...result, ...Type.listToArray(restList)]);
-        }
-
-        const restListResult = Erlang_Unicode_Util["cp/1"](restList);
-
-        if (Type.isProperList(restListResult)) {
-          return Type.list([...result, ...Type.listToArray(restListResult)]);
-        }
-
-        return Type.improperList([...result, restListResult]);
-      }
-
-      // If we collected some codepoints but hit a non-codepoint element
-      const firstElement = items[idx];
-
-      if (idx === items.length - 1) {
-        const contResult = Erlang_Unicode_Util["_cpl_cont/2"](
-          firstElement,
-          restList,
-        );
-
-        if (result.length === 0) {
-          return contResult;
-        }
-
-        if (Type.isProperList(contResult)) {
-          return Type.list([...result, ...Type.listToArray(contResult)]);
-        }
-
-        return Type.improperList([...result, contResult]);
-      }
-
-      const newRestList = Type.isEmptyList(restList)
-        ? Type.list([Type.list(items.slice(idx + 1))])
-        : Type.list([
-            Type.list(items.slice(idx + 1)),
-            ...Type.listToArray(restList),
-          ]);
-
-      const contResult = Erlang_Unicode_Util["_cpl_cont/2"](
-        firstElement,
-        newRestList,
-      );
-
-      if (result.length === 0) {
-        return contResult;
-      }
-
-      if (Type.isProperList(contResult)) {
-        return Type.list([...result, ...Type.listToArray(contResult)]);
-      }
-
-      return Type.improperList([...result, contResult]);
-    }
-
-    // []
-    if (Type.isEmptyList(list)) {
-      // When we've exhausted the nested list, check if there's more to process
-      // If restList starts with a binary, don't extract from it - just return restList
-      // Otherwise, continue processing (e.g., for nested empty lists)
-      if (
-        !Type.isEmptyList(restList) &&
-        Type.isBinary(Type.listHead(restList))
-      ) {
-        // If next element in restList is binary, return it as-is (don't extract from it)
-        return restList;
-      }
-
-      // Continue processing restList for non-binary elements or nested structures
-      return Erlang_Unicode_Util["cp/1"](restList);
-    }
-
-    // Binary handling: <<C/utf8, T/binary>>
-    if (Type.isBinary(list)) {
-      const text = Bitstring.toText(list);
-
-      // Invalid UTF-8
-      if (text === false) {
-        const errorPayload = Erlang_Unicode_Util["_merge_lcr/2"](
-          list,
-          restList,
-        );
-        return Type.tuple([Type.atom("error"), errorPayload]);
-      }
-
-      if (text.length === 0) {
-        return Erlang_Unicode_Util["cp/1"](restList);
-      }
-
-      const codepoint = text.codePointAt(0);
-      const charLength = codepoint > 0xffff ? 2 : 1;
-      const restText = text.slice(charLength);
-      const restBinary = Bitstring.fromText(restText);
-
-      // If restList is improper with single element (the tail), create improper result
-      if (Type.isImproperList(restList) && Type.listLength(restList) === 1) {
-        return Type.improperList([
-          Type.integer(codepoint),
-          restBinary,
-          Type.listHead(restList),
-        ]);
-      }
-
-      return Type.list([
-        Type.integer(codepoint),
-        restBinary,
-        ...Type.listToArray(restList),
-      ]);
-    }
-
-    // Non-byte-aligned bitstring
-    if (Type.isBitstring(list)) {
-      Interpreter.raiseFunctionClauseError("unicode_util", "cpl", 2, [
-        list,
-        restList,
-      ]);
-    }
-
-    // Should not reach here
-    Interpreter.raiseFunctionClauseError("unicode_util", "cpl", 2, [
-      list,
-      restList,
-    ]);
-  },
-  // End _cpl/2
-  // Deps: [:unicode_util._cpl_1_cont/1, :unicode_util._cpl_cont/2, :unicode_util._is_cp/1, :unicode_util._merge_lcr/2, :unicode_util.cp/1]
-
-  // Start _cpl_1_cont/1
-  "_cpl_1_cont/1": (restList) => {
-    const isCP = Erlang_Unicode_Util["_is_cp/1"];
-
-    if (!Type.isList(restList)) {
-      return restList;
-    }
-
-    if (Type.isEmptyList(restList)) {
-      return restList;
-    }
-
-    const firstElement = Type.listHead(restList);
-    const tail = Type.list(Type.listToArray(restList).slice(1));
-
-    // [C|T] when is_integer(C)
-    if (isCP(firstElement)) {
-      return Type.improperList([
-        firstElement,
-        Erlang_Unicode_Util["_cpl_1_cont2/1"](tail),
-      ]);
-    }
-
-    // [L|T]
-    return Erlang_Unicode_Util["_cpl_cont/2"](firstElement, tail);
-  },
-  // End _cpl_1_cont/1
-  // Deps: [:unicode_util._cpl_1_cont2/1, :unicode_util._cpl_cont/2, :unicode_util._is_cp/1]
-
-  // Start _cpl_1_cont2/1
-  "_cpl_1_cont2/1": (restList) => {
-    const isCP = Erlang_Unicode_Util["_is_cp/1"];
-
-    if (!Type.isList(restList)) {
-      return restList;
-    }
-
-    if (Type.isEmptyList(restList)) {
-      return restList;
-    }
-
-    const firstElement = Type.listHead(restList);
-    const tail = Type.list(Type.listToArray(restList).slice(1));
-
-    // [C|T] when is_integer(C)
-    if (isCP(firstElement)) {
-      return Type.improperList([
-        firstElement,
-        Erlang_Unicode_Util["_cpl_1_cont3/1"](tail),
-      ]);
-    }
-
-    // [L]
-    if (Type.listLength(restList) === 1) {
-      return Erlang_Unicode_Util["_cpl_1_cont2/1"](firstElement);
-    }
-
-    // [L|T]
-    return Erlang_Unicode_Util["_cpl_cont2/2"](firstElement, tail);
-  },
-  // End _cpl_1_cont2/1
-  // Deps: [:unicode_util._cpl_1_cont3/1, :unicode_util._cpl_cont2/2, :unicode_util._is_cp/1]
-
-  // Start _cpl_1_cont3/1
-  "_cpl_1_cont3/1": (restList) => {
-    const isCP = Erlang_Unicode_Util["_is_cp/1"];
-
-    if (!Type.isList(restList)) {
-      return restList;
-    }
-
-    if (Type.isEmptyList(restList)) {
-      return restList;
-    }
-
-    const firstElement = Type.listHead(restList);
-
-    // [C|_]=T when is_integer(C)
-    if (isCP(firstElement)) {
-      return restList;
-    }
-
-    // [L]
-    if (Type.listLength(restList) === 1) {
-      return Erlang_Unicode_Util["_cpl_1_cont3/1"](firstElement);
-    }
-
-    // [L|T]
-    const tail = Type.list(Type.listToArray(restList).slice(1));
-
-    return Erlang_Unicode_Util["_cpl_cont3/2"](firstElement, tail);
-  },
-  // End _cpl_1_cont3/1
-  // Deps: [:unicode_util._cpl_cont3/2, :unicode_util._is_cp/1]
-
-  // Start _cpl_cont/2
-  "_cpl_cont/2": (list, restList) => {
-    if (Type.isList(list) && !Type.isEmptyList(list)) {
-      const items = Type.listToArray(list);
-
-      // Inline optimized index-based logic to avoid O(n²) slicing behavior
-      const isCP = Erlang_Unicode_Util["_is_cp/1"];
-      const result = [];
-      let idx = 0;
-
-      // Fast path: collect consecutive codepoints iteratively
-      while (idx < items.length && isCP(items[idx])) {
-        result.push(items[idx]);
-        idx++;
-      }
-
-      // If we collected all remaining elements as codepoints
-      if (idx >= items.length) {
-        if (result.length === 0) {
-          if (
-            !Type.isEmptyList(restList) &&
-            Type.isBinary(Type.listHead(restList))
-          ) {
-            return restList;
-          }
-
-          return Erlang_Unicode_Util["cp/1"](restList);
-        }
-
-        if (
-          !Type.isEmptyList(restList) &&
-          Type.isBinary(Type.listHead(restList))
-        ) {
-          if (Type.listLength(restList) === 1) {
-            return Type.improperList([...result, Type.listHead(restList)]);
-          }
-
-          return Type.list([...result, ...Type.listToArray(restList)]);
-        }
-
-        const restListResult = Erlang_Unicode_Util["cp/1"](restList);
-
-        if (Type.isProperList(restListResult)) {
-          return Type.list([...result, ...Type.listToArray(restListResult)]);
-        }
-
-        return Type.improperList([...result, restListResult]);
-      }
-
-      const firstElement = items[idx];
-
-      if (idx === items.length - 1) {
-        const cplResult = Erlang_Unicode_Util["_cpl/2"](firstElement, restList);
-
-        if (result.length === 0) {
-          return cplResult;
-        }
-
-        if (Type.isProperList(cplResult)) {
-          return Type.list([...result, ...Type.listToArray(cplResult)]);
-        }
-
-        return Type.improperList([...result, cplResult]);
-      }
-
-      const newRestList = Type.isEmptyList(restList)
-        ? Type.list([Type.list(items.slice(idx + 1))])
-        : Type.list([
-            Type.list(items.slice(idx + 1)),
-            ...Type.listToArray(restList),
-          ]);
-
-      const cplResult = Erlang_Unicode_Util["_cpl/2"](
-        firstElement,
-        newRestList,
-      );
-
-      if (result.length === 0) {
-        return cplResult;
-      }
-
-      if (Type.isProperList(cplResult)) {
-        return Type.list([...result, ...Type.listToArray(cplResult)]);
-      }
-
-      return Type.improperList([...result, cplResult]);
-    }
-
-    // []
-    if (Type.isEmptyList(list)) {
-      return Erlang_Unicode_Util["cp/1"](restList);
-    }
-
-    // Binary handling: <<C/utf8, T/binary>>
-    if (Type.isBinary(list)) {
-      const text = Bitstring.toText(list);
-
-      // Invalid UTF-8: return error tuple
-      if (text === false) {
-        const errorPayload = Erlang_Unicode_Util["_merge_lcr/2"](
-          list,
-          restList,
-        );
-        return Type.tuple([Type.atom("error"), errorPayload]);
-      }
-
-      if (text.length === 0) {
-        return Erlang_Unicode_Util["cp/1"](restList);
-      }
-
-      // Calculate character length in UTF-16 code units (surrogate pairs are 2 units)
-      const codepoint = text.codePointAt(0);
-      const charLength = codepoint > 0xffff ? 2 : 1;
-
-      const restText = text.slice(charLength);
-      const restBinary = Bitstring.fromText(restText);
-
-      // If restList is improper (has a non-list tail), propagate improper structure
-      if (Type.isImproperList(restList) && Type.listLength(restList) === 1) {
-        // Append extracted codepoint and remaining binary, then the original tail
-        return Type.improperList([
-          Type.integer(codepoint),
-          restBinary,
-          Type.listHead(restList),
-        ]);
-      }
-
-      // Proper list: prepend extracted codepoint and remaining binary to restList elements
-      return Type.list([
-        Type.integer(codepoint),
-        restBinary,
-        ...Type.listToArray(restList),
-      ]);
-    }
-
-    // Non-byte-aligned bitstring
-    if (Type.isBitstring(list)) {
-      Interpreter.raiseFunctionClauseError("unicode_util", "cpl_cont", 2, [
-        list,
-        restList,
-      ]);
-    }
-
-    // Should not reach here
-    Interpreter.raiseFunctionClauseError("unicode_util", "cpl_cont", 2, [
-      list,
-      restList,
-    ]);
-  },
-  // End _cpl_cont/2
-  // Deps: [:unicode_util._cpl/2, :unicode_util._is_cp/1, :unicode_util._merge_lcr/2, :unicode_util.cp/1]
-
-  // Start _cpl_cont2/2
-  "_cpl_cont2/2": (list, restList) => {
-    if (Type.isList(list) && !Type.isEmptyList(list)) {
-      const items = Type.listToArray(list);
-
-      // Inline optimized index-based logic to avoid O(n²) slicing behavior
-      const isCP = Erlang_Unicode_Util["_is_cp/1"];
-      const result = [];
-      let idx = 0;
-
-      // Fast path: collect consecutive codepoints iteratively
-      while (idx < items.length && isCP(items[idx])) {
-        result.push(items[idx]);
-        idx++;
-      }
-
-      if (idx >= items.length) {
-        if (result.length === 0) {
-          return restList;
-        }
-
-        // For improper list continuation, chain codepoints
-        let current = restList;
-        for (let i = result.length - 1; i >= 0; i--) {
-          current = Type.improperList([result[i], current]);
-        }
-
-        return current;
-      }
-
-      const firstElement = items[idx];
-
-      if (idx === items.length - 1) {
-        const cont2Result = Erlang_Unicode_Util["_cpl_1_cont2/1"](
-          Type.list([firstElement, ...Type.listToArray(restList)]),
-        );
-
-        if (result.length === 0) {
-          return cont2Result;
-        }
-
-        let current = cont2Result;
-
-        for (let i = result.length - 1; i >= 0; i--) {
-          current = Type.improperList([result[i], current]);
-        }
-
-        return current;
-      }
-
-      const newRestList = Type.isEmptyList(restList)
-        ? Type.list([Type.list(items.slice(idx + 1))])
-        : Type.list([
-            Type.list(items.slice(idx + 1)),
-            ...Type.listToArray(restList),
-          ]);
-
-      const cont2Result = Erlang_Unicode_Util["_cpl_cont2/2"](
-        firstElement,
-        newRestList,
-      );
-
-      if (result.length === 0) {
-        return cont2Result;
-      }
-
-      let current = cont2Result;
-
-      for (let i = result.length - 1; i >= 0; i--) {
-        current = Type.improperList([result[i], current]);
-      }
-
-      return current;
-    }
-
-    return restList;
-  },
-  // End _cpl_cont2/2
-  // Deps: [:unicode_util._cpl_1_cont2/1, :unicode_util._is_cp/1]
-
-  // Start _cpl_cont3/2
-  "_cpl_cont3/2": (list, restList) => {
-    if (Type.isList(list) && !Type.isEmptyList(list)) {
-      const items = Type.listToArray(list);
-
-      // Inline optimized index-based logic to avoid O(n²) slicing behavior
-      const isCP = Erlang_Unicode_Util["_is_cp/1"];
-      const result = [];
-      let idx = 0;
-
-      // Fast path: collect consecutive codepoints iteratively
-      while (idx < items.length && isCP(items[idx])) {
-        result.push(items[idx]);
-        idx++;
-      }
-
-      if (idx >= items.length) {
-        if (result.length === 0) {
-          return restList;
-        }
-
-        // For improper list continuation, chain codepoints
-        let current = restList;
-        for (let i = result.length - 1; i >= 0; i--) {
-          current = Type.improperList([result[i], current]);
-        }
-
-        return current;
-      }
-
-      const firstElement = items[idx];
-
-      if (idx === items.length - 1) {
-        const cont3Result = Erlang_Unicode_Util["_cpl_1_cont3/1"](
-          Type.list([firstElement, ...Type.listToArray(restList)]),
-        );
-
-        if (result.length === 0) {
-          return cont3Result;
-        }
-
-        let current = cont3Result;
-
-        for (let i = result.length - 1; i >= 0; i--) {
-          current = Type.improperList([result[i], current]);
-        }
-
-        return current;
-      }
-
-      const newRestList = Type.isEmptyList(restList)
-        ? Type.list([Type.list(items.slice(idx + 1))])
-        : Type.list([
-            Type.list(items.slice(idx + 1)),
-            ...Type.listToArray(restList),
-          ]);
-
-      const cont3Result = Erlang_Unicode_Util["_cpl_cont3/2"](
-        firstElement,
-        newRestList,
-      );
-
-      if (result.length === 0) {
-        return cont3Result;
-      }
-
-      let current = cont3Result;
-
-      for (let i = result.length - 1; i >= 0; i--) {
-        current = Type.improperList([result[i], current]);
-      }
-
-      return current;
-    }
-
-    return restList;
-  },
-  // End _cpl_cont3/2
-  // Deps: [:unicode_util._cpl_1_cont3/1, :unicode_util._is_cp/1]
-
   // Start _is_cp/1
   "_is_cp/1": (value) => {
     if (!Type.isInteger(value)) {
@@ -623,147 +41,268 @@ const Erlang_Unicode_Util = {
   "cp/1": (string) => {
     const isCP = Erlang_Unicode_Util["_is_cp/1"];
 
-    // [C|_] when is_integer(C)
-    if (
-      Type.isList(string) &&
-      !Type.isEmptyList(string) &&
-      isCP(Type.listHead(string))
-    ) {
-      return string;
-    }
+    let term = string;
 
-    // [List]
-    if (Type.isList(string) && Type.listLength(string) === 1) {
-      return Erlang_Unicode_Util["cp/1"](Type.listHead(string));
-    }
-
-    // [List|R] - proper list with multiple elements
-    if (Type.isProperList(string) && Type.listLength(string) > 1) {
-      const items = Type.listToArray(string);
-      const restList = Type.list(items.slice(1));
-      return Erlang_Unicode_Util["_cpl/2"](items[0], restList);
-    }
-
-    // [List|R] - improper list whose head is neither a code point, a list nor
-    // a binary: the server's cpl/2 has no clause for such a head
-    if (
-      Type.isImproperList(string) &&
-      Type.listLength(string) > 1 &&
-      !Type.isList(Type.listHead(string)) &&
-      !Type.isBinary(Type.listHead(string))
-    ) {
-      Interpreter.raiseFunctionClauseError("unicode_util", "cpl", 2, [
-        Type.listHead(string),
-        Type.listTail(string),
-      ]);
-    }
-
-    // [Head|Tail] - improper list. A list of more than two items is read as
-    // its head followed by the improper rest, the way the server sees it.
-    if (Type.isImproperList(string) && Type.listLength(string) > 1) {
-      const head = Type.listHead(string);
-      const tail = Type.listTail(string);
-
-      // Joins items onto the tail without nesting an improper tail list
-      const prependToTail = (items) =>
-        Type.isList(tail)
-          ? Type.improperList([...items, ...Type.listToArray(tail)])
-          : Type.improperList([...items, tail]);
-
-      // If head is empty list, continue with tail
-      if (Type.isEmptyList(head)) {
-        return Erlang_Unicode_Util["cp/1"](tail);
+    // The most common char data is done before the walk below is set up: a list
+    // that already starts with a code point, a binary, or either in lists of one
+    // item
+    while (Type.isList(term)) {
+      if (Type.isEmptyList(term) || isCP(Type.listHead(term))) {
+        return term;
       }
 
-      // If head is empty binary, continue with tail
-      if (Type.isBinary(head) && Bitstring.isEmpty(head)) {
-        return Erlang_Unicode_Util["cp/1"](tail);
+      if (!Type.isEmptyList(Type.listTail(term))) {
+        break;
       }
 
-      // If tail is empty list, treat as proper list [head]
-      if (Type.isEmptyList(tail)) {
-        return Erlang_Unicode_Util["cp/1"](head);
-      }
-
-      // For other cases, process head element and combine result with tail
-      // Case: head is a binary - extract first codepoint from it
-      if (Type.isBinary(head)) {
-        const text = Bitstring.toText(head);
-
-        // The server reports the whole list, not just the binary
-        if (text === false) {
-          return Type.tuple([Type.atom("error"), string]);
-        }
-
-        if (text.length === 0) {
-          return Erlang_Unicode_Util["cp/1"](tail);
-        }
-
-        const codepoint = text.codePointAt(0);
-        const charLength = codepoint > 0xffff ? 2 : 1;
-        const restText = text.slice(charLength);
-        const restBinary = Bitstring.fromText(restText);
-
-        // Create improper list: [codepoint | [restBinary | tail]]
-        return prependToTail([Type.integer(codepoint), restBinary]);
-      }
-
-      // Case: head is a list - recursively process it, then append tail
-      if (Type.isList(head)) {
-        const headResult = Erlang_Unicode_Util["cp/1"](head);
-
-        // If head processing yielded empty list, continue with tail
-        if (Type.isEmptyList(headResult)) {
-          return Erlang_Unicode_Util["cp/1"](tail);
-        }
-
-        // If head processing yielded a list (proper or improper), append tail
-        if (Type.isList(headResult)) {
-          return prependToTail(Type.listToArray(headResult));
-        }
-      }
+      term = Type.listHead(term);
     }
 
-    // []
-    if (Type.isEmptyList(string)) {
-      return Type.list();
-    }
+    // Gives null for an empty binary and false for invalid UTF-8
+    const splitBinary = (binary) => {
+      const text = Bitstring.toText(binary);
 
-    // <<C/utf8, R/binary>>
-    if (Type.isBinary(string)) {
-      const text = Bitstring.toText(string);
-
-      // Invalid UTF-8
       if (text === false) {
-        return Type.tuple([Type.atom("error"), string]);
+        return false;
       }
 
       if (text.length === 0) {
-        return Type.list();
+        return null;
       }
 
       // Calculate character length in UTF-16 code units (surrogate pairs are 2 units)
-      const codepoint = text.codePointAt(0);
-      const charLength = codepoint > 0xffff ? 2 : 1;
+      const codePoint = text.codePointAt(0);
+      const charLength = codePoint > 0xffff ? 2 : 1;
 
-      const restText = text.slice(charLength);
-      const restBinary = Bitstring.fromText(restText);
+      return {
+        codePoint: Type.integer(codePoint),
+        rest: Bitstring.fromText(text.slice(charLength)),
+      };
+    };
 
-      // Return improper list: [codepoint | restBinary] - codepoint followed by remaining binary
-      return Type.improperList([Type.integer(codepoint), restBinary]);
+    const readBinary = (binary) => {
+      const split = splitBinary(binary);
+
+      if (split === null) {
+        return Type.list();
+      }
+
+      return split === false
+        ? Type.tuple([Type.atom("error"), binary])
+        : Type.cons(split.codePoint, split.rest);
+    };
+
+    if (Type.isBinary(term)) {
+      return readBinary(term);
     }
 
-    // <<>>
-    if (Type.isBitstring(string) && Bitstring.isEmpty(string)) {
-      return Type.list();
-    }
+    const itemsOf = (term) =>
+      Type.isList(term) ? Type.listToArray(term) : [term];
 
-    // All other cases: invalid input type (including non-byte-aligned bitstrings)
-    Interpreter.raiseFunctionClauseError("unicode_util", "cp", 1, [string]);
+    const prepend = (items, tail) => {
+      let result = tail;
+
+      for (let i = items.length - 1; i >= 0; --i) {
+        result = Type.cons(items[i], result);
+      }
+
+      return result;
+    };
+
+    const walk = (string) => {
+      // What's left to do with the result, the innermost last: code points to put
+      // in front of it, or an improper list whose tail goes behind it. The walk
+      // doesn't recurse, as char data can nest deeper than the JS stack allows.
+      const pending = [];
+
+      // The server's function the walk is in. The cpl and cpl_cont clauses also
+      // have a rest, the non-empty proper list that follows the term.
+      let clause = "cp";
+      let rest = null;
+      let term = string;
+
+      while (true) {
+        let result;
+
+        if (clause === "cp") {
+          if (Type.isList(term)) {
+            if (Type.isEmptyList(term) || isCP(Type.listHead(term))) {
+              result = term;
+            } else {
+              const head = Type.listHead(term);
+              const tail = Type.listTail(term);
+
+              // [List]
+              if (Type.isEmptyList(tail)) {
+                term = head;
+                continue;
+              }
+
+              // [List|R] - proper list
+              if (Type.isProperList(term)) {
+                clause = "cpl";
+                rest = tail;
+                term = head;
+                continue;
+              }
+
+              // [List|R] - improper list
+              if (Type.isList(head)) {
+                pending.push({codePoints: null, improperList: term});
+                term = head;
+                continue;
+              }
+
+              if (!Type.isBinary(head)) {
+                Interpreter.raiseFunctionClauseError("unicode_util", "cpl", 2, [
+                  head,
+                  tail,
+                ]);
+              }
+
+              const split = splitBinary(head);
+
+              if (split === null) {
+                term = tail;
+                continue;
+              }
+
+              // The server reports the whole list, not just the binary
+              result =
+                split === false
+                  ? Type.tuple([Type.atom("error"), term])
+                  : prepend([split.codePoint, split.rest], tail);
+            }
+          } else if (Type.isBinary(term)) {
+            result = readBinary(term);
+          } else {
+            Interpreter.raiseFunctionClauseError("unicode_util", "cp", 1, [
+              term,
+            ]);
+          }
+        } else if (Type.isList(term)) {
+          const isBinaryNext = Type.isBinary(Type.listHead(rest));
+
+          if (Type.isEmptyList(term)) {
+            // Only cpl leaves a binary that comes next whole
+            if (clause === "cpl" && isBinaryNext) {
+              result = rest;
+            } else {
+              clause = "cp";
+              term = rest;
+              continue;
+            }
+          } else {
+            const codePoints = [];
+
+            // An improper list's tail is read as its last item
+            let items = Type.isProperList(term)
+              ? term
+              : Type.list(Type.listToArray(term));
+
+            while (!Type.isEmptyList(items) && isCP(Type.listHead(items))) {
+              codePoints.push(Type.listHead(items));
+              items = Type.listTail(items);
+            }
+
+            if (codePoints.length > 0) {
+              pending.push({codePoints, improperList: null});
+            }
+
+            if (!Type.isEmptyList(items)) {
+              const itemsTail = Type.listTail(items);
+
+              if (!Type.isEmptyList(itemsTail)) {
+                rest = Type.cons(itemsTail, rest);
+              }
+
+              clause = clause === "cpl" ? "cpl_cont" : "cpl";
+              term = Type.listHead(items);
+              continue;
+            }
+
+            if (!isBinaryNext) {
+              clause = "cp";
+              term = rest;
+              continue;
+            }
+
+            result = Type.listLength(rest) === 1 ? Type.listHead(rest) : rest;
+          }
+        } else if (Type.isBinary(term)) {
+          const split = splitBinary(term);
+
+          if (split === null) {
+            clause = "cp";
+            term = rest;
+            continue;
+          }
+
+          result =
+            split === false
+              ? Type.tuple([
+                  Type.atom("error"),
+                  Erlang_Unicode_Util["_merge_lcr/2"](term, rest),
+                ])
+              : prepend([split.codePoint, split.rest], rest);
+        } else {
+          // Also a non-byte-aligned bitstring
+          Interpreter.raiseFunctionClauseError("unicode_util", clause, 2, [
+            term,
+            rest,
+          ]);
+        }
+
+        const improperList = pending.at(-1)?.improperList ?? null;
+
+        if (improperList !== null) {
+          // The head held no code points, so the walk goes on with the tail
+          if (Type.isList(result) && Type.isEmptyList(result)) {
+            pending.pop();
+            clause = "cp";
+            term = Type.listTail(improperList);
+            continue;
+          }
+
+          // The head gave an error tuple
+          if (!Type.isList(result)) {
+            Interpreter.raiseFunctionClauseError("unicode_util", "cp", 1, [
+              improperList,
+            ]);
+          }
+        }
+
+        // From here the walk can't go on, so all that's pending is put around the
+        // result at once. The tails are joined from the outermost, so that none is
+        // copied again for each level around it.
+        let tail = null;
+
+        for (const entry of pending) {
+          if (entry.improperList !== null) {
+            const entryTail = Type.listTail(entry.improperList);
+            tail =
+              tail === null ? entryTail : prepend(itemsOf(entryTail), tail);
+          }
+        }
+
+        if (tail !== null) {
+          result = prepend(itemsOf(result), tail);
+        }
+
+        for (let i = pending.length - 1; i >= 0; --i) {
+          if (pending[i].codePoints !== null) {
+            result = prepend(pending[i].codePoints, result);
+          }
+        }
+
+        return result;
+      }
+    };
+
+    return walk(term);
   },
-
   // End cp/1
-  // Deps: [:unicode_util._cpl/2, :unicode_util._is_cp/1]
+  // Deps: [:unicode_util._is_cp/1, :unicode_util._merge_lcr/2]
 
   // Start gc/1
   "gc/1": (arg) => {
@@ -801,11 +340,7 @@ const Erlang_Unicode_Util = {
 
       if (!Type.isList(rest)) return rest;
 
-      const data = [Type.integer(codepoint), ...Type.listToArray(rest)];
-
-      return Type.isImproperList(rest)
-        ? Type.improperList(data)
-        : Type.list(data);
+      return Type.cons(Type.integer(codepoint), rest);
     };
 
     const extractHead = (input) => {
@@ -842,14 +377,14 @@ const Erlang_Unicode_Util = {
     if (Type.isList(arg)) {
       if (Type.isEmptyList(arg)) return Type.list();
 
-      // Recursively collect codepoints until we can determine the grapheme boundary.
+      // Collect codepoints until we can determine the grapheme boundary.
       // We may need to look ahead one codepoint to know if the current cluster is complete
       // (e.g., to check if the next character is a combining mark).
-      const collectCluster = (
-        remaining,
-        collectedText,
-        collectedCodepoints,
-      ) => {
+      const collectedCodepoints = [];
+      let collectedText = "";
+      let remaining = arg;
+
+      while (true) {
         const {codepoint, tail, error, empty} = extractHead(remaining);
 
         if (error) return error;
@@ -863,13 +398,12 @@ const Erlang_Unicode_Util = {
           return Type.list();
         }
 
-        const newCollectedText =
-          collectedText + String.fromCodePoint(codepoint);
+        collectedText += String.fromCodePoint(codepoint);
+        collectedCodepoints.push(codepoint);
 
-        const newCollectedCodepoints = [...collectedCodepoints, codepoint];
-        const segment = firstSegment(newCollectedText);
+        const segment = firstSegment(collectedText);
         const segmentLength = Array.from(segment).length;
-        const consumedLength = newCollectedCodepoints.length;
+        const consumedLength = collectedCodepoints.length;
 
         // Check if we've reached a definitive boundary
         const tailIsEmptyList = Type.isEmptyList(tail);
@@ -917,7 +451,7 @@ const Erlang_Unicode_Util = {
         // Test if the next character combines with a base character.
         // If "a" + nextChar segments as just "a", then nextChar doesn't combine.
         const nextCharForCombiningCheck = hasValidBinaryText
-          ? Array.from(tailBinaryText)[0]
+          ? String.fromCodePoint(tailBinaryText.codePointAt(0))
           : null;
 
         const tailStartsWithNonCombiningChar =
@@ -932,8 +466,10 @@ const Erlang_Unicode_Util = {
           tailStartsWithNonCombiningChar;
 
         // Keep collecting codepoints if boundary not yet determined
-        if (!boundaryKnown)
-          return collectCluster(tail, newCollectedText, newCollectedCodepoints);
+        if (!boundaryKnown) {
+          remaining = tail;
+          continue;
+        }
 
         // We've found the boundary. Check if we overshot (consumed too many codepoints).
 
@@ -943,15 +479,12 @@ const Erlang_Unicode_Util = {
         const adjustedTail =
           extraCount > 0
             ? prependCodepointToRest(
-                newCollectedCodepoints[newCollectedCodepoints.length - 1],
+                collectedCodepoints[collectedCodepoints.length - 1],
                 tail,
               )
             : tail;
 
-        const clusterCodepoints = newCollectedCodepoints.slice(
-          0,
-          clusterLength,
-        );
+        const clusterCodepoints = collectedCodepoints.slice(0, clusterLength);
 
         const cluster = buildCluster(clusterCodepoints);
 
@@ -959,28 +492,19 @@ const Erlang_Unicode_Util = {
           return Type.improperList([cluster, adjustedTail]);
 
         if (Type.isList(adjustedTail)) {
-          const tailData = Type.listToArray(adjustedTail);
-
           const singleInvalidBinary =
-            tailData.length === 1 &&
-            Type.isBinary(tailData[0]) &&
-            Bitstring.toText(tailData[0]) === false;
+            Type.listLength(adjustedTail) === 1 &&
+            Type.isBinary(Type.listHead(adjustedTail)) &&
+            Bitstring.toText(Type.listHead(adjustedTail)) === false;
 
           if (singleInvalidBinary)
-            return Type.improperList([cluster, tailData[0]]);
+            return Type.cons(cluster, Type.listHead(adjustedTail));
 
-          // Preserve improper list structure if adjustedTail is improper
-          if (Type.isImproperList(adjustedTail)) {
-            return Type.improperList([cluster, ...tailData]);
-          }
-
-          return Type.list([cluster, ...tailData]);
+          return Type.cons(cluster, adjustedTail);
         }
 
         return Type.list([cluster]);
-      };
-
-      return collectCluster(arg, "", []);
+      }
     }
 
     return Erlang_Unicode_Util["cp/1"](arg);

@@ -5,11 +5,16 @@ import {
   assertBoxedError,
   assertBoxedStrictEqual,
   buildFunctionClauseErrorMsg,
+  DEEP_NESTING,
+  deepCharDataFixture,
+  deepTermFixture,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
 import Erlang_Unicode_Util from "../../../assets/js/erlang/unicode_util.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -17,6 +22,23 @@ defineRuntimeGlobals();
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/unicode_util_test.exs
 // Always update both together.
+
+// Nests a code point 97 in improper lists that each have a binary "b" as the tail.
+function deepImproperListFixture() {
+  return nest(Type.list([Type.integer(97)]), (term) =>
+    Type.improperList([term, Type.bitstring("b")]),
+  );
+}
+
+function nest(leaf, wrap) {
+  let term = leaf;
+
+  for (let i = 0; i < DEEP_NESTING; ++i) {
+    term = wrap(term);
+  }
+
+  return term;
+}
 
 describe("Erlang_Unicode_Util", () => {
   describe("cp/1", () => {
@@ -369,6 +391,106 @@ describe("Erlang_Unicode_Util", () => {
             Type.integer(99),
             Type.bitstring("d"),
           ]),
+        );
+      });
+
+      it("handles a deeply nested list", () => {
+        const result = cp(
+          deepTermFixture("list", {leaf: Type.list([Type.integer(97)])}),
+        );
+
+        assert.deepStrictEqual(result, Type.list([Type.integer(97)]));
+      });
+
+      it("handles a deeply nested list with code points around each level", () => {
+        const input = Type.list([
+          deepCharDataFixture({leaf: Type.integer(97)}),
+          Type.integer(98),
+        ]);
+
+        // The server leaves some of the rest nested, so it's flattened here
+        const result = Erlang_Lists["flatten/1"](cp(input));
+
+        const expected = Type.list([
+          ...Array(DEEP_NESTING).fill(Type.integer(1)),
+          Type.integer(97),
+          ...Array(DEEP_NESTING).fill(Type.integer(2)),
+          Type.integer(98),
+        ]);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+      });
+
+      it("handles a deeply nested list with a binary after each level", () => {
+        const input = nest(Type.bitstring("a"), (term) =>
+          Type.list([term, Type.bitstring("b")]),
+        );
+
+        const result = cp(input);
+
+        const expected = Type.list([
+          Type.integer(97),
+          Type.bitstring(""),
+          ...Array(DEEP_NESTING - 1).fill(Type.list([Type.bitstring("b")])),
+          Type.bitstring("b"),
+        ]);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+      });
+
+      it("handles a deeply nested improper list", () => {
+        const result = cp(deepImproperListFixture());
+
+        const expected = Type.improperList([
+          Type.integer(97),
+          ...Array(DEEP_NESTING).fill(Type.bitstring("b")),
+        ]);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+      });
+
+      it("handles improper lists nested in a list after code points", () => {
+        const input = Type.improperList([
+          Type.list([
+            Type.list([Type.integer(97)]),
+            Type.list([
+              Type.improperList([
+                Type.list([Type.integer(98)]),
+                Type.bitstring("c"),
+              ]),
+            ]),
+          ]),
+          Type.bitstring("d"),
+        ]);
+
+        assert.deepStrictEqual(
+          cp(input),
+          Type.improperList([
+            Type.integer(97),
+            Type.integer(98),
+            Type.bitstring("c"),
+            Type.bitstring("d"),
+          ]),
+        );
+      });
+
+      it("returns error tuple for deeply nested invalid UTF-8", () => {
+        const invalidBinary = Bitstring.fromBytes([255]);
+        const result = cp(deepTermFixture("list", {leaf: invalidBinary}));
+
+        assert.deepStrictEqual(
+          result,
+          Type.tuple([Type.atom("error"), invalidBinary]),
+        );
+      });
+
+      it("raises FunctionClauseError for a deeply nested atom", () => {
+        const input = deepTermFixture("list", {leaf: Type.atom("abc")});
+
+        assertBoxedError(
+          () => cp(input),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":unicode_util.cp/1", [Type.atom("abc")]),
         );
       });
     });
@@ -1199,6 +1321,36 @@ describe("Erlang_Unicode_Util", () => {
             Type.bitstring("b"),
             Type.bitstring("cd"),
           ]),
+        );
+      });
+
+      it("handles a deeply nested list", () => {
+        const result = gc(deepTermFixture("list", {leaf: Type.charlist("ab")}));
+
+        assert.deepStrictEqual(result, Type.charlist("ab"));
+      });
+
+      it("handles a deeply nested improper list", () => {
+        const result = gc(deepImproperListFixture());
+
+        const expected = Type.improperList([
+          Type.integer(97),
+          ...Array(DEEP_NESTING).fill(Type.bitstring("b")),
+        ]);
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+      });
+
+      it("handles a grapheme cluster of many code points", () => {
+        const codepoints = Type.list([
+          Type.integer(97),
+          ...Array(5_000).fill(Type.integer(0x0301)),
+        ]);
+
+        const result = gc(codepoints);
+
+        assert.isTrue(
+          Interpreter.isStrictlyEqual(result, Type.list([codepoints])),
         );
       });
     });

@@ -9,6 +9,16 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
 
   @moduletag :consistency
 
+  # The depth the tests of deeply nested terms use, the same as in the JavaScript tests.
+  @deep_nesting 50_000
+
+  # Nests a code point 97 in improper lists that each have a binary "b" as the tail.
+  defp deep_improper_list, do: nest([97], &[&1 | "b"])
+
+  defp nest(leaf, wrap) do
+    Enum.reduce(1..@deep_nesting, leaf, fn _index, term -> wrap.(term) end)
+  end
+
   describe "cp/1" do
     # Section: with binary input
 
@@ -164,6 +174,64 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
 
     test "flattens nested lists of several integers followed by a binary" do
       assert :unicode_util.cp([[97, 98], [99], "d"]) == [97, 98, 99 | "d"]
+    end
+
+    test "handles a deeply nested list" do
+      input = nest([97], &[&1])
+
+      assert :unicode_util.cp(input) == [97]
+    end
+
+    test "handles a deeply nested list with code points around each level" do
+      input = [nest(97, &[1, &1, 2]), 98]
+
+      # The result still has some of the rest nested, which the client flattens
+      result =
+        input
+        |> :unicode_util.cp()
+        |> :lists.flatten()
+
+      expected =
+        Enum.concat([
+          List.duplicate(1, @deep_nesting),
+          [97],
+          List.duplicate(2, @deep_nesting),
+          [98]
+        ])
+
+      assert result == expected
+    end
+
+    test "handles a deeply nested list with a binary after each level" do
+      input = nest("a", &[&1, "b"])
+      expected = Enum.concat([[97, ""], List.duplicate(["b"], @deep_nesting - 1), ["b"]])
+
+      assert :unicode_util.cp(input) == expected
+    end
+
+    test "handles a deeply nested improper list" do
+      expected = [97 | List.duplicate("b", @deep_nesting - 1) ++ "b"]
+
+      assert :unicode_util.cp(deep_improper_list()) == expected
+    end
+
+    test "handles improper lists nested in a list after code points" do
+      assert :unicode_util.cp([[[97], [[[98] | "c"]]] | "d"]) == [97, 98, "c" | "d"]
+    end
+
+    test "returns error tuple for deeply nested invalid UTF-8" do
+      input = nest(<<255>>, &[&1])
+
+      assert :unicode_util.cp(input) == {:error, <<255>>}
+    end
+
+    test "raises FunctionClauseError for a deeply nested atom" do
+      input = nest(:abc, &[&1])
+      expected_msg = build_function_clause_error_msg(":unicode_util.cp/1", [:abc])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :unicode_util.cp(input)
+      end
     end
 
     # Section: with improper lists
@@ -549,6 +617,24 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
 
     test "handles improper list [binary | binary] preserving all elements" do
       assert :unicode_util.gc(["ab" | "cd"]) == [97, "b" | "cd"]
+    end
+
+    test "handles a deeply nested list" do
+      input = nest(~c"ab", &[&1])
+
+      assert :unicode_util.gc(input) == ~c"ab"
+    end
+
+    test "handles a deeply nested improper list" do
+      expected = [97 | List.duplicate("b", @deep_nesting - 1) ++ "b"]
+
+      assert :unicode_util.gc(deep_improper_list()) == expected
+    end
+
+    test "handles a grapheme cluster of many code points" do
+      codepoints = [97 | List.duplicate(0x0301, 5_000)]
+
+      assert :unicode_util.gc(codepoints) == [codepoints]
     end
 
     # Section: error handling

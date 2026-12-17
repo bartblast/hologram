@@ -8,6 +8,7 @@ import {
   buildErlangErrorMsg,
   buildFunctionClauseErrorMsg,
   buildMatchErrorMsg,
+  DEEP_NESTING,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
@@ -856,6 +857,17 @@ describe("Erlang_String", () => {
           length(Type.list([Type.integer(104), Type.bitstring("ello")])),
           Type.integer(5),
         );
+      });
+
+      it("handles deeply nested chardata with a code point that can't be encoded", () => {
+        // ?\uD800 can't go into a binary, so the length is counted cluster by cluster
+        let string = Type.list([Type.integer(0xd800)]);
+
+        for (let i = 0; i < DEEP_NESTING; ++i) {
+          string = Type.list([string, Type.bitstring("b")]);
+        }
+
+        assert.deepStrictEqual(length(string), Type.integer(DEEP_NESTING + 1));
       });
 
       it("handles nested list chardata", () => {
