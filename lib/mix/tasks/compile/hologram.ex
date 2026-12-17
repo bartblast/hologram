@@ -884,6 +884,8 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       entry_file_opts =
         Keyword.merge(opts,
+          compiled_erlang_plt: PLT.start(supervisor: sup),
+          erlang_info_plt: call_graph.erlang_info_plt,
           module_info_plt: new_module_info_plt,
           module_metadata: module_metadata,
           ref_names_by_page: ref_names_by_page,

@@ -7093,6 +7093,33 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert CallGraph.has_edge?(cache_state().call_graph, {Module1, :template, 0}, vertex)
     end
 
+    test "puts the compiled functions of a module in the pages that reach it", %{opts: opts} do
+      call_missing_erlang_module({Module1, :template, 0})
+      write_erlang_beam("run(X) -> helper(X).\nhelper(X) -> {X, 1}.")
+      run(opts)
+
+      pages = PLT.get_all(cache_state().pages_plt)
+
+      reaching_pages =
+        for {page_module, page_state} <- pages,
+            MapSet.member?(page_state.modules, @erlang_module),
+            do: page_module
+
+      assert reaching_pages != []
+      assert length(reaching_pages) < @num_pages
+
+      for function <- ["run", "helper"] do
+        regex = ~r/defineErlangFunction\("#{@erlang_module}",\s*"#{function}",\s*1,/
+
+        defining_pages =
+          for {page_module, _page_state} <- pages,
+              page_bundle_js(page_module) =~ regex,
+              do: page_module
+
+        assert Enum.sort(defining_pages) == Enum.sort(reaching_pages)
+      end
+    end
+
     test "builds the Elixir module an edited module starts calling", %{opts: opts} do
       call_missing_erlang_module({Module1, :template, 0})
       refute @unreached_module in CallGraph.modules(cache_state().call_graph)

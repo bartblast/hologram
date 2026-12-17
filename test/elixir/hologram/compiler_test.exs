@@ -559,6 +559,18 @@ defmodule Hologram.CompilerTest do
     |> PLT.put(Hologram.JS, info)
   end
 
+  # The compiled Erlang modules in the given script, each as the JS of its IIFE, in order.
+  defp erlang_iifes(js) do
+    ~r/^\(\(\) => \{$.*?^\}\)\(\);$/ms
+    |> Regex.scan(js)
+    |> List.flatten()
+  end
+
+  # An Erlang info PLT holding the given modules.
+  defp erlang_info_plt(modules) do
+    PLT.put(PLT.start(), Enum.map(modules, &{&1, CompiledErlang.info(&1, @erlang_js_dir)}))
+  end
+
   # The given term as a sync frame carries it, decoded.
   defp serialized(term) do
     term
@@ -4637,6 +4649,220 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "build_chunk_js/5, compiled Erlang functions" do
+    setup do
+      # Renders a chunk script of the given functions, with the infos of the given Erlang modules.
+      render = fn mfas, modules, ir_plt ->
+        build_chunk_js(mfas, ir_plt, PLT.start(), @async_sets,
+          erlang_info_plt: erlang_info_plt(modules),
+          js_dir: @js_dir
+        )
+      end
+
+      [render: render]
+    end
+
+    @tag :tmp_dir
+    test "renders the functions with the local ones they call, one IIFE per module", %{
+      ir_plt: ir_plt,
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiler_test_erlang_render
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_render).
+        -export([run/1, other/1, unused/1]).
+        run(X) -> {helper(X), 1}.
+        other(X) -> {helper(X), 2}.
+        unused(X) -> {X, 3}.
+        helper(X) -> [X].
+        """,
+        module,
+        tmp_dir
+      )
+
+      mfas = [{:queue, :peek, 1}, {module, :run, 1}, {module, :other, 1}]
+      result = render.(mfas, [module, :queue], ir_plt)
+
+      assert [module_js, queue_js] = erlang_iifes(result)
+
+      for function <- ["run", "other", "helper"] do
+        assert module_js =~
+                 ~s/Interpreter.defineErlangFunction("compiler_test_erlang_render", "#{function}", 1,/
+      end
+
+      refute module_js =~ ~s/"unused"/
+      assert queue_js =~ ~s/Interpreter.defineErlangFunction("queue", "peek", 1,/
+      refute result =~ "defineNotImplementedErlangFunction"
+    end
+
+    test "renders a hand-ported function as the port", %{ir_plt: ir_plt, render: render} do
+      result = render.([{:lists, :reverse, 1}], [:lists], ir_plt)
+
+      assert result =~ Encoder.encode_erlang_function(:lists, :reverse, 1, @erlang_js_dir)
+      assert erlang_iifes(result) == []
+    end
+
+    @tag :tmp_dir
+    test "renders a function that is neither ported nor compiled as not implemented", %{
+      ir_plt: ir_plt,
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiler_test_erlang_render_stubs
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_render_stubs).
+        -export([wait/0]).
+        wait() -> receive X -> X end.
+        """,
+        module,
+        tmp_dir
+      )
+
+      mfas = [
+        # implemented in C
+        {:erlang, :process_info, 2},
+        # a table lookup
+        {:unicode_util, :is_wide_cp, 1},
+        # uses an instruction that can't be compiled yet
+        {module, :wait, 0},
+        # not defined by its module
+        {module, :undefined, 0}
+      ]
+
+      result = render.(mfas, [:erlang, :unicode_util, module], ir_plt)
+
+      for {stub_module, function, arity} <- mfas do
+        assert result =~
+                 ~s/Interpreter.defineNotImplementedErlangFunction("#{stub_module}", "#{function}", #{arity});/
+      end
+
+      assert erlang_iifes(result) == []
+    end
+
+    test "calls a hand-ported local function through the module proxy", %{
+      ir_plt: ir_plt,
+      render: render
+    } do
+      assert {:lists, :reverse, 2} in CompiledErlang.info(:lists, @erlang_js_dir).compiled[
+               {:umerge, 2}
+             ]
+
+      result = render.([{:lists, :umerge, 2}, {:lists, :reverse, 2}], [:lists], ir_plt)
+
+      assert [module_js] = erlang_iifes(result)
+      assert module_js =~ ~s/Interpreter.defineErlangFunction("lists", "umerge", 2,/
+      assert module_js =~ ~s/Erlang_Lists["reverse\/2"](/
+      refute module_js =~ ~s/defineErlangFunction("lists", "reverse"/
+    end
+
+    test "renders the compiled functions after the ports and the not implemented functions", %{
+      ir_plt: ir_plt,
+      render: render
+    } do
+      mfas = [{:queue, :peek, 1}, {:lists, :reverse, 1}, {:erlang, :process_info, 2}]
+      result = render.(mfas, [:erlang, :lists, :queue], ir_plt)
+
+      port_js = Encoder.encode_erlang_function(:lists, :reverse, 1, @erlang_js_dir)
+      stub_js = Encoder.encode_erlang_function(:erlang, :process_info, 2, @erlang_js_dir)
+      [compiled_js] = erlang_iifes(result)
+
+      assert result =~ Enum.join([port_js, stub_js, compiled_js], "\n\n")
+    end
+
+    @tag :tmp_dir
+    test "calls a skipped local function through the module proxy", %{
+      ir_plt: ir_plt,
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiler_test_erlang_render_proxy
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_render_proxy).
+        -export([run/0]).
+        run() -> {wait()}.
+        wait() -> receive X -> X end.
+        """,
+        module,
+        tmp_dir
+      )
+
+      result = render.([{module, :run, 0}, {module, :wait, 0}], [module], ir_plt)
+
+      assert [module_js] = erlang_iifes(result)
+      assert module_js =~ ~s/Erlang_Compiler_Test_Erlang_Render_Proxy["wait\/0"]()/
+      refute module_js =~ ~s/defineErlangFunction("#{module}", "wait"/
+
+      assert result =~
+               ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "wait", 0);/
+    end
+
+    if NativeRecord.supported?() do
+      @tag :tmp_dir
+      test "renders only the records for a records vertex", %{
+        ir_plt: ir_plt,
+        render: render,
+        tmp_dir: tmp_dir
+      } do
+        module = :compiler_test_erlang_render_records
+
+        write_erlang_module(
+          """
+          -module(compiler_test_erlang_render_records).
+          -export([run/0]).
+          -record #point{x = 0}.
+          run() -> #point{x = 1}.
+          """,
+          module,
+          tmp_dir
+        )
+
+        result = render.([CallGraph.records_vertex(module)], [module], ir_plt)
+
+        assert [module_js] = erlang_iifes(result)
+        assert module_js =~ ~s/Interpreter.defineNativeRecord("#{module}", "point"/
+        refute result =~ "defineErlangFunction"
+        refute result =~ "defineNotImplementedErlangFunction"
+      end
+    end
+
+    test "compiles nothing without the Erlang infos", %{ir_plt: ir_plt} do
+      mfas = [{:queue, :peek, 1}]
+      result = build_chunk_js(mfas, ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
+
+      assert result =~ ~s/Interpreter.defineNotImplementedErlangFunction("queue", "peek", 1);/
+      assert erlang_iifes(result) == []
+    end
+
+    test "keeps what it compiled in the PLT given for it", %{ir_plt: ir_plt} do
+      compiled_erlang_plt = PLT.start()
+
+      render = fn opts ->
+        build_chunk_js([{:queue, :peek, 1}], ir_plt, PLT.start(), @async_sets, [
+          {:js_dir, @js_dir} | opts
+        ])
+      end
+
+      erlang_info_plt = erlang_info_plt([:queue])
+      expected = render.(erlang_info_plt: erlang_info_plt)
+      opts = [compiled_erlang_plt: compiled_erlang_plt, erlang_info_plt: erlang_info_plt]
+
+      assert render.(opts) == expected
+
+      # With no BEAM file to read any more, the script can only come from the PLT.
+      info = PLT.get!(erlang_info_plt, :queue)
+      PLT.put(erlang_info_plt, :queue, %{info | beam_path: ~c"/nonexistent.beam"})
+
+      assert render.(opts) == expected
+    end
+  end
+
   describe "build_chunk_reach!/4" do
     setup %{module_info_plt: module_info_plt} do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
@@ -5802,21 +6028,20 @@ defmodule Hologram.CompilerTest do
       assert checks_with_plt == 0
     end
 
-    # TODO: render the records these vertices stand for (#2285).
-    test "renders nothing for a records vertex", %{encode_plt: encode_plt, ir_plt: ir_plt} do
+    test "renders nothing for the records vertex of a module that defines no records", %{
+      encode_plt: encode_plt,
+      ir_plt: ir_plt
+    } do
       mfas = [{:lists, :reverse, 1}]
-      opts = [js_dir: @js_dir, subsystems: []]
+      mfas_with_records = [CallGraph.records_vertex(:lists) | mfas]
 
-      expected = build_runtime_js(mfas, ir_plt, encode_plt, @async_sets, [], opts)
+      for erlang_info_plt <- [erlang_info_plt([:lists]), nil] do
+        opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir, subsystems: []]
+        expected = build_runtime_js(mfas, ir_plt, encode_plt, @async_sets, [], opts)
 
-      assert build_runtime_js(
-               [CallGraph.records_vertex(:lists) | mfas],
-               ir_plt,
-               encode_plt,
-               @async_sets,
-               [],
-               opts
-             ) == expected
+        assert build_runtime_js(mfas_with_records, ir_plt, encode_plt, @async_sets, [], opts) ==
+                 expected
+      end
     end
 
     test "renders reachable function defs", %{
@@ -7716,6 +7941,83 @@ defmodule Hologram.CompilerTest do
         mfas_by_signature: mfas_by_signature,
         opts: [js_dir: @js_dir, module_info_plt: module_info_plt]
       ]
+    end
+
+    @tag :tmp_dir
+    test "gives the runtime, a page and a chunk a copy of a local function they share", %{
+      ir_plt: ir_plt,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiler_test_erlang_render_copies
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_render_copies).
+        -export([run/1, other/1]).
+        run(X) -> {helper(X), 1}.
+        other(X) -> {helper(X), 2}.
+        helper(X) -> [X].
+        """,
+        module,
+        tmp_dir
+      )
+
+      # Each script gets a PLT of its own for the compiled code, to see that it's used.
+      [runtime_plt, page_plt, chunk_plt] = for _script <- 1..3, do: PLT.start()
+
+      build_opts = fn compiled_erlang_plt ->
+        [
+          compiled_erlang_plt: compiled_erlang_plt,
+          erlang_info_plt: erlang_info_plt([module]),
+          js_dir: @js_dir,
+          subsystems: [],
+          tmp_dir: tmp_dir
+        ]
+      end
+
+      runtime_mfas = [{module, :run, 1}, {module, :helper, 1}]
+      other_mfas = [{module, :other, 1}]
+
+      runtime_path =
+        create_runtime_entry_file(
+          runtime_mfas,
+          ir_plt,
+          PLT.start(),
+          @async_sets,
+          [],
+          build_opts.(runtime_plt)
+        )
+
+      [{Module24, page_path}] =
+        create_page_entry_files(
+          [{Module24, other_mfas}],
+          ir_plt,
+          PLT.start(),
+          @async_sets,
+          MapSet.new(),
+          build_opts.(page_plt)
+        )
+
+      [{_signature, _digest, chunk_path}] =
+        create_chunk_entry_files(
+          %{MapSet.new([Module24]) => other_mfas},
+          ir_plt,
+          PLT.start(),
+          @async_sets,
+          build_opts.(chunk_plt)
+        )
+
+      for {path, plt, functions} <- [
+            {runtime_path, runtime_plt, [helper: 1, run: 1]},
+            {page_path, page_plt, [other: 1]},
+            {chunk_path, chunk_plt, [other: 1]}
+          ] do
+        js = File.read!(path)
+
+        assert [module_js] = erlang_iifes(js)
+        assert module_js =~ ~s/defineErlangFunction("#{module}", "helper", 1,/
+        assert PLT.get!(plt, {:js, module, functions}) == module_js
+      end
     end
 
     test "creates an entry file for each signature, named by its digest", %{
