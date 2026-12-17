@@ -17,7 +17,8 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
     1. an entity type's own `__struct__/0` and `__struct__/1` hold it in every server-only
        attribute, whatever its value
     2. an entity type's own `__info__(:struct)` holds it as the default of each server-only
-       attribute
+       attribute, and its own `__attributes__/0` as the `:default` of each server-only attribute
+       that declares one
     3. the defaults that an `Inspect` implementation derived with `optional:` for an entity type
        compares the fields with hold it, as do the same of a hand-written implementation that
        looks a default up with the same code
@@ -177,6 +178,35 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
         into: %{},
         do: {name, opts[:default]}
   end
+
+  # Rule 2 of the moduledoc: the {name, type, opts} tuples __attributes__/0 lists the attributes
+  # with, whose opts are a literal list.
+  defp hide_attribute_defaults(
+         {:tuple, anno, [{:atom, _name_anno, name} = name_form, type_form, opts_form]} = form,
+         names
+       ) do
+    if name in names do
+      {:tuple, anno, [name_form, type_form, hide_default_option(opts_form, name)]}
+    else
+      walk(form, &hide_attribute_defaults(&1, names))
+    end
+  end
+
+  defp hide_attribute_defaults(form, names), do: walk(form, &hide_attribute_defaults(&1, names))
+
+  defp hide_default_option(
+         {:cons, anno, {:tuple, option_anno, [{:atom, _key_anno, :default} = key, _value]}, tail},
+         name
+       ) do
+    option = {:tuple, option_anno, [key, sentinel(name, option_anno, :map_field_assoc)]}
+    {:cons, anno, option, hide_default_option(tail, name)}
+  end
+
+  defp hide_default_option({:cons, anno, head, tail}, name) do
+    {:cons, anno, head, hide_default_option(tail, name)}
+  end
+
+  defp hide_default_option(form, _name), do: form
 
   # The fields of a map literal of an entity type's struct, with the sentinel in each one listed in
   # hidden_defaults that holds the default.
@@ -416,6 +446,10 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   defp rewrite_own_function({:function, anno, :__struct__, arity, clauses}, module, names)
        when arity in [0, 1] do
     {:function, anno, :__struct__, arity, hide_own_struct(clauses, module, names)}
+  end
+
+  defp rewrite_own_function({:function, anno, :__attributes__, 0, clauses}, _module, names) do
+    {:function, anno, :__attributes__, 0, hide_attribute_defaults(clauses, names)}
   end
 
   defp rewrite_own_function({:function, anno, :__info__, 1, clauses}, _module, names) do

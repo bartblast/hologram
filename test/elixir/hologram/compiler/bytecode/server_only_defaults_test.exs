@@ -2,7 +2,9 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
   # Not async: the :debug_info compiler option the tests turn on is global.
   use Hologram.Test.BasicCase, async: false
   import Hologram.Compiler.Bytecode.ServerOnlyDefaults
-  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, compile_erlang: 2, run_beam: 3]
+
+  import Hologram.Test.BytecodeRunner,
+    only: [compile_erlang: 1, compile_erlang: 2, load_beam: 1, run_beam: 3]
 
   alias Hologram.Auth.RoleGrant
   alias Hologram.Compiler.Bytecode.BeamFile
@@ -66,12 +68,18 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
   end
 
   # Hides the defaults in each of the beams and runs the calls on the given module's hidden beam, with
-  # the other hidden beams loaded.
+  # the other hidden beams loaded. The original beams are loaded back after, since a build hides the
+  # defaults with the server's modules loaded: a hidden entity type lists the sentinels as its
+  # defaults.
   defp run_hidden(beams, module, calls) do
     hidden = Map.new(beams, fn {beam_module, beam} -> {beam_module, hide(beam)} end)
     others = for {beam_module, beam} <- hidden, beam_module != module, do: beam
 
-    run_beam(hidden[module], calls, other_modules: others)
+    try do
+      run_beam(hidden[module], calls, other_modules: others)
+    after
+      Enum.each(beams, fn {_beam_module, beam} -> load_beam(beam) end)
+    end
   end
 
   defp sentinel(name), do: %ServerOnly{__meta__: %{field: name}}
@@ -160,6 +168,31 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
       for name <- Map.keys(@defaults),
           defaults[name] != :none,
           do: assert(defaults[name] == sentinel(name))
+    end
+
+    test "puts the sentinel as the default of each server-only attribute in __attributes__/0" do
+      type = unique_module("Type")
+      beams = compile_modules(entity_source(type))
+
+      # Built before the hidden beam replaces the loaded type.
+      expected =
+        Enum.map(type.__attributes__(), fn {name, attr_type, opts} ->
+          if opts[:server_only] == true and Keyword.has_key?(opts, :default) do
+            {name, attr_type, Keyword.put(opts, :default, sentinel(name))}
+          else
+            {name, attr_type, opts}
+          end
+        end)
+
+      assert [{:ok, attributes}] = run_hidden(beams, type, [{:__attributes__, []}])
+      assert attributes == expected
+
+      attributes_by_name = Map.new(attributes, fn {name, _type, opts} -> {name, opts} end)
+
+      assert attributes_by_name.label[:default] == "label-default"
+      refute Keyword.has_key?(attributes_by_name.note, :default)
+      assert attributes_by_name.token[:default] == sentinel(:token)
+      refute spells?(hide(beams[type]), "token-default")
     end
 
     test "hides the defaults of an entity type with an Erlang name" do

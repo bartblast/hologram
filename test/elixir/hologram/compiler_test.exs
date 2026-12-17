@@ -9627,11 +9627,42 @@ defmodule Hologram.CompilerTest do
       assert hide_server_only_defaults(module_def) == module_def
     end
 
+    test "puts the placeholder as the default of each server-only attribute in __attributes__/0" do
+      # The IR of the attribute list __attributes__/0 sorts, by attribute name.
+      attributes_ir = fn module_def ->
+        %IR.FunctionDefinition{clause: %{body: %IR.Block{expressions: [call]}}} =
+          Enum.find(
+            module_def.body.expressions,
+            &match?(%IR.FunctionDefinition{name: :__attributes__, arity: 0}, &1)
+          )
+
+        %IR.RemoteFunctionCall{module: %IR.AtomType{value: Enum}, function: :sort} = call
+        [%IR.ListType{data: data}] = call.args
+
+        Map.new(data, fn %IR.TupleType{data: [%IR.AtomType{value: name} | _rest]} = tuple ->
+          {name, tuple}
+        end)
+      end
+
+      result = hide_server_only_defaults(IR.for_module(ReadersReport))
+      sentinel = %ServerOnly{__meta__: %{field: :reviewed}}
+
+      # steward_id declares no default, so it gets none.
+      assert attributes_ir.(result) == %{
+               reviewed:
+                 IR.for_term!({:reviewed, :boolean, default: sentinel, server_only: true}),
+               steward_id: IR.for_term!({:steward_id, :id, optional: true, server_only: true})
+             }
+    end
+
     test "keeps the other functions of an entity type" do
       other_functions = fn module_def ->
         Enum.reject(
           module_def.body.expressions,
-          &match?(%IR.FunctionDefinition{name: :__struct__}, &1)
+          &match?(
+            %IR.FunctionDefinition{name: name} when name in [:__attributes__, :__struct__],
+            &1
+          )
         )
       end
 
