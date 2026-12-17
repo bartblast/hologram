@@ -403,6 +403,194 @@ const Erlang_Unicode = {
   // End _flatten_chardata/1
   // Deps: []
 
+  // Reads the input with _read_normalization_input/1 and normalizes what it
+  // read with the given form ("NFC", "NFD", "NFKC" or "NFKD"). Answers the
+  // binary, or an error tuple with the rest when the input has invalid UTF-8.
+  // Raises badarg in the frame of the given public function when the input
+  // isn't chardata, or when it read a surrogate, which the binary can't hold.
+  // Start _normalize_to_binary/3
+  "_normalize_to_binary/3": (data, form, functionName) => {
+    const input = Erlang_Unicode["_read_normalization_input/1"](data);
+
+    if (
+      input === null ||
+      input.parts.some((part) => typeof part !== "string")
+    ) {
+      Interpreter.raiseBifError("badarg", "unicode", functionName, [data]);
+    }
+
+    const binary = Type.bitstring(input.parts.join("").normalize(form));
+
+    return input.rest === null
+      ? binary
+      : Type.tuple([Type.atom("error"), binary, input.rest]);
+  },
+  // End _normalize_to_binary/3
+  // Deps: [:unicode._read_normalization_input/1]
+
+  // Reads chardata the way unicode_util's cp/1 and cpl/2 do for the
+  // normalization functions. Answers JS null when it reaches something that
+  // isn't chardata, else a plain object, not a term: the parts it read and the
+  // rest it didn't (null when it read everything). The parts are JS strings,
+  // with each surrogate given as an integer kept as an integer term of its own
+  // between them, since JS would join two halves in a string. It stops at the
+  // first binary with invalid UTF-8, and nothing after the bad byte is checked.
+  // A UTF-8 sequence never carries over to the next binary.
+  // Start _read_normalization_input/1
+  "_read_normalization_input/1": (data) => {
+    const parts = [];
+
+    // Text read since the last surrogate.
+    let text = "";
+
+    // Terms still to read, outermost first. Nested lists go on it, not on the
+    // JS call stack, so deep nesting can't overflow.
+    const stack = [data];
+
+    // Scans forward once to find the longest valid UTF-8 prefix.
+    const findValidUtf8Length = (bytes) => {
+      const isValidContinuation = (byte) => (byte & 0xc0) === 0x80;
+
+      const isValidCodePoint = (codePoint, encodingLength) => {
+        // Reject overlong encodings
+        const minValueForLength = [0, 0, 0x80, 0x800, 0x10000];
+        if (codePoint < minValueForLength[encodingLength]) return false;
+
+        // Reject UTF-16 surrogates (U+D800–U+DFFF)
+        if (codePoint >= 0xd800 && codePoint <= 0xdfff) return false;
+
+        return codePoint <= 0x10ffff;
+      };
+
+      const isValidSequence = (start, length) => {
+        if (start + length > bytes.length) return false;
+
+        for (let i = 1; i < length; i++) {
+          if (!isValidContinuation(bytes[start + i])) return false;
+        }
+
+        const codePoint = Bitstring.decodeUtf8CodePoint(bytes, start, length);
+
+        return isValidCodePoint(codePoint, length);
+      };
+
+      let pos = 0;
+
+      while (pos < bytes.length) {
+        const seqLength = Bitstring.getUtf8SequenceLength(bytes[pos]);
+        if (seqLength === false || !isValidSequence(pos, seqLength)) break;
+        pos += seqLength;
+      }
+
+      return pos;
+    };
+
+    const flushText = () => {
+      if (text !== "") {
+        parts.push(text);
+        text = "";
+      }
+    };
+
+    // Answers whether the integer is a code point, surrogates included.
+    const readInteger = (integer) => {
+      if (!Bitstring.validateCodePoint(Type.integerToBigInt(integer))) {
+        return false;
+      }
+
+      const codePoint = Type.integerToNumber(integer);
+
+      if (codePoint >= 0xd800 && codePoint <= 0xdfff) {
+        flushText();
+        parts.push(integer);
+      } else {
+        text += String.fromCodePoint(codePoint);
+      }
+
+      return true;
+    };
+
+    // Answers null when the whole binary was read, else the rest of the input:
+    // the bytes from the bad one on, consed onto the terms still to read.
+    const readBinary = (binary) => {
+      const binaryText = Bitstring.toText(binary);
+
+      if (binaryText !== false) {
+        text += binaryText;
+        return null;
+      }
+
+      const bytes = Bitstring.toBytes(binary);
+      const validLength = findValidUtf8Length(bytes);
+
+      let binaryRest = binary;
+
+      if (validLength > 0) {
+        text += Bitstring.toText(
+          Bitstring.fromBytes(bytes.slice(0, validLength)),
+        );
+
+        binaryRest = Bitstring.fromBytes(bytes.slice(validLength));
+      }
+
+      if (stack.length === 0) {
+        return binaryRest;
+      }
+
+      const remainder = stack.reduce((outer, inner) => Type.cons(inner, outer));
+
+      return Type.cons(binaryRest, remainder);
+    };
+
+    while (stack.length > 0) {
+      const term = stack.pop();
+
+      if (Type.isEmptyList(term)) {
+        continue;
+      }
+
+      if (Type.isList(term)) {
+        const head = Type.listHead(term);
+        const tail = Type.listTail(term);
+
+        if (!Type.isEmptyList(tail)) {
+          stack.push(tail);
+        }
+
+        if (Type.isInteger(head)) {
+          if (!readInteger(head)) {
+            return null;
+          }
+        } else if (Type.isList(head) || Type.isBinary(head)) {
+          stack.push(head);
+        } else {
+          return null;
+        }
+      } else if (Type.isBinary(term)) {
+        const rest = readBinary(term);
+
+        if (rest !== null) {
+          flushText();
+          return {parts, rest};
+        }
+      } else if (
+        // An integer here is an improper tail or the data itself. The BEAM
+        // reads such a tail only when something is left to read after it.
+        !Type.isInteger(term) ||
+        stack.length === 0 ||
+        !readInteger(term)
+      ) {
+        return null;
+      }
+    }
+
+    flushText();
+
+    return {parts, rest: null};
+  },
+  // End _read_normalization_input/1
+  // Deps: []
+
   // Mirrors erl_unicode.c's utf8_need() for what it decides here: whether the
   // input is chardata the conversion can walk, or a badarg. It checks the
   // shape only, in order: binaries, integers, nested lists and binary improper
@@ -995,696 +1183,77 @@ const Erlang_Unicode = {
   // Deps: [:unicode._build_utf8/2, :unicode._utf8_need/1, :unicode.characters_to_list_int/2]
 
   // Start characters_to_nfc_binary/1
-  "characters_to_nfc_binary/1": (data) => {
-    // Helpers
-
-    // Scans forward once to find the longest valid UTF-8 prefix.
-    // Validates UTF-8 by checking byte structure, decoding code points,
-    // and rejecting overlong encodings, surrogates, and out-of-range values.
-    // Time complexity: O(n) where n is the number of bytes.
-    const findValidUtf8Length = (bytes) => {
-      // Checks if a byte is a valid UTF-8 continuation byte (10xxxxxx).
-      const isValidContinuation = (byte) => (byte & 0xc0) === 0x80;
-
-      // Validates that a code point is within UTF-8 rules:
-      // - Not an overlong encoding (using more bytes than necessary)
-      // - Not a UTF-16 surrogate (U+D800–U+DFFF)
-      // - Not above maximum Unicode (U+10FFFF)
-      const isValidCodePoint = (codePoint, encodingLength) => {
-        // Check for overlong encodings (security issue)
-        const minValueForLength = [0, 0, 0x80, 0x800, 0x10000];
-        if (codePoint < minValueForLength[encodingLength]) return false;
-
-        // Reject UTF-16 surrogates (U+D800–U+DFFF)
-        if (codePoint >= 0xd800 && codePoint <= 0xdfff) return false;
-
-        // Reject code points beyond Unicode range (> U+10FFFF)
-        if (codePoint > 0x10ffff) return false;
-
-        return true;
-      };
-
-      // Validates a complete UTF-8 sequence at the given position.
-      // Checks: sufficient bytes, valid continuations, and valid code point.
-      const isValidSequence = (start, length) => {
-        // Check if we have enough bytes
-        if (start + length > bytes.length) return false;
-
-        // Verify all continuation bytes have correct pattern (10xxxxxx)
-        for (let i = 1; i < length; i++) {
-          if (!isValidContinuation(bytes[start + i])) return false;
-        }
-
-        // Decode and validate the code point value
-        const codePoint = Bitstring.decodeUtf8CodePoint(bytes, start, length);
-
-        return isValidCodePoint(codePoint, length);
-      };
-
-      // Main loop: scan forward, validating each sequence
-      let pos = 0;
-
-      while (pos < bytes.length) {
-        const seqLength = Bitstring.getUtf8SequenceLength(bytes[pos]);
-        if (seqLength === false || !isValidSequence(pos, seqLength)) break;
-        pos += seqLength;
-      }
-
-      return pos;
-    };
-
-    // Validates that rest is a list containing a binary (from invalid UTF-8).
-    // Raises ArgumentError if it's a list of invalid codepoints instead.
-    const validateListRest = (rest) => {
-      if (Type.isEmptyList(rest) || !Type.isBinary(Type.listHead(rest))) {
-        Interpreter.raiseBifError(
-          "badarg",
-          "unicode",
-          "characters_to_nfc_binary",
-          [data],
-        );
-      }
-    };
-
-    // Handles error tuples from the chardata conversion.
-    // Distinguishes between invalid codepoints (raises ArgumentError) and
-    // invalid UTF-8 (returns error tuple with normalized prefix).
-    const handleConversionError = (tag, prefix, rest) => {
-      const textPrefix = Bitstring.toText(prefix);
-
-      const normalizedPrefix =
-        textPrefix === false
-          ? prefix
-          : Type.bitstring(textPrefix.normalize("NFC"));
-
-      if (Type.isList(rest)) {
-        validateListRest(rest);
-
-        // The head of rest is the binary with invalid UTF-8
-        return Type.tuple([tag, normalizedPrefix, Type.listHead(rest)]);
-      }
-
-      return Type.tuple([tag, normalizedPrefix, rest]);
-    };
-
-    // Handles valid binary input with invalid UTF-8 bytes.
-    // Finds the UTF-8 validity boundary, normalizes the valid prefix,
-    // and returns error tuple with normalized prefix and invalid remainder.
-    const handleInvalidUtf8 = (bytes) => {
-      const validLength = findValidUtf8Length(bytes);
-      const validPrefix = Bitstring.fromBytes(bytes.slice(0, validLength));
-      const invalidRest = Bitstring.fromBytes(bytes.slice(validLength));
-      const validText = Bitstring.toText(validPrefix);
-      const normalizedPrefix = Type.bitstring(validText.normalize("NFC"));
-
-      return Type.tuple([Type.atom("error"), normalizedPrefix, invalidRest]);
-    };
-
-    // Main logic
-
-    const converted = Erlang_Unicode["_chardata_to_utf8_binary/1"](data);
-
-    if (converted === null) {
-      Interpreter.raiseBifError(
-        "badarg",
-        "unicode",
-        "characters_to_nfc_binary",
-        [data],
-      );
-    }
-
-    // The conversion returns either a binary (success) or an error tuple
-    if (Type.isTuple(converted)) {
-      return handleConversionError(
-        Type.tupleGet(converted, 0),
-        Type.tupleGet(converted, 1),
-        Type.tupleGet(converted, 2),
-      );
-    }
-
-    // Valid binary - check for UTF-8 validity then normalize
-    const text = Bitstring.toText(converted);
-
-    if (text === false) {
-      const bytes = Bitstring.toBytes(converted);
-      return handleInvalidUtf8(bytes);
-    }
-
-    const normalized = text.normalize("NFC");
-
-    return Type.bitstring(normalized);
-  },
+  "characters_to_nfc_binary/1": (data) =>
+    Erlang_Unicode["_normalize_to_binary/3"](
+      data,
+      "NFC",
+      "characters_to_nfc_binary",
+    ),
   // End characters_to_nfc_binary/1
-  // Deps: [:unicode._chardata_to_utf8_binary/1]
+  // Deps: [:unicode._normalize_to_binary/3]
 
   // Start characters_to_nfc_list/1
   "characters_to_nfc_list/1": (chardata) => {
-    // Helpers
+    const input = Erlang_Unicode["_read_normalization_input/1"](chardata);
 
-    // Converts text to NFC-normalized list of codepoints.
-    // Uses JavaScript's String.normalize('NFC') for canonical composition.
-    const convertTextToNormalizedCodepoints = (text) =>
-      Array.from(text.normalize("NFC"), (char) =>
-        Type.integer(char.codePointAt(0)),
-      );
-
-    // Creates an error tuple: {:error, normalized_so_far, rest}
-    const createErrorTuple = (normalizedCodepoints, rest) => {
-      return Type.tuple([
-        Type.atom("error"),
-        Type.list(normalizedCodepoints),
-        rest,
-      ]);
-    };
-
-    const raiseInvalidChardataError = () => {
+    if (input === null) {
       Interpreter.raiseBifError("badarg", "unicode", "characters_to_nfc_list", [
         chardata,
       ]);
-    };
-
-    // Main logic
-
-    // Guard: reject non-list, non-binary input early
-    const isBinary = Type.isBinary(chardata);
-    const isList = Type.isList(chardata);
-
-    if (!isBinary && !isList) {
-      raiseInvalidChardataError();
     }
 
-    // Fast path for binary input
-    if (isBinary) {
-      const result = Erlang_Unicode["characters_to_nfc_binary/1"](chardata);
+    const codePoints = [];
 
-      if (Type.isTuple(result)) {
-        const prefixBin = Type.tupleGet(result, 1);
-        const rest = Type.tupleGet(result, 2);
-        const prefixText = Bitstring.toText(prefixBin);
-
-        const prefixCodepoints =
-          prefixText === false
-            ? []
-            : convertTextToNormalizedCodepoints(prefixText);
-
-        return createErrorTuple(prefixCodepoints, rest);
-      }
-
-      const codepoints = convertTextToNormalizedCodepoints(
-        Bitstring.toText(result),
-      );
-
-      return Type.list(codepoints);
-    }
-
-    // List path (guaranteed to be list at this point)
-    const flatInput = Erlang_Unicode["_flatten_chardata/1"](chardata);
-
-    if (flatInput === null) {
-      raiseInvalidChardataError();
-    }
-
-    const codepoints = [];
-
-    // Text read since the last surrogate
-    let text = "";
-
-    const flushText = () => {
-      for (const codepoint of convertTextToNormalizedCodepoints(text)) {
-        codepoints.push(codepoint);
-      }
-
-      text = "";
-    };
-
-    // Collect the text of consecutive elements before normalizing it, since combining
-    // characters may span multiple elements. The BEAM keeps surrogates given as integers.
-    // They never compose or reorder with their neighbours, so the text is normalized
-    // between them, and they never enter it, where two halves would join. O(n) single pass.
-    for (const elem of Type.listItems(flatInput)) {
-      if (Type.isBinary(elem)) {
-        const elemText = Bitstring.toText(elem);
-
-        // Invalid UTF-8 in binaries returns a tuple, not an exception
-        if (elemText === false) {
-          flushText();
-          return createErrorTuple(codepoints, elem);
+    // The BEAM keeps surrogates given as integers. They never compose or
+    // reorder with their neighbours, so the text is normalized between them.
+    for (const part of input.parts) {
+      if (typeof part === "string") {
+        for (const char of part.normalize("NFC")) {
+          codePoints.push(Type.integer(char.codePointAt(0)));
         }
-
-        text += elemText;
-        continue;
-      }
-
-      if (
-        !Type.isInteger(elem) ||
-        !Bitstring.validateCodePoint(Type.integerToBigInt(elem))
-      ) {
-        raiseInvalidChardataError();
-      }
-
-      const codepoint = Type.integerToNumber(elem);
-
-      if (codepoint >= 0xd800 && codepoint <= 0xdfff) {
-        flushText();
-        codepoints.push(elem);
       } else {
-        text += String.fromCodePoint(codepoint);
+        codePoints.push(part);
       }
     }
 
-    flushText();
+    const list = Type.list(codePoints);
 
-    return Type.list(codepoints);
+    return input.rest === null
+      ? list
+      : Type.tuple([Type.atom("error"), list, input.rest]);
   },
   // End characters_to_nfc_list/1
-  // Deps: [:unicode._flatten_chardata/1, :unicode.characters_to_nfc_binary/1]
+  // Deps: [:unicode._read_normalization_input/1]
 
   // Start characters_to_nfd_binary/1
-  "characters_to_nfd_binary/1": (data) => {
-    // Helpers
-
-    // Scans forward once to find the longest valid UTF-8 prefix.
-    // Validates UTF-8 by checking byte structure, decoding code points,
-    // and rejecting overlong encodings, surrogates, and out-of-range values.
-    // Time complexity: O(n) where n is the number of bytes.
-    const findValidUtf8Length = (bytes) => {
-      // Checks if a byte is a valid UTF-8 continuation byte (10xxxxxx).
-      const isValidContinuation = (byte) => (byte & 0xc0) === 0x80;
-
-      // Validates that a code point is within UTF-8 rules:
-      // - Not an overlong encoding (using more bytes than necessary)
-      // - Not a UTF-16 surrogate (U+D800–U+DFFF)
-      // - Not above maximum Unicode (U+10FFFF)
-      const isValidCodePoint = (codePoint, encodingLength) => {
-        // Check for overlong encodings (security issue)
-        const minValueForLength = [0, 0, 0x80, 0x800, 0x10000];
-        if (codePoint < minValueForLength[encodingLength]) return false;
-
-        // Reject UTF-16 surrogates (U+D800–U+DFFF)
-        if (codePoint >= 0xd800 && codePoint <= 0xdfff) return false;
-
-        // Reject code points beyond Unicode range (> U+10FFFF)
-        if (codePoint > 0x10ffff) return false;
-
-        return true;
-      };
-
-      // Validates a complete UTF-8 sequence at the given position.
-      // Checks: sufficient bytes, valid continuations, and valid code point.
-      const isValidSequence = (start, length) => {
-        // Check if we have enough bytes
-        if (start + length > bytes.length) return false;
-
-        // Verify all continuation bytes have correct pattern (10xxxxxx)
-        for (let i = 1; i < length; i++) {
-          if (!isValidContinuation(bytes[start + i])) return false;
-        }
-
-        // Decode and validate the code point value
-        const codePoint = Bitstring.decodeUtf8CodePoint(bytes, start, length);
-
-        return isValidCodePoint(codePoint, length);
-      };
-
-      // Main loop: scan forward, validating each sequence
-      let pos = 0;
-      while (pos < bytes.length) {
-        const seqLength = Bitstring.getUtf8SequenceLength(bytes[pos]);
-        if (seqLength === false || !isValidSequence(pos, seqLength)) break;
-        pos += seqLength;
-      }
-
-      return pos;
-    };
-
-    // Validates that rest is a list containing a binary (from invalid UTF-8).
-    // Raises ArgumentError if it's a list of invalid codepoints instead.
-    const validateListRest = (rest) => {
-      if (Type.isEmptyList(rest) || !Type.isBinary(Type.listHead(rest))) {
-        Interpreter.raiseBifError(
-          "badarg",
-          "unicode",
-          "characters_to_nfd_binary",
-          [data],
-        );
-      }
-    };
-
-    // Handles error tuples from the chardata conversion.
-    // Distinguishes between invalid codepoints (raises ArgumentError) and
-    // invalid UTF-8 (returns error tuple with normalized prefix).
-    const handleConversionError = (tag, prefix, rest) => {
-      const textPrefix = Bitstring.toText(prefix);
-
-      const normalizedPrefix =
-        textPrefix === false
-          ? prefix
-          : Type.bitstring(textPrefix.normalize("NFD"));
-
-      if (Type.isList(rest)) {
-        validateListRest(rest);
-
-        // The head of rest is the binary with invalid UTF-8
-        return Type.tuple([tag, normalizedPrefix, Type.listHead(rest)]);
-      }
-
-      return Type.tuple([tag, normalizedPrefix, rest]);
-    };
-
-    // Handles valid binary input with invalid UTF-8 bytes.
-    // Finds the UTF-8 validity boundary, normalizes the valid prefix,
-    // and returns error tuple with normalized prefix and invalid remainder.
-    const handleInvalidUtf8 = (bytes) => {
-      const validLength = findValidUtf8Length(bytes);
-      const validPrefix = Bitstring.fromBytes(bytes.slice(0, validLength));
-      const invalidRest = Bitstring.fromBytes(bytes.slice(validLength));
-      const validText = Bitstring.toText(validPrefix);
-
-      const normalizedPrefix = Type.bitstring(validText.normalize("NFD"));
-
-      return Type.tuple([Type.atom("error"), normalizedPrefix, invalidRest]);
-    };
-
-    // Main logic
-
-    const converted = Erlang_Unicode["_chardata_to_utf8_binary/1"](data);
-
-    if (converted === null) {
-      Interpreter.raiseBifError(
-        "badarg",
-        "unicode",
-        "characters_to_nfd_binary",
-        [data],
-      );
-    }
-
-    // The conversion returns either a binary (success) or an error tuple
-    if (Type.isTuple(converted)) {
-      return handleConversionError(
-        Type.tupleGet(converted, 0),
-        Type.tupleGet(converted, 1),
-        Type.tupleGet(converted, 2),
-      );
-    }
-
-    // Valid binary - check for UTF-8 validity then normalize
-    const text = Bitstring.toText(converted);
-
-    if (text === false) {
-      const bytes = Bitstring.toBytes(converted);
-      return handleInvalidUtf8(bytes);
-    }
-
-    const normalized = text.normalize("NFD");
-
-    return Type.bitstring(normalized);
-  },
+  "characters_to_nfd_binary/1": (data) =>
+    Erlang_Unicode["_normalize_to_binary/3"](
+      data,
+      "NFD",
+      "characters_to_nfd_binary",
+    ),
   // End characters_to_nfd_binary/1
-  // Deps: [:unicode._chardata_to_utf8_binary/1]
+  // Deps: [:unicode._normalize_to_binary/3]
 
   // Start characters_to_nfkc_binary/1
-  "characters_to_nfkc_binary/1": (data) => {
-    // Helpers
-
-    // Scans forward once to find the longest valid UTF-8 prefix.
-    // Validates UTF-8 by checking byte structure, decoding code points,
-    // and rejecting overlong encodings, surrogates, and out-of-range values.
-    // Time complexity: O(n) where n is the number of bytes.
-    const findValidUtf8Length = (bytes) => {
-      // Checks if a byte is a valid UTF-8 continuation byte (10xxxxxx).
-      const isValidContinuation = (byte) => (byte & 0xc0) === 0x80;
-
-      // Validates that a code point is within UTF-8 rules:
-      // - Not an overlong encoding (using more bytes than necessary)
-      // - Not a UTF-16 surrogate (U+D800–U+DFFF)
-      // - Not above maximum Unicode (U+10FFFF)
-      const isValidCodePoint = (codePoint, encodingLength) => {
-        // Check for overlong encodings (security issue)
-        const minValueForLength = [0, 0, 0x80, 0x800, 0x10000];
-        if (codePoint < minValueForLength[encodingLength]) return false;
-
-        // Reject UTF-16 surrogates (U+D800–U+DFFF)
-        if (codePoint >= 0xd800 && codePoint <= 0xdfff) return false;
-
-        // Reject code points beyond Unicode range (> U+10FFFF)
-        if (codePoint > 0x10ffff) return false;
-
-        return true;
-      };
-
-      // Validates a complete UTF-8 sequence at the given position.
-      // Checks: sufficient bytes, valid continuations, and valid code point.
-      const isValidSequence = (start, length) => {
-        // Check if we have enough bytes
-        if (start + length > bytes.length) return false;
-
-        // Verify all continuation bytes have correct pattern (10xxxxxx)
-        for (let i = 1; i < length; i++) {
-          if (!isValidContinuation(bytes[start + i])) return false;
-        }
-
-        // Decode and validate the code point value
-        const codePoint = Bitstring.decodeUtf8CodePoint(bytes, start, length);
-        return isValidCodePoint(codePoint, length);
-      };
-
-      // Main loop: scan forward, validating each sequence
-      let pos = 0;
-      while (pos < bytes.length) {
-        const seqLength = Bitstring.getUtf8SequenceLength(bytes[pos]);
-        if (seqLength === false || !isValidSequence(pos, seqLength)) break;
-        pos += seqLength;
-      }
-
-      return pos;
-    };
-
-    // Validates that rest is a list containing a binary (from invalid UTF-8).
-    // Raises ArgumentError if it's a list of invalid codepoints instead.
-    const validateListRest = (rest) => {
-      if (Type.isEmptyList(rest) || !Type.isBinary(Type.listHead(rest))) {
-        Interpreter.raiseBifError(
-          "badarg",
-          "unicode",
-          "characters_to_nfkc_binary",
-          [data],
-        );
-      }
-    };
-
-    // Handles error tuples from the chardata conversion.
-    // Distinguishes between invalid codepoints (raises ArgumentError) and
-    // invalid UTF-8 (returns error tuple with normalized prefix).
-    const handleConversionError = (tag, prefix, rest) => {
-      const textPrefix = Bitstring.toText(prefix);
-
-      const normalizedPrefix =
-        textPrefix === false
-          ? prefix
-          : Type.bitstring(textPrefix.normalize("NFKC"));
-
-      if (Type.isList(rest)) {
-        validateListRest(rest);
-
-        // The head of rest is the binary with invalid UTF-8
-        return Type.tuple([tag, normalizedPrefix, Type.listHead(rest)]);
-      }
-
-      return Type.tuple([tag, normalizedPrefix, rest]);
-    };
-
-    // Handles valid binary input with invalid UTF-8 bytes.
-    // Finds the UTF-8 validity boundary, normalizes the valid prefix,
-    // and returns error tuple with normalized prefix and invalid remainder.
-    const handleInvalidUtf8 = (bytes) => {
-      const validLength = findValidUtf8Length(bytes);
-      const validPrefix = Bitstring.fromBytes(bytes.slice(0, validLength));
-      const invalidRest = Bitstring.fromBytes(bytes.slice(validLength));
-      const validText = Bitstring.toText(validPrefix);
-      const normalizedPrefix = Type.bitstring(validText.normalize("NFKC"));
-
-      return Type.tuple([Type.atom("error"), normalizedPrefix, invalidRest]);
-    };
-
-    // Main logic
-
-    const converted = Erlang_Unicode["_chardata_to_utf8_binary/1"](data);
-
-    if (converted === null) {
-      Interpreter.raiseBifError(
-        "badarg",
-        "unicode",
-        "characters_to_nfkc_binary",
-        [data],
-      );
-    }
-
-    // The conversion returns either a binary (success) or an error tuple
-    if (Type.isTuple(converted)) {
-      return handleConversionError(
-        Type.tupleGet(converted, 0),
-        Type.tupleGet(converted, 1),
-        Type.tupleGet(converted, 2),
-      );
-    }
-
-    const text = Bitstring.toText(converted);
-
-    // Valid binary - check for UTF-8 validity then normalize
-    if (text === false) {
-      const bytes = Bitstring.toBytes(converted);
-      return handleInvalidUtf8(bytes);
-    }
-
-    const normalized = text.normalize("NFKC");
-
-    return Type.bitstring(normalized);
-  },
+  "characters_to_nfkc_binary/1": (data) =>
+    Erlang_Unicode["_normalize_to_binary/3"](
+      data,
+      "NFKC",
+      "characters_to_nfkc_binary",
+    ),
   // End characters_to_nfkc_binary/1
-  // Deps: [:unicode._chardata_to_utf8_binary/1]
+  // Deps: [:unicode._normalize_to_binary/3]
 
   // Start characters_to_nfkd_binary/1
-  "characters_to_nfkd_binary/1": (data) => {
-    // Helpers
-
-    // Scans forward once to find the longest valid UTF-8 prefix.
-    // Validates UTF-8 by checking byte structure, decoding code points,
-    // and rejecting overlong encodings, surrogates, and out-of-range values.
-    // Time complexity: O(n) where n is the number of bytes.
-    const findValidUtf8Length = (bytes) => {
-      // Checks if a byte is a valid UTF-8 continuation byte (10xxxxxx).
-      const isValidContinuation = (byte) => (byte & 0xc0) === 0x80;
-
-      // Validates that a code point is within UTF-8 rules:
-      // - Not an overlong encoding (using more bytes than necessary)
-      // - Not a UTF-16 surrogate (U+D800–U+DFFF)
-      // - Not above maximum Unicode (U+10FFFF)
-      const isValidCodePoint = (codePoint, encodingLength) => {
-        // Check for overlong encodings (security issue)
-        const minValueForLength = [0, 0, 0x80, 0x800, 0x10000];
-        if (codePoint < minValueForLength[encodingLength]) return false;
-
-        // Reject UTF-16 surrogates (U+D800–U+DFFF)
-        if (codePoint >= 0xd800 && codePoint <= 0xdfff) return false;
-
-        // Reject code points beyond Unicode range (> U+10FFFF)
-        if (codePoint > 0x10ffff) return false;
-
-        return true;
-      };
-
-      // Validates a complete UTF-8 sequence at the given position.
-      // Checks: sufficient bytes, valid continuations, and valid code point.
-      const isValidSequence = (start, length) => {
-        // Check if we have enough bytes
-        if (start + length > bytes.length) return false;
-
-        // Verify all continuation bytes have correct pattern (10xxxxxx)
-        for (let i = 1; i < length; i++) {
-          if (!isValidContinuation(bytes[start + i])) {
-            return false;
-          }
-        }
-
-        // Decode and validate the code point value
-        const codePoint = Bitstring.decodeUtf8CodePoint(bytes, start, length);
-
-        return isValidCodePoint(codePoint, length);
-      };
-
-      // Main loop: scan forward, validating each sequence
-      let pos = 0;
-      while (pos < bytes.length) {
-        const seqLength = Bitstring.getUtf8SequenceLength(bytes[pos]);
-        if (seqLength === false || !isValidSequence(pos, seqLength)) break;
-        pos += seqLength;
-      }
-
-      return pos;
-    };
-
-    // Validates that rest is a list containing a binary (from invalid UTF-8).
-    // Raises ArgumentError if it's a list of invalid codepoints instead.
-    const validateListRest = (rest) => {
-      if (Type.isEmptyList(rest) || !Type.isBinary(Type.listHead(rest))) {
-        Interpreter.raiseBifError(
-          "badarg",
-          "unicode",
-          "characters_to_nfkd_binary",
-          [data],
-        );
-      }
-    };
-
-    // Handles error tuples from the chardata conversion.
-    // Distinguishes between invalid codepoints (raises ArgumentError) and
-    // invalid UTF-8 (returns error tuple with normalized prefix).
-    const handleConversionError = (tag, prefix, rest) => {
-      const textPrefix = Bitstring.toText(prefix);
-
-      const normalizedPrefix =
-        textPrefix === false
-          ? prefix
-          : Type.bitstring(textPrefix.normalize("NFKD"));
-
-      if (Type.isList(rest)) {
-        validateListRest(rest);
-
-        // The head of rest is the binary with invalid UTF-8
-        return Type.tuple([tag, normalizedPrefix, Type.listHead(rest)]);
-      }
-
-      return Type.tuple([tag, normalizedPrefix, rest]);
-    };
-
-    // Handles valid binary input with invalid UTF-8 bytes.
-    // Finds the UTF-8 validity boundary, normalizes the valid prefix,
-    // and returns error tuple with normalized prefix and invalid remainder.
-    const handleInvalidUtf8 = (bytes) => {
-      const validLength = findValidUtf8Length(bytes);
-      const validPrefix = Bitstring.fromBytes(bytes.slice(0, validLength));
-      const invalidRest = Bitstring.fromBytes(bytes.slice(validLength));
-      const validText = Bitstring.toText(validPrefix);
-      const normalizedPrefix = Type.bitstring(validText.normalize("NFKD"));
-
-      return Type.tuple([Type.atom("error"), normalizedPrefix, invalidRest]);
-    };
-
-    // Main logic
-
-    const converted = Erlang_Unicode["_chardata_to_utf8_binary/1"](data);
-
-    if (converted === null) {
-      Interpreter.raiseBifError(
-        "badarg",
-        "unicode",
-        "characters_to_nfkd_binary",
-        [data],
-      );
-    }
-
-    // The conversion returns either a binary (success) or an error tuple
-    if (Type.isTuple(converted)) {
-      return handleConversionError(
-        Type.tupleGet(converted, 0),
-        Type.tupleGet(converted, 1),
-        Type.tupleGet(converted, 2),
-      );
-    }
-
-    // Valid binary - check for UTF-8 validity then normalize
-    const text = Bitstring.toText(converted);
-    if (text === false) {
-      const bytes = Bitstring.toBytes(converted);
-      return handleInvalidUtf8(bytes);
-    }
-
-    const normalized = text.normalize("NFKD");
-
-    return Type.bitstring(normalized);
-  },
+  "characters_to_nfkd_binary/1": (data) =>
+    Erlang_Unicode["_normalize_to_binary/3"](
+      data,
+      "NFKD",
+      "characters_to_nfkd_binary",
+    ),
   // End characters_to_nfkd_binary/1
-  // Deps: [:unicode._chardata_to_utf8_binary/1]
+  // Deps: [:unicode._normalize_to_binary/3]
 };
 
 export default Erlang_Unicode;
