@@ -15,6 +15,7 @@ defmodule Hologram.Test.TermGeneratorTest do
   import Hologram.Test.BytecodeRunner
   import Hologram.Test.TermGenerator
 
+  alias Hologram.Test.MadeFun
   alias Hologram.Test.TermGeneratorTest.NoRecordsDebugInfo
 
   @forms [
@@ -80,11 +81,14 @@ defmodule Hologram.Test.TermGeneratorTest do
   @forms_source """
   -module(term_generator_test_forms).
   -export([#{Enum.map_join(@forms_function_names, ", ", &"#{&1}/1")}, two/2,
-           clauses/1, fun_arg/1, no_spec/3, spec_atom/1, qualified/1,
+           clauses/1, pid_arg/1, no_spec/3, spec_atom/1, qualified/1,
            bounded/1, chained/1, pair/1, chardata/1, set/1, tree/1, nested/1,
            ping/1, point/1, point_override/1, user_pid/1, unknown_remote/1,
            huge_bits/1, fixed_bits/1, atom_keys/1, literal_keys/1,
-           mandatory_atom_key/1]).
+           mandatory_atom_key/1, any_fun/1, any_function/1, any_arity_fun/1,
+           no_arg_fun/1, boolean_fun/1, order_fun/1, filtermap_fun/1, tuple_fun/1,
+           var_fun/1, free_var_fun/1, pid_arg_fun/1, large_fun/1, pid_fun/1,
+           fun_or_pid/1, fun_clauses/1]).
   -record(point, {x :: integer(), y = 0, z :: atom()}).
   -type pair(A, B) :: {A, B}.
   -type tree() :: leaf | {node, tree(), tree()}.
@@ -95,10 +99,10 @@ defmodule Hologram.Test.TermGeneratorTest do
   #{@forms_functions}
   -spec two(integer(), atom()) -> ok.
   two(_, _) -> ok.
-  -spec clauses(fun()) -> ok; (atom()) -> ok.
+  -spec clauses(pid()) -> ok; (atom()) -> ok.
   clauses(_) -> ok.
-  -spec fun_arg(fun() | pid()) -> ok.
-  fun_arg(_) -> ok.
+  -spec pid_arg(pid() | port()) -> ok.
+  pid_arg(_) -> ok.
   no_spec(_, _, _) -> ok.
   -spec spec_atom(only_in_this_spec) -> ok.
   spec_atom(_) -> ok.
@@ -138,6 +142,36 @@ defmodule Hologram.Test.TermGeneratorTest do
   literal_keys(_) -> ok.
   -spec mandatory_atom_key(\#{atom() => integer(), atom() := float()}) -> ok.
   mandatory_atom_key(_) -> ok.
+  -spec any_fun(fun()) -> ok.
+  any_fun(_) -> ok.
+  -spec any_function(function()) -> ok.
+  any_function(_) -> ok.
+  -spec any_arity_fun(fun((...) -> integer())) -> ok.
+  any_arity_fun(_) -> ok.
+  -spec no_arg_fun(fun(() -> integer())) -> ok.
+  no_arg_fun(_) -> ok.
+  -spec boolean_fun(fun((term()) -> boolean())) -> ok.
+  boolean_fun(_) -> ok.
+  -spec order_fun(fun((term(), term()) -> boolean())) -> ok.
+  order_fun(_) -> ok.
+  -spec filtermap_fun(fun((term()) -> boolean() | {true, integer()})) -> ok.
+  filtermap_fun(_) -> ok.
+  -spec tuple_fun(fun((term(), term(), term()) -> {atom(), integer()})) -> ok.
+  tuple_fun(_) -> ok.
+  -spec var_fun(fun((A) -> B)) -> ok when A :: atom(), B :: integer().
+  var_fun(_) -> ok.
+  -spec free_var_fun(fun((A) -> A)) -> ok.
+  free_var_fun(_) -> ok.
+  -spec pid_arg_fun(fun((pid()) -> integer())) -> ok.
+  pid_arg_fun(_) -> ok.
+  -spec large_fun(fun((term(), term(), term(), term()) -> integer())) -> ok.
+  large_fun(_) -> ok.
+  -spec pid_fun(fun((term()) -> pid())) -> ok.
+  pid_fun(_) -> ok.
+  -spec fun_or_pid(fun() | pid()) -> ok.
+  fun_or_pid(_) -> ok.
+  -spec fun_clauses(fun((term()) -> integer())) -> ok; (atom()) -> ok.
+  fun_clauses(_) -> ok.
   """
 
   @forms_binary compile_erlang(@forms_source, [:debug_info])
@@ -350,6 +384,45 @@ defmodule Hologram.Test.TermGeneratorTest do
 
   defp contains_map?(_value), do: false
 
+  defp arities(funs) do
+    funs
+    |> Enum.map(fn fun ->
+      {:arity, arity} = Function.info(fun, :arity)
+      arity
+    end)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  # The distinct results of calling each fun with 30 arg lists, as {:ok, value} or {kind, reason}.
+  defp call_results(funs) do
+    results =
+      for fun <- funs, {:arity, arity} = Function.info(fun, :arity), number <- 1..30 do
+        call(fun, List.duplicate(number, arity))
+      end
+
+    Enum.uniq(results)
+  end
+
+  defp call(fun, args) do
+    {:ok, apply(fun, args)}
+  catch
+    kind, reason -> {kind, reason}
+  end
+
+  # The outcomes of all the funs drawn for the function.
+  defp drawn_outcomes(name) do
+    name
+    |> values()
+    |> Enum.flat_map(fn fun ->
+      fun
+      |> MadeFun.outcomes()
+      |> Tuple.to_list()
+    end)
+  end
+
+  defp call_values(funs), do: for({:ok, value} <- call_results(funs), do: value)
+
   test "the same seed gives the same args" do
     assert generate!({:two, 2}, 50, 7) == generate!({:two, 2}, 50, 7)
   end
@@ -427,8 +500,147 @@ defmodule Hologram.Test.TermGeneratorTest do
     assert Enum.all?(values, &is_atom/1)
   end
 
-  test "an arg whose type is fun() alone makes the function unsupported" do
-    assert generate_args(@forms_binary, {:fun_arg, 1}, 10, 2284) == {:unsupported, :fun}
+  test "an arg of unsupported types alone makes the function unsupported" do
+    assert generate_args(@forms_binary, {:pid_arg, 1}, 10, 2284) == {:unsupported, :pid}
+  end
+
+  for {name, arity} <- [no_arg_fun: 0, boolean_fun: 1, order_fun: 2, tuple_fun: 3] do
+    test "#{name} args are made-up funs of arity #{arity}" do
+      funs = values(unquote(name))
+
+      assert Enum.all?(funs, &MadeFun.made?/1)
+      assert arities(funs) == [unquote(arity)]
+    end
+  end
+
+  for name <- [:any_fun, :any_function, :any_arity_fun] do
+    test "#{name} args are made-up funs of every arity" do
+      funs = values(unquote(name))
+
+      assert Enum.all?(funs, &MadeFun.made?/1)
+      assert arities(funs) == [0, 1, 2, 3]
+    end
+  end
+
+  test "a fun's results fit a boolean() result type" do
+    for name <- [:boolean_fun, :order_fun] do
+      results =
+        name
+        |> values()
+        |> call_values()
+
+      assert Enum.sort(results) == [false, true]
+    end
+  end
+
+  test "a fun's results fit a boolean() | {true, integer()} result type" do
+    results =
+      :filtermap_fun
+      |> values()
+      |> call_values()
+
+    {booleans, pairs} = Enum.split_with(results, &is_boolean/1)
+
+    assert Enum.sort(booleans) == [false, true]
+    assert pairs != []
+    assert Enum.all?(pairs, &match?({true, value} when is_integer(value), &1))
+  end
+
+  test "a fun's results fit a tuple result type" do
+    results =
+      :tuple_fun
+      |> values()
+      |> call_values()
+
+    assert results != []
+
+    assert Enum.all?(
+             results,
+             &match?({atom, integer} when is_atom(atom) and is_integer(integer), &1)
+           )
+  end
+
+  test "a fun's results fit the type of a result type var" do
+    results =
+      :var_fun
+      |> values()
+      |> call_values()
+
+    assert results != []
+    assert Enum.all?(results, &is_integer/1)
+  end
+
+  test "a fun((...) -> integer()) arg returns integers" do
+    results =
+      :any_arity_fun
+      |> values()
+      |> call_values()
+
+    assert results != []
+    assert Enum.all?(results, &is_integer/1)
+  end
+
+  test "some funs returning term() return their args, the others never do" do
+    for name <- [:any_fun, :any_function, :free_var_fun] do
+      assert :args in drawn_outcomes(name)
+    end
+
+    for name <- [:any_arity_fun, :boolean_fun, :tuple_fun] do
+      refute :args in drawn_outcomes(name)
+    end
+  end
+
+  test "some calls of drawn funs raise, with each class" do
+    kinds =
+      :boolean_fun
+      |> values()
+      |> call_results()
+      |> Enum.map(&elem(&1, 0))
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    assert kinds == [:error, :exit, :ok, :throw]
+  end
+
+  test "some funs of two args returning boolean() order their args, others don't" do
+    outcomes =
+      :order_fun
+      |> values()
+      |> Enum.map(&MadeFun.outcomes/1)
+
+    assert {:ordered} in outcomes
+    assert Enum.any?(outcomes, &(&1 != {:ordered}))
+  end
+
+  test "a fun type's own arg types may be unsupported" do
+    assert arities(values(:pid_arg_fun)) == [1]
+  end
+
+  test "a fun type of more than 3 args is unsupported" do
+    assert generate_args(@forms_binary, {:large_fun, 1}, 10, 2284) == {:unsupported, :fun}
+  end
+
+  test "a fun type with an unsupported result type is unsupported" do
+    assert generate_args(@forms_binary, {:pid_fun, 1}, 10, 2284) == {:unsupported, :pid}
+  end
+
+  test "a union of fun() and pid() gives funs" do
+    funs = values(:fun_or_pid)
+
+    assert funs != []
+    assert Enum.all?(funs, &MadeFun.made?/1)
+  end
+
+  test "spec clauses with fun args are kept" do
+    values = values(:fun_clauses)
+
+    assert Enum.any?(values, &is_function(&1, 1))
+    assert Enum.any?(values, &is_atom/1)
+  end
+
+  test "the same seed gives equal funs" do
+    assert generate!({:any_fun, 1}, 50, 7) == generate!({:any_fun, 1}, 50, 7)
+    assert generate!({:any_fun, 1}, 50, 7) != generate!({:any_fun, 1}, 50, 8)
   end
 
   test "spec clauses with unsupported args are dropped" do

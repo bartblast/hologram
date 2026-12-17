@@ -4,6 +4,8 @@ defmodule Hologram.Test.TermGenerator do
   # Generates arguments for calls to an Erlang function from the function's spec, so a differential
   # run reaches the clauses the function really has. Generation is seeded and deterministic.
 
+  alias Hologram.Test.MadeFun
+
   @atoms [:a, :b, :c, :ok, :error, :undefined, true, false, nil]
 
   @big_integer Integer.pow(2, 64)
@@ -13,6 +15,11 @@ defmodule Hologram.Test.TermGenerator do
   # The most type nodes a spec clause may expand. The largest clause in lists, ordsets, orddict,
   # proplists, sets, maps, gb_trees, gb_sets, queue and unicode expands 181 on OTP 29.
   @max_type_nodes 10_000
+
+  # How many outcomes a drawn fun has, so its calls don't all end the same way.
+  @fun_outcomes 4
+
+  @boolean_gen {:one_of, [{:literal, true}, {:literal, false}]}
 
   @max_list_length 5
 
@@ -45,6 +52,7 @@ defmodule Hologram.Test.TermGenerator do
            | {:list, gen, 0 | 1, tail}
            | {:tuple, :any | [gen]}
            | {:map, :any | [{:exact | :assoc, gen, gen}]}
+           | {:fun, arity | :any, gen}
 
   @doc """
   Generates up to `count` distinct arg lists for the function `{name, arity}` of the module (a
@@ -52,9 +60,13 @@ defmodule Hologram.Test.TermGenerator do
 
   Each call picks one of the function's spec clauses and draws each arg from its type. With a 1/10
   chance one random arg is then replaced by a term() draw, to reach error paths, unless
-  `wrong_args: false` is given. A function without a spec gets term() args. A type the generator
-  can't build is unsupported: a union drops such alternatives, and a function whose every spec
-  clause needs one returns `{:unsupported, form}`. Raises when the module has no debug info.
+  `wrong_args: false` is given. A function without a spec gets term() args. A fun type gives a fun
+  built by `Hologram.Test.MadeFun.build/2`, which runs on the client too, with the type's arity
+  and results of its result type, and which may raise for some args. The types of the fun's own
+  args are ignored. A type the generator can't build is unsupported, like a fun type with a larger
+  arity than `build/2` takes or an unsupported result type: a union drops such alternatives, and a
+  function whose every spec clause needs one returns `{:unsupported, form}`. Raises when the
+  module has no debug info.
   """
   @spec generate_args(module | binary, {atom, arity}, non_neg_integer, integer, keyword) ::
           {:ok, [[term]]} | {:unsupported, atom}
@@ -411,6 +423,18 @@ defmodule Hologram.Test.TermGenerator do
     end
   end
 
+  # fun((...) -> result) names no arity.
+  defp gen_form({:type, _anno, :fun, [{:type, _any_anno, :any}, result]}, ctx),
+    do: fun_gen(:any, result, ctx)
+
+  defp gen_form({:type, _anno, :fun, [{:type, _product_anno, :product, args}, result]}, ctx) do
+    arity = length(args)
+
+    if arity > MadeFun.max_arity(),
+      do: {:unsupported, :fun},
+      else: fun_gen(arity, result, ctx)
+  end
+
   defp gen_form({:type, _anno, name, [element]}, ctx)
        when name in [:list, :nonempty_list] do
     case gen(element, ctx) do
@@ -485,6 +509,10 @@ defmodule Hologram.Test.TermGenerator do
 
   defp empty_list_or(unsupported, _name), do: unsupported
 
+  defp fun_gen(arity, result, ctx) do
+    with {:ok, result_gen} <- gen(result, ctx), do: {:ok, {:fun, arity, result_gen}}
+  end
+
   defp map_field_gen({:type, _anno, kind, [key, value]}, ctx)
        when kind in [:map_field_exact, :map_field_assoc] do
     with {:ok, [key_gen, value_gen]} <- all_ok([gen(key, ctx), gen(value, ctx)]) do
@@ -500,7 +528,7 @@ defmodule Hologram.Test.TermGenerator do
 
   defp builtin_gen(name) when name in [:atom, :module, :node], do: {:ok, :atom}
 
-  defp builtin_gen(:boolean), do: {:ok, {:one_of, [{:literal, true}, {:literal, false}]}}
+  defp builtin_gen(:boolean), do: {:ok, @boolean_gen}
 
   defp builtin_gen(:integer), do: {:ok, {:integer, :neg_inf, :pos_inf}}
 
@@ -546,6 +574,8 @@ defmodule Hologram.Test.TermGenerator do
 
   defp builtin_gen(:timeout),
     do: {:ok, {:one_of, [{:literal, :infinity}, {:integer, 0, :pos_inf}]}}
+
+  defp builtin_gen(name) when name in [:fun, :function], do: {:ok, {:fun, :any, :term}}
 
   defp builtin_gen(name), do: {:unsupported, name}
 
@@ -719,6 +749,23 @@ defmodule Hologram.Test.TermGenerator do
     end)
   end
 
+  defp draw({:fun, :any, result_gen}, depth, state) do
+    {arity, arity_state} = draw_integer(0, MadeFun.max_arity(), state)
+    draw({:fun, arity, result_gen}, depth, arity_state)
+  end
+
+  # Half the funs that may compare two args do it by a real order, so sorting runs with one too.
+  defp draw({:fun, 2, @boolean_gen}, depth, state) do
+    {roll, rolled_state} = uniform(2, state)
+
+    if roll == 1,
+      do: {MadeFun.build(2, {:ordered}), rolled_state},
+      else: draw_fun(2, @boolean_gen, depth, rolled_state)
+  end
+
+  defp draw({:fun, arity, result_gen}, depth, state),
+    do: draw_fun(arity, result_gen, depth, state)
+
   # The BEAM lists a map's atom keys in the order of its atom table, which the client can't see, so
   # two atom keys could come out in another order there. An optional atom key is left out when the
   # map already holds another one, unless the type names the key itself.
@@ -731,6 +778,33 @@ defmodule Hologram.Test.TermGenerator do
   end
 
   defp put_entry(map, {key, value}, _kind, _key_gen), do: Map.put(map, key, value)
+
+  defp draw_fun(arity, result_gen, depth, state) do
+    {outcomes, outcomes_state} =
+      Enum.map_reduce(1..@fun_outcomes, state, fn _index, state ->
+        draw_outcome(result_gen, depth, state)
+      end)
+
+    {MadeFun.build(arity, List.to_tuple(outcomes)), outcomes_state}
+  end
+
+  defp draw_outcome(result_gen, depth, state) do
+    {roll, rolled_state} = uniform(12, state)
+
+    cond do
+      roll == 1 ->
+        {class, class_state} = pick([:error, :throw, :exit], rolled_state)
+        {{:raise, class}, class_state}
+
+      # A list of the args fits term() only. It shows the order and content of the calls.
+      result_gen == :term and roll <= 6 ->
+        {:args, rolled_state}
+
+      true ->
+        {value, value_state} = draw(result_gen, max(depth - 1, 0), rolled_state)
+        {{:value, value}, value_state}
+    end
+  end
 
   defp draw_many(gen, count, depth, state) do
     gen

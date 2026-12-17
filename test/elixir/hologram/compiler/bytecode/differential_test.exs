@@ -2,6 +2,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Test.Differential
 
+  alias Hologram.Test.MadeFun
+
   @moduletag :tmp_dir
 
   # Each module's :skipped list names the exported functions the run may skip, one per line and
@@ -11,83 +13,16 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # waits on.
 
   test ":lists", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:lists, tmp_dir,
-      skipped: [
-        # takes a fun (#2437)
-        all: 2,
-        # takes a fun (#2437)
-        any: 2,
-        # takes a fun (#2437)
-        dropwhile: 2,
-        # takes a fun (#2437)
-        filter: 2,
-        # takes a fun (#2437)
-        filtermap: 2,
-        # takes a fun (#2437)
-        flatmap: 2,
-        # takes a fun (#2437)
-        foldl: 3,
-        # takes a fun (#2437)
-        foldr: 3,
-        # takes a fun (#2437)
-        foreach: 2,
-        # takes a fun (#2437)
-        keymap: 3,
-        # takes a fun (#2437)
-        map: 2,
-        # takes a fun (#2437)
-        mapfoldl: 3,
-        # takes a fun (#2437)
-        mapfoldr: 3,
-        # takes a fun (#2437)
-        merge: 3,
-        # takes a fun (#2437)
-        partition: 2,
-        # takes a fun (#2437)
-        rmerge: 3,
-        # takes a fun (#2437)
-        rumerge: 3,
-        # takes a fun (#2437)
-        search: 2,
-        # takes a fun (#2437)
-        sort: 2,
-        # takes a fun (#2437)
-        splitwith: 2,
-        # takes a fun (#2437)
-        takewhile: 2,
-        # takes a fun (#2437)
-        umerge: 3,
-        # takes a fun (#2437)
-        uniq: 2,
-        # takes a fun (#2437)
-        usort: 2,
-        # takes a fun (#2437)
-        zf: 2,
-        # takes a fun (#2437)
-        zipwith: 3,
-        # takes a fun (#2437)
-        zipwith: 4,
-        # takes a fun (#2437)
-        zipwith3: 4,
-        # takes a fun (#2437)
-        zipwith3: 5
-      ]
-    )
+    assert_module_runs_like_beam(:lists, tmp_dir, args: lists_args())
   end
 
   test ":ordsets", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:ordsets, tmp_dir,
       skipped: [
-        # takes a fun (#2437)
-        filter: 2,
-        # takes a fun (#2437)
+        # every call reaches lists:filtermap/2, which the client lacks
         filtermap: 2,
-        # takes a fun (#2437)
-        fold: 3,
         # every call reaches lists:usort/1, which the client lacks
         from_list: 1,
-        # takes a fun (#2437)
-        map: 2,
         # every call reaches lists:umerge/1, which the client lacks
         union: 1
       ]
@@ -95,22 +30,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":orddict", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:orddict, tmp_dir,
-      skipped: [
-        # takes a fun (#2437)
-        filter: 2,
-        # takes a fun (#2437)
-        fold: 3,
-        # takes a fun (#2437)
-        map: 2,
-        # takes a fun (#2437)
-        merge: 3,
-        # takes a fun (#2437)
-        update: 3,
-        # takes a fun (#2437)
-        update: 4
-      ]
-    )
+    assert_module_runs_like_beam(:orddict, tmp_dir, args: orddict_args())
   end
 
   test ":proplists", %{tmp_dir: tmp_dir} do
@@ -123,61 +43,32 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":sets", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:sets, tmp_dir,
-      skipped: [
-        # takes a fun (#2437)
-        filter: 2,
-        # takes a fun (#2437)
-        filtermap: 2,
-        # takes a fun (#2437)
-        fold: 3,
-        # takes a fun (#2437)
-        map: 2
-      ]
-    )
+    assert_module_runs_like_beam(:sets, tmp_dir)
   end
 
   test ":maps", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:maps, tmp_dir,
-      skipped: [
-        # takes a fun (#2437)
-        filter: 2,
-        # takes a fun (#2437)
-        filtermap: 2,
-        # takes a fun (#2437)
-        fold: 3,
-        # takes a fun (#2437)
-        foreach: 2,
-        # takes a fun (#2437)
-        groups_from_list: 2,
-        # takes a fun (#2437)
-        groups_from_list: 3,
-        # takes a fun (#2437)
-        intersect_with: 3,
-        # takes a fun (#2437)
-        map: 2,
-        # takes a fun (#2437)
-        merge_with: 3,
-        # takes a fun (#2437)
-        update_with: 3,
-        # takes a fun (#2437)
-        update_with: 4
-      ]
-    )
+    run =
+      assert_module_runs_like_beam(:maps, tmp_dir,
+        args: maps_args(),
+        # sorts with the client's hand-written lists:sort/2, which compares other pairs than the
+        # BEAM, so a fun that isn't a real order, or that raises, gives another result
+        known: %{{:iterator, 2} => "#2287"}
+      )
+
+    # Only the calls with a fun are known to differ, not the ones with an order atom.
+    assert Enum.all?(run.known, fn {{:iterator, [_map, order]}, _beam, _js} ->
+             is_function(order)
+           end)
   end
 
   test ":gb_trees", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:gb_trees, tmp_dir,
       args: gb_trees_args(),
       skipped:
-        [
-          # takes a fun (#2437)
-          map: 2
-        ] ++
-          otp_29_only(
-            # every call reaches orddict:from_list/1, which the client lacks
-            from_list: 1
-          )
+        otp_29_only(
+          # every call reaches orddict:from_list/1, which the client lacks
+          from_list: 1
+        )
     )
   end
 
@@ -185,45 +76,91 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_module_runs_like_beam(:gb_sets, tmp_dir,
       args: gb_sets_args(),
       skipped: [
-        # takes a fun (#2437)
-        filter: 2,
-        # takes a fun (#2437)
-        filtermap: 2,
-        # takes a fun (#2437)
-        fold: 3,
         # every call reaches ordsets:from_list/1, which the client lacks
-        from_list: 1,
-        # takes a fun (#2437)
-        map: 2
+        from_list: 1
       ]
     )
   end
 
   test ":queue", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:queue, tmp_dir,
-      skipped: [
-        # takes a fun (#2437)
-        all: 2,
-        # takes a fun (#2437)
-        any: 2,
-        # takes a fun (#2437)
-        delete_with: 2,
-        # takes a fun (#2437)
-        delete_with_r: 2,
-        # takes a fun (#2437)
-        filter: 2,
-        # takes a fun (#2437)
-        filtermap: 2,
-        # takes a fun (#2437)
-        fold: 3
-      ]
-    )
+    assert_module_runs_like_beam(:queue, tmp_dir)
+  end
+
+  # Drawn tuples rarely all have the key position, and drawn lists are rarely of equal length, which
+  # zipwith/3 and zipwith3/4 need to return a value.
+  defp lists_args do
+    tuple_lists = [[{1, :a}], [{1, :a}, {2, :b}, {3, :c}], [{:a, 1, 2}, {:b, 3}]]
+    equal_lists = [{[1], [:a], [2.5]}, {[1, 2, 3], [:a, :b, :c], ["x", "y", "z"]}]
+
+    %{
+      {:keymap, 3} =>
+        for(
+          fun <- made_funs(1),
+          position <- [1, 2],
+          tuples <- tuple_lists,
+          do: [fun, position, tuples]
+        ),
+      {:zipwith, 3} =>
+        for(
+          fun <- made_funs(2),
+          {list1, list2, _list3} <- equal_lists,
+          do: [fun, list1, list2]
+        ),
+      {:zipwith3, 4} =>
+        for(
+          fun <- made_funs(3),
+          {list1, list2, list3} <- equal_lists,
+          do: [fun, list1, list2, list3]
+        )
+    }
+  end
+
+  # fetch/2 returns a value only for a key that is found, and the others call their fun only for one
+  # that is found or that both sides share, which drawn keys almost never are.
+  defp orddict_args do
+    dict = [{1, :a}, {2, :b}, {3, :c}]
+    other_dicts = [[{2, :d}], [{0, :d}, {1, :e}, {3, :f}, {4, :g}]]
+
+    %{
+      {:fetch, 2} => for(key <- [1, 2, 3], do: [key, dict]),
+      {:merge, 3} =>
+        for(
+          fun <- made_funs(3),
+          other <- other_dicts,
+          args <- [[fun, dict, other], [fun, other, dict]],
+          do: args
+        ),
+      {:update, 3} => for(fun <- made_funs(1), key <- [1, 2, 3], do: [key, fun, dict]),
+      {:update, 4} => for(fun <- made_funs(1), key <- [1, 2, 3], do: [key, fun, :init, dict])
+    }
+  end
+
+  # The functions taking a key or two maps call their fun only for a key that is found or shared too.
+  defp maps_args do
+    map = %{1 => :a, 2 => :b, 3 => :c}
+
+    # merge_with/3 and intersect_with/3 go through the smaller map, and each swaps the fun's args for
+    # one of the two size orders, so each pair comes in both.
+    with_maps =
+      for fun <- made_funs(3),
+          other <- [%{2 => :d}, %{0 => :d, 1 => :e, 3 => :f, 4 => :g}],
+          args <- [[fun, map, other], [fun, other, map]],
+          do: args
+
+    %{
+      {:intersect_with, 3} => with_maps,
+      # Always differs, since the BEAM compares 1 and 2 first and the client 2 and 3, so the :known
+      # entry doesn't depend on the seed.
+      {:iterator, 2} => [[map, MadeFun.build(2, {{:raise, :error}})]],
+      {:merge_with, 3} => with_maps,
+      {:update_with, 3} => for(fun <- made_funs(1), key <- [1, 2, 3], do: [key, fun, map]),
+      {:update_with, 4} => for(fun <- made_funs(1), key <- [1, 2, 3], do: [key, fun, :init, map])
+    }
   end
 
   # The specs can't build valid trees and sets, so these are built on the BEAM. Their keys are
   # 2, 4, .., 2n, so the odd probe keys fall between them, 4.0 compares equal to 4 and :a is
-  # greater than every number. Functions taking a fun get none, and skipped functions keep their
-  # args for when they compile.
+  # greater than every number. Skipped functions keep their args for when they compile.
 
   @sizes [0, 1, 2, 5, 8]
 
@@ -241,6 +178,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     [enter: 3, insert: 3, update: 3]
     |> args_of(key_value_tree)
+    |> Map.put({:map, 2}, for(fun <- made_funs(2), tree <- trees, do: [fun, tree]))
     |> Map.merge(
       gb_args(
         :gb_trees,
@@ -290,6 +228,13 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       union: 2
     ]
     |> args_of(set_set)
+    |> Map.merge(
+      args_of(
+        [filter: 2, filtermap: 2, map: 2],
+        for(fun <- made_funs(1), set <- sets, do: [fun, set])
+      )
+    )
+    |> Map.put({:fold, 3}, for(fun <- made_funs(2), set <- sets, do: [fun, :acc, set]))
     |> Map.merge(args_of([intersection: 1, union: 1], set_list))
     |> Map.merge(
       gb_args(
@@ -360,6 +305,20 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       :none -> []
       next -> [elem(next, tuple_size(next) - 1)]
     end
+  end
+
+  # The fixed funs the hand-picked args use: one returning its args, a predicate, one for filtermap/2
+  # and one that raises for some args.
+  defp made_funs(arity) do
+    Enum.map(
+      [
+        {:args},
+        {{:value, true}, {:value, false}},
+        {{:value, true}, {:value, {true, :new}}, {:value, false}},
+        {{:value, true}, {:raise, :error}}
+      ],
+      &MadeFun.build(arity, &1)
+    )
   end
 
   defp args_of(functions, args), do: Map.new(functions, &{&1, args})
