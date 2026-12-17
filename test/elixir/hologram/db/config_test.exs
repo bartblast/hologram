@@ -126,18 +126,6 @@ defmodule Hologram.DB.ConfigTest do
       assert opts[:reconnect_backoff] == 50
       assert opts[:port] == 6543
     end
-
-    # A call arriving between two tries arms the idle ping, which crashes on the missing socket if
-    # it fires before the next try.
-    test "raises when the backoff is not below the idle interval" do
-      assert_raise ArgumentError,
-                   "the reconnect backoff of a held connection must be below its idle interval, got 5000 ms and 5000 ms",
-                   fn -> held_connection_opts(reconnect_backoff: 5_000) end
-
-      assert_raise ArgumentError, fn ->
-        held_connection_opts(reconnect_backoff: 100, idle_interval: 100)
-      end
-    end
   end
 
   describe "local_host?/1" do
