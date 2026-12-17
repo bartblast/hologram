@@ -37,6 +37,18 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     }
   end
 
+  defp os_process_alive?(os_pid) do
+    case :os.type() do
+      {:win32, _name} ->
+        {output, 0} = System.cmd("tasklist", ["/FI", "PID eq #{os_pid}", "/NH"])
+        output =~ ~r/\b#{os_pid}\b/
+
+      _unix ->
+        {_output, status} = System.cmd("kill", ["-0", os_pid], stderr_to_stdout: true)
+        status == 0
+    end
+  end
+
   test "terms round-trip through a compiled identity function", %{tmp_dir: tmp_dir} do
     values = [
       0,
@@ -109,6 +121,47 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              [{:ok, :replaced}]
   end
 
+  test "a timeout that isn't 1 to 4294967295 milliseconds raises before node starts", %{
+    tmp_dir: tmp_dir
+  } do
+    for timeout <- [:infinity, 0, 4_294_967_296] do
+      assert_raise ArgumentError, ~r/:timeout must be .*, got: #{inspect(timeout)}$/, fn ->
+        run_js(compile_erlang(@identity_source), [{:id, [:a]}], tmp_dir, timeout: timeout)
+      end
+    end
+
+    script_path = Path.join(tmp_dir, "run.mjs")
+    refute File.exists?(script_path)
+  end
+
+  test "a node run past the timeout is killed and raises naming the module", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_loop).
+    -export([loop/0]).
+    loop() -> loop().
+    """
+
+    # Written synchronously, since the loop blocks node's event loop before a buffered write. The
+    # timeout leaves node time to start and print it.
+    setup_js = """
+    import {writeSync} from "node:fs";
+    writeSync(1, `node pid ${process.pid}\\n`);
+    """
+
+    error =
+      assert_raise RuntimeError,
+                   ~r/didn't finish running :bytecode_runner_test_loop in 3000 ms/,
+                   fn ->
+                     run_js(compile_erlang(source), [{:loop, []}], tmp_dir,
+                       setup_js: setup_js,
+                       timeout: 3000
+                     )
+                   end
+
+    [_match, os_pid] = Regex.run(~r/node pid (\d+)/, error.message)
+    refute os_process_alive?(os_pid)
+  end
+
   test "run_beam/3 gives values and caught errors" do
     binary = compile_erlang(@identity_source)
 
@@ -175,7 +228,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     Interpreter.defineErlangFunction("bytecode_runner_test_reason", "e", 1, (x0) => Erlang["error/1"](Type.atom("other")));
     """
 
-    assert_raise ExUnit.AssertionError, ~r/gave \{\{:error, :error, :other\}, nil\} on JS/, fn ->
+    assert_raise ExUnit.AssertionError, ~r/gave \{:error, :error, :other, nil\} on JS/, fn ->
       assert_runs_like_beam(source, [{:e, [:mine]}], tmp_dir, setup_js: setup_js)
     end
   end
@@ -329,9 +382,516 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     end
   end
 
-  test "a JS exception that isn't a raised error fails the run", %{tmp_dir: tmp_dir} do
-    assert_raise RuntimeError, ~r/compiled code broke/, fn ->
-      run_js(ending_beam_file(:js_throw), [{:f, [7]}], tmp_dir, families: [Ending])
+  test "a JS exception that isn't a raised error crashes its call only", %{tmp_dir: tmp_dir} do
+    beam_file = %{
+      ending_beam_file(:js_throw)
+      | exports: MapSet.new([{:f, 1}, {:g, 1}]),
+        functions: [
+          hd(ending_beam_file(:js_throw).functions),
+          %{name: :g, arity: 1, entry: 2, fail: 1, location: nil, body: [:return]}
+        ]
+    }
+
+    assert run_js(beam_file, [{:f, [7]}, {:g, [8]}], tmp_dir,
+             families: [Ending, Instructions.Calls]
+           ) == [
+             {:crash, "Error: compiled code broke"},
+             {:ok, 8}
+           ]
+  end
+
+  test "a thrown value that can't be formatted crashes its call only", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {
+      if (x0.value === "bad") throw Object.create(null);
+      return x0;
+    });
+    """
+
+    assert run_js(compile_erlang(@identity_source), [{:id, [:bad]}, {:id, [:a]}], tmp_dir,
+             setup_js: setup_js
+           ) == [{:crash, "unformattable thrown value"}, {:ok, :a}]
+  end
+
+  test "assert_runs_like_beam/4 flunks on a function_clause error that names no function", %{
+    tmp_dir: tmp_dir
+  } do
+    source = """
+    -module(bytecode_runner_test_bare_clause).
+    -export([nth/1]).
+    nth(List) -> lists:nth(1, List).
+    """
+
+    setup_js = """
+    Interpreter.defineErlangFunction("lists", "nth", 2, (n, list) => Erlang["error/1"](Type.atom("function_clause")));
+    """
+
+    assert_raise ExUnit.AssertionError,
+                 ~r/gave \{:error, :error, :function_clause, nil\} on JS/,
+                 fn ->
+                   assert_runs_like_beam(source, [{:nth, [[]]}], tmp_dir, setup_js: setup_js)
+                 end
+  end
+
+  test "assert_runs_like_beam/4 flunks on a call reaching a stub the BEAM can't call either", %{
+    tmp_dir: tmp_dir
+  } do
+    # A module whose on_load fails lists h/0 in its BEAM file, but the BEAM can't call it.
+    failing =
+      compile_erlang("""
+      -module(bytecode_runner_test_failing_load).
+      -export([h/0]).
+      -on_load(init/0).
+      init() -> error.
+      h() -> ok.
+      """)
+
+    code_dir = Path.join(tmp_dir, "code")
+    code_path = String.to_charlist(code_dir)
+    File.mkdir_p!(code_dir)
+
+    code_dir
+    |> Path.join("bytecode_runner_test_failing_load.beam")
+    |> File.write!(failing)
+
+    source = """
+    -module(bytecode_runner_test_stubbed_undef).
+    -export([f/0]).
+    f() -> bytecode_runner_test_failing_load:h().
+    """
+
+    assert :code.add_patha(code_path) == true
+
+    try do
+      assert_raise ExUnit.AssertionError, ~r/didn't run on JS: \{:missing/, fn ->
+        assert_runs_like_beam(source, [{:f, []}], tmp_dir)
+      end
+    after
+      :code.del_path(code_path)
     end
+  end
+
+  test "compile_erlang/2 returns the binary when the options ask for warnings" do
+    assert {:ok, {:bytecode_runner_test_identity, _chunks}} =
+             @identity_source
+             |> compile_erlang([:return_warnings])
+             |> :beam_lib.chunks([])
+  end
+
+  test "a thrown value whose class can't be checked crashes its call only", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {
+      if (x0.value === "bad") {
+        const {proxy, revoke} = Proxy.revocable({}, {});
+        revoke();
+        throw proxy;
+      }
+
+      return x0;
+    });
+    """
+
+    assert run_js(compile_erlang(@identity_source), [{:id, [:bad]}, {:id, [:a]}], tmp_dir,
+             setup_js: setup_js
+           ) == [{:crash, "unclassifiable thrown value"}, {:ok, :a}]
+  end
+
+  test "a result JSON can't serialize crashes its call only", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {
+      if (x0.value === "bad") return {type: "atom", value: 1n};
+      return x0;
+    });
+    """
+
+    assert [{:crash, "unserializable result: TypeError: " <> _message}, {:ok, :a}] =
+             run_js(compile_erlang(@identity_source), [{:id, [:bad]}, {:id, [:a]}], tmp_dir,
+               setup_js: setup_js
+             )
+  end
+
+  test "a result Elixir can't decode crashes its call only", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {
+      if (x0.value === "bad") return {type: "atom", value: 1};
+      return x0;
+    });
+    """
+
+    assert [{:crash, "undecodable result: " <> _message}, {:ok, :a}] =
+             run_js(compile_erlang(@identity_source), [{:id, [:bad]}, {:id, [:a]}], tmp_dir,
+               setup_js: setup_js
+             )
+  end
+
+  test "a boxed error that can't be encoded crashes its call only", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {
+      if (x0.value === "bad") throw new HologramBoxedError(Type.atom("error"), {});
+      return x0;
+    });
+    """
+
+    assert run_js(compile_erlang(@identity_source), [{:id, [:bad]}, {:id, [:a]}], tmp_dir,
+             setup_js: setup_js
+           ) == [
+             {:crash, "unencodable boxed error: Error: not a term: [object Object]"},
+             {:ok, :a}
+           ]
+  end
+
+  test "a call reaching an import the client lacks gives missing", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_missing).
+    -export([usort/1, id/1]).
+    usort(X) -> lists:usort(X).
+    id(X) -> X.
+    """
+
+    assert run_js(compile_erlang(source), [{:usort, [[2, 1]]}, {:id, [:a]}], tmp_dir) == [
+             {:missing, {:lists, :usort, 1}},
+             {:ok, :a}
+           ]
+  end
+
+  test "function_exported/3 reports a stubbed import the client lacks as absent", %{
+    tmp_dir: tmp_dir
+  } do
+    source = """
+    -module(bytecode_runner_test_exported).
+    -export([usort/1, exported/0]).
+    usort(X) -> lists:usort(X).
+    exported() -> erlang:function_exported(lists, usort, 1).
+    """
+
+    assert run_js(compile_erlang(source), [{:exported, []}], tmp_dir) == [{:ok, false}]
+  end
+
+  test "a stub hides from function_exported/3 no function whose module and name join the same way",
+       %{tmp_dir: tmp_dir} do
+    stubbed =
+      compile_erlang("-module('bytecode_runner_test:joined').\n-export([c/0]).\nc() -> ok.")
+
+    {:module, _module} =
+      :code.load_binary(:"bytecode_runner_test:joined", ~c"joined.beam", stubbed)
+
+    source = """
+    -module(bytecode_runner_test_joiner).
+    -export([exported/0]).
+    exported() -> erlang:function_exported(bytecode_runner_test, 'joined:c', 0).
+    """
+
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test", "joined:c", 0, () => Type.atom("ok"));
+    """
+
+    try do
+      assert run_js(compile_erlang(source), [{:exported, []}], tmp_dir,
+               setup_js: setup_js,
+               missing: [{:"bytecode_runner_test:joined", :c, 0}]
+             ) == [{:ok, true}]
+    after
+      :code.purge(:"bytecode_runner_test:joined")
+      :code.delete(:"bytecode_runner_test:joined")
+    end
+  end
+
+  test "an import on the code path gives missing without being loaded", %{tmp_dir: tmp_dir} do
+    code_dir = Path.join(tmp_dir, "code")
+    code_path = String.to_charlist(code_dir)
+    File.mkdir_p!(code_dir)
+
+    binary =
+      compile_erlang("-module(bytecode_runner_test_unloaded).\n-export([g/0]).\ng() -> ok.")
+
+    code_dir
+    |> Path.join("bytecode_runner_test_unloaded.beam")
+    |> File.write!(binary)
+
+    caller =
+      compile_erlang("""
+      -module(bytecode_runner_test_caller).
+      -export([f/0]).
+      f() -> bytecode_runner_test_unloaded:g().
+      """)
+
+    assert :code.add_patha(code_path) == true
+
+    try do
+      assert run_js(caller, [{:f, []}], tmp_dir) == [
+               {:missing, {:bytecode_runner_test_unloaded, :g, 0}}
+             ]
+
+      assert :code.is_loaded(:bytecode_runner_test_unloaded) == false
+    after
+      :code.purge(:bytecode_runner_test_unloaded)
+      :code.delete(:bytecode_runner_test_unloaded)
+      :code.del_path(code_path)
+    end
+  end
+
+  # A handcrafted erts_debug module makes a local call to a C function that only inspects the BEAM's
+  # memory, so the client has no reason to port it.
+  test "a local call to a C function the client lacks gives missing", %{tmp_dir: tmp_dir} do
+    beam_file = %BeamFile{
+      module: :erts_debug,
+      exports: MapSet.new([{:caller, 1}]),
+      functions: [
+        %{
+          name: :caller,
+          arity: 1,
+          entry: 2,
+          fail: 1,
+          location: nil,
+          body: [{:call_only, 1, {:erts_debug, :size_shared, 1}}]
+        }
+      ]
+    }
+
+    assert run_js(beam_file, [{:caller, [[]]}], tmp_dir, families: [Instructions.Calls]) ==
+             [{:missing, {:erts_debug, :size_shared, 1}}]
+  end
+
+  test "a local call to a C function with a BEAM stub body gives missing", %{tmp_dir: tmp_dir} do
+    beam_file = %BeamFile{
+      module: :erts_debug,
+      exports: MapSet.new([{:caller, 1}]),
+      functions: [
+        %{
+          name: :caller,
+          arity: 1,
+          entry: 2,
+          fail: 1,
+          location: nil,
+          body: [{:call_only, 1, {:erts_debug, :size_shared, 1}}]
+        },
+        %{
+          name: :size_shared,
+          arity: 1,
+          entry: 4,
+          fail: 3,
+          location: nil,
+          body: [{:move, {:atom, false}, {:x, 0}}, :return]
+        }
+      ]
+    }
+
+    assert run_js(beam_file, [{:caller, [[]]}], tmp_dir,
+             families: [Instructions.Calls, Instructions.Moves]
+           ) == [{:missing, {:erts_debug, :size_shared, 1}}]
+  end
+
+  test "a literal that looks like a missing local function installs no stub for it", %{
+    tmp_dir: tmp_dir
+  } do
+    beam_file = %BeamFile{
+      module: :lists,
+      exports: MapSet.new([{:caller, 0}]),
+      functions: [
+        %{
+          name: :caller,
+          arity: 0,
+          entry: 2,
+          fail: 1,
+          location: nil,
+          body: [{:move, {:literal, {:lists, :usort, 1}}, {:x, 0}}, :return]
+        }
+      ]
+    }
+
+    # Without a stub, the direct call finds no function, rather than one that reports missing.
+    assert [{:ok, {:lists, :usort, 1}}, usort_result] =
+             run_js(beam_file, [{:caller, []}, {:usort, [[1]]}], tmp_dir,
+               families: [Instructions.Calls, Instructions.Moves]
+             )
+
+    refute match?({:missing, _mfa}, usort_result)
+  end
+
+  test "an import a plain module object and the BEAM lack raises undef", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_plain).
+    -export([f/0, exported/0]).
+    f() -> lists:bytecode_runner_test_nowhere().
+    exported() -> erlang:function_exported(lists, bytecode_runner_test_nowhere, 0).
+    """
+
+    assert [
+             {:error, :error, :undef, [{:lists, :bytecode_runner_test_nowhere, [], []}]},
+             {:ok, false}
+           ] =
+             run_js_with_stacktrace(compile_erlang(source), [{:f, []}, {:exported, []}], tmp_dir)
+  end
+
+  test "an import of a module the BEAM lacks leaves code:ensure_loaded/1 not finding the module",
+       %{
+         tmp_dir: tmp_dir
+       } do
+    source = """
+    -module(bytecode_runner_test_ensure).
+    -export([f/0, loaded/0]).
+    f() -> bytecode_runner_test_nodep:f().
+    loaded() -> code:ensure_loaded(bytecode_runner_test_nodep).
+    """
+
+    assert run_js(compile_erlang(source), [{:loaded, []}], tmp_dir) == [{:ok, {:error, :nofile}}]
+  end
+
+  test "a call to a module with no functions raises undef", %{tmp_dir: tmp_dir} do
+    assert [{:error, :error, :undef, [{:bytecode_runner_test_empty, :f, [], []}]}] =
+             run_js_with_stacktrace(
+               compile_erlang("-module(bytecode_runner_test_empty).\n-export([])."),
+               [{:f, []}],
+               tmp_dir
+             )
+  end
+
+  test "a stub for a module the client lacks leaves its other functions raising undef", %{
+    tmp_dir: tmp_dir
+  } do
+    source = """
+    -module(bytecode_runner_test_no_module).
+    -export([new/0, other/0]).
+    new() -> queue:new().
+    other() -> apply(queue, bytecode_runner_test_nowhere, []).
+    """
+
+    assert [
+             {:missing, {:queue, :new, 0}},
+             {:error, :error, :undef, [{:queue, :bytecode_runner_test_nowhere, [], []}]}
+           ] = run_js_with_stacktrace(compile_erlang(source), [{:new, []}, {:other, []}], tmp_dir)
+  end
+
+  test "an import the BEAM lacks isn't stubbed and raises undef", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_undef).
+    -export([f/0]).
+    f() -> bytecode_runner_test_undef:h().
+    h() -> a.
+    """
+
+    binary = compile_erlang(source)
+    assert [{:error, :error, :undef}] = run_beam(binary, [{:f, []}])
+
+    assert [{:error, :error, :undef, [{:bytecode_runner_test_undef, :h, [], []}]}] =
+             run_js_with_stacktrace(binary, [{:f, []}], tmp_dir)
+  end
+
+  test "a call to a module the BEAM lacks raises undef", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_absent_module).
+    -export([f/0]).
+    f() -> bytecode_runner_test_nowhere:h().
+    """
+
+    binary = compile_erlang(source)
+    assert [{:error, :error, :undef}] = run_beam(binary, [{:f, []}])
+
+    assert [{:error, :error, :undef, [{:bytecode_runner_test_nowhere, :h, [], []}]}] =
+             run_js_with_stacktrace(binary, [{:f, []}], tmp_dir)
+  end
+
+  test "run_beam/3 runs an OTP module without loading it again" do
+    {:ordsets, binary, _file} = :code.get_object_code(:ordsets)
+
+    assert run_beam(binary, [{:from_list, [[2, 1, 2]]}]) == [{:ok, [1, 2]}]
+  end
+
+  test "run_beam/3 runs the on_load function of a module on the code path once", %{
+    tmp_dir: tmp_dir
+  } do
+    binary =
+      compile_erlang("""
+      -module(bytecode_runner_test_on_load).
+      -export([f/0]).
+      -on_load(init/0).
+      init() -> bytecode_runner_test_on_load_probe ! on_load, ok.
+      f() -> a.
+      """)
+
+    tmp_dir
+    |> Path.join("bytecode_runner_test_on_load.beam")
+    |> File.write!(binary)
+
+    code_dir = String.to_charlist(tmp_dir)
+    assert :code.add_patha(code_dir) == true
+    Process.register(self(), :bytecode_runner_test_on_load_probe)
+
+    try do
+      assert run_beam(binary, [{:f, []}]) == [{:ok, :a}]
+      assert_received :on_load
+      refute_received :on_load
+
+      assert run_beam(binary, [{:f, []}]) == [{:ok, :a}]
+      refute_received :on_load
+    after
+      :code.purge(:bytecode_runner_test_on_load)
+      :code.delete(:bytecode_runner_test_on_load)
+      :code.del_path(code_dir)
+    end
+  end
+
+  test "run_beam/3 refuses other code for a sticky module" do
+    binary = compile_erlang("-module(ordsets).\n-export([f/0]).\nf() -> a.\n")
+
+    assert_raise ArgumentError, ~r/sticky module :ordsets/, fn -> run_beam(binary, [{:f, []}]) end
+  end
+
+  # Nothing else in the suite reads pool's code from the code path, which this test changes.
+  test "run_beam/3 refuses other code for a sticky module that is that code on the code path", %{
+    tmp_dir: tmp_dir
+  } do
+    Code.ensure_loaded!(:pool)
+    binary = compile_erlang("-module(pool).\n-export([f/0]).\nf() -> a.\n")
+    beam_path = Path.join(tmp_dir, "pool.beam")
+    File.write!(beam_path, binary)
+    code_dir = String.to_charlist(tmp_dir)
+    assert :code.add_patha(code_dir) == true
+
+    try do
+      assert {:pool, ^binary, _file} = :code.get_object_code(:pool)
+      assert_raise ArgumentError, ~r/sticky module :pool/, fn -> run_beam(binary, [{:f, []}]) end
+    after
+      :code.del_path(code_dir)
+    end
+  end
+
+  # Nothing else in the suite loads win32reg, and the VM reports a module as sticky only once
+  # it's loaded.
+  test "run_beam/3 refuses other code for a sticky module that isn't loaded yet" do
+    binary = compile_erlang("-module(win32reg).\n-export([f/0]).\nf() -> a.\n")
+
+    assert_raise ArgumentError, ~r/sticky module :win32reg/, fn ->
+      run_beam(binary, [{:f, []}])
+    end
+
+    assert {:file, path} = :code.is_loaded(:win32reg)
+    assert is_list(path)
+  end
+
+  test "run_beam_with_stacktrace/3 gives the stacktrace of an error" do
+    binary = compile_erlang(@identity_source)
+
+    assert [
+             {:ok, :a},
+             {:error, :error, :undef,
+              [{:bytecode_runner_test_identity, :id, [], _location} | _frames]}
+           ] =
+             run_beam_with_stacktrace(binary, [{:id, [:a]}, {:id, []}])
+  end
+
+  test "compile_erlang/2 passes compile options" do
+    source = """
+    -module(bytecode_runner_test_spec).
+    -export([id/1]).
+    -spec id(atom()) -> atom().
+    id(X) -> X.
+    """
+
+    without_debug_info = compile_erlang(source)
+    with_debug_info = compile_erlang(source, [:debug_info])
+
+    assert Code.Typespec.fetch_specs(without_debug_info) == :error
+    assert {:ok, [{{:id, 1}, _spec}]} = Code.Typespec.fetch_specs(with_debug_info)
   end
 end
