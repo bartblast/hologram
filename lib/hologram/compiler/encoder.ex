@@ -409,11 +409,12 @@ defmodule Hologram.Compiler.Encoder do
       ) do
     captured_function_js = encode_as_string(captured_function, true)
 
+    # The name alone decides the form, the same way as in Interpreter.buildFunctionCapture(), so
+    # every capture of a function has the same module name, also when the module doesn't exist.
     captured_module_str =
-      if Reflection.elixir_module?(captured_module, context.ir_plt) do
-        Reflection.module_name(captured_module)
-      else
-        ":#{captured_module}"
+      case Atom.to_string(captured_module) do
+        "Elixir." <> name -> name
+        name -> ":#{name}"
       end
 
     captured_module_js = encode_as_string(captured_module_str, true)
