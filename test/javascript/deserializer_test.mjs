@@ -299,11 +299,13 @@ describe("Deserializer", () => {
 
           it("top-level", () => {
             const serialized = serialize(term, "client");
+            const base = ERTS.funSequence.current();
             const deserialized = deserialize(serialized);
 
             assert.deepStrictEqual(deserialized, {
               ...term,
               clauses: deserialized.clauses,
+              uniq: base + term.uniq,
             });
 
             assert.equal(deserialized.clauses.length, 2);
@@ -332,12 +334,14 @@ describe("Deserializer", () => {
           it("nested", () => {
             const nestedTerm = {t: term};
             const serialized = serialize(nestedTerm, "client");
+            const base = ERTS.funSequence.current();
             const deserialized = deserialize(serialized);
 
             assert.deepStrictEqual(deserialized, {
               t: {
                 ...term,
                 clauses: deserialized.t.clauses,
+                uniq: base + term.uniq,
               },
             });
 
@@ -363,6 +367,109 @@ describe("Deserializer", () => {
             ]);
 
             assert.deepStrictEqual(callResult, expectedCallResult);
+          });
+
+          // A page load starts the fun sequence over, so a fun restored from a snapshot saved by
+          // an earlier page load must not share its uniq with a fun made after the restore.
+          describe("restored after a page load", () => {
+            const buildClosure = () =>
+              Type.anonymousFunction(
+                0,
+                [
+                  {
+                    params: (_context) => [],
+                    guards: [],
+                    body: (_context) => Type.atom("ok"),
+                  },
+                ],
+                context,
+              );
+
+            // Starts the fun sequence over, as a page load does, and reads the serialized value.
+            const restore = (serialized) => {
+              ERTS.funSequence.reset();
+              return deserialize(serialized);
+            };
+
+            const assertDistinct = (restored, made) => {
+              assert.notEqual(restored.uniq, made.uniq);
+              assert.notEqual(Interpreter.compareTerms(restored, made), 0);
+
+              const map = Type.map([
+                [restored, Type.integer(1)],
+                [made, Type.integer(2)],
+              ]);
+
+              assert.equal(Type.mapSize(map), 2);
+            };
+
+            it("top-level", () => {
+              const restored = restore(serialize(buildClosure(), "client"));
+              const made = buildClosure();
+
+              assertDistinct(restored, made);
+            });
+
+            it("map key", () => {
+              const fun = buildClosure();
+              const term = Type.map([[fun, Type.atom("restored")]]);
+
+              const restoredMap = restore(serialize(term, "client"));
+              const [restored] = Type.mapKeys(restoredMap);
+              const made = buildClosure();
+
+              assertDistinct(restored, made);
+
+              const map = Type.mapPut(restoredMap, made, Type.atom("made"));
+
+              assert.equal(Type.mapSize(map), 2);
+
+              assert.deepStrictEqual(
+                Type.mapGet(map, restored),
+                Type.atom("restored"),
+              );
+            });
+
+            it("keeps the order of the restored funs", () => {
+              const f = buildClosure();
+              const g = buildClosure();
+
+              const [restoredG, restoredF] = restore(
+                serialize([g, f], "client"),
+              );
+
+              assert.equal(Interpreter.compareTerms(restoredF, restoredG), -1);
+            });
+
+            it("orders a fun made after the restore after every restored one", () => {
+              const f = buildClosure();
+              const g = buildClosure();
+
+              const restoredFuns = restore(serialize([g, f], "client"));
+              const made = buildClosure();
+
+              for (const restored of restoredFuns) {
+                assert.equal(Interpreter.compareTerms(restored, made), -1);
+              }
+            });
+
+            it("restores copies of one fun as one fun", () => {
+              const fun = buildClosure();
+              const term = [fun, Type.map([[fun, Type.atom("value")]])];
+
+              const [restored, restoredMap] = restore(
+                serialize(term, "client"),
+              );
+
+              const [restoredKey] = Type.mapKeys(restoredMap);
+
+              assert.strictEqual(restoredKey, restored);
+
+              assert.deepStrictEqual(
+                Type.mapGet(restoredMap, restored),
+                Type.atom("value"),
+              );
+            });
           });
         });
       });
