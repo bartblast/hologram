@@ -12,8 +12,8 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
   # The mirroring is not complete yet - this file covers only the dependent-generator,
   # position-sensitive-filter, bitstring generator, and reducer tests.
 
-  # TODO: mirror the remaining behavioral tests from the comprehension() section
-  # of test/javascript/interpreter_test.mjs:
+  # TODO: mirror the remaining behavioral tests from the comprehension()
+  # and comprehensionReduce() sections of test/javascript/interpreter_test.mjs:
   # - enumerable generator: generates combinations of enumerables items
   # - enumerable generator: ignores enumerable items that don't match the pattern
   # - bitstring generator: matches segments narrower than a byte
@@ -29,6 +29,10 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
   # - bitstring generator: skips an element whose pinned value doesn't match
   # - bitstring generator: skips by the width of a pinned value its binary segment can't build
   # - bitstring generator: skips an element whose pinned size doesn't fit
+  # - bitstring generator: skips an element that doesn't match its pattern when the unique flag is set
+  # - bitstring generator: skips an element whose pinned size doesn't fit when the unique flag is set
+  # - bitstring generator: skips an element that doesn't match its pattern when collecting into a map
+  # - bitstring generator: skips an element whose pinned size doesn't fit when collecting into a map
   # - bitstring generator: stops when the bits left are too few to skip
   # - bitstring generator: stops at an element that can't be skipped
   # - guards: single guard
@@ -41,6 +45,7 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
   # - unique: non-unique items are removed if 'uniq' option is set to true
   # - mapper: can access variables from comprehension outer scope
   # - mapper: uses Enum.into/2 to insert the comprehension result into a collectable
+  # - reducer: skips an element whose pinned size doesn't fit
 
   describe "enumerable generator" do
     feature "can use variables bound by an earlier generator", %{session: session} do

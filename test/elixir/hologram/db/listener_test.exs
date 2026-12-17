@@ -387,7 +387,7 @@ defmodule Hologram.DB.ListenerTest do
       assert log =~ "lost its connection to the database"
     end
 
-    # Nothing calls the connection after it connects, so only the ping it arms itself notices.
+    # Nothing calls the connection after it connects, so only the ping Postgrex arms notices.
     test "is noticed when the link goes silent with nothing in flight" do
       proxy = start_proxy()
       TCPProxy.open(proxy)
