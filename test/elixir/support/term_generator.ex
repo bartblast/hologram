@@ -28,10 +28,6 @@ defmodule Hologram.Test.TermGenerator do
   # the list is kept when the tail type admits only lists, and the call is dropped otherwise.
   @max_tail_draws 20
 
-  # Maps stay out of term() draws until #1821 (comparing maps with other terms on the client) is
-  # fixed on this branch.
-  @term_maps? false
-
   @typep int_bound :: integer | :neg_inf | :pos_inf
 
   @typep tail :: nil | {:maybe, gen} | {:always, gen} | {:improper, gen}
@@ -596,8 +592,9 @@ defmodule Hologram.Test.TermGenerator do
           {:list, :term, 0, nil},
           {:list, :term, 1, {:always, :term}},
           {:list, :char, 0, nil},
-          {:tuple, :any}
-        ] ++ if @term_maps?, do: [{:map, :any}], else: []
+          {:tuple, :any},
+          {:map, :any}
+        ]
       else
         []
       end
@@ -698,10 +695,10 @@ defmodule Hologram.Test.TermGenerator do
   end
 
   defp draw({:map, fields}, depth, state) do
-    # Optional fields first, so a mandatory field's value isn't overwritten.
+    # Mandatory fields first, so an optional field never takes their key.
     {exact, assoc} = Enum.split_with(fields, &match?({:exact, _key, _value}, &1))
 
-    Enum.reduce(assoc ++ exact, {%{}, state}, fn {kind, key_gen, value_gen}, {map, state} ->
+    Enum.reduce(exact ++ assoc, {%{}, state}, fn {kind, key_gen, value_gen}, {map, state} ->
       {count, count_state} =
         if kind == :exact do
           {1, state}
@@ -712,9 +709,28 @@ defmodule Hologram.Test.TermGenerator do
       {keys, keys_state} = draw_many(key_gen, count, depth - 1, count_state)
       {values, values_state} = draw_many(value_gen, count, depth - 1, keys_state)
 
-      {Map.merge(map, Map.new(Enum.zip(keys, values))), values_state}
+      new_map =
+        keys
+        |> Enum.zip(values)
+        |> Enum.reject(fn {key, _value} -> is_map_key(map, key) end)
+        |> Enum.reduce(map, &put_entry(&2, &1, kind, key_gen))
+
+      {new_map, values_state}
     end)
   end
+
+  # The BEAM lists a map's atom keys in the order of its atom table, which the client can't see, so
+  # two atom keys could come out in another order there. An optional atom key is left out when the
+  # map already holds another one, unless the type names the key itself.
+  defp put_entry(map, {key, value}, _kind, {:literal, _key}), do: Map.put(map, key, value)
+
+  defp put_entry(map, {key, value}, :assoc, _key_gen) when is_atom(key) do
+    if Enum.any?(map, fn {held_key, _value} -> is_atom(held_key) and held_key != key end),
+      do: map,
+      else: Map.put(map, key, value)
+  end
+
+  defp put_entry(map, {key, value}, _kind, _key_gen), do: Map.put(map, key, value)
 
   defp draw_many(gen, count, depth, state) do
     gen

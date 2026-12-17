@@ -83,7 +83,8 @@ defmodule Hologram.Test.TermGeneratorTest do
            clauses/1, fun_arg/1, no_spec/3, spec_atom/1, qualified/1,
            bounded/1, chained/1, pair/1, chardata/1, set/1, tree/1, nested/1,
            ping/1, point/1, point_override/1, user_pid/1, unknown_remote/1,
-           huge_bits/1, fixed_bits/1]).
+           huge_bits/1, fixed_bits/1, atom_keys/1, literal_keys/1,
+           mandatory_atom_key/1]).
   -record(point, {x :: integer(), y = 0, z :: atom()}).
   -type pair(A, B) :: {A, B}.
   -type tree() :: leaf | {node, tree(), tree()}.
@@ -131,6 +132,12 @@ defmodule Hologram.Test.TermGeneratorTest do
   huge_bits(_) -> ok.
   -spec fixed_bits(<<_:128>>) -> ok.
   fixed_bits(_) -> ok.
+  -spec atom_keys(\#{atom() => integer()}) -> ok.
+  atom_keys(_) -> ok.
+  -spec literal_keys(\#{a := integer(), b := integer()}) -> ok.
+  literal_keys(_) -> ok.
+  -spec mandatory_atom_key(\#{atom() => integer(), atom() := float()}) -> ok.
+  mandatory_atom_key(_) -> ok.
   """
 
   @forms_binary compile_erlang(@forms_source, [:debug_info])
@@ -325,6 +332,15 @@ defmodule Hologram.Test.TermGeneratorTest do
 
   defp ping?(_value, _depth), do: false
 
+  defp atom_key_count(map), do: Enum.count(map, fn {key, _value} -> is_atom(key) end)
+
+  defp atom_key_counts(maps) do
+    maps
+    |> Enum.map(&atom_key_count/1)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
   defp contains_map?(value) when is_map(value), do: true
 
   defp contains_map?([head | tail]), do: contains_map?(head) or contains_map?(tail)
@@ -428,11 +444,38 @@ defmodule Hologram.Test.TermGeneratorTest do
     assert Enum.all?(calls, &(length(&1) == 3))
   end
 
-  test "term() args contain no maps" do
+  test "term() args include maps" do
     values = form_values("term()")
 
-    assert length(values) > 100
-    refute Enum.any?(values, &contains_map?/1)
+    assert Enum.any?(values, &contains_map?/1)
+  end
+
+  test "\#{atom() => integer()} args hold at most one atom key" do
+    assert atom_key_counts(values(:atom_keys)) == [0, 1]
+  end
+
+  test "map() args hold at most one atom key, next to other keys" do
+    maps = form_values("map()")
+
+    assert atom_key_counts(maps) == [0, 1]
+    assert Enum.any?(maps, &(atom_key_count(&1) == 1 and map_size(&1) > 1))
+  end
+
+  test "a map type's literal atom keys are all kept" do
+    maps = values(:literal_keys)
+
+    assert maps != []
+    assert Enum.all?(maps, &match?(%{a: _a, b: _b}, &1))
+  end
+
+  test "a map type's mandatory atom key is kept over an optional one" do
+    maps = values(:mandatory_atom_key)
+
+    assert maps != []
+
+    assert Enum.all?(maps, fn map ->
+             match?([{key, value}] when is_atom(key) and is_float(value), Map.to_list(map))
+           end)
   end
 
   test "some calls get a wrong arg by default" do
