@@ -2677,17 +2677,57 @@ describe("Bitstring", () => {
     });
 
     describe("utf8 segment type", () => {
+      const segment = Type.bitstringSegment(Type.variablePattern("value"), {
+        type: "utf8",
+      });
+
+      it("decodes a 1-byte sequence", () => {
+        const chunk = Bitstring.fromBytes([0x61]);
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(0x61));
+      });
+
+      it("decodes a 2-byte sequence", () => {
+        const chunk = Bitstring.fromBytes([0xc5, 0xbc]);
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(0x17c));
+      });
+
+      it("decodes a 3-byte sequence", () => {
+        const chunk = Bitstring.fromBytes([0xe2, 0x82, 0xac]);
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(0x20ac));
+      });
+
+      it("decodes a 4-byte sequence", () => {
+        const chunk = Bitstring.fromBytes([0xf0, 0x9f, 0x98, 0x80]);
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(0x1f600));
+      });
+
       it("decodes a byte order mark taken after a byte", () => {
         const bitstring = Bitstring.fromBytes([0x61, 0xef, 0xbb, 0xbf]);
         const chunk = Bitstring.takeChunk(bitstring, 8, 24);
 
-        const segment = Type.bitstringSegment(Type.variablePattern("value"), {
-          type: "utf8",
-        });
-
         const result = Bitstring.decodeSegmentChunk(segment, chunk);
 
         assert.deepStrictEqual(result, Type.integer(65279));
+      });
+
+      it("view not starting at bit 0", () => {
+        const chunk = bitstringView([0xc5, 0xbc], 2);
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(0x17c));
       });
     });
 
@@ -2706,20 +2746,6 @@ describe("Bitstring", () => {
         HologramInterpreterError,
         expectedMessage,
       );
-    });
-
-    describe("utf8 segment type", () => {
-      it("view not starting at bit 0", () => {
-        const chunk = bitstringView([0xc5, 0xbc], 2);
-
-        const segment = Type.bitstringSegment(Type.variablePattern("value"), {
-          type: "utf8",
-        });
-
-        const result = Bitstring.decodeSegmentChunk(segment, chunk);
-
-        assert.deepStrictEqual(result, Type.integer(0x17c));
-      });
     });
   });
 

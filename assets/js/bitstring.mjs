@@ -51,6 +51,11 @@ const WRITABLE_BUFFER_ENDS = new WeakMap();
 // 0. Everything that reads the bytes by index reads them through toBytes(), which aligns them,
 // except the match context's bit reader. The length readers never align.
 //
+// A bitstring keeps the form it was created in, text or bytes. The other form is made when it's
+// first needed and then kept on the term too. A bitstring created from text doesn't get its bytes
+// up front, since most such strings are only rendered, and encoding them all costs script time on
+// every page. The one exception is the parts :binary.split/3 cuts, which are decoded right away.
+//
 // The text is set by fromText(), fromSegmentWithStringValue() and fromSegmentWithIntegerValue(),
 // with bytes null, and by maybeSetTextFromBytes() and #serializableText(), which decode toBytes().
 // So a bitstring whose text is a string has bitOffset 0 and null or aligned bytes.
@@ -381,10 +386,13 @@ export default class Bitstring {
         endianness = segment.endianness || "big";
         return $.toInteger(chunk, signedness, endianness);
 
-      // The chunk holds exactly the sequence measured by utf8SegmentBitCount(),
-      // so it decodes to the one code point the segment matched.
-      case "utf8":
-        return Type.integer($.#decoder.decode($.toBytes(chunk)).codePointAt(0));
+      // The chunk holds exactly the sequence that utf8SegmentBitCount() measured and validated, so
+      // the code point is read without validating it again.
+      case "utf8": {
+        const bytes = $.toBytes(chunk);
+
+        return Type.integer($.decodeUtf8CodePoint(bytes, 0, bytes.length));
+      }
 
       default:
         throw new HologramInterpreterError(
