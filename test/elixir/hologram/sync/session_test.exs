@@ -7265,6 +7265,7 @@ defmodule Hologram.Sync.SessionTest do
       stop_supervised!(Gate)
       start_supervised!({Gate, limit: 1})
       Gate.ask()
+      assert_receive {:gate, :open}
 
       # The module doesn't exist, as after a live reload that took the entity type away.
       rename = %{from: RelatedItem, line: 4, op: :rename_entity_type, to: MyApp.Gone}
