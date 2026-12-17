@@ -94,38 +94,193 @@ export function encodeTerm(term) {
   }
 }
 
-// Calls each [name, args] function of the module and prints one result line per call.
-// A boxed error becomes an error result, with the error_info map of its top stacktrace frame
-// (null when there is none); any other exception propagates and fails the run.
-export function runCalls(module, calls) {
-  const moduleProxy = globalThis[Interpreter.moduleJsName(module)];
+// Thrown by the stubs installMissingImportStubs puts in place of imported functions the client
+// lacks, so a call reaching one is reported as missing rather than as a crash.
+export class MissingFunction extends Error {
+  constructor(module, functionName, arity) {
+    super(`${module}:${functionName}/${arity} is missing on the client`);
 
-  for (const [name, args] of calls) {
-    let result;
+    this.name = "MissingFunction";
+    this.mfa = [module, functionName, arity];
+  }
+}
 
-    try {
-      result = {ok: encodeTerm(moduleProxy[`${name}/${args.length}`](...args))};
-    } catch (error) {
-      if (!(error instanceof HologramBoxedError)) {
-        throw error;
+// Puts a stub throwing MissingFunction in place of each [module, function, arity] import the client
+// lacks, making a module proxy when the client lacks the whole module. Checked with `in`, since a
+// missing function read from a module proxy is a function raising undef. A stub is exported, so
+// apply/3 reaches it too, but function_exported/3 reports it as absent, as on a client without the
+// function. A [module, function, arity] import the BEAM lacks too raises undef, as on the BEAM. The
+// runtime does that by itself, except on a plain module object, so only those get a function
+// raising it, which stays unexported.
+export function installMissingImportStubs(stubbedImports, absentImports) {
+  // Function/arity keys by module, since a module or function name can hold a colon.
+  const stubbedKeys = new Map();
+
+  for (const [module, functionName, arity] of stubbedImports) {
+    const key = `${functionName}/${arity}`;
+    const moduleJsName = Interpreter.moduleJsName(module);
+
+    Interpreter.maybeInitModuleProxy(module, moduleJsName, "erlang");
+
+    const moduleGlobal = globalThis[moduleJsName];
+
+    if (!(key in moduleGlobal)) {
+      moduleGlobal[key] = () => {
+        throw new MissingFunction(module, functionName, arity);
+      };
+
+      moduleGlobal.__exports__?.add(key);
+
+      if (!stubbedKeys.has(module)) {
+        stubbedKeys.set(module, new Set());
       }
 
-      const topFrame = CallStack.unboxTopFrame(
-        Interpreter.boxStacktrace(error),
-      );
+      stubbedKeys.get(module).add(key);
+    }
+  }
 
-      const errorInfo = topFrame?.errorInfo ?? null;
+  for (const [module, functionName, arity] of absentImports) {
+    const key = `${functionName}/${arity}`;
+    const moduleGlobal = globalThis[Interpreter.moduleJsName(module)];
 
-      result = {
-        error: {
-          kind: encodeTerm(error.kind),
-          // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          value: encodeTerm(error.value),
-          errorInfo: errorInfo === null ? null : encodeTerm(errorInfo),
-        },
-      };
+    if (moduleGlobal !== undefined && !(key in moduleGlobal)) {
+      moduleGlobal[key] = (...args) =>
+        Interpreter.raiseUndefinedFunctionError(
+          Type.atom(module),
+          functionName,
+          args,
+        );
+    }
+  }
+
+  if (stubbedKeys.size > 0) {
+    hideStubsFromFunctionExported(stubbedKeys);
+  }
+}
+
+function hideStubsFromFunctionExported(stubbedKeys) {
+  const erlang = globalThis[Interpreter.moduleJsName("erlang")];
+  const functionExported = erlang["function_exported/3"];
+
+  erlang["function_exported/3"] = (module, functionName, arity) => {
+    if (
+      Type.isAtom(module) &&
+      Type.isAtom(functionName) &&
+      Type.isInteger(arity)
+    ) {
+      const key = `${Type.atomToString(functionName)}/${Type.integerToBigInt(arity)}`;
+
+      if (stubbedKeys.get(Type.atomToString(module))?.has(key)) {
+        return Type.boolean(false);
+      }
     }
 
-    console.log(RESULT_MARKER + JSON.stringify(result));
+    return functionExported(module, functionName, arity);
+  };
+}
+
+function callResult(moduleProxy, name, args) {
+  try {
+    return {ok: encodeTerm(moduleProxy[`${name}/${args.length}`](...args))};
+  } catch (error) {
+    return thrownResult(error);
+  }
+}
+
+// Checking a thrown value's class can itself throw, like for a revoked proxy, so such a value
+// crashes its call only, leaving the later calls running.
+function thrownResult(error) {
+  try {
+    if (error instanceof HologramBoxedError) {
+      return boxedErrorResult(error);
+    }
+
+    if (error instanceof MissingFunction) {
+      return {missing: error.mfa};
+    }
+  } catch {
+    return {crash: "unclassifiable thrown value"};
+  }
+
+  return {crash: crashText(error)};
+}
+
+// A boxed error's kind and value can hold a value that isn't a term, which encodeTerm throws on,
+// so such an error crashes its call only, leaving the later calls running.
+function boxedErrorResult(error) {
+  try {
+    return {
+      error: {
+        kind: encodeTerm(error.kind),
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        value: encodeTerm(error.value),
+        topFrame: encodeTopFrame(error),
+      },
+    };
+  } catch (encodeError) {
+    return {crash: `unencodable boxed error: ${crashText(encodeError)}`};
+  }
+}
+
+// The frame that raised the error, with its error_info map, or null when the error has none. With
+// stacktraces off, a term raised by erlang:error has a frame that names no function: its module,
+// function and arityOrArgs are all nil here, even when the raise gave args.
+function encodeTopFrame(error) {
+  const topFrame = CallStack.unboxTopFrame(Interpreter.boxStacktrace(error));
+
+  if (topFrame === null) {
+    return null;
+  }
+
+  // A caught error raised again by erlang:raise/3 has no raw frames, only the given trace.
+  const isNamed = error.stacktrace[0]?.function !== null;
+
+  return {
+    module: encodeTerm(topFrame.module),
+    function: encodeTerm(topFrame.function),
+    arityOrArgs: encodeTerm(isNamed ? topFrame.arityOrArgs : Type.nil()),
+    errorInfo:
+      topFrame.errorInfo === null ? null : encodeTerm(topFrame.errorInfo),
+  };
+}
+
+// Formatting a thrown value can throw too, like String() on an object without a prototype, so a
+// fixed text stands in, leaving the later calls running.
+function crashText(error) {
+  try {
+    return error instanceof Error
+      ? `${error.name}: ${error.message}`
+      : String(error);
+  } catch {
+    return "unformattable thrown value";
+  }
+}
+
+// Calls each [name, args] function of the module and prints one result line per call: a value,
+// a raised boxed error, a missing function the call reached, or a crash for any other exception,
+// which leaves the later calls running.
+export function runCalls(module, calls) {
+  // A module with no functions but module_info/0,1 defines no module object, so its calls raise
+  // undef like calls to any module the client lacks.
+  const moduleProxy =
+    globalThis[Interpreter.moduleJsName(module)] ??
+    Interpreter.missingModule(module);
+
+  for (const [name, args] of calls) {
+    console.log(
+      RESULT_MARKER + resultJson(callResult(moduleProxy, name, args)),
+    );
+  }
+}
+
+// A result can hold a value JSON can't serialize, like a BigInt in a malformed term, so such a
+// result crashes its call only, leaving the later calls running.
+function resultJson(result) {
+  try {
+    return JSON.stringify(result);
+  } catch (error) {
+    return JSON.stringify({
+      crash: `unserializable result: ${crashText(error)}`,
+    });
   }
 }
