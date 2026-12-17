@@ -33,6 +33,17 @@ function erlangStacktrace(functionName, argsOrArity) {
   ]);
 }
 
+function persistentTermStacktrace(functionName, args) {
+  return Type.list([
+    Type.tuple([
+      Type.atom("persistent_term"),
+      Type.atom(functionName),
+      args,
+      errorInfo,
+    ]),
+  ]);
+}
+
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/erl_erts_errors_test.exs
 // Always update both together.
@@ -1174,6 +1185,79 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang localtime_to_universaltime/1: not a valid local time", () => {
+      const stacktrace = erlangStacktrace(
+        "localtime_to_universaltime",
+        Type.list([Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a valid local time")]]),
+      );
+    });
+
+    it("erlang localtime_to_universaltime/2: not a valid local time", () => {
+      const stacktrace = erlangStacktrace(
+        "localtime_to_universaltime",
+        Type.list([Type.atom("bad"), Type.atom("true")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a valid local time")]]),
+      );
+    });
+
+    it("erlang localtime_to_universaltime/2: bad DST flag", () => {
+      const stacktrace = erlangStacktrace(
+        "localtime_to_universaltime",
+        Type.list([
+          Type.tuple([
+            Type.tuple([Type.integer(2026), Type.integer(7), Type.integer(15)]),
+            Type.tuple([Type.integer(12), Type.integer(0), Type.integer(0)]),
+          ]),
+          Type.atom("bad"),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("not 'true', 'false', or 'undefined'"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang localtime_to_universaltime/2: not a valid local time and bad DST flag", () => {
+      const stacktrace = erlangStacktrace(
+        "localtime_to_universaltime",
+        Type.list([Type.atom("bad"), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a valid local time")],
+          [
+            Type.integer(2),
+            Type.bitstring("not 'true', 'false', or 'undefined'"),
+          ],
+        ]),
+      );
+    });
+
     it("erlang tuple_to_list: not a tuple", () => {
       const stacktrace = erlangStacktrace(
         "tuple_to_list",
@@ -1684,6 +1768,31 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang posixtime_to_universaltime: arity instead of args", () => {
+      const stacktrace = erlangStacktrace(
+        "posixtime_to_universaltime",
+        Type.integer(1),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang posixtime_to_universaltime: not an integer", () => {
+      const stacktrace = erlangStacktrace(
+        "posixtime_to_universaltime",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an integer")]]),
+      );
+    });
+
     it("erlang ref_to_list: not a reference", () => {
       const stacktrace = erlangStacktrace(
         "ref_to_list",
@@ -1864,6 +1973,110 @@ describe("Erlang_Erl_Erts_Errors", () => {
         result,
         Type.map([[Type.integer(1), Type.bitstring("invalid modifier")]]),
       );
+    });
+
+    it("erlang universaltime_to_localtime: arity instead of args", () => {
+      const stacktrace = erlangStacktrace(
+        "universaltime_to_localtime",
+        Type.integer(1),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang universaltime_to_localtime: not a valid universal time", () => {
+      const stacktrace = erlangStacktrace(
+        "universaltime_to_localtime",
+        Type.list([Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a valid universal time")],
+        ]),
+      );
+    });
+
+    it("erlang universaltime_to_posixtime: arity instead of args", () => {
+      const stacktrace = erlangStacktrace(
+        "universaltime_to_posixtime",
+        Type.integer(1),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang universaltime_to_posixtime: not a valid universal time", () => {
+      const stacktrace = erlangStacktrace(
+        "universaltime_to_posixtime",
+        Type.list([Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a valid universal time")],
+        ]),
+      );
+    });
+
+    it("persistent_term get: missing key", () => {
+      const stacktrace = persistentTermStacktrace(
+        "get",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("no persistent term stored with this key"),
+          ],
+        ]),
+      );
+    });
+
+    it("persistent_term get: missing key with a system_limit reason", () => {
+      const stacktrace = persistentTermStacktrace(
+        "get",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("system_limit"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("no persistent term stored with this key"),
+          ],
+        ]),
+      );
+    });
+
+    // Client-only, with no Elixir consistency twin - OTP raises a FunctionClauseError here.
+    it("persistent_term put_new: no formatter clause", () => {
+      const stacktrace = persistentTermStacktrace(
+        "put_new",
+        Type.list([Type.atom("a"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
     });
 
     it("raises FunctionClauseError when the stacktrace is empty", () => {

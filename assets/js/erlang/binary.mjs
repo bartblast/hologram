@@ -1245,21 +1245,23 @@ const Erlang_Binary = {
 
     // A first run of the sync version, with a stand-in for the replacement
     // fun that records each match, lists the matches in the order the sync
-    // version calls the fun. The stand-in is a copy of the fun with other
-    // clauses. Whatever the first run raises comes from checking the args,
-    // before any call of the fun, so a run with the fun itself raises it too,
-    // with the fun in the error frame. A second run puts the awaited results
-    // in.
-    const standIn = (body) => ({
-      ...replacement,
-      clauses: [
-        {
-          params: (_context) => [Type.variablePattern("matched")],
-          guards: [],
-          body: (context) => body(context.vars.matched),
-        },
-      ],
-    });
+    // version calls the fun. The stand-in is a plain fun of arity 1 in the
+    // fun's context, so it runs its own clause even when the fun is compiled.
+    // Whatever the first run raises comes from checking the args, before any
+    // call of the fun, so a run with the fun itself raises it too, with the
+    // fun in the error frame. A second run puts the awaited results in.
+    const standIn = (body) =>
+      Type.anonymousFunction(
+        1,
+        [
+          {
+            params: (_context) => [Type.variablePattern("matched")],
+            guards: [],
+            body: (context) => body(context.vars.matched),
+          },
+        ],
+        replacement.context,
+      );
 
     const matches = [];
 
