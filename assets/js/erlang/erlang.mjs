@@ -2083,7 +2083,7 @@ const Erlang = {
     }
 
     const SHORT_EXPONENTIAL_THRESHOLD = 9_007_199_254_740_992.0; // 2^53 - Erlang always uses exponential notation at this boundary
-    const JS_PRECISION_LIMIT = 100; // Max precision for toFixed() and toExponential()
+    const JS_PRECISION_LIMIT = 100; // Max precision for toFixed()
     const ERLANG_BUFFER_LIMIT = 256;
     const ERLANG_DEFAULT_SCIENTIFIC = 20;
     const FIXED_PRECISION_FOR_NEGATIVE = 6;
@@ -2210,20 +2210,64 @@ const Erlang = {
       const precision =
         scientific < 0 ? FIXED_PRECISION_FOR_NEGATIVE : scientific;
 
-      // JavaScript's toExponential() has a limit of 100, but Erlang allows up to 249.
-      // For values > 100, we use toExponential(100) and manually pad with zeros.
-      if (precision > JS_PRECISION_LIMIT) {
-        result = floatValue.toExponential(JS_PRECISION_LIMIT);
-        const [mantissa, exponent] = result.split("e");
-        const currentDigits = mantissa.split(".")[1].length;
-        const additionalZeros = precision - currentDigits;
-        result = mantissa + "0".repeat(additionalZeros) + "e" + exponent;
-      } else {
-        result = floatValue.toExponential(precision);
+      // toExponential() can't be used here: it rounds exact ties up, while Erlang
+      // rounds them to even, and it's limited to 100 digits, while Erlang allows 249.
+      // So the float is expanded to its exact decimal digits and rounded by hand.
+      const view = new DataView(new ArrayBuffer(8));
+      view.setFloat64(0, Math.abs(floatValue));
+
+      const bits = view.getBigUint64(0);
+      const biasedExponent = Number(bits >> 52n);
+      const fraction = bits & 0xfffffffffffffn;
+
+      // Subnormals (biased exponent 0) have no implicit leading bit
+      const significand =
+        biasedExponent === 0 ? fraction : fraction | (1n << 52n);
+
+      const binaryExponent = Math.max(biasedExponent, 1) - 1075;
+
+      // abs(float) = significand * 2^binaryExponent, and 2^-n = 5^n / 10^n,
+      // so these are all the decimal digits of the float
+      const allDigits = (
+        binaryExponent < 0
+          ? significand * 5n ** BigInt(-binaryExponent)
+          : significand << BigInt(binaryExponent)
+      ).toString();
+
+      let decimalExponent =
+        floatValue === 0
+          ? 0
+          : allDigits.length - 1 + Math.min(binaryExponent, 0);
+
+      const digitCount = precision + 1;
+      let digits = allDigits.slice(0, digitCount).padEnd(digitCount, "0");
+      const rest = allDigits.slice(digitCount);
+
+      const isPastHalf = /^([6-9]|5\d*[1-9])/.test(rest);
+      const isHalf = /^50*$/.test(rest);
+      const isLastDigitOdd = Number(digits.at(-1)) % 2 === 1;
+
+      if (isPastHalf || (isHalf && isLastDigitOdd)) {
+        digits = (BigInt(digits) + 1n).toString();
+
+        // All digits were 9s, e.g. 999 -> 1000
+        if (digits.length > digitCount) {
+          digits = digits.slice(0, digitCount);
+          decimalExponent++;
+        }
       }
 
+      const sign = floatValue < 0 ? "-" : "";
+      const mantissa =
+        precision > 0 ? `${digits[0]}.${digits.slice(1)}` : digits;
+
       // Erlang format uses zero-padded exponents (e.g., e+00, e-04)
-      result = result.replace(/e([+-])(\d)$/, "e$10$2");
+      const exponentSign = decimalExponent < 0 ? "-" : "+";
+      const exponentDigits = Math.abs(decimalExponent)
+        .toString()
+        .padStart(2, "0");
+
+      result = `${sign}${mantissa}e${exponentSign}${exponentDigits}`;
     }
 
     // Preserve negative zero sign if needed

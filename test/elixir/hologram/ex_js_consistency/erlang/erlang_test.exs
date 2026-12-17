@@ -5354,6 +5354,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                "-3.33333333333333348136e+00"
     end
 
+    test "default format, tie rounds down to an even digit" do
+      assert :erlang.float_to_binary(30_362_806_462_743.55, []) == "3.03628064627435507812e+13"
+    end
+
+    test "default format, smallest subnormal" do
+      assert :erlang.float_to_binary(5.0e-324, []) == "4.94065645841246544177e-324"
+    end
+
+    test "default format, largest float" do
+      assert :erlang.float_to_binary(1.797_693_134_862_315_7e308, []) ==
+               "1.79769313486231570815e+308"
+    end
+
     test ":decimals option, input > 10, padding not needed" do
       assert :erlang.float_to_binary(@input_above_10, [{:decimals, 4}]) == "333.3333"
     end
@@ -5485,6 +5498,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.float_to_binary(@input_below_1, [{:scientific, 0}]) == "3e-02"
     end
 
+    test ":scientific option, zero option value, tie rounds down to an even digit" do
+      assert :erlang.float_to_binary(2.5, [{:scientific, 0}]) == "2e+00"
+    end
+
+    test ":scientific option, zero option value, tie rounds up to an even digit" do
+      assert :erlang.float_to_binary(3.5, [{:scientific, 0}]) == "4e+00"
+    end
+
+    test ":scientific option, zero option value, negative tie rounds to an even digit" do
+      assert :erlang.float_to_binary(-2.5, [{:scientific, 0}]) == "-2e+00"
+    end
+
+    test ":scientific option, zero option value, just past a tie rounds up" do
+      assert :erlang.float_to_binary(2.5000000000000004, [{:scientific, 0}]) == "3e+00"
+    end
+
+    test ":scientific option, zero option value, rounding carries into the exponent" do
+      assert :erlang.float_to_binary(9.5, [{:scientific, 0}]) == "1e+01"
+    end
+
     test ":scientific option, negative option value, input > 10, padding not needed" do
       assert :erlang.float_to_binary(@input_above_10, [{:scientific, -4}]) == "3.333333e+02"
     end
@@ -5525,6 +5558,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test ":scientific option, negative option value, input is negative" do
       assert :erlang.float_to_binary(-@input_between_1_and_10, [{:scientific, -4}]) ==
                "-3.333333e+00"
+    end
+
+    test ":scientific option, more than 100 significant digits" do
+      assert :erlang.float_to_binary(2.4283683267886632e-83, [{:scientific, 150}]) ==
+               "2.428368326788663229335374289454063761414819802032413975683925332683929903795137260396954392157193413614040424618835156753033609696922883435212273613175e-83"
     end
 
     test ":scientific option, accepts option value 249 (the max allowed value)" do

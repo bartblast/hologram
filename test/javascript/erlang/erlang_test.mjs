@@ -8560,6 +8560,30 @@ describe("Erlang", () => {
 
         assert.deepStrictEqual(result, expected);
       });
+
+      it("tie rounds down to an even digit", () => {
+        const result = float_to_binary(Type.float(30362806462743.55), opts);
+        const expected = Type.bitstring("3.03628064627435507812e+13");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("smallest subnormal", () => {
+        const result = float_to_binary(Type.float(Number.MIN_VALUE), opts);
+        const expected = Type.bitstring("4.94065645841246544177e-324");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("largest float", () => {
+        const result = float_to_binary(
+          Type.float(1.7976931348623157e308),
+          opts,
+        );
+        const expected = Type.bitstring("1.79769313486231570815e+308");
+
+        assert.deepStrictEqual(result, expected);
+      });
     });
 
     describe(":decimals option", () => {
@@ -8806,6 +8830,44 @@ describe("Erlang", () => {
         assert.deepStrictEqual(result, expected);
       });
 
+      it("zero option value, tie rounds down to an even digit", () => {
+        const result = float_to_binary(Type.float(2.5), optsZero);
+        const expected = Type.bitstring("2e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("zero option value, tie rounds up to an even digit", () => {
+        const result = float_to_binary(Type.float(3.5), optsZero);
+        const expected = Type.bitstring("4e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("zero option value, negative tie rounds to an even digit", () => {
+        const result = float_to_binary(Type.float(-2.5), optsZero);
+        const expected = Type.bitstring("-2e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("zero option value, just past a tie rounds up", () => {
+        const result = float_to_binary(
+          Type.float(2.5000000000000004),
+          optsZero,
+        );
+        const expected = Type.bitstring("3e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("zero option value, rounding carries into the exponent", () => {
+        const result = float_to_binary(Type.float(9.5), optsZero);
+        const expected = Type.bitstring("1e+01");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
       it("negative option value, input > 10, padding not needed", () => {
         const result = float_to_binary(inputAbove10, optsNegative);
         const expected = Type.bitstring("3.333333e+02");
@@ -8873,6 +8935,23 @@ describe("Erlang", () => {
         const input = Type.float(-Type.floatToNumber(inputBetween1And10));
         const result = float_to_binary(input, optsNegative);
         const expected = Type.bitstring("-3.333333e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("more than 100 significant digits", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("scientific"), Type.integer(150)]),
+        ]);
+
+        const result = float_to_binary(
+          Type.float(2.4283683267886632e-83),
+          opts,
+        );
+
+        const expected = Type.bitstring(
+          "2.428368326788663229335374289454063761414819802032413975683925332683929903795137260396954392157193413614040424618835156753033609696922883435212273613175e-83",
+        );
 
         assert.deepStrictEqual(result, expected);
       });
