@@ -59,6 +59,8 @@ export default class JsInterop {
 
   // Like box() but uses atom keys for plain objects (matching Elixir action param conventions).
   // Recurses through arrays and nested objects. Delegates to box() for leaf values.
+  // A lone surrogate in a key becomes U+FFFD, so the atom is the one binary_to_atom/2 makes from the
+  // same text.
   static boxActionParam(value) {
     if (Array.isArray(value)) {
       return Type.list(value.map((item) => $.boxActionParam(item)));
@@ -70,7 +72,7 @@ export default class JsInterop {
       if (proto === Object.prototype || proto === null) {
         return Type.map(
           Object.entries(value).map(([key, value]) => [
-            Type.atom(key),
+            Type.atom(key.toWellFormed()),
             $.boxActionParam(value),
           ]),
         );

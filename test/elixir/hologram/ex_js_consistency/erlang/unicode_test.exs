@@ -1078,6 +1078,26 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeTest do
       assert :unicode.characters_to_nfc_list(["a", 0xD800]) == [97, 55_296]
     end
 
+    test "keeps two surrogate halves apart" do
+      assert :unicode.characters_to_nfc_list([0xD83D, 0xDE00]) == [55_357, 56_832]
+    end
+
+    test "keeps a surrogate between a character and a combining mark" do
+      assert :unicode.characters_to_nfc_list([?e, 0xD83D, 0x0301]) == [101, 55_357, 769]
+    end
+
+    test "normalizes the text on both sides of a surrogate" do
+      input = [?e, 0x0301, 0xD83D, ?e, 0x0301]
+
+      assert :unicode.characters_to_nfc_list(input) == [233, 55_357, 233]
+    end
+
+    test "keeps two surrogate halves apart before invalid UTF-8" do
+      input = [0xD83D, 0xDE00, <<255>>]
+
+      assert :unicode.characters_to_nfc_list(input) == {:error, [55_357, 56_832], <<255>>}
+    end
+
     test "normalizes nested chardata" do
       input = [<<"abc..a">>, 0x030A, [?a], 0x0308, "o", 0x0308]
 

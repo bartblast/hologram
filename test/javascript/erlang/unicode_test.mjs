@@ -823,6 +823,33 @@ describe("Erlang_Unicode", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    // Client-only, Elixir can't build a string holding a lone surrogate
+    describe("lone surrogates", () => {
+      it("binary", () => {
+        const result = fun(Type.bitstring("\uD83D"));
+
+        assert.deepStrictEqual(result, Type.list([Type.integer(65533)]));
+      });
+
+      it("binary in a list", () => {
+        const result = fun(Type.list([Type.bitstring("\uD83D")]));
+
+        assert.deepStrictEqual(result, Type.list([Type.integer(65533)]));
+      });
+
+      it("two halves of a surrogate pair in a list", () => {
+        const input = Type.list([
+          Type.bitstring("\uD83D"),
+          Type.bitstring("\uDE00"),
+        ]);
+
+        const result = fun(input);
+        const expected = Type.list([Type.integer(65533), Type.integer(65533)]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+    });
+
     it("converts list of codepoints to list of codepoints", () => {
       const input = Type.list([
         Type.integer(97),
@@ -1778,6 +1805,67 @@ describe("Erlang_Unicode", () => {
         Type.list([Type.bitstring("a"), Type.integer(0xd800)]),
       );
       const expected = Type.list([Type.integer(97), Type.integer(55296)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("keeps two surrogate halves apart", () => {
+      const result = fun(
+        Type.list([Type.integer(0xd83d), Type.integer(0xde00)]),
+      );
+      const expected = Type.list([Type.integer(55357), Type.integer(56832)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("keeps a surrogate between a character and a combining mark", () => {
+      const result = fun(
+        Type.list([
+          Type.integer(101),
+          Type.integer(0xd83d),
+          Type.integer(0x0301),
+        ]),
+      );
+      const expected = Type.list([
+        Type.integer(101),
+        Type.integer(55357),
+        Type.integer(769),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("normalizes the text on both sides of a surrogate", () => {
+      const result = fun(
+        Type.list([
+          Type.integer(101),
+          Type.integer(0x0301),
+          Type.integer(0xd83d),
+          Type.integer(101),
+          Type.integer(0x0301),
+        ]),
+      );
+      const expected = Type.list([
+        Type.integer(233),
+        Type.integer(55357),
+        Type.integer(233),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("keeps two surrogate halves apart before invalid UTF-8", () => {
+      const invalidBinary = Bitstring.fromBytes([255]);
+
+      const result = fun(
+        Type.list([Type.integer(0xd83d), Type.integer(0xde00), invalidBinary]),
+      );
+
+      const expected = Type.tuple([
+        Type.atom("error"),
+        Type.list([Type.integer(55357), Type.integer(56832)]),
+        invalidBinary,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });

@@ -8868,6 +8868,12 @@ describe("Interpreter", () => {
           assert.equal(result, '"abc"');
         });
 
+        // Client-only, Elixir can't build a string holding a lone surrogate
+        it("lone surrogate", () => {
+          const result = Interpreter.inspect(Type.bitstring("\uD83D"));
+          assert.equal(result, '"\uFFFD"');
+        });
+
         it("Unicode", () => {
           const result = Interpreter.inspect(Type.bitstring("全息图"));
           assert.equal(result, '"全息图"');

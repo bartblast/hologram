@@ -173,6 +173,17 @@ describe("Erlang_String", () => {
         assert.deepStrictEqual(result, Type.bitstring("👋 End"));
       });
 
+      // Client-only, Elixir can't build a string holding a lone surrogate
+      it("doesn't find half of a surrogate pair in the whole pair", () => {
+        const result = find(
+          Type.bitstring("a😀"),
+          Type.bitstring("\uD83D"),
+          Type.atom("leading"),
+        );
+
+        assert.deepStrictEqual(result, Type.atom("nomatch"));
+      });
+
       it("when pattern equals string", () => {
         const result = find(
           Type.bitstring("abc"),
@@ -1192,6 +1203,18 @@ describe("Erlang_String", () => {
     });
 
     describe("input edge cases", () => {
+      // Client-only, Elixir can't build a string holding a lone surrogate
+      it("doesn't replace half of a surrogate pair in the whole pair", () => {
+        const result = replace(
+          Type.bitstring("a😀"),
+          Type.bitstring("\uD83D"),
+          Type.bitstring("_"),
+          Type.atom("all"),
+        );
+
+        assert.deepStrictEqual(result, Type.list([Type.bitstring("a😀")]));
+      });
+
       it("with empty pattern", () => {
         const result = replace(
           string,
@@ -1454,6 +1477,17 @@ describe("Erlang_String", () => {
       );
 
       assert.deepStrictEqual(result, Type.list(["Hello ", " World"]));
+    });
+
+    // Client-only, Elixir can't build a string holding a lone surrogate
+    it("doesn't split a surrogate pair at one of its halves", () => {
+      const result = split(
+        Type.bitstring("a😀"),
+        Type.bitstring("\uD83D"),
+        Type.atom("all"),
+      );
+
+      assert.deepStrictEqual(result, Type.list(["a😀"]));
     });
 
     it("with charlist subject and charlist pattern", () => {

@@ -1447,14 +1447,11 @@ const Erlang = {
     const actualStart = isReverse ? startValue + lengthValue : startValue;
     const actualLength = isReverse ? -lengthValue : lengthValue;
 
-    const part = Bitstring.takeChunk(
+    return Bitstring.takeChunk(
       subject,
       Number(actualStart) * 8,
       Number(actualLength) * 8,
     );
-
-    // The whole range gives back the subject itself.
-    return Bitstring.replaceLoneSurrogates(part);
   },
   // End binary_part/3
   // Deps: []
@@ -3780,12 +3777,7 @@ const Erlang = {
 
     collect(ioList);
 
-    const result = Bitstring.concat(chunks);
-
-    // A single chunk is given back as is, so the result may be one of the list's own items.
-    return chunks.length === 1
-      ? Bitstring.replaceLoneSurrogates(result)
-      : result;
+    return Bitstring.concat(chunks);
   },
   // End list_to_binary/1
   // Deps: []
