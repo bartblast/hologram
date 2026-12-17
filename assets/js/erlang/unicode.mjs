@@ -1141,29 +1141,12 @@ const Erlang_Unicode = {
   "characters_to_nfc_list/1": (chardata) => {
     // Helpers
 
-    // Converts a binary to NFC-normalized list of codepoints.
+    // Converts text to NFC-normalized list of codepoints.
     // Uses JavaScript's String.normalize('NFC') for canonical composition.
-    // Pass preDecodedText for performance - avoids redundant UTF-8 decoding.
-    const convertBinaryToNormalizedCodepoints = (
-      binary,
-      preDecodedText = null,
-    ) => {
-      const text =
-        preDecodedText !== null ? preDecodedText : Bitstring.toText(binary);
-
-      const normalized = text.normalize("NFC");
-
-      return Array.from(normalized).map((char) =>
+    const convertTextToNormalizedCodepoints = (text) =>
+      Array.from(text.normalize("NFC"), (char) =>
         Type.integer(char.codePointAt(0)),
       );
-    };
-
-    // Converts a single codepoint integer to a UTF-8 encoded binary. The BEAM keeps surrogates
-    // here, which a utf8 segment rejects, so this builds the bits without segment validation.
-    const convertCodepointToBinary = (codepoint) => {
-      const segment = Type.bitstringSegment(codepoint, {type: "utf8"});
-      return Bitstring.fromSegmentWithIntegerValue(segment);
-    };
 
     // Creates an error tuple: {:error, normalized_so_far, rest}
     const createErrorTuple = (normalizedCodepoints, rest) => {
@@ -1172,49 +1155,6 @@ const Erlang_Unicode = {
         Type.list(normalizedCodepoints),
         rest,
       ]);
-    };
-
-    // Handles invalid UTF-8 errors. Always returns error tuple (invalid UTF-8
-    // in binaries returns tuples, not exceptions), even if no valid data exists.
-    const handleInvalidUtf8 = (chunks, invalidBinary) => {
-      // Early return for no valid prefix
-      if (chunks.length === 0) {
-        return createErrorTuple([], invalidBinary);
-      }
-
-      // Normalize valid prefix and return error tuple
-      const validBinary = Bitstring.concat(chunks);
-      const codepoints = convertBinaryToNormalizedCodepoints(validBinary);
-
-      return createErrorTuple(codepoints, invalidBinary);
-    };
-
-    // Processes a single list element, validating and accumulating it.
-    // Returns { type, data } object: type is 'valid', 'error', or 'invalid'.
-    const processElement = (elem, chunks) => {
-      // Guard: reject invalid types
-      if (!Type.isBinary(elem) && !Type.isInteger(elem)) {
-        return {type: "invalid"};
-      }
-
-      // Process binary elements (no nested ifs - use ternary for early exit)
-      if (Type.isBinary(elem)) {
-        const text = Bitstring.toText(elem);
-
-        return text === false
-          ? {type: "error", data: handleInvalidUtf8(chunks, elem)}
-          : {type: "valid", data: elem};
-      }
-
-      // Process integer elements (guaranteed integer at this point)
-      const isValidCodepoint = Bitstring.validateCodePoint(
-        Type.integerToBigInt(elem),
-      );
-      if (!isValidCodepoint) {
-        raiseInvalidChardataError();
-      }
-
-      return {type: "valid", data: convertCodepointToBinary(elem)};
     };
 
     const raiseInvalidChardataError = () => {
@@ -1245,12 +1185,14 @@ const Erlang_Unicode = {
         const prefixCodepoints =
           prefixText === false
             ? []
-            : convertBinaryToNormalizedCodepoints(prefixBin, prefixText);
+            : convertTextToNormalizedCodepoints(prefixText);
 
         return createErrorTuple(prefixCodepoints, rest);
       }
 
-      const codepoints = convertBinaryToNormalizedCodepoints(result);
+      const codepoints = convertTextToNormalizedCodepoints(
+        Bitstring.toText(result),
+      );
 
       return Type.list(codepoints);
     }
@@ -1262,32 +1204,55 @@ const Erlang_Unicode = {
       raiseInvalidChardataError();
     }
 
-    const chunks = [];
+    const codepoints = [];
 
-    // Process elements: concatenate all valid data first (combining characters
-    // may span multiple elements), then normalize. O(n) single pass.
-    for (const elem of Type.listItems(flatInput)) {
-      const result = processElement(elem, chunks);
+    // Text read since the last surrogate
+    let text = "";
 
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      if (result.type === "error") {
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        return result.data;
+    const flushText = () => {
+      for (const codepoint of convertTextToNormalizedCodepoints(text)) {
+        codepoints.push(codepoint);
       }
 
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      if (result.type === "invalid") {
+      text = "";
+    };
+
+    // Collect the text of consecutive elements before normalizing it, since combining
+    // characters may span multiple elements. The BEAM keeps surrogates given as integers.
+    // They never compose or reorder with their neighbours, so the text is normalized
+    // between them, and they never enter it, where two halves would join. O(n) single pass.
+    for (const elem of Type.listItems(flatInput)) {
+      if (Type.isBinary(elem)) {
+        const elemText = Bitstring.toText(elem);
+
+        // Invalid UTF-8 in binaries returns a tuple, not an exception
+        if (elemText === false) {
+          flushText();
+          return createErrorTuple(codepoints, elem);
+        }
+
+        text += elemText;
+        continue;
+      }
+
+      if (
+        !Type.isInteger(elem) ||
+        !Bitstring.validateCodePoint(Type.integerToBigInt(elem))
+      ) {
         raiseInvalidChardataError();
       }
 
-      // result.type === "valid" - accumulate
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      chunks.push(result.data);
+      const codepoint = Type.integerToNumber(elem);
+
+      if (codepoint >= 0xd800 && codepoint <= 0xdfff) {
+        flushText();
+        codepoints.push(elem);
+      } else {
+        text += String.fromCodePoint(codepoint);
+      }
     }
 
-    // All elements valid - concatenate, normalize, and return
-    const binary = Bitstring.concat(chunks);
-    const codepoints = convertBinaryToNormalizedCodepoints(binary);
+    flushText();
 
     return Type.list(codepoints);
   },

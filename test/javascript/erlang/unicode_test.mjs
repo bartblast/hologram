@@ -1782,6 +1782,67 @@ describe("Erlang_Unicode", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("keeps two surrogate halves apart", () => {
+      const result = fun(
+        Type.list([Type.integer(0xd83d), Type.integer(0xde00)]),
+      );
+      const expected = Type.list([Type.integer(55357), Type.integer(56832)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("keeps a surrogate between a character and a combining mark", () => {
+      const result = fun(
+        Type.list([
+          Type.integer(101),
+          Type.integer(0xd83d),
+          Type.integer(0x0301),
+        ]),
+      );
+      const expected = Type.list([
+        Type.integer(101),
+        Type.integer(55357),
+        Type.integer(769),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("normalizes the text on both sides of a surrogate", () => {
+      const result = fun(
+        Type.list([
+          Type.integer(101),
+          Type.integer(0x0301),
+          Type.integer(0xd83d),
+          Type.integer(101),
+          Type.integer(0x0301),
+        ]),
+      );
+      const expected = Type.list([
+        Type.integer(233),
+        Type.integer(55357),
+        Type.integer(233),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("keeps two surrogate halves apart before invalid UTF-8", () => {
+      const invalidBinary = Bitstring.fromBytes([255]);
+
+      const result = fun(
+        Type.list([Type.integer(0xd83d), Type.integer(0xde00), invalidBinary]),
+      );
+
+      const expected = Type.tuple([
+        Type.atom("error"),
+        Type.list([Type.integer(55357), Type.integer(56832)]),
+        invalidBinary,
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     it("normalizes nested chardata", () => {
       const result = fun(
         Type.list([

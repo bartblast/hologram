@@ -1201,6 +1201,118 @@ describe("Erlang_Unicode_Util", () => {
           ]),
         );
       });
+
+      it("keeps an integer read past the cluster apart from a binary tail", () => {
+        const result = gc(
+          Type.improperList([
+            Type.integer(97),
+            Type.integer(98),
+            Type.bitstring("x"),
+          ]),
+        );
+
+        assert.deepStrictEqual(
+          result,
+          Type.improperList([
+            Type.integer(97),
+            Type.integer(98),
+            Type.bitstring("x"),
+          ]),
+        );
+      });
+
+      it("keeps a surrogate read past the cluster apart from a binary tail", () => {
+        const result = gc(
+          Type.improperList([
+            Type.integer(97),
+            Type.integer(0xd83d),
+            Type.bitstring("x"),
+          ]),
+        );
+
+        assert.deepStrictEqual(
+          result,
+          Type.improperList([
+            Type.integer(97),
+            Type.integer(55357),
+            Type.bitstring("x"),
+          ]),
+        );
+      });
+
+      it("keeps an integer read past a cluster of several codepoints apart from a binary tail", () => {
+        const result = gc(
+          Type.improperList([
+            Type.integer(97),
+            Type.integer(0x0301),
+            Type.integer(98),
+            Type.bitstring("x"),
+          ]),
+        );
+
+        assert.deepStrictEqual(
+          result,
+          Type.improperList([
+            Type.list([Type.integer(97), Type.integer(769)]),
+            Type.integer(98),
+            Type.bitstring("x"),
+          ]),
+        );
+      });
+
+      it("keeps an integer read past the cluster apart from an empty binary tail", () => {
+        const result = gc(
+          Type.improperList([
+            Type.integer(97),
+            Type.integer(98),
+            Type.bitstring(""),
+          ]),
+        );
+
+        assert.deepStrictEqual(
+          result,
+          Type.improperList([
+            Type.integer(97),
+            Type.integer(98),
+            Type.bitstring(""),
+          ]),
+        );
+      });
+
+      it("keeps an integer read past the cluster apart from an invalid UTF-8 binary tail", () => {
+        const invalid = Bitstring.fromBytes([255]);
+
+        const result = gc(
+          Type.improperList([Type.integer(97), Type.integer(98), invalid]),
+        );
+
+        assert.deepStrictEqual(
+          result,
+          Type.improperList([Type.integer(97), Type.integer(98), invalid]),
+        );
+      });
+
+      it("keeps a binary tail whole when its first codepoint is read past the cluster", () => {
+        const result = gc(
+          Type.improperList([Type.integer(97), Type.bitstring("bc")]),
+        );
+
+        assert.deepStrictEqual(
+          result,
+          Type.improperList([Type.integer(97), Type.bitstring("bc")]),
+        );
+      });
+
+      it("keeps a nested binary whole when its first codepoint is read past the cluster", () => {
+        const result = gc(
+          Type.list([Type.integer(97), Type.list([Type.bitstring("bc")])]),
+        );
+
+        assert.deepStrictEqual(
+          result,
+          Type.list([Type.integer(97), Type.list([Type.bitstring("bc")])]),
+        );
+      });
     });
 
     describe("error handling", () => {
