@@ -624,6 +624,9 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       assert run_beam(binary, [{:f, []}]) == [{:ok, :a}]
       assert_received :on_load
       refute_received :on_load
+
+      assert run_beam(binary, [{:f, []}]) == [{:ok, :a}]
+      refute_received :on_load
     after
       :code.purge(:bytecode_runner_test_on_load)
       :code.delete(:bytecode_runner_test_on_load)
