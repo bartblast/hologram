@@ -7488,6 +7488,118 @@ describe("Erlang", () => {
         assert.deepStrictEqual(result, expected);
       });
 
+      it("rounds a tie in the scaled fraction away from zero", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(4)]),
+        ]);
+
+        const result = float_to_binary(Type.float(4.94475), opts);
+        const expected = Type.bitstring("4.9448");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("rounds a tie in the scaled fraction away from zero, negative input", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(4)]),
+        ]);
+
+        const result = float_to_binary(Type.float(-4.94475), opts);
+        const expected = Type.bitstring("-4.9448");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("carries the rounded fraction into the whole part", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(2)]),
+        ]);
+
+        const result = float_to_binary(Type.float(0.995), opts);
+        const expected = Type.bitstring("1.00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("keeps all digits of a fraction above 2^53", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(17)]),
+        ]);
+
+        const result = float_to_binary(Type.float(1.981414794921875), opts);
+        const expected = Type.bitstring("1.98141479492187504");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("18 decimals (the last option value with the fraction scaled as a float)", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(18)]),
+        ]);
+
+        const result = float_to_binary(Type.float(1.1), opts);
+        const expected = Type.bitstring("1.100000000000000096");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("19 decimals (the first option value with exact digits), tie rounds to even", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(19)]),
+        ]);
+
+        const result = float_to_binary(Type.float(9.5367431640625e-7), opts);
+        const expected = Type.bitstring("0.0000009536743164062");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("keeps exact digits past 100 decimals", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(130)]),
+        ]);
+
+        const result = float_to_binary(Type.float(1.0e-30), opts);
+        const expected = Type.bitstring(
+          "0.0000000000000000000000000000010000000000000000833364206075859853509313360268686545023645097835488625154102063086192231367022031918",
+        );
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("input > 2^53, zero option value", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(0)]),
+        ]);
+
+        const result = float_to_binary(Type.float(1.0e22), opts);
+        const expected = Type.bitstring("10000000000000000000000");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("input > 2^53, positive option value", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(2)]),
+        ]);
+
+        const result = float_to_binary(Type.float(1.0e22), opts);
+        const expected = Type.bitstring("10000000000000000000000.00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("input < -2^53", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(2)]),
+        ]);
+
+        const result = float_to_binary(Type.float(-1.0e22), opts);
+        const expected = Type.bitstring("-10000000000000000000000.00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
       it("raises ArgumentError if option is not an integer", () => {
         const opts = Type.list([
           Type.tuple([Type.atom("decimals"), Type.float(1.23)]),
@@ -8038,6 +8150,42 @@ describe("Erlang", () => {
 
         assert.deepStrictEqual(result, expected);
       });
+
+      it("input > 2^53", () => {
+        const opts = Type.list([
+          Type.atom("compact"),
+          Type.tuple([Type.atom("decimals"), Type.integer(4)]),
+        ]);
+
+        const result = float_to_binary(Type.float(1.0e22), opts);
+        const expected = Type.bitstring("10000000000000000000000.0");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("input > 2^53, decimals 0 strips the zeros of the whole part", () => {
+        const opts = Type.list([
+          Type.atom("compact"),
+          Type.tuple([Type.atom("decimals"), Type.integer(0)]),
+        ]);
+
+        const result = float_to_binary(Type.float(1.0e22), opts);
+        const expected = Type.bitstring("1");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("input <= 2^53, decimals 0 keeps the zeros of the whole part", () => {
+        const opts = Type.list([
+          Type.atom("compact"),
+          Type.tuple([Type.atom("decimals"), Type.integer(0)]),
+        ]);
+
+        const result = float_to_binary(Type.float(100.0), opts);
+        const expected = Type.bitstring("100");
+
+        assert.deepStrictEqual(result, expected);
+      });
     });
 
     it(":compact option is ignored when used with :scientific option", () => {
@@ -8216,11 +8364,63 @@ describe("Erlang", () => {
       assert.strictEqual(result.text, "1." + "0".repeat(253));
     });
 
+    it("allows result with exactly 255 bytes, input > 2^53", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("decimals"), Type.integer(231)]),
+      ]);
+
+      const result = float_to_binary(Type.float(1.0e22), opts);
+
+      assert.strictEqual(result.text.length, 255);
+
+      assert.strictEqual(
+        result.text,
+        "10000000000000000000000." + "0".repeat(231),
+      );
+    });
+
     it("raises ArgumentError if result exceeds 255-byte buffer limit", () => {
       // Native Erlang enforces a 256-byte buffer limit (result must be < 256) but reports it as
       // "2nd argument: invalid option in list" rather than a clearer error message
       // Test boundary: 10.0 with decimals=253 → "10." + 253 zeros = 256 chars (not allowed)
       const opts = Type.list([
+        Type.tuple([Type.atom("decimals"), Type.integer(253)]),
+      ]);
+
+      assertBoxedError(
+        () => float_to_binary(Type.float(10.0), opts),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError if result exceeds 255-byte buffer limit, input > 2^53", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("decimals"), Type.integer(232)]),
+      ]);
+
+      assertBoxedError(
+        () => float_to_binary(Type.float(1.0e22), opts),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError if result exceeds 255-byte buffer limit, max float", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("decimals"), Type.integer(2)]),
+      ]);
+
+      assertBoxedError(
+        () => float_to_binary(Type.float(1.7976931348623157e308), opts),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError if result exceeds 255-byte buffer limit before it's compacted", () => {
+      const opts = Type.list([
+        Type.atom("compact"),
         Type.tuple([Type.atom("decimals"), Type.integer(253)]),
       ]);
 
@@ -9649,8 +9849,69 @@ describe("Erlang", () => {
       assertBoxedFalse(is_function(term, Type.integer(4)));
     });
 
+    it("returns false for an integer arity above 255", () => {
+      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+
+      assertBoxedFalse(is_function(term, Type.integer(300)));
+    });
+
     it("non-function", () => {
-      assertBoxedFalse(is_function(Type.atom("abc")));
+      assertBoxedFalse(is_function(Type.atom("abc"), Type.integer(3)));
+    });
+
+    it("raises ArgumentError when the arity is an atom", () => {
+      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+
+      assertBoxedError(
+        () => is_function(term, Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when the arity is a float equal to the function's arity", () => {
+      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+
+      assertBoxedError(
+        () => is_function(term, Type.float(3.0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when the arity is negative", () => {
+      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+
+      assertBoxedError(
+        () => is_function(term, Type.integer(-1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError for a bad arity when the first argument is not a function", () => {
+      assertBoxedError(
+        () => is_function(Type.atom("abc"), Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        is_function(Type.atom("abc"), Type.atom("a"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "is_function",
+          Type.list([Type.atom("abc"), Type.atom("a")]),
+        ),
+      ]);
     });
   });
 

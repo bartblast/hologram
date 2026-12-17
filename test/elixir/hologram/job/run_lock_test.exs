@@ -442,14 +442,14 @@ defmodule Hologram.Job.RunLockTest do
     # must not take the connection down.
     test "fails a call made before it has a session, and stays up" do
       capture_log(fn ->
-        {proxy, session} = start_refused_session(idle_interval: 100)
+        {proxy, session} = start_refused_session(idle_interval: 20, reconnect_backoff: 100)
 
         assert_raise Postgrex.Error, ~r/has no session yet/, fn ->
           acquire(session, Entity.generate_id())
         end
 
-        # The failed call arms the idle ping while there is no socket, which the backoff being
-        # below the idle interval keeps from firing - the connection still connects.
+        # The failed call arms the idle ping, which fires before the next try, while there is no
+        # socket to ping on - the connection ignores it and still connects.
         Process.sleep(200)
         TCPProxy.open(proxy)
 
@@ -492,7 +492,7 @@ defmodule Hologram.Job.RunLockTest do
       wait_until(fn -> acquire(other, id) end)
     end
 
-    # Nothing calls the connection after it connects, so only the ping it arms itself notices.
+    # Nothing calls the connection after it connects, so only the ping Postgrex arms notices.
     test "ends when its link goes silent with nothing in flight" do
       proxy = start_open_proxy()
 
