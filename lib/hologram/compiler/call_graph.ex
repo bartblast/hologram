@@ -1200,6 +1200,15 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
+  Returns the type the given implementation is for, from the module info PLT or, when it holds no
+  literal, from the implementation itself.
+  """
+  @spec implementation_for(module, PLT.t() | nil) :: module
+  def implementation_for(impl, module_info_plt) do
+    fact(module_info_plt, impl, :implementation_for) || impl.__impl__(:for)
+  end
+
+  @doc """
   Returns the protocol the given implementation implements, from the module info PLT or, when it
   holds no literal, from the implementation itself.
   """
@@ -2827,15 +2836,6 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
-  # The four facts the traversal used to get by calling the module, each with that call as the
-  # fallback for a PLT that has no answer. A nil fact means the value could not be read from the
-  # beam (no PLT, no entry, an old dump, a function whose value is computed rather than a
-  # literal), never that the module has no such value: a page without a layout is rejected by
-  # Compiler.validate_page_modules/2 before any traversal, so calling the module is right.
-  defp implementation_for(impl, module_info_plt) do
-    fact(module_info_plt, impl, :implementation_for) || impl.__impl__(:for)
-  end
-
   # The flag comes first: implemented_protocol/2 asks the module when the PLT has no literal, which
   # only an implementation can answer.
   defp implementation_of_graph_protocol?(module, graph_modules, module_info_plt) do
@@ -2847,6 +2847,12 @@ defmodule Hologram.Compiler.CallGraph do
     read_graph(pid, &Digraph.incoming_edges(&1, vertex))
   end
 
+  # Like implemented_protocol/2 and implementation_for/2, a fact the traversal used to get by calling
+  # the module, with that call as the fallback for a PLT that has no answer. A nil fact means the
+  # value could not be read from the beam (no PLT, no entry, an old dump, a function whose value is
+  # computed rather than a literal), never that the module has no such value: a page without a
+  # layout is rejected by Compiler.validate_page_modules/2 before any traversal, so calling the
+  # module is right.
   defp layout_module(page_module, module_info_plt) do
     fact(module_info_plt, page_module, :layout_module) || page_module.__layout_module__()
   end
