@@ -260,5 +260,25 @@ describe("DeepWalk", () => {
 
       assert.equal(result, DEEP_NESTING);
     });
+
+    it("raises on a value nested deeper than the given limit", () => {
+      const fold = (term) =>
+        DeepWalk.fold(term, levelsStep(), DeepWalk.childrenOf, 1_000);
+
+      assert.equal(fold(deepTermFixture("tuple", {depth: 900})), 900);
+
+      // Only the levels count, not how many terms there are
+      const wide = Array.from({length: 50}, () =>
+        deepTermFixture("tuple", {depth: 800}),
+      );
+
+      assert.equal(fold(wide), 801);
+
+      assert.throws(
+        () => fold(deepTermFixture("tuple", {depth: 1_200})),
+        RangeError,
+        "value is nested too deeply",
+      );
+    });
   });
 });

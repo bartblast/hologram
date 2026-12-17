@@ -52,7 +52,17 @@ export default class DeepWalk {
   // term that turns out too deep is thrown away. The walk then starts again from the inside: it
   // finds the containers at every MAX_DEPTH levels and computes them innermost first, so the step
   // never goes deeper than that.
-  static fold(root, step, childrenOf = DeepWalk.childrenOf) {
+  //
+  // A walk over values that can make new objects each time they're read, like ones with getters,
+  // gives maxLevels: such a value can go on without end, and a term can't. The limit only catches a
+  // value with one endless field per object: one with more runs out of memory before it gets that
+  // deep.
+  static fold(
+    root,
+    step,
+    childrenOf = DeepWalk.childrenOf,
+    maxLevels = Infinity,
+  ) {
     try {
       return step(root, 0, null);
     } catch (error) {
@@ -73,6 +83,11 @@ export default class DeepWalk {
         stack.pop();
       } else {
         expanded.add(term);
+
+        // The expanded terms with no result yet are nested in one another
+        if ((expanded.size - results.size) * MAX_DEPTH > maxLevels) {
+          throw new RangeError("value is nested too deeply");
+        }
 
         DeepWalk.#pushCuts(term, 0, {
           childrenOf,
