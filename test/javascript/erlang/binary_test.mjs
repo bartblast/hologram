@@ -3201,6 +3201,53 @@ describe("Erlang_Binary", () => {
       assertBoxedStrictEqual(result, Bitstring.fromText("1-b-2"));
     });
 
+    it("calls a compiled callback once per match", async () => {
+      const matches = [];
+
+      const replacement = Type.compiledFunction(
+        Type.atom("m"),
+        "-f/0-fun-0-",
+        1,
+        0,
+        1,
+        [],
+        (matched) => {
+          matches.push(Bitstring.toText(matched));
+          return Bitstring.fromText("X");
+        },
+      );
+
+      const result = await replace(
+        Bitstring.fromText("a-b-c"),
+        Bitstring.fromText("-"),
+        replacement,
+        global,
+      );
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("aXbXc"));
+      assert.deepStrictEqual(matches, ["-", "-"]);
+    });
+
+    it("replaces with a capture", async () => {
+      const replacement = Type.functionCapture(
+        "MyModule",
+        "my_fun",
+        1,
+        [
+          {
+            params: (_context) => [Type.variablePattern("matched")],
+            guards: [],
+            body: bracket,
+          },
+        ],
+        contextFixture(),
+      );
+
+      const result = await replace(subject, pattern, replacement, global);
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("a[b]ca[b]c"));
+    });
+
     it("doesn't call the callback when nothing matches", async () => {
       const calls = [];
       const replacement = asyncFunFixture(["matched"], bracket, calls);
@@ -3236,6 +3283,31 @@ describe("Erlang_Binary", () => {
         "ArgumentError",
         buildArgumentErrorMsg(4, "invalid options"),
       );
+    });
+
+    it("calls a raising compiled callback once", async () => {
+      let callCount = 0;
+
+      const replacement = Type.compiledFunction(
+        Type.atom("m"),
+        "-f/0-fun-0-",
+        1,
+        0,
+        1,
+        [],
+        (_matched) => {
+          callCount++;
+          return Interpreter.raiseError("RuntimeError", "boom");
+        },
+      );
+
+      await assertBoxedErrorAsync(
+        () => replace(subject, pattern, replacement, global),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "invalid options"),
+      );
+
+      assert.equal(callCount, 1);
     });
 
     it("passes on the can't-wait error a callback inside the callback raises", async () => {

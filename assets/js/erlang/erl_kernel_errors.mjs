@@ -16,7 +16,17 @@ const Erlang_Erl_Kernel_Errors = {
   // Start _expand_error/1
   "_expand_error/1": (fragment) => {
     const texts = {
+      eq_in_list: '"=" characters is not allowed in environment variable names',
+      invalid_characters: "invalid characters",
+      invalid_signal_name: "invalid signal name",
+      invalid_signal_option: "invalid signal handling option",
       invalid_time_unit: "invalid time unit",
+      not_atom: "not an atom",
+      not_charlist: "not a list of characters",
+      not_list: "not a list",
+      not_proper_list: "not a proper list",
+      zero_in_list:
+        '"\\0" characters is not allowed in environment variable names or values',
     };
 
     return Type.bitstring(texts[fragment] ?? fragment);
@@ -38,20 +48,50 @@ const Erlang_Erl_Kernel_Errors = {
   // End _format_error_map/3
   // Deps: [:erl_kernel_errors._expand_error/1]
 
-  // Mirrors OTP's private format_os_error/3. Clauses for functions whose
-  // client ports don't raise with an erl_kernel_errors error_info frame
-  // are omitted - they fall through to the empty fragment list, like OTP's
-  // catch-all clause, so their reasons derive the plain "argument error"
-  // text.
+  // Mirrors OTP's private format_os_error/3. Functions without a clause
+  // fall through to the empty fragment list, like OTP's catch-all clause, so
+  // their reasons derive the plain "argument error" text.
   // Start _format_os_error/3
-  "_format_os_error/3": (fun, argsOrArity, _cause) => {
+  "_format_os_error/3": (fun, argsOrArity, cause) => {
     const args = Type.isList(argsOrArity)
       ? Type.listToArray(argsOrArity)
       : null;
     const funName = Type.isAtom(fun) ? Type.atomToString(fun) : null;
 
+    const mustBeAtom = (term, fragmentIfAtom) =>
+      Type.isAtom(term) ? fragmentIfAtom : "not_atom";
+
+    // Mirrors OTP's must_be_env_var_name/1 and must_be_env_var_value/1 - an
+    // accepted argument gives OTP's [], which leaves its position unnamed.
+    const mustBeEnvChars = (term, isName) =>
+      ERTS.osEnv.checkChars(term, isName).error ?? "";
+
+    if (funName === "getenv" && args?.length >= 1) {
+      return [mustBeEnvChars(args[0], true)];
+    }
+
+    if (funName === "perf_counter" && args?.length === 1) {
+      return ["invalid_time_unit"];
+    }
+
+    if (funName === "putenv" && args?.length === 2) {
+      return [mustBeEnvChars(args[0], true), mustBeEnvChars(args[1], false)];
+    }
+
+    if (funName === "set_signal" && args?.length === 2) {
+      if (Type.isAtom(cause) && Type.atomToString(cause) === "badopt") {
+        return [mustBeAtom(args[0], ""), "invalid_signal_option"];
+      }
+
+      return [mustBeAtom(args[0], "invalid_signal_name")];
+    }
+
     if (funName === "system_time" && args?.length === 1) {
       return ["invalid_time_unit"];
+    }
+
+    if (funName === "unsetenv" && args?.length === 1) {
+      return [mustBeEnvChars(args[0], true)];
     }
 
     return [];
