@@ -2407,9 +2407,19 @@ export default class Interpreter {
     // decode. Two binaries that both failed to decode are compared by their
     // bytes.
     const text1 = Bitstring.cachedText(bitstring1);
+    const text2 = Bitstring.cachedText(bitstring2);
 
-    if (text1 !== null && text1 === Bitstring.cachedText(bitstring2)) {
-      return true;
+    if (text1 !== null && text2 !== null) {
+      if (text1 === text2) {
+        return true;
+      }
+
+      // Different well-formed texts have different bytes, so the bytes don't
+      // have to be made. A lone surrogate is encoded as U+FFFD, so texts
+      // holding one can differ and still have the same bytes.
+      if (text1.isWellFormed() && text2.isWellFormed()) {
+        return false;
+      }
     }
 
     if (
