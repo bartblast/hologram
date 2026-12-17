@@ -1672,8 +1672,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   # Compiles on top of what the last compile left, and returns what the compile built and kept: the
-  # digest of each bundle, the modules with kept IR, the functions with a kept encoding and the
-  # modules the bundles reach.
+  # digest of each bundle, the modules with kept IR, the functions with a kept encoding, the modules
+  # the bundles reach and the names of the files in the static dir.
   defp build_incrementally(opts) do
     assert run(opts) == :ok
 
@@ -1717,11 +1717,17 @@ defmodule Mix.Tasks.Compile.HologramTest do
     reached_modules =
       Compiler.list_kept_modules(runtime.mfas ++ chunk_mfas, modules_by_page, module_info_plt)
 
+    static_files =
+      opts[:static_dir]
+      |> File.ls!()
+      |> MapSet.new()
+
     %{
       bundles: Map.new([{:runtime, runtime.bundle_info.digest} | page_digests ++ chunk_digests]),
       encoded_mfas: encoded_mfas,
       ir_modules: ir_modules,
-      reached_modules: MapSet.new(reached_modules)
+      reached_modules: MapSet.new(reached_modules),
+      static_files: static_files
     }
   end
 
@@ -1945,7 +1951,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
         |> MapSet.symmetric_difference(scratch_record.reached_modules)
         |> Enum.sort(),
       leftover_ir: list_missing(scratch_record.reached_modules, record.ir_modules),
-      leftover_encodings: list_missing(scratch_record.encoded_mfas, record.encoded_mfas)
+      leftover_encodings: list_missing(scratch_record.encoded_mfas, record.encoded_mfas),
+      # The digests above are only recorded ones, so they can name a bundle whose file is gone.
+      missing_static_files: list_missing(record.static_files, scratch_record.static_files),
+      leftover_static_files: list_missing(scratch_record.static_files, record.static_files)
     ]
 
     # The dumps hold no IR and no encodings, so a new VM has only those the bundles it rebuilt need.
