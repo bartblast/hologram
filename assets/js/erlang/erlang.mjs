@@ -2041,6 +2041,19 @@ const Erlang = {
   // End float/1
   // Deps: []
 
+  // Start float_to_list/1
+  "float_to_list/1": (float) => {
+    if (!Type.isFloat(float)) {
+      Interpreter.raiseBifError("badarg", "erlang", "float_to_list", [float]);
+    }
+
+    return Bitstring.toCodepoints(
+      Erlang["float_to_binary/2"](float, Type.list()),
+    );
+  },
+  // End float_to_list/1
+  // Deps: [:erlang.float_to_binary/2]
+
   // Start float_to_list/2
   "float_to_list/2": (float, opts) => {
     try {
@@ -2059,6 +2072,17 @@ const Erlang = {
     }
   },
   // End float_to_list/2
+  // Deps: [:erlang.float_to_binary/2]
+
+  // Start float_to_binary/1
+  "float_to_binary/1": (float) => {
+    if (!Type.isFloat(float)) {
+      Interpreter.raiseBifError("badarg", "erlang", "float_to_binary", [float]);
+    }
+
+    return Erlang["float_to_binary/2"](float, Type.list());
+  },
+  // End float_to_binary/1
   // Deps: [:erlang.float_to_binary/2]
 
   // Start float_to_binary/2

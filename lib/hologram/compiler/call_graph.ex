@@ -252,6 +252,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :convert_time_unit, 3}, {:erlang, :_is_valid_time_unit, 1}},
     {{:erlang, :error, 1}, {:erlang, :error, 3}},
     {{:erlang, :error, 2}, {:erlang, :error, 3}},
+    {{:erlang, :float_to_binary, 1}, {:erlang, :float_to_binary, 2}},
+    {{:erlang, :float_to_list, 1}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :float_to_list, 2}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :fun_info, 2}, {:erlang, :fun_info, 1}},
     {{:erlang, :integer_to_binary, 1}, {:erlang, :integer_to_binary, 2}},
