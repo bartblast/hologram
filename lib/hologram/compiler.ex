@@ -11,6 +11,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Commons.TaskUtils
   alias Hologram.Commons.Types, as: T
   alias Hologram.Compiler.CallGraph
+  alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Digraph
   alias Hologram.Compiler.Encoder
@@ -357,6 +358,33 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Builds the call graph the mix tasks that list bundle contents read: the graph of all modules in the
+  given IR PLT (see `build_call_graph/1`), grown by the Erlang modules the runtime, the broadcast
+  callers and the given pages reach, as the compile task grows its graph.
+  """
+  @spec build_bundle_call_graph!(PLT.t(), [module]) :: CallGraph.t()
+  def build_bundle_call_graph!(ir_plt, page_modules \\ []) do
+    call_graph = %{
+      build_call_graph(ir_plt)
+      | erlang_info_plt: PLT.start(),
+        erlang_js_dir: Path.join([hologram_dir(), "assets", "js", "erlang"])
+    }
+
+    broadcast_callers =
+      call_graph
+      |> CallGraph.module_info_plt()
+      |> PLT.keys(%{broadcast_caller?: true})
+
+    build_reach!(call_graph, ir_plt, %{
+      added_modules: page_modules ++ broadcast_callers,
+      edited_modules: [],
+      removed_modules: []
+    })
+
+    call_graph
+  end
+
+  @doc """
   Returns what every bundle depends on besides the modules it carries, apart from Hologram's own
   modules (see `build_bundle_inputs/2`): the client stack traces setting (bundles built with it on
   register module metadata and app versions), the version of esbuild, and the mtime and size of each
@@ -663,10 +691,10 @@ defmodule Hologram.Compiler do
 
   @doc """
   Grows the call graph until it holds the code of every chunk (see `CallGraph.build_chunk_reach/4`),
-  building the IR of each module the walk asks for into the IR PLT first, and returns what that
-  walk returns: the chunks' entry vertices by type, the client protocols and the modules built.
-  The walk asks only for modules the graph's module info PLT holds, so each has a beam to build
-  IR from.
+  building the IR of each Elixir module the walk asks for into the IR PLT first, and returns what
+  that walk returns: the chunks' entry vertices by type, the client protocols and the modules built.
+  Those modules are ones the graph's module info PLT holds, so each has a beam to build IR from.
+  Erlang modules are built as in `build_reach!/3`.
   """
   @spec build_chunk_reach!(CallGraph.t(), PLT.t(), [module], [module]) :: %{
           built_modules: [module],
@@ -1260,9 +1288,13 @@ defmodule Hologram.Compiler do
 
   @doc """
   Grows the call graph until it holds every module the pages, the runtime and the broadcast callers
-  reach (see `CallGraph.build_reach/3`), building the IR of each module the walk asks for into the IR
-  PLT first, and returns the modules built. The walk asks only for modules the graph's module info
-  PLT holds, so each has a beam to build IR from.
+  reach (see `CallGraph.build_reach/3`), building the IR of each Elixir module the walk asks for into
+  the IR PLT first, and returns the modules built. Those modules are ones the graph's module info PLT
+  holds, so each has a beam to build IR from.
+
+  With an Erlang info PLT on the call graph, the walk asks for Erlang modules too. Each one's info
+  (see `CompiledErlang.info/2`) is put into that PLT, and the edges of its compiled functions into the
+  call graph.
   """
   @spec build_reach!(CallGraph.t(), PLT.t(), map) :: [module]
   def build_reach!(call_graph, ir_plt, graph_diff) do
@@ -3852,10 +3884,28 @@ defmodule Hologram.Compiler do
       "like {#{inspect(name)}, item.id} for the items of a loop"
   end
 
-  # Builds the IR of the given modules into the IR PLT, then the modules into the call graph.
+  # Builds an Erlang module into the call graph from its info, then puts the info into the graph's
+  # Erlang info PLT, in that order since the walk never asks again for a module with an entry.
+  defp build_erlang_graph_module!(call_graph, module) do
+    info = CompiledErlang.info(module, call_graph.erlang_js_dir)
+
+    CallGraph.build_erlang_module(call_graph, module, info)
+    PLT.put(call_graph.erlang_info_plt, module, info)
+  end
+
+  # Builds the given modules into the call graph: the Elixir ones from their IR, built into the IR PLT
+  # first, the Erlang ones from their BEAM files.
   defp build_graph_modules!(call_graph, ir_plt, modules) do
-    build_missing_ir!(ir_plt, modules)
-    TaskUtils.map_concurrently(modules, &CallGraph.build_for_module(call_graph, ir_plt, &1))
+    {elixir_modules, erlang_modules} = Enum.split_with(modules, &Reflection.alias?/1)
+
+    build_missing_ir!(ir_plt, elixir_modules)
+
+    TaskUtils.map_concurrently(
+      elixir_modules,
+      &CallGraph.build_for_module(call_graph, ir_plt, &1)
+    )
+
+    TaskUtils.map_concurrently(erlang_modules, &build_erlang_graph_module!(call_graph, &1))
   end
 
   # The digest of a bundle: the content hash esbuild put behind the given name in its file name.
@@ -4684,6 +4734,16 @@ defmodule Hologram.Compiler do
       pair ->
         [pair]
     end)
+  end
+
+  # The directory of Hologram's own sources: the repo's when the Mix project at hand is Hologram itself,
+  # which no dependency directory holds.
+  defp hologram_dir do
+    if Mix.Project.config()[:app] == :hologram do
+      File.cwd!()
+    else
+      Reflection.hologram_dep_dir()
+    end
   end
 
   # What the given expressions' __impl__/1 returns for the given key, or nil when they define none.
@@ -7023,6 +7083,8 @@ defmodule Hologram.Compiler do
 
     mfas
     |> filter_erlang_mfas(ir_plt)
+    # TODO: render the compiled functions and the records these vertices stand for (#2285).
+    |> Enum.reject(&CallGraph.records_vertex?/1)
     |> TaskUtils.map_concurrently(fn {module, function, arity} = mfa ->
       function_def = Encoder.encode_erlang_function(module, function, arity, erlang_js_dir)
 

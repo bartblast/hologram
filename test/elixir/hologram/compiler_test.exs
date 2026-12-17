@@ -3,6 +3,9 @@ defmodule Hologram.CompilerTest do
   use Hologram.DB
 
   import Hologram.Compiler
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
+
+  require Hologram.NativeRecord
 
   alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.CryptographicUtils
@@ -20,6 +23,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Entity.Model
   alias Hologram.Entity.ServerOnly
   alias Hologram.Migration.History
+  alias Hologram.NativeRecord
   alias Hologram.Policy
   alias Hologram.Query
   alias Hologram.Query.Placeholder
@@ -178,6 +182,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Compiler.Module47
   alias Hologram.Test.Fixtures.Compiler.Module48
   alias Hologram.Test.Fixtures.Compiler.Module49
+  alias Hologram.Test.Fixtures.Compiler.Module51
   alias Hologram.Test.Fixtures.Compiler.Module8
   alias Hologram.Test.Fixtures.Compiler.Module9
 
@@ -563,6 +568,29 @@ defmodule Hologram.CompilerTest do
   # An entry without the members whose terms the runtime script and a sync frame spell differently.
   defp without_terms(entry) do
     Map.drop(entry, ["constraints", "defaults"])
+  end
+
+  # The vertices the walk that grows the graph reached.
+  defp reached_vertices(call_graph) do
+    Agent.get(call_graph.pid, & &1.reach.reached_vertices)
+  end
+
+  # Compiles the Erlang module's source to a BEAM file in the dir, puts the dir on the code path and
+  # loads the module. Each test uses a module name of its own, since the whole VM shares them.
+  defp write_erlang_module(source, module, dir) do
+    dir
+    |> Path.join("#{module}.beam")
+    |> File.write!(compile_erlang(source))
+
+    path = String.to_charlist(dir)
+    true = :code.add_patha(path)
+    {:module, ^module} = :code.load_file(module)
+
+    on_exit(fn ->
+      :code.del_path(path)
+      :code.delete(module)
+      :code.purge(module)
+    end)
   end
 
   defp write_js_input(test_tmp_dir, relative_path, content) do
@@ -1169,6 +1197,57 @@ defmodule Hologram.CompilerTest do
       assert with_plt == without_plt
       assert checks_without_plt > 0
       assert checks_with_plt == 0
+    end
+  end
+
+  describe "build_bundle_call_graph!/2" do
+    test "grows the graph of all modules by the Erlang modules the runtime reaches", %{
+      ir_plt: ir_plt
+    } do
+      call_graph = build_bundle_call_graph!(ir_plt)
+      erlang_info_plt = call_graph.erlang_info_plt
+
+      assert CallGraph.has_vertex?(call_graph, {Compiler, :build_call_graph, 1})
+
+      assert PLT.member?(erlang_info_plt, :code)
+
+      assert CallGraph.has_edge?(
+               call_graph,
+               {:code, :ensure_modules_loaded, 1},
+               {:code, :ensure_modules_loaded_1, 1}
+             )
+
+      # Hand-ported functions aren't compiled.
+      assert {:reverse, 1} in PLT.get!(erlang_info_plt, :lists).skipped
+    end
+
+    test "walks from the broadcast callers", %{ir_plt: ir_plt} do
+      broadcast_caller = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module6
+
+      reached_vertices =
+        ir_plt
+        |> build_bundle_call_graph!()
+        |> reached_vertices()
+
+      assert {broadcast_caller, :notify, 0} in reached_vertices
+    end
+
+    test "walks from the given pages", %{ir_plt: ir_plt} do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+      vertex = {page, :template, 0}
+
+      reached_vertices =
+        ir_plt
+        |> build_bundle_call_graph!()
+        |> reached_vertices()
+
+      page_reached_vertices =
+        ir_plt
+        |> build_bundle_call_graph!([page])
+        |> reached_vertices()
+
+      refute vertex in reached_vertices
+      assert vertex in page_reached_vertices
     end
   end
 
@@ -4635,6 +4714,52 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  @tag :tmp_dir
+  test "build_chunk_reach!/4, Erlang modules", %{
+    module_info_plt: module_info_plt,
+    tmp_dir: tmp_dir
+  } do
+    page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+    module = :compiler_test_erlang_chunks
+
+    write_erlang_module(
+      """
+      -module(compiler_test_erlang_chunks).
+      -export([run/1]).
+      run(X) -> queue:peek(X).
+      """,
+      module,
+      tmp_dir
+    )
+
+    call_graph =
+      CallGraph.start(
+        erlang_info_plt: PLT.start(),
+        erlang_js_dir: @erlang_js_dir,
+        module_info_plt: module_info_plt
+      )
+
+    protocol = Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
+
+    struct_impl =
+      Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1.Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
+
+    ir_plt = build_missing_ir!(PLT.start(), [page, protocol])
+    CallGraph.build_for_module(call_graph, ir_plt, page)
+    CallGraph.build_for_module(call_graph, ir_plt, protocol)
+
+    # Only the implementation's chunk reaches the Erlang module.
+    CallGraph.add_edge(call_graph, {page, :action, 3}, {protocol, :my_fun, 1})
+    CallGraph.add_edge(call_graph, {struct_impl, :my_fun, 1}, {module, :run, 1})
+
+    result = build_chunk_reach!(call_graph, ir_plt, [page], [])
+
+    assert module in result.built_modules
+    assert :queue in result.built_modules
+    assert PLT.member?(call_graph.erlang_info_plt, module)
+    assert CallGraph.has_edge?(call_graph, {module, :run, 1}, {:queue, :peek, 1})
+  end
+
   describe "build_chunk_registry_plt/4" do
     setup do
       # Date's own code, the code Date and DateTime share, and Time's own code.
@@ -5437,6 +5562,195 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "build_reach!/3, Erlang modules" do
+    setup %{module_info_plt: module_info_plt} do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+
+      call_graph =
+        CallGraph.start(
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
+        )
+
+      ir_plt = build_missing_ir!(PLT.start(), [page])
+      CallGraph.build_for_module(call_graph, ir_plt, page)
+
+      # Grows the graph with the page's template calling the given functions.
+      build_reach = fn callees ->
+        Enum.each(callees, &CallGraph.add_edge(call_graph, {page, :template, 0}, &1))
+        diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
+
+        build_reach!(call_graph, ir_plt, diff)
+      end
+
+      [
+        build_reach: build_reach,
+        call_graph: call_graph,
+        erlang_info_plt: call_graph.erlang_info_plt,
+        ir_plt: ir_plt
+      ]
+    end
+
+    @tag :tmp_dir
+    test "adds the edges of a compiled function", %{
+      build_reach: build_reach,
+      call_graph: call_graph,
+      erlang_info_plt: erlang_info_plt,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiler_test_erlang_edges
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_edges).
+        -export([run/2]).
+        run(F, X) -> {helper(F(X)), lists:reverse(X), 'Elixir.Enum':reverse(X)}.
+        helper(X) -> {X}.
+        """,
+        module,
+        tmp_dir
+      )
+
+      built_modules = build_reach.([{module, :run, 2}])
+
+      assert module in built_modules
+      assert Enum in built_modules
+      assert CallGraph.has_vertex?(call_graph, {Enum, :reverse, 1})
+      assert %{compiled: %{{:run, 2} => _calls}} = PLT.get!(erlang_info_plt, module)
+
+      edges = CallGraph.edges(call_graph)
+
+      for callee <- [
+            CallGraph.callback_call_vertex(),
+            {module, :helper, 1},
+            {:lists, :reverse, 1},
+            {Enum, :reverse, 1}
+          ] do
+        assert {{module, :run, 2}, callee} in edges
+      end
+    end
+
+    test "gives a hand-ported function's module an entry and the port no edges", %{
+      build_reach: build_reach,
+      call_graph: call_graph,
+      erlang_info_plt: erlang_info_plt
+    } do
+      assert :lists in build_reach.([{:lists, :reverse, 1}])
+
+      assert {:reverse, 1} in PLT.get!(erlang_info_plt, :lists).skipped
+
+      edges = CallGraph.edges(call_graph)
+      refute Enum.any?(edges, fn {source, _target} -> source == {:lists, :reverse, 1} end)
+    end
+
+    @tag :tmp_dir
+    test "builds what Elixir code that only Erlang code calls reaches", %{
+      build_reach: build_reach,
+      call_graph: call_graph,
+      ir_plt: ir_plt,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiler_test_erlang_rounds
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_rounds).
+        -export([run/1]).
+        run(X) -> 'Elixir.Hologram.Test.Fixtures.Compiler.Module51':my_fun(X).
+        """,
+        module,
+        tmp_dir
+      )
+
+      built_modules = build_reach.([{module, :run, 1}])
+
+      assert module in built_modules
+      assert Module51 in built_modules
+      assert :queue in built_modules
+      assert PLT.member?(ir_plt, Module51)
+      refute PLT.member?(ir_plt, module)
+
+      assert CallGraph.has_edge?(call_graph, {module, :run, 1}, {Module51, :my_fun, 1})
+      assert CallGraph.has_edge?(call_graph, {Module51, :my_fun, 1}, {:queue, :peek, 1})
+      assert {:queue, :peek, 1} in reached_vertices(call_graph)
+    end
+
+    if NativeRecord.supported?() do
+      @tag :tmp_dir
+      test "adds an edge to the records of the module that defines them", %{
+        build_reach: build_reach,
+        call_graph: call_graph,
+        erlang_info_plt: erlang_info_plt,
+        tmp_dir: tmp_dir
+      } do
+        module = :compiler_test_erlang_records
+
+        write_erlang_module(
+          """
+          -module(compiler_test_erlang_records).
+          -export([run/0]).
+          -record #point{x = 0}.
+          run() -> #point{x = 1}.
+          """,
+          module,
+          tmp_dir
+        )
+
+        build_reach.([{module, :run, 0}])
+        records_vertex = CallGraph.records_vertex(module)
+
+        assert PLT.get!(erlang_info_plt, module).records?
+        assert CallGraph.has_edge?(call_graph, {module, :run, 0}, records_vertex)
+        assert records_vertex in reached_vertices(call_graph)
+      end
+    end
+
+    @tag :tmp_dir
+    test "adds no edges of a skipped function", %{
+      build_reach: build_reach,
+      call_graph: call_graph,
+      erlang_info_plt: erlang_info_plt,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiler_test_erlang_skipped
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_skipped).
+        -export([wait/0]).
+        wait() -> receive X -> queue:peek(X) end.
+        """,
+        module,
+        tmp_dir
+      )
+
+      built_modules = build_reach.([{module, :wait, 0}])
+
+      assert module in built_modules
+      assert {:wait, 0} in PLT.get!(erlang_info_plt, module).skipped
+      assert {module, :wait, 0} in reached_vertices(call_graph)
+
+      edges = CallGraph.edges(call_graph)
+      refute Enum.any?(edges, fn {source, _target} -> source == {module, :wait, 0} end)
+    end
+
+    test "gives a module with no BEAM file an entry", %{
+      build_reach: build_reach,
+      call_graph: call_graph,
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      module = :compiler_test_erlang_missing
+
+      assert module in build_reach.([{module, :run, 0}])
+      assert PLT.get!(erlang_info_plt, module).digest == :missing
+
+      diff = %{added_modules: [], edited_modules: [], removed_modules: []}
+      assert build_reach!(call_graph, ir_plt, diff) == []
+    end
+  end
+
   describe "build_runtime_js/6" do
     setup do
       on_exit(fn ->
@@ -5485,6 +5799,23 @@ defmodule Hologram.CompilerTest do
       assert with_plt == without_plt
       assert checks_without_plt > 0
       assert checks_with_plt == 0
+    end
+
+    # TODO: render the records these vertices stand for (#2285).
+    test "renders nothing for a records vertex", %{encode_plt: encode_plt, ir_plt: ir_plt} do
+      mfas = [{:lists, :reverse, 1}]
+      opts = [js_dir: @js_dir, subsystems: []]
+
+      expected = build_runtime_js(mfas, ir_plt, encode_plt, @async_sets, [], opts)
+
+      assert build_runtime_js(
+               [CallGraph.records_vertex(:lists) | mfas],
+               ir_plt,
+               encode_plt,
+               @async_sets,
+               [],
+               opts
+             ) == expected
     end
 
     test "renders reachable function defs", %{

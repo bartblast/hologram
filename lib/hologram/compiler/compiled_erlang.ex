@@ -53,11 +53,12 @@ defmodule Hologram.Compiler.CompiledErlang do
   ]
 
   # compiled maps each compiled function to what it calls, skipped holds every other function the
-  # module defines.
+  # module defines, and records? says whether the module defines native records.
   @type info :: %{
           beam_path: charlist | nil,
           compiled: %{{atom, arity} => MapSet.t(Context.call())},
           digest: binary | :missing,
+          records?: boolean,
           skipped: MapSet.t({atom, arity})
         }
 
@@ -141,7 +142,8 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   @doc """
   Returns which functions of the given module are compiled, with what each of them calls, and
-  which are not, along with the module's BEAM path and digest (see `digest/2`).
+  which are not, along with whether the module defines native records and the module's BEAM path and
+  digest (see `digest/2`).
 
   A module with no BEAM file has no functions, and its digest is `:missing`.
   """
@@ -170,11 +172,18 @@ defmodule Hologram.Compiler.CompiledErlang do
           beam_path: beam_path,
           compiled: compiled,
           digest: build_digest(beam_path, binary, hand_ported),
+          records?: beam_file.records != [],
           skipped: skipped
         }
 
       nil ->
-        %{beam_path: nil, compiled: %{}, digest: :missing, skipped: MapSet.new()}
+        %{
+          beam_path: nil,
+          compiled: %{},
+          digest: :missing,
+          records?: false,
+          skipped: MapSet.new()
+        }
     end
   end
 

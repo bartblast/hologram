@@ -430,8 +430,13 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> MapSet.to_list()
         |> Compiler.fingerprint_js_inputs(nil)
 
-      # The graph answers module questions from the module info PLT of the compile at hand.
-      call_graph = %{cache.call_graph | module_info_plt: new_module_info_plt}
+      # The graph answers module questions from the module info PLT of the compile at hand. Its Erlang
+      # info PLT is the cache's, kept and dumped with it.
+      call_graph = %{
+        cache.call_graph
+        | module_info_plt: new_module_info_plt,
+          erlang_js_dir: Path.join(opts[:js_dir], "erlang")
+      }
 
       changed_modules =
         module_digests_diff.added_modules ++
@@ -462,11 +467,13 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # Before the patch, while the removed and edited modules still have their vertices and their
       # callers: every way a page's bundle depends on a module is a path to that module, so the
-      # pages whose bundles can change are the ones these modules reach back to. Added modules need
-      # no walk of their own, since a new module is only reachable through an edited one, except the
+      # pages whose bundles can change are the ones these modules reach back to. Added modules get no
+      # walk of their own, since a new module is mostly reached through an edited one, except the
       # entity types: a module that names one before it exists is rebuilt without an edit. The modules
       # that depend on a changed entity type's struct need none, since each has an edge to the type,
       # its derived Inspect implementation included.
+      # TODO: an unedited caller can reach an added module too: one that was deleted and restored, or
+      # one an Erlang function named before it existed. The pages reaching it are missed (#1800).
       reaching_modules =
         CallGraph.list_modules_reaching(
           call_graph,

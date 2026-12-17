@@ -10,6 +10,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Compiler
   alias Hologram.Compiler.Cache
   alias Hologram.Compiler.CallGraph
+  alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.CompileInputs
   alias Hologram.Compiler.DataModelInputs
   alias Hologram.Compiler.Digraph
@@ -1284,8 +1285,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
     call_graph_dump_path = Path.join(opts[:build_dir], Reflection.call_graph_dump_file_name())
     assert File.exists?(call_graph_dump_path)
 
-    call_graph = CallGraph.start()
+    erlang_info_plt = PLT.start()
+    call_graph = CallGraph.start(erlang_info_plt: erlang_info_plt)
     assert CallGraph.load(call_graph, call_graph_dump_path) == :ok
+
+    # The info of each Erlang module the walk reached is kept with the graph, its hand-ported
+    # functions, found in the JavaScript sources, not among the compiled ones.
+    lists_info = PLT.get!(erlang_info_plt, :lists)
+    assert {:reverse, 1} in lists_info.skipped
+    refute Map.has_key?(lists_info.compiled, {:reverse, 1})
 
     # The graph holds the modules the pages reach, and not the rest.
     assert Module1 in CallGraph.modules(call_graph)
@@ -4088,6 +4096,21 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(fresh_build_dir_opts)
 
       test_call_graph(fresh_build_dir_opts)
+    end
+
+    test "the first run in a new VM reads no Erlang module the call graph dump has an entry for",
+         %{opts: opts} do
+      run(opts)
+
+      # An edited page makes the run walk the graph.
+      Cache.reset()
+      fake_edit_in_dump(Module1, opts)
+      fake_recompile()
+
+      Code.ensure_loaded!(CompiledErlang)
+
+      assert count_calls({CompiledErlang, :info, 2}, fn -> run(opts) end) == 0
+      assert PLT.member?(cache_state().call_graph.erlang_info_plt, :lists)
     end
 
     test "a run into an empty build dir holds only the reached modules in the graph", %{

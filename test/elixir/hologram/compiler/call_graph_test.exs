@@ -285,6 +285,17 @@ defmodule Hologram.Compiler.CallGraphTest do
      }, [{:__impl__, 1, []}, {:fun, 1, callees}]}
   end
 
+  # The info of an Erlang module that compiles the given functions, each with what it calls.
+  defp erlang_info(compiled, opts \\ []) do
+    %{
+      beam_path: ~c"/my_module.beam",
+      compiled: Map.new(compiled, fn {function, calls} -> {function, MapSet.new(calls)} end),
+      digest: "my_digest",
+      records?: Keyword.get(opts, :records?, false),
+      skipped: MapSet.new(opts[:skipped] || [])
+    }
+  end
+
   # What list_page_impl_mfas/5 lists for reach_modules/0's page on the graph of the given modules.
   defp reach_impl_mfas(modules) do
     call_graph = reach_full(modules)
@@ -2191,7 +2202,172 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  describe "build_erlang_module/3" do
+    test "adds the edges of each kind of call", %{empty_call_graph: call_graph} do
+      info =
+        erlang_info(%{
+          {:run, 1} => [
+            :callback,
+            {:local, {:helper, 2}},
+            {:lists, :reverse, 1},
+            {Enum, :reverse, 1},
+            {:records, :other_module}
+          ],
+          {:helper, 2} => []
+        })
+
+      assert build_erlang_module(call_graph, :my_module, info) == call_graph
+
+      expected =
+        Enum.sort([
+          {{:my_module, :run, 1}, callback_call_vertex()},
+          {{:my_module, :run, 1}, {:my_module, :helper, 2}},
+          {{:my_module, :run, 1}, {:lists, :reverse, 1}},
+          {{:my_module, :run, 1}, {Enum, :reverse, 1}},
+          {{:my_module, :run, 1}, records_vertex(:other_module)}
+        ])
+
+      result =
+        call_graph
+        |> edges()
+        |> Enum.sort()
+
+      assert result == expected
+    end
+
+    test "adds an edge to the module's records for each compiled function when it defines some",
+         %{empty_call_graph: call_graph} do
+      info =
+        erlang_info(
+          %{{:fun_1, 0} => [{:records, :my_module}], {:fun_2, 0} => []},
+          records?: true,
+          skipped: [fun_3: 0]
+        )
+
+      build_erlang_module(call_graph, :my_module, info)
+
+      result =
+        call_graph
+        |> edges()
+        |> Enum.sort()
+
+      assert result == [
+               {{:my_module, :fun_1, 0}, records_vertex(:my_module)},
+               {{:my_module, :fun_2, 0}, records_vertex(:my_module)}
+             ]
+    end
+
+    test "adds no edge to the records of an Elixir-named module", %{empty_call_graph: call_graph} do
+      info = erlang_info(%{{:run, 0} => [{:records, MyModule}]})
+
+      build_erlang_module(call_graph, :my_module, info)
+
+      assert edges(call_graph) == []
+    end
+  end
+
   describe "build_reach/3" do
+    test "asks for each reached Erlang module with no entry once" do
+      modules = %{
+        ReachTest.Page =>
+          {%{page?: true, layout_module: ReachTest.Layout},
+           [{:template, 0, [{:my_module, :run, 0}, {:known_module, :run, 0}, :atom_module]}]},
+        ReachTest.Layout => {%{component?: true}, [{:template, 0, []}]}
+      }
+
+      erlang_infos = %{
+        my_module:
+          erlang_info(%{
+            {:run, 0} => [:callback, {:other_module, :run, 0}, {:records, :rec_module}]
+          }),
+        other_module: erlang_info(%{{:run, 0} => [{:my_module, :run, 0}]}),
+        rec_module: erlang_info(%{}, records?: true)
+      }
+
+      erlang_info_plt = PLT.put(PLT.start(), :known_module, erlang_info(%{}))
+
+      call_graph =
+        start(
+          erlang_info_plt: erlang_info_plt,
+          module_info_plt: reach_module_info_plt(modules)
+        )
+
+      reach_build(call_graph, modules, [ReachTest.Page])
+
+      build = fn asked_modules ->
+        {elixir_modules, erlang_modules} = Enum.split_with(asked_modules, &Reflection.alias?/1)
+        reach_build(call_graph, modules, elixir_modules)
+
+        for module <- erlang_modules do
+          # The runtime's own entries reach modules too, which this test gives no functions.
+          info = Map.get(erlang_infos, module, erlang_info(%{}))
+          build_erlang_module(call_graph, module, info)
+          PLT.put(erlang_info_plt, module, info)
+        end
+      end
+
+      built_modules =
+        build_reach(call_graph, narrow_diff_fixture([ReachTest.Page], [], []), build)
+
+      assert Enum.uniq(built_modules) == built_modules
+
+      assert :my_module in built_modules
+      assert :other_module in built_modules
+      assert :rec_module in built_modules
+
+      refute :known_module in built_modules
+      refute :atom_module in built_modules
+      refute :"$callback_call" in built_modules
+
+      reached_vertices = reach_state(call_graph).reached_vertices
+      assert {:other_module, :run, 0} in reached_vertices
+      assert records_vertex(:rec_module) in reached_vertices
+    end
+
+    test "asks for no Erlang module with no Erlang info PLT" do
+      modules =
+        Map.put(
+          reach_modules(),
+          ReachTest.CallerHelper,
+          {%{}, [{:fun, 0, [{:my_module, :run, 0}]}]}
+        )
+
+      {_call_graph, built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      assert ReachTest.CallerHelper in built_modules
+      assert Enum.all?(built_modules, &Reflection.alias?/1)
+    end
+
+    test "asks for the Erlang module of a runtime entry that is no vertex" do
+      modules = reach_modules()
+
+      call_graph =
+        start(erlang_info_plt: PLT.start(), module_info_plt: reach_module_info_plt(modules))
+
+      entry = {:code, :ensure_loaded, 1}
+      assert entry in list_runtime_entry_mfas()
+
+      {:ok, asked_modules} = Agent.start_link(fn -> [] end)
+
+      build = fn modules_to_build ->
+        Agent.update(asked_modules, &(&1 ++ modules_to_build))
+
+        for module <- modules_to_build, not Reflection.alias?(module) do
+          PLT.put(call_graph.erlang_info_plt, module, erlang_info(%{}))
+        end
+      end
+
+      refute has_vertex?(call_graph, entry)
+      build_reach(call_graph, narrow_diff_fixture([], [], []), build)
+
+      asked_code_modules =
+        asked_modules
+        |> Agent.get(& &1)
+        |> Enum.filter(&(&1 == :code))
+
+      assert asked_code_modules == [:code]
+    end
+
     test "the walk's graph lists every fixture page and the runtime as the full graph does", %{
       full_call_graph: full_call_graph,
       ir_plt: ir_plt,
@@ -2446,9 +2622,16 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   test "clone/1", %{full_call_graph: call_graph} do
-    call_graph = %{call_graph | module_info_plt: PLT.start()}
+    call_graph = %{
+      call_graph
+      | erlang_info_plt: PLT.start(),
+        erlang_js_dir: "my_dir",
+        module_info_plt: PLT.start()
+    }
 
     assert %CallGraph{} = call_graph_clone = clone(call_graph)
+    assert call_graph_clone.erlang_info_plt == call_graph.erlang_info_plt
+    assert call_graph_clone.erlang_js_dir == "my_dir"
     assert call_graph_clone.module_info_plt == call_graph.module_info_plt
 
     refute call_graph_clone == call_graph
@@ -2491,7 +2674,10 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {4, %{graph: ^graph, modules: modules, reach: reach}} = deserialized_state
+      assert {5, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
+               deserialized_state
+
+      assert erlang_infos == %{}
       assert modules == MapSet.new()
       assert reach == reach_state(call_graph)
     end
@@ -2504,12 +2690,27 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build(IR.for_module(Module9))
       |> dump(dump_path)
 
-      {4, %{modules: modules}} =
+      {5, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
 
       assert modules == MapSet.new([Module9])
+    end
+
+    test "writes the entries of the Erlang info PLT", %{dump_path: dump_path} do
+      erlang_info_plt = PLT.start()
+      info = erlang_info(%{{:run, 0} => []})
+      PLT.put(erlang_info_plt, :my_module, info)
+
+      dump(start(erlang_info_plt: erlang_info_plt), dump_path)
+
+      {5, %{erlang_infos: erlang_infos}} =
+        dump_path
+        |> File.read!()
+        |> SerializationUtils.deserialize()
+
+      assert erlang_infos == %{my_module: info}
     end
 
     test "replaces an earlier dump and leaves no temporary file", %{
@@ -2524,7 +2725,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {4, _state} =
+      assert {5, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()
@@ -2631,6 +2832,20 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> list_async_copy_mfas(async_mfas)
 
       assert result == MapSet.new([{MyModule, :mapper, 2}])
+    end
+
+    test "doesn't list what only an Erlang function with no async version calls" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
+        |> add_edge({MyModule, :action, 3}, {:my_module, :run, 1})
+        |> add_edge({:my_module, :run, 1}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
     end
 
     test "lists functions that call an async ported Erlang function" do
@@ -2962,6 +3177,19 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> list_async_mfas()
 
       assert result == MapSet.new([{OtherModule, :fetch_data, 1}, {Task, :await, 1}])
+    end
+
+    # TODO: let compiled Erlang functions await (#2519).
+    test "excludes Erlang functions and what reaches Task.await/1 only through one" do
+      result =
+        start()
+        |> add_edge({:my_module, :direct, 0}, {Task, :await, 1})
+        |> add_edge({:my_module, :indirect, 0}, {MyModule, :fetch_data, 1})
+        |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
+        |> add_edge({OtherModule, :action, 3}, {:my_module, :indirect, 0})
+        |> list_async_mfas()
+
+      assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
     end
 
     test "does not copy the graph out of the agent" do
@@ -4945,6 +5173,42 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert modules(call_graph_2) == MapSet.new([Module9])
     end
 
+    test "loads the entries of the Erlang info PLT with the graph", %{dump_path: dump_path} do
+      info = erlang_info(%{{:run, 0} => [{:lists, :reverse, 1}]})
+      dumped_plt = PLT.put(PLT.start(), :my_module, info)
+
+      [erlang_info_plt: dumped_plt]
+      |> start()
+      |> build_erlang_module(:my_module, info)
+      |> dump(dump_path)
+
+      erlang_info_plt = PLT.start()
+      call_graph = start(erlang_info_plt: erlang_info_plt)
+
+      assert load(call_graph, dump_path) == :ok
+      assert PLT.get_all(erlang_info_plt) == %{my_module: info}
+      assert has_edge?(call_graph, {:my_module, :run, 0}, {:lists, :reverse, 1})
+
+      state = Agent.get(call_graph.pid, & &1)
+      refute Map.has_key?(state, :erlang_infos)
+    end
+
+    test "loads the graph alone into a call graph with no Erlang info PLT", %{
+      dump_path: dump_path
+    } do
+      erlang_info_plt = PLT.put(PLT.start(), :my_module, erlang_info(%{}))
+
+      [erlang_info_plt: erlang_info_plt]
+      |> start()
+      |> add_edge(:vertex_1, :vertex_2)
+      |> dump(dump_path)
+
+      call_graph = start()
+
+      assert load(call_graph, dump_path) == :ok
+      assert has_edge?(call_graph, :vertex_1, :vertex_2)
+    end
+
     test "does not load a dump of another version", %{dump_path: dump_path} do
       graph = Digraph.add_edge(Digraph.new(), :vertex_1, :vertex_2)
       state = %{graph: graph, modules: MapSet.new([Module9])}
@@ -5819,6 +6083,15 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert Enum.sort(result) == [{Module5, :my_fun, 0}, {:lists, :reverse, 1}]
     end
 
+    test "keeps the records vertex of an Erlang module" do
+      graph = Digraph.add_edge(Digraph.new(), {:lists, :reverse, 1}, records_vertex(:lists))
+
+      result =
+        reachable_mfas(graph, [{:lists, :reverse, 1}], MapSet.new(), module_info_plt_fixture())
+
+      assert Enum.sort(result) == [records_vertex(:lists), {:lists, :reverse, 1}]
+    end
+
     test "drops every Elixir-named MFA without a module info PLT" do
       graph = Digraph.add_edge(Digraph.new(), {Module5, :my_fun, 0}, {:lists, :reverse, 1})
 
@@ -6161,6 +6434,20 @@ defmodule Hologram.Compiler.CallGraphTest do
         reachable_mfas(graph, [{Module5, :my_fun, 0}], MapSet.new(), module_info_plt_fixture())
 
       refute Enum.any?(result, &is_atom/1)
+    end
+  end
+
+  test "records_vertex/1" do
+    assert records_vertex(:my_module) == {:my_module, :"$records", 0}
+  end
+
+  describe "records_vertex?/1" do
+    test "records vertex" do
+      assert records_vertex?(records_vertex(:my_module))
+    end
+
+    test "function" do
+      refute records_vertex?({:my_module, :records, 0})
     end
   end
 
@@ -6553,6 +6840,17 @@ defmodule Hologram.Compiler.CallGraphTest do
       modules = MapSet.new([Module9])
 
       assert modules(start(modules: modules)) == modules
+    end
+
+    test "default Erlang opts" do
+      assert %CallGraph{erlang_info_plt: nil, erlang_js_dir: nil} = start()
+    end
+
+    test "Erlang opts specified" do
+      erlang_info_plt = PLT.start()
+
+      assert %CallGraph{erlang_info_plt: ^erlang_info_plt, erlang_js_dir: "my_dir"} =
+               start(erlang_info_plt: erlang_info_plt, erlang_js_dir: "my_dir")
     end
 
     test "default module_info_plt opt" do

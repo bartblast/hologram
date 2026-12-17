@@ -15,7 +15,10 @@ defmodule Mix.Tasks.Holo.Compiler.ExRuntimeMfas do
   @doc false
   @impl Mix.Task
   def run(_args) do
-    call_graph = CallGraph.remove_manually_ported_mfas(Compiler.build_call_graph())
+    call_graph =
+      Compiler.build_ir_plt()
+      |> Compiler.build_bundle_call_graph!()
+      |> CallGraph.remove_manually_ported_mfas()
 
     mfas =
       call_graph

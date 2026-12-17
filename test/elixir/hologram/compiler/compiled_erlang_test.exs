@@ -3,6 +3,8 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   import Hologram.Compiler.CompiledErlang
   import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
 
+  require Hologram.NativeRecord
+
   alias Hologram.Compiler
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.CompiledErlang
@@ -406,6 +408,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       assert info.beam_path == String.to_charlist(beam_file)
       assert info.digest == digest(module, js_dir)
+      refute info.records?
       assert info.skipped == MapSet.new(ported: 1, wait: 0)
 
       assert MapSet.new(info.compiled, fn {function, _calls} -> function end) ==
@@ -413,6 +416,26 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       assert info.compiled[{:run, 1}] == MapSet.new(local: {:local, 1}, local: {:ported, 1})
       assert info.compiled[{:local, 1}] == MapSet.new([{:queue, :in, 2}, {:queue, :new, 0}])
+    end
+
+    if NativeRecord.supported?() do
+      @tag :tmp_dir
+      test "module that defines native records", %{tmp_dir: tmp_dir} do
+        module = :compiled_erlang_test_records
+
+        write_beam(
+          """
+          -module(compiled_erlang_test_records).
+          -export([run/0]).
+          -record #point{x = 0}.
+          run() -> ok.
+          """,
+          module,
+          tmp_dir
+        )
+
+        assert info(module, @erlang_js_dir).records?
+      end
     end
 
     test "C functions are skipped, the others of their module are compiled" do
@@ -486,6 +509,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                beam_path: nil,
                compiled: %{},
                digest: :missing,
+               records?: false,
                skipped: MapSet.new()
              }
     end
