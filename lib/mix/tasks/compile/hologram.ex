@@ -1022,12 +1022,11 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> File.ls!()
         |> Enum.map(fn file_name -> Path.join(opts[:static_dir], file_name) end)
 
-      # The functions that leave a page's MFA list in this compile, as keys: with the removed pages
-      # here, and with each page a batch builds (see keep_built_bundles/3). Stopped with the
-      # supervisor.
+      # The functions that leave a page's MFA list in this compile, by page: the removed pages' here,
+      # and each page's that a batch builds (see keep_built_bundles/3). Stopped with the supervisor.
       left_mfas_plt = PLT.start(supervisor: sup)
 
-      forget_removed_pages(cache, page_modules, left_mfas_plt)
+      removed_pages = forget_removed_pages(cache, page_modules, left_mfas_plt)
 
       # A kept bundle is the file an earlier compile wrote, with the digest it recorded, so it
       # belongs in the page digest PLT and among the artifacts the cleanup below keeps. So does the
@@ -1123,8 +1122,10 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       drop_unreached_modules(old_page_states, reach)
 
+      left_page_mfas = list_left_page_mfas(removed_pages ++ pages_to_rebuild, left_mfas_plt)
+
       drop_unreached_functions(
-        %{chunks: cache.chunks, left_mfas_plt: left_mfas_plt, runtime: cache.runtime},
+        %{chunks: cache.chunks, left_page_mfas: left_page_mfas, runtime: cache.runtime},
         reach
       )
 
@@ -1543,18 +1544,13 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp drop_unreached_functions(old, reach) do
     %{encode_plt: encode_plt, page_mfas_plt: page_mfas_plt, runtime_mfas: runtime_mfas} = reach
 
-    left_page_mfas =
-      old.left_mfas_plt
-      |> PLT.keys()
-      |> Enum.sort()
-
     # Every list is sorted, so each is compared in one pass.
     left_runtime_mfas =
       if old.runtime, do: :ordsets.subtract(old.runtime.mfas, runtime_mfas), else: []
 
     left_chunk_mfas = list_left_chunk_mfas(old.chunks, reach.chunk_mfas_by_signature)
 
-    left_mfas = :ordsets.union([left_page_mfas, left_runtime_mfas, left_chunk_mfas])
+    left_mfas = :ordsets.union([old.left_page_mfas, left_runtime_mfas, left_chunk_mfas])
 
     if left_mfas != [] do
       # Read one at a time, until no function is left to look for.
@@ -1947,14 +1943,19 @@ defmodule Mix.Tasks.Compile.Hologram do
     Compiler.fold_chunks(listed, ir_plt, encode_plt, async_sets, opts)
   end
 
+  # Returns the removed pages.
   defp forget_removed_pages(cache, page_modules, left_mfas_plt) do
-    cache.pages_plt
-    |> PLT.keys()
-    |> Kernel.--(page_modules)
-    |> Enum.each(fn page_module ->
+    removed_pages =
+      cache.pages_plt
+      |> PLT.keys()
+      |> Kernel.--(page_modules)
+
+    Enum.each(removed_pages, fn page_module ->
       put_left_page_mfas(left_mfas_plt, cache.page_mfas_plt, page_module, [])
       Cache.delete_page(page_module)
     end)
+
+    removed_pages
   end
 
   # Whether the module's source is in Hologram's lib dir, given with a trailing slash.
@@ -2356,11 +2357,10 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # Records the functions that the page's kept MFA list names and its new one does not, for
-  # drop_unreached_functions/2. Called while the old list is still kept. Both lists are sorted.
+  # list_left_page_mfas/2. Called while the old list is still kept. Both lists are sorted.
   defp put_left_page_mfas(left_mfas_plt, page_mfas_plt, page_module, new_mfas) do
     with {:ok, old_mfas} <- PLT.get(page_mfas_plt, page_module) do
-      left_mfas = :ordsets.subtract(old_mfas, new_mfas)
-      PLT.put(left_mfas_plt, Enum.map(left_mfas, &{&1, true}))
+      PLT.put(left_mfas_plt, page_module, :ordsets.subtract(old_mfas, new_mfas))
     end
 
     :ok
@@ -2788,6 +2788,19 @@ defmodule Mix.Tasks.Compile.Hologram do
     kept_chunks.mfas_by_signature
     |> sorted_chunk_mfas()
     |> :ordsets.subtract(sorted_chunk_mfas(chunk_mfas_by_signature))
+  end
+
+  # The functions that left the MFA lists of the given pages in this compile, sorted. A page the
+  # batches did not get to, or one with no list before, recorded none.
+  defp list_left_page_mfas(page_modules, left_mfas_plt) do
+    page_modules
+    |> Enum.map(fn page_module ->
+      case PLT.get(left_mfas_plt, page_module) do
+        {:ok, left_mfas} -> left_mfas
+        :error -> []
+      end
+    end)
+    |> :ordsets.union()
   end
 
   # The states of the pages to rebuild that an earlier compile built. Each still serves its bundle
