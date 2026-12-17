@@ -557,6 +557,13 @@ describe("Erlang_Zlib", () => {
         assertInflates(nodeZlib.deflateSync(bytes), bytes);
       });
 
+      it("over 32 MiB, in stored blocks only", () => {
+        const bytes = new Uint8Array(33 * 1024 * 1024);
+        bytes.set(randomBytes(100_000));
+
+        assertInflates(nodeZlib.deflateSync(bytes, {level: 0}), bytes);
+      });
+
       it("fixed", () => {
         // "abcabcabc": 3 literals and a match that overlaps its own output
         const data =
