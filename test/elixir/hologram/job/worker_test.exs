@@ -606,6 +606,12 @@ defmodule Hologram.Job.WorkerTest do
       wake(worker)
 
       assert_receive {:ran, Module1, "a"}, @timeout_ms
+
+      # The look after the run's :held answer, which has passed "a" over. A wake before it would find
+      # the run still going, and leave "a" out.
+      skip_ids = MapSet.new(["a"])
+
+      assert_receive {:asked, Module1, ^skip_ids}, @timeout_ms
       refute_receive {:ran, Module1, "a"}, 100
       assert Process.alive?(worker)
 
@@ -631,6 +637,9 @@ defmodule Hologram.Job.WorkerTest do
       for job_type <- Runner.job_types() do
         assert_receive {:asked, ^job_type}, @timeout_ms
       end
+
+      # The start look done before the hold is set, so it can't use up the hold meant for the wake's.
+      :sys.get_state(worker)
 
       # The look finds the hold, and gives up before the other types.
       Agent.update(held, fn _held -> true end)
