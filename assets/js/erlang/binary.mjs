@@ -366,6 +366,18 @@ const Erlang_Binary = {
   // End compile_pattern/1
   // Deps: [:erlang.make_ref/0]
 
+  // Start copy/1
+  "copy/1": (subject) => {
+    if (!Type.isBinary(subject)) {
+      Interpreter.raiseBifError("badarg", "binary", "copy", [subject]);
+    }
+
+    // A copy must not keep the larger binary the subject may be a part of in memory.
+    return Bitstring.fromBytes(Bitstring.toBytes(subject).slice());
+  },
+  // End copy/1
+  // Deps: []
+
   // Start copy/2
   "copy/2": (subject, count) => {
     if (
@@ -767,6 +779,27 @@ const Erlang_Binary = {
   },
   // End part/2
   // Deps: [:erlang.binary_part/3]
+
+  // Returns what the binary really keeps in memory on the client, so the number differs from the
+  // BEAM's in three cases:
+  //   1. A part of up to 64 bytes gives the larger binary's size. The BEAM copies such a part when
+  //      it makes it, so there it gives the part's own size.
+  //   2. A binary built by appending gives its buffer's size with the spare room. The BEAM counts
+  //      the spare room too, but reserves other amounts.
+  //   3. A part that starts mid-byte gives its own size once something has read its bytes, since the
+  //      client then keeps an aligned copy of them instead of the part.
+  // Start referenced_byte_size/1
+  "referenced_byte_size/1": (subject) => {
+    if (!Type.isBitstring(subject)) {
+      Interpreter.raiseBifError("badarg", "binary", "referenced_byte_size", [
+        subject,
+      ]);
+    }
+
+    return Type.integer(Bitstring.referencedByteCount(subject));
+  },
+  // End referenced_byte_size/1
+  // Deps: []
 
   // Start replace/3
   "replace/3": (subject, pattern, replacement) => {

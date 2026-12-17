@@ -200,6 +200,57 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
     end
   end
 
+  describe "copy/1" do
+    test "text" do
+      assert :binary.copy("hello") == "hello"
+    end
+
+    test "empty binary" do
+      assert :binary.copy("") == ""
+    end
+
+    test "binary that isn't valid UTF-8" do
+      assert :binary.copy(<<255>>) == <<255>>
+    end
+
+    test "part of a larger binary" do
+      part = binary_part(wrap_term("abcde"), 1, 3)
+
+      assert :binary.copy(part) == "bcd"
+    end
+
+    test "part that starts mid-byte" do
+      <<_skipped::3, part::binary-size(2), _rest::bitstring>> = wrap_term(<<255, 1, 2, 3>>)
+
+      assert :binary.copy(part) == <<248, 8>>
+    end
+
+    test "raises ArgumentError if the argument is not a bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   {:binary, :copy, [:abc]}
+    end
+
+    test "raises ArgumentError if the argument is a non-binary bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "is a bitstring (expected a binary)"),
+                   {:binary, :copy, [<<1::1, 0::1, 1::1>>]}
+    end
+
+    test "error frame carries args and error_info" do
+      subject = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :binary.copy(subject)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:binary, :copy, [:abc], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
   describe "copy/2" do
     test "text-based, empty binary, zero times" do
       assert :binary.copy("", 0) == ""
@@ -991,6 +1042,94 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
 
       assert top_frame ==
                {:binary, :part, ["abcde", {4, 2}], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
+  describe "referenced_byte_size/1" do
+    # Built at run time, since a literal may be stored differently.
+    setup do
+      whole =
+        "a"
+        |> wrap_term()
+        |> :binary.copy(100)
+
+      [whole: whole]
+    end
+
+    test "empty binary" do
+      assert :binary.referenced_byte_size("") == 0
+    end
+
+    test "small binary" do
+      assert :binary.referenced_byte_size("abc") == 3
+    end
+
+    test "whole large binary", %{whole: whole} do
+      assert :binary.referenced_byte_size(whole) == 100
+    end
+
+    test "part of a larger binary", %{whole: whole} do
+      part = binary_part(whole, 0, 70)
+
+      assert :binary.referenced_byte_size(part) == 100
+    end
+
+    test "part that starts 3 bits in", %{whole: whole} do
+      <<_skipped::3, part::binary-size(70), _rest::bitstring>> = whole
+
+      assert :binary.referenced_byte_size(part) == 100
+    end
+
+    test "part that starts 1 bit in and spans all the bytes", %{whole: whole} do
+      <<_skipped::1, part::binary-size(99), _rest::bitstring>> = whole
+
+      assert :binary.referenced_byte_size(part) == 100
+    end
+
+    test "copy of a part of a larger binary", %{whole: whole} do
+      copy =
+        whole
+        |> binary_part(0, 70)
+        |> :binary.copy()
+
+      assert :binary.referenced_byte_size(copy) == 70
+    end
+
+    test "bitstring with less than a byte" do
+      assert :binary.referenced_byte_size(<<1::3>>) == 0
+    end
+
+    test "bitstring of up to 512 bits with leftover bits" do
+      assert :binary.referenced_byte_size(<<1::19>>) == 2
+    end
+
+    test "bitstring of 513 bits" do
+      assert :binary.referenced_byte_size(<<0::513>>) == 65
+    end
+
+    test "bitstring of 801 bits" do
+      assert :binary.referenced_byte_size(<<0::801>>) == 101
+    end
+
+    test "raises ArgumentError if the argument is not a bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   {:binary, :referenced_byte_size, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      subject = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :binary.referenced_byte_size(subject)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:binary, :referenced_byte_size, [:abc],
+                [error_info: %{module: :erl_stdlib_errors}]}
     end
   end
 

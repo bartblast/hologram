@@ -10326,6 +10326,56 @@ describe("Bitstring", () => {
     });
   });
 
+  describe("referencedByteCount()", () => {
+    const testReferencedByteCount = (bitstring, expected) =>
+      assert.strictEqual(Bitstring.referencedByteCount(bitstring), expected);
+
+    it("bitstring made from text", () => {
+      testReferencedByteCount(Bitstring.fromText("aż"), 3);
+    });
+
+    it("empty bitstring", () => {
+      testReferencedByteCount(Bitstring.fromText(""), 0);
+      testReferencedByteCount(Bitstring.fromBytes([]), 0);
+    });
+
+    it("bitstring with its own bytes", () => {
+      testReferencedByteCount(Bitstring.fromBytes([1, 2, 3]), 3);
+    });
+
+    it("part of a larger bitstring", () => {
+      const whole = Bitstring.fromBytes(new Uint8Array(100));
+
+      testReferencedByteCount(Bitstring.takeChunk(whole, 8, 16), 100);
+    });
+
+    it("part that doesn't start at bit 0 stays unaligned", () => {
+      const whole = Bitstring.fromBytes(new Uint8Array(100));
+
+      // Spans all 100 bytes, but holds 99
+      const part = Bitstring.takeChunk(whole, 1, 8 * 99);
+      const partBytes = part.bytes;
+
+      testReferencedByteCount(part, 100);
+
+      assert.strictEqual(part.bytes, partBytes);
+      assert.strictEqual(part.bitOffset, 1);
+    });
+
+    it("leftover bits, up to 512 bits", () => {
+      testReferencedByteCount(Bitstring.fromBytes([0b10100000], 3), 0);
+      testReferencedByteCount(Bitstring.fromBytes(new Uint8Array(64), 7), 63);
+    });
+
+    it("512 bits", () => {
+      testReferencedByteCount(Bitstring.fromBytes(new Uint8Array(64)), 64);
+    });
+
+    it("leftover bits, above 512 bits", () => {
+      testReferencedByteCount(Bitstring.fromBytes(new Uint8Array(65), 1), 65);
+    });
+  });
+
   describe("replaceLoneSurrogates()", () => {
     it("replaces a lone surrogate with U+FFFD and returns the same bitstring", () => {
       const bitstring = Type.bitstring("a\ud800");

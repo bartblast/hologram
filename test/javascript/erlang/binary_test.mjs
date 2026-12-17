@@ -313,6 +313,117 @@ describe("Erlang_Binary", () => {
     });
   });
 
+  describe("copy/1", () => {
+    const testedFun = Erlang_Binary["copy/1"];
+
+    it("text", () => {
+      const result = testedFun(Bitstring.fromText("hello"));
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("hello"));
+    });
+
+    it("empty binary", () => {
+      const result = testedFun(textBasedEmptyBinary);
+
+      assertBoxedStrictEqual(result, textBasedEmptyBinary);
+    });
+
+    it("binary that isn't valid UTF-8", () => {
+      const result = testedFun(Bitstring.fromBytes([255]));
+
+      assertBoxedStrictEqual(result, Bitstring.fromBytes([255]));
+    });
+
+    it("part of a larger binary", () => {
+      const part = Bitstring.takeChunk(Bitstring.fromText("abcde"), 8, 24);
+      const result = testedFun(part);
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("bcd"));
+    });
+
+    it("part that starts mid-byte", () => {
+      const whole = Bitstring.fromBytes([255, 1, 2, 3]);
+      const result = testedFun(Bitstring.takeChunk(whole, 3, 16));
+
+      assertBoxedStrictEqual(result, Bitstring.fromBytes([248, 8]));
+    });
+
+    it("raises ArgumentError if the argument is not a bitstring", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is a non-binary bitstring", () => {
+      assertBoxedError(
+        () => testedFun(Type.bitstring([1, 0, 1])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "is a bitstring (expected a binary)"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        testedFun(atomAbc);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("copy", Type.list([atomAbc])),
+      ]);
+    });
+
+    describe("client-only behaviour", () => {
+      const partOfLargerBinary = () =>
+        Bitstring.takeChunk(Bitstring.fromText("abcde"), 8, 24);
+
+      const assertOwnCopy = (subject) => {
+        const result = testedFun(subject);
+
+        assert.notStrictEqual(result, subject);
+        assert.equal(Bitstring.toText(result), "bcd");
+
+        const resultBytes = Bitstring.toBytes(result);
+
+        assert.notStrictEqual(
+          resultBytes.buffer,
+          Bitstring.toBytes(subject).buffer,
+        );
+        assert.equal(resultBytes.buffer.byteLength, 3);
+      };
+
+      it("gives a different term for a text-based binary", () => {
+        const subject = Bitstring.fromText("hello");
+        const result = testedFun(subject);
+
+        assert.notStrictEqual(result, subject);
+        assertBoxedStrictEqual(result, subject);
+      });
+
+      it("gives a part of a larger binary its own buffer, text not decoded", () => {
+        assertOwnCopy(partOfLargerBinary());
+      });
+
+      it("gives a part of a larger binary its own buffer, text already decoded", () => {
+        const subject = partOfLargerBinary();
+        Bitstring.maybeSetTextFromBytes(subject);
+
+        assertOwnCopy(subject);
+      });
+
+      it("replaces a lone surrogate in the subject's text with U+FFFD", () => {
+        const result = testedFun(Bitstring.fromText("a\ud800"));
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+    });
+  });
+
   describe("copy/2", () => {
     const testedFun = Erlang_Binary["copy/2"];
 
@@ -1941,6 +2052,123 @@ describe("Erlang_Binary", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         binaryErrorFrame("part", Type.list([subject, posLenArg])),
       ]);
+    });
+  });
+
+  describe("referenced_byte_size/1", () => {
+    const testedFun = Erlang_Binary["referenced_byte_size/1"];
+
+    const buildWhole = () =>
+      Erlang_Binary["copy/2"](Bitstring.fromText("a"), Type.integer(100));
+
+    const zeroBits = (bitCount) => Type.bitstring(new Array(bitCount).fill(0));
+
+    it("empty binary", () => {
+      assert.deepStrictEqual(testedFun(textBasedEmptyBinary), integer0);
+    });
+
+    it("small binary", () => {
+      assert.deepStrictEqual(testedFun(Bitstring.fromText("abc")), integer3);
+    });
+
+    it("whole large binary", () => {
+      assert.deepStrictEqual(testedFun(buildWhole()), Type.integer(100));
+    });
+
+    it("part of a larger binary", () => {
+      const part = Bitstring.takeChunk(buildWhole(), 0, 8 * 70);
+
+      assert.deepStrictEqual(testedFun(part), Type.integer(100));
+    });
+
+    it("part that starts 3 bits in", () => {
+      const part = Bitstring.takeChunk(buildWhole(), 3, 8 * 70);
+
+      assert.deepStrictEqual(testedFun(part), Type.integer(100));
+    });
+
+    it("part that starts 1 bit in and spans all the bytes", () => {
+      const part = Bitstring.takeChunk(buildWhole(), 1, 8 * 99);
+
+      assert.deepStrictEqual(testedFun(part), Type.integer(100));
+    });
+
+    it("copy of a part of a larger binary", () => {
+      const part = Bitstring.takeChunk(buildWhole(), 0, 8 * 70);
+      const copy = Erlang_Binary["copy/1"](part);
+
+      assert.deepStrictEqual(testedFun(copy), Type.integer(70));
+    });
+
+    it("bitstring with less than a byte", () => {
+      assert.deepStrictEqual(testedFun(Type.bitstring([0, 0, 1])), integer0);
+    });
+
+    it("bitstring of up to 512 bits with leftover bits", () => {
+      const subject = Type.bitstring([...new Array(18).fill(0), 1]);
+
+      assert.deepStrictEqual(testedFun(subject), Type.integer(2));
+    });
+
+    it("bitstring of 513 bits", () => {
+      assert.deepStrictEqual(testedFun(zeroBits(513)), Type.integer(65));
+    });
+
+    it("bitstring of 801 bits", () => {
+      assert.deepStrictEqual(testedFun(zeroBits(801)), Type.integer(101));
+    });
+
+    it("raises ArgumentError if the argument is not a bitstring", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        testedFun(atomAbc);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("referenced_byte_size", Type.list([atomAbc])),
+      ]);
+    });
+
+    // The BEAM gives other numbers here, see the comment above the port.
+    describe("client-only behaviour", () => {
+      it("part of up to 64 bytes gives the larger binary's size", () => {
+        const part = Bitstring.takeChunk(buildWhole(), 0, 8 * 10);
+
+        assert.deepStrictEqual(testedFun(part), Type.integer(100));
+      });
+
+      it("binary built by appending gives its buffer's size with the spare room", () => {
+        const append = (acc, value) =>
+          Bitstring.build([
+            ["append", 1, 1, false, acc, null],
+            ["integer", 2, 1, false, Type.integer(value), Type.integer(8)],
+          ]);
+
+        // The second append makes a buffer twice the 3 bytes it needs.
+        const subject = append(append(Bitstring.fromText("a"), 98), 99);
+
+        assert.deepStrictEqual(testedFun(subject), Type.integer(6));
+        assert.equal(Bitstring.toText(subject), "abc");
+      });
+
+      it("part that starts mid-byte gives its own size once its bytes are read", () => {
+        const part = Bitstring.takeChunk(buildWhole(), 3, 8 * 70);
+        assert.deepStrictEqual(testedFun(part), Type.integer(100));
+
+        Bitstring.toBytes(part);
+        assert.deepStrictEqual(testedFun(part), Type.integer(70));
+      });
     });
   });
 

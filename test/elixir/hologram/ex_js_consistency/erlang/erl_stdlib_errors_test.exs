@@ -226,6 +226,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "binary referenced_byte_size: not a binary" do
+      stacktrace = [{:binary, :referenced_byte_size, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "binary referenced_byte_size: bitstring subject" do
+      stacktrace = [{:binary, :referenced_byte_size, [<<1::3>>], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "is a bitstring (expected a binary)"
+             }
+    end
+
     test "binary replace/3: bad replacement" do
       stacktrace = [{:binary, :replace, ["abc", "b", :x], @error_info}]
 

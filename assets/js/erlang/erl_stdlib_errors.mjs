@@ -69,11 +69,11 @@ const Erlang_Erl_Stdlib_Errors = {
   // replace/4 clause consults it. The matches clauses delegate to the match
   // clauses, like OTP's do. Clauses for functions with no client port
   // (bin_to_list, decode_hex, decode_unsigned, encode_hex, encode_unsigned,
-  // join, list_to_bin, longest_common_prefix, longest_common_suffix,
-  // referenced_byte_size, unhex) are omitted, and so is the part/3 clause -
-  // like any unknown function, they fall through to the function clause
-  // error, which on the server only unknown functions reach. The part/2
-  // clause inlines the part/3 diagnosis OTP's delegates to.
+  // join, list_to_bin, longest_common_prefix, longest_common_suffix, unhex)
+  // are omitted, and so is the part/3 clause - like any unknown function, they
+  // fall through to the function clause error, which on the server only
+  // unknown functions reach. The part/2 clause inlines the part/3 diagnosis
+  // OTP's delegates to.
   // Start _format_binary_error/3
   "_format_binary_error/3": (fun, argsOrArity, cause) => {
     const mustBeBinary = Erlang_Erl_Stdlib_Errors["_must_be_binary/1"];
@@ -221,6 +221,12 @@ const Erlang_Erl_Stdlib_Errors = {
           }
 
           return errors[1] === "" ? [errors[0]] : [errors[0], "range"];
+        }
+        break;
+
+      case "referenced_byte_size":
+        if (args?.length === 1) {
+          return [mustBeBinary(args[0])];
         }
         break;
 
