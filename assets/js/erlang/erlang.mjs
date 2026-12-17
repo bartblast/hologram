@@ -3889,6 +3889,23 @@ const Erlang = {
   // End time_offset/1
   // Deps: [:erlang._is_valid_time_unit/1, :erlang.convert_time_unit/3, :erlang.time_offset/0]
 
+  // Start timestamp/0
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "timestamp/0": () => {
+    // The OS system time is never negative here, so BigInt division
+    // (truncating) equals floor division.
+    const microseconds =
+      Type.integerToBigInt(Erlang_Os["system_time/0"]()) / 1000n;
+
+    return Type.tuple([
+      Type.integer(microseconds / 1_000_000_000_000n),
+      Type.integer((microseconds / 1_000_000n) % 1_000_000n),
+      Type.integer(microseconds % 1_000_000n),
+    ]);
+  },
+  // End timestamp/0
+  // Deps: [:os.system_time/0]
+
   // Start tl/1
   "tl/1": (list) => {
     if (!Type.isList(list) || Type.isEmptyList(list)) {
@@ -3977,6 +3994,19 @@ const Erlang = {
   },
   // End unique_integer/1
   // Deps: [:erlang.unique_integer/0]
+
+  // Start universaltime/0
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "universaltime/0": () => {
+    // The OS system time is never negative here, so BigInt division
+    // (truncating) equals floor division.
+    const seconds =
+      Type.integerToBigInt(Erlang_Os["system_time/0"]()) / 1_000_000_000n;
+
+    return Erlang["posixtime_to_universaltime/1"](Type.integer(seconds));
+  },
+  // End universaltime/0
+  // Deps: [:erlang.posixtime_to_universaltime/1, :os.system_time/0]
 
   // Start universaltime_to_posixtime/1
   "universaltime_to_posixtime/1": (datetime) => {

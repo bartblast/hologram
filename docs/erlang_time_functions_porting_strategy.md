@@ -43,6 +43,8 @@ Supported units: `second`, `millisecond`, `microsecond`, `nanosecond`, `native`
 |----------|----------------|
 | `:erlang.time_offset/0` | `os.system_time() - erlang.monotonic_time()` (uses OS time directly, see Background) |
 | `:erlang.system_time/0` | Delegate to `:os.system_time/0` (see Background) |
+| `:erlang.universaltime/0` | `posixtime_to_universaltime(os.system_time() div 1_000_000_000)` |
+| `:erlang.timestamp/0` | `{us div 10^12, (us div 10^6) rem 10^6, us rem 10^6}` where `us = os.system_time() div 1000` |
 
 ### Layer 4: Unit variants
 
@@ -80,6 +82,12 @@ Layer 3 (Derived):
             +                ──►  :erlang.time_offset/0
     :erlang.monotonic_time/0
 
+    :os.system_time/0
+            +                          ──►  :erlang.universaltime/0
+    :erlang.posixtime_to_universaltime/1
+
+    :os.system_time/0  ──────►  :erlang.timestamp/0
+
 Layer 4 (Unit variants):
     :foo/0 + :erlang.convert_time_unit/3  ──►  :foo/1
     :os.system_time/1  ───────────────────►  :erlang.system_time/1
@@ -98,6 +106,8 @@ If you're implementing multiple functions, this order respects dependencies:
 7. `:erlang.localtime/0`
 8. `:erlang.universaltime_to_posixtime/1`
 9. `:erlang.posixtime_to_universaltime/1`
+10. `:erlang.universaltime/0`
+11. `:erlang.timestamp/0`
 
 ## Why This Strategy?
 

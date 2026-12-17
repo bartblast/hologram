@@ -15248,6 +15248,71 @@ describe("Erlang", () => {
     });
   });
 
+  describe("timestamp/0", () => {
+    const timestamp = Erlang["timestamp/0"];
+
+    it("returns a 3-tuple of non-negative integers", () => {
+      const result = timestamp();
+
+      assert.isTrue(Type.isTuple(result));
+      assert.equal(Type.tupleSize(result), 3);
+
+      for (const element of Type.tupleToArray(result)) {
+        assert.isTrue(Type.isInteger(element));
+        assert.isTrue(Type.integerToBigInt(element) >= 0n);
+      }
+    });
+
+    describe("client-only behaviour", () => {
+      const withSystemTime = (nanoseconds, fun) => {
+        const originalSystemTime = Erlang_Os["system_time/0"];
+
+        try {
+          Erlang_Os["system_time/0"] = () => Type.integer(nanoseconds);
+
+          return fun();
+        } finally {
+          Erlang_Os["system_time/0"] = originalSystemTime;
+        }
+      };
+
+      it("splits the system time into megaseconds, seconds and microseconds", () => {
+        const result = withSystemTime(1_712_345_678_901_234_567n, timestamp);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([
+            Type.integer(1712),
+            Type.integer(345678),
+            Type.integer(901234),
+          ]),
+        );
+      });
+
+      it("with zero seconds part", () => {
+        const result = withSystemTime(1_700_000_000_123_456_789n, timestamp);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([
+            Type.integer(1700),
+            Type.integer(0),
+            Type.integer(123456),
+          ]),
+        );
+      });
+
+      it("truncates nanoseconds", () => {
+        const result = withSystemTime(999n, timestamp);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([Type.integer(0), Type.integer(0), Type.integer(0)]),
+        );
+      });
+    });
+  });
+
   describe("tl/1", () => {
     const tl = Erlang["tl/1"];
 
@@ -15608,6 +15673,78 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("unique_integer", Type.list([Type.atom("bad")])),
       ]);
+    });
+  });
+
+  describe("universaltime/0", () => {
+    const universaltime = Erlang["universaltime/0"];
+
+    it("returns a datetime tuple", () => {
+      const result = universaltime();
+
+      assert.isTrue(Type.isTuple(result));
+      assert.equal(Type.tupleSize(result), 2);
+
+      for (const part of Type.tupleToArray(result)) {
+        assert.isTrue(Type.isTuple(part));
+        assert.equal(Type.tupleSize(part), 3);
+
+        for (const element of Type.tupleToArray(part)) {
+          assert.isTrue(Type.isInteger(element));
+        }
+      }
+    });
+
+    describe("client-only behaviour", () => {
+      const withSystemTime = (nanoseconds, fun) => {
+        const originalSystemTime = Erlang_Os["system_time/0"];
+
+        try {
+          Erlang_Os["system_time/0"] = () => Type.integer(nanoseconds);
+
+          return fun();
+        } finally {
+          Erlang_Os["system_time/0"] = originalSystemTime;
+        }
+      };
+
+      const datetime = (year, month, day, hour, minute, second) =>
+        Type.tuple([
+          Type.tuple([
+            Type.integer(year),
+            Type.integer(month),
+            Type.integer(day),
+          ]),
+          Type.tuple([
+            Type.integer(hour),
+            Type.integer(minute),
+            Type.integer(second),
+          ]),
+        ]);
+
+      it("converts the system time to a UTC datetime", () => {
+        const result = withSystemTime(
+          1_700_000_000_123_456_789n,
+          universaltime,
+        );
+
+        assertBoxedStrictEqual(result, datetime(2023, 11, 14, 22, 13, 20));
+      });
+
+      it("truncates the fraction of a second", () => {
+        const result = withSystemTime(
+          1_700_000_000_999_999_999n,
+          universaltime,
+        );
+
+        assertBoxedStrictEqual(result, datetime(2023, 11, 14, 22, 13, 20));
+      });
+
+      it("at the epoch", () => {
+        const result = withSystemTime(0n, universaltime);
+
+        assertBoxedStrictEqual(result, datetime(1970, 1, 1, 0, 0, 0));
+      });
     });
   });
 

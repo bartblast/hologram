@@ -9013,6 +9013,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "timestamp/0" do
+    test "returns a 3-tuple of non-negative integers" do
+      assert {mega_secs, secs, micro_secs} = :erlang.timestamp()
+
+      assert is_integer(mega_secs) and mega_secs >= 0
+      assert is_integer(secs) and secs in 0..999_999
+      assert is_integer(micro_secs) and micro_secs in 0..999_999
+    end
+
+    test "matches the system time" do
+      before = :os.system_time(:second)
+      {mega_secs, secs, _micro_secs} = :erlang.timestamp()
+      after_call = :os.system_time(:second)
+
+      assert (mega_secs * 1_000_000 + secs) in before..after_call
+    end
+  end
+
   describe "tl/1" do
     test "proper list, 1 item" do
       assert :erlang.tl([1]) == []
@@ -9248,6 +9266,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :unique_integer, [:bad], @erts_info}
+    end
+  end
+
+  describe "universaltime/0" do
+    test "returns a datetime tuple" do
+      assert {{year, month, day}, {hour, minute, second}} = :erlang.universaltime()
+
+      assert Enum.all?([year, month, day, hour, minute, second], &is_integer/1)
+    end
+
+    test "matches the system time" do
+      before = :os.system_time(:second)
+      result = :erlang.universaltime()
+      after_call = :os.system_time(:second)
+
+      assert :erlang.universaltime_to_posixtime(result) in before..after_call
     end
   end
 
