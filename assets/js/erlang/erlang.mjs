@@ -62,6 +62,80 @@ const Erlang = {
   // End _is_valid_time_unit/1
   // Deps: []
 
+  // Mirrors the ERTS time_to_parts/2 shape check plus the IN_RANGE bounds
+  // that univ_to_seconds, univ_to_local and local_to_univ apply. Returns
+  // [year, month, day, hour, minute, second] as BigInts, or null when the
+  // term is not a valid datetime with a year in minYear..2147483646.
+  // Start _parse_datetime/2
+  "_parse_datetime/2": (term, minYear) => {
+    if (!Type.isTuple(term) || Type.tupleSize(term) !== 2) {
+      return null;
+    }
+
+    const [date, time] = Type.tupleToArray(term);
+
+    if (
+      !Type.isTuple(date) ||
+      Type.tupleSize(date) !== 3 ||
+      !Type.isTuple(time) ||
+      Type.tupleSize(time) !== 3
+    ) {
+      return null;
+    }
+
+    const elems = [...Type.tupleToArray(date), ...Type.tupleToArray(time)];
+
+    if (!elems.every((elem) => Type.isInteger(elem))) {
+      return null;
+    }
+
+    const [year, month, day, hour, minute, second] = elems.map((elem) =>
+      Type.integerToBigInt(elem),
+    );
+
+    if (year < BigInt(minYear) || year > 2147483646n) {
+      return null;
+    }
+
+    if (month < 1n || month > 12n) {
+      return null;
+    }
+
+    const isLeap =
+      (year % 4n === 0n && year % 100n !== 0n) || year % 400n === 0n;
+
+    const daysInMonth = [
+      31n,
+      isLeap ? 29n : 28n,
+      31n,
+      30n,
+      31n,
+      30n,
+      31n,
+      31n,
+      30n,
+      31n,
+      30n,
+      31n,
+    ];
+
+    if (day < 1n || day > daysInMonth[Number(month) - 1]) {
+      return null;
+    }
+
+    if (hour < 0n || hour > 23n || minute < 0n || minute > 59n) {
+      return null;
+    }
+
+    if (second < 0n || second > 59n) {
+      return null;
+    }
+
+    return [year, month, day, hour, minute, second];
+  },
+  // End _parse_datetime/2
+  // Deps: []
+
   // Start */2
   "*/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
@@ -3839,6 +3913,61 @@ const Erlang = {
   },
   // End unique_integer/1
   // Deps: [:erlang.unique_integer/0]
+
+  // Start universaltime_to_posixtime/1
+  "universaltime_to_posixtime/1": (datetime) => {
+    const parts = Erlang["_parse_datetime/2"](datetime, 1600);
+
+    if (parts === null) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "universaltime_to_posixtime",
+        [datetime],
+      );
+    }
+
+    const [year, month, day, hour, minute, second] = parts;
+
+    // ERTS gregday/3: days since 1600-01-01, minus the 135140 days
+    // between 1600-01-01 and 1970-01-01. Year is at least 1600 here, and the
+    // 366 counts the days of the leap year 1600 itself.
+    const isLeap =
+      (year % 4n === 0n && year % 100n !== 0n) || year % 400n === 0n;
+
+    const daysInMonth = [
+      31n,
+      isLeap ? 29n : 28n,
+      31n,
+      30n,
+      31n,
+      30n,
+      31n,
+      31n,
+      30n,
+      31n,
+      30n,
+      31n,
+    ];
+
+    const gyear = year - 1600n;
+    let days = 0n;
+
+    if (gyear > 0n) {
+      const pyear = gyear - 1n;
+      days = pyear / 4n - pyear / 100n + pyear / 400n + pyear * 365n + 366n;
+    }
+
+    for (let m = 1n; m < month; m++) {
+      days += daysInMonth[Number(m) - 1];
+    }
+
+    days += day - 1n - 135140n;
+
+    return Type.integer(days * 86400n + hour * 3600n + minute * 60n + second);
+  },
+  // End universaltime_to_posixtime/1
+  // Deps: [:erlang._parse_datetime/2]
 
   // Start xor/2
   "xor/2": (left, right) => {

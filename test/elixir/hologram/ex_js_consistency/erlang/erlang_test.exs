@@ -9166,6 +9166,94 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "universaltime_to_posixtime/1" do
+    test "epoch" do
+      assert :erlang.universaltime_to_posixtime({{1970, 1, 1}, {0, 0, 0}}) == 0
+    end
+
+    test "datetime after the epoch" do
+      assert :erlang.universaltime_to_posixtime({{2023, 11, 14}, {22, 13, 20}}) == 1_700_000_000
+    end
+
+    test "datetime before the epoch" do
+      assert :erlang.universaltime_to_posixtime({{1969, 12, 31}, {23, 59, 59}}) == -1
+    end
+
+    test "lowest datetime" do
+      assert :erlang.universaltime_to_posixtime({{1600, 1, 1}, {0, 0, 0}}) == -11_676_096_000
+    end
+
+    test "highest datetime" do
+      assert :erlang.universaltime_to_posixtime({{2_147_483_646, 12, 31}, {23, 59, 59}}) ==
+               67_767_976_201_996_799
+    end
+
+    test "leap day" do
+      assert :erlang.universaltime_to_posixtime({{2024, 2, 29}, {0, 0, 0}}) == 1_709_164_800
+    end
+
+    test "raises ArgumentError if the year is below 1600" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_posixtime, [{{1599, 12, 31}, {23, 59, 59}}]}
+    end
+
+    test "raises ArgumentError if the year is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_posixtime, [{{-1, 12, 31}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the year is above 2147483646" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_posixtime, [{{2_147_483_647, 1, 1}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the month is out of range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_posixtime, [{{2023, 13, 1}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the day doesn't exist" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_posixtime, [{{1900, 2, 29}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the second is 60" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_posixtime, [{{2023, 1, 1}, {0, 0, 60}}]}
+    end
+
+    test "raises ArgumentError if the argument has the wrong shape" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_posixtime, [{{2023, 1, 1}}]}
+    end
+
+    test "raises ArgumentError if an element is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_posixtime, [{{2023, 1, 1}, {0, 0, 1.0}}]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.universaltime_to_posixtime(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :universaltime_to_posixtime, [:a], @erts_info}
+    end
+  end
+
   describe "xor/2" do
     test "true xor false" do
       assert :erlang.xor(true, false) == true

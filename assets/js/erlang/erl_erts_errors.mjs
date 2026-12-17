@@ -27,6 +27,7 @@ const Erlang_Erl_Erts_Errors = {
     const texts = {
       bad_base: "not an integer in the range 2 through 36",
       bad_time_unit: "invalid time unit",
+      bad_universaltime: "not a valid universal time",
       bad_encode_option: "not one of the atoms: latin1, utf8, or unicode",
       bad_ext_term: "invalid external representation of a term",
       bad_unicode: "invalid UTF8 encoding",
@@ -564,6 +565,9 @@ const Erlang_Erl_Erts_Errors = {
 
         return [mustBeList(args[0], "invalid modifier")];
       }
+
+      case "universaltime_to_posixtime":
+        return ["bad_universaltime"];
 
       case "length":
         return ["not_list"];

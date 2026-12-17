@@ -815,6 +815,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid modifier"}
     end
 
+    test "erlang universaltime_to_posixtime: not a valid universal time" do
+      stacktrace = [{:erlang, :universaltime_to_posixtime, [:bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid universal time"
+             }
+    end
+
     test "raises FunctionClauseError when the stacktrace is empty" do
       expected_msg =
         build_function_clause_error_msg(":erl_erts_errors.format_error/2", [:badarg, []])

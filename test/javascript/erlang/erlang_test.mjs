@@ -168,6 +168,148 @@ function ertsErrorFrame(functionName, args) {
 }
 
 describe("Erlang", () => {
+  describe("_parse_datetime/2", () => {
+    const parseDatetime = Erlang["_parse_datetime/2"];
+
+    const datetime = (year, month, day, hour, minute, second) =>
+      Type.tuple([
+        Type.tuple([
+          Type.integer(year),
+          Type.integer(month),
+          Type.integer(day),
+        ]),
+        Type.tuple([
+          Type.integer(hour),
+          Type.integer(minute),
+          Type.integer(second),
+        ]),
+      ]);
+
+    it("returns the parts of a valid datetime as BigInts", () => {
+      assert.deepStrictEqual(
+        parseDatetime(datetime(2023, 11, 14, 22, 13, 20), 1600),
+        [2023n, 11n, 14n, 22n, 13n, 20n],
+      );
+    });
+
+    it("accepts bigint elements", () => {
+      const term = Type.tuple([
+        Type.tuple([Type.integer(2023n), Type.integer(11n), Type.integer(14n)]),
+        Type.tuple([Type.integer(22n), Type.integer(13n), Type.integer(20n)]),
+      ]);
+
+      assert.deepStrictEqual(parseDatetime(term, 1600), [
+        2023n,
+        11n,
+        14n,
+        22n,
+        13n,
+        20n,
+      ]);
+    });
+
+    it("accepts the lowest and highest datetime", () => {
+      assert.deepStrictEqual(
+        parseDatetime(datetime(1600, 1, 1, 0, 0, 0), 1600),
+        [1600n, 1n, 1n, 0n, 0n, 0n],
+      );
+
+      assert.deepStrictEqual(
+        parseDatetime(datetime(2147483646, 12, 31, 23, 59, 59), 1600),
+        [2147483646n, 12n, 31n, 23n, 59n, 59n],
+      );
+    });
+
+    it("rejects a year below the given minimum", () => {
+      assert.isNull(parseDatetime(datetime(1599, 12, 31, 23, 59, 59), 1600));
+      assert.isNull(parseDatetime(datetime(1901, 12, 31, 23, 59, 59), 1902));
+    });
+
+    it("accepts the given minimum year", () => {
+      assert.isNotNull(parseDatetime(datetime(1902, 1, 1, 0, 0, 0), 1902));
+    });
+
+    it("rejects a year above 2147483646", () => {
+      assert.isNull(parseDatetime(datetime(2147483647, 1, 1, 0, 0, 0), 1600));
+    });
+
+    it("rejects a month out of range", () => {
+      assert.isNull(parseDatetime(datetime(2023, 0, 1, 0, 0, 0), 1600));
+      assert.isNull(parseDatetime(datetime(2023, 13, 1, 0, 0, 0), 1600));
+    });
+
+    it("rejects a day out of range", () => {
+      assert.isNull(parseDatetime(datetime(2023, 1, 0, 0, 0, 0), 1600));
+      assert.isNull(parseDatetime(datetime(2023, 1, 32, 0, 0, 0), 1600));
+      assert.isNull(parseDatetime(datetime(2023, 4, 31, 0, 0, 0), 1600));
+    });
+
+    it("accepts the last day of each month", () => {
+      const lastDays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+      lastDays.forEach((day, index) => {
+        assert.isNotNull(
+          parseDatetime(datetime(2023, index + 1, day, 0, 0, 0), 1600),
+        );
+      });
+    });
+
+    it("accepts Feb 29 in leap years", () => {
+      assert.isNotNull(parseDatetime(datetime(2000, 2, 29, 0, 0, 0), 1600));
+      assert.isNotNull(parseDatetime(datetime(2024, 2, 29, 0, 0, 0), 1600));
+    });
+
+    it("rejects Feb 29 in common years", () => {
+      assert.isNull(parseDatetime(datetime(1900, 2, 29, 0, 0, 0), 1600));
+      assert.isNull(parseDatetime(datetime(2023, 2, 29, 0, 0, 0), 1600));
+    });
+
+    it("rejects an hour out of range", () => {
+      assert.isNull(parseDatetime(datetime(2023, 1, 1, -1, 0, 0), 1600));
+      assert.isNull(parseDatetime(datetime(2023, 1, 1, 24, 0, 0), 1600));
+    });
+
+    it("rejects a minute out of range", () => {
+      assert.isNull(parseDatetime(datetime(2023, 1, 1, 0, -1, 0), 1600));
+      assert.isNull(parseDatetime(datetime(2023, 1, 1, 0, 60, 0), 1600));
+    });
+
+    it("rejects a second out of range", () => {
+      assert.isNull(parseDatetime(datetime(2023, 1, 1, 0, 0, -1), 1600));
+      assert.isNull(parseDatetime(datetime(2023, 1, 1, 0, 0, 60), 1600));
+    });
+
+    it("rejects a term that is not a tuple", () => {
+      assert.isNull(parseDatetime(atomA, 1600));
+    });
+
+    it("rejects a tuple of the wrong size", () => {
+      const date = Type.tuple([integer1, integer1, integer1]);
+
+      assert.isNull(parseDatetime(Type.tuple([date]), 1600));
+      assert.isNull(parseDatetime(Type.tuple([date, date, date]), 1600));
+    });
+
+    it("rejects a date or time that is not a 3-tuple", () => {
+      const triple = Type.tuple([integer1, integer1, integer1]);
+      const pair = Type.tuple([integer1, integer1]);
+
+      assert.isNull(parseDatetime(Type.tuple([pair, triple]), 1600));
+      assert.isNull(parseDatetime(Type.tuple([triple, pair]), 1600));
+      assert.isNull(parseDatetime(Type.tuple([atomA, triple]), 1600));
+      assert.isNull(parseDatetime(Type.tuple([triple, atomA]), 1600));
+    });
+
+    it("rejects a non-integer element", () => {
+      const term = Type.tuple([
+        Type.tuple([Type.integer(2023), integer1, integer1]),
+        Type.tuple([integer0, integer0, float1]),
+      ]);
+
+      assert.isNull(parseDatetime(term, 1600));
+    });
+  });
+
   describe("*/2", () => {
     const testedFun = Erlang["*/2"];
 
@@ -15332,6 +15474,152 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("unique_integer", Type.list([Type.atom("bad")])),
+      ]);
+    });
+  });
+
+  describe("universaltime_to_posixtime/1", () => {
+    const universaltime_to_posixtime = Erlang["universaltime_to_posixtime/1"];
+
+    const datetime = (year, month, day, hour, minute, second) =>
+      Type.tuple([
+        Type.tuple([
+          Type.integer(year),
+          Type.integer(month),
+          Type.integer(day),
+        ]),
+        Type.tuple([
+          Type.integer(hour),
+          Type.integer(minute),
+          Type.integer(second),
+        ]),
+      ]);
+
+    it("epoch", () => {
+      assert.deepStrictEqual(
+        universaltime_to_posixtime(datetime(1970, 1, 1, 0, 0, 0)),
+        Type.integer(0),
+      );
+    });
+
+    it("datetime after the epoch", () => {
+      assert.deepStrictEqual(
+        universaltime_to_posixtime(datetime(2023, 11, 14, 22, 13, 20)),
+        Type.integer(1700000000),
+      );
+    });
+
+    it("datetime before the epoch", () => {
+      assert.deepStrictEqual(
+        universaltime_to_posixtime(datetime(1969, 12, 31, 23, 59, 59)),
+        Type.integer(-1),
+      );
+    });
+
+    it("lowest datetime", () => {
+      assert.deepStrictEqual(
+        universaltime_to_posixtime(datetime(1600, 1, 1, 0, 0, 0)),
+        Type.integer(-11676096000),
+      );
+    });
+
+    it("highest datetime", () => {
+      assert.deepStrictEqual(
+        universaltime_to_posixtime(datetime(2147483646, 12, 31, 23, 59, 59)),
+        Type.integer(67767976201996799n),
+      );
+    });
+
+    it("leap day", () => {
+      assert.deepStrictEqual(
+        universaltime_to_posixtime(datetime(2024, 2, 29, 0, 0, 0)),
+        Type.integer(1709164800),
+      );
+    });
+
+    it("raises ArgumentError if the year is below 1600", () => {
+      assertBoxedError(
+        () => universaltime_to_posixtime(datetime(1599, 12, 31, 23, 59, 59)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the year is negative", () => {
+      assertBoxedError(
+        () => universaltime_to_posixtime(datetime(-1, 12, 31, 0, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the year is above 2147483646", () => {
+      assertBoxedError(
+        () => universaltime_to_posixtime(datetime(2147483647, 1, 1, 0, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the month is out of range", () => {
+      assertBoxedError(
+        () => universaltime_to_posixtime(datetime(2023, 13, 1, 0, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the day doesn't exist", () => {
+      assertBoxedError(
+        () => universaltime_to_posixtime(datetime(1900, 2, 29, 0, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the second is 60", () => {
+      assertBoxedError(
+        () => universaltime_to_posixtime(datetime(2023, 1, 1, 0, 0, 60)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the argument has the wrong shape", () => {
+      assertBoxedError(
+        () =>
+          universaltime_to_posixtime(
+            Type.tuple([Type.tuple([Type.integer(2023), integer1, integer1])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if an element is not an integer", () => {
+      const term = Type.tuple([
+        Type.tuple([Type.integer(2023), integer1, integer1]),
+        Type.tuple([integer0, integer0, float1]),
+      ]);
+
+      assertBoxedError(
+        () => universaltime_to_posixtime(term),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        Erlang["universaltime_to_posixtime/1"](atomA);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("universaltime_to_posixtime", Type.list([atomA])),
       ]);
     });
   });
