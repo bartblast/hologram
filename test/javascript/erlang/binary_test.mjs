@@ -2710,6 +2710,192 @@ describe("Erlang_Binary", () => {
     });
   });
 
+  describe("part/3", () => {
+    const part = Erlang_Binary["part/3"];
+
+    const subject = Bitstring.fromText("abcde");
+
+    it("returns the part at a position with a positive length", () => {
+      const result = part(subject, Type.integer(1), Type.integer(2));
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("bc"));
+    });
+
+    it("returns the part before a position with a negative length", () => {
+      const result = part(subject, Type.integer(5), Type.integer(-1));
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("e"));
+    });
+
+    it("returns an empty binary for a zero length at the end", () => {
+      const result = part(subject, Type.integer(5), Type.integer(0));
+
+      assertBoxedStrictEqual(result, textBasedEmptyBinary);
+    });
+
+    it("returns the whole binary for the whole range", () => {
+      const result = part(subject, Type.integer(0), Type.integer(5));
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("abcde"));
+    });
+
+    it("returns a part of a subject that starts mid-byte", () => {
+      const whole = Bitstring.fromBytes([255, 1, 2, 3]);
+      const midByteSubject = Bitstring.takeChunk(whole, 3, 16);
+      const result = part(midByteSubject, integer1, integer1);
+
+      assertBoxedStrictEqual(result, Bitstring.fromBytes([8]));
+    });
+
+    it("raises ArgumentError when the part runs past the end", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(4), Type.integer(2)),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when a negative length runs past the start", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(0), Type.integer(-1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the length is a big integer", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(2), Type.integer(2n ** 60n)),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the position is past the end", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(6), Type.integer(0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the position is past the end with a negative length", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(6), Type.integer(-1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the position is negative", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(-1), Type.integer(2)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the position is a big integer", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(2n ** 60n), Type.integer(0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the position is not an integer", () => {
+      assertBoxedError(
+        () => part(subject, Type.atom("a"), Type.integer(2)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when the length is not an integer", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(1), Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when the position is past the end and the length is not an integer", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(6), Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when the position is negative and the length is not an integer", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(-1), Type.atom("a")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "out of range"],
+          [3, "not an integer"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError when the subject is a bitstring", () => {
+      assertBoxedError(
+        () => part(Type.bitstring([0, 0, 1]), Type.integer(0), Type.integer(0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "is a bitstring (expected a binary)"),
+      );
+    });
+
+    it("raises ArgumentError when the subject is not a binary", () => {
+      assertBoxedError(
+        () => part(Type.atom("a"), Type.integer(0), Type.integer(0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError when no argument is valid", () => {
+      assertBoxedError(
+        () => part(Type.atom("a"), Type.atom("x"), Type.atom("x")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a binary"],
+          [2, "not an integer"],
+          [3, "not an integer"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [subject, Type.integer(4), Type.integer(2)];
+
+      let caught;
+
+      try {
+        part(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("part", Type.list(args)),
+      ]);
+    });
+
+    describe("client-only behaviour", () => {
+      it("replaces a lone surrogate in the subject's text with U+FFFD for the whole range", () => {
+        // The lone surrogate takes 3 bytes.
+        const result = part(
+          Bitstring.fromText("a\ud800"),
+          integer0,
+          Type.integer(4),
+        );
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+    });
+  });
+
   describe("referenced_byte_size/1", () => {
     const testedFun = Erlang_Binary["referenced_byte_size/1"];
 

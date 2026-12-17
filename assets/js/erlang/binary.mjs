@@ -854,6 +854,32 @@ const Erlang_Binary = {
   // End part/2
   // Deps: [:erlang.binary_part/3]
 
+  // Start part/3
+  "part/3": (subject, pos, len) => {
+    let part;
+
+    try {
+      part = Erlang["binary_part/3"](subject, pos, len);
+    } catch (error) {
+      if (error.struct) {
+        // Re-raise with this function's own identity - the BEAM reports the
+        // called function's frame, not the delegate's.
+        Interpreter.raiseBifError("badarg", "binary", "part", [
+          subject,
+          pos,
+          len,
+        ]);
+      }
+
+      throw error;
+    }
+
+    // The whole range gives back the subject itself.
+    return Bitstring.replaceLoneSurrogates(part);
+  },
+  // End part/3
+  // Deps: [:erlang.binary_part/3]
+
   // Returns what the binary really keeps in memory on the client, so the number differs from the
   // BEAM's in three cases:
   //   1. A part of up to 64 bytes gives the larger binary's size. The BEAM copies such a part when

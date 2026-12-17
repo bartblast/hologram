@@ -1459,6 +1459,132 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
     end
   end
 
+  describe "part/3" do
+    test "returns the part at a position with a positive length" do
+      assert :binary.part("abcde", 1, 2) == "bc"
+    end
+
+    test "returns the part before a position with a negative length" do
+      assert :binary.part("abcde", 5, -1) == "e"
+    end
+
+    test "returns an empty binary for a zero length at the end" do
+      assert :binary.part("abcde", 5, 0) == ""
+    end
+
+    test "returns the whole binary for the whole range" do
+      assert :binary.part("abcde", 0, 5) == "abcde"
+    end
+
+    test "returns a part of a subject that starts mid-byte" do
+      <<_skipped::3, subject::binary-size(2), _rest::bitstring>> = wrap_term(<<255, 1, 2, 3>>)
+
+      assert :binary.part(subject, 1, 1) == <<8>>
+    end
+
+    test "raises ArgumentError when the part runs past the end" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "out of range"),
+                   {:binary, :part, ["abcde", 4, 2]}
+    end
+
+    test "raises ArgumentError when a negative length runs past the start" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "out of range"),
+                   {:binary, :part, ["abcde", 0, -1]}
+    end
+
+    test "raises ArgumentError when the length is a big integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "out of range"),
+                   {:binary, :part, ["abcde", 2, 1_152_921_504_606_846_976]}
+    end
+
+    test "raises ArgumentError when the position is past the end" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:binary, :part, ["abcde", 6, 0]}
+    end
+
+    test "raises ArgumentError when the position is past the end with a negative length" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:binary, :part, ["abcde", 6, -1]}
+    end
+
+    test "raises ArgumentError when the position is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:binary, :part, ["abcde", -1, 2]}
+    end
+
+    test "raises ArgumentError when the position is a big integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:binary, :part, ["abcde", 1_152_921_504_606_846_976, 0]}
+    end
+
+    test "raises ArgumentError when the position is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an integer"),
+                   {:binary, :part, ["abcde", :a, 2]}
+    end
+
+    test "raises ArgumentError when the length is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not an integer"),
+                   {:binary, :part, ["abcde", 1, :a]}
+    end
+
+    test "raises ArgumentError when the position is past the end and the length is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not an integer"),
+                   {:binary, :part, ["abcde", 6, :a]}
+    end
+
+    test "raises ArgumentError when the position is negative and the length is not an integer" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([{2, "out of range"}, {3, "not an integer"}]),
+                   {:binary, :part, ["abcde", -1, :a]}
+    end
+
+    test "raises ArgumentError when the subject is a bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "is a bitstring (expected a binary)"),
+                   {:binary, :part, [<<1::3>>, 0, 0]}
+    end
+
+    test "raises ArgumentError when the subject is not a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   {:binary, :part, [:a, 0, 0]}
+    end
+
+    test "raises ArgumentError when no argument is valid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a binary"},
+                     {2, "not an integer"},
+                     {3, "not an integer"}
+                   ]),
+                   {:binary, :part, [:a, :x, :x]}
+    end
+
+    test "error frame carries args and error_info" do
+      subject = wrap_term("abcde")
+
+      top_frame =
+        try do
+          :binary.part(subject, 4, 2)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:binary, :part, ["abcde", 4, 2], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
   describe "referenced_byte_size/1" do
     # Built at run time, since a literal may be stored differently.
     setup do

@@ -286,6 +286,40 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "binary part/3: length out of range" do
+      stacktrace = [{:binary, :part, ["abcde", 4, 2], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{3 => "out of range"}
+    end
+
+    test "binary part/3: position past the end" do
+      stacktrace = [{:binary, :part, ["abcde", 6, 0], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
+    end
+
+    test "binary part/3: negative position" do
+      stacktrace = [{:binary, :part, ["abcde", -1, 2], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
+    end
+
+    test "binary part/3: position past the end and non-integer length" do
+      stacktrace = [{:binary, :part, ["abcde", 6, :a], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{3 => "not an integer"}
+    end
+
+    test "binary part/3: no valid argument" do
+      stacktrace = [{:binary, :part, [:a, :x, :x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a binary",
+               2 => "not an integer",
+               3 => "not an integer"
+             }
+    end
+
     test "binary referenced_byte_size: not a binary" do
       stacktrace = [{:binary, :referenced_byte_size, [:x], @error_info}]
 

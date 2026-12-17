@@ -70,14 +70,14 @@ const Erlang_Erl_Stdlib_Errors = {
   // replace/4 clause consults it. The matches clauses delegate to the match
   // clauses, like OTP's do. Clauses for functions with no client port
   // (bin_to_list, decode_hex, encode_hex, join, list_to_bin,
-  // longest_common_prefix, longest_common_suffix, unhex) are omitted, and so is
-  // the part/3 clause - like any unknown function, they fall through to the
-  // function clause error, which on the server only unknown functions reach.
-  // The part/2 clause inlines the part/3 diagnosis OTP's delegates to.
+  // longest_common_prefix, longest_common_suffix, unhex) are omitted - like any
+  // unknown function, they fall through to the function clause error, which on
+  // the server only unknown functions reach.
   // Start _format_binary_error/3
   "_format_binary_error/3": (fun, argsOrArity, cause) => {
     const mustBeBinary = Erlang_Erl_Stdlib_Errors["_must_be_binary/1"];
     const mustBeEndianness = Erlang_Erl_Stdlib_Errors["_must_be_endianness/1"];
+    const mustBeInteger = Erlang_Erl_Stdlib_Errors["_must_be_integer/1"];
     const mustBePattern = Erlang_Erl_Stdlib_Errors["_must_be_pattern/1"];
     const mustBePosition = Erlang_Erl_Stdlib_Errors["_must_be_position/1"];
 
@@ -224,24 +224,42 @@ const Erlang_Erl_Stdlib_Errors = {
             return [mustBeBinary(subject), "not a valid {Pos,Length} tuple"];
           }
 
-          const pos = Type.tupleGet(posLen, 0);
-          const errors = [mustBeBinary(subject), mustBePosition(pos)];
+          const errors = Erlang_Erl_Stdlib_Errors["_format_binary_error/3"](
+            fun,
+            Type.list([subject, ...Type.tupleToArray(posLen)]),
+            cause,
+          );
 
-          if (errors[0] === "" && errors[1] === "") {
-            // A position past the end makes OTP's part/3 clause return two
-            // fragments, which its part/2 clause doesn't match, so OTP's
-            // formatter crashes with a case clause error. Elixir rescues
-            // that into the bare "argument error", which no fragments give.
-            if (
-              Type.integerToBigInt(pos) > BigInt(Bitstring.byteCount(subject))
-            ) {
-              return [];
-            }
-
-            return ["", "range"];
+          // A position past the end makes OTP's part/3 clause return two
+          // fragments, which its part/2 clause doesn't match, so OTP's
+          // formatter crashes with a case clause error. Elixir rescues
+          // that into the bare "argument error", which no fragments give.
+          if (errors.length === 2) {
+            return [];
           }
 
-          return errors[1] === "" ? [errors[0]] : [errors[0], "range"];
+          return errors[1] === "" && errors[2] === ""
+            ? [errors[0]]
+            : [errors[0], "range"];
+        }
+
+        if (args?.length === 3) {
+          const [subject, pos, len] = args;
+
+          const errors = [
+            mustBeBinary(subject),
+            mustBePosition(pos),
+            mustBeInteger(len),
+          ];
+
+          if (errors.some((error) => error !== "")) {
+            return errors;
+          }
+
+          return Type.integerToBigInt(pos) >
+            BigInt(Bitstring.byteCount(subject))
+            ? ["", "range"]
+            : ["", "", "range"];
         }
         break;
 
@@ -306,7 +324,7 @@ const Erlang_Erl_Stdlib_Errors = {
     );
   },
   // End _format_binary_error/3
-  // Deps: [:erl_stdlib_errors._must_be_binary/1, :erl_stdlib_errors._must_be_binary_replacement/1, :erl_stdlib_errors._must_be_endianness/1, :erl_stdlib_errors._must_be_non_neg_integer/1, :erl_stdlib_errors._must_be_pattern/1, :erl_stdlib_errors._must_be_position/1]
+  // Deps: [:erl_stdlib_errors._must_be_binary/1, :erl_stdlib_errors._must_be_binary_replacement/1, :erl_stdlib_errors._must_be_endianness/1, :erl_stdlib_errors._must_be_integer/1, :erl_stdlib_errors._must_be_non_neg_integer/1, :erl_stdlib_errors._must_be_pattern/1, :erl_stdlib_errors._must_be_position/1]
 
   // Mirrors OTP's private format_error_map/3, which the three OTP error
   // modules define identically - the client keeps the one implementation in
@@ -834,6 +852,12 @@ const Erlang_Erl_Stdlib_Errors = {
       ? ""
       : `not_fun_${arity}`,
   // End _must_be_fun/2
+  // Deps: []
+
+  // Mirrors OTP's private must_be_integer/1.
+  // Start _must_be_integer/1
+  "_must_be_integer/1": (term) => (Type.isInteger(term) ? "" : "not_integer"),
+  // End _must_be_integer/1
   // Deps: []
 
   // Mirrors OTP's private must_be_iodata/1.
