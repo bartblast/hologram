@@ -839,8 +839,18 @@ const Erlang_Zlib = {
       throw new RangeError(`invalid zlib stream: ${reason}`);
     };
 
-    // Checked before the output is allocated, so a corrupted size can't ask for gigabytes.
+    // Checked before the output is allocated, so a corrupted size or header can't ask for
+    // gigabytes.
     if (size > bytes.length * MAX_RATIO) fail("truncated input");
+    if (bytes.length < 2) fail("truncated input");
+
+    const method = bytes[0];
+    const flags = bytes[1];
+
+    if (((method << 8) | flags) % 31 !== 0) fail("invalid header");
+    if ((method & 15) !== 8) fail("unknown compression method");
+    if (method >> 4 > 7) fail("invalid window size");
+    if (flags & 32) fail("preset dictionary");
 
     const output = new Uint8Array(size);
     let outputOffset = 0;
@@ -848,7 +858,7 @@ const Erlang_Zlib = {
     // The bits already taken from the input but not used yet, the next one lowest.
     let bitBuffer = 0;
     let bitCount = 0;
-    let offset = 0;
+    let offset = 2;
 
     const readBits = (count) => {
       while (bitCount < count) {
@@ -1052,14 +1062,6 @@ const Erlang_Zlib = {
         }
       }
     };
-
-    const method = readBits(8);
-    const flags = readBits(8);
-
-    if (((method << 8) | flags) % 31 !== 0) fail("invalid header");
-    if ((method & 15) !== 8) fail("unknown compression method");
-    if (method >> 4 > 7) fail("invalid window size");
-    if (flags & 32) fail("preset dictionary");
 
     let fixedTables = null;
     let isLastBlock = false;
