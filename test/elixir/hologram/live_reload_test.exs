@@ -248,23 +248,19 @@ defmodule Hologram.LiveReloadTest do
       end
     end
 
-    test "ignores an Erlang module generated from a grammar in a project with brackets in its path",
+    test "ignores an Erlang module generated from a grammar in an app with brackets in its path",
          %{state: state} do
-      project_dir = Path.join(create_project_dir(), "my_app[1]{2}")
-      File.mkdir!(project_dir)
-      create_dir(project_dir, "src")
+      app_dir = Path.join(create_project_dir(), "my_app[1]{2}")
+      File.mkdir!(app_dir)
+      create_dir(app_dir, "src")
 
-      project_dir
+      app_dir
       |> Path.join("src/my_parser.yrl")
       |> File.write!("")
 
-      # The watcher reports the path the way the working dir reads, with symbolic links resolved.
-      File.cd!(project_dir, fn ->
-        file_event =
-          {:file_event, self(), {Path.join(File.cwd!(), "src/my_parser.erl"), [:created]}}
+      file_event = {:file_event, self(), {Path.join(app_dir, "src/my_parser.erl"), [:created]}}
 
-        assert LiveReload.handle_info(file_event, state) == {:noreply, state}
-      end)
+      assert LiveReload.handle_info(file_event, state) == {:noreply, state}
     end
 
     test "starts debounce timer for an Erlang module next to another module's grammar", %{

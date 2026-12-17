@@ -1167,20 +1167,17 @@ defmodule Hologram.LiveReload do
   # generates it, so the module's events aren't acted on: a pass over a broken grammar creates the
   # module's file and deletes it again, and each would start the next failing pass, for as long as the
   # grammar stays broken. Mix puts the module in the source dir the grammar was found in, which can be
-  # any number of levels above the grammar. The dir is searched by its path relative to the project,
-  # as Mix does, since the search reads brackets and braces in the path as a pattern. A project that
-  # generates the module some other way, without the grammar's compiler, gets no pass when the module
-  # changes, only when another code file does.
+  # any number of levels above the grammar. The search starts in the dir, rather than taking it as
+  # part of the pattern, so brackets and braces in its path, such as in an umbrella app's dir name,
+  # aren't read as a pattern. A project that generates the module some other way, without the
+  # grammar's compiler, gets no pass when the module changes, only when another code file does.
   defp generated_erlang_module?(file_path) do
     module_name = Path.basename(file_path, ".erl")
+    dir = String.to_charlist(Path.dirname(file_path))
 
-    file_path
-    |> Path.relative_to_cwd()
-    |> Path.dirname()
-    |> List.wrap()
-    |> Mix.Utils.extract_files([:xrl, :yrl])
-    |> Enum.map(&Path.rootname/1)
-    |> Enum.any?(&(Path.basename(&1) == module_name))
+    ~c"**/*.{xrl,yrl}"
+    |> :filelib.wildcard(dir)
+    |> Enum.any?(&(Path.rootname(Path.basename(List.to_string(&1))) == module_name))
   end
 
   # The segments that follow the last "priv", "static" pair, or nil when there is none.
