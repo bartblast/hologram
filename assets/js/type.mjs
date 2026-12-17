@@ -4,7 +4,6 @@ import Bitstring from "./bitstring.mjs";
 import ERTS from "./erts.mjs";
 import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import Interpreter from "./interpreter.mjs";
-import Serializer from "./serializer.mjs";
 
 // The import cycle type -> persistent_map -> key_order/key_hash -> type is safe because no
 // top-level code in persistent_map/ calls Type. Keep it that way: no module this file imports,
@@ -54,6 +53,11 @@ class ListCell {
 
 // The only empty list. Not frozen, so every list keeps one object shape.
 const EMPTY_LIST = new ListCell(null, null, 0, true);
+
+// Every atom term, by name. Type.atom() hands out the stored atom for a name it has seen, so two
+// atoms are equal exactly when they are the same object. The table never shrinks, like the BEAM's
+// atom table.
+const ATOMS = new Map();
 
 // A single-pass iterator over a list's items: each head, then an improper list's tail last.
 class ListItemsIterator {
@@ -148,8 +152,16 @@ export default class Type {
     };
   }
 
+  // Returns the one atom term for the given name. It's frozen, since every holder shares it.
   static atom(value) {
-    return {type: "atom", value: value};
+    let atom = ATOMS.get(value);
+
+    if (atom === undefined) {
+      atom = Object.freeze({type: "atom", value: value});
+      ATOMS.set(value, atom);
+    }
+
+    return atom;
   }
 
   // Returns the atom's text, e.g. "Elixir.MyModule" for an alias.
@@ -190,6 +202,9 @@ export default class Type {
   }
 
   static boolean(value) {
+    if (value === true) return TRUE_ATOM;
+    if (value === false) return FALSE_ATOM;
+
     return Type.atom(value.toString());
   }
 
@@ -419,8 +434,7 @@ export default class Type {
   static improperList(data) {
     if (data.length < 2) {
       throw new HologramInterpreterError(
-        "improper list must have at least 2 items, received " +
-          Serializer.serialize(data, "client"),
+        "improper list must have at least 2 items, received " + data.length,
       );
     }
 
@@ -659,9 +673,7 @@ export default class Type {
   }
 
   static isBoolean(term) {
-    return (
-      term.type === "atom" && (term.value === "false" || term.value === "true")
-    );
+    return term === TRUE_ATOM || term === FALSE_ATOM;
   }
 
   static isCharlist(term) {
@@ -687,15 +699,14 @@ export default class Type {
   static isCompiledPattern(term) {
     if (!Type.isTuple(term)) return false;
 
-    const data = term.data;
-    if (data.length !== 2) return false;
+    if (Type.tupleSize(term) !== 2) return false;
 
-    const algo = data[0];
+    const algo = Type.tupleGet(term, 0);
 
     return (
       Type.isAtom(algo) &&
       (algo.value === "bm" || algo.value === "ac") &&
-      Type.isReference(data[1])
+      Type.isReference(Type.tupleGet(term, 1))
     );
   }
 
@@ -708,7 +719,7 @@ export default class Type {
   }
 
   static isFalse(term) {
-    return Type.isAtom(term) && term.value === "false";
+    return term === FALSE_ATOM;
   }
 
   static isFalsy(term) {
@@ -742,8 +753,8 @@ export default class Type {
 
       if (
         !Type.isTuple(item) ||
-        item.data.length !== 2 ||
-        !Type.isAtom(item.data[0])
+        Type.tupleSize(item) !== 2 ||
+        !Type.isAtom(Type.tupleGet(item, 0))
       ) {
         return false;
       }
@@ -777,7 +788,7 @@ export default class Type {
   }
 
   static isNil(term) {
-    return term.type === "atom" && term.value === "nil";
+    return term === NIL_ATOM;
   }
 
   static isNumber(term) {
@@ -805,9 +816,10 @@ export default class Type {
   static isRecordTuple(term, tag, arity) {
     return (
       Type.isTuple(term) &&
-      term.data.length === arity &&
-      term.data[0]?.type === "atom" &&
-      term.data[0].value === tag
+      Type.tupleSize(term) === arity &&
+      arity > 0 &&
+      Type.isAtom(Type.tupleGet(term, 0)) &&
+      Type.atomToString(Type.tupleGet(term, 0)) === tag
     );
   }
 
@@ -832,7 +844,7 @@ export default class Type {
   }
 
   static isTrue(term) {
-    return Type.isAtom(term) && term.value === "true";
+    return term === TRUE_ATOM;
   }
 
   static isTruthy(term) {
@@ -840,7 +852,7 @@ export default class Type {
   }
 
   static isTuple(term) {
-    return term.type === "tuple";
+    return Array.isArray(term);
   }
 
   static isVariablePattern(term) {
@@ -1058,6 +1070,23 @@ export default class Type {
     });
   }
 
+  // Returns the index of the field with the given name (a JS string) in the definition's
+  // declaration order, or undefined when the definition has no such field.
+  static nativeRecordDefinitionFieldIndex(definition, fieldName) {
+    return definition.indexByName.get(fieldName);
+  }
+
+  // Returns the definition's field names as atom terms in declaration order.
+  // The array is the definition's own storage, so callers must not mutate it.
+  static nativeRecordDefinitionFieldNames(definition) {
+    return definition.fieldNames;
+  }
+
+  // Returns whether the definition is exported, as a JS boolean.
+  static nativeRecordDefinitionIsExported(definition) {
+    return definition.isExported;
+  }
+
   // Returns the record's definition, to build a record with the same one and new values.
   static nativeRecordDefinitionOf(record) {
     return record.recordDefinition;
@@ -1106,7 +1135,7 @@ export default class Type {
   }
 
   static nil() {
-    return Type.atom("nil");
+    return NIL_ATOM;
   }
 
   // Returns an integer or float term's value as a JS number or BigInt, only for <, >, <=, >=
@@ -1116,12 +1145,16 @@ export default class Type {
     return Type.isInteger(term) ? term : term.value;
   }
 
-  static pid(node, segments, origin = "server") {
-    return {type: "pid", node: node, origin: origin, segments: segments};
+  // The fields the external term format writes for a PID (NEW_PID_EXT): the node name and
+  // segments [id, serial, creation]. A PID of the browser's own has node NodeTable.CLIENT_NODE.
+  static pid(node, segments) {
+    return {type: "pid", node: node, segments: segments};
   }
 
-  static port(node, segments, origin = "server") {
-    return {type: "port", node: node, origin: origin, segments: segments};
+  // The fields the external term format writes for a port (V4_PORT_EXT): the node name and
+  // segments [id, creation]. A port of the browser's own has node NodeTable.CLIENT_NODE.
+  static port(node, segments) {
+    return {type: "port", node: node, segments: segments};
   }
 
   static range(first, last, step) {
@@ -1161,30 +1194,31 @@ export default class Type {
     ]);
   }
 
+  // A tuple is the array of its elements itself, not a copy.
   static tuple(data = []) {
-    return {type: "tuple", data: data};
+    return data;
   }
 
   // Returns the element at a 0-based index, unlike element/2. Out of range is the caller's bug.
   static tupleGet(tuple, index) {
-    return tuple.data[index];
+    return tuple[index];
   }
 
   // Sets the element at a 0-based index by changing the tuple itself. Only for compiled
   // set_tuple_element, which the validator allows only on the fresh result of setelement/3.
   static tupleSetInPlace(tuple, index, value) {
-    tuple.data[index] = value;
+    tuple[index] = value;
   }
 
   // Returns the number of elements.
   static tupleSize(tuple) {
-    return tuple.data.length;
+    return tuple.length;
   }
 
   // Returns the elements as an array.
-  // The array may be the tuple's own storage, so callers must not mutate it.
+  // The array is the tuple itself, so callers must never mutate it.
   static tupleToArray(tuple) {
-    return tuple.data;
+    return tuple;
   }
 
   // Returns the term's type name, e.g. "atom" or "tuple", for switch statements that dispatch
@@ -1193,6 +1227,10 @@ export default class Type {
   static typeOf(value) {
     if (Type.isInteger(value)) {
       return "integer";
+    }
+
+    if (Array.isArray(value)) {
+      return "tuple";
     }
 
     const type = value?.type;
@@ -1246,8 +1284,8 @@ export default class Type {
   // An improper list's items end with its tail, so it is labelled apart from the proper list
   // holding the same items: [1, 2 | 3] and [1, 2, 3] are two keys.
   static #encodeEnumTypeMapKey(term) {
-    if (term.type === "tuple") {
-      const itemsStr = term.data
+    if (Type.isTuple(term)) {
+      const itemsStr = Type.tupleToArray(term)
         .map((item) => Type.encodeMapKey(item))
         .join(",");
 
@@ -1270,9 +1308,9 @@ export default class Type {
     return `float(${Object.is(term.value, -0) ? "-0" : term.value})`;
   }
 
-  // The node goes last, so whatever characters it holds can't shift the origin or the segments.
+  // The node goes last, so whatever characters it holds can't shift the segments.
   static #encodeIdentifierTypeMapKey(term) {
-    return `${term.type}(${term.origin},${term.segments.join(".")},${term.node})`;
+    return `${term.type}(${term.segments.join(".")},${term.node})`;
   }
 
   static #encodeIntegerTypeMapKey(term) {
@@ -1355,3 +1393,9 @@ export default class Type {
       : {type: "map", data: persistentMap};
   }
 }
+
+// Module-level constants rather than private static fields: the bundle targets es2021, where
+// esbuild turns a static private field into a WeakMap lookup on every read.
+const TRUE_ATOM = Type.atom("true");
+const FALSE_ATOM = Type.atom("false");
+const NIL_ATOM = Type.atom("nil");

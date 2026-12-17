@@ -841,6 +841,133 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
     end
   end
 
+  describe "part/2" do
+    test "returns the part at a position with a positive length" do
+      assert :binary.part("abcde", {1, 2}) == "bc"
+    end
+
+    test "returns the part before a position with a negative length" do
+      assert :binary.part("abcde", {5, -2}) == "de"
+    end
+
+    test "returns an empty binary for a zero length at the end" do
+      assert :binary.part("abcde", {5, 0}) == ""
+    end
+
+    test "raises ArgumentError when the part runs past the end" do
+      subject = wrap_term("abcde")
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   fn -> :binary.part(subject, {4, 2}) end
+    end
+
+    test "raises ArgumentError when the position is negative" do
+      subject = wrap_term("abcde")
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   fn -> :binary.part(subject, {-1, 2}) end
+    end
+
+    test "raises ArgumentError when a negative length runs past the start" do
+      subject = wrap_term("abcde")
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   fn -> :binary.part(subject, {0, -1}) end
+    end
+
+    test "raises ArgumentError when the length is a big integer" do
+      subject = wrap_term("abcde")
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   fn -> :binary.part(subject, {2, 1_152_921_504_606_846_976}) end
+    end
+
+    test "raises ArgumentError when the position and length is not a tuple" do
+      subject = wrap_term("abcde")
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a valid {Pos,Length} tuple"),
+                   fn -> :binary.part(subject, :x) end
+    end
+
+    test "raises ArgumentError when the position and length is a 3-tuple" do
+      subject = wrap_term("abcde")
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a valid {Pos,Length} tuple"),
+                   fn -> :binary.part(subject, {1, 2, 3}) end
+    end
+
+    test "raises ArgumentError when the length is not an integer" do
+      subject = wrap_term("abcde")
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a valid {Pos,Length} tuple"),
+                   fn -> :binary.part(subject, {1, :a}) end
+    end
+
+    test "raises ArgumentError when the position is past the end" do
+      subject = wrap_term("abcde")
+
+      assert_error ArgumentError, "argument error", fn ->
+        :binary.part(subject, {6, 0})
+      end
+    end
+
+    test "raises ArgumentError when the position is past the end with a negative length" do
+      subject = wrap_term("abcde")
+
+      assert_error ArgumentError, "argument error", fn ->
+        :binary.part(subject, {6, -1})
+      end
+    end
+
+    test "raises ArgumentError when the subject is a bitstring" do
+      subject = wrap_term(<<1::3>>)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "is a bitstring (expected a binary)"),
+                   fn -> :binary.part(subject, {0, 0}) end
+    end
+
+    test "raises ArgumentError when the subject is not a binary" do
+      subject = wrap_term(:a)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   fn -> :binary.part(subject, {0, 0}) end
+    end
+
+    test "raises ArgumentError when neither argument is valid" do
+      subject = wrap_term(:a)
+
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a binary"},
+                     {2, "not a valid {Pos,Length} tuple"}
+                   ]),
+                   fn -> :binary.part(subject, :x) end
+    end
+
+    test "error frame carries args and error_info" do
+      subject = wrap_term("abcde")
+
+      top_frame =
+        try do
+          :binary.part(subject, {4, 2})
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:binary, :part, ["abcde", {4, 2}], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
   describe "replace/3" do
     test "delegates to replace/4 with empty options list" do
       assert :binary.replace("hello world", "world", "universe") == "hello universe"

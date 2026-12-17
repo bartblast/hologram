@@ -30,12 +30,12 @@ export default class KeyOrder {
   // Returns -1, 0 or 1.
   static compare(term1, term2) {
     if (Type.isAtom(term1) && Type.isAtom(term2)) {
-      const name1 = Type.atomToString(term1);
-      const name2 = Type.atomToString(term2);
+      if (term1 === term2) return 0;
 
-      if (name1 === name2) return 0;
-
-      return AtomOrder.number(name1) < AtomOrder.number(name2) ? -1 : 1;
+      return AtomOrder.number(Type.atomToString(term1)) <
+        AtomOrder.number(Type.atomToString(term2))
+        ? -1
+        : 1;
     }
 
     return KeyOrder.compareNested(term1, term2);
@@ -56,6 +56,8 @@ export default class KeyOrder {
         return KeyOrder.#compareFuns(term1, term2);
 
       case "atom":
+        if (term1 === term2) return 0;
+
         return StringOrder.compare(
           Type.atomToString(term1),
           Type.atomToString(term2),
@@ -302,8 +304,7 @@ export default class KeyOrder {
   static #comparePidsOrPorts(term1, term2) {
     return (
       KeyOrder.#compareArraysFromLast(term1.segments, term2.segments) ||
-      StringOrder.compare(term1.node, term2.node) ||
-      StringOrder.compare(term1.origin, term2.origin)
+      StringOrder.compare(term1.node, term2.node)
     );
   }
 

@@ -308,7 +308,7 @@ const Erlang_Erl_Erts_Errors = {
           return errors;
         }
 
-        if (Type.integerToBigInt(pos) > BigInt(Bitstring.toBytes(bin).length)) {
+        if (Type.integerToBigInt(pos) > BigInt(Bitstring.byteCount(bin))) {
           return ["", "range"];
         }
 
@@ -395,6 +395,7 @@ const Erlang_Erl_Erts_Errors = {
         return elementFragments(args[0], args[1]);
       }
 
+      case "iolist_size":
       case "iolist_to_binary":
         return ["not_iodata"];
 
@@ -537,7 +538,7 @@ const Erlang_Erl_Erts_Errors = {
           return errors;
         }
 
-        return Type.integerToBigInt(pos) > BigInt(Bitstring.toBytes(bin).length)
+        return Type.integerToBigInt(pos) > BigInt(Bitstring.byteCount(bin))
           ? ["", "range"]
           : [];
       }

@@ -630,12 +630,10 @@ describe("Erlang_Math", () => {
       assert.deepStrictEqual(result, Type.float(0.0));
     });
 
-    it("integer above 2^64 rounds like the BEAM", () => {
-      const result = testedFun(
-        Type.integer((2n ** 53n + 1n) * 2n ** 64n + 2n ** 63n),
-      );
+    it("converts an integer of 2^64 or more the way the BEAM does", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
 
-      assert.deepStrictEqual(result, Type.float(1.661534994731145e35));
+      assert.deepStrictEqual(testedFun(n), Type.float(1.3292279957849162e36));
     });
 
     it("raises ArithmeticError if the integer is too big for a float", () => {
@@ -1299,12 +1297,10 @@ describe("Erlang_Math", () => {
       assert.deepStrictEqual(result, Type.float(0.0));
     });
 
-    it("integer above 2^64 rounds like the BEAM", () => {
-      const result = testedFun(
-        Type.integer((2n ** 53n + 1n) * 2n ** 64n + 2n ** 63n),
-      );
+    it("converts an integer of 2^64 or more the way the BEAM does", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
 
-      assert.deepStrictEqual(result, Type.float(1.661534994731145e35));
+      assert.deepStrictEqual(testedFun(n), Type.float(1.3292279957849162e36));
     });
 
     it("raises ArithmeticError if the integer is too big for a float", () => {
@@ -1518,6 +1514,17 @@ describe("Erlang_Math", () => {
 
       const result = log(number);
       const expected = Type.float(36.7368005696771);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("converts an integer of 2^64 or more the way the BEAM does", () => {
+      // Rounding at each 64-bit digit, as Erlang/OTP did before 29.1,
+      // gives the neighbouring float, 1.622592768292146e32.
+      const number = Type.integer(162259276829214606385075164545025n);
+
+      const result = log(number);
+      const expected = log(Type.float(1.6225927682921462e32));
 
       assert.deepStrictEqual(result, expected);
     });
@@ -1883,6 +1890,15 @@ describe("Erlang_Math", () => {
       const result = testedFun(Type.float(1.0e-300), Type.integer(300));
 
       assert.deepStrictEqual(result, Type.float(0.0));
+    });
+
+    it("converts an integer base of 2^64 or more the way the BEAM does", () => {
+      const n = Type.integer((1n << 120n) + (1n << 67n) + 1n);
+
+      assert.deepStrictEqual(
+        testedFun(n, Type.integer(1)),
+        Type.float(1.3292279957849162e36),
+      );
     });
 
     it("raises ArgumentError if the first argument is not a number", () => {

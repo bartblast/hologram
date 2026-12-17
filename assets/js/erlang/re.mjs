@@ -3,7 +3,6 @@
 import Bitstring from "../bitstring.mjs";
 import Erlang from "./erlang.mjs";
 import ERTS from "../erts.mjs";
-import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -197,7 +196,7 @@ const Erlang_Re = {
     // bytes ("re-PCRE2" and "S2RP") and the header size.
     if (
       !hasMagicPrefix(header, "re-PCRE2") ||
-      Bitstring.toBytes(header).length < 14 ||
+      Bitstring.byteCount(header) < 14 ||
       !hasMagicPrefix(code, "S2RP")
     ) {
       raiseNotExported();
@@ -347,10 +346,6 @@ const Erlang_Re = {
       notempty_atstart: "notemptyAtStart",
     };
 
-    // Run-only option atoms not yet supported.
-    // TODO: implement the report_errors run option.
-    const RUN_ONLY_ATOMS = new Set(["report_errors"]);
-
     const buildPatternEntry = (compiled) => ({
       anchored: acc.anchored,
       compiled: compiled,
@@ -462,7 +457,6 @@ const Erlang_Re = {
       let captureOption = null;
       let compileOnlyOptionUsed = false;
       let isGlobal = false;
-      let notImplementedOption = null;
 
       const limitOptions = {
         matchLimit: undefined,
@@ -472,6 +466,7 @@ const Erlang_Re = {
       let dualOptionUsed = false;
       let offsetOption = null;
       let optionsValid = Type.isProperList(options);
+      let reportErrors = false;
 
       if (optionsValid) {
         for (const option of Type.listItems(options)) {
@@ -548,10 +543,8 @@ const Erlang_Re = {
             continue;
           }
 
-          const isRunOnly = atomName !== null && RUN_ONLY_ATOMS.has(atomName);
-
-          if (isRunOnly) {
-            notImplementedOption ??= option;
+          if (atomName === "report_errors") {
+            reportErrors = true;
             continue;
           }
 
@@ -580,9 +573,9 @@ const Erlang_Re = {
         dualOptionUsed,
         isGlobal,
         limitOptions,
-        notImplementedOption,
         offsetOption,
         optionsValid,
+        reportErrors,
         runFlags,
       };
     };
@@ -609,12 +602,6 @@ const Erlang_Re = {
         "run",
         [subject, pattern, options],
         Type.isBitstring(term) ? "erl_stdlib_errors" : null,
-      );
-    };
-
-    const raiseNotImplemented = (option) => {
-      throw new HologramInterpreterError(
-        `the ${Interpreter.inspect(option)} option is not yet implemented in Hologram`,
       );
     };
 
@@ -838,9 +825,9 @@ const Erlang_Re = {
       dualOptionUsed,
       isGlobal,
       limitOptions,
-      notImplementedOption,
       offsetOption,
       optionsValid,
+      reportErrors,
       runFlags,
     } = parseRunOptions();
 
@@ -976,12 +963,6 @@ const Erlang_Re = {
     // raises even when the subject wouldn't match
     const {captureKind, captureTargets, captureType} = parseCaptureSpec();
 
-    // --- Options not yet supported ---
-
-    if (notImplementedOption !== null) {
-      raiseNotImplemented(notImplementedOption);
-    }
-
     // --- Subject resolution ---
 
     if (subjectText === null) {
@@ -1017,26 +998,21 @@ const Erlang_Re = {
       noteol: runFlags.noteol,
       notempty: runFlags.notempty,
       notemptyAtStart: runFlags.notemptyAtStart,
+      reportErrors: reportErrors,
       startPosition: startPosition,
     };
 
-    let matchResults;
+    const outcome = isGlobal
+      ? ERTS.regex.matchGlobal(entry.compiled, subjectText, engineRunOpts)
+      : ERTS.regex.match(entry.compiled, subjectText, engineRunOpts);
 
-    if (isGlobal) {
-      matchResults = ERTS.regex.matchGlobal(
-        entry.compiled,
-        subjectText,
-        engineRunOpts,
-      );
-    } else {
-      const matchResult = ERTS.regex.match(
-        entry.compiled,
-        subjectText,
-        engineRunOpts,
-      );
+    if (outcome === null) return Type.atom("nomatch");
 
-      matchResults = matchResult === null ? [] : [matchResult];
+    if (outcome.limitError !== undefined) {
+      return Type.tuple([Type.atom("error"), Type.atom(outcome.limitError)]);
     }
+
+    const matchResults = isGlobal ? outcome : [outcome];
 
     if (matchResults.length === 0) return Type.atom("nomatch");
 

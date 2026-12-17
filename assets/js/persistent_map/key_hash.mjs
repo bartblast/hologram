@@ -182,7 +182,6 @@ export default class KeyHash {
 
   static #feedPidOrPort(state, term) {
     state = KeyHash.#feedString(state, term.node);
-    state = KeyHash.#feedString(state, term.origin);
 
     return KeyHash.#feedWords(state, term.segments);
   }
