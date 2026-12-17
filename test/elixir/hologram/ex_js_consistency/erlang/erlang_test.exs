@@ -5328,6 +5328,45 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "float_to_binary/1" do
+    test "formats a float with 20 decimal digits in scientific notation" do
+      assert :erlang.float_to_binary(0.1) == "1.00000000000000005551e-01"
+    end
+
+    test "negative zero" do
+      assert :erlang.float_to_binary(-0.0) == "-0.00000000000000000000e+00"
+    end
+
+    test "rounds a tie down to an even digit" do
+      assert :erlang.float_to_binary(30_362_806_462_743.55) == "3.03628064627435507812e+13"
+    end
+
+    test "raises ArgumentError if the argument is not a float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a float"),
+                   {:erlang, :float_to_binary, [:abc]}
+    end
+
+    test "raises ArgumentError if the argument is an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a float"),
+                   {:erlang, :float_to_binary, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.float_to_binary(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :float_to_binary, [1], @erts_info}
+    end
+  end
+
   describe "float_to_binary/2" do
     @input_above_10 1000 / 3
     @input_between_1_and_10 10 / 3
@@ -5374,6 +5413,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "default format, input is negative" do
       assert :erlang.float_to_binary(-@input_between_1_and_10, []) ==
                "-3.33333333333333348136e+00"
+    end
+
+    test "default format, tie rounds down to an even digit" do
+      assert :erlang.float_to_binary(30_362_806_462_743.55, []) == "3.03628064627435507812e+13"
+    end
+
+    test "default format, smallest subnormal" do
+      assert :erlang.float_to_binary(5.0e-324, []) == "4.94065645841246544177e-324"
+    end
+
+    test "default format, largest float" do
+      assert :erlang.float_to_binary(1.797_693_134_862_315_7e308, []) ==
+               "1.79769313486231570815e+308"
     end
 
     test ":decimals option, input > 10, padding not needed" do
@@ -5507,6 +5559,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.float_to_binary(@input_below_1, [{:scientific, 0}]) == "3e-02"
     end
 
+    test ":scientific option, zero option value, tie rounds down to an even digit" do
+      assert :erlang.float_to_binary(2.5, [{:scientific, 0}]) == "2e+00"
+    end
+
+    test ":scientific option, zero option value, tie rounds up to an even digit" do
+      assert :erlang.float_to_binary(3.5, [{:scientific, 0}]) == "4e+00"
+    end
+
+    test ":scientific option, zero option value, negative tie rounds to an even digit" do
+      assert :erlang.float_to_binary(-2.5, [{:scientific, 0}]) == "-2e+00"
+    end
+
+    test ":scientific option, zero option value, just past a tie rounds up" do
+      assert :erlang.float_to_binary(2.5000000000000004, [{:scientific, 0}]) == "3e+00"
+    end
+
+    test ":scientific option, zero option value, rounding carries into the exponent" do
+      assert :erlang.float_to_binary(9.5, [{:scientific, 0}]) == "1e+01"
+    end
+
     test ":scientific option, negative option value, input > 10, padding not needed" do
       assert :erlang.float_to_binary(@input_above_10, [{:scientific, -4}]) == "3.333333e+02"
     end
@@ -5547,6 +5619,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test ":scientific option, negative option value, input is negative" do
       assert :erlang.float_to_binary(-@input_between_1_and_10, [{:scientific, -4}]) ==
                "-3.333333e+00"
+    end
+
+    test ":scientific option, more than 100 significant digits" do
+      assert :erlang.float_to_binary(2.4283683267886632e-83, [{:scientific, 150}]) ==
+               "2.428368326788663229335374289454063761414819802032413975683925332683929903795137260396954392157193413614040424618835156753033609696922883435212273613175e-83"
     end
 
     test ":scientific option, accepts option value 249 (the max allowed value)" do
@@ -5856,6 +5933,65 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert top_frame ==
                {:erlang, :float_to_binary, [1.0, [:bad]],
                 [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "float_to_list/1" do
+    test "number with a short decimal representation" do
+      assert :erlang.float_to_list(1.5) == ~c"1.50000000000000000000e+00"
+    end
+
+    test "number without an exact binary representation" do
+      assert :erlang.float_to_list(0.1) == ~c"1.00000000000000005551e-01"
+    end
+
+    test "number above 1 without an exact binary representation" do
+      assert :erlang.float_to_list(3.14) == ~c"3.14000000000000012434e+00"
+    end
+
+    test "large number" do
+      assert :erlang.float_to_list(1.0e22) == ~c"1.00000000000000000000e+22"
+    end
+
+    test "zero" do
+      assert :erlang.float_to_list(0.0) == ~c"0.00000000000000000000e+00"
+    end
+
+    test "negative zero" do
+      assert :erlang.float_to_list(-0.0) == ~c"-0.00000000000000000000e+00"
+    end
+
+    test "negative number" do
+      assert :erlang.float_to_list(-123.456) == ~c"-1.23456000000000003070e+02"
+    end
+
+    test "rounds a tie down to an even digit" do
+      assert :erlang.float_to_list(30_362_806_462_743.55) == ~c"3.03628064627435507812e+13"
+    end
+
+    test "raises ArgumentError if the argument is not a float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a float"),
+                   {:erlang, :float_to_list, [:abc]}
+    end
+
+    test "raises ArgumentError if the argument is an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a float"),
+                   {:erlang, :float_to_list, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.float_to_list(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :float_to_list, [1], @erts_info}
     end
   end
 

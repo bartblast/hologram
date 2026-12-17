@@ -8690,6 +8690,61 @@ describe("Erlang", () => {
     });
   });
 
+  describe("float_to_binary/1", () => {
+    const float_to_binary = Erlang["float_to_binary/1"];
+
+    it("formats a float with 20 decimal digits in scientific notation", () => {
+      const result = float_to_binary(Type.float(0.1));
+      const expected = Type.bitstring("1.00000000000000005551e-01");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("negative zero", () => {
+      const result = float_to_binary(Type.float(-0.0));
+      const expected = Type.bitstring("-0.00000000000000000000e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("rounds a tie down to an even digit", () => {
+      const result = float_to_binary(Type.float(30362806462743.55));
+      const expected = Type.bitstring("3.03628064627435507812e+13");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("raises ArgumentError if the argument is not a float", () => {
+      assertBoxedError(
+        () => float_to_binary(atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a float"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is an integer", () => {
+      assertBoxedError(
+        () => float_to_binary(integer1),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a float"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        float_to_binary(integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("float_to_binary", Type.list([integer1])),
+      ]);
+    });
+  });
+
   describe("float_to_binary/2", () => {
     const float_to_binary = Erlang["float_to_binary/2"];
 
@@ -8777,6 +8832,30 @@ describe("Erlang", () => {
         const input = Type.float(-Type.floatToNumber(inputBetween1And10));
         const result = float_to_binary(input, opts);
         const expected = Type.bitstring("-3.33333333333333348136e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("tie rounds down to an even digit", () => {
+        const result = float_to_binary(Type.float(30362806462743.55), opts);
+        const expected = Type.bitstring("3.03628064627435507812e+13");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("smallest subnormal", () => {
+        const result = float_to_binary(Type.float(Number.MIN_VALUE), opts);
+        const expected = Type.bitstring("4.94065645841246544177e-324");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("largest float", () => {
+        const result = float_to_binary(
+          Type.float(1.7976931348623157e308),
+          opts,
+        );
+        const expected = Type.bitstring("1.79769313486231570815e+308");
 
         assert.deepStrictEqual(result, expected);
       });
@@ -9026,6 +9105,44 @@ describe("Erlang", () => {
         assert.deepStrictEqual(result, expected);
       });
 
+      it("zero option value, tie rounds down to an even digit", () => {
+        const result = float_to_binary(Type.float(2.5), optsZero);
+        const expected = Type.bitstring("2e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("zero option value, tie rounds up to an even digit", () => {
+        const result = float_to_binary(Type.float(3.5), optsZero);
+        const expected = Type.bitstring("4e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("zero option value, negative tie rounds to an even digit", () => {
+        const result = float_to_binary(Type.float(-2.5), optsZero);
+        const expected = Type.bitstring("-2e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("zero option value, just past a tie rounds up", () => {
+        const result = float_to_binary(
+          Type.float(2.5000000000000004),
+          optsZero,
+        );
+        const expected = Type.bitstring("3e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("zero option value, rounding carries into the exponent", () => {
+        const result = float_to_binary(Type.float(9.5), optsZero);
+        const expected = Type.bitstring("1e+01");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
       it("negative option value, input > 10, padding not needed", () => {
         const result = float_to_binary(inputAbove10, optsNegative);
         const expected = Type.bitstring("3.333333e+02");
@@ -9093,6 +9210,23 @@ describe("Erlang", () => {
         const input = Type.float(-Type.floatToNumber(inputBetween1And10));
         const result = float_to_binary(input, optsNegative);
         const expected = Type.bitstring("-3.333333e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("more than 100 significant digits", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("scientific"), Type.integer(150)]),
+        ]);
+
+        const result = float_to_binary(
+          Type.float(2.4283683267886632e-83),
+          opts,
+        );
+
+        const expected = Type.bitstring(
+          "2.428368326788663229335374289454063761414819802032413975683925332683929903795137260396954392157193413614040424618835156753033609696922883435212273613175e-83",
+        );
 
         assert.deepStrictEqual(result, expected);
       });
@@ -9685,6 +9819,96 @@ describe("Erlang", () => {
           "float_to_binary",
           Type.list([Type.float(1.0), Type.list([Type.atom("bad")])]),
         ),
+      ]);
+    });
+  });
+
+  describe("float_to_list/1", () => {
+    const float_to_list = Erlang["float_to_list/1"];
+
+    it("number with a short decimal representation", () => {
+      const result = float_to_list(Type.float(1.5));
+      const expected = Type.charlist("1.50000000000000000000e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("number without an exact binary representation", () => {
+      const result = float_to_list(Type.float(0.1));
+      const expected = Type.charlist("1.00000000000000005551e-01");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("number above 1 without an exact binary representation", () => {
+      const result = float_to_list(Type.float(3.14));
+      const expected = Type.charlist("3.14000000000000012434e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("large number", () => {
+      const result = float_to_list(Type.float(1.0e22));
+      const expected = Type.charlist("1.00000000000000000000e+22");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("zero", () => {
+      const result = float_to_list(Type.float(0.0));
+      const expected = Type.charlist("0.00000000000000000000e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("negative zero", () => {
+      const result = float_to_list(Type.float(-0.0));
+      const expected = Type.charlist("-0.00000000000000000000e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("negative number", () => {
+      const result = float_to_list(Type.float(-123.456));
+      const expected = Type.charlist("-1.23456000000000003070e+02");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("rounds a tie down to an even digit", () => {
+      const result = float_to_list(Type.float(30362806462743.55));
+      const expected = Type.charlist("3.03628064627435507812e+13");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("raises ArgumentError if the argument is not a float", () => {
+      assertBoxedError(
+        () => float_to_list(atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a float"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is an integer", () => {
+      assertBoxedError(
+        () => float_to_list(integer1),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a float"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        float_to_list(integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("float_to_list", Type.list([integer1])),
       ]);
     });
   });
