@@ -1259,7 +1259,7 @@ const Erlang = {
 
     const argsArray = Type.listToArray(args);
 
-    if (argsArray.length !== fun.arity) {
+    if (!Interpreter.canCallFun(fun, argsArray)) {
       ERTS.callStack.revealApplyCaller();
       ERTS.callStack.hideErlangFrame("apply");
       Interpreter.raiseFunCallError(fun, argsArray);
@@ -1287,7 +1287,7 @@ const Erlang = {
 
     const argsArray = Type.listToArray(args);
 
-    if (argsArray.length !== fun.arity) {
+    if (!Interpreter.canCallFun(fun, argsArray)) {
       ERTS.callStack.revealApplyCaller();
       ERTS.callStack.hideErlangFrame("apply");
       Interpreter.raiseFunCallError(fun, argsArray);
