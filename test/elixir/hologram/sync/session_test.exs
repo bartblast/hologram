@@ -2956,7 +2956,7 @@ defmodule Hologram.Sync.SessionTest do
       read_fill = fn _entity_type, _actor_user_id, _replica_id, _synced_types -> {[], nil} end
 
       session = start_session!(client: client, read_fill: read_fill)
-      ref = Process.monitor(session)
+      ref = monitor_delivered(session)
 
       send(client, :go)
 
@@ -4158,7 +4158,7 @@ defmodule Hologram.Sync.SessionTest do
         end)
 
       session = start_session!(client: client)
-      ref = Process.monitor(session)
+      ref = monitor_delivered(session)
       wait_until(fn -> Sessions.list() == [{session, nil, nil}] end)
 
       send(client, :stop)
@@ -7265,6 +7265,7 @@ defmodule Hologram.Sync.SessionTest do
       stop_supervised!(Gate)
       start_supervised!({Gate, limit: 1})
       Gate.ask()
+      assert_receive {:gate, :open}
 
       # The module doesn't exist, as after a live reload that took the entity type away.
       rename = %{from: RelatedItem, line: 4, op: :rename_entity_type, to: MyApp.Gone}
@@ -7279,7 +7280,7 @@ defmodule Hologram.Sync.SessionTest do
       end
 
       session = start_reading_session!([], lens: lens, read_gap: read_gap)
-      ref = Process.monitor(session)
+      ref = monitor_delivered(session)
       Gate.leave()
 
       assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :model_held}}, 1_000
