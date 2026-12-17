@@ -31,6 +31,7 @@ All other functions should delegate to these rather than calling JS APIs directl
 |----------|----------------|
 | `:erlang.convert_time_unit/3` | Pure math conversion between time units |
 | `:erlang.universaltime_to_posixtime/1` | Pure calendar math (ERTS `gregday`), validates the datetime with `:erlang._parse_datetime/2` |
+| `:erlang.posixtime_to_universaltime/1` | Pure calendar math (ERTS `seconds_to_univ`), takes a signed 64-bit integer |
 
 Supported units: `second`, `millisecond`, `microsecond`, `nanosecond`, `native`
 
@@ -70,6 +71,7 @@ Layer 1 (Base functions):
 Layer 2 (Utility):
     :erlang.convert_time_unit/3  (no dependencies, pure math)
     :erlang._parse_datetime/2  ──►  :erlang.universaltime_to_posixtime/1  (pure math)
+    :erlang.posixtime_to_universaltime/1  (no dependencies, pure math)
 
 Layer 3 (Derived):
     :os.system_time/0  ──────►  :erlang.system_time/0
@@ -95,6 +97,7 @@ If you're implementing multiple functions, this order respects dependencies:
 6. All `/1` variants
 7. `:erlang.localtime/0`
 8. `:erlang.universaltime_to_posixtime/1`
+9. `:erlang.posixtime_to_universaltime/1`
 
 ## Why This Strategy?
 

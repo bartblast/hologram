@@ -535,6 +535,9 @@ const Erlang_Erl_Erts_Errors = {
       case "pid_to_list":
         return ["not_pid"];
 
+      case "posixtime_to_universaltime":
+        return ["not_integer"];
+
       case "ref_to_list":
         return ["not_ref"];
 

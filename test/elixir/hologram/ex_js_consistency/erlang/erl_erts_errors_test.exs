@@ -732,6 +732,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
     end
 
+    test "erlang posixtime_to_universaltime: not an integer" do
+      stacktrace = [{:erlang, :posixtime_to_universaltime, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an integer"}
+    end
+
     test "erlang ref_to_list: not a reference" do
       stacktrace = [{:erlang, :ref_to_list, [:a], @error_info}]
 

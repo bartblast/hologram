@@ -8283,6 +8283,91 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "posixtime_to_universaltime/1" do
+    test "epoch" do
+      assert :erlang.posixtime_to_universaltime(0) == {{1970, 1, 1}, {0, 0, 0}}
+    end
+
+    test "time after the epoch" do
+      assert :erlang.posixtime_to_universaltime(1_700_000_000) == {{2023, 11, 14}, {22, 13, 20}}
+    end
+
+    test "time before the epoch" do
+      assert :erlang.posixtime_to_universaltime(-1) == {{1969, 12, 31}, {23, 59, 59}}
+    end
+
+    test "start of year 0" do
+      assert :erlang.posixtime_to_universaltime(-62_167_219_200) == {{-1, 12, 31}, {0, 0, 0}}
+    end
+
+    test "highest time" do
+      assert :erlang.posixtime_to_universaltime(9_223_372_036_854_775_807) ==
+               {{292_277_026_596, 12, 4}, {15, 30, 7}}
+    end
+
+    test "lowest time" do
+      assert :erlang.posixtime_to_universaltime(-9_223_372_036_854_775_808) ==
+               {{-292_277_022_657, 1, 26}, {8, 29, 52}}
+    end
+
+    test "leap day" do
+      assert :erlang.posixtime_to_universaltime(1_709_164_800) == {{2024, 2, 29}, {0, 0, 0}}
+    end
+
+    test "round trips with universaltime_to_posixtime/1" do
+      for time <- [
+            0,
+            1_700_000_000,
+            -1,
+            -86_401,
+            951_782_400,
+            -11_676_096_000,
+            67_767_976_201_996_799
+          ] do
+        datetime = :erlang.posixtime_to_universaltime(time)
+
+        assert :erlang.universaltime_to_posixtime(datetime) == time
+      end
+    end
+
+    test "raises ArgumentError if the argument is above the 64-bit range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:erlang, :posixtime_to_universaltime, [9_223_372_036_854_775_808]}
+    end
+
+    test "raises ArgumentError if the argument is below the 64-bit range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:erlang, :posixtime_to_universaltime, [-9_223_372_036_854_775_809]}
+    end
+
+    test "raises ArgumentError if the argument is a float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:erlang, :posixtime_to_universaltime, [1.0]}
+    end
+
+    test "raises ArgumentError if the argument is an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:erlang, :posixtime_to_universaltime, [:a]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.posixtime_to_universaltime(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :posixtime_to_universaltime, [:a], @erts_info}
+    end
+  end
+
   describe "raise/3" do
     test "raises with the given kind and reason" do
       reason = :my_reason

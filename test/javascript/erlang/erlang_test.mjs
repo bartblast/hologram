@@ -14058,6 +14058,139 @@ describe("Erlang", () => {
     });
   });
 
+  describe("posixtime_to_universaltime/1", () => {
+    const posixtime_to_universaltime = Erlang["posixtime_to_universaltime/1"];
+    const universaltime_to_posixtime = Erlang["universaltime_to_posixtime/1"];
+
+    const datetime = (year, month, day, hour, minute, second) =>
+      Type.tuple([
+        Type.tuple([
+          Type.integer(year),
+          Type.integer(month),
+          Type.integer(day),
+        ]),
+        Type.tuple([
+          Type.integer(hour),
+          Type.integer(minute),
+          Type.integer(second),
+        ]),
+      ]);
+
+    it("epoch", () => {
+      assert.deepStrictEqual(
+        posixtime_to_universaltime(Type.integer(0)),
+        datetime(1970, 1, 1, 0, 0, 0),
+      );
+    });
+
+    it("time after the epoch", () => {
+      assert.deepStrictEqual(
+        posixtime_to_universaltime(Type.integer(1700000000)),
+        datetime(2023, 11, 14, 22, 13, 20),
+      );
+    });
+
+    it("time before the epoch", () => {
+      assert.deepStrictEqual(
+        posixtime_to_universaltime(Type.integer(-1)),
+        datetime(1969, 12, 31, 23, 59, 59),
+      );
+    });
+
+    it("start of year 0", () => {
+      assert.deepStrictEqual(
+        posixtime_to_universaltime(Type.integer(-62167219200)),
+        datetime(-1, 12, 31, 0, 0, 0),
+      );
+    });
+
+    it("highest time", () => {
+      assert.deepStrictEqual(
+        posixtime_to_universaltime(Type.integer(9223372036854775807n)),
+        datetime(292277026596, 12, 4, 15, 30, 7),
+      );
+    });
+
+    it("lowest time", () => {
+      assert.deepStrictEqual(
+        posixtime_to_universaltime(Type.integer(-9223372036854775808n)),
+        datetime(-292277022657, 1, 26, 8, 29, 52),
+      );
+    });
+
+    it("leap day", () => {
+      assert.deepStrictEqual(
+        posixtime_to_universaltime(Type.integer(1709164800)),
+        datetime(2024, 2, 29, 0, 0, 0),
+      );
+    });
+
+    it("round trips with universaltime_to_posixtime/1", () => {
+      [
+        0,
+        1700000000,
+        -1,
+        -86401,
+        951782400,
+        -11676096000,
+        67767976201996799n,
+      ].forEach((time) => {
+        const posixtime = Type.integer(time);
+
+        assert.deepStrictEqual(
+          universaltime_to_posixtime(posixtime_to_universaltime(posixtime)),
+          posixtime,
+        );
+      });
+    });
+
+    it("raises ArgumentError if the argument is above the 64-bit range", () => {
+      assertBoxedError(
+        () => posixtime_to_universaltime(Type.integer(9223372036854775808n)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is below the 64-bit range", () => {
+      assertBoxedError(
+        () => posixtime_to_universaltime(Type.integer(-9223372036854775809n)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is a float", () => {
+      assertBoxedError(
+        () => posixtime_to_universaltime(float1),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is an atom", () => {
+      assertBoxedError(
+        () => posixtime_to_universaltime(atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        Erlang["posixtime_to_universaltime/1"](atomA);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("posixtime_to_universaltime", Type.list([atomA])),
+      ]);
+    });
+  });
+
   describe("raise/3", () => {
     const raise = Erlang["raise/3"];
 

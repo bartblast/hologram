@@ -3539,6 +3539,70 @@ const Erlang = {
   // End pid_to_list/1
   // Deps: []
 
+  // Start posixtime_to_universaltime/1
+  "posixtime_to_universaltime/1": (posixtime) => {
+    if (!Type.isInteger(posixtime)) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "posixtime_to_universaltime",
+        [posixtime],
+      );
+    }
+
+    const time = Type.integerToBigInt(posixtime);
+
+    // ERTS takes the argument as a signed 64-bit integer.
+    if (time < -(2n ** 63n) || time > 2n ** 63n - 1n) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "posixtime_to_universaltime",
+        [posixtime],
+      );
+    }
+
+    // ERTS seconds_to_univ/2. BigInt division truncates toward zero like
+    // C integer division, so the steps match ERTS for negative values too.
+    let days = time / 86400n;
+    let secs = time % 86400n;
+
+    if (secs < 0n) {
+      days -= 1n;
+      secs += 86400n;
+    }
+
+    days += 719468n;
+
+    let y = (10000n * days + 14780n) / 3652425n;
+    let tmp = days - (365n * y + y / 4n - y / 100n + y / 400n);
+
+    if (tmp < 0n) {
+      y -= 1n;
+      tmp = days - (365n * y + y / 4n - y / 100n + y / 400n);
+    }
+
+    const mi = (100n * tmp + 52n) / 3060n;
+    const month = ((mi + 2n) % 12n) + 1n;
+    const year = y + (mi + 2n) / 12n;
+    const day = tmp - (mi * 306n + 5n) / 10n + 1n;
+
+    const hour = secs / 3600n;
+    const minute = (secs % 3600n) / 60n;
+    const second = secs % 60n;
+
+    return Type.tuple([
+      Type.tuple([Type.integer(year), Type.integer(month), Type.integer(day)]),
+      Type.tuple([
+        Type.integer(hour),
+        Type.integer(minute),
+        Type.integer(second),
+      ]),
+    ]);
+  },
+  // End posixtime_to_universaltime/1
+  // Deps: []
+
   // Start raise/3
   "raise/3": (kind, reason, stacktrace) => {
     if (

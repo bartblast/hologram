@@ -1684,6 +1684,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang posixtime_to_universaltime: not an integer", () => {
+      const stacktrace = erlangStacktrace(
+        "posixtime_to_universaltime",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an integer")]]),
+      );
+    });
+
     it("erlang ref_to_list: not a reference", () => {
       const stacktrace = erlangStacktrace(
         "ref_to_list",
