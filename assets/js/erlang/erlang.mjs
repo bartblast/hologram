@@ -2767,6 +2767,76 @@ const Erlang = {
   // End is_port/1
   // Deps: []
 
+  // Start is_record/1
+  "is_record/1": (term) => {
+    return Type.boolean(Type.isNativeRecord(term));
+  },
+  // End is_record/1
+  // Deps: []
+
+  // Start is_record/2
+  "is_record/2": (term, tag) => {
+    if (!Type.isAtom(tag)) {
+      Interpreter.raiseBifError("badarg", "erlang", "is_record", [term, tag]);
+    }
+
+    if (Type.isTuple(term)) {
+      return Type.boolean(
+        Type.tupleSize(term) >= 1 &&
+          Interpreter.isStrictlyEqual(Type.tupleGet(term, 0), tag),
+      );
+    }
+
+    return Type.boolean(
+      Type.isNativeRecord(term) &&
+        Type.atomToString(Type.nativeRecordName(term)) ===
+          Type.atomToString(tag),
+    );
+  },
+  // End is_record/2
+  // Deps: []
+
+  // Start is_record/3
+  "is_record/3": (term, moduleOrTag, nameOrSize) => {
+    // The BEAM takes only a small integer (60-bit on 64-bit hosts) as the size.
+    const size = Type.isInteger(nameOrSize)
+      ? Type.integerToBigInt(nameOrSize)
+      : null;
+
+    const isSmallInteger =
+      size !== null && size >= -(2n ** 59n) && size <= 2n ** 59n - 1n;
+
+    if (
+      !Type.isAtom(moduleOrTag) ||
+      (!Type.isAtom(nameOrSize) && !isSmallInteger)
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "is_record", [
+        term,
+        moduleOrTag,
+        nameOrSize,
+      ]);
+    }
+
+    if (Type.isAtom(nameOrSize)) {
+      return Type.boolean(
+        Interpreter.isNativeRecordOf(
+          term,
+          Type.atomToString(moduleOrTag),
+          Type.atomToString(nameOrSize),
+        ),
+      );
+    }
+
+    return Type.boolean(
+      Type.isTuple(term) &&
+        Type.tupleSize(term) >= 1 &&
+        BigInt(Type.tupleSize(term)) === size &&
+        Interpreter.isStrictlyEqual(Type.tupleGet(term, 0), moduleOrTag),
+    );
+  },
+  // End is_record/3
+  // Deps: []
+
   // Start is_reference/1
   "is_reference/1": (term) => {
     return Type.boolean(Type.isReference(term));
