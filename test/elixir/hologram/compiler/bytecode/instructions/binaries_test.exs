@@ -3,6 +3,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
   import Bitwise
   import Hologram.Test.BytecodeRunner
 
+  alias Hologram.Commons.SystemUtils
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Instructions.Binaries
@@ -11,6 +12,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
   alias Hologram.Compiler.Bytecode.Instructions.Moves
 
   @families [Moves, Calls, Collections, Binaries]
+
+  # The full Erlang/OTP version, like [29, 2], which System.otp_release/0 doesn't give.
+  @otp_version [:code.root_dir(), "releases", System.otp_release(), "OTP_VERSION"]
+               |> Path.join()
+               |> File.read!()
+               |> String.trim()
+               |> String.split(".")
+               |> Enum.map(&String.to_integer/1)
 
   defp beam_file(module, functions) do
     %BeamFile{
@@ -44,6 +53,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
   defp assert_keys(binary, keys) do
     used = instruction_keys(binary)
     assert Enum.all?(keys, &(&1 in used)), "#{inspect(keys)} not all in #{inspect(used)}"
+  end
+
+  defp reverse_bytes(binary) do
+    binary
+    |> :binary.bin_to_list()
+    |> Enum.reverse()
+    |> :binary.list_to_bin()
   end
 
   defp assert_segment_types(binary, types) do
@@ -372,6 +388,284 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
                    fn -> compile([instruction], 2) end
     end
 
+    test "bs_get_integer2 with a register size and a local fail label" do
+      body = [
+        {:test, :bs_get_integer2, {:f, 3}, 2,
+         [{:tr, {:x, 1}, :any}, {:x, 0}, 1, {:field_flags, []}], {:x, 2}}
+      ]
+
+      assert compile(body, 2) =~
+               "\n{const n = Bitstring.matchSize(x1, x0, 1); " <>
+                 "const v = n < 0 ? null : Bitstring.matchIntegerChecked(x1, n, false, false); " <>
+                 "if (v === null) {label = 3; continue body;} x2 = v;}\n"
+    end
+
+    test "bs_get_integer2 with a literal size and signed, little and native flags" do
+      js =
+        compile(
+          [
+            {:test, :bs_get_integer2, {:f, 3}, 2,
+             [{:x, 1}, {:integer, 16}, 1, {:field_flags, [:little, :signed]}], {:x, 2}},
+            {:test, :bs_get_integer2, {:f, 3}, 2,
+             [{:x, 1}, {:x, 0}, 8, {:field_flags, [:native]}], {:x, 2}}
+          ],
+          2
+        )
+
+      assert js =~ "\nconst c0 = Type.integer(16n);\n"
+
+      assert js =~
+               "\n{const n = Bitstring.matchSize(x1, c0, 1); " <>
+                 "const v = n < 0 ? null : Bitstring.matchIntegerChecked(x1, n, true, true); " <>
+                 "if (v === null) {label = 3; continue body;} x2 = v;}\n" <>
+                 "{const n = Bitstring.matchSize(x1, x0, 8); " <>
+                 "const v = n < 0 ? null : Bitstring.matchIntegerChecked(x1, n, false, true); " <>
+                 "if (v === null) {label = 3; continue body;} x2 = v;}\n"
+    end
+
+    test "bs_get_integer2 failing to the func_info label with Dst in the size register" do
+      body = [
+        {:test, :bs_get_integer2, {:f, 1}, 2, [{:x, 1}, {:x, 0}, 1, {:field_flags, []}], {:x, 0}}
+      ]
+
+      assert compile(body, 2) =~
+               "\n{const n = Bitstring.matchSize(x1, x0, 1); " <>
+                 "const v = n < 0 ? null : Bitstring.matchIntegerChecked(x1, n, false, false); " <>
+                 ~s/if (v === null) return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null); / <>
+                 "x0 = v;}\n"
+    end
+
+    test "bs_get_float2 with a register size and a literal size and the little flag" do
+      js =
+        compile(
+          [
+            {:test, :bs_get_float2, {:f, 3}, 2,
+             [{:tr, {:x, 1}, :any}, {:x, 0}, 1, {:field_flags, []}], {:x, 2}},
+            {:test, :bs_get_float2, {:f, 3}, 2,
+             [{:x, 1}, {:integer, 64}, 1, {:field_flags, [:little]}], {:x, 2}}
+          ],
+          2
+        )
+
+      assert js =~ "\nconst c0 = Type.integer(64n);\n"
+
+      assert js =~
+               "\n{const n = Bitstring.matchSize(x1, x0, 1); " <>
+                 "const v = n < 0 ? null : Bitstring.matchFloat(x1, n, false); " <>
+                 "if (v === null) {label = 3; continue body;} x2 = v;}\n" <>
+                 "{const n = Bitstring.matchSize(x1, c0, 1); " <>
+                 "const v = n < 0 ? null : Bitstring.matchFloat(x1, n, true); " <>
+                 "if (v === null) {label = 3; continue body;} x2 = v;}\n"
+    end
+
+    test "bs_get_float2 failing to the func_info label with Dst in the size register" do
+      body = [
+        {:test, :bs_get_float2, {:f, 1}, 2, [{:x, 1}, {:x, 0}, 1, {:field_flags, []}], {:x, 0}}
+      ]
+
+      assert compile(body, 2) =~
+               "\n{const n = Bitstring.matchSize(x1, x0, 1); " <>
+                 "const v = n < 0 ? null : Bitstring.matchFloat(x1, n, false); " <>
+                 ~s/if (v === null) return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null); / <>
+                 "x0 = v;}\n"
+    end
+
+    test "bs_get_binary2 with a register size and a literal size" do
+      js =
+        compile(
+          [
+            {:test, :bs_get_binary2, {:f, 3}, 2,
+             [{:tr, {:x, 1}, :any}, {:x, 0}, 3, {:field_flags, []}], {:x, 2}},
+            {:test, :bs_get_binary2, {:f, 3}, 2, [{:x, 1}, {:integer, 2}, 8, {:field_flags, []}],
+             {:x, 2}}
+          ],
+          2
+        )
+
+      assert js =~ "\nconst c0 = Type.integer(2n);\n"
+
+      assert js =~
+               "\n{const n = Bitstring.matchSize(x1, x0, 3); " <>
+                 "if (n < 0) {label = 3; continue body;} x2 = Bitstring.matchBitstring(x1, n);}\n" <>
+                 "{const n = Bitstring.matchSize(x1, c0, 8); " <>
+                 "if (n < 0) {label = 3; continue body;} x2 = Bitstring.matchBitstring(x1, n);}\n"
+    end
+
+    test "bs_get_binary2 failing to the func_info label with Dst in the size register" do
+      body = [
+        {:test, :bs_get_binary2, {:f, 1}, 2, [{:x, 1}, {:x, 0}, 8, {:field_flags, []}], {:x, 0}}
+      ]
+
+      assert compile(body, 2) =~
+               "\n{const n = Bitstring.matchSize(x1, x0, 8); " <>
+                 ~s/if (n < 0) return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null); / <>
+                 "x0 = Bitstring.matchBitstring(x1, n);}\n"
+    end
+
+    test "bs_get_binary2 with size all" do
+      body = [
+        {:test, :bs_get_binary2, {:f, 3}, 2, [{:x, 1}, {:atom, :all}, 8, {:field_flags, []}],
+         {:x, 0}}
+      ]
+
+      assert compile(body, 2) =~
+               "\n{const n = x1.bitCount - x1.offset; " <>
+                 "if (n % 8 !== 0) {label = 3; continue body;} " <>
+                 "x0 = Bitstring.matchBitstring(x1, n);}\n"
+    end
+
+    test "bs_skip_bits2 with a register size and a literal size" do
+      js =
+        compile(
+          [
+            {:test, :bs_skip_bits2, {:f, 3},
+             [{:tr, {:x, 1}, :any}, {:x, 0}, 4, {:field_flags, []}]},
+            {:test, :bs_skip_bits2, {:f, 3}, [{:x, 1}, {:integer, 5}, 1, {:field_flags, []}]}
+          ],
+          2
+        )
+
+      assert js =~ "\nconst c0 = Type.integer(5n);\n"
+
+      assert js =~
+               "\n{const n = Bitstring.matchSize(x1, x0, 4); " <>
+                 "if (n < 0) {label = 3; continue body;} x1.offset += n;}\n" <>
+                 "{const n = Bitstring.matchSize(x1, c0, 1); " <>
+                 "if (n < 0) {label = 3; continue body;} x1.offset += n;}\n"
+    end
+
+    test "bs_skip_bits2 failing to the func_info label" do
+      body = [{:test, :bs_skip_bits2, {:f, 1}, [{:x, 1}, {:x, 0}, 1, {:field_flags, []}]}]
+
+      assert compile(body, 2) =~
+               "\n{const n = Bitstring.matchSize(x1, x0, 1); " <>
+                 ~s/if (n < 0) return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null); / <>
+                 "x1.offset += n;}\n"
+    end
+
+    test "bs_skip_bits2 with size all" do
+      body = [{:test, :bs_skip_bits2, {:f, 3}, [{:x, 1}, {:atom, :all}, 8, {:field_flags, []}]}]
+
+      assert compile(body, 2) =~
+               "\nif ((x1.bitCount - x1.offset) % 8 !== 0) {label = 3; continue body;} " <>
+                 "x1.offset = x1.bitCount;\n"
+    end
+
+    test "variable-size gets and skips without a fail label raise CompileError" do
+      flags = {:field_flags, []}
+
+      for instruction <- [
+            {:test, :bs_get_integer2, {:f, 0}, 2, [{:x, 1}, {:x, 0}, 1, flags], {:x, 2}},
+            {:test, :bs_get_binary2, {:f, 0}, 2, [{:x, 1}, {:x, 0}, 8, flags], {:x, 2}},
+            {:test, :bs_get_float2, {:f, 0}, 2, [{:x, 1}, {:x, 0}, 1, flags], {:x, 2}},
+            {:test, :bs_get_binary2, {:f, 0}, 2, [{:x, 1}, {:atom, :all}, 8, flags], {:x, 2}},
+            {:test, :bs_skip_bits2, {:f, 0}, [{:x, 1}, {:x, 0}, 1, flags]},
+            {:test, :bs_skip_bits2, {:f, 0}, [{:x, 1}, {:atom, :all}, 1, flags]}
+          ] do
+        assert_raise Hologram.CompileError,
+                     "the bytecode compiler can't compile #{inspect(instruction)}, in :m.f/2",
+                     fn -> compile([instruction], 2) end
+      end
+    end
+
+    test "bs_match_string interns the string" do
+      body = [
+        {:test, :bs_match_string, {:f, 3},
+         [{:tr, {:x, 1}, :any}, 19, {:string, <<0x61, 0x62, 0xA0>>}]}
+      ]
+
+      js = compile(body, 2)
+
+      assert js =~ ~s/\nconst c0 = Bitstring.fromHex("6162a0", 0);\n/
+      assert js =~ "\nif (!Bitstring.matchString(x1, 19, c0)) {label = 3; continue body;}\n"
+    end
+
+    test "bs_match_string failing to the func_info label" do
+      body = [{:test, :bs_match_string, {:f, 1}, [{:x, 1}, 16, {:string, "ab"}]}]
+
+      assert compile(body, 2) =~
+               "\nif (!Bitstring.matchString(x1, 16, c0)) " <>
+                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null);\n/
+    end
+
+    test "bs_match_string without a fail label raises CompileError" do
+      instruction = {:test, :bs_match_string, {:f, 0}, [{:x, 1}, 16, {:string, "ab"}]}
+
+      assert_raise Hologram.CompileError,
+                   "the bytecode compiler can't compile #{inspect(instruction)}, in :m.f/2",
+                   fn -> compile([instruction], 2) end
+    end
+
+    test "bs_get_utf8, bs_get_utf16 and bs_get_utf32 with byte order flags" do
+      js =
+        compile(
+          [
+            {:test, :bs_get_utf8, {:f, 3},
+             [{:tr, {:x, 1}, :any}, 2, {:field_flags, []}, {:x, 2}]},
+            {:test, :bs_get_utf8, {:f, 3}, [{:x, 1}, 2, {:field_flags, [:little]}, {:x, 2}]},
+            {:test, :bs_get_utf16, {:f, 3}, [{:x, 1}, 2, {:field_flags, []}, {:x, 2}]},
+            {:test, :bs_get_utf16, {:f, 3}, [{:x, 1}, 2, {:field_flags, [:little]}, {:x, 2}]},
+            {:test, :bs_get_utf32, {:f, 3}, [{:x, 1}, 2, {:field_flags, []}, {:x, 2}]},
+            {:test, :bs_get_utf32, {:f, 3}, [{:x, 1}, 2, {:field_flags, [:native]}, {:x, 2}]}
+          ],
+          2
+        )
+
+      jump = "{label = 3; continue body;}"
+
+      assert js =~
+               "\n{const v = Bitstring.matchUtf8(x1); if (v === null) #{jump} x2 = v;}\n" <>
+                 "{const v = Bitstring.matchUtf8(x1); if (v === null) #{jump} x2 = v;}\n" <>
+                 "{const v = Bitstring.matchUtf16(x1, false); if (v === null) #{jump} x2 = v;}\n" <>
+                 "{const v = Bitstring.matchUtf16(x1, true); if (v === null) #{jump} x2 = v;}\n" <>
+                 "{const v = Bitstring.matchUtf32(x1, false); if (v === null) #{jump} x2 = v;}\n" <>
+                 "{const v = Bitstring.matchUtf32(x1, true); if (v === null) #{jump} x2 = v;}\n"
+    end
+
+    test "bs_skip_utf8, bs_skip_utf16 and bs_skip_utf32" do
+      js =
+        compile(
+          [
+            {:test, :bs_skip_utf8, {:f, 3}, [{:tr, {:x, 1}, :any}, 2, {:field_flags, []}]},
+            {:test, :bs_skip_utf16, {:f, 3}, [{:x, 1}, 2, {:field_flags, [:little]}]},
+            {:test, :bs_skip_utf32, {:f, 3}, [{:x, 1}, 2, {:field_flags, []}]}
+          ],
+          2
+        )
+
+      assert js =~
+               "\nif (Bitstring.matchUtf8(x1) === null) {label = 3; continue body;}\n" <>
+                 "if (Bitstring.matchUtf16(x1, true) === null) {label = 3; continue body;}\n" <>
+                 "if (Bitstring.matchUtf32(x1, false) === null) {label = 3; continue body;}\n"
+    end
+
+    test "bs_get_utf8 failing to the func_info label with Dst in the match context register" do
+      body = [{:test, :bs_get_utf8, {:f, 1}, [{:x, 1}, 2, {:field_flags, []}, {:x, 1}]}]
+
+      assert compile(body, 2) =~
+               "\n{const v = Bitstring.matchUtf8(x1); " <>
+                 ~s/if (v === null) return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null); / <>
+                 "x1 = v;}\n"
+    end
+
+    test "UTF gets and skips without a fail label raise CompileError" do
+      flags = {:field_flags, []}
+
+      for {get, skip} <- [
+            bs_get_utf8: :bs_skip_utf8,
+            bs_get_utf16: :bs_skip_utf16,
+            bs_get_utf32: :bs_skip_utf32
+          ],
+          instruction <- [
+            {:test, get, {:f, 0}, [{:x, 1}, 2, flags, {:x, 2}]},
+            {:test, skip, {:f, 0}, [{:x, 1}, 2, flags]}
+          ] do
+        assert_raise Hologram.CompileError,
+                     "the bytecode compiler can't compile #{inspect(instruction)}, in :m.f/2",
+                     fn -> compile([instruction], 2) end
+      end
+    end
+
     test "byte_size and bit_size give a match context's remaining size" do
       for {name, method} <- [byte_size: "matchContextByteSize", bit_size: "matchContextBitSize"] do
         js =
@@ -451,29 +745,44 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       )
     end
 
-    test "float segments", %{tmp_dir: tmp_dir} do
-      source = """
-      -module(binaries_test_float).
-      -export([f/2]).
-      f(F, N) -> <<F:16/float, F:32/float, F:64/float, F:N/float, F:32/float-little>>.
-      """
+    @float_source """
+    -module(binaries_test_float).
+    -export([f/2]).
+    f(F, N) -> <<F:16/float, F:32/float, F:64/float, F:N/float, F:32/float-little>>.
+    """
 
-      binary = compile_erlang(source)
-      assert_segment_types(binary, [:float])
+    @float_calls [
+      {:f, [1.5, 64]},
+      {:f, [-0.0, 16]},
+      {:f, [3, 32]},
+      {:f, [1.0e300, 32]},
+      {:f, [-1.0e300, 16]},
+      {:f, [1.0e-7, 64]}
+    ]
 
-      assert_runs_like_beam(
-        source,
-        [
-          {:f, [1.5, 64]},
-          {:f, [-0.0, 16]},
-          {:f, [3, 32]},
-          {:f, [1.0e300, 32]},
-          {:f, [-1.0e300, 16]},
-          {:f, [1.0e-7, 64]},
-          {:f, [630_918_205_588_208_619_497_209_109_652_036_999_327, 64]}
-        ],
-        tmp_dir
-      )
+    @float_big_integer_call {:f, [630_918_205_588_208_619_497_209_109_652_036_999_327, 64]}
+
+    if SystemUtils.otp_version() >= 29 do
+      test "float segments", %{tmp_dir: tmp_dir} do
+        assert_segment_types(compile_erlang(@float_source), [:float])
+
+        assert_runs_like_beam(@float_source, [@float_big_integer_call | @float_calls], tmp_dir)
+      end
+    else
+      # The client converts integers of 2^64 or more to floats the way Erlang/OTP 29 does, while
+      # Erlang/OTP 28 rounds at each 64-bit digit, so that call is checked against 29's result.
+      test "float segments", %{tmp_dir: tmp_dir} do
+        binary = compile_erlang(@float_source)
+        assert_segment_types(binary, [:float])
+
+        assert_runs_like_beam(@float_source, @float_calls, tmp_dir)
+
+        assert run_js(binary, [@float_big_integer_call], tmp_dir) == [
+                 {:ok,
+                  <<124, 0, 127, 128, 0, 0, 71, 253, 170, 102, 210, 199, 221, 247, 71, 253, 170,
+                    102, 210, 199, 221, 247, 0, 0, 128, 127>>}
+               ]
+      end
     end
 
     test "binary and string segments", %{tmp_dir: tmp_dir} do
@@ -715,9 +1024,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       n(_) -> no.
       """
 
-      binary = compile_erlang(source)
-
-      assert_match_commands(binary, [
+      assert_match_commands(compile_erlang(source), [
         :ensure_at_least,
         :skip,
         :get_tail,
@@ -725,7 +1032,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
         {:integer, []},
         {:integer, [:little]},
         {:integer, [:little, :signed]},
-        {:integer, [:native]},
         {:integer, [:signed]}
       ])
 
@@ -747,6 +1053,494 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
             do: {name, [arg]}
 
       assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    @native_source """
+    -module(binaries_test_match_native).
+    -export([w/1]).
+    w(<<W:8/native, V:16/native-signed, R/bits>>) -> {W, V, R};
+    w(_) -> no.
+    """
+
+    @native_calls [
+      {:w, [<<1, 2, 3, 4>>]},
+      {:w, [<<255, 254, 253>>]},
+      {:w, [<<1, 2>>]},
+      {:w, [:a]}
+    ]
+
+    if @otp_version >= [29, 2] do
+      # Erlang/OTP 29.2 matches a native integer with bs_get_integer2, not a bs_match command.
+      test "native integer matches with bs_get_integer2", %{tmp_dir: tmp_dir} do
+        assert_keys(compile_erlang(@native_source), [{:test, :bs_get_integer2}])
+
+        assert_runs_like_beam(@native_source, @native_calls, tmp_dir)
+      end
+    else
+      test "native integer matches with a bs_match command", %{tmp_dir: tmp_dir} do
+        binary = compile_erlang(@native_source)
+        assert_match_commands(binary, [{:integer, [:native]}, {:integer, [:native, :signed]}])
+
+        assert_runs_like_beam(@native_source, @native_calls, tmp_dir)
+      end
+    end
+
+    test "variable-size integer matches", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_get_integer).
+      -export([f/2, l/2, u/2, lu/2, big/2]).
+      f(N, B) -> case B of <<X:N, R/bits>> -> {X, R}; _ -> no end.
+      l(N, B) -> case B of <<X:N/little-signed, R/bits>> -> {X, R}; _ -> no end.
+      u(N, B) -> case B of <<_:3, X:N, R/bits>> -> {X, R}; _ -> no end.
+      lu(N, B) -> case B of <<_:3, X:N/little-signed, R/bits>> -> {X, R}; _ -> no end.
+      big(N, B) -> case B of <<X:N, _/bits>> when X > 100 -> big; _ -> {N, B} end.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [{:test, :bs_get_integer2}])
+
+      data = <<0xA5, 0x3C, 0xF0, 0x0F, 0x81, 0x7E, 0xC3, 0x5A, 0x99, 0x66, 0xFF, 0x01, 0x80, 7>>
+
+      assert_runs_like_beam(
+        source,
+        [
+          {:f, [0, data]},
+          {:f, [7, data]},
+          {:f, [33, data]},
+          {:f, [100, data]},
+          {:f, [112, data]},
+          {:f, [113, data]},
+          {:f, [-1, data]},
+          {:f, [:a, data]},
+          {:f, [1 <<< 70, data]},
+          {:f, [8, :a]},
+          {:l, [12, data]},
+          {:l, [72, data]},
+          {:l, [8, <<0xFF, 1::3>>]},
+          {:u, [9, data]},
+          {:u, [70, data]},
+          {:u, [110, data]},
+          {:lu, [12, data]},
+          {:lu, [75, data]},
+          {:lu, [110, data]},
+          {:big, [8, <<200, 1>>]},
+          {:big, [8, <<5, 1>>]},
+          {:big, [9, <<5>>]}
+        ],
+        tmp_dir
+      )
+    end
+
+    # The BEAM's integers hold magnitudes below 2^4194240, so a read of more bits than that fails
+    # unless every extra bit is the fill bit: 0, or the sign bit when signed. Big-endian puts the
+    # extra bits first, little-endian last. X rem 1000000007 keeps the results small.
+    test "variable-size integers past the BEAM's integer limit", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_get_integer_limit).
+      -export([b/2, bs/2, l/2, ls/2, u/2, ul/2]).
+      b(N, B) -> case B of <<X:N, R/bits>> -> {X rem 1000000007, R}; _ -> no end.
+      bs(N, B) -> case B of <<X:N/signed, R/bits>> -> {X rem 1000000007, R}; _ -> no end.
+      l(N, B) -> case B of <<X:N/little, R/bits>> -> {X rem 1000000007, R}; _ -> no end.
+      ls(N, B) -> case B of <<X:N/little-signed, R/bits>> -> {X rem 1000000007, R}; _ -> no end.
+      u(N, B) -> case B of <<_:3, X:N/signed, R/bits>> -> {X rem 1000000007, R}; _ -> no end.
+      ul(N, B) -> case B of <<_:3, X:N/little-signed, R/bits>> -> {X rem 1000000007, R}; _ -> no end.
+      """
+
+      limit = 4_194_240
+      n = 4_800_003
+      extra = n - limit
+
+      zeros = <<0::size(n)>>
+      ones = <<-1::size(n)>>
+
+      calls =
+        for(
+          name <- [:b, :bs, :l, :ls],
+          size <- [limit + 1, n, 5_000_000],
+          do: {name, [size, <<0::size(size)>>]}
+        ) ++
+          for(name <- [:b, :bs, :l, :ls], do: {name, [n, ones]}) ++
+          for(name <- [:b, :bs, :l, :ls], do: {name, [n, <<zeros::bits, 5::5>>]}) ++
+          [
+            {:b, [limit, ones]},
+            {:b, [n, <<1::1, 0::size(n - 1)>>]},
+            {:b, [n, <<0::size(n - 8), 5>>]},
+            {:b, [n, <<0::size(extra), -1::size(limit)>>]},
+            {:bs, [n, <<1::1, 0::size(n - 1)>>]},
+            {:bs, [n, <<0::1, 1::1, 0::size(n - 2)>>]},
+            {:bs, [n, <<-1::size(n - 8), 0xFB>>]},
+            {:bs, [n, <<-1::size(extra), 0::size(limit)>>]},
+            {:bs, [n, <<-1::size(extra), 0::size(limit - 1), 1::1>>]},
+            {:bs, [n, <<-1::size(n - 1), 0::1>>]},
+            {:l, [n, <<0::size(n - 1), 1::1>>]},
+            {:l, [n, <<5, 0::size(n - 8)>>]},
+            {:ls, [n, <<0::size(n - 1), 1::1>>]},
+            {:ls, [n, <<-1::size(n - 1), 0::1>>]},
+            {:ls, [n, <<0xFB, -1::size(n - 8)>>]},
+            {:ls, [n, <<0x05, -1::size(n - 8)>>]},
+            {:ls, [n, <<0::size(limit), -1::size(extra)>>]},
+            {:u, [n, <<0::3, ones::bits, 1::2>>]},
+            {:u, [n, <<0::3, 1::1, 0::size(n - 1)>>]},
+            {:ul, [n, <<0::3, 0xFB, -1::size(n - 8), 1::2>>]},
+            {:ul, [n, <<0::3, 0::size(n - 1), 1::1>>]}
+          ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    # A float of 0 bits gives 0.0, one of 16, 32 or 64 bits matches unless it is an infinity or
+    # NaN, and any other size fails. v's miss rebuilds x0 and jumps to function_clause, g's jumps
+    # there straight, and both must leave the argument registers as they were.
+    test "float matches", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_get_float).
+      -export([f/2, l/2, u/2, x64/1, x5/1, s/1, v/1, wv/1, g/1, wg/1]).
+      f(N, B) -> case B of <<X:N/float, R/bits>> -> {X, R}; _ -> no end.
+      l(N, B) -> case B of <<X:N/float-little, R/bits>> -> {X, R}; _ -> no end.
+      u(N, B) -> case B of <<_:3, X:N/float, R/bits>> -> {X, R}; _ -> no end.
+      x64(B) -> case B of <<X:64/float>> -> X; _ -> no end.
+      x5(B) -> case B of <<X:5/float, _/bits>> -> X; _ -> no end.
+      s(B) -> case B of <<_:32/float, R/bits>> -> R; _ -> no end.
+      v(<<X:32/float, R/bits>>) -> {X, R}.
+      wv(B) -> try v(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      g([<<X:32/float, R/bits>> | _]) -> {X, R}.
+      wg(B) -> try g(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [{:test, :bs_get_float2}])
+
+      data = <<1.5::float-64, 7, 2::3>>
+      half = <<0x3E, 0x00>>
+
+      # Infinity, -infinity and NaN, plus a 16-bit NaN with only the lowest fraction bit set.
+      special = [
+        <<0x7C00::16>>,
+        <<0xFC00::16>>,
+        <<0x7E00::16>>,
+        <<0x7C01::16>>,
+        <<0x7F800000::32>>,
+        <<0xFF800000::32>>,
+        <<0x7FC00000::32>>,
+        <<0x7FF0000000000000::64>>,
+        <<0xFFF0000000000000::64>>,
+        <<0x7FF8000000000000::64>>
+      ]
+
+      calls =
+        [
+          {:f, [0, data]},
+          {:f, [0, <<>>]},
+          {:f, [16, half]},
+          {:f, [16, <<0x80, 0, 1>>]},
+          {:f, [32, <<-2.25::float-32, 1::3>>]},
+          {:f, [64, data]},
+          {:f, [8, data]},
+          {:f, [24, data]},
+          {:f, [-1, data]},
+          {:f, [:a, data]},
+          {:f, [128, data]},
+          {:f, [64, :a]},
+          {:l, [16, <<0x00, 0x3E>>]},
+          {:l, [32, <<-2.25::float-little-32>>]},
+          {:l, [64, <<1.5::float-little-64, 3>>]},
+          {:u, [16, <<0::3, half::bits, 5::5>>]},
+          {:u, [32, <<0::3, -2.25::float-32, 1::1>>]},
+          {:u, [64, <<0::3, data::bits>>]},
+          {:x64, [<<1.5::float-64>>]},
+          {:x64, [data]},
+          {:x64, [<<0x7FF0000000000000::64>>]},
+          {:x5, [data]},
+          {:s, [<<-2.25::float-32, 1::2>>]},
+          {:s, [<<0x7F800000::32, 1::2>>]},
+          {:s, [<<0x7FC00000::32>>]},
+          {:v, [<<-2.25::float-32, 1::2>>]},
+          {:wv, [<<0x7F800000::32, 1::2>>]},
+          {:wv, [<<1, 2>>]},
+          {:g, [[<<-2.25::float-32, 1::2>>]]},
+          {:wg, [[<<0x7FC00000::32>>, :a]]},
+          {:wg, [[<<1>>]]}
+        ] ++
+          for(
+            bits <- special,
+            {name, bin} <- [
+              f: bits,
+              l: reverse_bytes(bits),
+              u: <<0::3, bits::bits>>
+            ],
+            do: {name, [bit_size(bits), <<bin::bits, 9>>]}
+          )
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "variable-size binary and skip matches", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_get_binary).
+      -export([b/2, b3/2, s/2, s4/2, g/1, w/1, t/1, wt/1]).
+      b(N, B) -> case B of <<X:N/binary, R/bits>> -> {X, R}; _ -> no end.
+      b3(N, B) -> case B of <<X:N/binary-unit:3, R/bits>> -> {X, R}; _ -> no end.
+      s(N, B) -> case B of <<_:N, R/bits>> -> R; _ -> no end.
+      s4(N, B) -> case B of <<_:N/unit:4, R/bits>> -> R; _ -> no end.
+      g([<<N:8, X:N/binary, R/bits>> | _]) -> {X, R}.
+      w(B) -> try g(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      t(<<N:8, X:N, R:N/binary>>) -> {X, R}.
+      wt(B) -> try t(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      """
+
+      binary = compile_erlang(source)
+
+      assert_keys(binary, [
+        {:test, :bs_get_integer2},
+        {:test, :bs_get_binary2},
+        {:test, :bs_skip_bits2}
+      ])
+
+      data = <<1, 2, 3, 4, 5::3>>
+
+      assert_runs_like_beam(
+        source,
+        [
+          {:b, [0, data]},
+          {:b, [2, data]},
+          {:b, [4, data]},
+          {:b, [5, data]},
+          {:b, [-1, data]},
+          {:b, [:a, data]},
+          {:b, [1 <<< 70, data]},
+          {:b, [1, :a]},
+          {:b3, [3, data]},
+          {:b3, [11, data]},
+          {:b3, [12, data]},
+          {:s, [0, data]},
+          {:s, [13, data]},
+          {:s, [35, data]},
+          {:s, [36, data]},
+          {:s, [-1, data]},
+          {:s, [:a, data]},
+          {:s4, [3, data]},
+          {:s4, [8, data]},
+          {:s4, [9, data]},
+          {:g, [[<<2, 7, 8, 9>>]]},
+          {:g, [[<<0>>, :a]]},
+          {:w, [[<<3, 7, 8>>]]},
+          {:w, [[<<3, 7, 8>>, :a]]},
+          {:t, [<<2, 1::2, 3::2>>]},
+          {:wt, [<<2, 1::2, 3>>]},
+          {:wt, [<<9, 1, 2>>]},
+          {:wt, [<<8, 1, 2::3>>]},
+          {:wt, [<<200, 1>>]}
+        ],
+        tmp_dir
+      )
+    end
+
+    test "string matches", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_match_string).
+      -export([ms2/1, b/1, u/1, v/1, w/1, g/1, wg/1]).
+      ms2(<<"0123456789abcdefgh", R/bits>>) -> R;
+      ms2(_) -> no.
+      b(<<"0123456789abcdefgh", 5:3, R/bits>>) -> R;
+      b(_) -> no.
+      u(<<_:3, "0123456789abcdefgh", R/bits>>) -> R;
+      u(_) -> no.
+      v(<<"0123456789abcdefgh", R/bits>>) -> R.
+      w(B) -> try v(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      g([<<"0123456789abcdefgh", R/bits>> | _]) -> R.
+      wg(B) -> try g(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [{:test, :bs_match_string}])
+
+      string = "0123456789abcdefgh"
+      last_differs = "0123456789abcdefgx"
+
+      calls = [
+        {:ms2, [<<string::binary, 1, 2::3>>]},
+        {:ms2, [string]},
+        {:ms2, [<<"1", string::binary>>]},
+        {:ms2, [<<last_differs::binary, 1>>]},
+        {:ms2, ["0123456789abcdefg"]},
+        {:ms2, [:a]},
+        {:b, [<<string::binary, 5::3, 7::5>>]},
+        {:b, [<<string::binary, 5::3>>]},
+        {:b, [<<string::binary, 4::3, 7::5>>]},
+        {:b, [<<last_differs::binary, 5::3>>]},
+        {:b, [<<string::binary, 5::2>>]},
+        {:b, [:a]},
+        {:u, [<<6::3, string::binary, 9::4>>]},
+        {:u, [<<0::3, string::binary>>]},
+        {:u, [<<0::3, last_differs::binary, 9::4>>]},
+        {:u, [<<0::3, "0123456789abcdefg", 1::7>>]},
+        {:u, [:a]},
+        {:v, [<<string::binary, 1::2>>]},
+        {:w, [<<last_differs::binary, 1::2>>]},
+        {:w, [<<"0123456789abcdefg">>]},
+        {:w, [:a]},
+        {:g, [[<<string::binary, 3>>]]},
+        {:wg, [[<<last_differs::binary, 3>>, :a]]},
+        {:wg, [[<<string::binary, 1::1>>, :a]]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "UTF matches", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_match_utf).
+      -export([u8/1, u16/1, u16l/1, u32/1, u32n/1, a/1, v/1, sk/1, two/1, many/1, w/1, w16/1,
+               w32/1, wg/1]).
+      u8(<<X/utf8, R/bits>>) -> {X, R}; u8(_) -> no.
+      u16(<<X/utf16, R/bits>>) -> {X, R}; u16(_) -> no.
+      u16l(<<X/utf16-little, R/bits>>) -> {X, R}; u16l(_) -> no.
+      u32(<<X/utf32, R/bits>>) -> {X, R}; u32(_) -> no.
+      u32n(<<X/utf32-native, R/bits>>) -> {X, R}; u32n(_) -> no.
+      a(<<_:3, X/utf8, R/bits>>) -> {X, R}; a(_) -> no.
+      v(<<_:3, R/bits>>) -> binaries_test_match_utf:u8(R).
+      sk(<<_/utf8, _/utf16-little, _/utf32, R/bits>>) -> R; sk(_) -> no.
+      two(<<_/utf8, _/utf8>>) -> ok; two(_) -> no.
+      many(<<"ab", X/utf8, "cd", R/binary>>) -> {X, R}; many(_) -> no.
+      u(<<X/utf8, R/bits>>) -> {X, R}.
+      w(B) -> try u(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      u16o(<<X/utf16, R/bits>>) -> {X, R}.
+      w16(B) -> try u16o(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      u32o(<<X/utf32-little, R/bits>>) -> {X, R}.
+      w32(B) -> try u32o(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      g([<<X/utf8, R/bits>> | _]) -> {X, R}.
+      wg(B) -> try g(B) catch error:function_clause:St -> [{_, _, Args, _} | _] = St, Args end.
+      """
+
+      binary = compile_erlang(source)
+
+      assert_keys(binary, [
+        {:test, :bs_get_utf8},
+        {:test, :bs_get_utf16},
+        {:test, :bs_get_utf32},
+        {:test, :bs_skip_utf8},
+        {:test, :bs_skip_utf16},
+        {:test, :bs_skip_utf32}
+      ])
+
+      invalid_utf8 = [
+        <<>>,
+        <<1::7>>,
+        <<0x80>>,
+        <<0xFF>>,
+        <<0xC0, 0x80>>,
+        <<0xE0, 0x80, 0x80>>,
+        <<0xF0, 0x80, 0x80, 0x80>>,
+        <<0xED, 0xA0, 0x80>>,
+        <<0xF4, 0x90, 0x80, 0x80>>,
+        <<0xE2, 0x82>>,
+        <<0xE2, 0x41, 0x41>>
+      ]
+
+      calls =
+        [
+          {:u8, [<<"A", 1, 2>>]},
+          {:u8, ["é!"]},
+          {:u8, ["€"]},
+          {:u8, ["😀x"]},
+          {:u8, [<<0xF4, 0x8F, 0xBF, 0xBF>>]},
+          {:u8, [<<0x41, 1::3>>]},
+          {:u8, [:a]}
+        ] ++
+          Enum.map(invalid_utf8, &{:u8, [&1]}) ++
+          [
+            {:u16, [<<0x00E9::16, 7>>]},
+            {:u16, [<<0xD83D::16, 0xDE00::16, 1::3>>]},
+            {:u16, [<<0xDC00::16>>]},
+            {:u16, [<<0xD83D::16>>]},
+            {:u16, [<<0xD83D::16, 0x0041::16>>]},
+            {:u16, [<<1::15>>]},
+            {:u16l, [<<0x00E9::little-16>>]},
+            {:u16l, [<<0xD83D::little-16, 0xDE00::little-16, 5>>]},
+            {:u16l, [<<0xDC00::little-16>>]},
+            {:u32, [<<0x1F600::32, 1::2>>]},
+            {:u32, [<<0x10FFFF::32>>]},
+            {:u32, [<<0xD800::32>>]},
+            {:u32, [<<0x110000::32>>]},
+            {:u32, [<<0xFFFFFFFF::32>>]},
+            {:u32, [<<1::31>>]},
+            {:u32n, [<<0x1F600::little-32>>]},
+            {:u32n, [<<0x110000::little-32>>]},
+            {:a, [<<5::3, "€", 1::2>>]},
+            {:a, [<<5::3, 0xFF>>]},
+            {:v, [<<5::3, "é", 1::2>>]},
+            {:v, [<<5::3, 0xC0, 0x80>>]},
+            {:sk, [<<"é", 0xD83D::little-16, 0xDE00::little-16, 0x41::32, 1::3>>]},
+            {:sk, [<<"é", 0xDC00::little-16, 0x41::32>>]},
+            {:sk, [<<"é", 0x41::little-16, 0x110000::32>>]},
+            {:two, ["éé"]},
+            {:two, ["é"]},
+            {:two, [<<0xFF, 0x41>>]},
+            {:many, ["ab€cdef"]},
+            {:many, ["ab€cx"]},
+            {:many, [<<"ab", 0xFF, "cd">>]},
+            {:w, [<<0xFF, 0x41>>]},
+            {:w, [<<1::7>>]},
+            {:w16, [<<0xD83D::16, 0x0041::16>>]},
+            {:w32, [<<0x110000::little-32>>]},
+            {:wg, [[<<0xFF>>, :a]]},
+            {:wg, [["é!", :a]]}
+          ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    # erlc 29 emits no size all for bs_get_binary2 or bs_skip_bits2, so the code is written by
+    # hand: b returns {the rest, matched whole with the unit, the tail after it} and s the tail
+    # after skipping the rest, or no when the rest isn't a multiple of the unit.
+    test "bs_get_binary2 and bs_skip_bits2 with size all", %{tmp_dir: tmp_dir} do
+      flags = {:field_flags, []}
+
+      functions =
+        for {name, unit} <- [b1: 1, b8: 8, s1: 1, s8: 8] do
+          get =
+            if name in [:b1, :b8] do
+              [
+                {:test, :bs_get_binary2, {:f, 3}, 2, [{:x, 1}, {:atom, :all}, unit, flags],
+                 {:x, 2}},
+                {:bs_get_tail, {:x, 1}, {:x, 1}, 3},
+                {:put_tuple2, {:x, 0}, {:list, [{:x, 2}, {:x, 1}]}}
+              ]
+            else
+              [
+                {:test, :bs_skip_bits2, {:f, 3}, [{:x, 1}, {:atom, :all}, unit, flags]},
+                {:bs_get_tail, {:x, 1}, {:x, 0}, 2}
+              ]
+            end
+
+          body =
+            [{:test, :bs_start_match3, {:f, 3}, 1, [x: 0], {:x, 1}}] ++
+              get ++ [:return, {:label, 3}, {:move, {:atom, :no}, {:x, 0}}, :return]
+
+          %{name: name, arity: 1, entry: 2, fail: 1, location: nil, body: body}
+        end
+
+      beam_file = beam_file(:binaries_test_all, functions)
+
+      calls =
+        for name <- [:b1, :b8, :s1, :s8],
+            arg <- [<<1, 2, 3>>, <<1, 2::3>>, <<>>],
+            do: {name, [arg]}
+
+      assert run_js(beam_file, calls, tmp_dir) == [
+               {:ok, {<<1, 2, 3>>, <<>>}},
+               {:ok, {<<1, 2::3>>, <<>>}},
+               {:ok, {<<>>, <<>>}},
+               {:ok, {<<1, 2, 3>>, <<>>}},
+               {:ok, :no},
+               {:ok, {<<>>, <<>>}},
+               {:ok, <<>>},
+               {:ok, <<>>},
+               {:ok, <<>>},
+               {:ok, <<>>},
+               {:ok, :no},
+               {:ok, <<>>}
+             ]
     end
 
     test "clauses that fall through to the next one", %{tmp_dir: tmp_dir} do

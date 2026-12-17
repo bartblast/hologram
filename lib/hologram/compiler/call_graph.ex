@@ -169,7 +169,8 @@ defmodule Hologram.Compiler.CallGraph do
       {{ErlangError, :normalize, 2}, {:erl_erts_errors, :format_error, 2}},
       {{ErlangError, :normalize, 2}, {:erl_kernel_errors, :format_error, 2}},
       {{ErlangError, :normalize, 2}, {:erl_stdlib_errors, :format_error, 2}},
-      {{Exception, :blame, 3}, {ArithmeticError, :blame, 2}}
+      {{Exception, :blame, 3}, {ArithmeticError, :blame, 2}},
+      {{Exception, :blame, 3}, {FunctionClauseError, :blame, 2}}
     ]
   ]
 
@@ -185,6 +186,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:binary, :matches, 3}, {:binary, :_parse_search_opts, 1}},
     {{:binary, :matches, 3}, {:binary, :compile_pattern, 1}},
     {{:binary, :matches, 3}, {:binary, :match, 3}},
+    {{:binary, :part, 2}, {:erlang, :binary_part, 3}},
     {{:binary, :replace, 3}, {:binary, :replace, 4}},
     {{:binary, :replace, 4}, {:binary, :compile_pattern, 1}},
     {{:binary, :replace, 4}, {:binary, :match, 3}},
@@ -300,6 +302,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:lists, :flatten, 1}, {:lists, :_do_flatten, 2}},
     {{:lists, :flatten, 2}, {:lists, :_do_flatten, 2}},
     {{:lists, :keymember, 3}, {:lists, :keyfind, 3}},
+    {{:lists, :keysearch, 3}, {:lists, :keyfind, 3}},
     {{:lists, :keysort, 2}, {:erlang, :element, 2}},
     {{:lists, :seq, 2}, {:lists, :seq, 3}},
     {{:maps, :take, 2}, {:maps, :get, 3}},
@@ -437,6 +440,7 @@ defmodule Hologram.Compiler.CallGraph do
     {Code, :ensure_compiled, 1},
     {Code, :ensure_loaded, 1},
     {Exception, :format_stacktrace, 1},
+    {FunctionClauseError, :blame, 2},
     {FunctionClauseError, :message, 1},
     {Hologram.Auth, :can?, 3},
     {Hologram.Auth, :can?, 4},

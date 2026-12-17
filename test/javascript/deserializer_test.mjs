@@ -10,6 +10,7 @@ import {
 import Deserializer from "../../assets/js/deserializer.mjs";
 import Erlang_Re from "../../assets/js/erlang/re.mjs";
 import ERTS from "../../assets/js/erts.mjs";
+import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
@@ -299,11 +300,13 @@ describe("Deserializer", () => {
 
           it("top-level", () => {
             const serialized = serialize(term, "client");
+            const base = ERTS.funSequence.current();
             const deserialized = deserialize(serialized);
 
             assert.deepStrictEqual(deserialized, {
               ...term,
               clauses: deserialized.clauses,
+              uniq: base + term.uniq,
             });
 
             assert.equal(deserialized.clauses.length, 2);
@@ -332,12 +335,14 @@ describe("Deserializer", () => {
           it("nested", () => {
             const nestedTerm = {t: term};
             const serialized = serialize(nestedTerm, "client");
+            const base = ERTS.funSequence.current();
             const deserialized = deserialize(serialized);
 
             assert.deepStrictEqual(deserialized, {
               t: {
                 ...term,
                 clauses: deserialized.t.clauses,
+                uniq: base + term.uniq,
               },
             });
 
@@ -363,6 +368,109 @@ describe("Deserializer", () => {
             ]);
 
             assert.deepStrictEqual(callResult, expectedCallResult);
+          });
+
+          // A page load starts the fun sequence over, so a fun restored from a snapshot saved by
+          // an earlier page load must not share its uniq with a fun made after the restore.
+          describe("restored after a page load", () => {
+            const buildClosure = () =>
+              Type.anonymousFunction(
+                0,
+                [
+                  {
+                    params: (_context) => [],
+                    guards: [],
+                    body: (_context) => Type.atom("ok"),
+                  },
+                ],
+                context,
+              );
+
+            // Starts the fun sequence over, as a page load does, and reads the serialized value.
+            const restore = (serialized) => {
+              ERTS.funSequence.reset();
+              return deserialize(serialized);
+            };
+
+            const assertDistinct = (restored, made) => {
+              assert.notEqual(restored.uniq, made.uniq);
+              assert.notEqual(Interpreter.compareTerms(restored, made), 0);
+
+              const map = Type.map([
+                [restored, Type.integer(1)],
+                [made, Type.integer(2)],
+              ]);
+
+              assert.equal(Type.mapSize(map), 2);
+            };
+
+            it("top-level", () => {
+              const restored = restore(serialize(buildClosure(), "client"));
+              const made = buildClosure();
+
+              assertDistinct(restored, made);
+            });
+
+            it("map key", () => {
+              const fun = buildClosure();
+              const term = Type.map([[fun, Type.atom("restored")]]);
+
+              const restoredMap = restore(serialize(term, "client"));
+              const [restored] = Type.mapKeys(restoredMap);
+              const made = buildClosure();
+
+              assertDistinct(restored, made);
+
+              const map = Type.mapPut(restoredMap, made, Type.atom("made"));
+
+              assert.equal(Type.mapSize(map), 2);
+
+              assert.deepStrictEqual(
+                Type.mapGet(map, restored),
+                Type.atom("restored"),
+              );
+            });
+
+            it("keeps the order of the restored funs", () => {
+              const f = buildClosure();
+              const g = buildClosure();
+
+              const [restoredG, restoredF] = restore(
+                serialize([g, f], "client"),
+              );
+
+              assert.equal(Interpreter.compareTerms(restoredF, restoredG), -1);
+            });
+
+            it("orders a fun made after the restore after every restored one", () => {
+              const f = buildClosure();
+              const g = buildClosure();
+
+              const restoredFuns = restore(serialize([g, f], "client"));
+              const made = buildClosure();
+
+              for (const restored of restoredFuns) {
+                assert.equal(Interpreter.compareTerms(restored, made), -1);
+              }
+            });
+
+            it("restores copies of one fun as one fun", () => {
+              const fun = buildClosure();
+              const term = [fun, Type.map([[fun, Type.atom("value")]])];
+
+              const [restored, restoredMap] = restore(
+                serialize(term, "client"),
+              );
+
+              const [restoredKey] = Type.mapKeys(restoredMap);
+
+              assert.strictEqual(restoredKey, restored);
+
+              assert.deepStrictEqual(
+                Type.mapGet(restoredMap, restored),
+                Type.atom("value"),
+              );
+            });
           });
         });
       });
@@ -449,26 +557,76 @@ describe("Deserializer", () => {
       });
 
       describe("pid", () => {
-        const term = Type.pid('my_node@my_"host', [0, 11, 222], "server");
+        describe("of a server node", () => {
+          const term = Type.pid('my_node@my_"host', [11, 222, 3]);
 
-        it("top-level", () => {
-          testTopLevelDeserialization(term);
+          it("top-level", () => {
+            testTopLevelDeserialization(term);
+          });
+
+          it("nested", () => {
+            testNestedDeserialization(term);
+          });
+
+          it("client destination", () => {
+            testTopLevelDeserialization(term, "client");
+          });
         });
 
-        it("nested", () => {
-          testNestedDeserialization(term);
+        it("of the client node, client destination", () => {
+          const term = Type.pid(NodeTable.CLIENT_NODE, [11, 222, 0]);
+
+          testTopLevelDeserialization(term, "client");
+        });
+
+        it("refuses text with an origin part", () => {
+          const serialized = `[4,"pmy_node@my_host${Serializer.DELIMITER}0,11,222${Serializer.DELIMITER}server"]`;
+
+          assert.throw(
+            () => deserialize(serialized),
+            HologramRuntimeError,
+            `can't deserialize pid: expected node and segments, got: my_node@my_host${Serializer.DELIMITER}0,11,222${Serializer.DELIMITER}server`,
+          );
         });
       });
 
       describe("port", () => {
-        const term = Type.port('my_node@my_"host', [0, 11], "server");
+        describe("of a server node", () => {
+          const term = Type.port('my_node@my_"host', [11, 3]);
 
-        it("top-level", () => {
-          testTopLevelDeserialization(term);
+          it("top-level", () => {
+            testTopLevelDeserialization(term);
+          });
+
+          it("nested", () => {
+            testNestedDeserialization(term);
+          });
+
+          it("client destination", () => {
+            testTopLevelDeserialization(term, "client");
+          });
         });
 
-        it("nested", () => {
-          testNestedDeserialization(term);
+        it("with an id over 2^53", () => {
+          const term = Type.port("my_node@my_host", [9007199254740993n, 3]);
+
+          testTopLevelDeserialization(term, "client");
+        });
+
+        it("of the client node, client destination", () => {
+          const term = Type.port(NodeTable.CLIENT_NODE, [11, 0]);
+
+          testTopLevelDeserialization(term, "client");
+        });
+
+        it("refuses text with an origin part", () => {
+          const serialized = `[4,"omy_node@my_host${Serializer.DELIMITER}0,11${Serializer.DELIMITER}server"]`;
+
+          assert.throw(
+            () => deserialize(serialized),
+            HologramRuntimeError,
+            `can't deserialize port: expected node and segments, got: my_node@my_host${Serializer.DELIMITER}0,11${Serializer.DELIMITER}server`,
+          );
         });
       });
 
@@ -840,11 +998,20 @@ describe("Deserializer", () => {
       });
 
       it("pid", () => {
-        const serialized = `[4,"pnonode@nohost${Serializer.DELIMITER}0,11,222${Serializer.DELIMITER}server"]`;
+        const serialized = `[4,"pnonode@nohost${Serializer.DELIMITER}11,222,0"]`;
 
         assert.deepStrictEqual(
           deserialize(serialized),
-          Type.pid("nonode@nohost", [0, 11, 222], "server"),
+          Type.pid("nonode@nohost", [11, 222, 0]),
+        );
+      });
+
+      it("port", () => {
+        const serialized = `[4,"ononode@nohost${Serializer.DELIMITER}11,0"]`;
+
+        assert.deepStrictEqual(
+          deserialize(serialized),
+          Type.port("nonode@nohost", [11, 0]),
         );
       });
 

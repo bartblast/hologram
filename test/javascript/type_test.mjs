@@ -819,74 +819,50 @@ describe("Type", () => {
     });
 
     it("encodes boxed pid value as map key", () => {
-      const pid = Type.pid("my_node@my_host", [0, 11, 222], "server");
+      const pid = Type.pid("my_node@my_host", [11, 222, 3]);
       const result = Type.encodeMapKey(pid);
 
-      assert.equal(result, "pid(server,0.11.222,my_node@my_host)");
+      assert.equal(result, "pid(11.222.3,my_node@my_host)");
     });
 
-    it("encodes boxed pid values that differ in a segment, the node or the origin as different map keys", () => {
-      const pid = Type.pid("my_node@my_host", [0, 11, 222], "server");
-      const pidOtherSegment = Type.pid(
-        "my_node@my_host",
-        [0, 11, 223],
-        "server",
-      );
-      const pidOtherNode = Type.pid(
-        "other_node@my_host",
-        [0, 11, 222],
-        "server",
-      );
-      const pidOtherOrigin = Type.pid(
-        "my_node@my_host",
-        [0, 11, 222],
-        "client",
-      );
+    it("encodes boxed pid values that differ in a segment or the node as different map keys", () => {
+      const pid = Type.pid("my_node@my_host", [11, 222, 3]);
+      const pidOtherSegment = Type.pid("my_node@my_host", [11, 222, 4]);
+      const pidOtherNode = Type.pid("other_node@my_host", [11, 222, 3]);
 
-      assert.equal(
-        Type.encodeMapKey(pid),
-        "pid(server,0.11.222,my_node@my_host)",
-      );
+      assert.equal(Type.encodeMapKey(pid), "pid(11.222.3,my_node@my_host)");
 
       assert.equal(
         Type.encodeMapKey(pidOtherSegment),
-        "pid(server,0.11.223,my_node@my_host)",
+        "pid(11.222.4,my_node@my_host)",
       );
 
       assert.equal(
         Type.encodeMapKey(pidOtherNode),
-        "pid(server,0.11.222,other_node@my_host)",
-      );
-
-      assert.equal(
-        Type.encodeMapKey(pidOtherOrigin),
-        "pid(client,0.11.222,my_node@my_host)",
+        "pid(11.222.3,other_node@my_host)",
       );
     });
 
     it("encodes boxed port value as map key", () => {
-      const port = Type.port("my_node@my_host", [0, 11], "server");
+      const port = Type.port("my_node@my_host", [11, 3]);
       const result = Type.encodeMapKey(port);
 
-      assert.equal(result, "port(server,0.11,my_node@my_host)");
+      assert.equal(result, "port(11.3,my_node@my_host)");
     });
 
     it("encodes a boxed pid and a boxed port with the same fields as different map keys", () => {
-      const pid = Type.pid("my_node@my_host", [0, 11], "server");
-      const port = Type.port("my_node@my_host", [0, 11], "server");
+      const pid = Type.pid("my_node@my_host", [11, 3]);
+      const port = Type.port("my_node@my_host", [11, 3]);
 
-      assert.equal(Type.encodeMapKey(pid), "pid(server,0.11,my_node@my_host)");
-      assert.equal(
-        Type.encodeMapKey(port),
-        "port(server,0.11,my_node@my_host)",
-      );
+      assert.equal(Type.encodeMapKey(pid), "pid(11.3,my_node@my_host)");
+      assert.equal(Type.encodeMapKey(port), "port(11.3,my_node@my_host)");
     });
 
     it("reference type", () => {
       ERTS.nodeTable.reset();
 
       const node = ERTS.nodeTable.CLIENT_NODE;
-      const ref = Type.reference(node, 4, [3, 2, 1]);
+      const ref = Type.reference(node, 0, [3, 2, 1]);
       const result = Type.encodeMapKey(ref);
 
       assert.equal(result, "r0.1.2.3");
@@ -930,6 +906,15 @@ describe("Type", () => {
       const tuple2 = Type.tuple([Type.atom("a),atom(b")]);
 
       assert.notEqual(Type.encodeMapKey(tuple1), Type.encodeMapKey(tuple2));
+    });
+
+    it("encodes a boxed tuple and a boxed list with the same items as different map keys", () => {
+      const items = [Type.integer(1), Type.atom("b")];
+
+      assert.notEqual(
+        Type.encodeMapKey(Type.tuple(items)),
+        Type.encodeMapKey(Type.list(items)),
+      );
     });
 
     it("encodes boxed list values whose atom names would join the same way as different map keys", () => {
@@ -1223,7 +1208,7 @@ describe("Type", () => {
       assert.throw(
         () => Type.improperList([]),
         HologramInterpreterError,
-        "improper list must have at least 2 items, received [4,[]]",
+        "improper list must have at least 2 items, received 0",
       );
     });
 
@@ -1231,7 +1216,7 @@ describe("Type", () => {
       assert.throw(
         () => Type.improperList([Type.integer(1)]),
         HologramInterpreterError,
-        'improper list must have at least 2 items, received [4,["i1"]]',
+        "improper list must have at least 2 items, received 1",
       );
     });
 
@@ -2801,8 +2786,26 @@ describe("Type", () => {
       assert.isTrue(Type.isTuple(term));
     });
 
+    it("returns true if the term is an empty tuple", () => {
+      assert.isTrue(Type.isTuple(Type.tuple()));
+    });
+
     it("returns false if the term is not a tuple", () => {
       const term = Type.atom("abc");
+      assert.isFalse(Type.isTuple(term));
+    });
+
+    it("returns false if the term is a list", () => {
+      const term = Type.list([Type.integer(1), Type.integer(2)]);
+      assert.isFalse(Type.isTuple(term));
+    });
+
+    it("returns false if the term is an empty list", () => {
+      assert.isFalse(Type.isTuple(Type.list()));
+    });
+
+    it("returns false if the term is a map", () => {
+      const term = Type.map([[Type.atom("a"), Type.integer(1)]]);
       assert.isFalse(Type.isTuple(term));
     });
   });
@@ -3286,8 +3289,8 @@ describe("Type", () => {
     });
 
     it("keeps different pid keys apart", () => {
-      const pid1 = Type.pid("my_node@my_host", [0, 11, 222], "server");
-      const pid2 = Type.pid("my_node@my_host", [0, 11, 223], "server");
+      const pid1 = Type.pid("my_node@my_host", [11, 222, 3]);
+      const pid2 = Type.pid("my_node@my_host", [11, 222, 4]);
 
       const map = Type.map([
         [pid1, Type.integer(1)],
@@ -3938,26 +3941,24 @@ describe("Type", () => {
   });
 
   it("pid()", () => {
-    const result = Type.pid("my_node@my_host", [0, 11, 222], "client");
+    const result = Type.pid("my_node@my_host", [11, 222, 3]);
 
     const expected = {
       type: "pid",
       node: "my_node@my_host",
-      origin: "client",
-      segments: [0, 11, 222],
+      segments: [11, 222, 3],
     };
 
     assert.deepStrictEqual(result, expected);
   });
 
   it("port()", () => {
-    const result = Type.port("nonode@nohost", [0, 11], "client");
+    const result = Type.port("nonode@nohost", [11, 3]);
 
     const expected = {
       type: "port",
       node: "nonode@nohost",
-      segments: [0, 11],
-      origin: "client",
+      segments: [11, 3],
     };
 
     assert.deepStrictEqual(result, expected);
@@ -4020,7 +4021,7 @@ describe("Type", () => {
       Type.integer(1),
     ]);
 
-    const owner = Type.pid("client", [0, 0, 1], "client");
+    const owner = Type.pid(NodeTable.CLIENT_NODE, [1, 0, 0]);
     const ref = Type.reference(NodeTable.CLIENT_NODE, 0, [3, 2, 1]);
 
     it("without pid (defaults to nil)", () => {
@@ -4039,7 +4040,7 @@ describe("Type", () => {
     });
 
     it("with pid", () => {
-      const pid = Type.pid("client", [0, 0, 2], "client");
+      const pid = Type.pid("client", [0, 0, 2]);
       const result = Type.taskStruct(mfa, owner, ref, pid);
 
       assert.deepStrictEqual(
@@ -4059,16 +4060,14 @@ describe("Type", () => {
     it("non-empty", () => {
       const data = [Type.integer(1), Type.integer(2)];
       const result = Type.tuple(data);
-      const expected = {type: "tuple", data: data};
 
-      assert.deepStrictEqual(result, expected);
+      assert.strictEqual(result, data);
     });
 
     it("empty", () => {
       const result = Type.tuple();
-      const expected = {type: "tuple", data: []};
 
-      assert.deepStrictEqual(result, expected);
+      assert.deepStrictEqual(result, []);
     });
   });
 
@@ -4182,6 +4181,10 @@ describe("Type", () => {
       assert.equal(Type.typeOf(term), "reference");
     });
 
+    it("empty tuple", () => {
+      assert.equal(Type.typeOf(Type.tuple()), "tuple");
+    });
+
     it("tuple", () => {
       assert.equal(Type.typeOf(Type.tuple([Type.integer(1)])), "tuple");
     });
@@ -4218,8 +4221,8 @@ describe("Type", () => {
       assert.isUndefined(Type.typeOf(Infinity));
     });
 
-    it("JS array", () => {
-      assert.isUndefined(Type.typeOf([Type.atom("abc")]));
+    it("plain JS array is a tuple", () => {
+      assert.equal(Type.typeOf([Type.atom("abc")]), "tuple");
     });
 
     it("plain object", () => {

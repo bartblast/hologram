@@ -295,6 +295,38 @@ describe("HologramBoxedError", () => {
           ]),
         },
         {
+          name: "function_clause",
+          raise: () =>
+            Interpreter.raiseFunctionClauseError("sets", "filter", 2, [
+              Type.atom("a"),
+              Type.atom("b"),
+            ]),
+          struct: Type.struct("FunctionClauseError", [
+            [Type.atom("__exception__"), Type.boolean(true)],
+            [Type.atom("args"), Type.nil()],
+            [Type.atom("arity"), Type.integer(2)],
+            [Type.atom("clauses"), Type.nil()],
+            [Type.atom("function"), Type.atom("filter")],
+            [Type.atom("kind"), Type.nil()],
+            [Type.atom("module"), Type.atom("sets")],
+          ]),
+        },
+        {
+          name: "function_clause without a raising frame",
+          raise: () => {
+            throw new HologramBoxedError(Type.atom("function_clause"));
+          },
+          struct: Type.struct("FunctionClauseError", [
+            [Type.atom("__exception__"), Type.boolean(true)],
+            [Type.atom("args"), Type.nil()],
+            [Type.atom("arity"), Type.nil()],
+            [Type.atom("clauses"), Type.nil()],
+            [Type.atom("function"), Type.nil()],
+            [Type.atom("kind"), Type.nil()],
+            [Type.atom("module"), Type.nil()],
+          ]),
+        },
+        {
           name: "undef",
           raise: () =>
             Interpreter.raiseUndefinedFunctionError(

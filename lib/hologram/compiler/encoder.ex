@@ -11,7 +11,6 @@ defmodule Hologram.Compiler.Encoder do
       }
   end
 
-  alias Hologram.Commons.IntegerUtils
   alias Hologram.Commons.StringUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
@@ -48,6 +47,9 @@ defmodule Hologram.Compiler.Encoder do
   # got, kept in the process dictionary: a set is declared once, in front of the code that uses
   # it, and the place that needs one is deep inside that code.
   @literal_sets_key {__MODULE__, :literal_sets}
+
+  # Number.MAX_SAFE_INTEGER, the largest integer a JavaScript Number holds exactly.
+  @max_safe_integer 9_007_199_254_740_991
 
   # Looked up at every call site in waiting code, so they're maps built once at compile time.
   @async_ported_erlang_mfas Map.new(CallGraph.async_ported_erlang_mfas(), &{&1, true})
@@ -186,12 +188,13 @@ defmodule Hologram.Compiler.Encoder do
     sets_context = %{clause_context | literal_sets?: true}
 
     module_name_js = encode_as_string(module_name, true)
+    function_name_js = encode_as_string(Atom.to_string(function), true)
 
     try do
       clauses_js = encode_as_array(clauses, sets_context)
 
       function_js =
-        ~s/Interpreter.defineElixirFunction(#{module_name_js}, "#{function}", #{arity}, "#{visibility}", #{clauses_js});/
+        ~s/Interpreter.defineElixirFunction(#{module_name_js}, #{function_name_js}, #{arity}, "#{visibility}", #{clauses_js});/
 
       plain_js = declare_literal_sets(function_js, clause_context)
 
@@ -204,7 +207,7 @@ defmodule Hologram.Compiler.Encoder do
           declare_literal_sets(
             function_js <>
               "\n" <>
-              ~s/Interpreter.defineElixirFunctionCopy(#{module_name_js}, "#{function}", #{arity}, "#{visibility}", #{copy_clauses_js});/,
+              ~s/Interpreter.defineElixirFunctionCopy(#{module_name_js}, #{function_name_js}, #{arity}, "#{visibility}", #{copy_clauses_js});/,
             clause_context
           )
         end
@@ -247,7 +250,7 @@ defmodule Hologram.Compiler.Encoder do
     with_literal_sets(%{context | async?: false}, fn sets_context ->
       heads_js = encode_as_array(clauses, sets_context, &encode_clause_head/2)
 
-      ~s/Interpreter.defineFunctionClauseHeads(#{encode_as_string(module_name, true)}, "#{function}", #{arity}, "#{visibility}", #{heads_js});/
+      ~s/Interpreter.defineFunctionClauseHeads(#{encode_as_string(module_name, true)}, #{encode_as_string(Atom.to_string(function), true)}, #{arity}, "#{visibility}", #{heads_js});/
     end)
   end
 
@@ -273,7 +276,7 @@ defmodule Hologram.Compiler.Encoder do
       js_code ->
         normalized_js_code = StringUtils.normalize_newlines(js_code)
 
-        ~s/Interpreter.defineAsyncErlangFunction(#{encode_as_string(module, true)}, "#{function}", #{arity}, #{normalized_js_code});/
+        ~s/Interpreter.defineAsyncErlangFunction(#{encode_as_string(module, true)}, #{encode_as_string(Atom.to_string(function), true)}, #{arity}, #{normalized_js_code});/
     end
   end
 
@@ -298,9 +301,9 @@ defmodule Hologram.Compiler.Encoder do
     if js_code do
       normalized_js_code = StringUtils.normalize_newlines(js_code)
 
-      ~s/Interpreter.defineErlangFunction(#{encode_as_string(module, true)}, "#{function}", #{arity}, #{normalized_js_code});/
+      ~s/Interpreter.defineErlangFunction(#{encode_as_string(module, true)}, #{encode_as_string(Atom.to_string(function), true)}, #{arity}, #{normalized_js_code});/
     else
-      ~s/Interpreter.defineNotImplementedErlangFunction(#{encode_as_string(module, true)}, "#{function}", #{arity});/
+      ~s/Interpreter.defineNotImplementedErlangFunction(#{encode_as_string(module, true)}, #{encode_as_string(Atom.to_string(function), true)}, #{arity});/
     end
   end
 
@@ -691,8 +694,7 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   def encode_ir(%IR.PIDType{value: value}, context) do
-    segments = pid_segments(value)
-    encode_identifier(:pid, value, segments, context)
+    encode_identifier(:pid, value, pid_fields(value), context)
   end
 
   def encode_ir(%IR.PinOperator{variable: variable}, context) do
@@ -700,8 +702,7 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   def encode_ir(%IR.PortType{value: value}, context) do
-    segments = port_segments(value)
-    encode_identifier(:port, value, segments, context)
+    encode_identifier(:port, value, port_fields(value), context)
   end
 
   def encode_ir(%IR.ReferenceType{value: value}, context) do
@@ -951,66 +952,74 @@ defmodule Hologram.Compiler.Encoder do
   # - 131: VERSION_NUMBER (Erlang External Term Format version tag)
   # - 90: NEWER_REFERENCE_EXT tag
   # - len: number of ID words (16-bit big-endian)
-  # - 119: SMALL_ATOM_UTF8_EXT tag
-  # - atom_len: length of node name in bytes (8-bit)
-  # - atom_bytes: node name bytes
+  # - node: SMALL_ATOM_UTF8_EXT (tag 119, node_len::8) for a name of up to 255 bytes, ATOM_UTF8_EXT
+  #   (tag 118, node_len::16) for a longer one, then the name bytes
   # - creation: creation number (32-bit big-endian)
   # - rest: ID words (each 32-bit big-endian)
   #
   # Note: The BEAM always writes a reference as NEWER_REFERENCE_EXT, even one it read from an older
-  # format (e.g., NEW_REFERENCE_EXT tag 114). The callers pin minor_version: 2, which writes a node
-  # name of up to 255 bytes as SMALL_ATOM_UTF8_EXT. Therefore, we only need to handle this format.
+  # format (e.g., NEW_REFERENCE_EXT tag 114). The callers pin minor_version: 2, which writes the
+  # node as one of the two UTF-8 atom tags above. Therefore, we only need to handle this format.
   @doc """
   Splits the external term format of a reference into its node name, creation number and ID
   words, the parts the client builds a reference from.
   """
   @spec parse_reference_binary(binary) :: {String.t(), non_neg_integer, [non_neg_integer]}
   def parse_reference_binary(binary) do
-    <<131, 90, len::16, 119, atom_len::8, atom_bytes::binary-size(atom_len), creation::32,
-      rest::binary>> = binary
+    <<131, 90, len::16, rest::binary>> = binary
+    {node_name, <<creation::32, id_words::binary>>} = split_node_atom(rest)
 
-    {atom_bytes, creation, parse_id_words(rest, len)}
+    {node_name, creation, parse_id_words(id_words, len)}
   end
 
-  # See info about the internal structure of PIDs: https://stackoverflow.com/a/262179/13040586
+  # Parses NEW_PID_EXT, which term_to_binary/2 writes for every PID on the OTP versions Hologram
+  # supports:
+  # - 131: VERSION_NUMBER
+  # - 88: NEW_PID_EXT tag
+  # - node: SMALL_ATOM_UTF8_EXT (tag 119, node_len::8) for a name of up to 255 bytes, ATOM_UTF8_EXT
+  #   (tag 118, node_len::16) for a longer one, then the name bytes (minor_version: 2)
+  # - id::32, serial::32, creation::32
+  # See: https://www.erlang.org/doc/apps/erts/erl_ext_dist.html
   @doc """
-  Returns the three numbers that identify the given PID within its node, the segments the client
-  builds a PID from.
+  Returns the id, serial and creation of the given PID, the fields the external term format
+  writes for it next to its node, in that order. The client builds a PID from them.
 
   ## Examples
 
-      iex> pid_segments(pid("0.11.222"))
-      [0, 11, 222]
+      iex> pid_fields(pid("0.11.222"))
+      [11, 222, 0]
   """
-  @spec pid_segments(pid) :: [non_neg_integer]
-  def pid_segments(pid) do
-    pid
-    |> :erlang.pid_to_list()
-    |> List.delete_at(0)
-    |> List.delete_at(-1)
-    |> to_string()
-    |> String.split(".")
-    |> Enum.map(&IntegerUtils.parse!/1)
+  @spec pid_fields(pid) :: [non_neg_integer]
+  def pid_fields(pid) do
+    <<131, 88, rest::binary>> = :erlang.term_to_binary(pid, minor_version: 2)
+    {_node_name, <<id::32, serial::32, creation::32>>} = split_node_atom(rest)
+
+    [id, serial, creation]
   end
 
+  # Parses V4_PORT_EXT, which term_to_binary/2 writes for every port, even one with a small id, on
+  # the OTP versions Hologram supports:
+  # - 131: VERSION_NUMBER
+  # - 120: V4_PORT_EXT tag
+  # - node: SMALL_ATOM_UTF8_EXT (tag 119, node_len::8) for a name of up to 255 bytes, ATOM_UTF8_EXT
+  #   (tag 118, node_len::16) for a longer one, then the name bytes (minor_version: 2)
+  # - id::64, creation::32
+  # See: https://www.erlang.org/doc/apps/erts/erl_ext_dist.html
   @doc """
-  Returns the two numbers that identify the given port within its node, the segments the client
-  builds a port from.
+  Returns the id and creation of the given port, the fields the external term format writes for
+  it next to its node, in that order. The client builds a port from them.
 
   ## Examples
 
-      iex> port_segments(port("0.11"))
-      [0, 11]
+      iex> port_fields(port("0.11"))
+      [11, 0]
   """
-  @spec port_segments(port) :: [non_neg_integer]
-  def port_segments(port) do
-    port
-    |> :erlang.port_to_list()
-    |> Enum.drop(6)
-    |> List.delete_at(-1)
-    |> to_string()
-    |> String.split(".")
-    |> Enum.map(&IntegerUtils.parse!/1)
+  @spec port_fields(port) :: [non_neg_integer]
+  def port_fields(port) do
+    <<131, 120, rest::binary>> = :erlang.term_to_binary(port, minor_version: 2)
+    {_node_name, <<id::64, creation::32>>} = split_node_atom(rest)
+
+    [id, creation]
   end
 
   defp capitalize_ascii(<<first, rest::binary>>) when first in ?a..?z,
@@ -1377,14 +1386,21 @@ defmodule Hologram.Compiler.Encoder do
     end
   end
 
-  defp encode_identifier(type, value, segments, context) do
+  defp encode_identifier(type, value, fields, context) do
     encoded_node = encode_as_string(node(value), true)
 
-    integer_encoder = fn integer, _context -> to_string(integer) end
-    encoded_segments = encode_as_array(segments, context, integer_encoder)
+    encoded_fields = encode_as_array(fields, context, &encode_identifier_field/2)
 
-    "Type.#{type}(#{encoded_node}, #{encoded_segments})"
+    "Type.#{type}(#{encoded_node}, #{encoded_fields})"
   end
+
+  # A Number, or a BigInt literal when a Number can't hold it exactly (a port id over 2^53), the
+  # same form the client's binary_to_term/1 decoder and deserializer give it.
+  defp encode_identifier_field(integer, _context) when integer > @max_safe_integer do
+    "#{integer}n"
+  end
+
+  defp encode_identifier_field(integer, _context), do: to_string(integer)
 
   # One constant per literal set, named after the set's number, in the order of the numbers. A
   # set builds its literals on its first lookup, so declaring one costs nothing until it is used.
@@ -1458,15 +1474,19 @@ defmodule Hologram.Compiler.Encoder do
       class = encode_as_class_name(module.value)
       args_js = Enum.map_join(args, ", ", &encode_ir(&1, context))
 
+      function_name = Atom.to_string(function)
+      key_js = encode_as_string(function_name <> "/#{arity}", true)
+
       cond do
         MapSet.member?(context.async_mfas, mfa) ->
-          "(await #{class}[\"#{function}/#{arity}\"](#{args_js}))"
+          "(await #{class}[#{key_js}](#{args_js}))"
 
         context.async? and waiting_version?(mfa) ->
-          "(await #{class}[\"#{function}@async/#{arity}\"](#{args_js}))"
+          async_key_js = encode_as_string(function_name <> "@async/#{arity}", true)
+          "(await #{class}[#{async_key_js}](#{args_js}))"
 
         true ->
-          "#{class}[\"#{function}/#{arity}\"](#{args_js})"
+          "#{class}[#{key_js}](#{args_js})"
       end
     end
   end
@@ -1795,6 +1815,12 @@ defmodule Hologram.Compiler.Encoder do
     for(<<char <- segment>>, do: char in ?a..?z or char in ?0..?9)
     |> Enum.all?()
   end
+
+  # Splits the node atom at the start of a PID, port or reference body in the external term
+  # format into the node name and what follows it. term_to_binary/2 with minor_version: 2 writes
+  # the node as SMALL_ATOM_UTF8_EXT when its name fits in 255 bytes and as ATOM_UTF8_EXT otherwise.
+  defp split_node_atom(<<119, len::8, name::binary-size(len), rest::binary>>), do: {name, rest}
+  defp split_node_atom(<<118, len::16, name::binary-size(len), rest::binary>>), do: {name, rest}
 
   # Whether waiting code calls the given function through its waiting version, keyed
   # "<fun>@async/<arity>": every Elixir function but the manually ported ones has one (its waiting

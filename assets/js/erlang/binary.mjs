@@ -719,6 +719,34 @@ const Erlang_Binary = {
   // End matches/3
   // Deps: [:binary._parse_search_opts/1, :binary.compile_pattern/1, :binary.match/3]
 
+  // Start part/2
+  "part/2": (subject, posLen) => {
+    if (!Type.isTuple(posLen) || Type.tupleSize(posLen) !== 2) {
+      Interpreter.raiseBifError("badarg", "binary", "part", [subject, posLen]);
+    }
+
+    try {
+      return Erlang["binary_part/3"](
+        subject,
+        Type.tupleGet(posLen, 0),
+        Type.tupleGet(posLen, 1),
+      );
+    } catch (error) {
+      if (error.struct) {
+        // Re-raise with this function's own identity - the BEAM reports the
+        // called function's frame, not the delegate's.
+        Interpreter.raiseBifError("badarg", "binary", "part", [
+          subject,
+          posLen,
+        ]);
+      }
+
+      throw error;
+    }
+  },
+  // End part/2
+  // Deps: [:erlang.binary_part/3]
+
   // Start replace/3
   "replace/3": (subject, pattern, replacement) => {
     try {

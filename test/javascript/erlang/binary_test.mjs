@@ -9,6 +9,7 @@ import {
   asyncFunFixture,
   waitingFunFixture,
   buildArgumentErrorMsg,
+  buildMultiArgumentErrorMsg,
   buildCantWaitErrorMsg,
   callsInOrder,
   catchAsync,
@@ -1702,6 +1703,153 @@ describe("Erlang_Binary", () => {
           "matches",
           Type.list([subject, Type.atom("bad"), options]),
         ),
+      ]);
+    });
+  });
+
+  describe("part/2", () => {
+    const part = Erlang_Binary["part/2"];
+
+    const subject = Bitstring.fromText("abcde");
+
+    const posLen = (pos, len) =>
+      Type.tuple([Type.integer(pos), Type.integer(len)]);
+
+    it("returns the part at a position with a positive length", () => {
+      const result = part(subject, posLen(1, 2));
+      assertBoxedStrictEqual(result, Bitstring.fromText("bc"));
+    });
+
+    it("returns the part before a position with a negative length", () => {
+      const result = part(subject, posLen(5, -2));
+      assertBoxedStrictEqual(result, Bitstring.fromText("de"));
+    });
+
+    it("returns an empty binary for a zero length at the end", () => {
+      const result = part(subject, posLen(5, 0));
+      assertBoxedStrictEqual(result, textBasedEmptyBinary);
+    });
+
+    it("raises ArgumentError when the part runs past the end", () => {
+      assertBoxedError(
+        () => part(subject, posLen(4, 2)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the position is negative", () => {
+      assertBoxedError(
+        () => part(subject, posLen(-1, 2)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when a negative length runs past the start", () => {
+      assertBoxedError(
+        () => part(subject, posLen(0, -1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the length is a big integer", () => {
+      const posLenArg = Type.tuple([Type.integer(2), Type.integer(2n ** 60n)]);
+
+      assertBoxedError(
+        () => part(subject, posLenArg),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the position and length is not a tuple", () => {
+      assertBoxedError(
+        () => part(subject, Type.atom("x")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a valid {Pos,Length} tuple"),
+      );
+    });
+
+    it("raises ArgumentError when the position and length is a 3-tuple", () => {
+      const posLenArg = Type.tuple([integer1, Type.integer(2), integer3]);
+
+      assertBoxedError(
+        () => part(subject, posLenArg),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a valid {Pos,Length} tuple"),
+      );
+    });
+
+    it("raises ArgumentError when the length is not an integer", () => {
+      const posLenArg = Type.tuple([integer1, Type.atom("a")]);
+
+      assertBoxedError(
+        () => part(subject, posLenArg),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a valid {Pos,Length} tuple"),
+      );
+    });
+
+    it("raises ArgumentError when the position is past the end", () => {
+      assertBoxedError(
+        () => part(subject, posLen(6, 0)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError when the position is past the end with a negative length", () => {
+      assertBoxedError(
+        () => part(subject, posLen(6, -1)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError when the subject is a bitstring", () => {
+      const bitstring = Type.bitstring([0, 0, 1]);
+
+      assertBoxedError(
+        () => part(bitstring, posLen(0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "is a bitstring (expected a binary)"),
+      );
+    });
+
+    it("raises ArgumentError when the subject is not a binary", () => {
+      assertBoxedError(
+        () => part(Type.atom("a"), posLen(0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError when neither argument is valid", () => {
+      assertBoxedError(
+        () => part(Type.atom("a"), Type.atom("x")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a binary"],
+          [2, "not a valid {Pos,Length} tuple"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const posLenArg = posLen(4, 2);
+
+      let caught;
+
+      try {
+        part(subject, posLenArg);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("part", Type.list([subject, posLenArg])),
       ]);
     });
   });
