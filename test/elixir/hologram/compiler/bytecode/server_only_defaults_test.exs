@@ -757,24 +757,34 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
     end
 
     test "returns the same binary for an Erlang module" do
+      type = unique_module("Type")
+      compile_modules(entity_source(type))
+
       binary =
-        compile_erlang("""
-        -module(server_only_defaults_test_erlang).
-        -export([lit/0]).
-        lit() -> \#{'__struct__' => 'Elixir.Hologram.Auth.RoleGrant', token => <<"x">>}.
-        """)
+        compile_erlang(
+          """
+          -module(server_only_defaults_test_erlang).
+          -export([lit/0]).
+          lit() -> \#{'__struct__' => '#{type}', token => <<"token-default">>}.
+          """,
+          [:debug_info]
+        )
 
       assert hide(binary) == binary
+      assert list_hidden(binary) == []
     end
 
     test "returns the same binary for an Erlang module that exports __info__/1" do
+      type = unique_module("Type")
+      compile_modules(entity_source(type))
+
       binary =
         compile_erlang(
           """
           -module(server_only_defaults_test_erlang_info).
           -export(['__info__'/1, lit/0]).
           '__info__'(_Key) -> [].
-          lit() -> \#{'__struct__' => 'Elixir.Hologram.Auth.RoleGrant', token => <<"x">>}.
+          lit() -> \#{'__struct__' => '#{type}', token => <<"token-default">>}.
           """,
           [:debug_info]
         )

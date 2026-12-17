@@ -722,7 +722,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     {beams, _diagnostics} = Code.with_diagnostics(fn -> Code.compile_string(source) end)
 
-    assert Enum.sort(Keyword.keys(beams)) == Enum.sort(modules)
+    compiled_modules =
+      beams
+      |> Keyword.keys()
+      |> Enum.sort()
+
+    assert compiled_modules == Enum.sort(modules)
   end
 
   # How many bundles are built while the given function runs, the pages', the runtime's and the

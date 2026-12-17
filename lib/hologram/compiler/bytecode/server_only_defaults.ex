@@ -384,21 +384,20 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   defp read_forms(binary) do
     {:ok, {module, [exports: exports]}} = :beam_lib.chunks(binary, [:exports])
 
-    debug_info =
-      case :beam_lib.chunks(binary, [:debug_info]) do
-        {:ok, {^module, [debug_info: debug_info]}} -> debug_info
-        {:error, :beam_lib, _reason} -> nil
+    if {:__info__, 1} in exports and module != RoleGrant do
+      case read_debug_info(binary, module) do
+        {:debug_info_v1, :erl_abstract_code, _data} -> nil
+        debug_info -> read_elixir_forms(module, debug_info)
       end
+    end
+  end
 
-    cond do
-      {:__info__, 1} not in exports or module == RoleGrant ->
-        nil
-
-      match?({:debug_info_v1, :erl_abstract_code, _data}, debug_info) ->
-        nil
-
-      true ->
-        read_elixir_forms(module, debug_info)
+  # Read only after the exports, since decoding the debug info of every OTP module on each build
+  # costs far more than the exports check.
+  defp read_debug_info(binary, module) do
+    case :beam_lib.chunks(binary, [:debug_info]) do
+      {:ok, {^module, [debug_info: debug_info]}} -> debug_info
+      {:error, :beam_lib, _reason} -> nil
     end
   end
 
