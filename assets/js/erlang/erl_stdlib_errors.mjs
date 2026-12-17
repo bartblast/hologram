@@ -34,6 +34,7 @@ const Erlang_Erl_Stdlib_Errors = {
     }
 
     const texts = {
+      bad_binary_list: "not a flat list of binaries",
       bad_binary_pattern: "not a valid pattern",
       bad_char_data: "not valid character data (an iodata term)",
       bad_encoding: "not a valid encoding",
@@ -69,10 +70,9 @@ const Erlang_Erl_Stdlib_Errors = {
   // atom from the frame's error_info map (:none when absent) - only the
   // replace/4 clause consults it. The matches clauses delegate to the match
   // clauses, like OTP's do. Clauses for functions with no client port
-  // (bin_to_list, decode_hex, encode_hex, join, longest_common_prefix,
-  // longest_common_suffix, unhex) are omitted - like any unknown function, they
-  // fall through to the function clause error, which on the server only unknown
-  // functions reach.
+  // (bin_to_list, decode_hex, encode_hex, join, unhex) are omitted - like any
+  // unknown function, they fall through to the function clause error, which on
+  // the server only unknown functions reach.
   // Start _format_binary_error/3
   "_format_binary_error/3": (fun, argsOrArity, cause) => {
     const mustBeBinary = Erlang_Erl_Stdlib_Errors["_must_be_binary/1"];
@@ -192,6 +192,13 @@ const Erlang_Erl_Stdlib_Errors = {
       case "list_to_bin":
         if (args?.length === 1) {
           return ["not_iodata"];
+        }
+        break;
+
+      case "longest_common_prefix":
+      case "longest_common_suffix":
+        if (args?.length === 1) {
+          return ["bad_binary_list"];
         }
         break;
 

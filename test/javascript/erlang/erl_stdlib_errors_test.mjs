@@ -461,6 +461,38 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("binary longest_common_prefix: not a flat list of binaries", () => {
+      const stacktrace = binaryStacktrace(
+        "longest_common_prefix",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a flat list of binaries")],
+        ]),
+      );
+    });
+
+    it("binary longest_common_suffix: not a flat list of binaries", () => {
+      const stacktrace = binaryStacktrace(
+        "longest_common_suffix",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a flat list of binaries")],
+        ]),
+      );
+    });
+
     it("binary match/2: bad subject and pattern", () => {
       const stacktrace = binaryStacktrace(
         "match",

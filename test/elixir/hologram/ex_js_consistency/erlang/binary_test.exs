@@ -968,6 +968,228 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
     end
   end
 
+  describe "longest_common_prefix/1" do
+    test "returns 0 for one empty binary" do
+      assert :binary.longest_common_prefix([""]) == 0
+    end
+
+    test "returns the byte size of the only binary" do
+      assert :binary.longest_common_prefix(["abc"]) == 3
+    end
+
+    test "binaries that differ only in the last byte" do
+      assert :binary.longest_common_prefix(["abc", "abd"]) == 2
+    end
+
+    test "binaries that differ only in the first byte" do
+      assert :binary.longest_common_prefix(["xbc", "abc"]) == 0
+    end
+
+    test "returns 0 when one of the binaries is empty" do
+      assert :binary.longest_common_prefix(["", "a"]) == 0
+    end
+
+    test "the first binary is at both ends of the second one" do
+      assert :binary.longest_common_prefix(["abc", "abcabc"]) == 3
+    end
+
+    test "the first binary is only at the end of the second one" do
+      assert :binary.longest_common_prefix(["abc", "bcabc"]) == 0
+    end
+
+    test "keeps the shortest match when the last binary has it" do
+      assert :binary.longest_common_prefix(["abcd", "abcx", "abyy"]) == 2
+    end
+
+    test "keeps the shortest match when a middle binary has it" do
+      assert :binary.longest_common_prefix(["abcd", "abyy", "abcx"]) == 2
+    end
+
+    test "counts bytes, not characters" do
+      assert :binary.longest_common_prefix(["é", "è"]) == 1
+    end
+
+    test "part that starts mid-byte" do
+      <<_skipped::3, part::binary-size(2), _rest::bitstring>> = wrap_term(<<255, 1, 2, 3>>)
+
+      assert :binary.longest_common_prefix([part, <<248, 9>>]) == 1
+    end
+
+    test "raises ArgumentError when the list is empty" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a flat list of binaries"),
+                   {:binary, :longest_common_prefix, [[]]}
+    end
+
+    test "raises ArgumentError when the list is improper" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a flat list of binaries"),
+                   {:binary, :longest_common_prefix, [["a" | "b"]]}
+    end
+
+    test "raises ArgumentError when the list contains an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a flat list of binaries"),
+                   {:binary, :longest_common_prefix, [["a", :b]]}
+    end
+
+    test "raises ArgumentError when the list contains an atom after an empty binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a flat list of binaries"),
+                   {:binary, :longest_common_prefix, [["", :a]]}
+    end
+
+    test "raises ArgumentError when the list contains a bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a flat list of binaries"),
+                   {:binary, :longest_common_prefix, [["a", <<1::3>>]]}
+    end
+
+    test "raises ArgumentError when the list contains a nested list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a flat list of binaries"),
+                   {:binary, :longest_common_prefix, [["a", ["b"]]]}
+    end
+
+    test "raises ArgumentError when the argument is a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a flat list of binaries"),
+                   {:binary, :longest_common_prefix, ["abc"]}
+    end
+
+    test "raises ArgumentError when the argument is an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a flat list of binaries"),
+                   {:binary, :longest_common_prefix, [:a]}
+    end
+
+    test "error frame carries args and error_info" do
+      binaries = wrap_term([:a])
+
+      top_frame =
+        try do
+          :binary.longest_common_prefix(binaries)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:binary, :longest_common_prefix, [[:a]],
+                [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
+  describe "longest_common_suffix/1" do
+    test "returns 0 for one empty binary" do
+      assert :binary.longest_common_suffix([""]) == 0
+    end
+
+    test "returns the byte size of the only binary" do
+      assert :binary.longest_common_suffix(["abc"]) == 3
+    end
+
+    test "binaries that differ only in the last byte" do
+      assert :binary.longest_common_suffix(["abc", "abd"]) == 0
+    end
+
+    test "binaries that differ only in the first byte" do
+      assert :binary.longest_common_suffix(["xbc", "abc"]) == 2
+    end
+
+    test "returns 0 when one of the binaries is empty" do
+      assert :binary.longest_common_suffix(["", "a"]) == 0
+    end
+
+    test "the first binary is at both ends of the second one" do
+      assert :binary.longest_common_suffix(["abc", "abcabc"]) == 3
+    end
+
+    test "the first binary is only at the end of the second one" do
+      assert :binary.longest_common_suffix(["abc", "bcabc"]) == 3
+    end
+
+    test "keeps the shortest match when the last binary has it" do
+      assert :binary.longest_common_suffix(["dcba", "xcba", "yyba"]) == 2
+    end
+
+    test "keeps the shortest match when a middle binary has it" do
+      assert :binary.longest_common_suffix(["dcba", "yyba", "xcba"]) == 2
+    end
+
+    test "counts bytes, not characters" do
+      assert :binary.longest_common_suffix(["é", "è"]) == 0
+    end
+
+    test "part that starts mid-byte" do
+      <<_skipped::3, part::binary-size(2), _rest::bitstring>> = wrap_term(<<255, 1, 2, 3>>)
+
+      assert :binary.longest_common_suffix([part, <<9, 8>>]) == 1
+    end
+
+    test "raises ArgumentError when the list is empty" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a flat list of binaries"),
+                   {:binary, :longest_common_suffix, [[]]}
+    end
+
+    test "raises ArgumentError when the list is improper" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a flat list of binaries"),
+                   {:binary, :longest_common_suffix, [["a" | "b"]]}
+    end
+
+    test "raises ArgumentError when the list contains an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a flat list of binaries"),
+                   {:binary, :longest_common_suffix, [["a", :b]]}
+    end
+
+    test "raises ArgumentError when the list contains an atom after an empty binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a flat list of binaries"),
+                   {:binary, :longest_common_suffix, [["", :a]]}
+    end
+
+    test "raises ArgumentError when the list contains a bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a flat list of binaries"),
+                   {:binary, :longest_common_suffix, [["a", <<1::3>>]]}
+    end
+
+    test "raises ArgumentError when the list contains a nested list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a flat list of binaries"),
+                   {:binary, :longest_common_suffix, [["a", ["b"]]]}
+    end
+
+    test "raises ArgumentError when the argument is a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a flat list of binaries"),
+                   {:binary, :longest_common_suffix, ["abc"]}
+    end
+
+    test "raises ArgumentError when the argument is an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a flat list of binaries"),
+                   {:binary, :longest_common_suffix, [:a]}
+    end
+
+    test "error frame carries args and error_info" do
+      binaries = wrap_term([:a])
+
+      top_frame =
+        try do
+          :binary.longest_common_suffix(binaries)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:binary, :longest_common_suffix, [[:a]],
+                [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
   describe "match/2" do
     test "delegates to match/3 with empty options" do
       # Verifies default options (no :global) - finds first match only

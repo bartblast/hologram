@@ -174,6 +174,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "binary longest_common_prefix: not a flat list of binaries" do
+      stacktrace = [{:binary, :longest_common_prefix, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a flat list of binaries"
+             }
+    end
+
+    test "binary longest_common_suffix: not a flat list of binaries" do
+      stacktrace = [{:binary, :longest_common_suffix, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a flat list of binaries"
+             }
+    end
+
     test "binary match/2: bad subject and pattern" do
       stacktrace = [{:binary, :match, [:x, :y], @error_info}]
 

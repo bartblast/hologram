@@ -560,6 +560,73 @@ const Erlang_Binary = {
   // End list_to_bin/1
   // Deps: [:erlang.list_to_binary/1]
 
+  // Start longest_common_prefix/1
+  "longest_common_prefix/1": (binaries) => {
+    const items = Type.isProperList(binaries) ? Type.listToArray(binaries) : [];
+
+    if (items.length === 0 || !items.every(Type.isBinary)) {
+      Interpreter.raiseBifError("badarg", "binary", "longest_common_prefix", [
+        binaries,
+      ]);
+    }
+
+    const firstBytes = Bitstring.toBytes(items[0]);
+    let commonCount = firstBytes.length;
+
+    for (let i = 1; i < items.length && commonCount > 0; i++) {
+      const bytes = Bitstring.toBytes(items[i]);
+      const maxCount = Math.min(commonCount, bytes.length);
+      let matchCount = 0;
+
+      while (
+        matchCount < maxCount &&
+        bytes[matchCount] === firstBytes[matchCount]
+      ) {
+        matchCount++;
+      }
+
+      commonCount = matchCount;
+    }
+
+    return Type.integer(commonCount);
+  },
+  // End longest_common_prefix/1
+  // Deps: []
+
+  // Start longest_common_suffix/1
+  "longest_common_suffix/1": (binaries) => {
+    const items = Type.isProperList(binaries) ? Type.listToArray(binaries) : [];
+
+    if (items.length === 0 || !items.every(Type.isBinary)) {
+      Interpreter.raiseBifError("badarg", "binary", "longest_common_suffix", [
+        binaries,
+      ]);
+    }
+
+    const firstBytes = Bitstring.toBytes(items[0]);
+    let commonCount = firstBytes.length;
+
+    for (let i = 1; i < items.length && commonCount > 0; i++) {
+      const bytes = Bitstring.toBytes(items[i]);
+      const maxCount = Math.min(commonCount, bytes.length);
+      let matchCount = 0;
+
+      while (
+        matchCount < maxCount &&
+        bytes[bytes.length - 1 - matchCount] ===
+          firstBytes[firstBytes.length - 1 - matchCount]
+      ) {
+        matchCount++;
+      }
+
+      commonCount = matchCount;
+    }
+
+    return Type.integer(commonCount);
+  },
+  // End longest_common_suffix/1
+  // Deps: []
+
   // Start match/2
   "match/2": (subject, pattern) => {
     try {

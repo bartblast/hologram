@@ -1606,6 +1606,394 @@ describe("Erlang_Binary", () => {
     });
   });
 
+  describe("longest_common_prefix/1", () => {
+    const longest_common_prefix = Erlang_Binary["longest_common_prefix/1"];
+
+    it("returns 0 for one empty binary", () => {
+      const result = longest_common_prefix(Type.list([Type.bitstring("")]));
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("returns the byte size of the only binary", () => {
+      const result = longest_common_prefix(Type.list([Type.bitstring("abc")]));
+
+      assert.deepStrictEqual(result, Type.integer(3));
+    });
+
+    it("binaries that differ only in the last byte", () => {
+      const result = longest_common_prefix(
+        Type.list([Type.bitstring("abc"), Type.bitstring("abd")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("binaries that differ only in the first byte", () => {
+      const result = longest_common_prefix(
+        Type.list([Type.bitstring("xbc"), Type.bitstring("abc")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("returns 0 when one of the binaries is empty", () => {
+      const result = longest_common_prefix(
+        Type.list([Type.bitstring(""), Type.bitstring("a")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("the first binary is at both ends of the second one", () => {
+      const result = longest_common_prefix(
+        Type.list([Type.bitstring("abc"), Type.bitstring("abcabc")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(3));
+    });
+
+    it("the first binary is only at the end of the second one", () => {
+      const result = longest_common_prefix(
+        Type.list([Type.bitstring("abc"), Type.bitstring("bcabc")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("keeps the shortest match when the last binary has it", () => {
+      const result = longest_common_prefix(
+        Type.list([
+          Type.bitstring("abcd"),
+          Type.bitstring("abcx"),
+          Type.bitstring("abyy"),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("keeps the shortest match when a middle binary has it", () => {
+      const result = longest_common_prefix(
+        Type.list([
+          Type.bitstring("abcd"),
+          Type.bitstring("abyy"),
+          Type.bitstring("abcx"),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("counts bytes, not characters", () => {
+      const result = longest_common_prefix(
+        Type.list([Type.bitstring("é"), Type.bitstring("è")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("part that starts mid-byte", () => {
+      const whole = Bitstring.fromBytes([255, 1, 2, 3]);
+      const part = Bitstring.takeChunk(whole, 3, 16);
+
+      const result = longest_common_prefix(
+        Type.list([part, Bitstring.fromBytes([248, 9])]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("raises ArgumentError when the list is empty", () => {
+      assertBoxedError(
+        () => longest_common_prefix(Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list is improper", () => {
+      assertBoxedError(
+        () =>
+          longest_common_prefix(
+            Type.improperList([Type.bitstring("a"), Type.bitstring("b")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains an atom", () => {
+      assertBoxedError(
+        () =>
+          longest_common_prefix(
+            Type.list([Type.bitstring("a"), Type.atom("b")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains an atom after an empty binary", () => {
+      assertBoxedError(
+        () =>
+          longest_common_prefix(
+            Type.list([Type.bitstring(""), Type.atom("a")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains a bitstring", () => {
+      assertBoxedError(
+        () =>
+          longest_common_prefix(
+            Type.list([Type.bitstring("a"), Type.bitstring([0, 0, 1])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains a nested list", () => {
+      assertBoxedError(
+        () =>
+          longest_common_prefix(
+            Type.list([Type.bitstring("a"), Type.list([Type.bitstring("b")])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the argument is a binary", () => {
+      assertBoxedError(
+        () => longest_common_prefix(Type.bitstring("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the argument is an atom", () => {
+      assertBoxedError(
+        () => longest_common_prefix(Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const binaries = Type.list([Type.atom("a")]);
+
+      let caught;
+
+      try {
+        longest_common_prefix(binaries);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("longest_common_prefix", Type.list([binaries])),
+      ]);
+    });
+  });
+
+  describe("longest_common_suffix/1", () => {
+    const longest_common_suffix = Erlang_Binary["longest_common_suffix/1"];
+
+    it("returns 0 for one empty binary", () => {
+      const result = longest_common_suffix(Type.list([Type.bitstring("")]));
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("returns the byte size of the only binary", () => {
+      const result = longest_common_suffix(Type.list([Type.bitstring("abc")]));
+
+      assert.deepStrictEqual(result, Type.integer(3));
+    });
+
+    it("binaries that differ only in the last byte", () => {
+      const result = longest_common_suffix(
+        Type.list([Type.bitstring("abc"), Type.bitstring("abd")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("binaries that differ only in the first byte", () => {
+      const result = longest_common_suffix(
+        Type.list([Type.bitstring("xbc"), Type.bitstring("abc")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("returns 0 when one of the binaries is empty", () => {
+      const result = longest_common_suffix(
+        Type.list([Type.bitstring(""), Type.bitstring("a")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("the first binary is at both ends of the second one", () => {
+      const result = longest_common_suffix(
+        Type.list([Type.bitstring("abc"), Type.bitstring("abcabc")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(3));
+    });
+
+    it("the first binary is only at the end of the second one", () => {
+      const result = longest_common_suffix(
+        Type.list([Type.bitstring("abc"), Type.bitstring("bcabc")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(3));
+    });
+
+    it("keeps the shortest match when the last binary has it", () => {
+      const result = longest_common_suffix(
+        Type.list([
+          Type.bitstring("dcba"),
+          Type.bitstring("xcba"),
+          Type.bitstring("yyba"),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("keeps the shortest match when a middle binary has it", () => {
+      const result = longest_common_suffix(
+        Type.list([
+          Type.bitstring("dcba"),
+          Type.bitstring("yyba"),
+          Type.bitstring("xcba"),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("counts bytes, not characters", () => {
+      const result = longest_common_suffix(
+        Type.list([Type.bitstring("é"), Type.bitstring("è")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("part that starts mid-byte", () => {
+      const whole = Bitstring.fromBytes([255, 1, 2, 3]);
+      const part = Bitstring.takeChunk(whole, 3, 16);
+
+      const result = longest_common_suffix(
+        Type.list([part, Bitstring.fromBytes([9, 8])]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("raises ArgumentError when the list is empty", () => {
+      assertBoxedError(
+        () => longest_common_suffix(Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list is improper", () => {
+      assertBoxedError(
+        () =>
+          longest_common_suffix(
+            Type.improperList([Type.bitstring("a"), Type.bitstring("b")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains an atom", () => {
+      assertBoxedError(
+        () =>
+          longest_common_suffix(
+            Type.list([Type.bitstring("a"), Type.atom("b")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains an atom after an empty binary", () => {
+      assertBoxedError(
+        () =>
+          longest_common_suffix(
+            Type.list([Type.bitstring(""), Type.atom("a")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains a bitstring", () => {
+      assertBoxedError(
+        () =>
+          longest_common_suffix(
+            Type.list([Type.bitstring("a"), Type.bitstring([0, 0, 1])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains a nested list", () => {
+      assertBoxedError(
+        () =>
+          longest_common_suffix(
+            Type.list([Type.bitstring("a"), Type.list([Type.bitstring("b")])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the argument is a binary", () => {
+      assertBoxedError(
+        () => longest_common_suffix(Type.bitstring("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the argument is an atom", () => {
+      assertBoxedError(
+        () => longest_common_suffix(Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const binaries = Type.list([Type.atom("a")]);
+
+      let caught;
+
+      try {
+        longest_common_suffix(binaries);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("longest_common_suffix", Type.list([binaries])),
+      ]);
+    });
+  });
+
   describe("match/2", () => {
     const match = Erlang_Binary["match/2"];
 
