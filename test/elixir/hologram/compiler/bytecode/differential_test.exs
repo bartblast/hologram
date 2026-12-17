@@ -7,10 +7,10 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   @moduletag :tmp_dir
 
   # Each module's :skipped list names the exported functions the run may skip, one per line and
-  # sorted, so that a PR making a function compile removes its line. A function with no passing
-  # call is skipped too, like one whose every call reaches a function the client lacks. C
-  # functions are always skipped and never listed. Each comment names everything the function
-  # waits on.
+  # sorted, so that a PR making a function compile removes its line. A function is skipped too when
+  # no call passes, like one whose every call reaches a function the client lacks, or when the only
+  # passing calls raise while others reach such a function. C functions are always skipped and never
+  # listed. Each comment names everything the function waits on.
 
   test ":lists", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:lists, tmp_dir, args: lists_args())
@@ -23,6 +23,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         filtermap: 2,
         # every call reaches lists:usort/1, which the client lacks
         from_list: 1,
+        # every call that doesn't raise reaches lists:usort/1, which the client lacks
+        map: 2,
         # every call reaches lists:umerge/1, which the client lacks
         union: 1
       ]
@@ -43,7 +45,16 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":sets", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:sets, tmp_dir)
+    assert_module_runs_like_beam(:sets, tmp_dir,
+      skipped: [
+        # every call that doesn't raise reaches a function the client lacks: lists:filtermap/2 for a
+        # version 2 set, proplists:get_value/3 for a version 1 set
+        filtermap: 2,
+        # every call that doesn't raise reaches a function the client lacks:
+        # erts_internal:mc_iterator/1 for a version 2 set, proplists:get_value/3 for a version 1 set
+        map: 2
+      ]
+    )
   end
 
   test ":maps", %{tmp_dir: tmp_dir} do
@@ -76,14 +87,23 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_module_runs_like_beam(:gb_sets, tmp_dir,
       args: gb_sets_args(),
       skipped: [
+        # every call that doesn't raise reaches ordsets:from_list/1, which the client lacks
+        filtermap: 2,
         # every call reaches ordsets:from_list/1, which the client lacks
-        from_list: 1
+        from_list: 1,
+        # every call that doesn't raise reaches ordsets:from_list/1, which the client lacks
+        map: 2
       ]
     )
   end
 
   test ":queue", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:queue, tmp_dir)
+    assert_module_runs_like_beam(:queue, tmp_dir,
+      skipped: [
+        # every call that doesn't raise reaches lists:filtermap/2, which the client lacks
+        filtermap: 2
+      ]
+    )
   end
 
   # Drawn tuples rarely all have the key position, and drawn lists are rarely of equal length, which
