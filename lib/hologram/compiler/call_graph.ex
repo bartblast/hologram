@@ -1739,14 +1739,32 @@ defmodule Hologram.Compiler.CallGraph do
   vertex when it is a struct, a component, an exception, a page or an Ecto schema), since code that
   is not added calls it: a module that was removed and is restored, or one written after the code
   that calls it. That takes one pass over the graph's vertices when the diff has added modules.
+  Also kept: an edited module the graph doesn't hold whose own vertex the walk of build_reach/3
+  reached and that needs the module built now, like a module named as a value that becomes a
+  struct or a component.
   """
   @spec narrow_diff(t, %{
           added_modules: [module],
           edited_modules: [module],
           removed_modules: [module]
         }) :: %{added_modules: [module], edited_modules: [module], removed_modules: [module]}
-  def narrow_diff(%{module_info_plt: module_info_plt} = call_graph, diff) do
-    modules = modules(call_graph)
+  def narrow_diff(%{pid: pid, module_info_plt: module_info_plt} = call_graph, diff) do
+    {modules, flagged_edited_modules} =
+      Agent.get(
+        pid,
+        fn %{modules: modules, reach: reach} ->
+          flagged_edited_modules =
+            for module <- diff.edited_modules,
+                MapSet.member?(reach.reached_vertices, module),
+                frontier_vertex?(module, modules, module_info_plt),
+                into: MapSet.new() do
+              module
+            end
+
+          {modules, flagged_edited_modules}
+        end,
+        :infinity
+      )
 
     graph_module? = fn module ->
       MapSet.member?(modules, module) or flag?(module_info_plt, module, :page?) or
@@ -1765,7 +1783,11 @@ defmodule Hologram.Compiler.CallGraph do
     %{
       diff
       | added_modules: Enum.filter(diff.added_modules, &MapSet.member?(kept_added_modules, &1)),
-        edited_modules: Enum.filter(diff.edited_modules, graph_module?)
+        edited_modules:
+          Enum.filter(
+            diff.edited_modules,
+            &(graph_module?.(&1) or MapSet.member?(flagged_edited_modules, &1))
+          )
     }
   end
 

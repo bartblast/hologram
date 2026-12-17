@@ -2475,6 +2475,81 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert get_graph(call_graph) == get_graph(cold_call_graph)
     end
 
+    test "a reached module named as a value that becomes a component is built" do
+      modules =
+        Map.put(
+          reach_modules(),
+          ReachTest.Plain,
+          {%{component?: true}, [{:template, 0, [{ReachTest.Late, :fun, 0}]}]}
+        )
+
+      {call_graph, built_modules} =
+        reach_cold(reach_modules(), [ReachTest.Page, ReachTest.Caller])
+
+      refute ReachTest.Plain in built_modules
+
+      PLT.put(call_graph.module_info_plt, ReachTest.Plain, elem(modules[ReachTest.Plain], 0))
+      ir_plt = PLT.put(PLT.start(), ReachTest.Plain, reach_ir(modules, ReachTest.Plain))
+
+      diff = narrow_diff(call_graph, narrow_diff_fixture([], [ReachTest.Plain], []))
+      assert diff.edited_modules == [ReachTest.Plain]
+
+      patch(call_graph, ir_plt, diff)
+
+      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) ==
+               [ReachTest.Late]
+
+      {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      assert reach_state(call_graph) == reach_state(cold_call_graph)
+      assert get_graph(call_graph) == get_graph(cold_call_graph)
+    end
+
+    test "a reached module named as a value that becomes a struct is built" do
+      modules =
+        Map.put(
+          reach_modules(),
+          ReachTest.Plain,
+          {%{struct?: true}, [{:__struct__, 0, []}, {:__struct__, 1, []}]}
+        )
+
+      {call_graph, _built_modules} =
+        reach_cold(reach_modules(), [ReachTest.Page, ReachTest.Caller])
+
+      PLT.put(call_graph.module_info_plt, ReachTest.Plain, elem(modules[ReachTest.Plain], 0))
+      ir_plt = PLT.put(PLT.start(), ReachTest.Plain, reach_ir(modules, ReachTest.Plain))
+
+      diff = narrow_diff(call_graph, narrow_diff_fixture([], [ReachTest.Plain], []))
+      assert diff.edited_modules == [ReachTest.Plain]
+
+      patch(call_graph, ir_plt, diff)
+
+      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) == []
+      assert ReachTest.Plain in modules(call_graph)
+
+      {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      assert reach_state(call_graph) == reach_state(cold_call_graph)
+      assert get_graph(call_graph) == get_graph(cold_call_graph)
+    end
+
+    test "a reached module named as a value that stays a plain module is not built" do
+      modules =
+        Map.put(reach_modules(), ReachTest.Plain, {%{}, [{:fun, 0, [{ReachTest.Late, :fun, 0}]}]})
+
+      {call_graph, _built_modules} =
+        reach_cold(reach_modules(), [ReachTest.Page, ReachTest.Caller])
+
+      diff = narrow_diff(call_graph, narrow_diff_fixture([], [ReachTest.Plain], []))
+      assert diff.edited_modules == []
+
+      ir_plt = PLT.put(PLT.start(), ReachTest.Plain, reach_ir(modules, ReachTest.Plain))
+      patch(call_graph, ir_plt, diff)
+
+      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) == []
+      refute ReachTest.Plain in modules(call_graph)
+    end
+
     test "the reach survives a dump and a load" do
       modules = reach_modules()
       {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
