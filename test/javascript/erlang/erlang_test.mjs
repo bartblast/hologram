@@ -6470,10 +6470,97 @@ describe("Erlang", () => {
         const result = binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "anonymous_function");
-        assert.strictEqual(result.capturedModule, "Elixir.Enum");
+        assert.strictEqual(result.capturedModule, "Enum");
         assert.strictEqual(result.capturedFunction, "map");
         assert.strictEqual(result.arity, 2);
-        assert.deepStrictEqual(result.clauses, []);
+      });
+
+      it("decodes a capture of an Elixir function that can be called", () => {
+        // :erlang.term_to_binary(&Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1.fun_2/2)
+        const binary = Bitstring.fromBytes([
+          131, 113, 119, 60, 69, 108, 105, 120, 105, 114, 46, 72, 111, 108, 111,
+          103, 114, 97, 109, 46, 84, 101, 115, 116, 46, 70, 105, 120, 116, 117,
+          114, 101, 115, 46, 69, 120, 74, 115, 67, 111, 110, 115, 105, 115, 116,
+          101, 110, 99, 121, 46, 69, 114, 108, 97, 110, 103, 46, 77, 111, 100,
+          117, 108, 101, 49, 119, 5, 102, 117, 110, 95, 50, 97, 2,
+        ]);
+
+        const result = binary_to_term(binary);
+
+        assert.strictEqual(
+          result.capturedModule,
+          "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+        );
+
+        assert.deepStrictEqual(
+          Interpreter.callAnonymousFunction(result, [integer3, integer4]),
+          Type.integer(7),
+        );
+      });
+
+      it("decodes a capture of an Erlang function that can be called", () => {
+        // :erlang.term_to_binary(&:erlang.+/2)
+        const binary = Bitstring.fromBytes([
+          131, 113, 119, 6, 101, 114, 108, 97, 110, 103, 119, 1, 43, 97, 2,
+        ]);
+
+        const result = binary_to_term(binary);
+
+        assert.strictEqual(result.capturedModule, ":erlang");
+
+        assert.deepStrictEqual(
+          Interpreter.callAnonymousFunction(result, [integer2, integer3]),
+          integer5,
+        );
+      });
+
+      it("decodes a capture equal to the one make_fun/3 gives", () => {
+        const make_fun = Erlang["make_fun/3"];
+
+        // :erlang.term_to_binary(&Enum.map/2)
+        const elixirBinary = Bitstring.fromBytes([
+          131, 113, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117, 109,
+          119, 3, 109, 97, 112, 97, 2,
+        ]);
+
+        // :erlang.term_to_binary(&:erlang.+/2)
+        const erlangBinary = Bitstring.fromBytes([
+          131, 113, 119, 6, 101, 114, 108, 97, 110, 103, 119, 1, 43, 97, 2,
+        ]);
+
+        assertBoxedTrue(
+          Erlang["=:=/2"](
+            binary_to_term(elixirBinary),
+            make_fun(Type.alias("Enum"), Type.atom("map"), integer2),
+          ),
+        );
+
+        assertBoxedTrue(
+          Erlang["=:=/2"](
+            binary_to_term(erlangBinary),
+            make_fun(Type.atom("erlang"), Type.atom("+"), integer2),
+          ),
+        );
+      });
+
+      it("decodes EXPORT_EXT with arity encoded as INTEGER_EXT", () => {
+        // &Enum.map/2 with Arity = INTEGER_EXT 2
+        const binary = Bitstring.fromBytes([
+          131, 113, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117, 109,
+          119, 3, 109, 97, 112, 98, 0, 0, 0, 2,
+        ]);
+
+        assert.strictEqual(binary_to_term(binary).arity, 2);
+      });
+
+      it("decodes EXPORT_EXT with the maximum arity 255", () => {
+        // &Enum.map/255
+        const binary = Bitstring.fromBytes([
+          131, 113, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117, 109,
+          119, 3, 109, 97, 112, 97, 255,
+        ]);
+
+        assert.strictEqual(binary_to_term(binary).arity, 255);
       });
 
       it("raises ArgumentError for EXPORT_EXT with non-atom module", () => {
@@ -6509,6 +6596,48 @@ describe("Erlang", () => {
         // Arity = ATOM_EXT "a" (not an integer)
         const binary = Bitstring.fromBytes([
           131, 113, 100, 0, 1, 109, 100, 0, 1, 102, 100, 0, 1, 97,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for EXPORT_EXT with arity over 255", () => {
+        // &Enum.map with Arity = INTEGER_EXT 256
+        const binary = Bitstring.fromBytes([
+          131, 113, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117, 109,
+          119, 3, 109, 97, 112, 98, 0, 0, 1, 0,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for EXPORT_EXT with negative arity", () => {
+        // &Enum.map with Arity = INTEGER_EXT -1
+        const binary = Bitstring.fromBytes([
+          131, 113, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117, 109,
+          119, 3, 109, 97, 112, 98, 255, 255, 255, 255,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for EXPORT_EXT with arity encoded as SMALL_BIG_EXT", () => {
+        // &Enum.map with Arity = SMALL_BIG_EXT 2
+        const binary = Bitstring.fromBytes([
+          131, 113, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117, 109,
+          119, 3, 109, 97, 112, 110, 1, 0, 2,
         ]);
 
         assertBoxedError(

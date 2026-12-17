@@ -3993,6 +3993,40 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert is_function(result, 2)
     end
 
+    test "decodes a capture of an Elixir function that can be called" do
+      binary = :erlang.term_to_binary(&Module1.fun_2/2)
+      result = :erlang.binary_to_term(binary)
+
+      assert result.(3, 4) == 7
+    end
+
+    test "decodes a capture of an Erlang function that can be called" do
+      binary = :erlang.term_to_binary(&:erlang.+/2)
+      result = :erlang.binary_to_term(binary)
+
+      assert result.(2, 3) == 5
+    end
+
+    test "decodes a capture equal to the one make_fun/3 gives" do
+      elixir_binary = :erlang.term_to_binary(&Enum.map/2)
+      erlang_binary = :erlang.term_to_binary(&:erlang.+/2)
+
+      assert :erlang.binary_to_term(elixir_binary) === :erlang.make_fun(Enum, :map, 2)
+      assert :erlang.binary_to_term(erlang_binary) === :erlang.make_fun(:erlang, :+, 2)
+    end
+
+    test "decodes EXPORT_EXT with arity encoded as INTEGER_EXT" do
+      binary = <<131, 113, 119, 11, "Elixir.Enum", 119, 3, "map", 98, 0, 0, 0, 2>>
+
+      assert :erlang.binary_to_term(binary) == (&Enum.map/2)
+    end
+
+    test "decodes EXPORT_EXT with the maximum arity 255" do
+      binary = <<131, 113, 119, 11, "Elixir.Enum", 119, 3, "map", 97, 255>>
+
+      assert is_function(:erlang.binary_to_term(binary), 255)
+    end
+
     test "raises ArgumentError for EXPORT_EXT with non-atom module" do
       # EXPORT_EXT (113), Module = SMALL_INTEGER_EXT 5 (not an atom),
       # Function = ATOM_EXT "f", Arity = SMALL_INTEGER_EXT 2
@@ -4017,6 +4051,33 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       # EXPORT_EXT (113), Module = ATOM_EXT "m", Function = ATOM_EXT "f",
       # Arity = ATOM_EXT "a" (not an integer)
       binary = <<131, 113, 100, 0, 1, ?m, 100, 0, 1, ?f, 100, 0, 1, ?a>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for EXPORT_EXT with arity over 255" do
+      # &Enum.map with Arity = INTEGER_EXT 256
+      binary = <<131, 113, 119, 11, "Elixir.Enum", 119, 3, "map", 98, 0, 0, 1, 0>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for EXPORT_EXT with negative arity" do
+      # &Enum.map with Arity = INTEGER_EXT -1
+      binary = <<131, 113, 119, 11, "Elixir.Enum", 119, 3, "map", 98, 255, 255, 255, 255>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for EXPORT_EXT with arity encoded as SMALL_BIG_EXT" do
+      # &Enum.map with Arity = SMALL_BIG_EXT 2
+      binary = <<131, 113, 119, 11, "Elixir.Enum", 119, 3, "map", 110, 1, 0, 2>>
 
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid external representation of a term"),

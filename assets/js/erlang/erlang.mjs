@@ -1640,32 +1640,33 @@ const Erlang = {
       const functionResult = decodeTerm(dataView, bytes, currentOffset);
       currentOffset = functionResult.newOffset;
 
+      // OTP reads the arity only as SMALL_INTEGER_EXT or INTEGER_EXT, so a
+      // big integer tag is rejected even when it holds a valid arity.
+      const arityTag = bytes[currentOffset];
+
+      if (arityTag !== SMALL_INTEGER_EXT && arityTag !== INTEGER_EXT) {
+        raiseInvalid();
+      }
+
       const arityResult = decodeTerm(dataView, bytes, currentOffset);
       currentOffset = arityResult.newOffset;
 
-      // Spec: Module and Function must be atoms, Arity must be an integer.
-      // OTP raises badarg when any component has the wrong shape; without
-      // this check we'd read the accessors on the wrong term and either throw
-      // (relabelled by the outer wrapper) or build a malformed function.
+      const arity = Type.integerToNumber(arityResult.term);
+
       if (
         !Type.isAtom(moduleResult.term) ||
         !Type.isAtom(functionResult.term) ||
-        !Type.isInteger(arityResult.term)
+        arity < 0 ||
+        arity > 255
       ) {
         raiseInvalid();
       }
 
-      const context = Interpreter.buildContext();
-
-      const arity = Type.integerToNumber(arityResult.term);
-
       return {
-        term: Type.functionCapture(
-          Type.atomToString(moduleResult.term),
-          Type.atomToString(functionResult.term),
+        term: Interpreter.buildFunctionCapture(
+          moduleResult.term,
+          functionResult.term,
           arity,
-          [],
-          context,
         ),
         newOffset: currentOffset,
       };
