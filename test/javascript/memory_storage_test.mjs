@@ -4,12 +4,36 @@
 import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
 
 import MemoryStorage from "../../assets/js/memory_storage.mjs";
+import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
 describe("MemoryStorage", () => {
   beforeEach(() => {
     MemoryStorage.data = {};
+  });
+
+  describe("delete()", () => {
+    it("key exists", () => {
+      MemoryStorage.data = {my_key_1: 123, my_key_2: 234};
+
+      assert.isTrue(MemoryStorage.delete("my_key_1"));
+      assert.deepStrictEqual(MemoryStorage.data, {my_key_2: 234});
+    });
+
+    it("key exists, falsy value (except null)", () => {
+      MemoryStorage.data["my_key"] = 0;
+
+      assert.isTrue(MemoryStorage.delete("my_key"));
+      assert.deepStrictEqual(MemoryStorage.data, {});
+    });
+
+    it("key doesn't exist", () => {
+      MemoryStorage.data["my_key_1"] = 123;
+
+      assert.isFalse(MemoryStorage.delete("my_key_2"));
+      assert.deepStrictEqual(MemoryStorage.data, {my_key_1: 123});
+    });
   });
 
   describe("get()", () => {
@@ -28,8 +52,54 @@ describe("MemoryStorage", () => {
     });
   });
 
+  describe("memorySize()", () => {
+    it("no entries", () => {
+      assert.equal(MemoryStorage.memorySize(), 0);
+    });
+
+    it("adds up the entries, their key strings and their values", () => {
+      MemoryStorage.data = {
+        my_key: Type.float(1.5),
+        my_long_key: Type.integer(1),
+      };
+
+      const entrySize = 48 + (24 + 8) + 56;
+      const longKeyEntrySize = 48 + (24 + 16);
+
+      assert.equal(MemoryStorage.memorySize(), entrySize + longKeyEntrySize);
+    });
+
+    it("counts a value shared by two entries once", () => {
+      const value = Type.float(1.5);
+      MemoryStorage.data = {key_1: value, key_2: value};
+
+      assert.equal(MemoryStorage.memorySize(), 2 * (48 + (24 + 8)) + 56);
+    });
+  });
+
   describe("put()", () => {
-    MemoryStorage.put("my_key", 234);
-    assert.equal(MemoryStorage.data["my_key"], 234);
+    it("new key", () => {
+      MemoryStorage.put("my_key", 234);
+      assert.equal(MemoryStorage.data["my_key"], 234);
+    });
+
+    it("existing key", () => {
+      MemoryStorage.data["my_key"] = 123;
+      MemoryStorage.put("my_key", 234);
+
+      assert.deepStrictEqual(MemoryStorage.data, {my_key: 234});
+    });
+  });
+
+  describe("values()", () => {
+    it("no entries", () => {
+      assert.deepStrictEqual(MemoryStorage.values(), []);
+    });
+
+    it("has entries", () => {
+      MemoryStorage.data = {my_key_1: 123, my_key_2: 234};
+
+      assert.deepStrictEqual(MemoryStorage.values(), [123, 234]);
+    });
   });
 });
