@@ -82,7 +82,8 @@ defmodule Hologram.Test.TermGeneratorTest do
   -export([#{Enum.map_join(@forms_function_names, ", ", &"#{&1}/1")}, two/2,
            clauses/1, fun_arg/1, no_spec/3, spec_atom/1, qualified/1,
            bounded/1, chained/1, pair/1, chardata/1, set/1, tree/1, nested/1,
-           ping/1, point/1, point_override/1, user_pid/1, unknown_remote/1]).
+           ping/1, point/1, point_override/1, user_pid/1, unknown_remote/1,
+           huge_bits/1, fixed_bits/1]).
   -record(point, {x :: integer(), y = 0, z :: atom()}).
   -type pair(A, B) :: {A, B}.
   -type tree() :: leaf | {node, tree(), tree()}.
@@ -126,6 +127,10 @@ defmodule Hologram.Test.TermGeneratorTest do
   user_pid(_) -> ok.
   -spec unknown_remote(term_generator_test_unknown:t()) -> ok.
   unknown_remote(_) -> ok.
+  -spec huge_bits(<<_:536870912>>) -> ok.
+  huge_bits(_) -> ok.
+  -spec fixed_bits(<<_:128>>) -> ok.
+  fixed_bits(_) -> ok.
   """
 
   @forms_binary compile_erlang(@forms_source, [:debug_info])
@@ -524,6 +529,15 @@ defmodule Hologram.Test.TermGeneratorTest do
     values = values(:point_override)
 
     assert Enum.all?(values, &match?({:point, x, _y, _z} when x in 1..2, &1))
+  end
+
+  test "a bitstring type with a minimum size past the budget is unsupported" do
+    assert generate_args(@forms_binary, {:huge_bits, 1}, 1, 2284) == {:unsupported, :binary}
+  end
+
+  test "a fixed-size bitstring type within the budget draws bitstrings of that size" do
+    assert {:ok, args} = generate_args(@forms_binary, {:fixed_bits, 1}, 10, 2284)
+    assert Enum.all?(args, fn [bits] -> bit_size(bits) == 128 end)
   end
 
   test "a user type that needs an unsupported type is unsupported" do

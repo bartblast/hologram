@@ -20,6 +20,10 @@ defmodule Hologram.Test.TermGenerator do
 
   @max_bits 64
 
+  # The largest minimum size of a bitstring type, in bits. Past it, drawing one alone would take
+  # more memory than a test should, and a shorter bitstring wouldn't fit the type.
+  @max_min_bits 65_536
+
   # The most times a nonempty_improper_list/2 tail is drawn while it comes out a list. After that
   # the list is kept when the tail type admits only lists, and the call is dropped otherwise.
   @max_tail_draws 20
@@ -358,8 +362,12 @@ defmodule Hologram.Test.TermGenerator do
   defp gen_form({:type, _anno, :range, [low, high]}, _ctx),
     do: {:ok, {:integer, integer_value(low), integer_value(high)}}
 
-  defp gen_form({:type, _anno, :binary, [unit_min, unit]}, _ctx),
-    do: {:ok, {:bits, integer_value(unit_min), integer_value(unit)}}
+  defp gen_form({:type, _anno, :binary, [unit_min, unit]}, _ctx) do
+    case integer_value(unit_min) do
+      min when min > @max_min_bits -> {:unsupported, :binary}
+      min -> {:ok, {:bits, min, integer_value(unit)}}
+    end
+  end
 
   defp gen_form({:type, _anno, :tuple, :any}, _ctx), do: {:ok, {:tuple, :any}}
 
