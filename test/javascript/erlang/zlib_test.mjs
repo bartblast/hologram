@@ -1,5 +1,6 @@
 "use strict";
 
+import {createHash} from "node:crypto";
 import nodeZlib from "node:zlib";
 
 import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
@@ -12,6 +13,8 @@ defineRuntimeGlobals();
 
 describe("Erlang_Zlib", () => {
   const adler32 = Erlang_Zlib["_adler32/1"];
+  const deflate = Erlang_Zlib["_deflate/2"];
+  const huffmanCodeLengths = Erlang_Zlib["_huffman_code_lengths/2"];
   const inflate = Erlang_Zlib["_inflate/2"];
 
   const textBytes = (text) => new TextEncoder().encode(text);
@@ -40,6 +43,399 @@ describe("Erlang_Zlib", () => {
       const stream = nodeZlib.deflateSync(bytes);
 
       assert.equal(adler32(bytes), stream.readUInt32BE(stream.length - 4));
+    });
+  });
+
+  describe("_deflate/2", () => {
+    // Words of a small vocabulary, the first ones more often.
+    const textLikeBytes = (size) => {
+      const random = randomBytes(size * 2);
+      const words = [];
+      let length = 0;
+
+      for (let i = 0; length < size; i += 2) {
+        const word = `word${(random[i] * random[i + 1]) >> 4} `;
+        words.push(word);
+        length += word.length;
+      }
+
+      return textBytes(words.join("")).subarray(0, size);
+    };
+
+    // Parts copied from many distances, up to more than a window back, with new bytes between them.
+    const copiedBytes = (size) => {
+      const random = randomBytes(size * 2);
+      const bytes = new Uint8Array(size);
+      let offset = 0;
+
+      for (let i = 0; offset < size; i += 4) {
+        const distance = ((random[i] << 8) | random[i + 1]) >> (i % 16);
+        const length = random[i + 2] >> (i % 5);
+
+        for (let j = 0; j < length && offset < size; j++) {
+          bytes[offset] =
+            distance > 0 && distance <= offset
+              ? bytes[offset - distance]
+              : random[i + j];
+
+          offset++;
+        }
+
+        if (offset < size) bytes[offset++] = random[i + 3];
+      }
+
+      return bytes;
+    };
+
+    // Bytes with 64 values, so they compress but have few matches.
+    const plainBytes = (size) => randomBytes(size).map((byte) => byte & 63);
+
+    // Plain bytes with the same run of other bytes at two offsets.
+    const repeatedRun = (size, offset1, offset2, length) => {
+      const bytes = plainBytes(size);
+
+      for (let i = 0; i < length; i++) {
+        bytes[offset1 + i] = 100 + i;
+        bytes[offset2 + i] = 100 + i;
+      }
+
+      return bytes;
+    };
+
+    // Plain bytes with rare ones among them, each about 1.65 times more frequent than the one before
+    // it, which makes the optimal codes longer than allowed.
+    const skewedBytes = () => {
+      const frequencies = Array.from({length: 12}, (_item, i) =>
+        Math.round(2 * 1.65 ** i),
+      );
+
+      const bytes = [
+        ...plainBytes(12_000),
+        ...frequencies.flatMap((frequency, i) =>
+          new Array(frequency).fill(200 + i),
+        ),
+      ];
+
+      const random = randomBytes(bytes.length * 2);
+
+      for (let i = bytes.length - 1; i > 0; i--) {
+        const j = ((random[i * 2] << 8) | random[i * 2 + 1]) % (i + 1);
+        [bytes[i], bytes[j]] = [bytes[j], bytes[i]];
+      }
+
+      return Uint8Array.from(bytes);
+    };
+
+    const concat = (...parts) => new Uint8Array(Buffer.concat(parts));
+
+    // Each input with the length and the SHA-1 of what unmodified zlib 1.2.11 gives for it, at
+    // levels 1 to 9. Node's zlib is a modified one and gives other bytes.
+    const testCases = [
+      {
+        name: "no input",
+        input: () => new Uint8Array(),
+        expected: [
+          [8, "1f1bd25b2b81dd5a4446ac2d4b872de1291b0913"],
+          [8, "2c236cd7af285c4db93bb6e449bbeed432fb04ce"],
+          [8, "2c236cd7af285c4db93bb6e449bbeed432fb04ce"],
+          [8, "2c236cd7af285c4db93bb6e449bbeed432fb04ce"],
+          [8, "2c236cd7af285c4db93bb6e449bbeed432fb04ce"],
+          [8, "e8ec3d88b62ebf526e4e5a4ff6162a3aa48a6b78"],
+          [8, "9a39f2dd186749fea11b84e53cfa77194eed88d3"],
+          [8, "9a39f2dd186749fea11b84e53cfa77194eed88d3"],
+          [8, "9a39f2dd186749fea11b84e53cfa77194eed88d3"],
+        ],
+      },
+      {
+        name: "short",
+        input: () => textBytes("hello hello hello"),
+        expected: [
+          [16, "97d6be14aeaf8227c72daa624715ab2a125860ac"],
+          [16, "7f56076a1fa5c39dbf1faef070fe9a0df0432f98"],
+          [16, "7f56076a1fa5c39dbf1faef070fe9a0df0432f98"],
+          [16, "7f56076a1fa5c39dbf1faef070fe9a0df0432f98"],
+          [16, "7f56076a1fa5c39dbf1faef070fe9a0df0432f98"],
+          [16, "fb8e03ed12c91f6e0fc706bae25766c0d04ff002"],
+          [16, "b9e1c59295bfa9fd86b7c87475a0bf9ee7b6990c"],
+          [16, "b9e1c59295bfa9fd86b7c87475a0bf9ee7b6990c"],
+          [16, "b9e1c59295bfa9fd86b7c87475a0bf9ee7b6990c"],
+        ],
+      },
+      {
+        name: "long runs",
+        input: () =>
+          concat(new Uint8Array(100_000), new Uint8Array(700).fill(1)),
+        expected: [
+          [464, "79aa872ddb31b1c9fae5f1365f2bc884aefedb36"],
+          [464, "b6713ee6e1354bf896a6ca16260be36613db9310"],
+          [464, "b6713ee6e1354bf896a6ca16260be36613db9310"],
+          [123, "dc099830a28f04e680ea0c4ebb1f5486ddce0eca"],
+          [123, "dc099830a28f04e680ea0c4ebb1f5486ddce0eca"],
+          [123, "5009509df8e65fd766a09343293374950fb6314d"],
+          [123, "535dbaf51cad162ebb2d93943b69616cb509ab45"],
+          [123, "535dbaf51cad162ebb2d93943b69616cb509ab45"],
+          [123, "535dbaf51cad162ebb2d93943b69616cb509ab45"],
+        ],
+      },
+      {
+        name: "bytes that don't compress",
+        input: () => randomBytes(100_000),
+        expected: [
+          [100041, "6275c18fdaba59e2990f21bed7dc486a6dde9df9"],
+          [100041, "18709f3b87f81a1acabe8c1d214c66e021449668"],
+          [100041, "18709f3b87f81a1acabe8c1d214c66e021449668"],
+          [100041, "7235ce186219ecf58965cfbc35f5ed3768ba0d64"],
+          [100041, "7235ce186219ecf58965cfbc35f5ed3768ba0d64"],
+          [100041, "eb16b1d31700aa89e6f2896f88f3d75ff1d21a2a"],
+          [100041, "f05919d3e0753892e91eea7c2da3b56e5cce2821"],
+          [100041, "f05919d3e0753892e91eea7c2da3b56e5cce2821"],
+          [100041, "f05919d3e0753892e91eea7c2da3b56e5cce2821"],
+        ],
+      },
+      {
+        name: "text-like",
+        input: () => textLikeBytes(50_000),
+        expected: [
+          [14899, "7ee8fe0fff537c2e77a64bdc8f8951fd4504af89"],
+          [14518, "b7af05195f9a47874fce4680bff9ab314f10de8a"],
+          [14168, "9c26b4e97a516e62a3e791c93df34b2e56e51f48"],
+          [13037, "0ee5e88598f910c69019ca6a73829b7d74d68dbe"],
+          [12946, "9d0703a1289dcc58017b614f96f1f8bae74a1fb3"],
+          [12760, "9e59e9cbb7b597d16043d25c86f635729e690d90"],
+          [12710, "f708fe4f2b02693c59662557198523a206cf0c7d"],
+          [12541, "cee26ac9d2e0c1950793992d76f0d89adee0f7a3"],
+          [12532, "7f29161797c3d2016d0681e080b05474e550a4eb"],
+        ],
+      },
+      {
+        name: "optimal codes over the maximum length",
+        input: () => skewedBytes(),
+        expected: [
+          [10304, "b7ff6581744ecb81cf76e7b63f3e8f3e69c15061"],
+          [10304, "ac7e5655b71ed13c6a6807baa3266f740fb07d1c"],
+          [10304, "ac7e5655b71ed13c6a6807baa3266f740fb07d1c"],
+          [10252, "0694f1f7fb49e566f0613812ce8df4d83fd99012"],
+          [10252, "0694f1f7fb49e566f0613812ce8df4d83fd99012"],
+          [10252, "40b55a82d37a0c3a53471cc7c5deb8b850860992"],
+          [10252, "3c646a9422ae236d823640e8f179085959c5a9b2"],
+          [10252, "3c646a9422ae236d823640e8f179085959c5a9b2"],
+          [10252, "3c646a9422ae236d823640e8f179085959c5a9b2"],
+        ],
+      },
+      {
+        name: "stored and fixed block of the same size",
+        input: () => randomBytes(30),
+        expected: [
+          [41, "4f75a73db840a856321e5614402803aae5252b95"],
+          [41, "a4723e18b205d636987c1d84f0c5d16241ea22bd"],
+          [41, "a4723e18b205d636987c1d84f0c5d16241ea22bd"],
+          [41, "a4723e18b205d636987c1d84f0c5d16241ea22bd"],
+          [41, "a4723e18b205d636987c1d84f0c5d16241ea22bd"],
+          [41, "ca177658b14d44658d24c1f1e48991d9f4253a9c"],
+          [41, "25b94cd952b4655060023cab5e87b851a8843730"],
+          [41, "25b94cd952b4655060023cab5e87b851a8843730"],
+          [41, "25b94cd952b4655060023cab5e87b851a8843730"],
+        ],
+      },
+      {
+        name: "fixed and dynamic block of the same size",
+        input: () => textLikeBytes(85),
+        expected: [
+          [60, "997ff35f102ed6e17ce16a22caaef8d8c56f56fb"],
+          [60, "f12b9b4bc0dec98db0f05c152d4aa1d901053172"],
+          [59, "3d13d4194553efc2ad5439f50cd2dd7bd43789a6"],
+          [59, "3d13d4194553efc2ad5439f50cd2dd7bd43789a6"],
+          [59, "3d13d4194553efc2ad5439f50cd2dd7bd43789a6"],
+          [59, "811a18c752704c51fddc2ce05a4720c064549a2a"],
+          [59, "74581f53b56824237c804eb96cfcc75123eaa70b"],
+          [59, "74581f53b56824237c804eb96cfcc75123eaa70b"],
+          [59, "74581f53b56824237c804eb96cfcc75123eaa70b"],
+        ],
+      },
+      {
+        name: "match of 3 bytes from as far back as it pays off",
+        input: () => repeatedRun(5_000, 10, 4_106, 3),
+        expected: [
+          [3802, "8766040ca93b754c4ca574c00d542336aa119d6c"],
+          [3802, "185eccfa000b0f6ec3e1d399d3c43ed03b78823a"],
+          [3802, "185eccfa000b0f6ec3e1d399d3c43ed03b78823a"],
+          [3802, "185eccfa000b0f6ec3e1d399d3c43ed03b78823a"],
+          [3802, "185eccfa000b0f6ec3e1d399d3c43ed03b78823a"],
+          [3802, "1f162453a4967ed00d03937cbb2947ebd4ebf720"],
+          [3802, "14fb7e97cfb9d320d3bf6cdd2da4f059a095eddd"],
+          [3802, "14fb7e97cfb9d320d3bf6cdd2da4f059a095eddd"],
+          [3802, "14fb7e97cfb9d320d3bf6cdd2da4f059a095eddd"],
+        ],
+      },
+      {
+        name: "match of 3 bytes from farther back",
+        input: () => repeatedRun(5_000, 10, 4_107, 3),
+        expected: [
+          [3804, "f981dfabc816f8ca19190a40a2f3fe16e68c33f7"],
+          [3804, "7abfd9069f4dc573907bfe546870bce80065f417"],
+          [3804, "7abfd9069f4dc573907bfe546870bce80065f417"],
+          [3804, "80a9a55d6428dacd1a1ec01ddc6d638476cf5ef0"],
+          [3804, "80a9a55d6428dacd1a1ec01ddc6d638476cf5ef0"],
+          [3804, "c53412d89821fdf2c5736e72860a5e35efee713e"],
+          [3804, "a801a30fb2758e38a8c09c74310ab6f1adcbfd49"],
+          [3804, "a801a30fb2758e38a8c09c74310ab6f1adcbfd49"],
+          [3804, "a801a30fb2758e38a8c09c74310ab6f1adcbfd49"],
+        ],
+      },
+      {
+        name: "longest distance",
+        input: () => repeatedRun(65_574, 32_768, 65_274, 50),
+        expected: [
+          [50586, "675fc993cae0ade1315bb028ee4d61de798f8b71"],
+          [50585, "79a7af11e1daafc494b21fa3929cdf2ae9bcee10"],
+          [50585, "79a7af11e1daafc494b21fa3929cdf2ae9bcee10"],
+          [49687, "5d5c87cef4e416cf59a439ed0a5d28cc91028dc1"],
+          [49687, "5d5c87cef4e416cf59a439ed0a5d28cc91028dc1"],
+          [49687, "aeaed93778490e9181e5d472bce8e29af35722cc"],
+          [49687, "d11a85e4daaa93d7d5eea1d899d5dd0dbf0bedf0"],
+          [49687, "d11a85e4daaa93d7d5eea1d899d5dd0dbf0bedf0"],
+          [49687, "d11a85e4daaa93d7d5eea1d899d5dd0dbf0bedf0"],
+        ],
+      },
+      {
+        name: "longest distance, at the moment zlib moves its window",
+        input: () => repeatedRun(65_374, 32_768, 65_274, 50),
+        expected: [
+          [50437, "c7cb1e8441f0c4cef464fdf9cee4f4b6e146f7f0"],
+          [50436, "2d857d5062fc0fcd9568039121b0675dd6c113db"],
+          [50436, "2d857d5062fc0fcd9568039121b0675dd6c113db"],
+          [49542, "7190ea592574a791e6baf836fc51933d1f54d531"],
+          [49542, "7190ea592574a791e6baf836fc51933d1f54d531"],
+          [49542, "46dcd7da35c4c585d3d8aef507cdf5571266b7c5"],
+          [49542, "4426929e0f1d55837ed33c8af14952db24b1d74f"],
+          [49542, "4426929e0f1d55837ed33c8af14952db24b1d74f"],
+          [49542, "4426929e0f1d55837ed33c8af14952db24b1d74f"],
+        ],
+      },
+      {
+        name: "over the longest distance",
+        input: () => repeatedRun(65_574, 32_767, 65_274, 50),
+        expected: [
+          [50677, "052264c6b5b263dbcb6897184ede48a9c1143841"],
+          [50676, "2dff0a627164f68b1222be67b191c6a7f68ad369"],
+          [50676, "2dff0a627164f68b1222be67b191c6a7f68ad369"],
+          [49777, "53b186bd5f30f6c14a6d800a4803bacfdd783e28"],
+          [49777, "53b186bd5f30f6c14a6d800a4803bacfdd783e28"],
+          [49777, "92e330e533aee6b0576224cd78f63fd9151c95f0"],
+          [49777, "9dfbd815e24c475dc48d669b902037643f564927"],
+          [49777, "9dfbd815e24c475dc48d669b902037643f564927"],
+          [49777, "9dfbd815e24c475dc48d669b902037643f564927"],
+        ],
+      },
+      {
+        name: "matches from many distances, over 64 KB",
+        input: () => copiedBytes(100_000),
+        expected: [
+          [17411, "5a1663b2c75b4278be73acee0285af17b62e4be2"],
+          [17057, "9e92e26e1478219200360f7a947dd0e5d42ff0b5"],
+          [16820, "909bc70ddf24d9e1dd3e1391b9668e04b131e55f"],
+          [13854, "9dd4737fae28a818d66fed001be910d415a81f44"],
+          [13236, "3c25abfc3ac5e36a4d74b5819c934a129f455478"],
+          [12776, "35b69a28473394059ebc08e7cb14cd77eb685a56"],
+          [12758, "4bd667c1d5f64d0b78890d76e3906cad67998a9f"],
+          [12739, "9364f21825c0d338c560aac81faf3a1f3cacc4f1"],
+          [12739, "9364f21825c0d338c560aac81faf3a1f3cacc4f1"],
+        ],
+      },
+      {
+        name: "different parts, over 256 KB",
+        input: () =>
+          concat(
+            textLikeBytes(90_000),
+            randomBytes(70_000),
+            new Uint8Array(40_000),
+            copiedBytes(100_000),
+          ),
+        expected: [
+          [115707, "5843760fdec7ad39ad4bcd065b0a829f1b112d61"],
+          [114718, "e52240c37f4e10d9f7b16c6a7e888ea7df8fce52"],
+          [113936, "dabc2a0ee1aef50bcd5fddc16c73397d99b79e5f"],
+          [108845, "b43a8fa8a9822515abccd93e6850bf0bc3bb8120"],
+          [108090, "9b6bcd23ec29b44612c5192eefacc95e45f73134"],
+          [107317, "ff834d86632a7979c4344dbb371208c187a6ef42"],
+          [107200, "2a89b8560b89820a1e6d8c0dc197fdbf72692b70"],
+          [106800, "b5fa6f2b99d789ba964e2602f890b2c3f5c6534a"],
+          [106684, "bfe1b83ad6a4f29f0232d22052b3848811f03640"],
+        ],
+      },
+    ];
+
+    testCases.forEach(({name, input, expected}) => {
+      it(name, () => {
+        const bytes = input();
+
+        const streams = expected.map((_, index) => deflate(bytes, index + 1));
+
+        assert.deepStrictEqual(
+          streams.map((stream) => [
+            stream.length,
+            createHash("sha1").update(stream).digest("hex"),
+          ]),
+          expected,
+        );
+
+        for (const stream of streams) {
+          assert.equal(Buffer.compare(inflate(stream, bytes.length), bytes), 0);
+        }
+      });
+    });
+
+    it("returns a Uint8Array", () => {
+      assert.deepStrictEqual(
+        deflate(textBytes("a"), 6),
+        Uint8Array.from([120, 156, 75, 4, 0, 0, 98, 0, 98]),
+      );
+    });
+
+    it("reads a view into a longer buffer", () => {
+      const bytes = textBytes("hello hello hello");
+      const buffer = concat(textBytes("hello"), bytes, textBytes("hello"));
+
+      assert.deepStrictEqual(
+        deflate(buffer.subarray(5, 5 + bytes.length), 6),
+        deflate(bytes, 6),
+      );
+    });
+  });
+
+  describe("_huffman_code_lengths/2", () => {
+    const codeLengths = (frequencies, maxLength) =>
+      Array.from(huffmanCodeLengths(frequencies, maxLength));
+
+    it("shorter codes for more frequent symbols", () => {
+      assert.deepStrictEqual(
+        codeLengths([1, 5, 2, 0, 20], 15),
+        [3, 2, 3, 0, 1],
+      );
+    });
+
+    it("equal frequencies", () => {
+      assert.deepStrictEqual(codeLengths([3, 3, 3, 3], 15), [2, 2, 2, 2]);
+    });
+
+    it("no used symbol", () => {
+      assert.deepStrictEqual(codeLengths([0, 0, 0, 0], 15), [1, 1, 0, 0]);
+    });
+
+    it("only the first symbol used", () => {
+      assert.deepStrictEqual(codeLengths([7, 0, 0, 0], 15), [1, 1, 0, 0]);
+    });
+
+    it("only a later symbol used", () => {
+      assert.deepStrictEqual(codeLengths([0, 0, 0, 7], 15), [1, 0, 0, 1]);
+    });
+
+    it("codes cut to the maximum length", () => {
+      const frequencies = [1, 1, 2, 3, 5, 8];
+
+      assert.deepStrictEqual(codeLengths(frequencies, 15), [5, 5, 4, 3, 2, 1]);
+      assert.deepStrictEqual(codeLengths(frequencies, 4), [4, 4, 4, 4, 2, 1]);
+      assert.deepStrictEqual(codeLengths(frequencies, 3), [3, 3, 3, 3, 2, 2]);
     });
   });
 

@@ -411,6 +411,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:unicode_util, :cp, 1}, {:unicode_util, :_is_cp, 1}},
     {{:unicode_util, :gc, 1}, {:unicode_util, :cp, 1}},
     {{:uri_string, :parse, 1}, {:unicode, :characters_to_binary, 1}},
+    {{:zlib, :_deflate, 2}, {:zlib, :_adler32, 1}},
+    {{:zlib, :_deflate, 2}, {:zlib, :_deflate_writer, 0}},
+    {{:zlib, :_deflate_writer, 0}, {:zlib, :_huffman_code_lengths, 2}},
     {{:zlib, :_inflate, 2}, {:zlib, :_adler32, 1}}
   ]
 
