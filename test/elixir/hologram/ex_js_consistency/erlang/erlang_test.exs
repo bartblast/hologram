@@ -5234,6 +5234,49 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result == expected
     end
 
+    test ":decimals option, rounds a tie in the scaled fraction away from zero" do
+      assert :erlang.float_to_binary(4.94475, [{:decimals, 4}]) == "4.9448"
+    end
+
+    test ":decimals option, rounds a tie in the scaled fraction away from zero, negative input" do
+      assert :erlang.float_to_binary(-4.94475, [{:decimals, 4}]) == "-4.9448"
+    end
+
+    test ":decimals option, carries the rounded fraction into the whole part" do
+      assert :erlang.float_to_binary(0.995, [{:decimals, 2}]) == "1.00"
+    end
+
+    test ":decimals option, keeps all digits of a fraction above 2^53" do
+      assert :erlang.float_to_binary(1.981414794921875, [{:decimals, 17}]) ==
+               "1.98141479492187504"
+    end
+
+    test ":decimals option, 18 decimals (the last option value with the fraction scaled as a float)" do
+      assert :erlang.float_to_binary(1.1, [{:decimals, 18}]) == "1.100000000000000096"
+    end
+
+    test ":decimals option, 19 decimals (the first option value with exact digits), tie rounds to even" do
+      assert :erlang.float_to_binary(9.5367431640625e-7, [{:decimals, 19}]) ==
+               "0.0000009536743164062"
+    end
+
+    test ":decimals option, keeps exact digits past 100 decimals" do
+      assert :erlang.float_to_binary(1.0e-30, [{:decimals, 130}]) ==
+               "0.0000000000000000000000000000010000000000000000833364206075859853509313360268686545023645097835488625154102063086192231367022031918"
+    end
+
+    test ":decimals option, input > 2^53, zero option value" do
+      assert :erlang.float_to_binary(1.0e22, [{:decimals, 0}]) == "10000000000000000000000"
+    end
+
+    test ":decimals option, input > 2^53, positive option value" do
+      assert :erlang.float_to_binary(1.0e22, [{:decimals, 2}]) == "10000000000000000000000.00"
+    end
+
+    test ":decimals option, input < -2^53" do
+      assert :erlang.float_to_binary(-1.0e22, [{:decimals, 2}]) == "-10000000000000000000000.00"
+    end
+
     test ":decimals option, raises ArgumentError if option is not an integer" do
       expected_msg = build_argument_error_msg(2, "invalid option in list")
 
@@ -5536,6 +5579,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.float_to_binary(128.0, [:compact, {:decimals, 0}]) == "128"
     end
 
+    test ":compact + :decimals option, input > 2^53" do
+      assert :erlang.float_to_binary(1.0e22, [:compact, {:decimals, 4}]) ==
+               "10000000000000000000000.0"
+    end
+
+    test ":compact + :decimals option, input > 2^53, decimals 0 strips the zeros of the whole part" do
+      assert :erlang.float_to_binary(1.0e22, [:compact, {:decimals, 0}]) == "1"
+    end
+
+    test ":compact + :decimals option, input <= 2^53, decimals 0 keeps the zeros of the whole part" do
+      assert :erlang.float_to_binary(100.0, [:compact, {:decimals, 0}]) == "100"
+    end
+
     test ":compact option is ignored when used with :scientific option" do
       scientific_result = :erlang.float_to_binary(@input_above_10, [{:scientific, 4}])
 
@@ -5612,6 +5668,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result == "1." <> String.duplicate("0", 253)
     end
 
+    test "allows result with exactly 255 bytes, input > 2^53" do
+      result = :erlang.float_to_binary(1.0e22, [{:decimals, 231}])
+
+      assert String.length(result) == 255
+      assert result == "10000000000000000000000." <> String.duplicate("0", 231)
+    end
+
     test "raises ArgumentError if result exceeds 255-byte buffer limit" do
       # Native Erlang enforces a 256-byte buffer limit (result must be < 256) but reports it as
       # "2nd argument: invalid option in list" rather than a clearer error message
@@ -5620,6 +5683,30 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert_error ArgumentError, expected_msg, fn ->
         :erlang.float_to_binary(10.0, [{:decimals, 253}])
+      end
+    end
+
+    test "raises ArgumentError if result exceeds 255-byte buffer limit, input > 2^53" do
+      expected_msg = build_argument_error_msg(2, "invalid option in list")
+
+      assert_error ArgumentError, expected_msg, fn ->
+        :erlang.float_to_binary(1.0e22, [{:decimals, 232}])
+      end
+    end
+
+    test "raises ArgumentError if result exceeds 255-byte buffer limit, max float" do
+      expected_msg = build_argument_error_msg(2, "invalid option in list")
+
+      assert_error ArgumentError, expected_msg, fn ->
+        :erlang.float_to_binary(1.797_693_134_862_315_7e308, [{:decimals, 2}])
+      end
+    end
+
+    test "raises ArgumentError if result exceeds 255-byte buffer limit before it's compacted" do
+      expected_msg = build_argument_error_msg(2, "invalid option in list")
+
+      assert_error ArgumentError, expected_msg, fn ->
+        :erlang.float_to_binary(10.0, [:compact, {:decimals, 253}])
       end
     end
 
