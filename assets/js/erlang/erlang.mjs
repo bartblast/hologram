@@ -961,6 +961,7 @@ const Erlang = {
     const VERSION_MAGIC = 131;
 
     // ETF tag constants
+    const RECORD_EXT = 67;
     const NEW_FLOAT_EXT = 70;
     const BIT_BINARY_EXT = 77;
     const COMPRESSED = 80;
@@ -1090,6 +1091,9 @@ const Erlang = {
 
         case EXPORT_EXT:
           return decodeExport(dataView, bytes, offset + 1);
+
+        case RECORD_EXT:
+          return decodeNativeRecord(dataView, bytes, offset + 1);
 
         default:
           raiseInvalid();
@@ -1418,28 +1422,30 @@ const Erlang = {
       };
     };
 
-    // A pid, port or reference names its node with an atom. Gives the atom's
-    // name, so a decoded identifier holds its node as a string, as every other
-    // one does.
-    const decodeNodeName = (dataView, bytes, offset) => {
-      if (offset >= bytes.length) raiseInvalid();
-
+    // Decodes a term in a place where OTP accepts only an atom.
+    const decodeAtomTerm = (dataView, bytes, offset) => {
       switch (dataView.getUint8(offset)) {
         case ATOM_EXT:
         case SMALL_ATOM_EXT:
         case ATOM_UTF8_EXT:
-        case SMALL_ATOM_UTF8_EXT: {
-          const nodeResult = decodeTerm(dataView, bytes, offset);
-
-          return {
-            name: Type.atomToString(nodeResult.term),
-            newOffset: nodeResult.newOffset,
-          };
-        }
+        case SMALL_ATOM_UTF8_EXT:
+          return decodeTerm(dataView, bytes, offset);
 
         default:
           raiseInvalid();
       }
+    };
+
+    // A pid, port or reference names its node with an atom. Gives the atom's
+    // name, so a decoded identifier holds its node as a string, as every other
+    // one does.
+    const decodeNodeName = (dataView, bytes, offset) => {
+      const nodeResult = decodeAtomTerm(dataView, bytes, offset);
+
+      return {
+        name: Type.atomToString(nodeResult.term),
+        newOffset: nodeResult.newOffset,
+      };
     };
 
     const decodeReferenceWithOptions = (dataView, bytes, offset, options) => {
@@ -1668,6 +1674,60 @@ const Erlang = {
           functionResult.term,
           arity,
         ),
+        newOffset: currentOffset,
+      };
+    };
+
+    // Format: FieldCount (uint32 BE) | IsExported | Module | Name | field names
+    // in declaration order | values in the same order.
+    const decodeNativeRecord = (dataView, bytes, offset) => {
+      const fieldCount = dataView.getUint32(offset);
+      const exportedByte = dataView.getUint8(offset + 4);
+
+      // OTP reserves the other bits of this byte and rejects them when set.
+      if (exportedByte > 1) raiseInvalid();
+
+      const moduleResult = decodeAtomTerm(dataView, bytes, offset + 5);
+
+      const nameResult = decodeAtomTerm(
+        dataView,
+        bytes,
+        moduleResult.newOffset,
+      );
+
+      let currentOffset = nameResult.newOffset;
+
+      const fieldNames = [];
+      const seenFieldNames = new Set();
+
+      for (let i = 0; i < fieldCount; i++) {
+        const fieldNameResult = decodeAtomTerm(dataView, bytes, currentOffset);
+        const fieldName = Type.atomToString(fieldNameResult.term);
+
+        if (seenFieldNames.has(fieldName)) raiseInvalid();
+        seenFieldNames.add(fieldName);
+
+        fieldNames.push(fieldNameResult.term);
+        currentOffset = fieldNameResult.newOffset;
+      }
+
+      const values = [];
+
+      for (let i = 0; i < fieldCount; i++) {
+        const valueResult = decodeTerm(dataView, bytes, currentOffset);
+        values.push(valueResult.term);
+        currentOffset = valueResult.newOffset;
+      }
+
+      const definition = Type.sharedNativeRecordDefinition(
+        moduleResult.term,
+        nameResult.term,
+        exportedByte === 1,
+        fieldNames,
+      );
+
+      return {
+        term: Type.nativeRecord(definition, values),
         newOffset: currentOffset,
       };
     };

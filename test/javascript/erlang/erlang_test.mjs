@@ -6648,6 +6648,213 @@ describe("Erlang", () => {
       });
     });
 
+    describe("native records", () => {
+      it("decodes RECORD_EXT of an exported record, fields in declaration order", () => {
+        // :erlang.term_to_binary(#my_mod:my_rec{y = 1, x = 2}), exported
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 2, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+          109, 121, 95, 114, 101, 99, 119, 1, 121, 119, 1, 120, 97, 1, 97, 2,
+        ]);
+
+        assertBoxedStrictEqual(
+          binary_to_term(binary),
+          nativeRecordFixture([Type.integer(1), Type.integer(2)], {
+            module: "my_mod",
+            name: "my_rec",
+            isExported: true,
+            fieldNames: ["y", "x"],
+          }),
+        );
+      });
+
+      it("decodes RECORD_EXT of a non-exported record", () => {
+        // :erlang.term_to_binary(#my_mod:my_rec{x = 1}), not exported
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 1, 0, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+          109, 121, 95, 114, 101, 99, 119, 1, 120, 97, 1,
+        ]);
+
+        assertBoxedStrictEqual(
+          binary_to_term(binary),
+          nativeRecordFixture([Type.integer(1)], {
+            module: "my_mod",
+            name: "my_rec",
+            isExported: false,
+            fieldNames: ["x"],
+          }),
+        );
+      });
+
+      it("decodes RECORD_EXT without fields", () => {
+        // :erlang.term_to_binary(#my_mod:my_rec{}), exported
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 0, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+          109, 121, 95, 114, 101, 99,
+        ]);
+
+        assertBoxedStrictEqual(
+          binary_to_term(binary),
+          nativeRecordFixture([], {
+            module: "my_mod",
+            name: "my_rec",
+            isExported: true,
+            fieldNames: [],
+          }),
+        );
+      });
+
+      it("decodes RECORD_EXT nested in a record and a tuple", () => {
+        // {#my_mod:my_rec{x = #my_mod:my_rec{x = 1}}, 5}, the inner record not exported
+        const binary = Bitstring.fromBytes([
+          131, 104, 2, 67, 0, 0, 0, 1, 1, 119, 6, 109, 121, 95, 109, 111, 100,
+          119, 6, 109, 121, 95, 114, 101, 99, 119, 1, 120, 67, 0, 0, 0, 1, 0,
+          119, 6, 109, 121, 95, 109, 111, 100, 119, 6, 109, 121, 95, 114, 101,
+          99, 119, 1, 120, 97, 1, 97, 5,
+        ]);
+
+        assertBoxedStrictEqual(
+          binary_to_term(binary),
+          Type.tuple([
+            nativeRecordFixture(
+              [
+                nativeRecordFixture([Type.integer(1)], {
+                  module: "my_mod",
+                  name: "my_rec",
+                  isExported: false,
+                  fieldNames: ["x"],
+                }),
+              ],
+              {
+                module: "my_mod",
+                name: "my_rec",
+                isExported: true,
+                fieldNames: ["x"],
+              },
+            ),
+            Type.integer(5),
+          ]),
+        );
+      });
+
+      it("decodes RECORD_EXT with Latin-1 atoms", () => {
+        // Module = SMALL_ATOM_EXT, Name and field name = ATOM_EXT
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 1, 1, 115, 1, 233, 100, 0, 1, 114, 100, 0, 1, 102,
+          97, 1,
+        ]);
+
+        assertBoxedStrictEqual(
+          binary_to_term(binary),
+          nativeRecordFixture([Type.integer(1)], {
+            module: "é",
+            name: "r",
+            isExported: true,
+            fieldNames: ["f"],
+          }),
+        );
+      });
+
+      it("decodes records of one type into records that share a definition", () => {
+        // [#my_mod:my_rec{x = 1}, #my_mod:my_rec{x = 2}]
+        const binary = Bitstring.fromBytes([
+          131, 108, 0, 0, 0, 2, 67, 0, 0, 0, 1, 1, 119, 6, 109, 121, 95, 109,
+          111, 100, 119, 6, 109, 121, 95, 114, 101, 99, 119, 1, 120, 97, 1, 67,
+          0, 0, 0, 1, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6, 109, 121,
+          95, 114, 101, 99, 119, 1, 120, 97, 2, 106,
+        ]);
+
+        const [record1, record2] = Type.listToArray(binary_to_term(binary));
+
+        assert.strictEqual(
+          Type.nativeRecordDefinitionOf(record1),
+          Type.nativeRecordDefinitionOf(record2),
+        );
+      });
+
+      it("raises ArgumentError for RECORD_EXT with an exported byte other than 0 and 1", () => {
+        // my_mod:my_rec, exported byte = 2
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 0, 2, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+          109, 121, 95, 114, 101, 99,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for RECORD_EXT with non-atom module", () => {
+        // Module = SMALL_INTEGER_EXT 1
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 0, 1, 97, 1, 119, 6, 109, 121, 95, 114, 101, 99,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for RECORD_EXT with non-atom name", () => {
+        // Name = SMALL_INTEGER_EXT 1
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 0, 1, 119, 6, 109, 121, 95, 109, 111, 100, 97, 1,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for RECORD_EXT with non-atom field name", () => {
+        // field name = SMALL_INTEGER_EXT 1
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 1, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+          109, 121, 95, 114, 101, 99, 97, 1, 97, 1,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for RECORD_EXT with duplicate field names", () => {
+        // field names x, y, x
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 3, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+          109, 121, 95, 114, 101, 99, 119, 1, 120, 119, 1, 121, 119, 1, 120, 97,
+          1, 97, 2, 97, 3,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for RECORD_EXT with field count exceeding data", () => {
+        // 2 fields, 1 value
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 2, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+          109, 121, 95, 114, 101, 99, 119, 1, 120, 119, 1, 121, 97, 1,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+    });
+
     describe("complex nested structures", () => {
       it("decodes Code.fetch_docs/1 style tuple", () => {
         // :erlang.term_to_binary({:docs_v1, 1, :elixir, "text/markdown", %{}, %{}, []})

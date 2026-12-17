@@ -138,7 +138,7 @@ export default class Deserializer {
           values.push($.#deserializeValue(value, version, state));
         }
 
-        const definition = $.#nativeRecordDefinition(
+        const definition = Type.sharedNativeRecordDefinition(
           $.#deserializeValue(obj.m, version, state),
           $.#deserializeValue(obj.n, version, state),
           Type.isTrue($.#deserializeValue(obj.e, version, state)),
@@ -235,38 +235,6 @@ export default class Deserializer {
     );
   }
 
-  // Returns the one definition the deserializer keeps for the given parts, which are the arguments
-  // of Type.nativeRecordDefinition, building it the first time they arrive.
-  static #nativeRecordDefinition(module, name, isExported, fieldNames) {
-    let node = NATIVE_RECORD_DEFINITIONS;
-
-    for (const key of [module, name, isExported, ...fieldNames]) {
-      let child = node.get(key);
-
-      if (child === undefined) {
-        child = new Map();
-        node.set(key, child);
-      }
-
-      node = child;
-    }
-
-    let definition = node.get(null);
-
-    if (definition === undefined) {
-      definition = Type.nativeRecordDefinition(
-        module,
-        name,
-        isExported,
-        fieldNames,
-      );
-
-      node.set(null, definition);
-    }
-
-    return definition;
-  }
-
   // See deserialize() for why a restored fun gets a new uniq.
   static #restoreFunction(fun, state) {
     const oldUniq = fun.uniq;
@@ -289,14 +257,3 @@ export default class Deserializer {
 }
 
 const $ = Deserializer;
-
-// Every native record definition the deserializer has built, as a tree of Maps. The path to a
-// definition is the module atom, the name atom, whether the record is exported as a JS boolean,
-// then each field name atom in declaration order. The definition is under the null key of the
-// path's last node, so one record's fields can be the start of another's. Atoms work as keys since
-// Type.atom() interns them. The table never shrinks, like the atom table, and it grows with
-// distinct record types, not with records.
-//
-// A module-level constant rather than a private static field, for the reason given above TRUE_ATOM
-// in type.mjs.
-const NATIVE_RECORD_DEFINITIONS = new Map();

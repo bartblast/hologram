@@ -4005,6 +4005,51 @@ describe("Type", () => {
     assert.deepStrictEqual(result, expected);
   });
 
+  describe("sharedNativeRecordDefinition()", () => {
+    const atoms = (...names) => names.map((name) => Type.atom(name));
+
+    const build = (module, name, isExported, fieldNames) =>
+      Type.sharedNativeRecordDefinition(
+        Type.atom(module),
+        Type.atom(name),
+        isExported,
+        atoms(...fieldNames),
+      );
+
+    it("returns a definition with the given parts", () => {
+      assert.deepStrictEqual(
+        build("my_mod", "my_rec", false, ["y", "x"]),
+        Type.nativeRecordDefinition(
+          Type.atom("my_mod"),
+          Type.atom("my_rec"),
+          false,
+          atoms("y", "x"),
+        ),
+      );
+    });
+
+    it("returns the same definition for the same parts", () => {
+      assert.strictEqual(
+        build("my_mod", "my_rec", true, ["x", "y"]),
+        build("my_mod", "my_rec", true, ["x", "y"]),
+      );
+    });
+
+    it("returns another definition when any part differs", () => {
+      const definitions = [
+        build("my_mod", "my_rec", true, ["x", "y"]),
+        build("other_mod", "my_rec", true, ["x", "y"]),
+        build("my_mod", "other_rec", true, ["x", "y"]),
+        build("my_mod", "my_rec", false, ["x", "y"]),
+        build("my_mod", "my_rec", true, ["y", "x"]),
+        build("my_mod", "my_rec", true, ["x"]),
+        build("my_mod", "my_rec", true, []),
+      ];
+
+      assert.equal(new Set(definitions).size, definitions.length);
+    });
+  });
+
   it("string()", () => {
     const result = Type.string("test");
     const expected = {type: "string", value: "test"};

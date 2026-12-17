@@ -4084,6 +4084,111 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_term, [binary]}
     end
 
+    # === native records ===
+
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "decodes RECORD_EXT of an exported record, fields in declaration order" do
+        binary =
+          <<131, 67, 0, 0, 0, 2, 1, 119, 6, "my_mod", 119, 6, "my_rec", 119, 1, "y", 119, 1, "x",
+            97, 1, 97, 2>>
+
+        assert :erlang.binary_to_term(binary) ===
+                 Hologram.NativeRecord.from_parts(:my_mod, :my_rec, true, y: 1, x: 2)
+      end
+
+      test "decodes RECORD_EXT of a non-exported record" do
+        binary =
+          <<131, 67, 0, 0, 0, 1, 0, 119, 6, "my_mod", 119, 6, "my_rec", 119, 1, "x", 97, 1>>
+
+        assert :erlang.binary_to_term(binary) ===
+                 Hologram.NativeRecord.from_parts(:my_mod, :my_rec, false, x: 1)
+      end
+
+      test "decodes RECORD_EXT without fields" do
+        binary = <<131, 67, 0, 0, 0, 0, 1, 119, 6, "my_mod", 119, 6, "my_rec">>
+
+        assert :erlang.binary_to_term(binary) ===
+                 Hologram.NativeRecord.from_parts(:my_mod, :my_rec, true, [])
+      end
+
+      test "decodes RECORD_EXT nested in a record and a tuple" do
+        inner = Hologram.NativeRecord.from_parts(:my_mod, :my_rec, false, x: 1)
+        term = {Hologram.NativeRecord.from_parts(:my_mod, :my_rec, true, x: inner), 5}
+
+        binary =
+          <<131, 104, 2, 67, 0, 0, 0, 1, 1, 119, 6, "my_mod", 119, 6, "my_rec", 119, 1, "x", 67,
+            0, 0, 0, 1, 0, 119, 6, "my_mod", 119, 6, "my_rec", 119, 1, "x", 97, 1, 97, 5>>
+
+        assert :erlang.binary_to_term(binary) === term
+      end
+
+      test "decodes RECORD_EXT with Latin-1 atoms" do
+        binary = <<131, 67, 0, 0, 0, 1, 1, 115, 1, 233, 100, 0, 1, "r", 100, 0, 1, "f", 97, 1>>
+
+        assert :erlang.binary_to_term(binary) ===
+                 Hologram.NativeRecord.from_parts(:é, :r, true, f: 1)
+      end
+
+      test "raises ArgumentError for RECORD_EXT with an exported byte other than 0 and 1" do
+        # my_mod:my_rec, exported byte = 2
+        binary = <<131, 67, 0, 0, 0, 0, 2, 119, 6, "my_mod", 119, 6, "my_rec">>
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
+
+      test "raises ArgumentError for RECORD_EXT with non-atom module" do
+        # Module = SMALL_INTEGER_EXT 1
+        binary = <<131, 67, 0, 0, 0, 0, 1, 97, 1, 119, 6, "my_rec">>
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
+
+      test "raises ArgumentError for RECORD_EXT with non-atom name" do
+        # Name = SMALL_INTEGER_EXT 1
+        binary = <<131, 67, 0, 0, 0, 0, 1, 119, 6, "my_mod", 97, 1>>
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
+
+      test "raises ArgumentError for RECORD_EXT with non-atom field name" do
+        # field name = SMALL_INTEGER_EXT 1
+        binary = <<131, 67, 0, 0, 0, 1, 1, 119, 6, "my_mod", 119, 6, "my_rec", 97, 1, 97, 1>>
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
+
+      test "raises ArgumentError for RECORD_EXT with duplicate field names" do
+        # field names x, y, x
+        binary =
+          <<131, 67, 0, 0, 0, 3, 1, 119, 6, "my_mod", 119, 6, "my_rec", 119, 1, "x", 119, 1, "y",
+            119, 1, "x", 97, 1, 97, 2, 97, 3>>
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
+
+      test "raises ArgumentError for RECORD_EXT with field count exceeding data" do
+        # 2 fields, 1 value
+        binary =
+          <<131, 67, 0, 0, 0, 2, 1, 119, 6, "my_mod", 119, 6, "my_rec", 119, 1, "x", 119, 1, "y",
+            97, 1>>
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
+    end
+
     # === complex nested structures ===
 
     test "decodes Code.fetch_docs/1 style tuple" do
