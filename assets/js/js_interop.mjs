@@ -58,9 +58,14 @@ export default class JsInterop {
     if (Array.isArray(value)) {
       if (depth === MAX_DEPTH) return $.#cut(value, results, walk);
 
-      return Type.list(
-        value.map((item) => $._boxStep(item, depth + 1, results, walk)),
-      );
+      // A for loop, not map() with a closure, as this runs for every array
+      const items = [];
+
+      for (let i = 0; i < value.length; ++i) {
+        items.push($._boxStep(value[i], depth + 1, results, walk));
+      }
+
+      return Type.list(items);
     }
 
     if (value instanceof Promise) {
@@ -121,7 +126,8 @@ export default class JsInterop {
   }
 
   // A value nested thousands of levels deep would overflow the stack in a plain recursion, so the
-  // values that hold other values go through DeepWalk.fold(). A value that contains itself raises.
+  // values that hold other values go through DeepWalk.fold(). Its first run is made here, so a
+  // shallow value doesn't pay for the closures the fold takes. A value that contains itself raises.
   static _boxValue(value, atomKeys) {
     if (
       typeof value !== "object" ||
@@ -144,12 +150,17 @@ export default class JsInterop {
       reusable: null,
     };
 
-    return DeepWalk.fold(
-      value,
-      (nested, depth, results) => $._boxStep(nested, depth, results, walk),
-      (nested) => $.#childrenOf(nested, walk),
-      MAX_LEVELS,
-    );
+    try {
+      return $._boxStep(value, 0, null, walk);
+    } catch (error) {
+      return DeepWalk.foldAfter(
+        error,
+        value,
+        (nested, depth, results) => $._boxStep(nested, depth, results, walk),
+        (nested) => $.#childrenOf(nested, walk),
+        MAX_LEVELS,
+      );
+    }
   }
 
   // Returns the values _boxStep() goes into from the given value, or null for one that holds none.

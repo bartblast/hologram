@@ -66,8 +66,21 @@ export default class DeepWalk {
     try {
       return step(root, 0, null);
     } catch (error) {
-      if (error !== TOO_DEEP) throw error;
+      return DeepWalk.foldAfter(error, root, step, childrenOf, maxLevels);
     }
+  }
+
+  // Goes on with fold() after the first run of the step over the root, which the caller made
+  // itself, threw the given error: a walk on a hot path saves the closures fold() takes. Rethrows
+  // any error that isn't that of a term too deep.
+  static foldAfter(
+    error,
+    root,
+    step,
+    childrenOf = DeepWalk.childrenOf,
+    maxLevels = Infinity,
+  ) {
+    if (error !== TOO_DEEP) throw error;
 
     const results = new Map();
     const expanded = new Set();

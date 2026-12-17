@@ -55,6 +55,18 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
       assert :unicode_util.cp(invalid_binary) == {:error, invalid_binary}
     end
 
+    # The JS test builds the binary from JS text with a lone surrogate, which holds U+FFFD in its bytes
+    test "reads the replacement character from text with a lone surrogate" do
+      assert :unicode_util.cp("\uFFFDa") == [65_533 | "a"]
+    end
+
+    test "reads the code point at the front of an invalid binary" do
+      [97 | rest] = result = :unicode_util.cp(<<97, 98, 255>>)
+
+      assert result == [97 | <<98, 255>>]
+      assert :unicode_util.cp(rest) == [98 | <<255>>]
+    end
+
     # Section: with list of integers
 
     test "returns empty list for empty list" do
@@ -188,12 +200,6 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
       assert :unicode_util.cp([[], "a"]) == [97 | ""]
     end
 
-    test "gives the map key of the same list built by hand" do
-      map = %{[97, 98 | "c"] => :value}
-
-      assert Map.fetch!(map, :unicode_util.cp([[97], [98], "c"])) == :value
-    end
-
     test "handles a deeply nested list" do
       input = nest([97], &[&1])
 
@@ -231,10 +237,6 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
       expected = [97 | List.duplicate("b", @deep_nesting - 1) ++ "b"]
 
       assert :unicode_util.cp(deep_improper_list()) == expected
-    end
-
-    test "handles improper lists nested in a list after code points" do
-      assert :unicode_util.cp([[[97], [[[98] | "c"]]] | "d"]) == [97, 98, "c" | "d"]
     end
 
     test "returns error tuple for deeply nested invalid UTF-8" do

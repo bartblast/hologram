@@ -1,6 +1,11 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+import {
+  assert,
+  DEEP_NESTING,
+  defineRuntimeGlobals,
+  sinon,
+} from "./support/helpers.mjs";
 
 import Utils from "../../assets/js/utils.mjs";
 
@@ -172,6 +177,64 @@ describe("Utils", () => {
       assert.equal(
         Utils.stringifyWellFormed({a: "\uD800-0", b: -0}),
         '{"a":"�-0","b":-0.0}',
+      );
+    });
+
+    it("keeps an object key spelling the negative zero marker", () => {
+      assert.equal(
+        Utils.stringifyWellFormed([{"\uD800-0": 1}, -0]),
+        '[{"\\ud800-0":1},-0.0]',
+      );
+    });
+
+    it("writes the text of rawJson() as it is", () => {
+      assert.equal(
+        Utils.stringifyWellFormed({
+          a: Utils.rawJson('[1,{"b":"\u{1F600}"}]'),
+          c: [Utils.rawJson("2"), -0],
+        }),
+        '{"a":[1,{"b":"\u{1F600}"}],"c":[2,-0.0]}',
+      );
+    });
+
+    it("writes a lone surrogate in the text of rawJson() as U+FFFD", () => {
+      assert.equal(
+        Utils.stringifyWellFormed(
+          Utils.rawJson(JSON.stringify(["x\uD800", "\uDC00y"])),
+        ),
+        '["x\uFFFD","\uFFFDy"]',
+      );
+    });
+
+    it("keeps an escaped backslash before u in the text of rawJson()", () => {
+      const text = JSON.stringify(["\\ud800", "\\\uD800"]);
+
+      assert.equal(
+        Utils.stringifyWellFormed(Utils.rawJson(text)),
+        '["\\\\ud800","\\\\\uFFFD"]',
+      );
+    });
+
+    it("keeps a string spelling the marker of rawJson()", () => {
+      assert.equal(
+        Utils.stringifyWellFormed(["\\ud800raw0", Utils.rawJson("1")]),
+        '["\\\\ud800raw0",1]',
+      );
+    });
+
+    it("keeps an object key spelling the marker of rawJson()", () => {
+      assert.equal(
+        Utils.stringifyWellFormed([{"\uD800raw0": 1}, Utils.rawJson("2")]),
+        '[{"\\ud800raw0":1},2]',
+      );
+    });
+
+    it("writes the text of rawJson() however deep it nests", () => {
+      const text = "[".repeat(DEEP_NESTING) + "]".repeat(DEEP_NESTING);
+
+      assert.equal(
+        Utils.stringifyWellFormed([Utils.rawJson(text)]),
+        `[${text}]`,
       );
     });
   });

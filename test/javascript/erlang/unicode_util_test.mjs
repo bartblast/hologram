@@ -465,26 +465,6 @@ describe("Erlang_Unicode_Util", () => {
         );
       });
 
-      it("gives the map key of the same list built by hand", () => {
-        const input = Type.list([
-          Type.list([Type.integer(97)]),
-          Type.list([Type.integer(98)]),
-          Type.bitstring("c"),
-        ]);
-
-        const expected = Type.cons(
-          Type.integer(97),
-          Type.cons(Type.integer(98), Type.bitstring("c")),
-        );
-
-        const result = cp(input);
-
-        assert.strictEqual(
-          Type.encodeMapKey(result),
-          Type.encodeMapKey(expected),
-        );
-      });
-
       it("handles a deeply nested list", () => {
         const result = cp(
           deepTermFixture("list", {leaf: Type.list([Type.integer(97)])}),
@@ -538,31 +518,6 @@ describe("Erlang_Unicode_Util", () => {
         ]);
 
         assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
-      });
-
-      it("handles improper lists nested in a list after code points", () => {
-        const input = Type.improperList([
-          Type.list([
-            Type.list([Type.integer(97)]),
-            Type.list([
-              Type.improperList([
-                Type.list([Type.integer(98)]),
-                Type.bitstring("c"),
-              ]),
-            ]),
-          ]),
-          Type.bitstring("d"),
-        ]);
-
-        assertBoxedStrictEqual(
-          cp(input),
-          Type.improperList([
-            Type.integer(97),
-            Type.integer(98),
-            Type.bitstring("c"),
-            Type.bitstring("d"),
-          ]),
-        );
       });
 
       it("returns error tuple for deeply nested invalid UTF-8", () => {

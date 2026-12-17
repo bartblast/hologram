@@ -281,4 +281,56 @@ describe("DeepWalk", () => {
       );
     });
   });
+
+  describe("foldAfter()", () => {
+    // Makes the first run of the step itself, as a caller of foldAfter() does.
+    const foldAfter = (term, step, ...rest) => {
+      try {
+        return step(term, 0, null);
+      } catch (error) {
+        return DeepWalk.foldAfter(error, term, step, ...rest);
+      }
+    };
+
+    it("deeply nested term", () => {
+      const term = deepTermFixture("tuple");
+      assert.equal(foldAfter(term, levelsStep()), DEEP_NESTING);
+    });
+
+    it("terms nested around the 100th level", () => {
+      for (const depth of [99, 100, 101, 102, 199, 200, 201, 202]) {
+        const term = deepTermFixture("tuple", {depth});
+        assert.equal(foldAfter(term, levelsStep()), depth);
+      }
+    });
+
+    it("goes through the given children, up to the given limit", () => {
+      const childrenOf = (node) => (node.next === null ? null : [node.next]);
+      let node = {next: null};
+
+      for (let i = 0; i < 1_200; ++i) {
+        node = {next: node};
+      }
+
+      assert.equal(
+        foldAfter(node, levelsStep([], childrenOf), childrenOf),
+        1_200,
+      );
+
+      assert.throws(
+        () => foldAfter(node, levelsStep([], childrenOf), childrenOf, 1_000),
+        RangeError,
+        "value is nested too deeply",
+      );
+    });
+
+    it("rethrows an error that isn't that of a term too deep", () => {
+      const error = new RangeError("my error");
+
+      assert.throws(
+        () => DeepWalk.foldAfter(error, integer(1), levelsStep()),
+        error,
+      );
+    });
+  });
 });
