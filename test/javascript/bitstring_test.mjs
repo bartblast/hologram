@@ -2903,8 +2903,8 @@ describe("Bitstring", () => {
       assert.equal(result, "s10:a,sb),s1:c");
     });
 
-    // Half of a surrogate pair is not valid text in any encoding. The encoder writes U+FFFD for
-    // it, so that is the character the key holds.
+    // Half of a surrogate pair is not valid text in any encoding, so the string holds U+FFFD in its
+    // place.
     it("string holding a lone surrogate", () => {
       const bitstring = Type.bitstring("a\uD800b");
       const result = Bitstring.encodeMapKey(bitstring);
@@ -2925,15 +2925,6 @@ describe("Bitstring", () => {
       const result = Bitstring.encodeMapKey(bitstring);
 
       assert.equal(result, "s2:\uFEFFA");
-    });
-
-    // The text is taken from the bytes again for the surrogate and keeps the mark.
-    it("string starting with a byte order mark and holding a lone surrogate", () => {
-      const bitstring = Type.bitstring("\uFEFF\uD800z");
-      const result = Bitstring.encodeMapKey(bitstring);
-
-      assert.equal(result, "s3:\uFEFF\uFFFDz");
-      assert.equal(bitstring.text, "\uFEFF\uFFFDz");
     });
   });
 
@@ -10453,37 +10444,6 @@ describe("Bitstring", () => {
     });
   });
 
-  describe("replaceLoneSurrogates()", () => {
-    it("replaces a lone surrogate with U+FFFD and returns the same bitstring", () => {
-      const bitstring = Type.bitstring("a\ud800");
-
-      assert.strictEqual(Bitstring.replaceLoneSurrogates(bitstring), bitstring);
-      assert.equal(Bitstring.cachedText(bitstring), "a\ufffd");
-    });
-
-    it("leaves well-formed text alone", () => {
-      const bitstring = Type.bitstring("a😀");
-
-      assert.strictEqual(Bitstring.replaceLoneSurrogates(bitstring), bitstring);
-      assert.deepEqual(bitstring, Type.bitstring("a😀"));
-    });
-
-    it("doesn't decode a bitstring created from bytes", () => {
-      const bitstring = Bitstring.fromBytes([97]);
-
-      assert.strictEqual(Bitstring.replaceLoneSurrogates(bitstring), bitstring);
-      assert.isNull(Bitstring.cachedText(bitstring));
-    });
-
-    it("leaves a bitstring that isn't valid UTF-8 alone", () => {
-      const bitstring = Bitstring.fromBytes([0xff]);
-      Bitstring.maybeSetTextFromBytes(bitstring);
-
-      assert.strictEqual(Bitstring.replaceLoneSurrogates(bitstring), bitstring);
-      assert.isFalse(Bitstring.toText(bitstring));
-    });
-  });
-
   describe("resolveSegmentSize()", () => {
     it("returns explicit size when size is specified", () => {
       const segment = Type.bitstringSegment(Type.integer(123), {
@@ -10671,8 +10631,8 @@ describe("Bitstring", () => {
       assert.equal(result, "s");
     });
 
-    // Half of a surrogate pair is not valid text in any encoding. The encoder writes U+FFFD for
-    // it, so that is the character the string travels with.
+    // Half of a surrogate pair is not valid text in any encoding, so the string holds U+FFFD in its
+    // place.
     it("string holding a lone surrogate", () => {
       const bitstring = Type.bitstring("a\uD800b");
       const result = Bitstring.serialize(bitstring);
@@ -10693,15 +10653,6 @@ describe("Bitstring", () => {
       const result = Bitstring.serialize(bitstring);
 
       assert.equal(result, "s\uFEFFA");
-    });
-
-    // The text is taken from the bytes again for the surrogate and keeps the mark.
-    it("string starting with a byte order mark and holding a lone surrogate", () => {
-      const bitstring = Type.bitstring("\uFEFF\uD800z");
-      const result = Bitstring.serialize(bitstring);
-
-      assert.equal(result, "s\uFEFF\uFFFDz");
-      assert.equal(bitstring.text, "\uFEFF\uFFFDz");
     });
   });
 
@@ -13693,13 +13644,6 @@ describe("Bitstring", () => {
 
     it("returns null for invalid UTF-8", () => {
       assert.isNull(Bitstring.wellFormedText(Bitstring.fromBytes([0xff])));
-    });
-
-    it("replaces a lone surrogate with U+FFFD and keeps the new text", () => {
-      const bitstring = Type.bitstring("a\ud800");
-
-      assert.equal(Bitstring.wellFormedText(bitstring), "a\ufffd");
-      assert.equal(Bitstring.cachedText(bitstring), "a\ufffd");
     });
 
     it("returns null for a bitstring with leftover bits", () => {

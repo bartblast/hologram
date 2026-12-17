@@ -58,9 +58,8 @@ const WRITABLE_BUFFER_ENDS = new WeakMap();
 // right away.
 //
 // The text is set by fromText(), fromWellFormedText(), fromSegmentWithStringValue() and
-// fromSegmentWithIntegerValue(), with bytes null, and by maybeSetTextFromBytes() and
-// wellFormedText(), which decode toBytes(). So a bitstring whose text is a string has bitOffset 0
-// and null or aligned bytes.
+// fromSegmentWithIntegerValue(), with bytes null, and by maybeSetTextFromBytes(), which decodes
+// toBytes(). So a bitstring whose text is a string has bitOffset 0 and null or aligned bytes.
 //
 // A text that is a string is always well-formed, so it says the same as the bytes. A JS string can
 // hold a lone surrogate, half of a pair, which the encoder writes as U+FFFD. fromText() and
@@ -1271,17 +1270,6 @@ export default class Bitstring {
     }
   }
 
-  // Makes the text the bitstring holds match its bytes, where a lone surrogate is U+FFFD, and returns
-  // the bitstring. For functions that return their argument where a part built from its bytes would
-  // do. Never decodes when the text has no lone surrogate or isn't decoded yet.
-  static replaceLoneSurrogates(bitstring) {
-    if ($.cachedText(bitstring)?.isWellFormed() === false) {
-      $.wellFormedText(bitstring);
-    }
-
-    return bitstring;
-  }
-
   // TODO: support utf8, utf16 and utf32 type modifiers
   static resolveSegmentSize(segment) {
     if (segment.size !== null) {
@@ -1599,21 +1587,8 @@ export default class Bitstring {
   }
 
   // The text a bitstring's bytes hold, or null when they aren't valid UTF-8 or aren't whole bytes.
-  //
-  // A string holding a lone surrogate, half of a pair, is not valid text in any encoding: JSON
-  // escapes it and the server refuses it. Its bytes are valid, since the encoder writes U+FFFD for
-  // the surrogate, so the text is taken from the bytes again, which also makes the bitstring equal
-  // to one built from those bytes.
   static wellFormedText(bitstring) {
-    if (!$.isText(bitstring)) {
-      return null;
-    }
-
-    if (!bitstring.text.isWellFormed()) {
-      bitstring.text = $.#decoder.decode($.toBytes(bitstring));
-    }
-
-    return bitstring.text;
+    return $.isText(bitstring) ? bitstring.text : null;
   }
 
   static #calculateSegmentValueBitCount(value) {
