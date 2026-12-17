@@ -1928,7 +1928,8 @@ const Erlang = {
         // this check a Len of e.g. 65535 would attempt a 256KB read - caught
         // by the outer wrapper as RangeError, but we lose the early-exit and
         // diverge from OTP for moderately oversized values like Len=6.
-        if (idWordCount > 5) raiseInvalid();
+        // OTP 29 also refuses a reference without ID words.
+        if (idWordCount < 1 || idWordCount > 5) raiseInvalid();
       }
 
       const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
@@ -1997,6 +1998,10 @@ const Erlang = {
     // so we deliberately do not validate either. Adding such checks would
     // diverge from OTP rather than match it.
 
+    // OTP limits the ID of the node's own PIDs to 28 bits
+    const isValidPidId = (node, id, creation) =>
+      node !== ERTS.nodeTable.CLIENT_NODE || creation !== 0 || id <= 0xfffffff;
+
     const decodePid = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
@@ -2012,6 +2017,8 @@ const Erlang = {
 
       const creation = dataView.getUint8(currentOffset);
       currentOffset += 1;
+
+      if (!isValidPidId(nodeResult.name, id, creation)) raiseInvalid();
 
       return {
         term: Type.pid(nodeResult.name, [id, serial, creation]),
@@ -2034,6 +2041,8 @@ const Erlang = {
 
       const creation = dataView.getUint32(currentOffset);
       currentOffset += 4;
+
+      if (!isValidPidId(nodeResult.name, id, creation)) raiseInvalid();
 
       return {
         term: Type.pid(nodeResult.name, [id, serial, creation]),
@@ -3721,6 +3730,11 @@ const Erlang = {
       raiseBadarg();
     }
 
+    // The BEAM reads at most 64 characters: three 64-bit numbers and the punctuation
+    if (Type.listLength(codePoints) > 64) {
+      raiseBadarg();
+    }
+
     const segments = [];
 
     for (const item of Type.listItems(codePoints)) {
@@ -3741,16 +3755,31 @@ const Erlang = {
       raiseBadarg();
     }
 
-    const localIncarnationId = Number(matches[1]);
-    const pidInfo = ERTS.nodeTable.getNodeAndCreation(localIncarnationId);
+    // The BEAM reads each number into 64 bits, so larger ones wrap around
+    const [localIncarnationId, id, serial] = matches
+      .slice(1)
+      .map((digits) => BigInt.asUintN(64, BigInt(digits)));
+
+    const pidInfo = ERTS.nodeTable.getNodeAndCreation(
+      Number(localIncarnationId),
+    );
 
     if (pidInfo === null) {
       raiseBadarg();
     }
 
+    // The BEAM limits only the numbers of its own PIDs: 28 bits for the ID, 32 bits for the serial
+    if (
+      localIncarnationId === 0n &&
+      (id > 0xfffffffn || serial > 0xffffffffn)
+    ) {
+      raiseBadarg();
+    }
+
+    // The numbers of another node's PID are cut to 32 bits instead
     return Type.pid(pidInfo.node, [
-      Number(matches[2]),
-      Number(matches[3]),
+      Number(BigInt.asUintN(32, id)),
+      Number(BigInt.asUintN(32, serial)),
       pidInfo.creation,
     ]);
   },
@@ -3769,6 +3798,11 @@ const Erlang = {
       raiseBadarg();
     }
 
+    // The BEAM reads at most 71 characters
+    if (Type.listLength(codePoints) > 71) {
+      raiseBadarg();
+    }
+
     const segments = [];
 
     for (const item of Type.listItems(codePoints)) {
@@ -3782,21 +3816,34 @@ const Erlang = {
       segments.push(Type.bitstringSegment(item, {type: "utf8"}));
     }
 
-    const regex = /^#Ref<([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)>$/;
+    // A reference has 1 to 5 ID words. For its own references the BEAM takes only 3 or 5, and keeps
+    // the last 3 of 5 unless they are a live alias. The browser takes any count, because
+    // binary_to_term/1 can give it an own reference with any, and the text ref_to_list/1 gives for
+    // that reference has to be readable.
+    const regex = /^#Ref<([0-9]+)((?:\.[0-9]+){1,5})>$/;
+
     const matches = Bitstring.toText(Type.bitstring(segments)).match(regex);
 
     if (matches === null) {
       raiseBadarg();
     }
 
-    const localIncarnationId = Number(matches[1]);
+    // The BEAM reads each number into 64 bits, so larger ones wrap around
+    const numbers = `${matches[1]}${matches[2]}`
+      .split(".")
+      .map((digits) => Number(BigInt.asUintN(64, BigInt(digits))));
+
+    // For its own references the BEAM also limits the last number to 18 bits, and the low 16 bits
+    // of the one before it to its scheduler count. The browser's own references use all 32 bits of
+    // both, so those limits would refuse the text ref_to_list/1 gives for them.
+    if (numbers.some((number) => number > 0xffffffff)) {
+      raiseBadarg();
+    }
+
+    const [localIncarnationId, ...words] = numbers;
 
     // The idWords in the string representation are in reversed order
-    const idWords = [
-      Number(matches[4]),
-      Number(matches[3]),
-      Number(matches[2]),
-    ];
+    const idWords = words.reverse();
 
     const refInfo = ERTS.nodeTable.getNodeAndCreation(localIncarnationId);
 

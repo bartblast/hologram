@@ -7035,6 +7035,30 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
+      it("raises ArgumentError for NEW_REFERENCE_EXT without ID words", () => {
+        // NEW_REFERENCE_EXT (114), Len=0, Node=ATOM "n", Creation=0
+        const binary = Bitstring.fromBytes([131, 114, 0, 0, 100, 0, 1, 110, 0]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for NEWER_REFERENCE_EXT without ID words", () => {
+        // NEWER_REFERENCE_EXT (90), Len=0, Node=ATOM "n", Creation=0 (4 bytes)
+        const binary = Bitstring.fromBytes([
+          131, 90, 0, 0, 100, 0, 1, 110, 0, 0, 0, 0,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
       it("decodes the same NEWER_REFERENCE_EXT twice into equal references", () => {
         const binary = Bitstring.fromBytes([
           131, 90, 0, 3, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111,
@@ -7158,6 +7182,63 @@ describe("Erlang", () => {
 
         assertBoxedTrue(Erlang["</2"](pid2, pid1));
         assertBoxedFalse(Erlang["</2"](pid1, pid2));
+      });
+
+      it("decodes the largest ID and serial of the node's own PID", () => {
+        const pid = Type.pid(
+          ERTS.nodeTable.CLIENT_NODE,
+          [268435455, 4294967295, 0],
+        );
+
+        const node = [...new TextEncoder().encode(ERTS.nodeTable.CLIENT_NODE)];
+
+        // prettier-ignore
+        const binary = Bitstring.fromBytes([
+          131, 88, 119, node.length, ...node, 15, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0,
+        ]);
+
+        assert.deepStrictEqual(binary_to_term(binary), pid);
+      });
+
+      it("raises ArgumentError for PID_EXT with a too large ID of the node's own PID", () => {
+        const node = [...new TextEncoder().encode(ERTS.nodeTable.CLIENT_NODE)];
+
+        // prettier-ignore
+        const binary = Bitstring.fromBytes([
+          131, 103, 119, node.length, ...node, 16, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for NEW_PID_EXT with a too large ID of the node's own PID", () => {
+        const node = [...new TextEncoder().encode(ERTS.nodeTable.CLIENT_NODE)];
+
+        // prettier-ignore
+        const binary = Bitstring.fromBytes([
+          131, 88, 119, node.length, ...node, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("decodes an ID over 28 bits of another node's PID", () => {
+        // NEW_PID_EXT (88), Node=ATOM "n", ID=2^28, Serial=0, Creation=1
+        const binary = Bitstring.fromBytes([
+          131, 88, 100, 0, 1, 110, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+        ]);
+
+        const expected = Type.pid("n", [268435456, 0, 1]);
+
+        assert.deepStrictEqual(binary_to_term(binary), expected);
       });
 
       it("raises ArgumentError for NEW_PID_EXT with a non-atom node", () => {
@@ -14561,6 +14642,83 @@ describe("Erlang", () => {
       assert.isTrue(Interpreter.isStrictlyEqual(result, pid));
     });
 
+    it("largest numbers", () => {
+      const result = fun(charlist("<0.268435455.4294967295>"));
+
+      const expected = Type.pid(
+        ERTS.nodeTable.CLIENT_NODE,
+        [268435455, 4294967295, 0],
+      );
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("numbers that wrap around at 64 bits", () => {
+      const result = fun(
+        charlist("<0.18446744073709551627.18446744073709551838>"),
+      );
+
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("local incarnation ID that wraps around at 64 bits", () => {
+      const result = fun(charlist("<18446744073709551616.11.222>"));
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("largest numbers of a server node PID", () => {
+      ERTS.nodeTable.getLocalIncarnationId("server1", 5);
+
+      const result = fun(charlist("<1.4294967295.4294967295>"));
+      const expected = Type.pid("server1", [4294967295, 4294967295, 5]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("numbers of a server node PID that wrap around at 32 bits", () => {
+      ERTS.nodeTable.getLocalIncarnationId("server1", 5);
+
+      const result = fun(charlist("<1.4294967307.4294967518>"));
+      const expected = Type.pid("server1", [11, 222, 5]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("64 characters", () => {
+      const result = fun(charlist(`<0.11.${"0".repeat(54)}222>`));
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("too large ID", () => {
+      assertBoxedError(
+        () => fun(charlist("<0.268435456.222>")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a pid"),
+      );
+    });
+
+    it("too large serial", () => {
+      assertBoxedError(
+        () => fun(charlist("<0.11.4294967296>")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a pid"),
+      );
+    });
+
+    it("over 64 characters", () => {
+      assertBoxedError(
+        () => fun(charlist(`<0.11.${"0".repeat(55)}222>`)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a pid"),
+      );
+    });
+
     it("non-existent local incarnation ID", () => {
       assertBoxedError(
         () => fun(charlist("<999.11.222>")),
@@ -14655,6 +14813,8 @@ describe("Erlang", () => {
   describe("list_to_ref/1", () => {
     const list_to_ref = Erlang["list_to_ref/1"];
 
+    const charlist = (text) => Bitstring.toCodepoints(Type.bitstring(text));
+
     beforeEach(() => {
       ERTS.nodeTable.reset();
     });
@@ -14718,9 +14878,141 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("largest numbers", () => {
+      const result = list_to_ref(
+        charlist("#Ref<0.4294967295.4294967295.4294967295>"),
+      );
+
+      const expected = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        0,
+        [4294967295, 4294967295, 4294967295],
+      );
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("largest first number after the node", () => {
+      const result = list_to_ref(charlist("#Ref<0.4294967295.2.3>"));
+
+      const expected = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        0,
+        [3, 2, 4294967295],
+      );
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("numbers that wrap around at 64 bits", () => {
+      const result = list_to_ref(charlist("#Ref<0.18446744073709551617.2.3>"));
+      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("local incarnation ID that wraps around at 64 bits", () => {
+      const result = list_to_ref(charlist("#Ref<18446744073709551616.1.2.3>"));
+      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("reads back what ref_to_list/1 writes for a reference with the largest numbers", () => {
+      const ref = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        0,
+        [4294967295, 4294967295, 4294967295],
+      );
+
+      const result = list_to_ref(Erlang["ref_to_list/1"](ref));
+
+      assert.deepStrictEqual(result, ref);
+    });
+
+    it("71 characters", () => {
+      const result = list_to_ref(charlist(`#Ref<0.1.2.${"0".repeat(58)}3>`));
+      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("too large first number after the node", () => {
+      assertBoxedError(
+        () => list_to_ref(charlist("#Ref<0.4294967296.2.3>")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a reference"),
+      );
+    });
+
+    it("too large second number after the node", () => {
+      assertBoxedError(
+        () => list_to_ref(charlist("#Ref<0.1.4294967296.3>")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a reference"),
+      );
+    });
+
+    it("too large third number after the node", () => {
+      assertBoxedError(
+        () => list_to_ref(charlist("#Ref<0.1.2.4294967296>")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a reference"),
+      );
+    });
+
+    it("over 71 characters", () => {
+      assertBoxedError(
+        () => list_to_ref(charlist(`#Ref<0.1.2.${"0".repeat(59)}3>`)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a reference"),
+      );
+    });
+
+    it("reads back what ref_to_list/1 writes for each number of ID words", () => {
+      const nodes = [
+        [ERTS.nodeTable.CLIENT_NODE, 0],
+        ["server1", 5],
+      ];
+
+      for (const [node, creation] of nodes) {
+        for (let count = 1; count <= 5; count++) {
+          const idWords = [4294967295, 4, 3, 2, 1].slice(0, count);
+          const ref = Type.reference(node, creation, idWords);
+          const result = list_to_ref(Erlang["ref_to_list/1"](ref));
+
+          assert.deepStrictEqual(result, ref);
+        }
+      }
+    });
+
+    it("reference of a server node with 5 ID words", () => {
+      ERTS.nodeTable.getLocalIncarnationId("server1", 5);
+
+      const result = list_to_ref(charlist("#Ref<1.1.2.3.4.5>"));
+      const expected = Type.reference("server1", 5, [5, 4, 3, 2, 1]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("too many numbers", () => {
+      ERTS.nodeTable.getLocalIncarnationId("server1", 5);
+
+      for (const text of ["#Ref<0.1.2.3.4.5.6>", "#Ref<1.1.2.3.4.5.6>"]) {
+        assertBoxedError(
+          () => list_to_ref(charlist(text)),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "not a textual representation of a reference",
+          ),
+        );
+      }
+    });
+
     it("invalid textual representation of reference (missing parts)", () => {
       // prettier-ignore
-      // ~c"#Ref<0.1>"
+      // ~c"#Ref<0>"
       const list = Type.list([
         Type.integer(35),  // #
         Type.integer(82),  // R
@@ -14728,8 +15020,6 @@ describe("Erlang", () => {
         Type.integer(102), // f
         Type.integer(60),  // <
         Type.integer(48),  // 0
-        Type.integer(46),  // .
-        Type.integer(49),  // 1
         Type.integer(62),  // >
       ]);
 

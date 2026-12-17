@@ -3856,6 +3856,27 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_term, [binary]}
     end
 
+    # OTP 28 decodes these.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "raises ArgumentError for NEW_REFERENCE_EXT without ID words" do
+        # NEW_REFERENCE_EXT (114), Len=0, Node=ATOM "n", Creation=0
+        binary = <<131, 114, 0, 0, 100, 0, 1, ?n, 0>>
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
+
+      test "raises ArgumentError for NEWER_REFERENCE_EXT without ID words" do
+        # NEWER_REFERENCE_EXT (90), Len=0, Node=ATOM "n", Creation=0 (4 bytes)
+        binary = <<131, 90, 0, 0, 100, 0, 1, ?n, 0, 0, 0, 0>>
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
+    end
+
     test "decodes the same NEWER_REFERENCE_EXT twice into equal references" do
       binary =
         <<131, 90, 0, 3, 119, 13, "nonode@nohost", 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0,
@@ -3925,6 +3946,37 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert :erlang.<(pid_2, pid_1) == true
       assert :erlang.<(pid_1, pid_2) == false
+    end
+
+    test "decodes the largest ID and serial of the node's own PID" do
+      binary = <<131, 88, 119, 13, "nonode@nohost", 268_435_455::32, 4_294_967_295::32, 0::32>>
+      pid = :erlang.binary_to_term(binary)
+
+      assert :erlang.pid_to_list(pid) == ~c"<0.268435455.4294967295>"
+    end
+
+    test "raises ArgumentError for PID_EXT with a too large ID of the node's own PID" do
+      binary = <<131, 103, 119, 13, "nonode@nohost", 268_435_456::32, 0::32, 0::8>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for NEW_PID_EXT with a too large ID of the node's own PID" do
+      binary = <<131, 88, 119, 13, "nonode@nohost", 268_435_456::32, 0::32, 0::32>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "decodes an ID over 28 bits of another node's PID" do
+      # NEW_PID_EXT (88), Node=ATOM "n", ID=2^28, Serial=0, Creation=1
+      binary = <<131, 88, 100, 0, 1, ?n, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1>>
+      pid = :erlang.binary_to_term(binary)
+
+      assert to_string(:erlang.pid_to_list(pid)) =~ ~r/^<\d+\.268435456\.0>$/
     end
 
     test "raises ArgumentError for NEW_PID_EXT with a non-atom node" do
@@ -8030,6 +8082,53 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # Not testable in a practical way
     # test "reads back what pid_to_list/1 writes for a server node PID"
 
+    test "largest numbers" do
+      pid = :erlang.list_to_pid(~c"<0.268435455.4294967295>")
+
+      assert :erlang.pid_to_list(pid) == ~c"<0.268435455.4294967295>"
+    end
+
+    test "numbers that wrap around at 64 bits" do
+      assert :erlang.list_to_pid(~c"<0.18446744073709551627.18446744073709551838>") ==
+               pid("0.11.222")
+    end
+
+    test "local incarnation ID that wraps around at 64 bits" do
+      assert :erlang.list_to_pid(~c"<18446744073709551616.11.222>") == pid("0.11.222")
+    end
+
+    # Not testable in a practical way
+    # test "largest numbers of a server node PID"
+
+    # Not testable in a practical way
+    # test "numbers of a server node PID that wrap around at 32 bits"
+
+    test "64 characters" do
+      zeros = String.duplicate("0", 54)
+
+      assert :erlang.list_to_pid(~c"<0.11.#{zeros}222>") == pid("0.11.222")
+    end
+
+    test "too large ID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a pid"),
+                   {:erlang, :list_to_pid, [~c"<0.268435456.222>"]}
+    end
+
+    test "too large serial" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a pid"),
+                   {:erlang, :list_to_pid, [~c"<0.11.4294967296>"]}
+    end
+
+    test "over 64 characters" do
+      zeros = String.duplicate("0", 55)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a pid"),
+                   {:erlang, :list_to_pid, [~c"<0.11.#{zeros}222>"]}
+    end
+
     test "non-existent local incarnation ID" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a textual representation of a pid"),
@@ -8089,10 +8188,74 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # Not testable in a practical way
     # test "valid textual representation of reference for remote node"
 
+    # Client-only: the BEAM has lower limits for the last two numbers of its own references
+    # test "largest numbers"
+
+    test "largest first number after the node" do
+      ref = :erlang.list_to_ref(~c"#Ref<0.4294967295.2.3>")
+
+      assert :erlang.ref_to_list(ref) == ~c"#Ref<0.4294967295.2.3>"
+    end
+
+    test "numbers that wrap around at 64 bits" do
+      assert :erlang.list_to_ref(~c"#Ref<0.18446744073709551617.2.3>") == ref("0.1.2.3")
+    end
+
+    test "local incarnation ID that wraps around at 64 bits" do
+      assert :erlang.list_to_ref(~c"#Ref<18446744073709551616.1.2.3>") == ref("0.1.2.3")
+    end
+
+    # Client-only: the BEAM has lower limits for the last two numbers of its own references
+    # test "reads back what ref_to_list/1 writes for a reference with the largest numbers"
+
+    test "71 characters" do
+      zeros = String.duplicate("0", 58)
+
+      assert :erlang.list_to_ref(~c"#Ref<0.1.2.#{zeros}3>") == ref("0.1.2.3")
+    end
+
+    test "too large first number after the node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a reference"),
+                   {:erlang, :list_to_ref, [~c"#Ref<0.4294967296.2.3>"]}
+    end
+
+    test "too large second number after the node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a reference"),
+                   {:erlang, :list_to_ref, [~c"#Ref<0.1.4294967296.3>"]}
+    end
+
+    test "too large third number after the node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a reference"),
+                   {:erlang, :list_to_ref, [~c"#Ref<0.1.2.4294967296>"]}
+    end
+
+    test "over 71 characters" do
+      zeros = String.duplicate("0", 59)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a reference"),
+                   {:erlang, :list_to_ref, [~c"#Ref<0.1.2.#{zeros}3>"]}
+    end
+
+    # Client-only: the BEAM reads only 3 or 5 ID words for its own references
+    # test "reads back what ref_to_list/1 writes for each number of ID words"
+
+    # Not testable in a practical way
+    # test "reference of a server node with 5 ID words"
+
+    test "too many numbers" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a reference"),
+                   {:erlang, :list_to_ref, [~c"#Ref<0.1.2.3.4.5.6>"]}
+    end
+
     test "invalid textual representation of reference (missing parts)" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a textual representation of a reference"),
-                   {:erlang, :list_to_ref, [~c"#Ref<0.1>"]}
+                   {:erlang, :list_to_ref, [~c"#Ref<0>"]}
     end
 
     test "non-existent local incarnation ID" do
