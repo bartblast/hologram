@@ -1235,10 +1235,10 @@ export default class ErlangTermPrinter {
         return Type.integerToBigInt(term).toString();
 
       case "pid":
-        return `<${term.segments.join(".")}>`;
+        return ErlangTermPrinter.#writePid(term);
 
       case "port":
-        return `#Port<${term.segments.join(".")}>`;
+        return ErlangTermPrinter.#writePort(term);
 
       case "reference":
         return ErlangTermPrinter.#writeReference(term);
@@ -1332,6 +1332,28 @@ export default class ErlangTermPrinter {
       default:
         return node.chars;
     }
+  }
+
+  static #writePid(pid) {
+    const [id, serial, creation] = pid.segments;
+
+    const localIncarnationId = NodeTable.getLocalIncarnationId(
+      pid.node,
+      creation,
+    );
+
+    return `<${localIncarnationId}.${id}.${serial}>`;
+  }
+
+  static #writePort(port) {
+    const [id, creation] = port.segments;
+
+    const localIncarnationId = NodeTable.getLocalIncarnationId(
+      port.node,
+      creation,
+    );
+
+    return `#Port<${localIncarnationId}.${id}>`;
   }
 
   static #writeReference(ref) {

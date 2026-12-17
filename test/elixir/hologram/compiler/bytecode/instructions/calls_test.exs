@@ -2,6 +2,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Test.BytecodeRunner
 
+  alias Hologram.Commons.SystemUtils
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Instructions.Calls
@@ -736,28 +737,48 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       end
     end
 
-    test "fconv and fdiv", %{tmp_dir: tmp_dir} do
-      source = """
-      -module(calls_test_fdiv).
-      -export([d/2]).
-      d(X, Y) -> X / Y.
-      """
+    @fdiv_source """
+    -module(calls_test_fdiv).
+    -export([d/2]).
+    d(X, Y) -> X / Y.
+    """
 
-      assert_keys(compile_erlang(source), [:fconv, {:bif, :fdiv}])
+    @fdiv_calls [
+      {:d, [7, 2]},
+      {:d, [7.5, 2.5]},
+      {:d, [7, 2.0]},
+      {:d, [7.0, 2]},
+      {:d, [-1, 3]},
+      {:d, [Integer.pow(2, 1000), 3]}
+    ]
 
-      calls = [
-        {:d, [7, 2]},
-        {:d, [7.5, 2.5]},
-        {:d, [7, 2.0]},
-        {:d, [7.0, 2]},
-        {:d, [-1, 3]},
-        {:d, [Integer.pow(2, 1000), 3]},
-        {:d, [Integer.pow(2, 120) + Integer.pow(2, 67) + 1, 1]},
-        {:d, [Integer.pow(2, 200) + Integer.pow(2, 147) + 1, 1]},
-        {:d, [-(Integer.pow(2, 120) + Integer.pow(2, 67) + 1), 1]}
-      ]
+    @fdiv_big_integer_calls [
+      {:d, [Integer.pow(2, 120) + Integer.pow(2, 67) + 1, 1]},
+      {:d, [Integer.pow(2, 200) + Integer.pow(2, 147) + 1, 1]},
+      {:d, [-(Integer.pow(2, 120) + Integer.pow(2, 67) + 1), 1]}
+    ]
 
-      assert_runs_like_beam(source, calls, tmp_dir)
+    if SystemUtils.otp_version() >= 29 do
+      test "fconv and fdiv", %{tmp_dir: tmp_dir} do
+        assert_keys(compile_erlang(@fdiv_source), [:fconv, {:bif, :fdiv}])
+
+        assert_runs_like_beam(@fdiv_source, @fdiv_calls ++ @fdiv_big_integer_calls, tmp_dir)
+      end
+    else
+      # The client converts integers of 2^64 or more to floats the way Erlang/OTP 29 does, while
+      # Erlang/OTP 28 rounds at each 64-bit digit, so those calls are checked against 29's results.
+      test "fconv and fdiv", %{tmp_dir: tmp_dir} do
+        binary = compile_erlang(@fdiv_source)
+        assert_keys(binary, [:fconv, {:bif, :fdiv}])
+
+        assert_runs_like_beam(@fdiv_source, @fdiv_calls, tmp_dir)
+
+        assert run_js(binary, @fdiv_big_integer_calls, tmp_dir) == [
+                 {:ok, 1.329_227_995_784_916_2e36},
+                 {:ok, 1.606_938_044_258_990_6e60},
+                 {:ok, -1.329_227_995_784_916_2e36}
+               ]
+      end
     end
 
     test "float ops that raise badarith", %{tmp_dir: tmp_dir} do
