@@ -566,6 +566,14 @@ defmodule Hologram.CompilerTest do
     |> List.flatten()
   end
 
+  # The functions of the given Erlang module that the script defines, sorted.
+  defp defined_erlang_functions(js, module) do
+    ~r/Interpreter\.defineErlangFunction\("#{module}", "([^"]+)", (\d+),/
+    |> Regex.scan(js, capture: :all_but_first)
+    |> Enum.map(&Enum.join(&1, "/"))
+    |> Enum.sort()
+  end
+
   # An Erlang info PLT holding the given modules.
   defp erlang_info_plt(modules) do
     PLT.put(PLT.start(), Enum.map(modules, &{&1, CompiledErlang.info(&1, @erlang_js_dir)}))
@@ -8130,15 +8138,15 @@ defmodule Hologram.CompilerTest do
           build_opts.(chunk_plt)
         )
 
-      for {path, plt, functions} <- [
-            {runtime_path, runtime_plt, [helper: 1, run: 1]},
-            {page_path, page_plt, [other: 1]},
-            {chunk_path, chunk_plt, [other: 1]}
+      for {path, plt, functions, defined_functions} <- [
+            {runtime_path, runtime_plt, [helper: 1, run: 1], ["helper/1", "run/1"]},
+            {page_path, page_plt, [other: 1], ["helper/1", "other/1"]},
+            {chunk_path, chunk_plt, [other: 1], ["helper/1", "other/1"]}
           ] do
         js = File.read!(path)
 
         assert [module_js] = erlang_iifes(js)
-        assert module_js =~ ~s/defineErlangFunction("#{module}", "helper", 1,/
+        assert defined_erlang_functions(module_js, module) == defined_functions
         assert PLT.get!(plt, {:js, module, functions}) == module_js
       end
     end
