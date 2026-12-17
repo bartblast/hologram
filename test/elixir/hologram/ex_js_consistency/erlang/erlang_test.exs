@@ -8620,6 +8620,293 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "phash2/1" do
+    test "keeps the low 27 bits of the hash" do
+      assert :erlang.phash2([]) == 113_427_502
+    end
+
+    test "hash under 2^27" do
+      assert :erlang.phash2(:abc) == 26_499
+    end
+  end
+
+  # The range of 2^32 gives the whole hash.
+  describe "phash2/2" do
+    test "atom" do
+      assert :erlang.phash2(:abc, 4_294_967_296) == 26_499
+    end
+
+    test "atom with a latin1 character" do
+      assert :erlang.phash2(:é, 4_294_967_296) == 233
+    end
+
+    test "atom with a character beyond latin1" do
+      assert :erlang.phash2(:日本, 4_294_967_296) == 251_805_804
+    end
+
+    test "atom long enough to wrap the hash" do
+      assert :erlang.phash2(
+               :"a much longer atom name that overflows the hash twice",
+               4_294_967_296
+             ) == 8_392_613
+    end
+
+    test "empty atom" do
+      assert :erlang.phash2(:"", 4_294_967_296) == 0
+    end
+
+    test "atom after another term" do
+      assert :erlang.phash2({:abc}, 4_294_967_296) == 2_032_039_329
+    end
+
+    test "zero" do
+      assert :erlang.phash2(0, 4_294_967_296) == 3_175_731_469
+    end
+
+    test "positive integer" do
+      assert :erlang.phash2(123, 4_294_967_296) == 1_784_059_606
+    end
+
+    test "negative integer" do
+      assert :erlang.phash2(-123, 4_294_967_296) == 2_831_902_324
+    end
+
+    test "-2^27" do
+      term = -Integer.pow(2, 27)
+      assert :erlang.phash2(term, 4_294_967_296) == 874_979_335
+    end
+
+    test "2^27 - 1" do
+      term = Integer.pow(2, 27) - 1
+      assert :erlang.phash2(term, 4_294_967_296) == 4_273_352_567
+    end
+
+    test "2^27" do
+      term = Integer.pow(2, 27)
+      assert :erlang.phash2(term, 4_294_967_296) == 2_562_491_755
+    end
+
+    test "-2^27 - 1" do
+      term = -Integer.pow(2, 27) - 1
+      assert :erlang.phash2(term, 4_294_967_296) == 1_418_916_782
+    end
+
+    test "2^32" do
+      term = Integer.pow(2, 32)
+      assert :erlang.phash2(term, 4_294_967_296) == 2_108_323_275
+    end
+
+    test "2^64 - 1" do
+      term = Integer.pow(2, 64) - 1
+      assert :erlang.phash2(term, 4_294_967_296) == 321_870_806
+    end
+
+    test "2^64" do
+      term = Integer.pow(2, 64)
+      assert :erlang.phash2(term, 4_294_967_296) == 2_519_041_713
+    end
+
+    test "negative big integer" do
+      term = -Integer.pow(2, 130)
+      assert :erlang.phash2(term, 4_294_967_296) == 552_595_767
+    end
+
+    test "float" do
+      assert :erlang.phash2(1.5, 4_294_967_296) == 2_023_646_235
+    end
+
+    test "0.0" do
+      assert :erlang.phash2(0.0, 4_294_967_296) == 423_528_920
+    end
+
+    test "-0.0, like 0.0" do
+      assert :erlang.phash2(-0.0, 4_294_967_296) == 423_528_920
+    end
+
+    test "empty binary" do
+      assert :erlang.phash2("", 4_294_967_296) == 147_926_629
+    end
+
+    test "binary under 12 bytes" do
+      assert :erlang.phash2("hello", 4_294_967_296) == 1_658_093_459
+    end
+
+    test "binary of 12 bytes" do
+      assert :erlang.phash2("hello world!", 4_294_967_296) == 965_223_795
+    end
+
+    test "binary over 12 bytes" do
+      assert :erlang.phash2("hello world!!", 4_294_967_296) == 2_552_201_628
+    end
+
+    test "binary that isn't text" do
+      assert :erlang.phash2(<<1, 2, 255>>, 4_294_967_296) == 2_144_384_101
+    end
+
+    test "bitstring with leftover bits" do
+      assert :erlang.phash2(<<1, 2, 5::5>>, 4_294_967_296) == 3_057_004_998
+    end
+
+    test "bitstring under 1 byte" do
+      assert :erlang.phash2(<<1::3>>, 4_294_967_296) == 3_965_351_140
+    end
+
+    test "empty list" do
+      assert :erlang.phash2([], 4_294_967_296) == 3_468_870_702
+    end
+
+    test "byte list with no leftover bytes" do
+      assert :erlang.phash2([1, 2, 3, 4], 4_294_967_296) == 1_029_573_448
+    end
+
+    test "byte list with leftover bytes" do
+      assert :erlang.phash2([1, 2, 3, 4, 5, 6], 4_294_967_296) == 3_827_357_235
+    end
+
+    test "list with bytes and other items" do
+      assert :erlang.phash2([1, 2, :a, 3, 256], 4_294_967_296) == 1_432_785_149
+    end
+
+    test "list with integers next to the byte range" do
+      assert :erlang.phash2([255, 256, -1], 4_294_967_296) == 3_936_543_069
+    end
+
+    test "improper list with a byte" do
+      assert :erlang.phash2([1 | 2], 4_294_967_296) == 3_844_221_178
+    end
+
+    test "improper list with no bytes" do
+      assert :erlang.phash2([:a | :b], 4_294_967_296) == 2_356_411_656
+    end
+
+    test "nested list" do
+      assert :erlang.phash2([[1], [[:a], 2]], 4_294_967_296) == 571_479_868
+    end
+
+    test "empty tuple" do
+      assert :erlang.phash2({}, 4_294_967_296) == 221_703_996
+    end
+
+    test "tuple" do
+      assert :erlang.phash2({1, :a, "x"}, 4_294_967_296) == 2_382_252_364
+    end
+
+    test "empty map" do
+      assert :erlang.phash2(%{}, 4_294_967_296) == 844_985_373
+    end
+
+    test "map" do
+      assert :erlang.phash2(%{a: 1, b: 2}, 4_294_967_296) == 1_982_682_855
+    end
+
+    test "map with over 32 keys" do
+      term = Map.new(1..40, &{&1, &1 * 2})
+      assert :erlang.phash2(term, 4_294_967_296) == 1_286_010_967
+    end
+
+    test "nested map" do
+      assert :erlang.phash2(%{a: %{b: 1}, c: 2}, 4_294_967_296) == 2_117_594_629
+    end
+
+    test "map inside a tuple" do
+      assert :erlang.phash2({%{a: 1}, 2}, 4_294_967_296) == 674_598_296
+    end
+
+    test "pid" do
+      term = build_pid(:a@host, 11, 5, 1)
+      assert :erlang.phash2(term, 4_294_967_296) == 3_001_080_532
+    end
+
+    test "port" do
+      term = build_port(:a@host, 5, 1)
+      assert :erlang.phash2(term, 4_294_967_296) == 2_004_953_508
+    end
+
+    test "port with a number over 2^32" do
+      term = build_port(:a@host, 5_000_000_007, 1)
+      assert :erlang.phash2(term, 4_294_967_296) == 2_859_030_588
+    end
+
+    test "reference" do
+      term = build_ref(:a@host, 1, [11, 22, 33])
+      assert :erlang.phash2(term, 4_294_967_296) == 778_779_601
+    end
+
+    test "capture of an Elixir function" do
+      assert :erlang.phash2(&Enum.map/2, 4_294_967_296) == 3_561_230_584
+    end
+
+    test "capture of an Erlang function" do
+      assert :erlang.phash2(&:lists.map/2, 4_294_967_296) == 840_287_883
+    end
+
+    test "deeply nested list" do
+      term = Enum.reduce(1..200_000, [], fn _i, acc -> [acc] end)
+      assert :erlang.phash2(term, 4_294_967_296) == 4_086_731_718
+    end
+
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "native record with no fields" do
+        record = Hologram.NativeRecord.from_parts(:nr, :empty, true, [])
+        assert :erlang.phash2(record, 4_294_967_296) == 318_950_346
+      end
+
+      test "exported native record" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, true, x: 1)
+        assert :erlang.phash2(record, 4_294_967_296) == 104_362_012
+      end
+
+      test "non-exported native record" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, false, x: 1)
+        assert :erlang.phash2(record, 4_294_967_296) == 1_393_367_639
+      end
+    end
+
+    test "small range" do
+      assert :erlang.phash2(:abc, 1000) == 499
+    end
+
+    test "range of 1" do
+      assert :erlang.phash2(:abc, 1) == 0
+    end
+
+    test "raises ArgumentError if the range is 0" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :phash2, [:abc, 0]}
+    end
+
+    test "raises ArgumentError if the range is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :phash2, [:abc, -1]}
+    end
+
+    test "raises ArgumentError if the range is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an integer"),
+                   {:erlang, :phash2, [:abc, 1.0]}
+    end
+
+    test "raises ArgumentError if the range is over 2^32" do
+      assert_error ArgumentError, "argument error", {:erlang, :phash2, [:abc, 4_294_967_297]}
+    end
+
+    test "error frame carries args and error_info" do
+      range = wrap_term(0)
+
+      top_frame =
+        try do
+          :erlang.phash2(:abc, range)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :phash2, [:abc, 0], @erts_info}
+    end
+  end
+
   describe "pid_to_list/1" do
     test "single digit segments" do
       pid = pid("0.1.2")
@@ -9909,6 +10196,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     :erlang.binary_to_term(
       <<131, 120, 119, byte_size(node_name), node_name::binary, id::64, creation::32>>
+    )
+  end
+
+  # Builds a reference of another node from its NEWER_REFERENCE_EXT fields, so no cluster is needed.
+  defp build_ref(node, creation, id_words) do
+    node_name = Atom.to_string(node)
+    words = for word <- id_words, into: <<>>, do: <<word::32>>
+
+    :erlang.binary_to_term(
+      <<131, 90, length(id_words)::16, 119, byte_size(node_name), node_name::binary, creation::32,
+        words::binary>>
     )
   end
 end
