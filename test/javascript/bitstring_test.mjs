@@ -976,6 +976,37 @@ describe("Bitstring", () => {
         assertHoldsBits(value, "000100101010");
       });
 
+      it("appends a value ending mid-byte to itself in place", () => {
+        const acc = appendBuild(Type.bitstring(""), bits(2, 0b110, 3));
+        const result = Bitstring.build([
+          append(acc, 1),
+          ["binary", 2, 1, false, acc, null],
+        ]);
+
+        assert.strictEqual(result.bytes.buffer, acc.bytes.buffer);
+        assertHoldsBits(result, "110110");
+        assertHoldsBits(acc, "110");
+      });
+
+      it("a match context opened before an in-place append reads the old last bits", () => {
+        let value = appendBuild(Type.bitstring(""), byte(2, 0x12));
+        value = appendBuild(value, bits(2, 0xa, 4));
+
+        const context = Bitstring.startMatch(value);
+        Bitstring.matchInteger(context, 8, false, false);
+
+        const result = appendBuild(value, bits(2, 0xf, 4));
+
+        assert.strictEqual(result.bytes.buffer, value.bytes.buffer);
+
+        assert.deepStrictEqual(
+          Bitstring.matchInteger(context, 4, false, false),
+          Type.integer(0xa),
+        );
+
+        assert.strictEqual(context.offset, context.bitCount);
+      });
+
       it("random builds over shared values hold their bits", () => {
         // mulberry32, seeded so a failure reproduces
         let seed = 2432;
