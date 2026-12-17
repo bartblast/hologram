@@ -5,6 +5,7 @@ import BinaryPatternRegistry from "./erts/binary_pattern_registry.mjs";
 import CallStack from "./erts/call_stack.mjs";
 import NativeObjectRegistry from "./erts/native_object_registry.mjs";
 import NodeTable from "./erts/node_table.mjs";
+import OsEnv from "./erts/os_env.mjs";
 import PromiseRegistry from "./erts/promise_registry.mjs";
 import RegexEngine from "./erts/regex/regex_engine.mjs";
 import RegexPatternRegistry from "./erts/regex_pattern_registry.mjs";
@@ -89,6 +90,10 @@ export default class ERTS {
   static moduleMetadata = {};
 
   static nodeTable = NodeTable;
+
+  // The client's OS environment, behind :os.getenv/1, :os.putenv/2 and the like.
+  static osEnv = OsEnv;
+
   static referenceSequence = new Sequence();
   static uniqueIntegerSequence = new Sequence();
   // Keeps a leading byte order mark, which is data in a binary.

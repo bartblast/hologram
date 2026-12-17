@@ -7,7 +7,9 @@ defmodule HologramFeatureTests.FunctionCalls.RemoteFunctionPage do
 
   alias HologramFeatureTests.ModuleFixture2
 
+  @compile {:no_warn_undefined, HologramFeatureTests.NonexistentModule}
   @dialyzer {:no_fail_call, action: 3}
+  @dialyzer {:nowarn_function, call_missing_module: 0}
 
   route "/function-calls/remote-function"
 
@@ -35,6 +37,7 @@ defmodule HologramFeatureTests.FunctionCalls.RemoteFunctionPage do
       <button $click="arity_invalid_called_with_multple_args"> Arity invalid, called with multiple args </button>
       <button $click="no_matching_clause"> No matching clause </button>
       <button $click="error_in_body"> Error in body </button>
+      <button $click="missing_module"> Missing module </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -115,7 +118,22 @@ defmodule HologramFeatureTests.FunctionCalls.RemoteFunctionPage do
     ModuleFixture2.fun_10()
   end
 
+  def action(:missing_module, _params, component) do
+    result =
+      try do
+        call_missing_module()
+      rescue
+        error in UndefinedFunctionError -> {:fallback, Exception.message(error)}
+      end
+
+    put_state(component, :result, result)
+  end
+
   def action(:reset, _params, component) do
     put_state(component, :result, nil)
+  end
+
+  defp call_missing_module do
+    HologramFeatureTests.NonexistentModule.run()
   end
 end

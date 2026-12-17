@@ -51,6 +51,8 @@ Supported units: `second`, `millisecond`, `microsecond`, `nanosecond`, `native`
 | `:erlang.date/0` | The date element of `localtime()` |
 | `:erlang.time/0` | The time element of `localtime()` |
 | `:erlang.localtime_to_universaltime/1` | `localtime_to_universaltime(localtime, :undefined)`, validates the datetime with `:erlang._parse_datetime/2` first, so that the error carries its own args |
+| `:os.perf_counter/0` | Delegate to `:erlang.monotonic_time/0` (the `perf_counter` unit is nanoseconds) |
+| `:os.timestamp/0` | Split `:os.system_time/0` into `{MegaSecs, Secs, MicroSecs}` |
 
 ### Layer 4: Unit variants
 
@@ -79,6 +81,8 @@ Layer 2 (Utility):
 
 Layer 3 (Derived):
     :os.system_time/0  ──────►  :erlang.system_time/0
+    :os.system_time/0  ──────►  :os.timestamp/0
+    :erlang.monotonic_time/0  ──►  :os.perf_counter/0
 
     :os.system_time/0
             +                ──►  :erlang.time_offset/0

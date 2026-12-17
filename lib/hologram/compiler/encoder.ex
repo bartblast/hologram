@@ -107,6 +107,36 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   @doc """
+  Encodes a reference to the given module's JavaScript class, made in the code of the given
+  module. A module the client doesn't have has no class global, so a reference to any module
+  other than :erlang and the one the code belongs to, which the client always has, falls back
+  to Interpreter.missingModule(), whose functions raise undef.
+
+  ## Examples
+
+      iex> encode_module_ref(:erlang, Aaa.Bbb)
+      "Erlang"
+
+      iex> encode_module_ref(Aaa.Bbb, Aaa.Bbb)
+      "Elixir_Aaa_Bbb"
+
+      iex> encode_module_ref(Aaa.Ccc, Aaa.Bbb)
+      ~S|(globalThis.Elixir_Aaa_Ccc ?? Interpreter.missingModule("Elixir.Aaa.Ccc"))|
+  """
+  @spec encode_module_ref(module | atom, module | atom | nil) :: String.t()
+  def encode_module_ref(module, current_module)
+
+  def encode_module_ref(module, module), do: encode_as_class_name(module)
+
+  def encode_module_ref(:erlang, _current_module), do: "Erlang"
+
+  def encode_module_ref(module, _current_module) do
+    class = encode_as_class_name(module)
+
+    "(globalThis.#{class} ?? Interpreter.missingModule(#{encode_as_string(Atom.to_string(module))}))"
+  end
+
+  @doc """
   Encodes the given string as a JavaScript string literal that can be printed into a script
   element: the quotes and backslashes a literal cannot hold raw, the line breaks it cannot span,
   and the `<` that could spell the closing tag of the element around it are escaped.
@@ -1471,7 +1501,7 @@ defmodule Hologram.Compiler.Encoder do
     if server_only_call?(mfa, context) do
       encode_server_only_call(module, function, args, context)
     else
-      class = encode_as_class_name(module.value)
+      class = encode_module_ref(module.value, context.module)
       args_js = Enum.map_join(args, ", ", &encode_ir(&1, context))
 
       function_name = Atom.to_string(function)

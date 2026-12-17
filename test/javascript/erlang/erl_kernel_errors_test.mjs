@@ -30,6 +30,13 @@ function osStacktrace(functionName, argsOrArity) {
   ]);
 }
 
+function formatOsError(functionName, args) {
+  return Erlang_Erl_Kernel_Errors["format_error/2"](
+    Type.atom("badarg"),
+    osStacktrace(functionName, Type.list(args)),
+  );
+}
+
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/erl_kernel_errors_test.exs
 // Always update both together.
@@ -97,6 +104,54 @@ describe("Erlang_Erl_Kernel_Errors", () => {
       const result = format_error(Type.atom("badarg"), stacktrace);
 
       assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("os getenv: not a proper list", () => {
+      const name = Type.improperList([Type.integer(65), Type.integer(66)]);
+
+      const result = formatOsError("getenv", [name]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("os getenv: not a list of characters", () => {
+      const result = formatOsError("getenv", [Type.list([Type.atom("a")])]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a list of characters")],
+        ]),
+      );
+    });
+
+    it("os getenv: invalid characters", () => {
+      const result = formatOsError("getenv", [
+        Type.list([Type.integer(0xd800)]),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid characters")]]),
+      );
+    });
+
+    it("os getenv: valid name", () => {
+      const result = formatOsError("getenv", [Type.charlist("PATH")]);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("os perf_counter: invalid time unit", () => {
+      const result = formatOsError("perf_counter", [Type.atom("bad")]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid time unit")]]),
+      );
     });
 
     it("os system_time: invalid time unit", () => {
