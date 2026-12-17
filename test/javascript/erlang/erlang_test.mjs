@@ -178,6 +178,12 @@ describe("Erlang", () => {
     const assertEncoded = (term, expected) =>
       assert.deepStrictEqual(encode(term), Uint8Array.from(expected));
 
+    // The node atom of the identifiers the browser makes, "hologram_client".
+    const clientNodeBytes = [
+      119, 15, 104, 111, 108, 111, 103, 114, 97, 109, 95, 99, 108, 105, 101,
+      110, 116,
+    ];
+
     // Comparing large arrays with deepStrictEqual is slow.
     const assertLargeEncoded = (term, expected) =>
       assert.isTrue(Buffer.from(expected).equals(encode(term)));
@@ -602,6 +608,379 @@ describe("Erlang", () => {
           [131, 77, 0, 0, 0, 3, 4, 188, 222, 240],
         );
       });
+    });
+
+    describe("PIDs", () => {
+      it("of another node", () => {
+        assertEncoded(
+          Type.pid("a@host", [0xffffffff, 0xfffffffe, 0xfffffffd]),
+          [
+            131, 88, 119, 6, 97, 64, 104, 111, 115, 116, 255, 255, 255, 255,
+            255, 255, 255, 254, 255, 255, 255, 253,
+          ],
+        );
+      });
+
+      it("of the client node", () => {
+        assertEncoded(Type.pid(ERTS.nodeTable.CLIENT_NODE, [1, 2, 0]), [
+          131,
+          88,
+          ...clientNodeBytes,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          2,
+          0,
+          0,
+          0,
+          0,
+        ]);
+      });
+    });
+
+    describe("ports", () => {
+      it("of another node", () => {
+        assertEncoded(
+          Type.port("a@host", [5, 1]),
+          [
+            131, 120, 119, 6, 97, 64, 104, 111, 115, 116, 0, 0, 0, 0, 0, 0, 0,
+            5, 0, 0, 0, 1,
+          ],
+        );
+      });
+
+      it("of the client node", () => {
+        assertEncoded(Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]), [
+          131,
+          120,
+          ...clientNodeBytes,
+          ...[0, 0, 0, 0, 0, 0, 0, 5],
+          ...[0, 0, 0, 0],
+        ]);
+      });
+
+      it("the largest id held as a number", () => {
+        assertEncoded(
+          Type.port("a@host", [Number.MAX_SAFE_INTEGER, 1]),
+          [
+            131, 120, 119, 6, 97, 64, 104, 111, 115, 116, 0, 31, 255, 255, 255,
+            255, 255, 255, 0, 0, 0, 1,
+          ],
+        );
+      });
+
+      it("64-bit id, held as a BigInt", () => {
+        assertEncoded(
+          Type.port("a@host", [0xfffffffffffffffen, 1]),
+          [
+            131, 120, 119, 6, 97, 64, 104, 111, 115, 116, 255, 255, 255, 255,
+            255, 255, 255, 254, 0, 0, 0, 1,
+          ],
+        );
+      });
+    });
+
+    describe("references", () => {
+      it("of another node", () => {
+        assertEncoded(
+          Type.reference("a@host", 1, [1, 2, 0xffffffff]),
+          [
+            131, 90, 0, 3, 119, 6, 97, 64, 104, 111, 115, 116, 0, 0, 0, 1, 0, 0,
+            0, 1, 0, 0, 0, 2, 255, 255, 255, 255,
+          ],
+        );
+      });
+
+      it("of the client node", () => {
+        assertEncoded(
+          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]),
+          [
+            131,
+            90,
+            ...[0, 3],
+            ...clientNodeBytes,
+            ...[0, 0, 0, 0],
+            ...[0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 1],
+          ],
+        );
+      });
+
+      it("1 id word", () => {
+        assertEncoded(
+          Type.reference("a@host", 1, [7]),
+          [
+            131, 90, 0, 1, 119, 6, 97, 64, 104, 111, 115, 116, 0, 0, 0, 1, 0, 0,
+            0, 7,
+          ],
+        );
+      });
+
+      it("5 id words", () => {
+        assertEncoded(
+          Type.reference("a@host", 1, [1, 2, 3, 4, 5]),
+          [
+            131, 90, 0, 5, 119, 6, 97, 64, 104, 111, 115, 116, 0, 0, 0, 1, 0, 0,
+            0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 5,
+          ],
+        );
+      });
+    });
+
+    describe("function captures", () => {
+      const buildCapture = (module, name, arity) =>
+        Type.functionCapture(module, name, arity, [], contextFixture());
+
+      it("Elixir function", () => {
+        assertEncoded(
+          buildCapture("Enum", "map", 2),
+          [
+            131, 113, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117,
+            109, 119, 3, 109, 97, 112, 97, 2,
+          ],
+        );
+      });
+
+      it("Erlang function", () => {
+        assertEncoded(
+          buildCapture(":lists", "map", 2),
+          [
+            131, 113, 119, 5, 108, 105, 115, 116, 115, 119, 3, 109, 97, 112, 97,
+            2,
+          ],
+        );
+      });
+
+      it("arity 255", () => {
+        assertEncoded(
+          buildCapture(":m", "f", 255),
+          [131, 113, 119, 1, 109, 119, 1, 102, 97, 255],
+        );
+      });
+    });
+
+    // The layout is the BEAM's. The uniq bytes and the node of the PID are the client's own.
+    describe("local funs", () => {
+      const initPidBytes = [88, ...clientNodeBytes, ...new Array(12).fill(0)];
+
+      // Funs of the Erlang module u.
+      const buildCompiledFun = (arity, index, env) =>
+        Type.compiledFunction(
+          Type.atom("u"),
+          "-a/2-fun-0-",
+          arity,
+          index,
+          33408613,
+          env,
+          (...args) => Type.tuple(args),
+        );
+
+      const compiledFunWithoutEnvBytes = [
+        112,
+        ...[0, 0, 0, 69], // size
+        0, // arity
+        ...[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 253, 198, 101], // new uniq
+        ...[0, 0, 0, 1], // new index
+        ...[0, 0, 0, 0], // env size
+        ...[119, 1, 117], // module
+        ...[97, 1], // index
+        ...[98, 1, 253, 198, 101], // uniq
+        ...initPidBytes,
+      ];
+
+      beforeEach(() => {
+        ERTS.funSequence.reset();
+      });
+
+      it("compiled, without env", () => {
+        assertEncoded(buildCompiledFun(0, 1, []), [
+          131,
+          ...compiledFunWithoutEnvBytes,
+        ]);
+      });
+
+      it("compiled, with env", () => {
+        const env = [integer1, atomB];
+
+        assertEncoded(buildCompiledFun(1, 0, env), [
+          131,
+          112,
+          ...[0, 0, 0, 74],
+          1,
+          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 253, 198, 101],
+          ...[0, 0, 0, 0],
+          ...[0, 0, 0, 2],
+          ...[119, 1, 117],
+          ...[97, 0],
+          ...[98, 1, 253, 198, 101],
+          ...initPidBytes,
+          ...[97, 1],
+          ...[119, 1, 98],
+        ]);
+
+        assert.deepStrictEqual(env, [integer1, atomB]);
+      });
+
+      it("in the env of another fun, with terms after it", () => {
+        const fun = buildCompiledFun(1, 2, [
+          buildCompiledFun(0, 1, []),
+          integer5,
+        ]);
+
+        assertEncoded(Type.tuple([fun, integer6]), [
+          131,
+          ...[104, 2],
+          112,
+          ...[0, 0, 0, 141],
+          1,
+          ...[0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 253, 198, 101],
+          ...[0, 0, 0, 2],
+          ...[0, 0, 0, 2],
+          ...[119, 1, 117],
+          ...[97, 2],
+          ...[98, 1, 253, 198, 101],
+          ...initPidBytes,
+          ...compiledFunWithoutEnvBytes,
+          ...[97, 5],
+          ...[97, 6],
+        ]);
+      });
+
+      it("interpreted, without env", () => {
+        const fun = Type.anonymousFunction(
+          2,
+          [],
+          contextFixture({module: "M"}),
+        );
+
+        assertEncoded(fun, [
+          131,
+          112,
+          ...[0, 0, 0, 73],
+          2,
+          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+          ...[0, 0, 0, 1],
+          ...[0, 0, 0, 0],
+          ...[119, 8, 69, 108, 105, 120, 105, 114, 46, 77],
+          ...[97, 1],
+          ...[97, 1],
+          ...initPidBytes,
+        ]);
+      });
+
+      it("interpreted, with env", () => {
+        const fun = Type.anonymousFunction(
+          0,
+          [],
+          contextFixture({module: "M", vars: {x: integer1, y: atomB}}),
+        );
+
+        assertEncoded(fun, [
+          131,
+          112,
+          ...[0, 0, 0, 78],
+          0,
+          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+          ...[0, 0, 0, 1],
+          ...[0, 0, 0, 2],
+          ...[119, 8, 69, 108, 105, 120, 105, 114, 46, 77],
+          ...[97, 1],
+          ...[97, 1],
+          ...initPidBytes,
+          ...[97, 1],
+          ...[119, 1, 98],
+        ]);
+      });
+
+      it("interpreted, with a number over 31 bits", () => {
+        ERTS.funSequence.advanceTo(2 ** 31);
+
+        const fun = Type.anonymousFunction(
+          0,
+          [],
+          contextFixture({module: "M"}),
+        );
+
+        assertEncoded(fun, [
+          131,
+          112,
+          ...[0, 0, 0, 79],
+          0,
+          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 1],
+          ...[128, 0, 0, 1],
+          ...[0, 0, 0, 0],
+          ...[119, 8, 69, 108, 105, 120, 105, 114, 46, 77],
+          ...[98, 128, 0, 0, 1],
+          ...[98, 128, 0, 0, 1],
+          ...initPidBytes,
+        ]);
+      });
+
+      it("interpreted, defined outside of any module", () => {
+        const fun = Type.anonymousFunction(0, [], Interpreter.buildContext());
+
+        assertEncoded(fun, [
+          131,
+          112,
+          ...[0, 0, 0, 68],
+          0,
+          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+          ...[0, 0, 0, 1],
+          ...[0, 0, 0, 0],
+          ...[119, 3, 110, 105, 108],
+          ...[97, 1],
+          ...[97, 1],
+          ...initPidBytes,
+        ]);
+      });
+    });
+
+    describe("native records", () => {
+      it("exported, fields in declaration order", () => {
+        const record = nativeRecordFixture([integer1, Type.tuple([integer2])], {
+          module: "my_mod",
+          name: "my_rec",
+          isExported: true,
+          fieldNames: ["y", "x"],
+        });
+
+        assertEncoded(
+          record,
+          [
+            131, 67, 0, 0, 0, 2, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+            109, 121, 95, 114, 101, 99, 119, 1, 121, 119, 1, 120, 97, 1, 104, 1,
+            97, 2,
+          ],
+        );
+      });
+
+      it("non-exported, without fields", () => {
+        const record = nativeRecordFixture([], {
+          module: "my_mod",
+          name: "my_rec",
+          isExported: false,
+          fieldNames: [],
+        });
+
+        assertEncoded(
+          record,
+          [
+            131, 67, 0, 0, 0, 0, 0, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+            109, 121, 95, 114, 101, 99,
+          ],
+        );
+      });
+    });
+
+    it("raises for a value that isn't a term, like a client query", () => {
+      assert.throw(
+        () => encode(Type.list([{entity: "MyEntity"}])),
+        HologramInterpreterError,
+        'encoding {"entity":"MyEntity"} in the external term format is not yet implemented in Hologram',
+      );
     });
 
     it("terms that hold terms of other types", () => {
@@ -11189,6 +11568,25 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    // Client only, the BEAM has no such funs.
+    it("local function defined outside of any module", () => {
+      const fun = Type.anonymousFunction(0, [], Interpreter.buildContext());
+      const module = Type.tupleGet(Type.listToArray(fun_info(fun))[1], 1);
+
+      assert.strictEqual(module, Type.nil());
+    });
+
+    it("local function made in the same expression as a match", () => {
+      // {x = 1, fn -> 2 end}, with y = 3 bound before
+      const context = contextFixture({vars: {y: integer3}});
+      Interpreter.matchOperator(integer1, Type.variablePattern("x"), context);
+
+      const fun = Type.anonymousFunction(0, [], context);
+      const env = Type.tupleGet(Type.listToArray(fun_info(fun))[8], 1);
+
+      assert.deepStrictEqual(env, Type.list([integer3]));
+    });
+
     it("raises ArgumentError if the argument is not a fun", () => {
       assertBoxedError(
         () => fun_info(Type.atom("abc")),
@@ -17162,6 +17560,184 @@ describe("Erlang", () => {
         Type.integerToBigInt(result),
         Type.integerToBigInt(afterUs),
       );
+    });
+  });
+
+  describe("term_to_binary/1", () => {
+    const binary_to_term = Erlang["binary_to_term/1"];
+    const term_to_binary = Erlang["term_to_binary/1"];
+
+    const assertRoundTrip = (term) =>
+      assertBoxedStrictEqual(binary_to_term(term_to_binary(term)), term);
+
+    it("integer", () => {
+      const result = term_to_binary(integer1);
+
+      assertBoxedStrictEqual(result, Bitstring.fromBytes([131, 97, 1]));
+      assertRoundTrip(integer1);
+    });
+
+    it("nested data", () => {
+      // {:a, [1.0, "abc" | 2], %{b: [1, 2]}}
+      const term = Type.tuple([
+        atomA,
+        Type.improperList([float1, Type.bitstring("abc"), integer2]),
+        Type.map([[atomB, list1]]),
+      ]);
+
+      const result = term_to_binary(term);
+
+      const expected = Bitstring.fromBytes([
+        131, 104, 3, 119, 1, 97, 108, 0, 0, 0, 2, 70, 63, 240, 0, 0, 0, 0, 0, 0,
+        109, 0, 0, 0, 3, 97, 98, 99, 97, 2, 116, 0, 0, 0, 1, 119, 1, 98, 107, 0,
+        2, 1, 2,
+      ]);
+
+      assertBoxedStrictEqual(result, expected);
+      assertRoundTrip(term);
+    });
+
+    it("PID of another node", () => {
+      const term = Type.pid("a@host", [1, 2, 3]);
+      const result = term_to_binary(term);
+
+      const expected = Bitstring.fromBytes([
+        131, 88, 119, 6, 97, 64, 104, 111, 115, 116, 0, 0, 0, 1, 0, 0, 0, 2, 0,
+        0, 0, 3,
+      ]);
+
+      assertBoxedStrictEqual(result, expected);
+      assertRoundTrip(term);
+    });
+
+    it("own PID", () => {
+      assertRoundTrip(ERTS.INIT_PID);
+    });
+
+    it("port of another node, 64-bit id", () => {
+      const term = Type.port("a@host", [0xfffffffffffffffen, 1]);
+      const result = term_to_binary(term);
+
+      const expected = Bitstring.fromBytes([
+        131, 120, 119, 6, 97, 64, 104, 111, 115, 116, 255, 255, 255, 255, 255,
+        255, 255, 254, 0, 0, 0, 1,
+      ]);
+
+      assertBoxedStrictEqual(result, expected);
+      assertRoundTrip(term);
+    });
+
+    it("reference of another node", () => {
+      const term = Type.reference("a@host", 1, [1, 2, 3]);
+      const result = term_to_binary(term);
+
+      const expected = Bitstring.fromBytes([
+        131, 90, 0, 3, 119, 6, 97, 64, 104, 111, 115, 116, 0, 0, 0, 1, 0, 0, 0,
+        1, 0, 0, 0, 2, 0, 0, 0, 3,
+      ]);
+
+      assertBoxedStrictEqual(result, expected);
+      assertRoundTrip(term);
+    });
+
+    it("own reference", () => {
+      assertRoundTrip(Erlang["make_ref/0"]());
+    });
+
+    it("Elixir function capture", () => {
+      const term = Erlang["make_fun/3"](
+        Type.alias("Enum"),
+        Type.atom("map"),
+        integer2,
+      );
+
+      const result = term_to_binary(term);
+
+      const expected = Bitstring.fromBytes([
+        131, 113, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117, 109,
+        119, 3, 109, 97, 112, 97, 2,
+      ]);
+
+      assertBoxedStrictEqual(result, expected);
+      assertRoundTrip(term);
+    });
+
+    it("Erlang function capture", () => {
+      const term = Erlang["make_fun/3"](
+        Type.atom("lists"),
+        Type.atom("map"),
+        integer2,
+      );
+
+      const result = term_to_binary(term);
+
+      const expected = Bitstring.fromBytes([
+        131, 113, 119, 5, 108, 105, 115, 116, 115, 119, 3, 109, 97, 112, 97, 2,
+      ]);
+
+      assertBoxedStrictEqual(result, expected);
+      assertRoundTrip(term);
+    });
+
+    // binary_to_term/1 doesn't decode local funs on the client yet.
+    it("local fun, laid out as fun_info/1 describes it", () => {
+      const fun = Type.anonymousFunction(
+        1,
+        [],
+        contextFixture({
+          module: "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+          vars: {x: integer5},
+        }),
+      );
+
+      const fetchInfo = (item) =>
+        Type.tupleGet(Erlang["fun_info/2"](fun, Type.atom(item)), 1);
+
+      const encodeNested = (term) => [
+        ...Bitstring.toBytes(term_to_binary(term)).slice(1),
+      ];
+
+      const index = Type.integerToNumber(fetchInfo("new_index"));
+
+      const rest = [
+        1,
+        ...Bitstring.toBytes(fetchInfo("new_uniq")),
+        ...[index >>> 24, (index >>> 16) & 255, (index >>> 8) & 255],
+        index & 255,
+        ...[0, 0, 0, 1],
+        ...encodeNested(fetchInfo("module")),
+        ...encodeNested(fetchInfo("index")),
+        ...encodeNested(fetchInfo("uniq")),
+        ...encodeNested(fetchInfo("pid")),
+        ...[97, 5],
+      ];
+
+      const expected = Bitstring.fromBytes([
+        ...[131, 112],
+        ...[0, 0, 0, rest.length + 4],
+        ...rest,
+      ]);
+
+      assertBoxedStrictEqual(term_to_binary(fun), expected);
+    });
+
+    it("native record", () => {
+      const term = nativeRecordFixture([integer1, integer2], {
+        module: "my_mod",
+        name: "my_rec",
+        isExported: true,
+        fieldNames: ["y", "x"],
+      });
+
+      const result = term_to_binary(term);
+
+      const expected = Bitstring.fromBytes([
+        131, 67, 0, 0, 0, 2, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+        109, 121, 95, 114, 101, 99, 119, 1, 121, 119, 1, 120, 97, 1, 97, 2,
+      ]);
+
+      assertBoxedStrictEqual(result, expected);
+      assertRoundTrip(term);
     });
   });
 

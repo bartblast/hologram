@@ -44,8 +44,11 @@ const Erlang = {
   "_encode_external_term/2": (term, _options) => {
     const VERSION_MAGIC = 131;
 
+    const RECORD_EXT = 67;
     const NEW_FLOAT_EXT = 70;
     const BIT_BINARY_EXT = 77;
+    const NEW_PID_EXT = 88;
+    const NEWER_REFERENCE_EXT = 90;
     const SMALL_INTEGER_EXT = 97;
     const INTEGER_EXT = 98;
     const SMALL_TUPLE_EXT = 104;
@@ -56,14 +59,23 @@ const Erlang = {
     const BINARY_EXT = 109;
     const SMALL_BIG_EXT = 110;
     const LARGE_BIG_EXT = 111;
+    const NEW_FUN_EXT = 112;
+    const EXPORT_EXT = 113;
     const MAP_EXT = 116;
     const ATOM_UTF8_EXT = 118;
     const SMALL_ATOM_UTF8_EXT = 119;
+    const V4_PORT_EXT = 120;
 
     const MAX_STRING_LENGTH = 65535;
 
     // Atoms tend to repeat, like the keys of maps in a list, and encoding a name is slow.
     const atomNameBytes = new Map();
+
+    // Follows the last env term of a local fun, where the fun's size becomes known.
+    const FUN_END = Symbol("fun end");
+
+    // Where to write the sizes of the local funs being written, the innermost one last.
+    const funSizeOffsets = [];
 
     let buffer = new Uint8Array(256);
     let dataView = new DataView(buffer.buffer);
@@ -98,6 +110,12 @@ const Erlang = {
       reserve(4);
       dataView.setUint32(size, value);
       size += 4;
+    };
+
+    const writeUint64 = (value) => {
+      reserve(8);
+      dataView.setBigUint64(size, BigInt(value));
+      size += 8;
     };
 
     const writeBytes = (bytes) => {
@@ -200,6 +218,45 @@ const Erlang = {
       writeBytes(bytes);
     };
 
+    const encodePid = (pid) => {
+      const [id, serial, creation] = pid.segments;
+
+      writeUint8(NEW_PID_EXT);
+      encodeAtom(Type.atom(pid.node));
+      writeUint32(id);
+      writeUint32(serial);
+      writeUint32(creation);
+    };
+
+    const encodePort = (port) => {
+      const [id, creation] = port.segments;
+
+      writeUint8(V4_PORT_EXT);
+      encodeAtom(Type.atom(port.node));
+      writeUint64(id);
+      writeUint32(creation);
+    };
+
+    const encodeReference = (reference) => {
+      writeUint8(NEWER_REFERENCE_EXT);
+      writeUint16(reference.idWords.length);
+      encodeAtom(Type.atom(reference.node));
+      writeUint32(reference.creation);
+      reference.idWords.forEach(writeUint32);
+    };
+
+    const encodeCapture = (fun) => {
+      // Erlang modules are prefixed with ":" (e.g. ":erlang"), Elixir modules are not.
+      const module = fun.capturedModule.startsWith(":")
+        ? Type.atom(fun.capturedModule.slice(1))
+        : Type.alias(fun.capturedModule);
+
+      writeUint8(EXPORT_EXT);
+      encodeAtom(module);
+      encodeAtom(Type.atom(fun.capturedFunction));
+      encodeInteger(Type.integer(fun.arity));
+    };
+
     // The functions below write the start of a term that holds other terms and return those terms,
     // in the order they follow it, or null when nothing follows.
 
@@ -260,10 +317,61 @@ const Erlang = {
       return keysAndValues;
     };
 
+    const startLocalFun = (fun) => {
+      const {module, index, newUniq, oldUniq, env} =
+        Erlang["_fun_identity/1"](fun);
+
+      writeUint8(NEW_FUN_EXT);
+      funSizeOffsets.push(size);
+      writeUint32(0);
+
+      writeUint8(fun.arity);
+      writeBytes(newUniq);
+      writeUint32(index);
+      writeUint32(env.length);
+      encodeAtom(module);
+
+      // The BEAM reads both only as 32-bit integers, and an interpreted fun's can be larger.
+      encodeInteger(Type.integer(index | 0));
+      encodeInteger(Type.integer(oldUniq | 0));
+
+      encodePid(ERTS.INIT_PID);
+
+      return [...env, FUN_END];
+    };
+
+    const endLocalFun = () => {
+      const sizeOffset = funSizeOffsets.pop();
+
+      // The size counts its own 4 bytes too.
+      dataView.setUint32(sizeOffset, size - sizeOffset);
+    };
+
+    const startNativeRecord = (record) => {
+      const fieldNames = Type.nativeRecordFieldNames(record);
+
+      writeUint8(RECORD_EXT);
+      writeUint32(fieldNames.length);
+      writeUint8(Type.nativeRecordIsExported(record) ? 1 : 0);
+      encodeAtom(Type.nativeRecordModule(record));
+      encodeAtom(Type.nativeRecordName(record));
+      fieldNames.forEach(encodeAtom);
+
+      return Type.nativeRecordValues(record);
+    };
+
     // Writes the term, or only its start when it holds other terms, which are then returned.
     // Returns null when the term is complete.
     const encodeTerm = (term) => {
       switch (Type.typeOf(term)) {
+        case "anonymous_function":
+          if (term.capturedModule !== null) {
+            encodeCapture(term);
+            return null;
+          }
+
+          return startLocalFun(term);
+
         case "atom":
           encodeAtom(term);
           return null;
@@ -291,9 +399,25 @@ const Erlang = {
         case "map":
           return startMap(term);
 
+        case "native_record":
+          return startNativeRecord(term);
+
+        case "pid":
+          encodePid(term);
+          return null;
+
+        case "port":
+          encodePort(term);
+          return null;
+
+        case "reference":
+          encodeReference(term);
+          return null;
+
         case "tuple":
           return startTuple(term);
 
+        // A query is a plain object on the client, not a term.
         default:
           throw new HologramInterpreterError(
             `encoding ${Interpreter.inspect(term)} in the external term format is not yet implemented in Hologram`,
@@ -311,7 +435,14 @@ const Erlang = {
 
     while (true) {
       if (index < terms.length) {
-        const innerTerms = encodeTerm(terms[index++]);
+        const nextTerm = terms[index++];
+
+        if (nextTerm === FUN_END) {
+          endLocalFun();
+          continue;
+        }
+
+        const innerTerms = encodeTerm(nextTerm);
 
         if (innerTerms !== null) {
           stack.push({terms, index});
@@ -326,6 +457,53 @@ const Erlang = {
     }
   },
   // End _encode_external_term/2
+  // Deps: [:erlang._fun_identity/1]
+
+  // Returns what identifies a local fun besides its arity: the module as an atom term, index and
+  // oldUniq as numbers, newUniq as the 16 bytes of a Uint8Array, and env as an array of terms.
+  // The array may be the fun's own storage, so callers must not mutate it.
+  // Start _fun_identity/1
+  "_fun_identity/1": (fun) => {
+    const isCompiled = fun.lambda !== null;
+
+    // An interpreted fun has no index and uniq of its own, so both are derived from fun.uniq, a
+    // unique integer for this fun (from ERTS.funSequence). In Erlang, index is a per-module index
+    // into the fun table, and uniq is calculated from compiled code.
+    // TODO: When hot code reloading is implemented, index should be a per-module index, and
+    // uniq should be based on compiled code hash.
+    const index = isCompiled ? fun.index : fun.uniq;
+    const oldUniq = isCompiled ? fun.oldUniq : fun.uniq;
+
+    // The BEAM's new_uniq is an MD5 of the module's code, which can't be matched here, so it's
+    // derived from the fun's identity instead.
+    const newUniq = new Uint8Array(16);
+    const dataView = new DataView(newUniq.buffer);
+
+    if (isCompiled) {
+      dataView.setBigInt64(0, BigInt(index));
+    }
+
+    dataView.setBigInt64(8, BigInt(oldUniq));
+
+    let env = fun.env;
+
+    if (!isCompiled) {
+      // A fun made in the same expression as a match, like {x = 1, fn -> 2 end}, also holds the
+      // runtime's own record of the variables matched so far, which isn't a term.
+      const {__matched__: _matched, ...vars} = fun.context.vars;
+      env = Object.values(vars);
+    }
+
+    return {
+      // A fun defined outside of any module has none.
+      module: fun.context.module ?? Type.nil(),
+      index,
+      newUniq,
+      oldUniq,
+      env,
+    };
+  },
+  // End _fun_identity/1
   // Deps: []
 
   // Start _is_valid_time_unit/1
@@ -2749,78 +2927,30 @@ const Erlang = {
       ]);
     }
 
-    const pid = ERTS.INIT_PID;
-    const type = Type.atom("local");
-
-    if (fun.lambda !== null) {
-      const index = Type.integer(fun.index);
-      const oldUniq = Type.integer(fun.oldUniq);
-
-      // The BEAM's new_uniq is an MD5 of the module's code, which can't be
-      // matched here, so it's derived from the fun's identity instead.
-      const newUniq = Type.bitstring([
-        Type.bitstringSegment(index, {type: "integer", size: Type.integer(64)}),
-        Type.bitstringSegment(oldUniq, {
-          type: "integer",
-          size: Type.integer(64),
-        }),
-      ]);
-
-      return Type.list([
-        Type.tuple([Type.atom("pid"), pid]),
-        Type.tuple([Type.atom("module"), fun.context.module]),
-        Type.tuple([Type.atom("new_index"), index]),
-        Type.tuple([Type.atom("new_uniq"), newUniq]),
-        Type.tuple([Type.atom("index"), index]),
-        Type.tuple([Type.atom("uniq"), oldUniq]),
-        Type.tuple([Type.atom("name"), Type.atom(fun.name)]),
-        Type.tuple([Type.atom("arity"), arity]),
-        Type.tuple([Type.atom("env"), Type.list(fun.env)]),
-        Type.tuple([Type.atom("type"), type]),
-      ]);
-    }
-
-    // Interpreted local fun
-
-    const env = Type.list(Object.values(fun.context.vars));
-    const module = fun.context.module;
-
-    // fun.uniq is a unique integer for this fun (from ERTS.funSequence).
-    // We derive index, new_index, uniq, and new_uniq from it.
-    // In Erlang, index/new_index are per-module indices into the fun table,
-    // and uniq/new_uniq are calculated from compiled code.
-    // TODO: When hot code reloading is implemented, index/new_index should be
-    // per-module indices, and uniq/new_uniq should be based on compiled code hash.
-    const index = Type.integer(fun.uniq);
-    const newIndex = Type.integer(fun.uniq);
-    const uniq = Type.integer(fun.uniq);
-
-    // Generate new_uniq as a 16-byte (128-bit) binary derived from fun.uniq
-    const newUniq = Type.bitstring([
-      Type.bitstringSegment(Type.integer(fun.uniq), {
-        type: "integer",
-        size: Type.integer(128),
-      }),
-    ]);
+    const identity = Erlang["_fun_identity/1"](fun);
+    const index = Type.integer(identity.index);
 
     // A fun defined outside of any function definition carries no name.
     const name = Type.atom(fun.name ?? "");
 
     return Type.list([
-      Type.tuple([Type.atom("pid"), pid]),
-      Type.tuple([Type.atom("module"), module]),
-      Type.tuple([Type.atom("new_index"), newIndex]),
-      Type.tuple([Type.atom("new_uniq"), newUniq]),
+      Type.tuple([Type.atom("pid"), ERTS.INIT_PID]),
+      Type.tuple([Type.atom("module"), identity.module]),
+      Type.tuple([Type.atom("new_index"), index]),
+      Type.tuple([
+        Type.atom("new_uniq"),
+        Bitstring.fromBytes(identity.newUniq),
+      ]),
       Type.tuple([Type.atom("index"), index]),
-      Type.tuple([Type.atom("uniq"), uniq]),
+      Type.tuple([Type.atom("uniq"), Type.integer(identity.oldUniq)]),
       Type.tuple([Type.atom("name"), name]),
       Type.tuple([Type.atom("arity"), arity]),
-      Type.tuple([Type.atom("env"), env]),
-      Type.tuple([Type.atom("type"), type]),
+      Type.tuple([Type.atom("env"), Type.list(identity.env)]),
+      Type.tuple([Type.atom("type"), Type.atom("local")]),
     ]);
   },
   // End fun_info/1
-  // Deps: []
+  // Deps: [:erlang._fun_identity/1]
 
   // Start fun_info/2
   "fun_info/2": (fun, item) => {
@@ -4406,6 +4536,13 @@ const Erlang = {
   },
   // End system_time/1
   // Deps: [:os.system_time/1]
+
+  // Start term_to_binary/1
+  "term_to_binary/1": (term) => {
+    return Bitstring.fromBytes(Erlang["_encode_external_term/2"](term, {}));
+  },
+  // End term_to_binary/1
+  // Deps: [:erlang._encode_external_term/2]
 
   // Start throw/1
   "throw/1": (value) => {

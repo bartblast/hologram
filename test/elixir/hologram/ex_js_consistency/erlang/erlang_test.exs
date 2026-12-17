@@ -9476,6 +9476,108 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "term_to_binary/1" do
+    test "integer" do
+      assert :erlang.term_to_binary(1) == <<131, 97, 1>>
+      assert_term_to_binary_round_trip(1)
+    end
+
+    test "nested data" do
+      term = {:a, [1.0, "abc" | 2], %{b: [1, 2]}}
+
+      expected =
+        <<131, 104, 3, 119, 1, "a", 108, 2::32, 70, 1.0::float, 109, 3::32, "abc", 97, 2, 116,
+          1::32, 119, 1, "b", 107, 2::16, 1, 2>>
+
+      assert :erlang.term_to_binary(term) == expected
+      assert_term_to_binary_round_trip(term)
+    end
+
+    test "PID of another node" do
+      term = build_pid(:a@host, 1, 2, 3)
+
+      assert :erlang.term_to_binary(term) ==
+               <<131, 88, 119, 6, "a@host", 1::32, 2::32, 3::32>>
+
+      assert_term_to_binary_round_trip(term)
+    end
+
+    test "own PID" do
+      assert_term_to_binary_round_trip(self())
+    end
+
+    test "port of another node, 64-bit id" do
+      term = build_port(:a@host, 0xFFFFFFFFFFFFFFFE, 1)
+
+      assert :erlang.term_to_binary(term) ==
+               <<131, 120, 119, 6, "a@host", 0xFFFFFFFFFFFFFFFE::64, 1::32>>
+
+      assert_term_to_binary_round_trip(term)
+    end
+
+    test "reference of another node" do
+      binary = <<131, 90, 3::16, 119, 6, "a@host", 1::32, 1::32, 2::32, 3::32>>
+      term = :erlang.binary_to_term(binary)
+
+      assert :erlang.term_to_binary(term) == binary
+      assert_term_to_binary_round_trip(term)
+    end
+
+    test "own reference" do
+      assert_term_to_binary_round_trip(make_ref())
+    end
+
+    test "Elixir function capture" do
+      term = &Enum.map/2
+
+      assert :erlang.term_to_binary(term) ==
+               <<131, 113, 119, 11, "Elixir.Enum", 119, 3, "map", 97, 2>>
+
+      assert_term_to_binary_round_trip(term)
+    end
+
+    test "Erlang function capture" do
+      term = &:lists.map/2
+
+      assert :erlang.term_to_binary(term) ==
+               <<131, 113, 119, 5, "lists", 119, 3, "map", 97, 2>>
+
+      assert_term_to_binary_round_trip(term)
+    end
+
+    test "local fun, laid out as fun_info/1 describes it" do
+      x = wrap_term(5)
+      fun = fn y -> x + y end
+      info = :erlang.fun_info(fun)
+
+      encode_nested = fn item ->
+        <<131, rest::binary>> = :erlang.term_to_binary(info[item])
+        rest
+      end
+
+      rest =
+        <<1, info[:new_uniq]::binary, info[:new_index]::32, 1::32,
+          encode_nested.(:module)::binary, encode_nested.(:index)::binary,
+          encode_nested.(:uniq)::binary, encode_nested.(:pid)::binary, 97, 5>>
+
+      assert :erlang.term_to_binary(fun) == <<131, 112, byte_size(rest) + 4::32, rest::binary>>
+    end
+
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "native record" do
+        term = Hologram.NativeRecord.from_parts(:my_mod, :my_rec, true, y: 1, x: 2)
+
+        expected =
+          <<131, 67, 2::32, 1, 119, 6, "my_mod", 119, 6, "my_rec", 119, 1, "y", 119, 1, "x", 97,
+            1, 97, 2>>
+
+        assert :erlang.term_to_binary(term) == expected
+        assert_term_to_binary_round_trip(term)
+      end
+    end
+  end
+
   describe "throw/1" do
     test "throws the given value" do
       value = :my_value
@@ -10073,6 +10175,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert top_frame == {:erlang, :xor, [1, true], @erts_info}
     end
+  end
+
+  defp assert_term_to_binary_round_trip(term) do
+    result =
+      term
+      |> :erlang.term_to_binary()
+      |> :erlang.binary_to_term()
+
+    assert result === term
   end
 
   # Builds a PID of another node from its NEW_PID_EXT fields, so no cluster is needed.
