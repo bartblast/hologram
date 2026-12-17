@@ -124,16 +124,19 @@ defmodule Hologram.LiveReload.Diagnostic do
   the shapes reads in `:chrome`, so output in a shape this doesn't know is
   still shown as it was written.
 
-  Output that isn't valid UTF-8 is read as Latin-1, the way the Erlang
-  compilers can print a source excerpt.
+  A line that isn't valid UTF-8 is read as Latin-1, the way the Erlang
+  compilers' reports can come, while the rest of the output stays UTF-8.
   """
   @spec to_lines(String.t()) :: [[segment]]
   def to_lines(output) do
     output
-    |> to_utf8()
-    |> strip_ansi_escapes()
     |> String.split("\n")
-    |> Enum.map(&to_segments/1)
+    |> Enum.map(fn line ->
+      line
+      |> to_utf8()
+      |> strip_ansi_escapes()
+      |> to_segments()
+    end)
   end
 
   defp segment(tone, text), do: %{tone: tone, text: text}
@@ -214,13 +217,14 @@ defmodule Hologram.LiveReload.Diagnostic do
     end
   end
 
-  # The Erlang compilers can print a source excerpt in Latin-1, which no
-  # segment could then be sent as.
-  defp to_utf8(output) do
-    if String.valid?(output) do
-      output
+  # Read line by line: the Erlang compilers' report can come in Latin-1, which
+  # no segment could then be sent as, while Mix's banner after it is UTF-8 and
+  # would be garbled by a Latin-1 read.
+  defp to_utf8(line) do
+    if String.valid?(line) do
+      line
     else
-      :unicode.characters_to_binary(output, :latin1)
+      :unicode.characters_to_binary(line, :latin1)
     end
   end
 end

@@ -50,8 +50,10 @@ defmodule Hologram.LiveReload do
   # Phoenix's default live reload patterns list.
   @asset_extensions ~w(.css .js .png .jpeg .jpg .gif .svg)
 
-  # The compilers of the app's code, in the order Mix runs them: the Erlang ones, which Phoenix
-  # doesn't list in an endpoint's :reloadable_compilers by default, then the ones it does.
+  # The compilers of the app's code, in the order Hologram puts them in an endpoint's
+  # :reloadable_compilers: the Erlang ones, which Phoenix doesn't list there by default, with the
+  # grammar generators before :erlang, which compiles the modules they generate, then the ones
+  # Phoenix lists.
   @code_compilers [:leex, :yecc, :erlang, :elixir, :app]
 
   # The file events that tell a dir was created, removed or renamed, as the watcher's backends name
@@ -330,6 +332,16 @@ defmodule Hologram.LiveReload do
 
         if state.timer_ref, do: Process.cancel_timer(state.timer_ref)
 
+        state =
+          if Path.extname(target_file_path) == ".erl" do
+            %{
+              state
+              | saved_erlang_sources: MapSet.put(state.saved_erlang_sources, target_file_path)
+            }
+          else
+            state
+          end
+
         # File change events are debounced to avoid multiple recompilations
         # when the same file is modified multiple times in quick succession.
         timer_ref =
@@ -550,6 +562,9 @@ defmodule Hologram.LiveReload do
       priority: [],
       # Counts the changes to the app's assets other than CSS, which reload every tab.
       reload_version: 0,
+      # The .erl files saved since the last pass started, whose BEAM files the next pass dates back
+      # first (see expire_erlang_beams/1).
+      saved_erlang_sources: MapSet.new(),
       # A save that arrived during the pass, which starts the next one.
       superseded_by: nil,
       timer_ref: nil,
@@ -698,6 +713,23 @@ defmodule Hologram.LiveReload do
     # location and the stacktrace would all arrive as data. What the overlay
     # would take on in exchange is drawing the source excerpt itself, since
     # Elixir prints that rather than returning it.
+  end
+
+  @doc """
+  Dates the BEAM file of each given Erlang source file's module a second before the source file,
+  unless it's older already, so that the next compile recompiles the module. Mix's Erlang compiler
+  recompiles a module only when its source file is newer than its BEAM file, in whole seconds, so
+  it skips a source file saved in the second its BEAM file was written. The module is named after
+  the file. A module that has no BEAM file, and a source file that no longer exists, are left
+  alone.
+
+  Headers and grammars keep Mix's rule: a header doesn't name the modules that include it, and a
+  grammar's generated module is dated by the generator, which writes it only when the grammar is
+  newer.
+  """
+  @spec expire_erlang_beams(Enumerable.t()) :: :ok
+  def expire_erlang_beams(source_paths) do
+    Enum.each(source_paths, &expire_erlang_beam/1)
   end
 
   @doc """
@@ -866,6 +898,25 @@ defmodule Hologram.LiveReload do
     elixir_dirs ++ erlang_dirs
   end
 
+  # The BEAM file of the module named after the given Erlang source file, the one it was loaded from
+  # or else the one in the code path, or nil. Not only a loaded module's: Mix's Erlang compiler
+  # unloads the module it compiles, and nothing loads it again until the server calls it. A name
+  # that's no atom is left alone: compiling a module in this VM, which writes the BEAM file a save
+  # can share a second with, makes its name an atom.
+  defp beam_path(source_path) do
+    module =
+      source_path
+      |> Path.basename(".erl")
+      |> String.to_existing_atom()
+
+    case :code.which(module) do
+      path when is_list(path) and path != [] -> List.to_string(path)
+      _not_found -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
   # The tabs' SSE streams forward it, and each tab reloads when its page is among the pages, or
   # when they are :all.
   defp broadcast_reload(pages) do
@@ -907,6 +958,19 @@ defmodule Hologram.LiveReload do
 
     if new_compilers != compilers do
       Phoenix.Config.permanent(endpoint, :reloadable_compilers, new_compilers)
+    end
+  end
+
+  # The dates are read with File.stat/2, not Mix.Utils.last_modified/1, which resets a date in the
+  # future to now. The BEAM file's date is written with File.write_stat/3, which neither raises,
+  # so that a BEAM file it can't change leaves this process running, nor creates a BEAM file a
+  # compile removed meanwhile, which would be left empty.
+  defp expire_erlang_beam(source_path) do
+    with beam_path when beam_path != nil <- beam_path(source_path),
+         {:ok, %{type: :regular, mtime: source_mtime}} <- File.stat(source_path, time: :posix),
+         {:ok, %{mtime: beam_mtime} = beam_stat} when beam_mtime >= source_mtime <-
+           File.stat(beam_path, time: :posix) do
+      File.write_stat(beam_path, %{beam_stat | mtime: source_mtime - 1}, time: :posix)
     end
   end
 
@@ -1182,6 +1246,8 @@ defmodule Hologram.LiveReload do
     # Read before the task starts, so that it is the hold of the code the pass compiles.
     hold = Model.current_hold()
 
+    expire_erlang_beams(state.saved_erlang_sources)
+
     task =
       Task.Supervisor.async_nolink(Hologram.LiveReload.TaskSupervisor, fn ->
         impl().reload(file_path, endpoint, opts)
@@ -1198,7 +1264,7 @@ defmodule Hologram.LiveReload do
       registries_reloaded?: false
     }
 
-    %{state | outcome: nil, pass: pass}
+    %{state | outcome: nil, pass: pass, saved_erlang_sources: MapSet.new()}
   end
 
   # The outcome of code that compiled: :database_mismatch while the dev database isn't in step with

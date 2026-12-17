@@ -346,6 +346,18 @@ defmodule Hologram.LiveReload.DiagnosticTest do
              ]
     end
 
+    test "reads only the lines that aren't valid UTF-8 as Latin-1" do
+      output = "src/m.erl:3:10: function caf\xE9/0 undefined\nerror: function café/0 undefined"
+
+      assert to_lines(output) == [
+               [
+                 %{tone: :meta, text: "src/m.erl:3:10: "},
+                 %{tone: :body, text: "function café/0 undefined"}
+               ],
+               [%{tone: :banner, text: "error: function café/0 undefined"}]
+             ]
+    end
+
     test "returns one entry per line of output" do
       output = """
           error: undefined function foo/0

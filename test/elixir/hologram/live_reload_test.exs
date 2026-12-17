@@ -206,6 +206,26 @@ defmodule Hologram.LiveReloadTest do
       end
     end
 
+    test "records a saved .erl file for the next pass", %{state: state} do
+      file_path = "/app/src/my_source.erl"
+
+      assert {:noreply, new_state} =
+               LiveReload.handle_info({:file_event, self(), {file_path, [:modified]}}, state)
+
+      assert new_state.saved_erlang_sources == MapSet.new([file_path])
+    end
+
+    test "records no saved header or grammar", %{state: state} do
+      for extension <- [".hrl", ".yrl", ".xrl"] do
+        file_path = "/app/src/my_source#{extension}"
+
+        assert {:noreply, new_state} =
+                 LiveReload.handle_info({:file_event, self(), {file_path, [:modified]}}, state)
+
+        assert new_state.saved_erlang_sources == MapSet.new()
+      end
+    end
+
     test "ignores an Erlang module generated from a grammar", %{state: state} do
       project_dir = create_project_dir()
       create_dir(project_dir, "src")
@@ -830,6 +850,49 @@ defmodule Hologram.LiveReloadTest do
 
       assert reload_project_code(project) == :ok
       assert module.run() == {:source_2, :header_1}
+    end
+
+    test "recompiles an Erlang module saved in the second its BEAM file was written once the BEAM file is dated back",
+         %{module: module, project: project, source: source, source_path: source_path} do
+      beam_mtime =
+        module
+        |> :code.which()
+        |> List.to_string()
+        |> Mix.Utils.last_modified()
+
+      File.write!(source_path, source.("source_2"))
+      File.touch!(source_path, beam_mtime)
+
+      # Mix skips a source no newer than its BEAM file.
+      assert reload_project_code(project) == :ok
+      assert module.run() == {:source_1, :header_1}
+
+      # Mix's Erlang compiler leaves the module it compiled unloaded.
+      :code.purge(module)
+      :code.delete(module)
+
+      LiveReload.expire_erlang_beams([source_path])
+
+      assert reload_project_code(project) == :ok
+      assert module.run() == {:source_2, :header_1}
+    end
+
+    test "leaves the date of a BEAM file older than its source file", %{
+      module: module,
+      source_path: source_path
+    } do
+      beam_path =
+        module
+        |> :code.which()
+        |> List.to_string()
+
+      beam_mtime = System.os_time(:second) - 30
+      File.touch!(beam_path, beam_mtime)
+      File.touch!(source_path, beam_mtime + 10)
+
+      LiveReload.expire_erlang_beams([source_path])
+
+      assert Mix.Utils.last_modified(beam_path) == beam_mtime
     end
 
     test "adds the Erlang compilers to the endpoint's reloadable compilers" do
@@ -1525,6 +1588,45 @@ defmodule Hologram.LiveReloadTest do
       assert Enum.sort(option_keys) == [:bundles_built, :next_batch]
 
       wait_until(fn -> :sys.get_state(pid).pass == nil end)
+    end
+
+    test "a pass dates back the BEAM files of the .erl files saved since the last pass first", %{
+      pid: pid
+    } do
+      module = random_atom()
+      dir = create_project_dir()
+      source_path = Path.join(dir, "#{module}.erl")
+      File.write!(source_path, "-module(#{module}).\n")
+
+      {:ok, ^module} = :compile.file(~c"#{source_path}", outdir: ~c"#{dir}")
+
+      beam_path = Path.join(dir, "#{module}.beam")
+      {:module, ^module} = :code.load_abs(~c"#{Path.join(dir, to_string(module))}")
+
+      on_exit(fn ->
+        :code.purge(module)
+        :code.delete(module)
+      end)
+
+      mtime = System.os_time(:second)
+      File.touch!(source_path, mtime)
+      File.touch!(beam_path, mtime)
+
+      test_pid = self()
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        send(test_pid, {:beam_mtime, Mix.Utils.last_modified(beam_path)})
+        :ok
+      end)
+
+      :sys.replace_state(pid, &%{&1 | saved_erlang_sources: MapSet.new([source_path])})
+      send(pid, {:debounced_reload, source_path})
+
+      assert_receive {:beam_mtime, beam_mtime}
+      assert beam_mtime == mtime - 1
+
+      wait_until(fn -> :sys.get_state(pid).pass == nil end)
+      assert :sys.get_state(pid).saved_erlang_sources == MapSet.new()
     end
 
     test "the first batch releases the data model from the hold the pass started under", %{
