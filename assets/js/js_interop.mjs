@@ -1,11 +1,31 @@
 "use strict";
 
+import DeepWalk, {MAX_DEPTH} from "./deep_walk.mjs";
 import ERTS from "./erts.mjs";
 import Type from "./type.mjs";
+
+// How many levels deep box() goes before it raises. A plain object's getters can make new objects
+// each time they're read, so a value can go on without end.
+const MAX_LEVELS = 1_000_000;
 
 export default class JsInterop {
   // Converts a JavaScript value to a Hologram boxed type.
   static box(value) {
+    return $._boxValue(value, false);
+  }
+
+  // Like box() but uses atom keys for plain objects (matching Elixir action param conventions).
+  // Goes through arrays and nested objects. Boxes other values the way box() does.
+  static boxActionParam(value) {
+    return $._boxValue(value, true);
+  }
+
+  // Boxes a value nested the given number of levels deep in what box() or boxActionParam() was
+  // given. It's the step of DeepWalk.fold(), with no walk for a value that holds no other values.
+  //
+  // Not a # method, and neither are the helpers box() calls on every value, as the es2021 bundle
+  // turns a call to a private static method into a checked one.
+  static _boxStep(value, depth, results, walk) {
     if (value === null) {
       return Type.nil();
     }
@@ -36,48 +56,46 @@ export default class JsInterop {
     }
 
     if (Array.isArray(value)) {
-      return Type.list(value.map($.box));
-    }
+      if (depth === MAX_DEPTH) return $.#cut(value, results, walk);
 
-    if (value instanceof Promise) {
-      return ERTS.registerPromise(value);
-    }
-
-    const proto = Object.getPrototypeOf(value);
-
-    if (proto === Object.prototype || proto === null) {
-      return Type.map(
-        Object.entries(value).map(([key, value]) => [
-          Type.bitstring(key),
-          $.box(value),
-        ]),
+      return Type.list(
+        value.map((item) => $._boxStep(item, depth + 1, results, walk)),
       );
     }
 
-    return $.#boxOpaqueNativeValue(value);
-  }
-
-  // Like box() but uses atom keys for plain objects (matching Elixir action param conventions).
-  // Recurses through arrays and nested objects. Delegates to box() for leaf values.
-  static boxActionParam(value) {
-    if (Array.isArray(value)) {
-      return Type.list(value.map((item) => $.boxActionParam(item)));
+    if (value instanceof Promise) {
+      return $._registerOnce(value, ERTS.registerPromise, results, walk);
     }
 
-    if (value !== null && typeof value === "object") {
-      const proto = Object.getPrototypeOf(value);
+    if ($._isPlainObject(value)) {
+      if (depth === MAX_DEPTH) return $.#cut(value, results, walk);
 
-      if (proto === Object.prototype || proto === null) {
-        return Type.map(
-          Object.entries(value).map(([key, value]) => [
-            Type.atom(key),
-            $.boxActionParam(value),
-          ]),
-        );
+      let entries;
+
+      if (results === null) {
+        entries = Object.entries(value);
+        walk.readEntries.push(value, entries);
+      } else {
+        entries = $._entries(value, walk);
       }
+
+      // A for loop, not map() with a closure, as this runs for every plain object
+      const atomKeys = walk.atomKeys;
+      const pairs = [];
+
+      for (let i = 0; i < entries.length; ++i) {
+        const key = entries[i][0];
+
+        pairs.push([
+          atomKeys ? Type.atom(key) : Type.bitstring(key),
+          $._boxStep(entries[i][1], depth + 1, results, walk),
+        ]);
+      }
+
+      return Type.map(pairs);
     }
 
-    return $.box(value);
+    return $._registerOnce(value, $.#boxOpaqueNativeValue, results, walk);
   }
 
   // Float terms can't hold NaN or infinity, so these box as native values
@@ -100,6 +118,142 @@ export default class JsInterop {
     const ref = ERTS.registerNativeObject(value);
 
     return Type.nativeValueStruct(typeof value, ref);
+  }
+
+  // A value nested thousands of levels deep would overflow the stack in a plain recursion, so the
+  // values that hold other values go through DeepWalk.fold(). A value that contains itself raises.
+  static _boxValue(value, atomKeys) {
+    if (
+      typeof value !== "object" ||
+      (!Array.isArray(value) && !$._isPlainObject(value))
+    ) {
+      return $._boxStep(value, 0, null, null);
+    }
+
+    const walk = {
+      atomKeys: atomKeys,
+      // The entries read from the plain objects, by the object, once the walk starts over.
+      entries: null,
+      // The plain objects the first, thrown away run of the step read, with their entries.
+      readEntries: [],
+      // The containers #cut() gave the result of.
+      handedOut: null,
+      // The values the first, thrown away run of the step registered, with what it boxed them to.
+      registered: null,
+      // The same, by the value, for the walk that starts over.
+      reusable: null,
+    };
+
+    return DeepWalk.fold(
+      value,
+      (nested, depth, results) => $._boxStep(nested, depth, results, walk),
+      (nested) => $.#childrenOf(nested, walk),
+      MAX_LEVELS,
+    );
+  }
+
+  // Returns the values _boxStep() goes into from the given value, or null for one that holds none.
+  static #childrenOf(value, walk) {
+    if (Array.isArray(value)) {
+      return value;
+    }
+
+    if ($._isPlainObject(value)) {
+      return $._entries(value, walk).map(([, item]) => item);
+    }
+
+    return null;
+  }
+
+  // Gives the result of a container MAX_DEPTH levels down. The result is the same object for each
+  // place the container is at, so a container found again is boxed again: each place gets its own
+  // promise registrations, as each Task can be awaited only once.
+  static #cut(value, results, walk) {
+    if (results === null) return DeepWalk.cut(value, results);
+
+    walk.handedOut ??= new Set();
+
+    if (walk.handedOut.has(value)) {
+      return $._boxValue(value, walk.atomKeys);
+    }
+
+    walk.handedOut.add(value);
+
+    return DeepWalk.cut(value, results);
+  }
+
+  // Gives a plain object's entries in the walk that starts over: the ones the first run read, so
+  // the walk finds the same values, even ones a getter makes anew each time it's read, and no
+  // getter runs again. An object read later is read once.
+  //
+  // The first run reads an object once for each place it's at, and only the first read is kept.
+  // So in a value deeper than MAX_DEPTH with the same plain object in two places, a getter that
+  // makes a new promise or native object each time it's read leaves the second one registered and
+  // unused. A lookup in the first run would avoid it, but it made boxing plain objects 12% slower,
+  // and before deep values were walked such a value raised a stack overflow.
+  static _entries(object, walk) {
+    if (walk.entries === null) {
+      walk.entries = new Map();
+
+      for (let i = walk.readEntries.length - 2; i >= 0; i -= 2) {
+        walk.entries.set(walk.readEntries[i], walk.readEntries[i + 1]);
+      }
+    }
+
+    let entries = walk.entries.get(object);
+
+    if (entries === undefined) {
+      entries = Object.entries(object);
+      walk.entries.set(object, entries);
+    }
+
+    return entries;
+  }
+
+  static _isPlainObject(value) {
+    if (value === null || typeof value !== "object") {
+      return false;
+    }
+
+    const proto = Object.getPrototypeOf(value);
+
+    return proto === Object.prototype || proto === null;
+  }
+
+  // Registers a promise or a native object with the given function. The first run of the step over
+  // a deep value is thrown away, and the walk that starts over takes what that run registered,
+  // instead of registering the same value again. Each place a value is at still gets its own entry.
+  static _registerOnce(value, register, results, walk) {
+    if (walk === null) {
+      return register(value);
+    }
+
+    if (results === null) {
+      const boxed = register(value);
+      (walk.registered ??= []).push(value, boxed);
+
+      return boxed;
+    }
+
+    if (walk.reusable === null && walk.registered !== null) {
+      walk.reusable = new Map();
+
+      for (let i = 0; i < walk.registered.length; i += 2) {
+        const registeredValue = walk.registered[i];
+
+        if (!walk.reusable.has(registeredValue)) {
+          walk.reusable.set(registeredValue, []);
+        }
+
+        walk.reusable.get(registeredValue).push(walk.registered[i + 1]);
+      }
+    }
+
+    const reusable = walk.reusable?.get(value);
+
+    return reusable !== undefined && reusable.length > 0
+      ? reusable.shift()
+      : register(value);
   }
 }
 

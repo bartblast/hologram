@@ -1,6 +1,10 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {
+  DEEP_NESTING,
+  assert,
+  defineRuntimeGlobals,
+} from "./support/helpers.mjs";
 
 import ERTS from "../../assets/js/erts.mjs";
 import JsInterop from "../../assets/js/js_interop.mjs";
@@ -295,5 +299,249 @@ describe("JsInterop", () => {
         assert.deepStrictEqual(result, expected);
       });
     });
+  });
+
+  describe("deeply nested values", () => {
+    // How each shape wraps a value, once for each level. "mix" goes through them in turn.
+    const wrappers = {
+      array: (value) => [value],
+      nullPrototypeObject: (value) => {
+        const object = Object.create(null);
+        object.a = value;
+
+        return object;
+      },
+      object: (value) => ({a: value}),
+    };
+
+    const shapes = Object.keys(wrappers);
+
+    const wrapperShape = (shape, level) =>
+      shape === "mix" ? shapes[level % shapes.length] : shape;
+
+    const deepValue = (shape, depth = DEEP_NESTING, leaf = 1) => {
+      let value = leaf;
+
+      for (let i = 0; i < depth; ++i) {
+        value = wrappers[wrapperShape(shape, i)](value);
+      }
+
+      return value;
+    };
+
+    const expectedTerm = (shape, depth, keyFun) => {
+      let term = Type.integer(1);
+
+      for (let i = 0; i < depth; ++i) {
+        term =
+          wrapperShape(shape, i) === "array"
+            ? Type.list([term])
+            : Type.map([[keyFun("a"), term]]);
+      }
+
+      return term;
+    };
+
+    // Goes down the boxed term level by level, from the outside, as chai's deep equality
+    // overflows the stack on it.
+    const assertDeepTerm = (term, shape, keyFun) => {
+      let nested = term;
+
+      for (let i = DEEP_NESTING - 1; i >= 0; --i) {
+        if (wrapperShape(shape, i) === "array") {
+          assert.equal(Type.listLength(nested), 1);
+          nested = Type.listHead(nested);
+        } else {
+          assert.equal(Type.mapSize(nested), 1);
+          nested = Type.mapGet(nested, keyFun("a"));
+        }
+      }
+
+      assert.deepStrictEqual(nested, Type.integer(1));
+    };
+
+    const functions = {
+      box: [JsInterop.box, Type.bitstring],
+      boxActionParam: [JsInterop.boxActionParam, Type.atom],
+    };
+
+    for (const [name, [fun, keyFun]] of Object.entries(functions)) {
+      describe(`${name}()`, () => {
+        for (const shape of [...shapes, "mix"]) {
+          it(shape, () => {
+            assertDeepTerm(fun(deepValue(shape)), shape, keyFun);
+          });
+
+          it(`${shape}, around the 100th level`, () => {
+            for (const depth of [99, 100, 101, 102, 200, 201]) {
+              assert.deepStrictEqual(
+                fun(deepValue(shape, depth)),
+                expectedTerm(shape, depth, keyFun),
+              );
+            }
+          });
+        }
+
+        it("array that contains itself", () => {
+          const value = [1];
+          value.push([value]);
+
+          assert.throw(() => fun(value), TypeError, "cyclic value");
+        });
+
+        it("object that contains itself, past the 100th level", () => {
+          const value = {};
+          value.a = deepValue("object", 150, value);
+
+          assert.throw(() => fun(value), TypeError, "cyclic value");
+        });
+
+        // The entries of an object are read once, so the walk that starts over at the 100th level
+        // goes into the objects the first run read.
+        it("getter that makes new objects each time it's read", () => {
+          const build = (depth) =>
+            depth === 0
+              ? 1
+              : {
+                  get a() {
+                    return build(depth - 1);
+                  },
+                };
+
+          assert.deepStrictEqual(
+            fun(build(250)),
+            expectedTerm("object", 250, keyFun),
+          );
+        });
+
+        // Every object a value like this gives is new, so no cycle is ever found.
+        it("getter that makes new objects without end", function () {
+          // It goes through a million objects before it raises
+          this.timeout(20_000);
+
+          const build = () => ({
+            get a() {
+              return build();
+            },
+          });
+
+          assert.throw(
+            () => fun(build()),
+            RangeError,
+            "value is nested too deeply",
+          );
+        });
+
+        // The run of the walk that finds the value too deep is thrown away, so the walk that
+        // starts over takes what it registered.
+        it("registers each promise once", () => {
+          const promise = Promise.resolve(1);
+          const value = [
+            promise,
+            promise,
+            deepValue("mix", DEEP_NESTING, promise),
+          ];
+          const before = ERTS.promiseRegistry.promises.size;
+
+          const items = Type.listToArray(fun(value));
+
+          assert.equal(ERTS.promiseRegistry.promises.size, before + 3);
+
+          let leaf = items[2];
+
+          for (let i = DEEP_NESTING - 1; i >= 0; --i) {
+            leaf =
+              wrapperShape("mix", i) === "array"
+                ? Type.listHead(leaf)
+                : Type.mapGet(leaf, keyFun("a"));
+          }
+
+          const refs = [items[0], items[1], leaf].map((task) =>
+            Type.mapGet(task, Type.atom("ref")),
+          );
+
+          assert.equal(new Set(refs.map(Type.encodeMapKey)).size, 3);
+
+          for (const ref of refs) {
+            assert.strictEqual(ERTS.promiseRegistry.get(ref), promise);
+          }
+        });
+
+        // The walk gives the result of a container at every 100th level by the container, so a
+        // container in two places is boxed again for the second one.
+        it("gives each place of a container shared past the 100th level its own promise", () => {
+          const promise = Promise.resolve(1);
+          const shared = deepValue("array", 60, promise);
+          const value = deepValue("array", 150, [shared, shared]);
+          const before = ERTS.promiseRegistry.promises.size;
+
+          let pair = fun(value);
+
+          assert.equal(ERTS.promiseRegistry.promises.size, before + 2);
+
+          for (let i = 0; i < 150; ++i) {
+            pair = Type.listHead(pair);
+          }
+
+          const refs = Type.listToArray(pair).map((task) => {
+            let leaf = task;
+
+            for (let i = 0; i < 60; ++i) {
+              leaf = Type.listHead(leaf);
+            }
+
+            return Type.mapGet(leaf, Type.atom("ref"));
+          });
+
+          assert.equal(new Set(refs.map(Type.encodeMapKey)).size, 2);
+
+          for (const ref of refs) {
+            assert.strictEqual(ERTS.promiseRegistry.get(ref), promise);
+          }
+        });
+
+        it("reads each getter once and registers what it gives once", () => {
+          let reads = 0;
+
+          const withGetter = () => ({
+            get a() {
+              ++reads;
+
+              return Promise.resolve(1);
+            },
+          });
+
+          const value = [withGetter(), deepValue("array", 150, withGetter())];
+          const before = ERTS.promiseRegistry.promises.size;
+
+          fun(value);
+
+          assert.equal(reads, 2);
+          assert.equal(ERTS.promiseRegistry.promises.size, before + 2);
+        });
+
+        it("registers each native object once", () => {
+          class MyClass {}
+          const object = new MyClass();
+          const value = [object, deepValue("array", DEEP_NESTING, object)];
+          const before = ERTS.nativeObjectRegistry.objects.size;
+
+          const items = Type.listToArray(fun(value));
+
+          assert.equal(ERTS.nativeObjectRegistry.objects.size, before + 2);
+
+          let leaf = items[1];
+
+          for (let i = 0; i < DEEP_NESTING; ++i) {
+            leaf = Type.listHead(leaf);
+          }
+
+          for (const boxed of [items[0], leaf]) {
+            const ref = Type.mapGet(boxed, Type.atom("value"));
+            assert.strictEqual(ERTS.nativeObjectRegistry.get(ref), object);
+          }
+        });
+      });
+    }
   });
 });

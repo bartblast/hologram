@@ -1,10 +1,12 @@
 "use strict";
 
 import {
+  DEEP_NESTING,
   assert,
   assertBoxedError,
   buildCantWaitErrorMsg,
   contextFixture,
+  deepTermFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
   setDataLayer,
@@ -25,6 +27,36 @@ import SyncStream from "../../assets/js/sync_stream.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
+
+// The containers a value is searched in for a query or a placeholder, and "mix", which goes through
+// them in turn. A fun isn't searched, so it isn't one of them.
+const DEEP_SHAPES = [
+  "improperList",
+  "list",
+  "mapKey",
+  "mapValue",
+  "nativeRecord",
+  "tuple",
+  "mix",
+];
+
+// The leaf nested 50,000 levels deep in containers of the given shape, one of DEEP_SHAPES.
+function deepValue(shape, leaf) {
+  if (shape !== "mix") {
+    return deepTermFixture(shape, {leaf});
+  }
+
+  let value = leaf;
+
+  for (let i = 0; i < DEEP_NESTING; ++i) {
+    value = deepTermFixture(DEEP_SHAPES[i % (DEEP_SHAPES.length - 1)], {
+      depth: 1,
+      leaf: value,
+    });
+  }
+
+  return value;
+}
 
 // Mirrors test/elixir/hologram/template/renderer_derived_test.exs and the compute cases of
 // test/elixir/hologram/component/derived_test.exs. What differs is where a query's rows come from:
@@ -675,6 +707,22 @@ describe("Renderer derived fields", () => {
         storedMessage("MyApp.StoredTwiceNested", "triple", "copy_a"),
       );
     });
+
+    for (const shape of DEEP_SHAPES) {
+      it(`raises when init stores a derived field nested deeper than the JS stack allows, ${shape}`, () => {
+        const moduleName = `MyApp.StoredDeep_${shape}`;
+
+        defineStoring(moduleName, (double, _triple) => [
+          ["copy", deepValue(shape, double)],
+        ]);
+
+        assertBoxedError(
+          () => render(statefulNode(moduleName)),
+          "Hologram.StateError",
+          storedMessage(moduleName, "double", "copy"),
+        );
+      });
+    }
   });
 
   describe("query", () => {
@@ -1491,6 +1539,16 @@ describe("Renderer derived fields", () => {
           ]),
         );
       });
+
+      for (const shape of DEEP_SHAPES) {
+        it(`refuses a query nested deeper than the JS stack allows, ${shape}`, () => {
+          const query = Type.struct("Hologram.Query", [
+            [Type.atom("entity"), Type.alias(ROW)],
+          ]);
+
+          assertRefused(`MyApp.LazyArgDeep_${shape}`, deepValue(shape, query));
+        });
+      }
 
       it("passes plain values", () => {
         defineNarrowed("MyApp.LazyArgPlain");

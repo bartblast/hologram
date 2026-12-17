@@ -3,6 +3,7 @@
 import {box} from "../../js_interop.mjs";
 
 import Bitstring from "../../bitstring.mjs";
+import DeepWalk, {MAX_DEPTH} from "../../deep_walk.mjs";
 import ERTS from "../../erts.mjs";
 import ElementRefRegistry from "../../element_ref_registry.mjs";
 import HologramInterpreterError from "../../errors/interpreter_error.mjs";
@@ -45,14 +46,102 @@ function resolveBinding(term, callerModule) {
   return unbox(term, callerModule);
 }
 
+// Builds the text a JS array becomes as a property key, the way Array.prototype.join(",") does,
+// which goes into nested arrays by plain recursion: null and undefined give no text, and an array
+// already being joined gives none, so a cycle ends.
+function arrayKeyText(array) {
+  const path = new Set([array]);
+  const frames = [{array: array, index: 0}];
+  let text = "";
+
+  while (frames.length > 0) {
+    const frame = frames.at(-1);
+
+    if (frame.index === frame.array.length) {
+      path.delete(frame.array);
+      frames.pop();
+      continue;
+    }
+
+    if (frame.index > 0) text += ",";
+
+    const item = frame.array[frame.index++];
+
+    if (Array.isArray(item)) {
+      if (!path.has(item)) {
+        path.add(item);
+        frames.push({array: item, index: 0});
+      }
+    } else if (item !== null && item !== undefined) {
+      // Not String(item), which gives a symbol's description where join() raises
+      text += `${item}`;
+    }
+  }
+
+  return text;
+}
+
+// The terms unboxStep() goes into from the given term, or null for one it gives back whole or
+// turns into a single JS value.
+function unboxChildrenOf(term) {
+  switch (Type.typeOf(term)) {
+    case "list":
+      return Type.isEmptyList(term) ? null : Type.listItems(term);
+
+    case "map":
+      return Type.isNativeValueStruct(term)
+        ? null
+        : Type.mapEntries(term).flat();
+
+    case "tuple":
+      return Type.tupleToArray(term);
+
+    default:
+      return null;
+  }
+}
+
+// A term nested thousands of levels deep would overflow the stack in a plain recursion, so it goes
+// through DeepWalk.fold().
 function unbox(term, callerModule) {
+  // handedOut holds the containers unboxCut() gave the result of.
+  const walk = {callerModule: callerModule, handedOut: null};
+
+  return DeepWalk.fold(
+    term,
+    (nested, depth, results) => unboxStep(nested, depth, results, walk),
+    unboxChildrenOf,
+  );
+}
+
+// Gives the result of a container MAX_DEPTH levels down. The result is the same object for each
+// place the container is at, so a container found again is unboxed again: JS code that changes
+// the value in one place doesn't change it in another.
+function unboxCut(term, results, walk) {
+  if (results === null) return DeepWalk.cut(term, results);
+
+  walk.handedOut ??= new Set();
+
+  if (walk.handedOut.has(term)) {
+    return unbox(term, walk.callerModule);
+  }
+
+  walk.handedOut.add(term);
+
+  return DeepWalk.cut(term, results);
+}
+
+// Unboxes a term nested the given number of levels deep in what unbox() was given. It's the step of
+// DeepWalk.fold(), so running it twice on a term must give the same JS value: an atom resolves to
+// the same binding, and a fun becomes a new JS function, which is as good as the first.
+function unboxStep(term, depth, results, walk) {
   switch (Type.typeOf(term)) {
     case "anonymous_function":
       return (...jsArgs) => {
         const boxedArgs = jsArgs.slice(0, term.arity).map(box);
         const result = Interpreter.callAnonymousFunction(term, boxedArgs);
 
-        return unbox(result, callerModule);
+        return unbox(result, walk.callerModule);
       };
 
     case "atom": {
@@ -62,7 +151,7 @@ function unbox(term, callerModule) {
       if (name === "false") return false;
       if (name === "nil") return null;
 
-      const moduleProxy = Interpreter.moduleProxy(callerModule);
+      const moduleProxy = Interpreter.moduleProxy(walk.callerModule);
 
       if (moduleProxy.__jsBindings__.has(name)) {
         return moduleProxy.__jsBindings__.get(name);
@@ -81,8 +170,11 @@ function unbox(term, callerModule) {
       return Type.numberValue(term);
 
     case "list":
+      if (Type.isEmptyList(term)) return [];
+      if (depth === MAX_DEPTH) return unboxCut(term, results, walk);
+
       return Array.from(Type.listItems(term), (item) =>
-        unbox(item, callerModule),
+        unboxStep(item, depth + 1, results, walk),
       );
 
     case "map":
@@ -90,16 +182,23 @@ function unbox(term, callerModule) {
         return unboxNativeValue(term);
       }
 
+      if (depth === MAX_DEPTH) return unboxCut(term, results, walk);
+
       {
         const obj = {};
 
         for (const [key, value] of Type.mapEntries(term)) {
-          const jsKey = Type.isAtom(key)
+          let jsKey = Type.isAtom(key)
             ? Type.atomToString(key)
-            : unbox(key, callerModule);
+            : unboxStep(key, depth + 1, results, walk);
+
+          // Object.defineProperty() would join a nested array by plain recursion
+          if (Array.isArray(jsKey)) {
+            jsKey = arrayKeyText(jsKey);
+          }
 
           Object.defineProperty(obj, jsKey, {
-            value: unbox(value, callerModule),
+            value: unboxStep(value, depth + 1, results, walk),
             writable: true,
             enumerable: true,
             configurable: true,
@@ -110,7 +209,11 @@ function unbox(term, callerModule) {
       }
 
     case "tuple":
-      return Type.tupleToArray(term).map((item) => unbox(item, callerModule));
+      if (depth === MAX_DEPTH) return unboxCut(term, results, walk);
+
+      return Type.tupleToArray(term).map((item) =>
+        unboxStep(item, depth + 1, results, walk),
+      );
 
     default:
       return term;
