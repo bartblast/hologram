@@ -522,6 +522,28 @@ export function deepTermFixture(
   return term;
 }
 
+// Builds an iolist with the leaf nested the given number of levels deep, which gives a byte 1 for
+// each level, the leaf's bytes, then a byte 2 for each level. Every other level is an improper list.
+export function deepIolistFixture({
+  depth = DEEP_NESTING,
+  leaf = Type.list(),
+} = {}) {
+  const byte1 = Type.integer(1);
+  const byte2 = Type.integer(2);
+  const binary2 = Bitstring.fromBytes([2]);
+
+  let iolist = leaf;
+
+  for (let i = 0; i < depth; ++i) {
+    iolist =
+      i % 2 === 0
+        ? Type.list([byte1, iolist, byte2])
+        : Type.improperList([byte1, iolist, binary2]);
+  }
+
+  return iolist;
+}
+
 function defineElixirArithmeticErrorModule() {
   const unaryOps = ["+", "-"];
   const binaryOps = ["*", "+", "-", "/"];

@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   buildFunctionClauseErrorMsg,
   contextFixture,
+  deepIolistFixture,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
@@ -1848,6 +1849,57 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
 
     it("re run/2: iolist subject with out-of-range integer", () => {
       const subject = Type.list([Type.integer(256)]);
+
+      const stacktrace = reStacktrace(
+        "run",
+        Type.list([subject, Type.bitstring("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an iodata term")]]),
+      );
+    });
+
+    it("re run/2: deeply nested iolist subject is valid", () => {
+      const subject = deepIolistFixture({
+        leaf: Type.list([Type.integer(97)]),
+      });
+
+      const stacktrace = reStacktrace(
+        "run",
+        Type.list([subject, Type.bitstring("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("re run/2: deeply nested iolist subject with out-of-range integer at the bottom", () => {
+      const subject = deepIolistFixture({
+        leaf: Type.list([Type.integer(256)]),
+      });
+
+      const stacktrace = reStacktrace(
+        "run",
+        Type.list([subject, Type.bitstring("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an iodata term")]]),
+      );
+    });
+
+    it("re run/2: deeply nested iolist subject with non-binary tail at the bottom", () => {
+      const subject = deepIolistFixture({
+        leaf: Type.improperList([Type.integer(97), Type.integer(98)]),
+      });
 
       const stacktrace = reStacktrace(
         "run",

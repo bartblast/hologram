@@ -13,6 +13,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
   @error_info [error_info: %{module: :erl_stdlib_errors}]
   @non_atom_cause_error_info [error_info: %{cause: {:badopt}, module: :erl_stdlib_errors}]
 
+  # The leaf is nested 50,000 levels deep, as in the JavaScript tests.
+  defp deep_iolist(leaf) do
+    Enum.reduce(1..25_000, leaf, fn _index, iolist -> [1, [1, iolist, 2] | <<2>>] end)
+  end
+
   describe "format_error/2" do
     test "returns an empty map when the module has no formatter" do
       stacktrace = [{:some_module, :f, [1], @error_info}]
@@ -765,6 +770,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
 
     test "re run/2: iolist subject with out-of-range integer" do
       stacktrace = [{:re, :run, [[256], "a"], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an iodata term"
+             }
+    end
+
+    test "re run/2: deeply nested iolist subject is valid" do
+      stacktrace = [{:re, :run, [deep_iolist([97]), "a"], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "re run/2: deeply nested iolist subject with out-of-range integer at the bottom" do
+      stacktrace = [{:re, :run, [deep_iolist([256]), "a"], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an iodata term"
+             }
+    end
+
+    test "re run/2: deeply nested iolist subject with non-binary tail at the bottom" do
+      stacktrace = [{:re, :run, [deep_iolist([97 | 98]), "a"], @error_info}]
 
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
                1 => "not an iodata term"

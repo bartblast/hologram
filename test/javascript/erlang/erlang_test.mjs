@@ -18,6 +18,9 @@ import {
   buildMultiArgumentErrorMsg,
   buildUndefinedFunctionErrorMsg,
   contextFixture,
+  DEEP_NESTING,
+  deepIolistFixture,
+  deepTermFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
   syncFunFixture,
@@ -5723,6 +5726,33 @@ describe("Erlang", () => {
         assertBoxedStrictEqual(result, Type.map([]));
       });
 
+      it("decodes maps and tuples that hold empty ones among other items", async () => {
+        // :erlang.term_to_binary({%{}, {}, %{1 => {}, %{} => [{}, %{} | {}]}, 2})
+        const binary = Bitstring.fromBytes([
+          131, 104, 4, 116, 0, 0, 0, 0, 104, 0, 116, 0, 0, 0, 2, 97, 1, 104, 0,
+          116, 0, 0, 0, 0, 108, 0, 0, 0, 2, 104, 0, 116, 0, 0, 0, 0, 104, 0, 97,
+          2,
+        ]);
+
+        const result = await binary_to_term(binary);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([
+            Type.map(),
+            Type.tuple(),
+            Type.map([
+              [Type.integer(1), Type.tuple()],
+              [
+                Type.map(),
+                Type.improperList([Type.tuple(), Type.map(), Type.tuple()]),
+              ],
+            ]),
+            Type.integer(2),
+          ]),
+        );
+      });
+
       it("decodes map with atom keys", async () => {
         // :erlang.term_to_binary(%{a: 1, b: 2}) = <<131, 116, 0, 0, 0, 2, 119, 1, 97, 97, 1, 119, 1, 98, 97, 2>>
         const binary = Bitstring.fromBytes([
@@ -6591,6 +6621,107 @@ describe("Erlang", () => {
         ]);
 
         assertBoxedStrictEqual(result, expected);
+      });
+    });
+
+    describe("deeply nested terms", () => {
+      // The bytes a level starts with and the ones it ends with, for each shape.
+      const encodings = {
+        improperList: [
+          [108, 0, 0, 0, 1],
+          [97, 1],
+        ],
+        list: [[108, 0, 0, 0, 1], [106]],
+        mapKey: [
+          [116, 0, 0, 0, 1],
+          [97, 1],
+        ],
+        mapValue: [[116, 0, 0, 0, 1, 119, 1, 97], []],
+        tuple: [[104, 1], []],
+      };
+
+      const encodeNested = (shapes, leafBytes, depth = DEEP_NESTING) => {
+        const opening = [];
+        const closing = [];
+
+        for (let i = 0; i < depth; ++i) {
+          const shape = shapes[i % shapes.length];
+          opening.push(encodings[shape][0]);
+          closing.push(encodings[shape][1]);
+        }
+
+        return Bitstring.fromBytes(
+          [131, opening, leafBytes, closing.reverse()].flat(2),
+        );
+      };
+
+      for (const shape of Object.keys(encodings)) {
+        it(shape, async () => {
+          const result = await binary_to_term(encodeNested([shape], [97, 1]));
+
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(result, deepTermFixture(shape)),
+          );
+        });
+      }
+
+      it("mix", async () => {
+        const shapes = Object.keys(encodings);
+        const result = await binary_to_term(encodeNested(shapes, [97, 1]));
+
+        let expected = Type.integer(1);
+
+        for (let i = DEEP_NESTING - 1; i >= 0; --i) {
+          expected = deepTermFixture(shapes[i % shapes.length], {
+            depth: 1,
+            leaf: expected,
+          });
+        }
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+      });
+
+      it("LIST_EXT in the tail of LIST_EXT", async () => {
+        const opening = Array(DEEP_NESTING).fill([108, 0, 0, 0, 1, 97, 1]);
+
+        const result = await binary_to_term(
+          Bitstring.fromBytes([131, opening, 106].flat(2)),
+        );
+
+        const expected = Type.list(Array(DEEP_NESTING).fill(Type.integer(1)));
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+      });
+
+      it("LIST_EXT with length 0 in the tail of LIST_EXT with length 0", async () => {
+        const opening = Array(DEEP_NESTING).fill([108, 0, 0, 0, 0]);
+
+        const result = await binary_to_term(
+          Bitstring.fromBytes([131, opening, 97, 1].flat(2)),
+        );
+
+        assertBoxedStrictEqual(result, Type.integer(1));
+      });
+
+      it("map with several keys on each level of nested keys", async () => {
+        // MAP_EXT (116) with arity 2: a nested map => 1, then 5 => 6
+        const opening = Array(DEEP_NESTING).fill([116, 0, 0, 0, 2]);
+        const closing = Array(DEEP_NESTING).fill([97, 1, 97, 5, 97, 6]);
+
+        const result = await binary_to_term(
+          Bitstring.fromBytes([131, opening, 97, 1, closing].flat(2)),
+        );
+
+        let expected = Type.integer(1);
+
+        for (let i = 0; i < DEEP_NESTING; ++i) {
+          expected = Type.map([
+            [expected, Type.integer(1)],
+            [Type.integer(5), Type.integer(6)],
+          ]);
+        }
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
       });
     });
 
@@ -11177,6 +11308,20 @@ describe("Erlang", () => {
       );
     });
 
+    it("deeply nested iolist", () => {
+      const result = iolist_to_binary(
+        deepIolistFixture({leaf: Type.list([Type.integer(3)])}),
+      );
+
+      const expected = Bitstring.fromBytes([
+        ...Array(DEEP_NESTING).fill(1),
+        3,
+        ...Array(DEEP_NESTING).fill(2),
+      ]);
+
+      assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -12051,6 +12196,30 @@ describe("Erlang", () => {
               ]),
             ]),
           ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iolist term"),
+      );
+    });
+
+    it("deeply nested iolist", () => {
+      const result = list_to_binary(
+        deepIolistFixture({leaf: Type.list([Type.integer(3)])}),
+      );
+
+      const expected = Bitstring.fromBytes([
+        ...Array(DEEP_NESTING).fill(1),
+        3,
+        ...Array(DEEP_NESTING).fill(2),
+      ]);
+
+      assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+    });
+
+    it("raises ArgumentError if a deeply nested iolist has an invalid byte at the bottom", () => {
+      const iolist = deepIolistFixture({leaf: Type.list([Type.integer(256)])});
+
+      assertBoxedError(
+        () => list_to_binary(iolist),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not an iolist term"),
       );

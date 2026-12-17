@@ -729,18 +729,16 @@ const Erlang_Erl_Stdlib_Errors = {
       return false;
     }
 
-    const isValidIolist = (list) => {
-      const isProper = Type.isProperList(list);
-      let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
+    // What's left of the lists that are still open, the innermost last. The walk
+    // doesn't recurse, as an iolist can nest deeper than the JS stack allows.
+    const pending = [term];
 
-      for (const item of Type.listItems(list)) {
-        if (headsLeft-- === 0) {
-          if (Type.isList(item)) {
-            return isValidIolist(item);
-          }
+    while (pending.length > 0) {
+      let rest = pending.pop();
 
-          return Type.isBinary(item);
-        }
+      while (Type.isList(rest) && !Type.isEmptyList(rest)) {
+        const item = Type.listHead(rest);
+        rest = Type.listTail(rest);
 
         if (Type.isInteger(item)) {
           const byte = Type.integerToBigInt(item);
@@ -749,18 +747,20 @@ const Erlang_Erl_Stdlib_Errors = {
             return false;
           }
         } else if (Type.isList(item)) {
-          if (!isValidIolist(item)) {
-            return false;
-          }
+          pending.push(rest);
+          rest = item;
         } else if (!Type.isBinary(item)) {
           return false;
         }
       }
 
-      return true;
-    };
+      // An improper list's tail is never a list, so only a binary is allowed there.
+      if (!Type.isList(rest) && !Type.isBinary(rest)) {
+        return false;
+      }
+    }
 
-    return isValidIolist(term);
+    return true;
   },
   // End _is_iodata/1
   // Deps: []

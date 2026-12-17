@@ -14,7 +14,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   @moduletag :consistency
 
+  # The depth the tests of deeply nested terms use, the same as in the JavaScript tests.
+  @deep_nesting 50_000
+
   @erts_info [error_info: %{module: :erl_erts_errors}]
+
+  # Gives a byte 1 for each level, the leaf's bytes, then a byte 2 for each level.
+  defp deep_iolist(leaf) do
+    nest_deeply(leaf, &[1, [1, &1, 2] | <<2>>], div(@deep_nesting, 2))
+  end
+
+  defp nest_deeply(leaf, wrapper, depth \\ @deep_nesting) do
+    Enum.reduce(1..depth, leaf, fn _index, term -> wrapper.(term) end)
+  end
 
   describe "*/2" do
     test "float * float" do
@@ -3609,6 +3621,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.binary_to_term(binary) == %{}
     end
 
+    test "decodes maps and tuples that hold empty ones among other items" do
+      term = {%{}, {}, %{1 => {}, %{} => [{}, %{} | {}]}, 2}
+      binary = :erlang.term_to_binary(term)
+
+      assert :erlang.binary_to_term(binary) == term
+    end
+
     test "decodes map with atom keys" do
       binary = :erlang.term_to_binary(%{a: 1, b: 2})
 
@@ -4040,6 +4059,73 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       binary = :erlang.term_to_binary(term)
 
       assert :erlang.binary_to_term(binary) == term
+    end
+
+    # === deeply nested terms ===
+
+    test "improperList" do
+      term = nest_deeply(1, &[&1 | 1])
+      binary = :erlang.term_to_binary(term)
+
+      assert :erlang.binary_to_term(binary) == term
+    end
+
+    test "list" do
+      term = nest_deeply(1, &[&1])
+      binary = :erlang.term_to_binary(term)
+
+      assert :erlang.binary_to_term(binary) == term
+    end
+
+    test "mapKey" do
+      term = nest_deeply(1, &%{&1 => 1})
+      binary = :erlang.term_to_binary(term)
+
+      assert :erlang.binary_to_term(binary) == term
+    end
+
+    test "mapValue" do
+      term = nest_deeply(1, &%{a: &1})
+      binary = :erlang.term_to_binary(term)
+
+      assert :erlang.binary_to_term(binary) == term
+    end
+
+    test "tuple" do
+      term = nest_deeply(1, &{&1})
+      binary = :erlang.term_to_binary(term)
+
+      assert :erlang.binary_to_term(binary) == term
+    end
+
+    test "mix" do
+      term = nest_deeply(1, &[[%{%{a: {&1}} => 1}] | 1], div(@deep_nesting, 5))
+
+      binary = :erlang.term_to_binary(term)
+
+      assert :erlang.binary_to_term(binary) == term
+    end
+
+    test "LIST_EXT in the tail of LIST_EXT" do
+      opening = :binary.copy(<<108, 0, 0, 0, 1, 97, 1>>, @deep_nesting)
+      binary = <<131, opening::binary, 106>>
+
+      assert :erlang.binary_to_term(binary) == List.duplicate(1, @deep_nesting)
+    end
+
+    test "LIST_EXT with length 0 in the tail of LIST_EXT with length 0" do
+      opening = :binary.copy(<<108, 0, 0, 0, 0>>, @deep_nesting)
+      binary = <<131, opening::binary, 97, 1>>
+
+      assert :erlang.binary_to_term(binary) == 1
+    end
+
+    test "map with several keys on each level of nested keys" do
+      opening = :binary.copy(<<116, 0, 0, 0, 2>>, @deep_nesting)
+      closing = :binary.copy(<<97, 1, 97, 5, 97, 6>>, @deep_nesting)
+      binary = <<131, opening::binary, 97, 1, closing::binary>>
+
+      assert :erlang.binary_to_term(binary) == nest_deeply(1, &%{&1 => 1, 5 => 6})
     end
 
     # === compressed terms ===
@@ -6638,6 +6724,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :iolist_to_binary, [[<<1::3>>]]}
     end
 
+    test "deeply nested iolist" do
+      expected = :binary.copy(<<1>>, @deep_nesting) <> <<3>> <> :binary.copy(<<2>>, @deep_nesting)
+
+      iolist = deep_iolist([3])
+
+      assert :erlang.iolist_to_binary(iolist) == expected
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:abc)
 
@@ -7254,6 +7348,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an iolist term"),
                    {:erlang, :list_to_binary, [[<<1::3>>]]}
+    end
+
+    test "deeply nested iolist" do
+      expected = :binary.copy(<<1>>, @deep_nesting) <> <<3>> <> :binary.copy(<<2>>, @deep_nesting)
+
+      iolist = deep_iolist([3])
+
+      assert :erlang.list_to_binary(iolist) == expected
+    end
+
+    test "raises ArgumentError if a deeply nested iolist has an invalid byte at the bottom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iolist term"),
+                   {:erlang, :list_to_binary, [deep_iolist([256])]}
     end
 
     test "error frame carries args and error_info" do
