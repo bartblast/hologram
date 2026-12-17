@@ -6,6 +6,7 @@ defmodule Hologram.Test.DifferentialTest do
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Test.MadeFun
 
   @moduletag :tmp_dir
 
@@ -593,6 +594,29 @@ defmodule Hologram.Test.DifferentialTest do
     assert error.message =~ ":differential_test_run with seed 7"
     assert error.message =~ "rev(["
     assert error.message =~ "JS:   {:ok, :planted}"
+  end
+
+  test "assert_module_runs_like_beam/3 prints a made-up fun as the expression building it", %{
+    tmp_dir: tmp_dir
+  } do
+    inner = MadeFun.build(0, {{:value, 1}})
+    fun = MadeFun.build(2, {:args, {:value, inner}})
+
+    error =
+      assert_raise ExUnit.AssertionError, fn ->
+        assert_module_runs_like_beam(run_binary(), tmp_dir,
+          only: [{:rev, 1}],
+          calls: 0,
+          args: %{{:rev, 1} => [[fun], [[%{a: {fun}}]]]},
+          setup_js: @planted_setup_js
+        )
+      end
+
+    fun_text = "MadeFun.build(2, {:args, {:value, MadeFun.build(0, {{:value, 1}})}})"
+
+    assert error.message =~ "rev(#{fun_text})"
+    assert error.message =~ "rev([%{a: {#{fun_text}}}])"
+    assert error.message =~ "BEAM: {:ok, [%{a: {#{fun_text}}}]}"
   end
 
   test "assert_module_runs_like_beam/3 flunks on a known entry with no difference", %{

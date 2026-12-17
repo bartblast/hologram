@@ -9,6 +9,7 @@ defmodule Hologram.Test.Differential do
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Test.BytecodeRunner
+  alias Hologram.Test.MadeFun
   alias Hologram.Test.TermGenerator
 
   @default_calls 50
@@ -774,9 +775,25 @@ defmodule Hologram.Test.Differential do
     differences
     |> Enum.take(@max_reported_differences)
     |> Enum.map_join(fn {{name, args}, beam, js} ->
-      "\n\n  #{name}(#{Enum.map_join(args, ", ", &inspect/1)})" <>
-        "\n    BEAM: #{inspect(beam)}\n    JS:   #{inspect(js)}"
+      "\n\n  #{name}(#{Enum.map_join(args, ", ", &inspect_term/1)})" <>
+        "\n    BEAM: #{inspect_term(beam)}\n    JS:   #{inspect_term(js)}"
     end)
+  end
+
+  defp inspect_term(term), do: inspect(term, inspect_fun: &inspect_made_fun/2)
+
+  # A made-up fun prints as the expression building it, so a failing call can be pasted into :args.
+  # Called for each nested term too.
+  defp inspect_made_fun(term, opts) do
+    if MadeFun.made?(term) do
+      {:arity, arity} = Function.info(term, :arity)
+      outcomes = MadeFun.outcomes(term)
+      outcomes_doc = Inspect.Algebra.to_doc(outcomes, opts)
+
+      Inspect.Algebra.concat(["MadeFun.build(#{arity}, ", outcomes_doc, ")"])
+    else
+      Inspect.inspect(term, opts)
+    end
   end
 
   defp format_functions(functions), do: Enum.map_join(functions, ", ", &format_function/1)
