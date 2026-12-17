@@ -462,6 +462,19 @@ const Erlang = {
   // End abs/1
   // Deps: []
 
+  // Start and/2
+  "and/2": (left, right) => {
+    if (!Type.isBoolean(left) || !Type.isBoolean(right)) {
+      Interpreter.raiseBifError("badarg", "erlang", "and", [left, right]);
+    }
+
+    return Type.boolean(
+      Type.atomToString(left) == "true" && Type.atomToString(right) == "true",
+    );
+  },
+  // End and/2
+  // Deps: []
+
   // Start append_element/2
   "append_element/2": (tuple, term) => {
     if (!Type.isTuple(tuple)) {
@@ -1366,6 +1379,30 @@ const Erlang = {
       };
     };
 
+    // A pid, port or reference names its node with an atom. Gives the atom's
+    // name, so a decoded identifier holds its node as a string, as every other
+    // one does.
+    const decodeNodeName = (dataView, bytes, offset) => {
+      if (offset >= bytes.length) raiseInvalid();
+
+      switch (dataView.getUint8(offset)) {
+        case ATOM_EXT:
+        case SMALL_ATOM_EXT:
+        case ATOM_UTF8_EXT:
+        case SMALL_ATOM_UTF8_EXT: {
+          const nodeResult = decodeTerm(dataView, bytes, offset);
+
+          return {
+            name: Type.atomToString(nodeResult.term),
+            newOffset: nodeResult.newOffset,
+          };
+        }
+
+        default:
+          raiseInvalid();
+      }
+    };
+
     const decodeReferenceWithOptions = (dataView, bytes, offset, options) => {
       let currentOffset = offset;
       let idWordCount = 1; // Default for REFERENCE_EXT
@@ -1382,7 +1419,7 @@ const Erlang = {
         if (idWordCount > 5) raiseInvalid();
       }
 
-      const nodeResult = decodeTerm(dataView, bytes, currentOffset);
+      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // For REFERENCE_EXT: read ID words first, then creation
@@ -1414,7 +1451,7 @@ const Erlang = {
       }
 
       return {
-        term: Type.reference(nodeResult.term, creation, idWords),
+        term: Type.reference(nodeResult.name, creation, idWords),
         newOffset: currentOffset,
       };
     };
@@ -1451,7 +1488,7 @@ const Erlang = {
     const decodePid = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeTerm(dataView, bytes, currentOffset);
+      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (4 bytes), Serial (4 bytes), Creation (1 byte)
@@ -1465,7 +1502,7 @@ const Erlang = {
       currentOffset += 1;
 
       return {
-        term: Type.pid(nodeResult.term, [id, serial, creation]),
+        term: Type.pid(nodeResult.name, [id, serial, creation]),
         newOffset: currentOffset,
       };
     };
@@ -1473,7 +1510,7 @@ const Erlang = {
     const decodeNewPid = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeTerm(dataView, bytes, currentOffset);
+      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (4 bytes), Serial (4 bytes), Creation (4 bytes)
@@ -1487,7 +1524,7 @@ const Erlang = {
       currentOffset += 4;
 
       return {
-        term: Type.pid(nodeResult.term, [id, serial, creation]),
+        term: Type.pid(nodeResult.name, [id, serial, creation]),
         newOffset: currentOffset,
       };
     };
@@ -1495,7 +1532,7 @@ const Erlang = {
     const decodePort = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeTerm(dataView, bytes, currentOffset);
+      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (4 bytes), Creation (1 byte)
@@ -1506,7 +1543,7 @@ const Erlang = {
       currentOffset += 1;
 
       return {
-        term: Type.port(nodeResult.term, [id, creation]),
+        term: Type.port(nodeResult.name, [id, creation]),
         newOffset: currentOffset,
       };
     };
@@ -1514,7 +1551,7 @@ const Erlang = {
     const decodeNewPort = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeTerm(dataView, bytes, currentOffset);
+      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (4 bytes), Creation (4 bytes)
@@ -1525,7 +1562,7 @@ const Erlang = {
       currentOffset += 4;
 
       return {
-        term: Type.port(nodeResult.term, [id, creation]),
+        term: Type.port(nodeResult.name, [id, creation]),
         newOffset: currentOffset,
       };
     };
@@ -1533,18 +1570,24 @@ const Erlang = {
     const decodeV4Port = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeTerm(dataView, bytes, currentOffset);
+      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
-      // Read ID (8 bytes as BigUint64), Creation (4 bytes)
-      const id = dataView.getBigUint64(currentOffset);
+      // Read ID (8 bytes), Creation (4 bytes). The id is a Number, as every
+      // other identifier number is, and a BigInt only when a Number can't
+      // hold it exactly, so each id has one form.
+      const bigId = dataView.getBigUint64(currentOffset);
+
+      const id =
+        bigId <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(bigId) : bigId;
+
       currentOffset += 8;
 
       const creation = dataView.getUint32(currentOffset);
       currentOffset += 4;
 
       return {
-        term: Type.port(nodeResult.term, [id, creation]),
+        term: Type.port(nodeResult.name, [id, creation]),
         newOffset: currentOffset,
       };
     };
@@ -1733,7 +1776,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "byte_size", [bitstring]);
     }
 
-    return Type.integer(Bitstring.toBytes(bitstring).length);
+    return Type.integer(Bitstring.byteCount(bitstring));
   },
   // End byte_size/1
   // Deps: []
@@ -2540,6 +2583,62 @@ const Erlang = {
   // End integer_to_list/2
   // Deps: []
 
+  // Start iolist_size/1
+  "iolist_size/1": (term) => {
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "iolist_size", [term]);
+    };
+
+    if (Type.isBinary(term)) {
+      return Type.integer(Bitstring.toBytes(term).length);
+    }
+
+    if (!Type.isList(term)) {
+      raiseBadarg();
+    }
+
+    let size = 0;
+
+    // Nested lists wait on a stack instead of a recursive call, so a deeply nested iolist
+    // can't overflow the JS call stack. Order doesn't matter for a sum.
+    const pending = [term];
+
+    while (pending.length > 0) {
+      const list = pending.pop();
+      const isProper = Type.isProperList(list);
+      let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
+
+      for (const item of Type.listItems(list)) {
+        // An improper tail is never a list, so only a binary is valid there.
+        if (headsLeft-- === 0) {
+          if (!Type.isBinary(item)) {
+            raiseBadarg();
+          }
+
+          size += Bitstring.toBytes(item).length;
+        } else if (Type.isInteger(item)) {
+          const value = Type.integerToBigInt(item);
+
+          if (value < 0n || value > 255n) {
+            raiseBadarg();
+          }
+
+          size += 1;
+        } else if (Type.isBinary(item)) {
+          size += Bitstring.toBytes(item).length;
+        } else if (Type.isList(item)) {
+          pending.push(item);
+        } else {
+          raiseBadarg();
+        }
+      }
+    }
+
+    return Type.integer(size);
+  },
+  // End iolist_size/1
+  // Deps: []
+
   // Start iolist_to_binary/1
   "iolist_to_binary/1": (ioListOrBinary) => {
     const raiseBadarg = () => {
@@ -3036,7 +3135,7 @@ const Erlang = {
     for (const item of Type.listItems(codePoints)) {
       if (
         !Type.isInteger(item) ||
-        !Bitstring.validateCodePoint(Type.integerToBigInt(item))
+        !Bitstring.isUnicodeScalarValue(Type.integerToBigInt(item))
       ) {
         raiseBadarg();
       }
@@ -3051,11 +3150,18 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return Type.pid(
-      "client",
-      [Number(matches[1]), Number(matches[2]), Number(matches[3])],
-      "client",
-    );
+    const localIncarnationId = Number(matches[1]);
+    const pidInfo = ERTS.nodeTable.getNodeAndCreation(localIncarnationId);
+
+    if (pidInfo === null) {
+      raiseBadarg();
+    }
+
+    return Type.pid(pidInfo.node, [
+      Number(matches[2]),
+      Number(matches[3]),
+      pidInfo.creation,
+    ]);
   },
   // End list_to_pid/1
   // Deps: []
@@ -3077,7 +3183,7 @@ const Erlang = {
     for (const item of Type.listItems(codePoints)) {
       if (
         !Type.isInteger(item) ||
-        !Bitstring.validateCodePoint(Type.integerToBigInt(item))
+        !Bitstring.isUnicodeScalarValue(Type.integerToBigInt(item))
       ) {
         raiseBadarg();
       }
@@ -3326,13 +3432,33 @@ const Erlang = {
   // End not/1
   // Deps: []
 
+  // Start or/2
+  "or/2": (left, right) => {
+    if (!Type.isBoolean(left) || !Type.isBoolean(right)) {
+      Interpreter.raiseBifError("badarg", "erlang", "or", [left, right]);
+    }
+
+    return Type.boolean(
+      Type.atomToString(left) == "true" || Type.atomToString(right) == "true",
+    );
+  },
+  // End or/2
+  // Deps: []
+
   // Start pid_to_list/1
   "pid_to_list/1": (pid) => {
     if (!Type.isPid(pid)) {
       Interpreter.raiseBifError("badarg", "erlang", "pid_to_list", [pid]);
     }
 
-    const pidText = `<${pid.segments.join(".")}>`;
+    const [id, serial, creation] = pid.segments;
+
+    const localIncarnationId = ERTS.nodeTable.getLocalIncarnationId(
+      pid.node,
+      creation,
+    );
+
+    const pidText = `<${localIncarnationId}.${id}.${serial}>`;
 
     return Bitstring.toCodepoints(Type.bitstring(pidText));
   },

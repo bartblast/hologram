@@ -1596,6 +1596,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang iolist_size: not an iodata term", () => {
+      const stacktrace = erlangStacktrace(
+        "iolist_size",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an iodata term")]]),
+      );
+    });
+
     it("erlang iolist_to_binary: not an iodata term", () => {
       const stacktrace = erlangStacktrace(
         "iolist_to_binary",

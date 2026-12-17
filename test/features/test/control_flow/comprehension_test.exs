@@ -22,6 +22,15 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
   # - bitstring generator: returns an empty result for an empty bitstring
   # - bitstring generator: removes duplicate results when the unique flag is set
   # - bitstring generator: raises ErlangError if the source is not a bitstring
+  # - bitstring generator: skips an element by a string literal's byte width
+  # - bitstring generator: skips a utf8 string literal by its code points
+  # - bitstring generator: skips an element by a utf8 segment's code point width
+  # - bitstring generator: skips a float segment by its default size
+  # - bitstring generator: skips an element whose pinned value doesn't match
+  # - bitstring generator: skips by the width of a pinned value its binary segment can't build
+  # - bitstring generator: skips an element whose pinned size doesn't fit
+  # - bitstring generator: stops when the bits left are too few to skip
+  # - bitstring generator: stops at an element that can't be skipped
   # - guards: single guard
   # - guards: multiple guards
   # - guards: can access variables from comprehension outer scope
@@ -96,11 +105,11 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
       |> assert_text(css("#result"), "[{1, 2}, {3, 4}]")
     end
 
-    feature "stops iterating at the first non-matching prefix", %{session: session} do
+    feature "skips an element that doesn't match its pattern", %{session: session} do
       session
       |> visit(ComprehensionPage)
-      |> click(button("Bitstring generator with prefix mismatch"))
-      |> assert_text(css("#result"), "[2]")
+      |> click(button("Bitstring generator with non-matching element"))
+      |> assert_text(css("#result"), "[5, 7]")
     end
 
     feature "discards leftover bits that don't fill the pattern", %{session: session} do
@@ -192,6 +201,13 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
       |> visit(ComprehensionPage)
       |> click(button("Reducer with multiple generators"))
       |> assert_text(css("#result"), "90")
+    end
+
+    feature "skips an element that doesn't match its pattern", %{session: session} do
+      session
+      |> visit(ComprehensionPage)
+      |> click(button("Reducer with non-matching bitstring element"))
+      |> assert_text(css("#result"), "[7, 5]")
     end
 
     feature "returns the initial value when the enumerable generator is empty", %{

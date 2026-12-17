@@ -169,7 +169,7 @@ describe("FlatMap", () => {
         [list([integer(1), integer(2)]), integer(5)],
         [tuple([atom("ok"), integer(1)]), integer(6)],
         [Type.map([[atom("x"), integer(1)]]), integer(7)],
-        [Type.pid("my_node", [0, 11, 222], "server"), integer(8)],
+        [Type.pid("my_node", [0, 11, 222]), integer(8)],
       ];
 
       let map = FlatMap.EMPTY;

@@ -9,8 +9,10 @@ import Type from "../type.mjs";
 
 // NOTE: Math methods and BigInt incompatibility
 // Hologram integers use BigInt internally, but JavaScript's Math methods cannot work with BigInt values.
-// Integer arguments are converted to doubles with Interpreter.integerToDouble/1, which rounds the way the BEAM does,
-// and an integer too big for a double raises badarith, as on the BEAM.
+// Integer arguments are converted to doubles with Type.integerToNumber/1, which rounds a BigInt
+// once, the same as Erlang/OTP 29.1 and later. Earlier versions round at each 64-bit digit, which
+// can give a neighbouring float from 2^64 up. An integer too big for a double raises badarith, as
+// on the BEAM.
 
 const Erlang_Math = {
   // Start acos/1
@@ -20,7 +22,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     const result = Number.isFinite(value) ? Math.acos(value) : NaN;
@@ -41,7 +43,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     const result = Number.isFinite(value) ? Math.acosh(value) : NaN;
@@ -62,7 +64,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     const result = Number.isFinite(value) ? Math.asin(value) : NaN;
@@ -83,7 +85,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     const result = Number.isFinite(value) ? Math.asinh(value) : NaN;
@@ -104,7 +106,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     const result = Number.isFinite(value) ? Math.atan(value) : NaN;
@@ -125,7 +127,7 @@ const Erlang_Math = {
     }
 
     const yValue = Type.isInteger(y)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(y))
+      ? Type.integerToNumber(y)
       : Type.floatToNumber(y);
 
     if (!Number.isFinite(yValue)) {
@@ -137,7 +139,7 @@ const Erlang_Math = {
     }
 
     const xValue = Type.isInteger(x)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(x))
+      ? Type.integerToNumber(x)
       : Type.floatToNumber(x);
 
     if (!Number.isFinite(xValue)) {
@@ -162,7 +164,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     const result = Number.isFinite(value) ? Math.atanh(value) : NaN;
@@ -186,7 +188,7 @@ const Erlang_Math = {
       return Type.float(Math.ceil(Type.floatToNumber(number)));
     }
 
-    const value = Interpreter.integerToDouble(Type.integerToBigInt(number));
+    const value = Type.integerToNumber(number);
 
     if (!Number.isFinite(value)) {
       Interpreter.raiseBifError("badarith", "math", "ceil", [number]);
@@ -204,7 +206,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     const result = Number.isFinite(value) ? Math.cos(value) : NaN;
@@ -225,7 +227,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     const result = Number.isFinite(value) ? Math.cosh(value) : NaN;
@@ -246,7 +248,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     // Ported line by line from FreeBSD msun lib/msun/src/s_erf.c (Sun's fdlibm), which carries this notice:
@@ -437,7 +439,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     // Ported line by line from FreeBSD msun lib/msun/src/s_erf.c (Sun's fdlibm), which carries this notice:
@@ -640,7 +642,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     if (!Number.isFinite(value)) {
@@ -668,7 +670,7 @@ const Erlang_Math = {
       return Type.float(Math.floor(Type.floatToNumber(number)));
     }
 
-    const value = Interpreter.integerToDouble(Type.integerToBigInt(number));
+    const value = Type.integerToNumber(number);
 
     if (!Number.isFinite(value)) {
       Interpreter.raiseBifError("badarith", "math", "floor", [number]);
@@ -686,7 +688,7 @@ const Erlang_Math = {
     }
 
     const dividendValue = Type.isInteger(dividend)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(dividend))
+      ? Type.integerToNumber(dividend)
       : Type.floatToNumber(dividend);
 
     if (!Number.isFinite(dividendValue)) {
@@ -701,7 +703,7 @@ const Erlang_Math = {
     }
 
     const divisorValue = Type.isInteger(divisor)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(divisor))
+      ? Type.integerToNumber(divisor)
       : Type.floatToNumber(divisor);
 
     if (!Number.isFinite(divisorValue)) {
@@ -733,7 +735,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     if (!Number.isFinite(value) || value <= 0) {
@@ -752,7 +754,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     const result = Number.isFinite(value) ? Math.log10(value) : NaN;
@@ -773,7 +775,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     const result = Number.isFinite(value) ? Math.log2(value) : NaN;
@@ -801,7 +803,7 @@ const Erlang_Math = {
     }
 
     const baseValue = Type.isInteger(base)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(base))
+      ? Type.integerToNumber(base)
       : Type.floatToNumber(base);
 
     if (!Number.isFinite(baseValue)) {
@@ -813,7 +815,7 @@ const Erlang_Math = {
     }
 
     const exponentValue = Type.isInteger(exponent)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(exponent))
+      ? Type.integerToNumber(exponent)
       : Type.floatToNumber(exponent);
 
     if (!Number.isFinite(exponentValue)) {
@@ -838,7 +840,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     const result = Number.isFinite(value) ? Math.sin(value) : NaN;
@@ -859,7 +861,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     const result = Number.isFinite(value) ? Math.sinh(value) : NaN;
@@ -880,7 +882,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     const result = Number.isFinite(value) ? Math.sqrt(value) : NaN;
@@ -901,7 +903,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     const result = Number.isFinite(value) ? Math.tan(value) : NaN;
@@ -922,7 +924,7 @@ const Erlang_Math = {
     }
 
     const value = Type.isInteger(number)
-      ? Interpreter.integerToDouble(Type.integerToBigInt(number))
+      ? Type.integerToNumber(number)
       : Type.floatToNumber(number);
 
     const result = Number.isFinite(value) ? Math.tanh(value) : NaN;
