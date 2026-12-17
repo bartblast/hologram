@@ -1173,11 +1173,25 @@ defmodule Hologram.LiveReload do
   # grammar's compiler, gets no pass when the module changes, only when another code file does.
   defp generated_erlang_module?(file_path) do
     module_name = Path.basename(file_path, ".erl")
-    dir = String.to_charlist(Path.dirname(file_path))
+
+    dir =
+      file_path
+      |> Path.dirname()
+      |> String.to_charlist()
 
     ~c"**/*.{xrl,yrl}"
     |> :filelib.wildcard(dir)
-    |> Enum.any?(&(Path.rootname(Path.basename(List.to_string(&1))) == module_name))
+    |> Enum.any?(&grammar_of_module?(&1, module_name))
+  end
+
+  defp grammar_of_module?(grammar_path, module_name) do
+    grammar_name =
+      grammar_path
+      |> List.to_string()
+      |> Path.basename()
+      |> Path.rootname()
+
+    grammar_name == module_name
   end
 
   # The segments that follow the last "priv", "static" pair, or nil when there is none.
