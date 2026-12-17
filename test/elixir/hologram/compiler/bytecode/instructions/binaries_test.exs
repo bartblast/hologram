@@ -508,6 +508,25 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       )
     end
 
+    test "accumulator loop whose result is appended to twice", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_acc_loop).
+      -export([f/1]).
+      f(L) -> A = acc(L, <<>>), {A, <<A/binary, 1>>, <<A/binary, 2>>, A}.
+      acc([H | T], Acc) -> acc(T, <<Acc/binary, H:8>>);
+      acc([], Acc) -> Acc.
+      """
+
+      binary = compile_erlang(source)
+      assert_segment_types(binary, [:append])
+
+      assert_runs_like_beam(
+        source,
+        [{:f, [[]]}, {:f, [[1, 2, 3]]}, {:f, [Enum.map(1..300, &rem(&1, 256))]}],
+        tmp_dir
+      )
+    end
+
     # OTP 28.5.0.6 and later compile a hand-written accumulator loop with a plain append,
     # while a binary comprehension still gets bs_init_writable and private_append.
     test "binary comprehension", %{tmp_dir: tmp_dir} do
