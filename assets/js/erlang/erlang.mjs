@@ -62,6 +62,99 @@ const Erlang = {
   // End _is_valid_time_unit/1
   // Deps: []
 
+  // Runs the MD5 block transform (hash_part in OTP's erl_md5.c) over the blocks, a Uint8Array whose
+  // length is a multiple of 64, and updates the state in the given context, a 96-byte Uint8Array
+  // that nothing else may hold. The tables are built on each call, so pass all blocks at once.
+  // Start _md5_hash_blocks/2
+  "_md5_hash_blocks/2": (context, blocks) => {
+    const shifts = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+
+    // prettier-ignore
+    const constants = [
+      0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee,
+      0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+      0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be,
+      0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+      0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa,
+      0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+      0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
+      0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+      0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c,
+      0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+      0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05,
+      0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+      0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039,
+      0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+      0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1,
+      0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+    ];
+
+    const contextView = new DataView(
+      context.buffer,
+      context.byteOffset,
+      context.byteLength,
+    );
+
+    const blocksView = new DataView(
+      blocks.buffer,
+      blocks.byteOffset,
+      blocks.byteLength,
+    );
+
+    let stateA = contextView.getInt32(0, true);
+    let stateB = contextView.getInt32(4, true);
+    let stateC = contextView.getInt32(8, true);
+    let stateD = contextView.getInt32(12, true);
+
+    for (let offset = 0; offset < blocks.length; offset += 64) {
+      let a = stateA;
+      let b = stateB;
+      let c = stateC;
+      let d = stateD;
+
+      for (let i = 0; i < 64; i++) {
+        let mix;
+        let wordIndex;
+
+        if (i < 16) {
+          mix = d ^ (b & (c ^ d));
+          wordIndex = i;
+        } else if (i < 32) {
+          mix = c ^ (d & (b ^ c));
+          wordIndex = (5 * i + 1) & 15;
+        } else if (i < 48) {
+          mix = b ^ c ^ d;
+          wordIndex = (3 * i + 5) & 15;
+        } else {
+          mix = c ^ (b | ~d);
+          wordIndex = (7 * i) & 15;
+        }
+
+        const word = blocksView.getInt32(offset + 4 * wordIndex, true);
+        const sum = (a + mix + constants[i] + word) | 0;
+        const shift = shifts[4 * (i >> 4) + (i & 3)];
+        const rotated = (sum << shift) | (sum >>> (32 - shift));
+
+        a = d;
+        d = c;
+        c = b;
+        b = (b + rotated) | 0;
+      }
+
+      stateA = (stateA + a) | 0;
+      stateB = (stateB + b) | 0;
+      stateC = (stateC + c) | 0;
+      stateD = (stateD + d) | 0;
+    }
+
+    contextView.setInt32(0, stateA, true);
+    contextView.setInt32(4, stateB, true);
+    contextView.setInt32(8, stateC, true);
+    contextView.setInt32(12, stateD, true);
+  },
+  // End _md5_hash_blocks/2
+  // Deps: []
+
   // Mirrors the ERTS time_to_parts/2 shape check plus the IN_RANGE bounds
   // that univ_to_seconds, univ_to_local and local_to_univ apply. Returns
   // [year, month, day, hour, minute, second] as BigInts, or null when the
@@ -3674,6 +3767,66 @@ const Erlang = {
   // End max/2
   // Deps: []
 
+  // Start md5/1
+  "md5/1": (data) => {
+    let binary;
+
+    try {
+      binary = Erlang["iolist_to_binary/1"](data);
+    } catch {
+      // Re-raise with this function's own identity - the BEAM reports the
+      // called function's frame, not the delegate's.
+      Interpreter.raiseBifError("badarg", "erlang", "md5", [data]);
+    }
+
+    return Erlang["md5_final/1"](
+      Erlang["md5_update/2"](Erlang["md5_init/0"](), binary),
+    );
+  },
+  // End md5/1
+  // Deps: [:erlang.iolist_to_binary/1, :erlang.md5_final/1, :erlang.md5_init/0, :erlang.md5_update/2]
+
+  // Start md5_final/1
+  "md5_final/1": (context) => {
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "md5_final", [context]);
+    };
+
+    if (!Type.isBinary(context) || Bitstring.byteCount(context) !== 96) {
+      raiseBadarg();
+    }
+
+    // A copy, since toBytes() returns the term's own storage.
+    const contextBytes = new Uint8Array(Bitstring.toBytes(context));
+    const contextView = new DataView(contextBytes.buffer);
+
+    const hashedCount = contextView.getBigUint64(16, true);
+    const pendingCount = Number(contextView.getBigUint64(24, true));
+
+    // No MD5 function makes such a context, and the BEAM goes out of bounds on it.
+    if (pendingCount > 64) {
+      raiseBadarg();
+    }
+
+    // The pending bytes, a 0x80 byte, zeros, and the bit count in the last 8 bytes.
+    const padded = new Uint8Array(64 * Math.ceil((pendingCount + 9) / 64));
+    padded.set(contextBytes.subarray(32, 32 + pendingCount));
+    padded[pendingCount] = 0x80;
+
+    // setBigUint64() wraps at 2^64, like the BEAM's counts do.
+    new DataView(padded.buffer).setBigUint64(
+      padded.length - 8,
+      (hashedCount + BigInt(pendingCount)) * 8n,
+      true,
+    );
+
+    Erlang["_md5_hash_blocks/2"](contextBytes, padded);
+
+    return Bitstring.fromBytes(contextBytes.slice(0, 16));
+  },
+  // End md5_final/1
+  // Deps: [:erlang._md5_hash_blocks/2]
+
   // The context has the layout of OTP 29: the state as four 32-bit integers, the count of hashed
   // bytes and the count of pending bytes as 64-bit integers (all little-endian), and the 64-byte
   // buffer with the pending bytes.
@@ -3691,6 +3844,87 @@ const Erlang = {
   },
   // End md5_init/0
   // Deps: []
+
+  // Start md5_update/2
+  "md5_update/2": (context, data) => {
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "md5_update", [
+        context,
+        data,
+      ]);
+    };
+
+    if (!Type.isBinary(context) || Bitstring.byteCount(context) !== 96) {
+      raiseBadarg();
+    }
+
+    let binary;
+
+    try {
+      binary = Erlang["iolist_to_binary/1"](data);
+    } catch {
+      raiseBadarg();
+    }
+
+    const dataBytes = Bitstring.toBytes(binary);
+
+    // A copy, since toBytes() returns the term's own storage.
+    const contextBytes = new Uint8Array(Bitstring.toBytes(context));
+    const contextView = new DataView(contextBytes.buffer);
+
+    let hashedCount = contextView.getBigUint64(16, true);
+    let pendingCount = Number(contextView.getBigUint64(24, true));
+
+    // No MD5 function makes such a context, and the BEAM goes out of bounds on it.
+    if (pendingCount > 64) {
+      raiseBadarg();
+    }
+
+    let offset = 0;
+
+    if (pendingCount > 0) {
+      const freeCount = 64 - pendingCount;
+      const filler = dataBytes.subarray(0, freeCount);
+
+      contextBytes.set(filler, 32 + pendingCount);
+
+      // A full buffer is hashed only when more data follows.
+      if (dataBytes.length <= freeCount) {
+        contextView.setBigUint64(
+          24,
+          BigInt(pendingCount + dataBytes.length),
+          true,
+        );
+
+        return Bitstring.fromBytes(contextBytes);
+      }
+
+      Erlang["_md5_hash_blocks/2"](contextBytes, contextBytes.subarray(32));
+
+      hashedCount += 64n;
+      offset = freeCount;
+    }
+
+    pendingCount = (dataBytes.length - offset) % 64;
+
+    const pendingOffset = dataBytes.length - pendingCount;
+    const blocks = dataBytes.subarray(offset, pendingOffset);
+
+    Erlang["_md5_hash_blocks/2"](contextBytes, blocks);
+
+    hashedCount += BigInt(blocks.length);
+
+    // The rest of the buffer keeps its old bytes, like in OTP's erts_md5_update.
+    contextBytes.set(dataBytes.subarray(pendingOffset), 32);
+
+    // setBigUint64() wraps at 2^64, like the BEAM's counts do.
+    contextView.setBigUint64(16, hashedCount, true);
+    contextView.setBigUint64(24, BigInt(pendingCount), true);
+
+    return Bitstring.fromBytes(contextBytes);
+  },
+  // End md5_update/2
+  // Deps: [:erlang._md5_hash_blocks/2, :erlang.iolist_to_binary/1]
 
   // Start min/2
   "min/2": (term1, term2) => {
