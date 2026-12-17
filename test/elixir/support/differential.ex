@@ -676,6 +676,8 @@ defmodule Hologram.Test.Differential do
   # The worker waits for the go-ahead until its guard is up, so it never runs without one, and
   # exits when it never gets one, like when the caller dies before the guard starts. That exit
   # holds the ref, so a call that never started counts as past the limit, not as its own exit.
+  # The worker times its own run, so a result the caller reads late still counts as past the limit
+  # when the run took longer, like when the caller paused after the go-ahead.
   defp run_beam_call(module, {name, args}) do
     parent = self()
     ref = make_ref()
@@ -684,7 +686,10 @@ defmodule Hologram.Test.Differential do
       :erlang.spawn_opt(
         fn ->
           receive do
-            ^ref -> send(parent, {ref, apply_call(module, name, args)})
+            ^ref ->
+              started_at = System.monotonic_time(:millisecond)
+              result = apply_call(module, name, args)
+              send(parent, {ref, result, System.monotonic_time(:millisecond) - started_at})
           after
             @beam_timeout -> exit({ref, :not_started})
           end
@@ -719,7 +724,11 @@ defmodule Hologram.Test.Differential do
 
   defp await_beam_call(pid, monitor, ref) do
     receive do
-      {^ref, result} ->
+      {^ref, _result, run_time} when run_time > @beam_timeout ->
+        Process.demonitor(monitor, [:flush])
+        :beam_limit
+
+      {^ref, result, _run_time} ->
         Process.demonitor(monitor, [:flush])
         {:ok, result}
 
@@ -742,7 +751,7 @@ defmodule Hologram.Test.Differential do
 
         # The result can arrive between the timeout and the kill.
         receive do
-          {^ref, _result} -> :ok
+          {^ref, _result, _run_time} -> :ok
         after
           0 -> :ok
         end
