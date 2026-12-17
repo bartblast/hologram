@@ -1960,11 +1960,15 @@ const Erlang = {
         "",
       );
 
+      // The BEAM takes only an optional sign, digits, a point, digits and an
+      // optional exponent, with nothing around them
+      if (!/^[+-]?\d+\.\d+(?:[eE][+-]?\d+)?$/.test(floatString)) {
+        raiseInvalid();
+      }
+
       const value = parseFloat(floatString);
 
-      // !isFinite covers NaN and +/-Infinity. parseFloat returns NaN for
-      // unparseable strings ("nan", "inf") and Infinity for "Infinity";
-      // OTP rejects all of them.
+      // Text too large for a float gives Infinity, which OTP rejects
       if (!Number.isFinite(value)) raiseInvalid();
 
       return {
@@ -3905,7 +3909,7 @@ const Erlang = {
       ]);
     };
 
-    if (!Type.isList(codePoints)) {
+    if (!Type.isProperList(codePoints)) {
       raiseBadarg();
     }
 

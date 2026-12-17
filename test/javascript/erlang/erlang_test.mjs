@@ -7212,6 +7212,176 @@ describe("Erlang", () => {
         assertBoxedStrictEqual(result, Type.float(1.5));
       });
 
+      describe("FLOAT_EXT text", () => {
+        const decodeText = (text) => {
+          const bytes = new Uint8Array(33);
+          bytes[0] = 131;
+          bytes[1] = 99;
+
+          for (let i = 0; i < text.length; i++) {
+            bytes[2 + i] = text.charCodeAt(i);
+          }
+
+          return binary_to_term(Bitstring.fromBytes(bytes));
+        };
+
+        it("accepts 1.5", () => {
+          assertBoxedStrictEqual(decodeText("1.5"), Type.float(1.5));
+        });
+
+        it("accepts 1.50000000000000000000e+00", () => {
+          assertBoxedStrictEqual(
+            decodeText("1.50000000000000000000e+00"),
+            Type.float(1.5),
+          );
+        });
+
+        it("accepts -0.0", () => {
+          assertBoxedStrictEqual(decodeText("-0.0"), Type.float(-0.0));
+        });
+
+        it("accepts 1.0e5", () => {
+          assertBoxedStrictEqual(decodeText("1.0e5"), Type.float(100000.0));
+        });
+
+        it("accepts +1.5", () => {
+          assertBoxedStrictEqual(decodeText("+1.5"), Type.float(1.5));
+        });
+
+        it("accepts 1.5E+00", () => {
+          assertBoxedStrictEqual(decodeText("1.5E+00"), Type.float(1.5));
+        });
+
+        it("accepts 01.5", () => {
+          assertBoxedStrictEqual(decodeText("01.5"), Type.float(1.5));
+        });
+
+        it('refuses "1"', () => {
+          assertBoxedError(
+            () => decodeText("1"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses " 1.5"', () => {
+          assertBoxedError(
+            () => decodeText(" 1.5"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses "1.5x"', () => {
+          assertBoxedError(
+            () => decodeText("1.5x"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses "1.5e"', () => {
+          assertBoxedError(
+            () => decodeText("1.5e"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses ".5"', () => {
+          assertBoxedError(
+            () => decodeText(".5"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses "0x10"', () => {
+          assertBoxedError(
+            () => decodeText("0x10"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses "1.5   "', () => {
+          assertBoxedError(
+            () => decodeText("1.5   "),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses "1_0.0"', () => {
+          assertBoxedError(
+            () => decodeText("1_0.0"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses "1e5"', () => {
+          assertBoxedError(
+            () => decodeText("1e5"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses "inf"', () => {
+          assertBoxedError(
+            () => decodeText("inf"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses "1."', () => {
+          assertBoxedError(
+            () => decodeText("1."),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it("ignores what follows the NUL", () => {
+          assertBoxedStrictEqual(decodeText("1.5\0xyz"), Type.float(1.5));
+        });
+      });
+
       it("raises ArgumentError for FLOAT_EXT with truncated data", () => {
         // Only 10 bytes after tag instead of 31
         const bytes = new Uint8Array([
@@ -15695,6 +15865,24 @@ describe("Erlang", () => {
     it("not a list", () => {
       assertBoxedError(
         () => fun(Type.integer(123)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list"),
+      );
+    });
+
+    it("improper list", () => {
+      const list = Type.improperList([
+        Type.integer(60),
+        Type.integer(48),
+        Type.integer(46),
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(50),
+        Type.integer(62),
+      ]);
+
+      assertBoxedError(
+        () => fun(list),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a list"),
       );

@@ -3663,6 +3663,153 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.binary_to_term(binary) == 1.5
     end
 
+    test "decodes FLOAT_EXT text 1.5" do
+      padded = String.pad_trailing("1.5", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "decodes FLOAT_EXT text 1.50000000000000000000e+00" do
+      padded = String.pad_trailing("1.50000000000000000000e+00", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "decodes FLOAT_EXT text -0.0" do
+      padded = String.pad_trailing("-0.0", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === -0.0
+    end
+
+    test "decodes FLOAT_EXT text 1.0e5" do
+      padded = String.pad_trailing("1.0e5", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 100_000.0
+    end
+
+    test "decodes FLOAT_EXT text +1.5" do
+      padded = String.pad_trailing("+1.5", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "decodes FLOAT_EXT text 1.5E+00" do
+      padded = String.pad_trailing("1.5E+00", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "decodes FLOAT_EXT text 01.5" do
+      padded = String.pad_trailing("01.5", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "raises ArgumentError for FLOAT_EXT text \"1\"" do
+      padded = String.pad_trailing("1", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for FLOAT_EXT text \" 1.5\"" do
+      padded = String.pad_trailing(" 1.5", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for FLOAT_EXT text \"1.5x\"" do
+      padded = String.pad_trailing("1.5x", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for FLOAT_EXT text \"1.5e\"" do
+      padded = String.pad_trailing("1.5e", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for FLOAT_EXT text \".5\"" do
+      padded = String.pad_trailing(".5", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for FLOAT_EXT text \"0x10\"" do
+      padded = String.pad_trailing("0x10", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for FLOAT_EXT text \"1.5   \"" do
+      padded = String.pad_trailing("1.5   ", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for FLOAT_EXT text \"1_0.0\"" do
+      padded = String.pad_trailing("1_0.0", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for FLOAT_EXT text \"1e5\"" do
+      padded = String.pad_trailing("1e5", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for FLOAT_EXT text \"inf\"" do
+      padded = String.pad_trailing("inf", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for FLOAT_EXT text \"1.\"" do
+      padded = String.pad_trailing("1.", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "decodes FLOAT_EXT text, ignoring what follows the NUL" do
+      padded = String.pad_trailing("1.5\0xyz", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
     test "raises ArgumentError for FLOAT_EXT with truncated data" do
       # FLOAT_EXT (tag 99) with only 10 bytes instead of required 31
       binary = <<131, 99, "1.23", 0, 0, 0, 0, 0, 0>>
@@ -8367,6 +8514,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a list"),
                    {:erlang, :list_to_pid, [123]}
+    end
+
+    test "improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list"),
+                   {:erlang, :list_to_pid, [[?<, ?0, ?., ?1, ?., ?2 | ?>]]}
     end
 
     test "a list that contains a non-integer" do
