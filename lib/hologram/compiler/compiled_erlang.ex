@@ -235,16 +235,29 @@ defmodule Hologram.Compiler.CompiledErlang do
   # The path counts because the info holds it: an OTP upgrade can move a BEAM file without changing
   # it. The OTP version counts because OTP reads the BEAM file and says which functions are in C.
   # MD5 only tells changed inputs apart here, it isn't used for security. The hidden values are
-  # listed from the original binary: a hidden one lists none.
+  # listed from the original binary: a hidden one lists none. The struct keys of their entity types
+  # count too, because the rewrite hides a map that has every key of the struct, and a field added
+  # to the entity type changes that without changing the binary.
   # sobelow_skip ["Crypto.WeakHash"]
   defp build_digest(beam_path, binary, hand_ported) do
     hidden = ServerOnlyDefaults.list_hidden(binary)
+
+    struct_keys =
+      Enum.map(hidden, fn {type, _defaults} ->
+        keys =
+          type.__struct__()
+          |> Map.keys()
+          |> Enum.sort()
+
+        {type, keys}
+      end)
+
     compiler_digests = Enum.map(@compiler_modules, & &1.module_info(:md5))
 
     otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
-    {beam_path, :erlang.md5(binary), hidden, Enum.sort(hand_ported), compiler_digests,
-     otp_version}
+    {beam_path, :erlang.md5(binary), hidden, struct_keys, Enum.sort(hand_ported),
+     compiler_digests, otp_version}
     |> :erlang.term_to_binary(minor_version: 2)
     |> :erlang.md5()
   end

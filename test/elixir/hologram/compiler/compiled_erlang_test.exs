@@ -43,13 +43,14 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
   # Compiles the source of an entity type with a server-only attribute, replacing an earlier version
   # of the type. The compiler warns about the redefinition.
-  defp compile_entity_type(type, token_opts) do
+  defp compile_entity_type(type, token_opts, other_attributes \\ "") do
     source = """
     defmodule #{inspect(type)} do
       use Hologram.Entity
 
       attribute :label, :string
       attribute :token, :string, #{token_opts}
+      #{other_attributes}
     end
     """
 
@@ -388,7 +389,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
       expected =
-        {path, beam_digest, [], [], compiler_digests, otp_version}
+        {path, beam_digest, [], [], [], compiler_digests, otp_version}
         |> :erlang.term_to_binary(minor_version: 2)
         |> :erlang.md5()
 
@@ -428,6 +429,27 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       digest = digest(module, js_dir)
 
       compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+
+      assert digest(module, js_dir) != digest
+    end
+
+    @tag :tmp_dir
+    test "changes when an entity type the module names gains a field", %{
+      js_dir: js_dir,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiled_erlang_test_digest_new_field
+      type = __MODULE__.DigestNewFieldType
+
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+      write_struct_builder(module, type, tmp_dir)
+      digest = digest(module, js_dir)
+
+      compile_entity_type(
+        type,
+        ~s/default: "token-default", server_only: true/,
+        "attribute :note, :string"
+      )
 
       assert digest(module, js_dir) != digest
     end
