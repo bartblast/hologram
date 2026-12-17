@@ -1885,6 +1885,31 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(result, Type.tuple([Type.integer(1)]));
     });
 
+    it("raises the raw function_clause reason when no clause matches", () => {
+      const fun = Type.anonymousFunction(
+        1,
+        [
+          {
+            params: (_context) => [Type.integer(1)],
+            guards: [],
+            body: (_context) => Type.atom("ok"),
+          },
+        ],
+        contextFixture({module: "Aaa.Bbb"}),
+      );
+
+      let caught;
+
+      try {
+        Interpreter.callAnonymousFunction(fun, [Type.integer(2)]);
+      } catch (error) {
+        caught = error;
+      }
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
+    });
+
     it("raises BadFunctionError for a term that isn't a fun", () => {
       const term = Type.integer(1);
 
@@ -6948,6 +6973,19 @@ describe("Interpreter", () => {
         "FunctionClauseError",
         buildFunctionClauseErrorMsg("Aaa.Bbb.my_fun_a/1", [Type.integer(3)]),
       );
+    });
+
+    it("raises the raw function_clause reason if there are no matching clauses", () => {
+      let caught;
+
+      try {
+        globalThis.Elixir_Aaa_Bbb["my_fun_a/1"](Type.integer(3));
+      } catch (error) {
+        caught = error;
+      }
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
     });
 
     it("raises FunctionClauseError blaming the clause heads that carry rendered sources", () => {
@@ -16971,6 +17009,27 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(caught.stacktrace, [raisingFrame, callerFrame]);
     });
 
+    it("blames the error with the args", () => {
+      let caught;
+
+      try {
+        Interpreter.raiseFunctionClause(
+          "Elixir.MyModule",
+          "my_fun",
+          args,
+          "lib/my_module.ex",
+          7,
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      assert.equal(
+        boxedErrorMessage(caught),
+        "(FunctionClauseError) no function clause matching in MyModule.my_fun/2\n\nThe following arguments were given to MyModule.my_fun/2:\n\n    # 1\n    :a\n\n    # 2\n    :b\n",
+      );
+    });
+
     it("gives a trace of the raising frame alone when no frame is tracked", () => {
       let caught;
 
@@ -16993,6 +17052,19 @@ describe("Interpreter", () => {
   });
 
   describe("raiseFunctionClauseError()", () => {
+    // The struct rescue gets, which leaves the args, the clauses and the kind
+    // to blame/2.
+    const functionClauseErrorStruct = (module, functionName, arity) =>
+      Type.struct("FunctionClauseError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+        [Type.atom("args"), Type.nil()],
+        [Type.atom("arity"), Type.integer(arity)],
+        [Type.atom("clauses"), Type.nil()],
+        [Type.atom("function"), Type.atom(functionName)],
+        [Type.atom("kind"), Type.nil()],
+        [Type.atom("module"), Type.atom(module)],
+      ]);
+
     beforeEach(() => {
       CallStack.reset();
     });
@@ -17041,18 +17113,12 @@ describe("Interpreter", () => {
         callerFrame,
       ]);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
+
       assert.deepStrictEqual(
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        caught.value,
-        Type.struct("FunctionClauseError", [
-          [Type.atom("__exception__"), Type.boolean(true)],
-          [Type.atom("args"), Type.list(args)],
-          [Type.atom("arity"), Type.integer(2)],
-          [Type.atom("clauses"), Type.nil()],
-          [Type.atom("function"), Type.atom("filter")],
-          [Type.atom("kind"), Type.nil()],
-          [Type.atom("module"), Type.atom("sets")],
-        ]),
+        caught.struct,
+        functionClauseErrorStruct("sets", "filter", 2),
       );
 
       assert.equal(
@@ -17081,24 +17147,44 @@ describe("Interpreter", () => {
         },
       ]);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
+
       assert.deepStrictEqual(
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        caught.value,
-        Type.struct("FunctionClauseError", [
-          [Type.atom("__exception__"), Type.boolean(true)],
-          [Type.atom("args"), Type.nil()],
-          [Type.atom("arity"), Type.integer(3)],
-          [Type.atom("clauses"), Type.nil()],
-          [Type.atom("function"), Type.atom("fold")],
-          [Type.atom("kind"), Type.nil()],
-          [Type.atom("module"), Type.atom("sets")],
-        ]),
+        caught.struct,
+        functionClauseErrorStruct("sets", "fold", 3),
       );
 
       assert.equal(
         boxedErrorMessage(caught),
         "(FunctionClauseError) no function clause matching in :sets.fold/3",
       );
+    });
+
+    it("blames the args again when the rescued struct is raised again with its stacktrace", () => {
+      const args = [Type.atom("a"), Type.atom("b")];
+
+      let caught;
+
+      try {
+        Interpreter.raiseFunctionClauseError("sets", "filter", 2, args);
+      } catch (e) {
+        caught = e;
+      }
+
+      let reraised;
+
+      try {
+        Erlang["raise/3"](
+          Type.atom("error"),
+          caught.struct,
+          Interpreter.boxStacktrace(caught),
+        );
+      } catch (e) {
+        reraised = e;
+      }
+
+      assert.equal(boxedErrorMessage(reraised), boxedErrorMessage(caught));
     });
 
     describe("with registered clause heads", () => {
@@ -17161,8 +17247,7 @@ describe("Interpreter", () => {
       // The blamed guards of def my_fun(x) with the given guards, called with the given x
       const blamedGuards = (guards, x) => {
         const error = raisedError(guards, x);
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        const clauses = Type.mapGet(error.value, Type.atom("clauses"));
+        const clauses = Type.mapGet(error.blamedStruct, Type.atom("clauses"));
 
         return Type.tupleGet(Type.listHead(clauses), 1);
       };
@@ -17285,8 +17370,7 @@ describe("Interpreter", () => {
           caught = e;
         }
 
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        const clauses = Type.mapGet(caught.value, Type.atom("clauses"));
+        const clauses = Type.mapGet(caught.blamedStruct, Type.atom("clauses"));
 
         assert.deepStrictEqual(
           clauses,
@@ -17307,10 +17391,56 @@ describe("Interpreter", () => {
         );
 
         assert.deepStrictEqual(
-          // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          Type.mapGet(caught.value, Type.atom("kind")),
+          Type.mapGet(caught.blamedStruct, Type.atom("kind")),
           Type.atom("def"),
         );
+      });
+
+      it("finds the heads given with the raise again when the caught error is raised again", () => {
+        // defp my_fun(1)
+        const clauseHeads = {
+          visibility: "private",
+          clauses: [
+            {
+              params: (_context) => [Type.integer(1)],
+              guards: [],
+              blame: {params: ["1"], guards: []},
+            },
+          ],
+        };
+
+        let caught;
+
+        try {
+          Interpreter.raiseFunctionClauseError(
+            "MyGivenHeadsModule",
+            "my_fun",
+            1,
+            [Type.integer(2)],
+            clauseHeads,
+          );
+        } catch (e) {
+          caught = e;
+        }
+
+        const expectedMessage =
+          "(FunctionClauseError) no function clause matching in MyGivenHeadsModule.my_fun/1\n\nThe following arguments were given to MyGivenHeadsModule.my_fun/1:\n\n    # 1\n    2\n\nAttempted function clauses (showing 1 out of 1):\n\n    defp my_fun(-1-)\n";
+
+        assert.equal(boxedErrorMessage(caught), expectedMessage);
+
+        let reraised;
+
+        try {
+          Erlang["raise/3"](
+            Type.atom("error"),
+            Type.atom("function_clause"),
+            Interpreter.boxStacktrace(caught),
+          );
+        } catch (e) {
+          reraised = e;
+        }
+
+        assert.equal(boxedErrorMessage(reraised), expectedMessage);
       });
 
       it("raises a FunctionClauseError with its attempted clause for a guard of 5,000 operands", () => {
@@ -17346,8 +17476,7 @@ describe("Interpreter", () => {
           caught = e;
         }
 
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        const clauses = Type.mapGet(caught.value, Type.atom("clauses"));
+        const clauses = Type.mapGet(caught.blamedStruct, Type.atom("clauses"));
         const guard = Type.listHead(Type.tupleGet(Type.listHead(clauses), 1));
 
         assert.deepStrictEqual(
@@ -17400,8 +17529,7 @@ describe("Interpreter", () => {
           }
 
           assert.deepStrictEqual(
-            // eslint-disable-next-line hologram/no-term-field-access -- not a term
-            Type.mapGet(caught.value, Type.atom("clauses")),
+            Type.mapGet(caught.blamedStruct, Type.atom("clauses")),
             Type.nil(),
           );
         }
@@ -17422,26 +17550,16 @@ describe("Interpreter", () => {
         }
 
         assert.deepStrictEqual(
-          // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          Type.mapGet(caught.value, Type.atom("clauses")),
+          Type.mapGet(caught.blamedStruct, Type.atom("clauses")),
           Type.nil(),
         );
 
         assert.deepStrictEqual(
-          // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          Type.mapGet(caught.value, Type.atom("kind")),
+          Type.mapGet(caught.blamedStruct, Type.atom("kind")),
           Type.nil(),
         );
       });
     });
-  });
-
-  it("raiseFunctionClauseErrorMsg()", () => {
-    assertBoxedError(
-      () => Interpreter.raiseFunctionClauseErrorMsg("my_message"),
-      "FunctionClauseError",
-      "my_message",
-    );
   });
 
   it("raiseMatchError()", () => {

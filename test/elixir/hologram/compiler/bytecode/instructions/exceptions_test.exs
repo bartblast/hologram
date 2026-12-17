@@ -637,5 +637,24 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
 
       assert_runs_like_beam(source, [{:t, [1]}, {:t, [:a]}], tmp_dir)
     end
+
+    test "compiled code catches function_clause from a ported function by its atom", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(exceptions_test_ported_clause_catch).
+      -export([t/1, s/1]).
+      t(X) ->
+          try lists:sort(X)
+          catch
+              error:function_clause:St ->
+                  [{M, F, A, _} | _] = St,
+                  {clause, M, F, A}
+          end.
+      s(X) -> lists:sort(X).
+      """
+
+      assert_runs_like_beam(source, [{:t, [[2, 1]]}, {:t, [:a]}, {:s, [:a]}], tmp_dir)
+    end
   end
 end
