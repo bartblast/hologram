@@ -478,6 +478,58 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
 
         assert_runs_like_beam(source, calls, tmp_dir)
       end
+
+      test "is_record calls", %{tmp_dir: tmp_dir} do
+        source = """
+        -module(records_test_calls).
+        -export([isr/1, isr2/2, isr3/1, isr3v/3]).
+        isr(T) -> is_record(T).
+        isr2(T, N) -> is_record(T, N).
+        isr3(T) -> is_record(T, records_test_calls, point).
+        isr3v(T, M, N) -> is_record(T, M, N).
+        """
+
+        bodies = bodies(compile_erlang(source))
+
+        assert Enum.any?(bodies.isr, &match?({:bif, :is_record, _fail, [_], _dst}, &1))
+        assert Enum.any?(bodies.isr2, &match?({:bif, :is_record, _fail, [_, _], _dst}, &1))
+        assert Enum.any?(bodies.isr3, &match?({:bif, :is_record, _fail, [_, _, _], _dst}, &1))
+
+        assert Enum.any?(
+                 bodies.isr3v,
+                 &match?(
+                   {call, 3, {:extfunc, :erlang, :is_record, 3}}
+                   when call in [:call_ext, :call_ext_only],
+                   &1
+                 )
+               )
+
+        own = record(:records_test_calls, :point, false, x: 1)
+        other = record(:records_test_other, :point, false, x: 1)
+
+        one_arg_calls =
+          for fun <- [:isr, :isr3],
+              arg <- [own, other, {:point, 1}, %{x: 1}],
+              do: {fun, [arg]}
+
+        calls =
+          one_arg_calls ++
+            [
+              {:isr2, [own, :point]},
+              {:isr2, [other, :point]},
+              {:isr2, [{:point, 1}, :point]},
+              {:isr2, [%{x: 1}, :point]},
+              {:isr2, [own, 1]},
+              {:isr3v, [own, :records_test_calls, :point]},
+              {:isr3v, [other, :records_test_calls, :point]},
+              {:isr3v, [{:point, 1}, :point, 2]},
+              {:isr3v, [own, 1, :point]},
+              {:isr3v, [own, 1, 2]},
+              {:isr3v, [{:point, 1}, :point, 2.0]}
+            ]
+
+        assert_runs_like_beam(source, calls, tmp_dir)
+      end
     end
   end
 end

@@ -561,6 +561,22 @@ function defineElixirEnumModule() {
   };
 }
 
+// The module, function and arity of a boxed stacktrace's raising frame, as
+// ErlangError.normalize/2 reads them: all nil without a frame.
+function topFrameMfa(stacktrace) {
+  const topFrame = CallStack.unboxTopFrame(stacktrace);
+
+  if (topFrame === null) {
+    return [Type.nil(), Type.nil(), Type.nil()];
+  }
+
+  const arity = Type.isList(topFrame.arityOrArgs)
+    ? Type.integer(Type.listLength(topFrame.arityOrArgs))
+    : topFrame.arityOrArgs;
+
+  return [topFrame.module, topFrame.function, arity];
+}
+
 function defineElixirExceptionModule() {
   const moduleObj = {
     // Mirrors Exception.blame(:error, reason, stacktrace): the reason is
@@ -633,17 +649,7 @@ function defineElixirExceptionModule() {
       if (Type.isAtom(reason) && Type.atomToString(reason) === "undef") {
         // Mirrors ErlangError.normalize(:undef, stacktrace), which reads the
         // missing function from the raising frame.
-        const topFrame = CallStack.unboxTopFrame(stacktrace);
-        let [module, fun, arity] = [Type.nil(), Type.nil(), Type.nil()];
-
-        if (topFrame !== null) {
-          module = topFrame.module;
-          fun = topFrame.function;
-
-          arity = Type.isList(topFrame.arityOrArgs)
-            ? Type.integer(Type.listLength(topFrame.arityOrArgs))
-            : topFrame.arityOrArgs;
-        }
+        const [module, fun, arity] = topFrameMfa(stacktrace);
 
         return Type.struct("UndefinedFunctionError", [
           [Type.atom("__exception__"), Type.boolean(true)],
@@ -653,6 +659,35 @@ function defineElixirExceptionModule() {
           [Type.atom("module"), module],
           [Type.atom("reason"), Type.nil()],
         ]);
+      }
+
+      if (
+        Type.isAtom(reason) &&
+        Type.atomToString(reason) === "function_clause"
+      ) {
+        // Mirrors ErlangError.normalize(:function_clause, stacktrace), which
+        // reads the function from the raising frame and leaves the args, the
+        // clauses and the kind to blame/2.
+        const [module, fun, arity] = topFrameMfa(stacktrace);
+
+        return Type.struct("FunctionClauseError", [
+          [Type.atom("__exception__"), Type.boolean(true)],
+          [Type.atom("args"), Type.nil()],
+          [Type.atom("arity"), arity],
+          [Type.atom("clauses"), Type.nil()],
+          [Type.atom("function"), fun],
+          [Type.atom("kind"), Type.nil()],
+          [Type.atom("module"), module],
+        ]);
+      }
+
+      if (Type.isAtom(reason) && Type.atomToString(reason) === "system_limit") {
+        const message = deriveErrorInfoMessage(reason, stacktrace);
+
+        return Type.errorStruct(
+          "SystemLimitError",
+          message ?? "a system limit has been reached",
+        );
       }
 
       if (Type.isAtom(reason) && Type.atomToString(reason) === "badarith") {

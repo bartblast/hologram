@@ -837,6 +837,24 @@ describe("RegexEngine", () => {
       assert.deepEqual(matchGlobal("x", "ab"), []);
     });
 
+    it("returns the limit error of a failed attempt when errors are reported", () => {
+      const runOpts = {matchLimit: 50, reportErrors: true};
+
+      assert.deepEqual(
+        matchGlobal("x|(a+)+$", "x " + "a".repeat(20) + "c", {}, runOpts),
+        {limitError: "match_limit"},
+      );
+    });
+
+    it("returns the limit error of a retry after an empty match when errors are reported", () => {
+      const runOpts = {matchLimit: 50, reportErrors: true};
+
+      assert.deepEqual(
+        matchGlobal("|(a+)+$", "a".repeat(20) + "c", {}, runOpts),
+        {limitError: "match_limit"},
+      );
+    });
+
     it("continues at the previous match end", () => {
       assert.deepEqual(matchGlobal("a\\Kb", "abab"), [
         {start: 1, end: 2, captures: [null]},

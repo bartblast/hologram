@@ -1618,7 +1618,7 @@ defmodule Hologram.Compiler.EncoderTest do
       }
 
       assert encode_ir(ir) ==
-               "Interpreter.comprehension([{type: \"generator\", match: Type.variablePattern(\"x\"), guards: [(context) => Erlang[\"</2\"](context.vars.x, Type.integer(3n))], body: (context) => Type.list([Type.integer(1n), Type.integer(2n)])}, {type: \"filter\", filter: (context) => Erlang[\"is_integer/1\"](context.vars.x)}, {type: \"generator\", match: Type.variablePattern(\"y\"), guards: [(context) => Erlang[\"</2\"](context.vars.y, Type.integer(5n))], body: (context) => Type.list([Type.integer(3n), Type.integer(4n)])}], Type.map([]), true, (context) => Type.tuple([context.vars.x, context.vars.y]), context)"
+               "Interpreter.comprehension([{type: \"generator\", match: Type.variablePattern(\"x\"), guards: [(context) => Erlang[\"\\u{3C}/2\"](context.vars.x, Type.integer(3n))], body: (context) => Type.list([Type.integer(1n), Type.integer(2n)])}, {type: \"filter\", filter: (context) => Erlang[\"is_integer/1\"](context.vars.x)}, {type: \"generator\", match: Type.variablePattern(\"y\"), guards: [(context) => Erlang[\"\\u{3C}/2\"](context.vars.y, Type.integer(5n))], body: (context) => Type.list([Type.integer(3n), Type.integer(4n)])}], Type.map([]), true, (context) => Type.tuple([context.vars.x, context.vars.y]), context)"
     end
 
     test "async" do
@@ -1721,7 +1721,7 @@ defmodule Hologram.Compiler.EncoderTest do
       }
 
       assert encode_ir(ir) ==
-               "Interpreter.comprehensionReduce([{type: \"generator\", match: Type.variablePattern(\"x\"), guards: [], body: (context) => Type.list([Type.integer(1n), Type.integer(2n)])}], Type.integer(0n), [{match: Type.variablePattern(\"acc\"), guards: [(context) => Erlang[\"</2\"](context.vars.acc, Type.integer(9n))], body: (context) => {\nreturn Erlang[\"+/2\"](context.vars.acc, context.vars.x);\n}}, {match: Type.variablePattern(\"acc\"), guards: [], body: (context) => {\nreturn context.vars.acc;\n}}], context)"
+               "Interpreter.comprehensionReduce([{type: \"generator\", match: Type.variablePattern(\"x\"), guards: [], body: (context) => Type.list([Type.integer(1n), Type.integer(2n)])}], Type.integer(0n), [{match: Type.variablePattern(\"acc\"), guards: [(context) => Erlang[\"\\u{3C}/2\"](context.vars.acc, Type.integer(9n))], body: (context) => {\nreturn Erlang[\"+/2\"](context.vars.acc, context.vars.x);\n}}, {match: Type.variablePattern(\"acc\"), guards: [], body: (context) => {\nreturn context.vars.acc;\n}}], context)"
     end
 
     test "async with reducer" do
@@ -1867,9 +1867,9 @@ defmodule Hologram.Compiler.EncoderTest do
 
       expected =
         normalize_newlines("""
-        Interpreter.cond([{condition: (context) => Erlang["</2"](context.vars.x, Type.integer(1n)), body: (context) => {
+        Interpreter.cond([{condition: (context) => Erlang["\\u{3C}/2"](context.vars.x, Type.integer(1n)), body: (context) => {
         return Type.integer(1n);
-        }}, {condition: (context) => Erlang["</2"](context.vars.x, Type.integer(2n)), body: (context) => {
+        }}, {condition: (context) => Erlang["\\u{3C}/2"](context.vars.x, Type.integer(2n)), body: (context) => {
         return Type.integer(2n);
         }}], context)\
         """)
@@ -1938,7 +1938,7 @@ defmodule Hologram.Compiler.EncoderTest do
 
     expected =
       normalize_newlines("""
-      {condition: (context) => Erlang[\"</2\"](context.vars.x, Type.integer(3n)), body: (context) => {
+      {condition: (context) => Erlang[\"\\u{3C}/2\"](context.vars.x, Type.integer(3n)), body: (context) => {
       Type.integer(1n);
       return Type.integer(2n);
       }}\
@@ -2019,7 +2019,7 @@ defmodule Hologram.Compiler.EncoderTest do
 
       expected =
         normalize_newlines("""
-        {condition: (context) => Erlang[\"</2\"](context.vars.x, Type.integer(3n)), body: (context) => {
+        {condition: (context) => Erlang[\"\\u{3C}/2\"](context.vars.x, Type.integer(3n)), body: (context) => {
         return Type.integer(1n);
         }}\
         """)
@@ -2044,7 +2044,7 @@ defmodule Hologram.Compiler.EncoderTest do
 
       expected =
         normalize_newlines("""
-        {condition: async (context) => Erlang[\"</2\"](context.vars.x, Type.integer(3n)), body: async (context) => {
+        {condition: async (context) => Erlang[\"\\u{3C}/2\"](context.vars.x, Type.integer(3n)), body: async (context) => {
         return Type.integer(1n);
         }}\
         """)
@@ -2146,6 +2146,28 @@ defmodule Hologram.Compiler.EncoderTest do
       assert String.starts_with?(
                result,
                ~S'Interpreter.defineElixirFunction("Aaa\"Bbb", "fun_2", 1, "private", '
+             )
+    end
+
+    test "escapes the function name", %{clauses: clauses} do
+      result =
+        encode_elixir_function("Aaa.Bbb", :"a\"b\\c\nd", 1, :private, clauses, %Context{
+          module: Aaa.Bbb
+        })
+
+      assert String.starts_with?(
+               result,
+               ~S'Interpreter.defineElixirFunction("Aaa.Bbb", "a\"b\\c\nd", 1, "private", '
+             )
+    end
+
+    test "names a function called nil", %{clauses: clauses} do
+      result =
+        encode_elixir_function("Aaa.Bbb", nil, 1, :private, clauses, %Context{module: Aaa.Bbb})
+
+      assert String.starts_with?(
+               result,
+               ~S'Interpreter.defineElixirFunction("Aaa.Bbb", "nil", 1, "private", '
              )
     end
 
@@ -2701,6 +2723,21 @@ defmodule Hologram.Compiler.EncoderTest do
       assert with_copy_js =~
                ~S'Interpreter.defineElixirFunctionCopy("Aaa\"Bbb\\Ccc", "fun_1", 1, "public", '
     end
+
+    test "escapes the function name in the copy", %{clauses: clauses} do
+      function = :"a\"b\\c\nd"
+
+      copy_context = %Context{
+        module: Aaa.Bbb,
+        async_copy_mfas: MapSet.new([{Aaa.Bbb, function, 1}])
+      }
+
+      {_plain_js, with_copy_js} =
+        encode_elixir_function_versions("Aaa.Bbb", function, 1, :public, clauses, copy_context)
+
+      assert with_copy_js =~
+               ~S'Interpreter.defineElixirFunctionCopy("Aaa.Bbb", "a\"b\\c\nd", 1, "public", '
+    end
   end
 
   describe "encode_elixir_function_clause_heads/6" do
@@ -2811,6 +2848,33 @@ defmodule Hologram.Compiler.EncoderTest do
       assert result ==
                ~S'Interpreter.defineFunctionClauseHeads("Aaa\"Bbb\\Ccc", "my_fun", 1, "public", [{params: (context) => [Type.variablePattern("x")], guards: []}]);'
     end
+
+    test "escapes the function name" do
+      Application.put_env(:hologram, :client_stacktraces, false)
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+
+      # (x) do
+      #  :expr_1
+      clause = %IR.FunctionClause{
+        params: [%IR.Variable{name: :x}],
+        guards: [],
+        body: %IR.Block{expressions: [%IR.AtomType{value: :expr_1}]},
+        blame: %{params: ["x"], guards: []}
+      }
+
+      result =
+        encode_elixir_function_clause_heads(
+          "Aaa.Bbb",
+          :"a\"b\\c\nd",
+          1,
+          :public,
+          [clause],
+          %Context{module: Aaa.Bbb}
+        )
+
+      assert result ==
+               ~S'Interpreter.defineFunctionClauseHeads("Aaa.Bbb", "a\"b\\c\nd", 1, "public", [{params: (context) => [Type.variablePattern("x")], guards: []}]);'
+    end
   end
 
   describe "encode_async_erlang_function/4" do
@@ -2839,6 +2903,15 @@ defmodule Hologram.Compiler.EncoderTest do
                        @fixtures_compiler_dir
                      )
                    end
+    end
+
+    test "escapes the function name" do
+      result = encode_async_erlang_function(:erlang_fixture, :"a<b", 1, @fixtures_compiler_dir)
+
+      assert String.starts_with?(
+               result,
+               ~S'Interpreter.defineAsyncErlangFunction("erlang_fixture", "a\u{3C}b", 1, '
+             )
     end
   end
 
@@ -2890,6 +2963,22 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert result ==
                ~S'Interpreter.defineNotImplementedErlangFunction("aaa\"bbb\\ccc", "not_implemented", 2);'
+    end
+
+    test "escapes the function name when the function is implemented" do
+      result = encode_erlang_function(:erlang, :<, 2, @erlang_js_dir)
+
+      assert String.starts_with?(
+               result,
+               ~S'Interpreter.defineErlangFunction("erlang", "\u{3C}", 2, '
+             )
+    end
+
+    test "escapes the function name when the function is not implemented" do
+      result = encode_erlang_function(:erlang, :"a\"b\\c\nd", 2, @erlang_js_dir)
+
+      assert result ==
+               ~S'Interpreter.defineNotImplementedErlangFunction("erlang", "a\"b\\c\nd", 2);'
     end
   end
 
@@ -4179,7 +4268,7 @@ defmodule Hologram.Compiler.EncoderTest do
     # #PID<0.11.222>
     ir = %IR.PIDType{value: pid("0.11.222")}
 
-    assert encode_ir(ir) == ~s/Type.pid("nonode@nohost", [0, 11, 222])/
+    assert encode_ir(ir) == ~s/Type.pid("nonode@nohost", [11, 222, 0])/
   end
 
   test "pin operator" do
@@ -4192,7 +4281,7 @@ defmodule Hologram.Compiler.EncoderTest do
     # #Port<0.11>
     ir = %IR.PortType{value: port("0.11")}
 
-    assert encode_ir(ir) == ~s/Type.port("nonode@nohost", [0, 11])/
+    assert encode_ir(ir) == ~s/Type.port("nonode@nohost", [11, 0])/
   end
 
   describe "reference" do
@@ -4745,6 +4834,56 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert encode_ir(ir, context) ==
                ~s'(await (globalThis.Elixir_Aaa_Bbb ?? Interpreter.missingModule("Elixir.Aaa.Bbb"))["my_fun/1"](Type.integer(1n)))'
+    end
+
+    test "escapes the function name" do
+      # Aaa.Bbb."a\"b\\c\nd"()
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: Aaa.Bbb},
+        function: :"a\"b\\c\nd",
+        args: []
+      }
+
+      assert encode_ir(ir) ==
+               ~S'(globalThis.Elixir_Aaa_Bbb ?? Interpreter.missingModule("Elixir.Aaa.Bbb"))["a\"b\\c\nd/0"]()'
+    end
+
+    test "escapes the function name when the target MFA is in async_mfas" do
+      # Aaa.Bbb."a\"b\\c\nd"()
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: Aaa.Bbb},
+        function: :"a\"b\\c\nd",
+        args: []
+      }
+
+      context = %Context{async_mfas: MapSet.new([{Aaa.Bbb, :"a\"b\\c\nd", 0}])}
+
+      assert encode_ir(ir, context) ==
+               ~S'(await (globalThis.Elixir_Aaa_Bbb ?? Interpreter.missingModule("Elixir.Aaa.Bbb"))["a\"b\\c\nd/0"]())'
+    end
+
+    test "escapes the function name when waiting code calls the waiting version" do
+      # Aaa.Bbb."a\"b\\c\nd"()
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: Aaa.Bbb},
+        function: :"a\"b\\c\nd",
+        args: []
+      }
+
+      assert encode_ir(ir, %Context{async?: true}) ==
+               ~S'(await (globalThis.Elixir_Aaa_Bbb ?? Interpreter.missingModule("Elixir.Aaa.Bbb"))["a\"b\\c\nd@async/0"]())'
+    end
+
+    test "names a function called nil" do
+      # Aaa.Bbb.nil()
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: Aaa.Bbb},
+        function: nil,
+        args: []
+      }
+
+      assert encode_ir(ir) ==
+               ~S'(globalThis.Elixir_Aaa_Bbb ?? Interpreter.missingModule("Elixir.Aaa.Bbb"))["nil/0"]()'
     end
 
     test "waiting code calls a manually ported Elixir function the plain way" do
@@ -6546,11 +6685,25 @@ defmodule Hologram.Compiler.EncoderTest do
     end
 
     test "pid" do
-      assert encode_term!(pid("0.11.222")) == ~s/Type.pid("nonode@nohost", [0, 11, 222])/
+      assert encode_term!(pid("0.11.222")) == ~s/Type.pid("nonode@nohost", [11, 222, 0])/
     end
 
     test "port" do
-      assert encode_term!(port("0.11")) == ~s/Type.port("nonode@nohost", [0, 11])/
+      assert encode_term!(port("0.11")) == ~s/Type.port("nonode@nohost", [11, 0])/
+    end
+
+    test "port with an id a JavaScript Number holds exactly" do
+      port =
+        :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 9_007_199_254_740_991::64, 7::32>>)
+
+      assert encode_term!(port) == ~s/Type.port("a@host", [9007199254740991, 7])/
+    end
+
+    test "port with an id over 2^53" do
+      port =
+        :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 9_007_199_254_740_993::64, 7::32>>)
+
+      assert encode_term!(port) == ~s/Type.port("a@host", [9007199254740993n, 7])/
     end
 
     test "reference" do
@@ -6575,17 +6728,66 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert parse_reference_binary(binary) == {"nonode@nohost", 0, [3, 2, 1]}
     end
-  end
 
-  describe "pid_segments/1" do
-    test "returns the three numbers identifying the PID within its node" do
-      assert pid_segments(pid("0.11.222")) == [0, 11, 222]
+    test "reference of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      reference =
+        :erlang.binary_to_term(
+          <<131, 90, 3::16, 118, byte_size(node)::16, node::binary, 7::32, 1::32, 2::32, 3::32>>
+        )
+
+      binary = :erlang.term_to_binary(reference, minor_version: 2)
+
+      assert parse_reference_binary(binary) == {node, 7, [1, 2, 3]}
     end
   end
 
-  describe "port_segments/1" do
-    test "returns the two numbers identifying the port within its node" do
-      assert port_segments(port("0.11")) == [0, 11]
+  describe "pid_fields/1" do
+    test "local PID" do
+      assert pid_fields(pid("0.11.222")) == [11, 222, 0]
+    end
+
+    test "PID of another node" do
+      pid =
+        :erlang.binary_to_term(<<131, 88, 119, 6, "a@host", 11::32, 222::32, 3_000_000_000::32>>)
+
+      assert pid_fields(pid) == [11, 222, 3_000_000_000]
+    end
+
+    test "PID of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      pid =
+        :erlang.binary_to_term(
+          <<131, 88, 118, byte_size(node)::16, node::binary, 11::32, 222::32, 3::32>>
+        )
+
+      assert pid_fields(pid) == [11, 222, 3]
+    end
+  end
+
+  describe "port_fields/1" do
+    test "local port" do
+      assert port_fields(port("0.11")) == [11, 0]
+    end
+
+    test "port of another node with a 64-bit id" do
+      port =
+        :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5_000_000_000::64, 7::32>>)
+
+      assert port_fields(port) == [5_000_000_000, 7]
+    end
+
+    test "port of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      port =
+        :erlang.binary_to_term(
+          <<131, 120, 118, byte_size(node)::16, node::binary, 11::64, 7::32>>
+        )
+
+      assert port_fields(port) == [11, 7]
     end
   end
 

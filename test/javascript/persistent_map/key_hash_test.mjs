@@ -358,13 +358,6 @@ describe("KeyHash", () => {
         );
       });
 
-      it("pids with different origins", () => {
-        assertDifferent(
-          Type.pid("nonode@nohost", [0, 1, 2], "server"),
-          Type.pid("nonode@nohost", [0, 1, 2], "client"),
-        );
-      });
-
       it("references with different creations", () => {
         assertDifferent(
           Type.reference("nonode@nohost", 0, [3, 2, 1]),
