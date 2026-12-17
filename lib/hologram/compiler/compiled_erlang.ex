@@ -34,6 +34,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Funs,
     Bytecode.Instructions.Moves,
     Bytecode.Instructions.Records,
+    Bytecode.ServerOnlyDefaults,
     Bytecode.UnsupportedError,
     NativeRecord
   ]
