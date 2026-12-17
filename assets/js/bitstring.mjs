@@ -71,6 +71,11 @@ export default class Bitstring {
 
   static #encoder = new TextEncoder("utf-8");
 
+  // The two hex digits of each byte value.
+  static #hexByByte = Array.from({length: 256}, (_item, byte) =>
+    byte.toString(16).padStart(2, "0"),
+  );
+
   // The BEAM's integers hold magnitudes below 2^4194240.
   static #MAX_INTEGER_BIT_COUNT = 4194240;
 
@@ -1225,14 +1230,16 @@ export default class Bitstring {
 
   static maybeResolveHex(bitstring) {
     if (bitstring.hex === null) {
-      let hex = "";
       const bytes = $.toBytes(bitstring);
+      const parts = new Array(bytes.length);
 
       for (let i = 0; i < bytes.length; i++) {
-        hex += bytes[i].toString(16).padStart(2, "0");
+        parts[i] = $.#hexByByte[bytes[i]];
       }
 
-      bitstring.hex = hex;
+      // Joined once rather than built with +=, which makes V8 keep a tree of small strings that
+      // takes many times the memory of the flat string.
+      bitstring.hex = parts.join("");
     }
   }
 
