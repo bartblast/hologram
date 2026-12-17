@@ -536,7 +536,9 @@ defmodule Hologram.Test.TermGeneratorTest do
   end
 
   test "a fixed-size bitstring type within the budget draws bitstrings of that size" do
-    assert {:ok, args} = generate_args(@forms_binary, {:fixed_bits, 1}, 10, 2284)
+    assert {:ok, args} =
+             generate_args(@forms_binary, {:fixed_bits, 1}, 10, 2284, wrong_args: false)
+
     assert Enum.all?(args, fn [bits] -> bit_size(bits) == 128 end)
   end
 
