@@ -20,6 +20,7 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsPage do
     <p>
       <button $click="build_with_literal"> Build with a literal </button>
       <button $click="build_with_new"> Build with new </button>
+      <button $click="build_in_erlang_named_module"> Build in an Erlang-named module </button>
       <button $click="create_voucher"> Create a voucher </button>
     </p>
     <p>
@@ -32,6 +33,12 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsPage do
   # its code.
   def action(:build_with_literal, _params, component) do
     put_state(component, :result, "literal_#{kinds(%Voucher{name: "alpha"})}")
+  end
+
+  def action(:build_in_erlang_named_module, _params, component) do
+    voucher = :hologram_feature_tests_voucher_builder.build("alpha")
+
+    put_state(component, :result, "erlang_named_#{kinds(voucher)}")
   end
 
   def action(:build_with_new, _params, component) do

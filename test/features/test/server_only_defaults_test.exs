@@ -49,6 +49,15 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsTest do
     |> assert_text(css("#result"), ~r/^literal_server_only_alpha$/)
   end
 
+  feature "a struct literal in a module with an Erlang name shows the field as server-only", %{
+    session: session
+  } do
+    session
+    |> visit(ServerOnlyDefaultsPage)
+    |> click(button("Build in an Erlang-named module"))
+    |> assert_text(css("#result"), ~r/^erlang_named_server_only_alpha$/)
+  end
+
   feature "a row created in the browser holds the default on the server", %{session: session} do
     session
     |> visit(ServerOnlyDefaultsPage)
