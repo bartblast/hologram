@@ -2677,17 +2677,57 @@ describe("Bitstring", () => {
     });
 
     describe("utf8 segment type", () => {
+      const segment = Type.bitstringSegment(Type.variablePattern("value"), {
+        type: "utf8",
+      });
+
+      it("decodes a 1-byte sequence", () => {
+        const chunk = Bitstring.fromBytes([0x61]);
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(0x61));
+      });
+
+      it("decodes a 2-byte sequence", () => {
+        const chunk = Bitstring.fromBytes([0xc5, 0xbc]);
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(0x17c));
+      });
+
+      it("decodes a 3-byte sequence", () => {
+        const chunk = Bitstring.fromBytes([0xe2, 0x82, 0xac]);
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(0x20ac));
+      });
+
+      it("decodes a 4-byte sequence", () => {
+        const chunk = Bitstring.fromBytes([0xf0, 0x9f, 0x98, 0x80]);
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(0x1f600));
+      });
+
       it("decodes a byte order mark taken after a byte", () => {
         const bitstring = Bitstring.fromBytes([0x61, 0xef, 0xbb, 0xbf]);
         const chunk = Bitstring.takeChunk(bitstring, 8, 24);
 
-        const segment = Type.bitstringSegment(Type.variablePattern("value"), {
-          type: "utf8",
-        });
-
         const result = Bitstring.decodeSegmentChunk(segment, chunk);
 
         assert.deepStrictEqual(result, Type.integer(65279));
+      });
+
+      it("view not starting at bit 0", () => {
+        const chunk = bitstringView([0xc5, 0xbc], 2);
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(0x17c));
       });
     });
 
@@ -2706,20 +2746,6 @@ describe("Bitstring", () => {
         HologramInterpreterError,
         expectedMessage,
       );
-    });
-
-    describe("utf8 segment type", () => {
-      it("view not starting at bit 0", () => {
-        const chunk = bitstringView([0xc5, 0xbc], 2);
-
-        const segment = Type.bitstringSegment(Type.variablePattern("value"), {
-          type: "utf8",
-        });
-
-        const result = Bitstring.decodeSegmentChunk(segment, chunk);
-
-        assert.deepStrictEqual(result, Type.integer(0x17c));
-      });
     });
   });
 
@@ -10300,6 +10326,37 @@ describe("Bitstring", () => {
     });
   });
 
+  describe("replaceLoneSurrogates()", () => {
+    it("replaces a lone surrogate with U+FFFD and returns the same bitstring", () => {
+      const bitstring = Type.bitstring("a\ud800");
+
+      assert.strictEqual(Bitstring.replaceLoneSurrogates(bitstring), bitstring);
+      assert.equal(Bitstring.cachedText(bitstring), "a\ufffd");
+    });
+
+    it("leaves well-formed text alone", () => {
+      const bitstring = Type.bitstring("a😀");
+
+      assert.strictEqual(Bitstring.replaceLoneSurrogates(bitstring), bitstring);
+      assert.deepEqual(bitstring, Type.bitstring("a😀"));
+    });
+
+    it("doesn't decode a bitstring created from bytes", () => {
+      const bitstring = Bitstring.fromBytes([97]);
+
+      assert.strictEqual(Bitstring.replaceLoneSurrogates(bitstring), bitstring);
+      assert.isNull(Bitstring.cachedText(bitstring));
+    });
+
+    it("leaves a bitstring that isn't valid UTF-8 alone", () => {
+      const bitstring = Bitstring.fromBytes([0xff]);
+      Bitstring.maybeSetTextFromBytes(bitstring);
+
+      assert.strictEqual(Bitstring.replaceLoneSurrogates(bitstring), bitstring);
+      assert.isFalse(Bitstring.toText(bitstring));
+    });
+  });
+
   describe("resolveSegmentSize()", () => {
     it("returns explicit size when size is specified", () => {
       const segment = Type.bitstringSegment(Type.integer(123), {
@@ -13492,6 +13549,34 @@ describe("Bitstring", () => {
           "expected a non-negative integer encodable as utf32 but got: :a",
         );
       });
+    });
+  });
+
+  describe("wellFormedText()", () => {
+    it("returns the text of a bitstring created from text", () => {
+      assert.equal(Bitstring.wellFormedText(Type.bitstring("aé")), "aé");
+    });
+
+    it("decodes a bitstring created from bytes and keeps its text", () => {
+      const bitstring = Bitstring.fromBytes([0x61, 0xc3, 0xa9]);
+
+      assert.equal(Bitstring.wellFormedText(bitstring), "aé");
+      assert.equal(Bitstring.cachedText(bitstring), "aé");
+    });
+
+    it("returns null for invalid UTF-8", () => {
+      assert.isNull(Bitstring.wellFormedText(Bitstring.fromBytes([0xff])));
+    });
+
+    it("replaces a lone surrogate with U+FFFD and keeps the new text", () => {
+      const bitstring = Type.bitstring("a\ud800");
+
+      assert.equal(Bitstring.wellFormedText(bitstring), "a\ufffd");
+      assert.equal(Bitstring.cachedText(bitstring), "a\ufffd");
+    });
+
+    it("returns null for a bitstring with leftover bits", () => {
+      assert.isNull(Bitstring.wellFormedText(Type.bitstring([1, 0, 1])));
     });
   });
 });

@@ -14,6 +14,7 @@ import {
   callsInOrder,
   catchAsync,
   contextFixture,
+  countDecodeCalls,
   defineRuntimeGlobals,
   syncFunFixture,
 } from "../support/helpers.mjs";
@@ -2219,6 +2220,22 @@ describe("Erlang_Binary", () => {
         assertBoxedStrictEqual(result, Bitstring.fromText("XcXc"));
       });
 
+      it("passes a matched part that isn't valid UTF-8", () => {
+        const subject = Bitstring.fromBytes([97, 255, 254, 98]);
+        const pattern = Bitstring.fromBytes([255, 254]);
+
+        const replacement = syncFunFixture(["matched"], (context) =>
+          Bitstring.concat([context.vars.matched, Bitstring.fromText("X")]),
+        );
+
+        const result = replace(subject, pattern, replacement, Type.list());
+
+        assertBoxedStrictEqual(
+          result,
+          Bitstring.fromBytes([97, 255, 254, 88, 98]),
+        );
+      });
+
       it("raises error if function returns non-binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
@@ -2480,6 +2497,71 @@ describe("Erlang_Binary", () => {
         assertBoxedStrictEqual(result, Bitstring.fromText("X def X ghi abc"));
       });
 
+      it("keeps the text around the scope with a replacement function", () => {
+        const subject = Bitstring.fromText("abc abc abc abc");
+        const pattern = Bitstring.fromText("abc");
+
+        const replacement = syncFunFixture(["matched"], (context) =>
+          Bitstring.fromText(`[${Bitstring.toText(context.vars.matched)}]`),
+        );
+
+        const scope = Type.tuple([
+          Type.atom("scope"),
+          Type.tuple([Type.integer(4), Type.integer(8)]),
+        ]);
+
+        assertBoxedStrictEqual(
+          replace(subject, pattern, replacement, Type.list([scope])),
+          Bitstring.fromText("abc [abc] abc abc"),
+        );
+
+        assertBoxedStrictEqual(
+          replace(
+            subject,
+            pattern,
+            replacement,
+            Type.list([scope, Type.atom("global")]),
+          ),
+          Bitstring.fromText("abc [abc] [abc] abc"),
+        );
+      });
+
+      it("keeps the text around the scope with :insert_replaced", () => {
+        const subject = Bitstring.fromText("abc abc abc abc");
+        const pattern = Bitstring.fromText("abc");
+        const replacement = Bitstring.fromText("[]");
+
+        const scope = Type.tuple([
+          Type.atom("scope"),
+          Type.tuple([Type.integer(4), Type.integer(8)]),
+        ]);
+
+        const insertReplaced = Type.tuple([
+          Type.atom("insert_replaced"),
+          Type.integer(1),
+        ]);
+
+        assertBoxedStrictEqual(
+          replace(
+            subject,
+            pattern,
+            replacement,
+            Type.list([scope, insertReplaced]),
+          ),
+          Bitstring.fromText("abc [abc] abc abc"),
+        );
+
+        assertBoxedStrictEqual(
+          replace(
+            subject,
+            pattern,
+            replacement,
+            Type.list([scope, insertReplaced, Type.atom("global")]),
+          ),
+          Bitstring.fromText("abc [abc] [abc] abc"),
+        );
+      });
+
       it("returns original subject when scope length is zero", () => {
         const subject = Bitstring.fromText("hello world");
         const pattern = Bitstring.fromText("world");
@@ -2600,6 +2682,113 @@ describe("Erlang_Binary", () => {
         const result = replace(subject, pattern, replacement, options);
 
         assertBoxedStrictEqual(result, Bitstring.fromText("b"));
+      });
+    });
+
+    describe("client-only behaviour", () => {
+      const subject = Bitstring.fromText("hello world");
+      const noMatchPattern = Bitstring.fromText("xyz");
+      const replacement = Bitstring.fromText("[]");
+
+      const insertReplacedOptions = Type.list([
+        Type.atom("global"),
+        Type.tuple([Type.atom("insert_replaced"), Type.integer(1)]),
+      ]);
+
+      it("returns the subject itself when a binary replacement has no match", () => {
+        const result = replace(
+          subject,
+          noMatchPattern,
+          replacement,
+          Type.list(),
+        );
+
+        assert.strictEqual(result, subject);
+      });
+
+      it("returns the subject itself when a function replacement has no match", () => {
+        const fun = syncFunFixture(["_matched"], (_context) => replacement);
+        const result = replace(subject, noMatchPattern, fun, Type.list());
+
+        assert.strictEqual(result, subject);
+      });
+
+      it("returns the subject itself when :insert_replaced has no match", () => {
+        const result = replace(
+          subject,
+          noMatchPattern,
+          replacement,
+          insertReplacedOptions,
+        );
+
+        assert.strictEqual(result, subject);
+      });
+
+      it("replaces a lone surrogate in the subject's text with U+FFFD when nothing matches", () => {
+        const fun = syncFunFixture(["_matched"], (_context) => replacement);
+
+        for (const value of [replacement, fun]) {
+          const result = replace(
+            Type.bitstring("a\ud800"),
+            noMatchPattern,
+            value,
+            Type.list(),
+          );
+
+          assert.equal(Bitstring.toText(result), "a\ufffd");
+        }
+      });
+
+      it("doesn't make the replacement's bytes when nothing matches", () => {
+        const textReplacement = Bitstring.fromText("[]");
+        replace(subject, noMatchPattern, textReplacement, Type.list());
+
+        // Still the same as a fresh term, so it holds no bytes
+        assert.deepStrictEqual(textReplacement, Bitstring.fromText("[]"));
+      });
+
+      it("doesn't make the replacement's bytes when the parts hold text", () => {
+        const textReplacement = Bitstring.fromText("[]");
+
+        const result = replace(
+          subject,
+          Bitstring.fromText("o"),
+          textReplacement,
+          Type.list([Type.atom("global")]),
+        );
+
+        // Still the same as a fresh term, so it holds no bytes
+        assert.deepStrictEqual(textReplacement, Bitstring.fromText("[]"));
+        assertBoxedStrictEqual(result, Bitstring.fromText("hell[] w[]rld"));
+      });
+
+      it("decodes nothing when the function ignores the matched part", () => {
+        const fun = syncFunFixture(["_matched"], (_context) => replacement);
+        const options = Type.list([Type.atom("global")]);
+        let result;
+
+        const decodeCallCount = countDecodeCalls(() => {
+          result = replace(subject, Bitstring.fromText("o"), fun, options);
+        });
+
+        assert.equal(decodeCallCount, 0);
+        assertBoxedStrictEqual(result, Bitstring.fromText("hell[] w[]rld"));
+      });
+
+      it("decodes nothing with :insert_replaced", () => {
+        let result;
+
+        const decodeCallCount = countDecodeCalls(() => {
+          result = replace(
+            subject,
+            Bitstring.fromText("o"),
+            replacement,
+            insertReplacedOptions,
+          );
+        });
+
+        assert.equal(decodeCallCount, 0);
+        assertBoxedStrictEqual(result, Bitstring.fromText("hell[o] w[o]rld"));
       });
     });
 
@@ -3610,7 +3799,7 @@ describe("Erlang_Binary", () => {
         const options = Type.list();
         const result = split(subject, pattern, options);
 
-        assert.deepStrictEqual(result, Type.list([Bitstring.fromText("test")]));
+        assertBoxedStrictEqual(result, Type.list([Bitstring.fromText("test")]));
       });
 
       it("splits with multiple patterns", () => {
@@ -3640,7 +3829,7 @@ describe("Erlang_Binary", () => {
         const options = Type.list();
         const result = split(subject, pattern, options);
 
-        assert.deepStrictEqual(result, Type.list([Bitstring.fromText("")]));
+        assertBoxedStrictEqual(result, Type.list([Bitstring.fromText("")]));
       });
     });
 
@@ -3769,7 +3958,7 @@ describe("Erlang_Binary", () => {
 
         const result = split(subject, pattern, options);
 
-        assert.deepStrictEqual(result, Type.list([Bitstring.fromText("abc")]));
+        assertBoxedStrictEqual(result, Type.list([Bitstring.fromText("abc")]));
       });
 
       it("returns original binary when scope length is zero", () => {
@@ -3785,7 +3974,7 @@ describe("Erlang_Binary", () => {
 
         const result = split(subject, pattern, options);
 
-        assert.deepStrictEqual(result, Type.list([Bitstring.fromText("abc")]));
+        assertBoxedStrictEqual(result, Type.list([Bitstring.fromText("abc")]));
       });
 
       it("works with scope and multiple patterns", () => {
@@ -3922,6 +4111,60 @@ describe("Erlang_Binary", () => {
             Bitstring.fromText(""),
           ]),
         );
+      });
+    });
+
+    describe("client-only behaviour", () => {
+      const pattern = Bitstring.fromText("x");
+
+      const assertReturnsSubject = (subject, options) => {
+        const parts = Type.listToArray(split(subject, pattern, options));
+
+        assert.equal(parts.length, 1);
+        assert.strictEqual(parts[0], subject);
+      };
+
+      it("returns the subject itself when there is no match", () => {
+        assertReturnsSubject(Bitstring.fromText("abc"), Type.list());
+      });
+
+      it("returns the subject itself when there is no match with :global", () => {
+        assertReturnsSubject(
+          Bitstring.fromText("abc"),
+          Type.list([Type.atom("global")]),
+        );
+      });
+
+      it("replaces a lone surrogate in the subject's text with U+FFFD when there is no match", () => {
+        const parts = split(Type.bitstring("a\ud800"), pattern, Type.list());
+
+        assert.deepEqual(Type.listToArray(parts).map(Bitstring.toText), [
+          "a\ufffd",
+        ]);
+      });
+
+      it("returns the subject itself when it's empty", () => {
+        assertReturnsSubject(Bitstring.fromText(""), Type.list());
+      });
+
+      it("returns the subject itself when the scope leaves no range to search", () => {
+        for (const start of [1, 3]) {
+          const scope = Type.tuple([
+            Type.atom("scope"),
+            Type.tuple([Type.integer(start), Type.integer(0)]),
+          ]);
+
+          assertReturnsSubject(Bitstring.fromText("axc"), Type.list([scope]));
+
+          assertReturnsSubject(
+            Bitstring.fromText("axc"),
+            Type.list([scope, Type.atom("global")]),
+          );
+        }
+      });
+
+      it("returns the subject itself when it isn't valid UTF-8", () => {
+        assertReturnsSubject(Bitstring.fromBytes([97, 255, 98]), Type.list());
       });
     });
 

@@ -51,8 +51,14 @@ const WRITABLE_BUFFER_ENDS = new WeakMap();
 // 0. Everything that reads the bytes by index reads them through toBytes(), which aligns them,
 // except the match context's bit reader. The length readers never align.
 //
+// A bitstring keeps the form it was created in, text or bytes. The other form is made when it's
+// first needed and then kept on the term too. A bitstring created from text doesn't get its bytes
+// up front, since most such strings are only rendered, and encoding them all costs script time on
+// every page. Some functions that cut a binary into parts, like :binary.split/3, decode the parts
+// right away.
+//
 // The text is set by fromText(), fromSegmentWithStringValue() and fromSegmentWithIntegerValue(),
-// with bytes null, and by maybeSetTextFromBytes() and #serializableText(), which decode toBytes().
+// with bytes null, and by maybeSetTextFromBytes() and wellFormedText(), which decode toBytes().
 // So a bitstring whose text is a string has bitOffset 0 and null or aligned bytes.
 export default class Bitstring {
   // Lazy for the same reason ERTS.INIT_PID is: bitstring and erts import one another, so reading
@@ -386,10 +392,13 @@ export default class Bitstring {
         endianness = segment.endianness || "big";
         return $.toInteger(chunk, signedness, endianness);
 
-      // The chunk holds exactly the sequence measured by utf8SegmentBitCount(),
-      // so it decodes to the one code point the segment matched.
-      case "utf8":
-        return Type.integer($.#decoder.decode($.toBytes(chunk)).codePointAt(0));
+      // The chunk holds exactly the sequence that utf8SegmentBitCount() measured and validated, so
+      // the code point is read without validating it again.
+      case "utf8": {
+        const bytes = $.toBytes(chunk);
+
+        return Type.integer($.decodeUtf8CodePoint(bytes, 0, bytes.length));
+      }
 
       default:
         throw new HologramInterpreterError(
@@ -423,7 +432,7 @@ export default class Bitstring {
   // a comma or a parenthesis can't run into the next item of a list or tuple key and make two
   // different keys equal. A bitstring that isn't text keys by its hex form, which holds neither.
   static encodeMapKey(bitstring) {
-    const text = $.#serializableText(bitstring);
+    const text = $.wellFormedText(bitstring);
 
     return text === null
       ? $.#serializeAsHex(bitstring)
@@ -1259,6 +1268,17 @@ export default class Bitstring {
     }
   }
 
+  // Makes the text the bitstring holds match its bytes, where a lone surrogate is U+FFFD, and returns
+  // the bitstring. For functions that return their argument where a part built from its bytes would
+  // do. Never decodes when the text has no lone surrogate or isn't decoded yet.
+  static replaceLoneSurrogates(bitstring) {
+    if ($.cachedText(bitstring)?.isWellFormed() === false) {
+      $.wellFormedText(bitstring);
+    }
+
+    return bitstring;
+  }
+
   // TODO: support utf8, utf16 and utf32 type modifiers
   static resolveSegmentSize(segment) {
     if (segment.size !== null) {
@@ -1295,7 +1315,7 @@ export default class Bitstring {
 
   // A bitstring that is a valid string travels as the string itself, any other one as hex.
   static serialize(bitstring) {
-    const text = $.#serializableText(bitstring);
+    const text = $.wellFormedText(bitstring);
 
     return text === null ? $.#serializeAsHex(bitstring) : `s${text}`;
   }
@@ -1573,6 +1593,24 @@ export default class Bitstring {
     }
 
     return true;
+  }
+
+  // The text a bitstring's bytes hold, or null when they aren't valid UTF-8 or aren't whole bytes.
+  //
+  // A string holding a lone surrogate, half of a pair, is not valid text in any encoding: JSON
+  // escapes it and the server refuses it. Its bytes are valid, since the encoder writes U+FFFD for
+  // the surrogate, so the text is taken from the bytes again, which also makes the bitstring equal
+  // to one built from those bytes.
+  static wellFormedText(bitstring) {
+    if (!$.isText(bitstring)) {
+      return null;
+    }
+
+    if (!bitstring.text.isWellFormed()) {
+      bitstring.text = $.#decoder.decode($.toBytes(bitstring));
+    }
+
+    return bitstring.text;
   }
 
   static #calculateSegmentValueBitCount(value) {
@@ -2632,24 +2670,6 @@ export default class Bitstring {
     }
 
     return floor;
-  }
-
-  // The text a bitstring is written as, or null when it is written as hex.
-  //
-  // A string holding a lone surrogate, half of a pair, is not valid text in any encoding: JSON
-  // escapes it and the server refuses it. Its bytes are valid, since the encoder writes U+FFFD for
-  // the surrogate, so the text is taken from the bytes again, which also makes the bitstring equal
-  // to one built from those bytes.
-  static #serializableText(bitstring) {
-    if (!$.isText(bitstring)) {
-      return null;
-    }
-
-    if (!bitstring.text.isWellFormed()) {
-      bitstring.text = $.#decoder.decode($.toBytes(bitstring));
-    }
-
-    return bitstring.text;
   }
 
   static #serializeAsHex(bitstring) {

@@ -9851,6 +9851,27 @@ describe("Interpreter", () => {
 
           assert.isTrue(Interpreter.isStrictlyEqual(left, right));
         });
+
+        it("lone surrogate and U+FFFD", () => {
+          const left = Type.bitstring("a\uD800");
+          const right = Type.bitstring("a\uFFFD");
+
+          assert.isTrue(Interpreter.isStrictlyEqual(left, right));
+        });
+
+        it("U+FFFD and lone surrogate", () => {
+          const left = Type.bitstring("a\uFFFD");
+          const right = Type.bitstring("a\uD800");
+
+          assert.isTrue(Interpreter.isStrictlyEqual(left, right));
+        });
+
+        it("different lone surrogates", () => {
+          const left = Type.bitstring("a\uD800");
+          const right = Type.bitstring("a\uDC00");
+
+          assert.isTrue(Interpreter.isStrictlyEqual(left, right));
+        });
       });
 
       describe("not equal - different length", () => {
@@ -9859,6 +9880,10 @@ describe("Interpreter", () => {
           const right = Type.bitstring("ab");
 
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+
+          // Still the same as fresh terms, so neither holds bytes
+          assert.deepStrictEqual(left, Type.bitstring("abc"));
+          assert.deepStrictEqual(right, Type.bitstring("ab"));
         });
 
         it("both have bytes field", () => {
@@ -9908,6 +9933,10 @@ describe("Interpreter", () => {
           const right = Type.bitstring("xyz");
 
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+
+          // Still the same as fresh terms, so neither holds bytes
+          assert.deepStrictEqual(left, Type.bitstring("abc"));
+          assert.deepStrictEqual(right, Type.bitstring("xyz"));
         });
 
         it("both have bytes field", () => {
@@ -9946,6 +9975,13 @@ describe("Interpreter", () => {
           Bitstring.toText(left);
 
           const right = Type.bitstring("a");
+
+          assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+        });
+
+        it("lone surrogate in one of the texts", () => {
+          const left = Type.bitstring("a\uD800");
+          const right = Type.bitstring("b\uFFFD");
 
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
         });

@@ -76,7 +76,7 @@ const Erlang_Re = {
     if (parsedOptions.unicodeOption) {
       engineOpts.unicode = true;
 
-      let patternBytes = null;
+      // Stays null for a binary pattern
       let patternText = null;
 
       if (Type.isBitstring(pattern)) {
@@ -86,8 +86,6 @@ const Erlang_Re = {
             options,
           ]);
         }
-
-        patternBytes = Bitstring.toBytes(pattern);
       } else {
         patternText = ERTS.regex.charDataToText(pattern);
 
@@ -109,8 +107,8 @@ const Erlang_Re = {
         return buildErrorTuple("using UTF is disabled by the application", 0);
       }
 
-      if (patternBytes !== null) {
-        result = ERTS.regex.compileBytes(patternBytes, engineOpts);
+      if (patternText === null) {
+        result = ERTS.regex.compileBinary(pattern, engineOpts);
       } else {
         result = ERTS.regex.compileText(patternText, engineOpts);
       }
@@ -132,7 +130,7 @@ const Erlang_Re = {
         throw error;
       }
 
-      result = ERTS.regex.compileBytes(Bitstring.toBytes(binary), engineOpts);
+      result = ERTS.regex.compileBinary(binary, engineOpts);
     }
 
     if (result.error) {
@@ -412,10 +410,7 @@ const Erlang_Re = {
 
               // An invalid UTF-8 name can't match any group name, which makes
               // it an unset capture rather than an error
-              const decoded = ERTS.regex.decodeUtf8(Bitstring.toBytes(element));
-
-              // eslint-disable-next-line hologram/no-term-field-access -- not a term
-              return {name: decoded.error ? null : decoded.text};
+              return {name: Bitstring.wellFormedText(element)};
             }
 
             if (Type.isList(element)) {
@@ -678,9 +673,14 @@ const Erlang_Re = {
               );
             }
 
+            if (capture.start === 0 && capture.end === subjectText.length) {
+              return Bitstring.replaceLoneSurrogates(subjectBinary);
+            }
+
             // In byte mode a capture of a binary subject shares its bytes,
             // like a sub-binary. The binary built from an iolist subject
-            // lives only for this run, so its captures get their own copy.
+            // usually lives only for this run, so its captures get their own
+            // copy.
             const bytes = Type.isBinary(subject)
               ? Bitstring.toBytes(subjectBinary).subarray(
                   capture.start,
@@ -799,10 +799,10 @@ const Erlang_Re = {
     };
 
     // Converts the subject char data to text, a binary subject through the
-    // engine's kept subject texts.
+    // engine's kept texts.
     const subjectCharDataToText = () =>
       Type.isBinary(subject)
-        ? ERTS.regex.subjectTextFromBinary(subject, true)
+        ? ERTS.regex.textFromBinary(subject, true)
         : ERTS.regex.charDataToText(subject);
 
     // The offset map of the subject's unicode mode text, made on first use
@@ -859,10 +859,7 @@ const Erlang_Re = {
       }
 
       if (patternBinary !== null) {
-        const result = ERTS.regex.compileBytes(
-          Bitstring.toBytes(patternBinary),
-          acc.engineOpts,
-        );
+        const result = ERTS.regex.compileBinary(patternBinary, acc.engineOpts);
 
         if (result.error) {
           if (
@@ -970,14 +967,8 @@ const Erlang_Re = {
         subjectText = subjectCharDataToText();
 
         if (subjectText === null) raiseCharDataError(subject);
-      } else if (Type.isBinary(subject)) {
-        subjectText = ERTS.regex.subjectTextFromBinary(subject, false);
       } else {
-        // Only a binary subject keeps its text, as an iolist subject usually
-        // builds a new binary each run
-        subjectText = ERTS.regex.textFromLatin1Bytes(
-          Bitstring.toBytes(subjectBinary),
-        );
+        subjectText = ERTS.regex.textFromBinary(subjectBinary, false);
       }
     }
 

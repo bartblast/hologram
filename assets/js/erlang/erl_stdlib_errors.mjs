@@ -909,7 +909,7 @@ const Erlang_Erl_Stdlib_Errors = {
 
     const binary = Erlang["iolist_to_binary/1"](pattern);
 
-    const result = ERTS.regex.compileBytes(Bitstring.toBytes(binary), {});
+    const result = ERTS.regex.compileBinary(binary, {});
 
     return result.error ? {badRegexp: result.error} : "";
   },
