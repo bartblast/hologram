@@ -69,7 +69,7 @@ const Erlang_Erl_Stdlib_Errors = {
   // atom from the frame's error_info map (:none when absent) - only the
   // replace/4 clause consults it. The matches clauses delegate to the match
   // clauses, like OTP's do. Clauses for functions with no client port
-  // (bin_to_list, decode_hex, encode_hex, encode_unsigned, join, list_to_bin,
+  // (bin_to_list, decode_hex, encode_hex, join, list_to_bin,
   // longest_common_prefix, longest_common_suffix, unhex) are omitted, and so is
   // the part/3 clause - like any unknown function, they fall through to the
   // function clause error, which on the server only unknown functions reach.
@@ -167,6 +167,16 @@ const Erlang_Erl_Stdlib_Errors = {
 
         if (args?.length === 2) {
           return [mustBeBinary(args[0]), mustBeEndianness(args[1])];
+        }
+        break;
+
+      case "encode_unsigned":
+        if (args?.length === 1) {
+          return [mustBeNonNegInteger(args[0])];
+        }
+
+        if (args?.length === 2) {
+          return [mustBeNonNegInteger(args[0]), mustBeEndianness(args[1])];
         }
         break;
 

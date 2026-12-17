@@ -479,6 +479,46 @@ const Erlang_Binary = {
   // End decode_unsigned/2
   // Deps: []
 
+  // Start encode_unsigned/1
+  "encode_unsigned/1": (value) => {
+    if (!Type.isInteger(value) || Type.integerToBigInt(value) < 0n) {
+      Interpreter.raiseBifError("badarg", "binary", "encode_unsigned", [value]);
+    }
+
+    return Erlang_Binary["encode_unsigned/2"](value, Type.atom("big"));
+  },
+  // End encode_unsigned/1
+  // Deps: [:binary.encode_unsigned/2]
+
+  // Start encode_unsigned/2
+  "encode_unsigned/2": (value, endianness) => {
+    const endiannessText = Type.isAtom(endianness)
+      ? Type.atomToString(endianness)
+      : null;
+
+    if (
+      !Type.isInteger(value) ||
+      Type.integerToBigInt(value) < 0n ||
+      (endiannessText !== "big" && endiannessText !== "little")
+    ) {
+      Interpreter.raiseBifError("badarg", "binary", "encode_unsigned", [
+        value,
+        endianness,
+      ]);
+    }
+
+    // Going through hex digits is linear, shifting the integer byte by byte is quadratic.
+    const digits = Type.integerToBigInt(value).toString(16);
+    const hex = digits.length % 2 === 0 ? digits : `0${digits}`;
+    const bigEndian = Bitstring.fromHex(hex);
+
+    return endiannessText === "big"
+      ? bigEndian
+      : Bitstring.fromBytes(Bitstring.toBytes(bigEndian).slice().reverse());
+  },
+  // End encode_unsigned/2
+  // Deps: []
+
   // Start first/1
   "first/1": (subject) => {
     if (!Type.isBinary(subject) || Bitstring.isEmpty(subject)) {

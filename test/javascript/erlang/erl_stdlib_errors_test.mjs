@@ -337,6 +337,67 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("binary encode_unsigned/1: not an integer", () => {
+      const stacktrace = binaryStacktrace(
+        "encode_unsigned",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an integer")]]),
+      );
+    });
+
+    it("binary encode_unsigned/1: negative integer", () => {
+      const stacktrace = binaryStacktrace(
+        "encode_unsigned",
+        Type.list([Type.integer(-1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("out of range")]]),
+      );
+    });
+
+    it("binary encode_unsigned/2: bad endianness", () => {
+      const stacktrace = binaryStacktrace(
+        "encode_unsigned",
+        Type.list([Type.integer(1), Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("must be 'big' or 'little'")],
+        ]),
+      );
+    });
+
+    it("binary encode_unsigned/2: bad value and endianness", () => {
+      const stacktrace = binaryStacktrace(
+        "encode_unsigned",
+        Type.list([Type.atom("x"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an integer")],
+          [Type.integer(2), Type.bitstring("must be 'big' or 'little'")],
+        ]),
+      );
+    });
+
     it("binary first: empty binary", () => {
       const stacktrace = binaryStacktrace(
         "first",

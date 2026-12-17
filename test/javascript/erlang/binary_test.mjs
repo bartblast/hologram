@@ -1010,6 +1010,326 @@ describe("Erlang_Binary", () => {
     });
   });
 
+  describe("encode_unsigned/1", () => {
+    const testedFun = Erlang_Binary["encode_unsigned/1"];
+
+    it("zero", () => {
+      const result = testedFun(Type.integer(0));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([0]));
+    });
+
+    it("one", () => {
+      const result = testedFun(Type.integer(1));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1]));
+    });
+
+    it("largest single byte", () => {
+      const result = testedFun(Type.integer(255));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([255]));
+    });
+
+    it("smallest two bytes", () => {
+      const result = testedFun(Type.integer(256));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 0]));
+    });
+
+    it("trailing zero bytes", () => {
+      const result = testedFun(Type.integer(65536));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 0, 0]));
+    });
+
+    it("2^53 - 1", () => {
+      const result = testedFun(Type.integer(9007199254740991));
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([31, 255, 255, 255, 255, 255, 255]),
+      );
+    });
+
+    it("2^53", () => {
+      const result = testedFun(Type.integer(9007199254740992n));
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([32, 0, 0, 0, 0, 0, 0]),
+      );
+    });
+
+    it("2^70 + 5", () => {
+      const result = testedFun(Type.integer(1180591620717411303429n));
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([64, 0, 0, 0, 0, 0, 0, 0, 5]),
+      );
+    });
+
+    it("raises ArgumentError if the argument is negative", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(-1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is a negative big integer", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(-1180591620717411303429n)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is a float", () => {
+      assertBoxedError(
+        () => testedFun(Type.float(1.0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is an atom", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        testedFun(atomAbc);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("encode_unsigned", Type.list([atomAbc])),
+      ]);
+    });
+  });
+
+  describe("encode_unsigned/2", () => {
+    const testedFun = Erlang_Binary["encode_unsigned/2"];
+
+    it("zero, big", () => {
+      const result = testedFun(Type.integer(0), Type.atom("big"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([0]));
+    });
+
+    it("zero, little", () => {
+      const result = testedFun(Type.integer(0), Type.atom("little"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([0]));
+    });
+
+    it("one, big", () => {
+      const result = testedFun(Type.integer(1), Type.atom("big"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1]));
+    });
+
+    it("one, little", () => {
+      const result = testedFun(Type.integer(1), Type.atom("little"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1]));
+    });
+
+    it("largest single byte, big", () => {
+      const result = testedFun(Type.integer(255), Type.atom("big"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([255]));
+    });
+
+    it("largest single byte, little", () => {
+      const result = testedFun(Type.integer(255), Type.atom("little"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([255]));
+    });
+
+    it("smallest two bytes, big", () => {
+      const result = testedFun(Type.integer(256), Type.atom("big"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 0]));
+    });
+
+    it("smallest two bytes, little", () => {
+      const result = testedFun(Type.integer(256), Type.atom("little"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([0, 1]));
+    });
+
+    it("trailing zero bytes, big", () => {
+      const result = testedFun(Type.integer(65536), Type.atom("big"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 0, 0]));
+    });
+
+    it("trailing zero bytes, little", () => {
+      const result = testedFun(Type.integer(65536), Type.atom("little"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([0, 0, 1]));
+    });
+
+    it("2^53 - 1, big", () => {
+      const result = testedFun(
+        Type.integer(9007199254740991),
+        Type.atom("big"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([31, 255, 255, 255, 255, 255, 255]),
+      );
+    });
+
+    it("2^53 - 1, little", () => {
+      const result = testedFun(
+        Type.integer(9007199254740991),
+        Type.atom("little"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([255, 255, 255, 255, 255, 255, 31]),
+      );
+    });
+
+    it("2^53, big", () => {
+      const result = testedFun(
+        Type.integer(9007199254740992n),
+        Type.atom("big"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([32, 0, 0, 0, 0, 0, 0]),
+      );
+    });
+
+    it("2^53, little", () => {
+      const result = testedFun(
+        Type.integer(9007199254740992n),
+        Type.atom("little"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([0, 0, 0, 0, 0, 0, 32]),
+      );
+    });
+
+    it("2^70 + 5, big", () => {
+      const result = testedFun(
+        Type.integer(1180591620717411303429n),
+        Type.atom("big"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([64, 0, 0, 0, 0, 0, 0, 0, 5]),
+      );
+    });
+
+    it("2^70 + 5, little", () => {
+      const result = testedFun(
+        Type.integer(1180591620717411303429n),
+        Type.atom("little"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([5, 0, 0, 0, 0, 0, 0, 0, 64]),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is negative", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(-1), Type.atom("big")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is a negative big integer", () => {
+      assertBoxedError(
+        () =>
+          testedFun(Type.integer(-1180591620717411303429n), Type.atom("big")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is a float", () => {
+      assertBoxedError(
+        () => testedFun(Type.float(1.0), Type.atom("big")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is an atom", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc, Type.atom("big")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the endianness is an unknown atom", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(1), atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "must be 'big' or 'little'"),
+      );
+    });
+
+    it("raises ArgumentError if the endianness is not an atom", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(1), Bitstring.fromText("big")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "must be 'big' or 'little'"),
+      );
+    });
+
+    it("raises ArgumentError if both arguments are invalid", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(-1), atomAbc),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "out of range"],
+          [2, "must be 'big' or 'little'"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        testedFun(atomAbc, Type.atom("big"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "encode_unsigned",
+          Type.list([atomAbc, Type.atom("big")]),
+        ),
+      ]);
+    });
+  });
+
   describe("first/1", () => {
     const first = Erlang_Binary["first/1"];
 

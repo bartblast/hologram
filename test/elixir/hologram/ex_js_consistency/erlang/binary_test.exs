@@ -582,6 +582,210 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
     end
   end
 
+  describe "encode_unsigned/1" do
+    test "zero" do
+      assert :binary.encode_unsigned(0) == <<0>>
+    end
+
+    test "one" do
+      assert :binary.encode_unsigned(1) == <<1>>
+    end
+
+    test "largest single byte" do
+      assert :binary.encode_unsigned(255) == <<255>>
+    end
+
+    test "smallest two bytes" do
+      assert :binary.encode_unsigned(256) == <<1, 0>>
+    end
+
+    test "trailing zero bytes" do
+      assert :binary.encode_unsigned(65_536) == <<1, 0, 0>>
+    end
+
+    test "2^53 - 1" do
+      assert :binary.encode_unsigned(9_007_199_254_740_991) ==
+               <<31, 255, 255, 255, 255, 255, 255>>
+    end
+
+    test "2^53" do
+      assert :binary.encode_unsigned(9_007_199_254_740_992) == <<32, 0, 0, 0, 0, 0, 0>>
+    end
+
+    test "2^70 + 5" do
+      assert :binary.encode_unsigned(1_180_591_620_717_411_303_429) ==
+               <<64, 0, 0, 0, 0, 0, 0, 0, 5>>
+    end
+
+    test "raises ArgumentError if the argument is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:binary, :encode_unsigned, [-1]}
+    end
+
+    test "raises ArgumentError if the argument is a negative big integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:binary, :encode_unsigned, [-1_180_591_620_717_411_303_429]}
+    end
+
+    test "raises ArgumentError if the argument is a float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:binary, :encode_unsigned, [1.0]}
+    end
+
+    test "raises ArgumentError if the argument is an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:binary, :encode_unsigned, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      value = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :binary.encode_unsigned(value)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:binary, :encode_unsigned, [:abc], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
+  describe "encode_unsigned/2" do
+    test "zero, big" do
+      assert :binary.encode_unsigned(0, :big) == <<0>>
+    end
+
+    test "zero, little" do
+      assert :binary.encode_unsigned(0, :little) == <<0>>
+    end
+
+    test "one, big" do
+      assert :binary.encode_unsigned(1, :big) == <<1>>
+    end
+
+    test "one, little" do
+      assert :binary.encode_unsigned(1, :little) == <<1>>
+    end
+
+    test "largest single byte, big" do
+      assert :binary.encode_unsigned(255, :big) == <<255>>
+    end
+
+    test "largest single byte, little" do
+      assert :binary.encode_unsigned(255, :little) == <<255>>
+    end
+
+    test "smallest two bytes, big" do
+      assert :binary.encode_unsigned(256, :big) == <<1, 0>>
+    end
+
+    test "smallest two bytes, little" do
+      assert :binary.encode_unsigned(256, :little) == <<0, 1>>
+    end
+
+    test "trailing zero bytes, big" do
+      assert :binary.encode_unsigned(65_536, :big) == <<1, 0, 0>>
+    end
+
+    test "trailing zero bytes, little" do
+      assert :binary.encode_unsigned(65_536, :little) == <<0, 0, 1>>
+    end
+
+    test "2^53 - 1, big" do
+      assert :binary.encode_unsigned(9_007_199_254_740_991, :big) ==
+               <<31, 255, 255, 255, 255, 255, 255>>
+    end
+
+    test "2^53 - 1, little" do
+      assert :binary.encode_unsigned(9_007_199_254_740_991, :little) ==
+               <<255, 255, 255, 255, 255, 255, 31>>
+    end
+
+    test "2^53, big" do
+      assert :binary.encode_unsigned(9_007_199_254_740_992, :big) == <<32, 0, 0, 0, 0, 0, 0>>
+    end
+
+    test "2^53, little" do
+      assert :binary.encode_unsigned(9_007_199_254_740_992, :little) == <<0, 0, 0, 0, 0, 0, 32>>
+    end
+
+    test "2^70 + 5, big" do
+      assert :binary.encode_unsigned(1_180_591_620_717_411_303_429, :big) ==
+               <<64, 0, 0, 0, 0, 0, 0, 0, 5>>
+    end
+
+    test "2^70 + 5, little" do
+      assert :binary.encode_unsigned(1_180_591_620_717_411_303_429, :little) ==
+               <<5, 0, 0, 0, 0, 0, 0, 0, 64>>
+    end
+
+    test "raises ArgumentError if the first argument is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:binary, :encode_unsigned, [-1, :big]}
+    end
+
+    test "raises ArgumentError if the first argument is a negative big integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:binary, :encode_unsigned, [-1_180_591_620_717_411_303_429, :big]}
+    end
+
+    test "raises ArgumentError if the first argument is a float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:binary, :encode_unsigned, [1.0, :big]}
+    end
+
+    test "raises ArgumentError if the first argument is an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:binary, :encode_unsigned, [:abc, :big]}
+    end
+
+    test "raises ArgumentError if the endianness is an unknown atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "must be 'big' or 'little'"),
+                   {:binary, :encode_unsigned, [1, :abc]}
+    end
+
+    test "raises ArgumentError if the endianness is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "must be 'big' or 'little'"),
+                   {:binary, :encode_unsigned, [1, "big"]}
+    end
+
+    test "raises ArgumentError if both arguments are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "out of range"},
+                     {2, "must be 'big' or 'little'"}
+                   ]),
+                   {:binary, :encode_unsigned, [-1, :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      value = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :binary.encode_unsigned(value, :big)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:binary, :encode_unsigned, [:abc, :big],
+                [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
   describe "first/1" do
     test "returns first byte of a single-byte binary" do
       assert :binary.first(<<42>>) == 42

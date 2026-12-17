@@ -115,6 +115,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "binary encode_unsigned/1: not an integer" do
+      stacktrace = [{:binary, :encode_unsigned, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not an integer"}
+    end
+
+    test "binary encode_unsigned/1: negative integer" do
+      stacktrace = [{:binary, :encode_unsigned, [-1], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "out of range"}
+    end
+
+    test "binary encode_unsigned/2: bad endianness" do
+      stacktrace = [{:binary, :encode_unsigned, [1, :x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "must be 'big' or 'little'"
+             }
+    end
+
+    test "binary encode_unsigned/2: bad value and endianness" do
+      stacktrace = [{:binary, :encode_unsigned, [:x, 1], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an integer",
+               2 => "must be 'big' or 'little'"
+             }
+    end
+
     test "binary first: empty binary" do
       stacktrace = [{:binary, :first, [""], @error_info}]
 
