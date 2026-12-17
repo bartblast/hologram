@@ -38,13 +38,18 @@ defmodule Hologram.Compiler.Bytecode do
        neither compiled code nor the runtime functions it calls may mutate a term they get.
        The one exception is `set_tuple_element`, which changes the fresh tuple
        `erlang:setelement/3` just returned, as the BEAM does. A match context isn't a term:
-       compiled code moves its position in place, as the BEAM does.
+       compiled code moves its position in place, as the BEAM does,
+    7. record with `Context.put_call/2` each function the statements reach by its JS name or
+       through a module proxy, each fun call and each native record definition they name by its
+       module, since `list_calls/2` returns only what is recorded (`Context.constant/2` records
+       what a constant holds).
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
 
   @families [
@@ -63,8 +68,8 @@ defmodule Hologram.Compiler.Bytecode do
   Returns the JS of the given module, encoding its instructions with the given families.
 
   Functions the BEAM implements in C (BIFs, whose BEAM code is a stub) are skipped: they stay
-  hand-written. Raises `Hologram.CompileError` for an instruction no family claims, and
-  `ArgumentError` when two families claim one key.
+  hand-written. Raises `Hologram.Compiler.Bytecode.UnsupportedError` for an instruction or a
+  literal it can't compile yet, and `ArgumentError` when two families claim one key.
   """
   @spec compile(BeamFile.t(), [module]) :: String.t()
   def compile(%BeamFile{} = beam_file, families \\ @families) do
@@ -72,8 +77,8 @@ defmodule Hologram.Compiler.Bytecode do
     module_context = Context.new(beam_file)
 
     {functions_js, context} =
-      beam_file.functions
-      |> Enum.filter(&Map.has_key?(module_context.functions, {&1.name, &1.arity}))
+      beam_file
+      |> compiled_functions(module_context)
       |> Enum.map_reduce(module_context, &compile_function(&1, &2, beam_file.exports, table))
 
     IO.iodata_to_binary([
@@ -83,6 +88,28 @@ defmodule Hologram.Compiler.Bytecode do
       functions_js,
       "})();\n"
     ])
+  end
+
+  @doc """
+  Returns what each function of the given module calls (see `t:Context.call/0`), or `:unsupported`
+  for a function holding an instruction or a literal that can't be compiled yet.
+
+  Functions the BEAM implements in C are left out, as in `compile/2`. Any error other
+  than `Hologram.Compiler.Bytecode.UnsupportedError` is a bug in the compiler and is raised.
+  """
+  @spec list_calls(BeamFile.t(), [module]) :: %{
+          {atom, arity} => MapSet.t(Context.call()) | :unsupported
+        }
+  def list_calls(%BeamFile{} = beam_file, families \\ @families) do
+    table = build_table(families)
+    module_context = Context.new(beam_file)
+
+    {calls, _context} =
+      beam_file
+      |> compiled_functions(module_context)
+      |> Enum.map_reduce(module_context, &function_calls(&1, &2, beam_file.exports, table))
+
+    Map.new(calls)
   end
 
   defp build_table(families) do
@@ -99,6 +126,20 @@ defmodule Hologram.Compiler.Bytecode do
       _no_family ->
         Map.put(table, key, family)
     end
+  end
+
+  defp compiled_functions(beam_file, module_context) do
+    Enum.filter(
+      beam_file.functions,
+      &Map.has_key?(module_context.functions, {&1.name, &1.arity})
+    )
+  end
+
+  defp function_calls(function, module_context, exports, table) do
+    {_js, context} = compile_function(function, module_context, exports, table)
+    {{{function.name, function.arity}, context.calls}, context}
+  rescue
+    UnsupportedError -> {{{function.name, function.arity}, :unsupported}, module_context}
   end
 
   defp compile_function(function, module_context, exports, table) do
@@ -172,7 +213,7 @@ defmodule Hologram.Compiler.Bytecode do
 
     case Enum.find_value(keys, &Map.get(table, &1)) do
       nil ->
-        raise Hologram.CompileError,
+        raise UnsupportedError,
           message:
             "the bytecode compiler can't compile the #{key_name(hd(keys))} instruction yet, " <>
               "in #{Exception.format_mfa(context.module, context.function, context.arity)}"

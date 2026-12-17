@@ -1,9 +1,14 @@
 defmodule Hologram.Compiler.BytecodeTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Compiler.Bytecode
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
+
+  require Hologram.NativeRecord
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.UnsupportedError
+  alias Hologram.NativeRecord
 
   # Test-only families: a few made-up instructions that emit simple JS.
   defmodule Basic do
@@ -233,7 +238,7 @@ defmodule Hologram.Compiler.BytecodeTest do
       {:ok, :m, binary} = :compile.forms(forms, [:binary])
       beam_file = BeamFile.read(binary)
 
-      assert_raise Hologram.CompileError,
+      assert_raise UnsupportedError,
                    "the bytecode compiler can't compile the move instruction yet, in :m.f/0",
                    fn -> compile(beam_file, []) end
     end
@@ -241,7 +246,7 @@ defmodule Hologram.Compiler.BytecodeTest do
     test "names a test by its name" do
       beam_file = %{@beam_file | functions: [function([{:test, :is_nil, {:f, 11}, [{:x, 0}]}])]}
 
-      assert_raise Hologram.CompileError,
+      assert_raise UnsupportedError,
                    "the bytecode compiler can't compile the test is_nil instruction yet, in :m.g/0",
                    fn -> compile(beam_file, []) end
     end
@@ -253,6 +258,271 @@ defmodule Hologram.Compiler.BytecodeTest do
 
     assert compile(beam_file, [AnyTest, Basic]) =~
              "if (!(x0 < x1)) return Interpreter.raiseFunctionClause(\"m\", \"g\", [], null, null);\n// any test\n"
+  end
+
+  describe "list_calls/2" do
+    test "local call" do
+      assert calls("""
+             -export([f/1]).
+             f(X) -> Y = g(X), [Y | g(Y)].
+             g([X | T]) -> [X | g(T)];
+             g(X) -> X.
+             """) == %{{:f, 1} => [{:local, {:g, 1}}], {:g, 1} => [{:local, {:g, 1}}]}
+    end
+
+    test "local tail call" do
+      assert calls("""
+             -export([f/1]).
+             f(X) -> g([X]).
+             g([X | T]) -> {X, T}.
+             """)[{:f, 1}] == [{:local, {:g, 1}}]
+    end
+
+    test "self tail call, which is compiled to a jump" do
+      assert calls("""
+             -export([f/1]).
+             f([_ | T]) -> f(T);
+             f([]) -> ok.
+             """) == %{{:f, 1} => []}
+    end
+
+    test "external call of the module itself and of a module named local" do
+      assert calls("""
+             -export([f/0, g/0]).
+             f() -> calls_test:g().
+             g() -> local:g().
+             """) == %{{:f, 0} => [{:calls_test, :g, 0}], {:g, 0} => [{:local, :g, 0}]}
+    end
+
+    test "external call" do
+      assert calls("""
+             -export([f/1, g/1]).
+             f(X) -> [lists:reverse(X)].
+             g(X) -> 'Elixir.Enum':reverse(X).
+             """) == %{{:f, 1} => [{:lists, :reverse, 1}], {:g, 1} => [{Enum, :reverse, 1}]}
+    end
+
+    test "local function the BEAM implements in C" do
+      functions = [
+        %{@g | name: :abs, arity: 1, body: [:return]},
+        function([{:call_only, 1, {:erlang, :abs, 1}}]),
+        %{@g | name: :h, body: [{:make_fun3, {:erlang, :abs, 1}, 0, 0, {:x, 0}, {:list, []}}]}
+      ]
+
+      beam_file = %BeamFile{module: :erlang, exports: MapSet.new(), functions: functions}
+      calls = MapSet.new([{:erlang, :abs, 1}])
+
+      assert list_calls(beam_file) == %{{:g, 0} => calls, {:h, 0} => calls}
+    end
+
+    test "BIF in a body and in a guard" do
+      assert calls("""
+             -export([f/1, g/2, h/0]).
+             f(X) -> element(1, X).
+             g(M, K) when is_map_key(K, M) -> yes;
+             g(_, _) -> no.
+             h() -> self().
+             """) == %{
+               {:f, 1} => [{:erlang, :element, 2}],
+               {:g, 2} => [{:erlang, :is_map_key, 2}],
+               {:h, 0} => [{:erlang, :self, 0}]
+             }
+    end
+
+    test "gc_bif in a body and in a guard" do
+      assert calls("""
+             -export([f/1, g/1, h/1]).
+             f(X) -> X + 1.
+             g(X) when length(X) > 2 -> yes;
+             g(_) -> no.
+             h(X) -> byte_size(X).
+             """) == %{
+               {:f, 1} => [{:erlang, :+, 2}],
+               {:g, 1} => [{:erlang, :length, 1}],
+               {:h, 1} => [{:erlang, :byte_size, 1}]
+             }
+    end
+
+    test "apply with a module or function known at run time only" do
+      apply_calls = [:callback, {:erlang, :apply, 3}]
+
+      assert calls("""
+             -export([f/2, g/2]).
+             f(M, X) -> [M:run(X)].
+             g(F, X) -> lists:F(X).
+             """) == %{{:f, 2} => apply_calls, {:g, 2} => apply_calls}
+    end
+
+    test "apply with an args list of unknown length" do
+      apply_calls = [:callback, {:erlang, :apply, 3}]
+
+      assert calls("""
+             -export([f/3, g/3, h/2]).
+             f(M, F, Args) -> [apply(M, F, Args)].
+             g(M, F, Args) -> apply(M, F, Args).
+             h(F, Args) -> apply(F, Args).
+             """) == %{
+               {:f, 3} => apply_calls,
+               {:g, 3} => apply_calls,
+               {:h, 2} => [{:erlang, :apply, 2}]
+             }
+    end
+
+    test "fun call" do
+      assert calls("""
+             -export([f/1, g/1]).
+             f(F) -> [F(1)].
+             g(F) -> F(1).
+             """) == %{{:f, 1} => [:callback], {:g, 1} => [:callback]}
+    end
+
+    test "lambda, recorded with its env values in the arity" do
+      assert calls("""
+             -export([f/1]).
+             f(X) -> fun(Y) -> {X, Y} end.
+             """) == %{{:f, 1} => [{:local, {:"-f/1-fun-0-", 2}}], {:"-f/1-fun-0-", 2} => []}
+    end
+
+    test "external fun constant shared by two functions" do
+      assert calls("""
+             -export([f/0, g/0]).
+             f() -> fun lists:reverse/1.
+             g() -> fun lists:reverse/1.
+             """) == %{{:f, 0} => [{:lists, :reverse, 1}], {:g, 0} => [{:lists, :reverse, 1}]}
+    end
+
+    test "external funs nested in a constant" do
+      assert calls("""
+             -export([f/0]).
+             f() ->
+               [{a, fun lists:reverse/1},
+                \#{fun lists:last/1 => [x | fun maps:keys/1]}].
+             """) == %{{:f, 0} => [{:lists, :last, 1}, {:lists, :reverse, 1}, {:maps, :keys, 1}]}
+    end
+
+    test "errors raised by the compiled code" do
+      error_calls = [{:erlang, :error, 1}]
+
+      assert calls("""
+             -export([badmatch/1, case_clause/1, if_clause/1, try_clause/1, badkey/1]).
+             badmatch(X) -> {ok, Y} = X, Y.
+             case_clause(X) -> case X of a -> b end.
+             if_clause(X) -> if X =:= a -> b end.
+             try_clause(X) -> try X of a -> b catch _:_ -> c end.
+             badkey(X) when is_map(X) -> X\#{a := 1}.
+             """) == %{
+               {:badmatch, 1} => error_calls,
+               {:case_clause, 1} => error_calls,
+               {:if_clause, 1} => error_calls,
+               {:try_clause, 1} => error_calls,
+               {:badkey, 1} => error_calls
+             }
+    end
+
+    test "badarith of float operations" do
+      assert calls("""
+             -export([f/2]).
+             f(X, Y) when is_float(X), is_float(Y) -> X * Y + 1.0.
+             """) == %{{:f, 2} => [{:erlang, :error, 1}]}
+    end
+
+    test "function without calls" do
+      assert calls("-export([f/1]).\nf(X) -> {X}.") == %{{:f, 1} => []}
+    end
+
+    test "function with an instruction no family claims" do
+      assert calls("""
+             -export([f/0, g/1]).
+             f() -> receive X -> X end.
+             g(X) -> lists:reverse(X).
+             """) == %{{:f, 0} => :unsupported, {:g, 1} => [{:lists, :reverse, 1}]}
+    end
+
+    test "function with an instruction shape its family can't compile" do
+      body = [{:bs_set_position, {:x, 0}, {:integer, 0}}]
+      beam_file = %{@beam_file | functions: [function(body)]}
+
+      assert list_calls(beam_file) == %{{:g, 0} => :unsupported}
+    end
+
+    test "function with a literal that can't be encoded" do
+      functions = [
+        %{
+          @f
+          | body: [{:move, {:atom, :ok}, {:x, 0}}, {:move, {:literal, self()}, {:x, 0}}, :return]
+        },
+        function([{:move, {:literal, [&:lists.last/1]}, {:x, 0}}, :return])
+      ]
+
+      assert list_calls(%{@beam_file | functions: functions}) == %{
+               {:f, 0} => :unsupported,
+               {:g, 0} => MapSet.new([{:lists, :last, 1}])
+             }
+    end
+
+    test "any other error is raised" do
+      beam_file = %{@beam_file | functions: [function([{:jump, {:f, 99}}])]}
+
+      assert_raise ArgumentError, "no label 99 in :m.g/0", fn -> list_calls(beam_file) end
+    end
+
+    if NativeRecord.supported?() do
+      test "records of another module" do
+        assert calls("""
+               -export([create/0, read/1, update/1, match/1]).
+               create() -> #other:point{x = self()}.
+               read(R) -> R#other:point.x.
+               update(R) -> R#other:point{x = 1}.
+               match(R) when is_record(R, other, point) -> yes;
+               match(_) -> no.
+               """) == %{
+                 {:create, 0} => [{:records, :other}, {:erlang, :self, 0}],
+                 {:read, 1} => [{:records, :other}],
+                 {:update, 1} => [{:records, :other}, {:erlang, :error, 1}],
+                 {:match, 1} => [{:records, :other}]
+               }
+      end
+
+      test "own records" do
+        assert calls("""
+               -export([create/1, match/1, read/1, read_any/1]).
+               -record #point{x}.
+               create(X) -> #point{x = X}.
+               read(R) -> R#point.x.
+               read_any(R) -> R#_.x.
+               match(#point{}) -> yes;
+               match(_) -> no.
+               """) == %{
+                 {:create, 1} => [{:records, :calls_test}],
+                 {:match, 1} => [{:records, :calls_test}],
+                 {:read, 1} => [],
+                 {:read_any, 1} => []
+               }
+      end
+
+      test "native records nested in a constant shared by two functions" do
+        inner = NativeRecord.from_parts(:inner, :pt, true, f: &:lists.last/1)
+        outer = NativeRecord.from_parts(:outer, :pt, true, r: [inner])
+        g = function([{:move, {:literal, {outer}}, {:x, 0}}])
+        beam_file = %{@beam_file | functions: [g, %{g | name: :h}]}
+        calls = MapSet.new([{:records, :outer}, {:records, :inner}, {:lists, :last, 1}])
+
+        assert list_calls(beam_file) == %{{:g, 0} => calls, {:h, 0} => calls}
+      end
+    end
+
+    # The calls of each function of the given module body, sorted, without module_info/0,1.
+    defp calls(source) do
+      ("-module(calls_test).\n" <> source)
+      |> compile_erlang()
+      |> BeamFile.read()
+      |> list_calls()
+      |> Map.drop([{:module_info, 0}, {:module_info, 1}])
+      |> Map.new(fn
+        {function, :unsupported} -> {function, :unsupported}
+        {function, calls} -> {function, Enum.sort(calls)}
+      end)
+    end
   end
 
   describe "native records" do

@@ -6,6 +6,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Instructions.Calls
   alias Hologram.Compiler.Bytecode.Instructions.Moves
+  alias Hologram.Compiler.Bytecode.UnsupportedError
 
   @families [Moves, Calls]
 
@@ -191,7 +192,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
     test "select_val on mixed values raises" do
       list = [{:atom, :a}, {:f, 3}, {:integer, 1}, {:f, 3}]
 
-      assert_raise Hologram.CompileError, ~r/can't compile \{:select_val, .* in :m\.f\/1/, fn ->
+      assert_raise UnsupportedError, ~r/can't compile \{:select_val, .* in :m\.f\/1/, fn ->
         compile([{:select_val, {:x, 0}, {:f, 1}, {:list, list}}])
       end
     end

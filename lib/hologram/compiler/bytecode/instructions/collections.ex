@@ -201,13 +201,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Collections do
   # error/1 always throws, so nothing follows the raise. It's called from the function itself, so
   # the error is attributed to it, as on the BEAM.
   defp missing_key(context, {:f, 0}, key) do
-    {badkey, new_context} = Context.constant(context, :badkey)
+    {badkey, badkey_context} = Context.constant(context, :badkey)
 
     {[
        "{\n",
        Context.location_js(context),
        ~s/Erlang["error\/1"](Type.tuple([#{badkey}, #{key}]));\n}/
-     ], new_context}
+     ], Context.put_call(badkey_context, {:erlang, :error, 1})}
   end
 
   defp missing_key(context, {:f, label}, _key), do: Context.jump(context, label)

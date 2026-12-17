@@ -40,10 +40,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Records do
   # is_native_record: a record with the given module and name passes, exported or not.
   def encode({:test, :is_record, {:f, label}, src, {:atom, module}, {:atom, name}}, context) do
     {src, src_context} = Context.operand(context, src)
-    {jump, new_context} = Context.jump(src_context, label)
+    {jump, jump_context} = Context.jump(src_context, label)
 
     {"if (!Interpreter.isNativeRecordOf(#{src}, #{string(module)}, #{string(name)})) #{jump}",
-     new_context}
+     Context.put_call(jump_context, {:records, module})}
   end
 
   # external: an exported record passes. auto_local: so does a record of the current module.
@@ -66,7 +66,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Records do
   def encode({:test, :get_record_field, {:f, label}, src, id, {:atom, field}, dst}, context) do
     {src, src_context} = Context.operand(context, src)
     {dst, dst_context} = Context.operand(src_context, dst)
-    {module, name} = record_id(id)
+    {{module, name}, id_context} = record_id(id, dst_context)
     args = "#{src}, #{module}, #{name}, #{string(field)}"
 
     case label do
@@ -74,10 +74,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Records do
         {[
            Context.location_js(context),
            "#{dst} = Interpreter.getNativeRecordField(#{args}, true);"
-         ], dst_context}
+         ], id_context}
 
       _label ->
-        {jump, new_context} = Context.jump(dst_context, label)
+        {jump, new_context} = Context.jump(id_context, label)
 
         {"{\nconst v = Interpreter.getNativeRecordField(#{args}, false);\n" <>
            "if (v === undefined) #{jump}\n#{dst} = v;\n}", new_context}
@@ -137,23 +137,27 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Records do
 
   # The module and name args of a field read: an external id checks both, a local one only the
   # name, the anonymous one neither.
-  defp record_id({:literal, {module, name}}), do: {string(module), string(name)}
-  defp record_id({:atom, :_}), do: {"null", "null"}
-  defp record_id({:atom, name}), do: {"null", string(name)}
+  defp record_id({:literal, {module, name}}, context),
+    do: {{string(module), string(name)}, Context.put_call(context, {:records, module})}
+
+  defp record_id({:atom, :_}, context), do: {{"null", "null"}, context}
+  defp record_id({:atom, name}, context), do: {{"null", string(name)}, context}
 
   # The call a put_record compiles to, up to its field names and values: a create without a source
   # (a local one in the current module, an external one checking the export), an update with one.
   defp put_record_call({:atom, name}, nil, context) do
     {"Interpreter.createNativeRecord(#{string(context.module)}, #{string(name)}, false, ",
-     context}
+     Context.put_call(context, {:records, context.module})}
   end
 
   defp put_record_call({:literal, {module, name}}, nil, context) do
-    {"Interpreter.createNativeRecord(#{string(module)}, #{string(name)}, true, ", context}
+    {"Interpreter.createNativeRecord(#{string(module)}, #{string(name)}, true, ",
+     Context.put_call(context, {:records, module})}
   end
 
-  defp put_record_call(_id, src, context) do
-    {src, new_context} = Context.operand(context, src)
+  defp put_record_call(id, src, context) do
+    {_names, id_context} = record_id(id, context)
+    {src, new_context} = Context.operand(id_context, src)
     {"Interpreter.updateNativeRecord(#{src}, ", new_context}
   end
 

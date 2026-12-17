@@ -122,8 +122,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Exceptions do
   # error/1 always throws, so nothing follows the raise. It's called from the function itself, so
   # the error is attributed to it, as on the BEAM, at the line of the last line instruction.
   def encode(:if_end, context) do
-    {reason, new_context} = Context.constant(context, :if_clause)
-    {[Context.location_js(context), ~s/Erlang["error\/1"](#{reason});/], new_context}
+    {reason, reason_context} = Context.constant(context, :if_clause)
+
+    {[Context.location_js(context), ~s/Erlang["error\/1"](#{reason});/],
+     Context.put_call(reason_context, {:erlang, :error, 1})}
   end
 
   # Raises x0:x1 with the raw stacktrace in x2. With a class other than error, exit or throw it
@@ -136,9 +138,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Exceptions do
 
   def encode({opcode, src}, context) when is_map_key(@raise_tags, opcode) do
     {tag, tag_context} = Context.constant(context, Map.fetch!(@raise_tags, opcode))
-    {src, new_context} = Context.operand(tag_context, src)
+    {src, src_context} = Context.operand(tag_context, src)
 
     {[Context.location_js(context), ~s/Erlang["error\/1"](Type.tuple([#{tag}, #{src}]));/],
-     new_context}
+     Context.put_call(src_context, {:erlang, :error, 1})}
   end
 end

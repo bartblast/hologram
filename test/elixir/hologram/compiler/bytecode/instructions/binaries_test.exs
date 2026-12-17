@@ -10,6 +10,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
   alias Hologram.Compiler.Bytecode.Instructions.Calls
   alias Hologram.Compiler.Bytecode.Instructions.Collections
   alias Hologram.Compiler.Bytecode.Instructions.Moves
+  alias Hologram.Compiler.Bytecode.UnsupportedError
 
   @families [Moves, Calls, Collections, Binaries]
 
@@ -249,18 +250,18 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
                  "if (c === null) {label = 3; continue body;} x0 = c;}\n"
     end
 
-    test "bs_start_match3 without a fail label raises CompileError" do
+    test "bs_start_match3 without a fail label raises UnsupportedError" do
       instruction = {:test, :bs_start_match3, {:f, 0}, 1, [x: 0], {:x, 1}}
 
-      assert_raise Hologram.CompileError,
+      assert_raise UnsupportedError,
                    "the bytecode compiler can't compile #{inspect(instruction)}, in :m.f/1",
                    fn -> compile([instruction]) end
     end
 
-    test "bs_start_match4 without a fail label raises CompileError" do
+    test "bs_start_match4 without a fail label raises UnsupportedError" do
       instruction = {:bs_start_match4, {:f, 0}, 1, {:x, 0}, {:x, 1}}
 
-      assert_raise Hologram.CompileError,
+      assert_raise UnsupportedError,
                    "the bytecode compiler can't compile #{inspect(instruction)}, in :m.f/1",
                    fn -> compile([instruction]) end
     end
@@ -278,8 +279,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
                "\ny0 = x0.offset;\nx1 = y1.offset;\nx0.offset = y0;\ny1.offset = x1;\n"
     end
 
-    test "bs_set_position with a literal position raises CompileError" do
-      assert_raise Hologram.CompileError,
+    test "bs_set_position with a literal position raises UnsupportedError" do
+      assert_raise UnsupportedError,
                    "the bytecode compiler can't compile " <>
                      "{:bs_set_position, {:x, 0}, {:integer, 0}}, in :m.f/1",
                    fn -> compile([{:bs_set_position, {:x, 0}, {:integer, 0}}]) end
@@ -370,18 +371,18 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
                  "if (!Bitstring.matchEquals(x1, 8, 1)) #{raise_js}\n"
     end
 
-    test "bs_match with =:= over 31 bits raises CompileError" do
+    test "bs_match with =:= over 31 bits raises UnsupportedError" do
       instruction = bs_match({:f, 3}, [{:ensure_at_least, 32, 1}, {:"=:=", nil, 32, 1}])
 
-      assert_raise Hologram.CompileError,
+      assert_raise UnsupportedError,
                    "the bytecode compiler can't compile #{inspect(instruction)}, in :m.f/2",
                    fn -> compile([instruction], 2) end
     end
 
-    test "bs_match without a fail label raises CompileError" do
+    test "bs_match without a fail label raises UnsupportedError" do
       instruction = bs_match({:f, 0}, [{:ensure_at_least, 8, 1}, {:skip, 8}])
 
-      assert_raise Hologram.CompileError,
+      assert_raise UnsupportedError,
                    "the bytecode compiler can't compile #{inspect(instruction)}, in :m.f/2",
                    fn -> compile([instruction], 2) end
     end
@@ -549,7 +550,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
                  "x1.offset = x1.bitCount;\n"
     end
 
-    test "variable-size gets and skips without a fail label raise CompileError" do
+    test "variable-size gets and skips without a fail label raise UnsupportedError" do
       flags = {:field_flags, []}
 
       for instruction <- [
@@ -560,7 +561,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
             {:test, :bs_skip_bits2, {:f, 0}, [{:x, 1}, {:x, 0}, 1, flags]},
             {:test, :bs_skip_bits2, {:f, 0}, [{:x, 1}, {:atom, :all}, 1, flags]}
           ] do
-        assert_raise Hologram.CompileError,
+        assert_raise UnsupportedError,
                      "the bytecode compiler can't compile #{inspect(instruction)}, in :m.f/2",
                      fn -> compile([instruction], 2) end
       end
@@ -586,10 +587,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
                  ~s/return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null);\n/
     end
 
-    test "bs_match_string without a fail label raises CompileError" do
+    test "bs_match_string without a fail label raises UnsupportedError" do
       instruction = {:test, :bs_match_string, {:f, 0}, [{:x, 1}, 16, {:string, "ab"}]}
 
-      assert_raise Hologram.CompileError,
+      assert_raise UnsupportedError,
                    "the bytecode compiler can't compile #{inspect(instruction)}, in :m.f/2",
                    fn -> compile([instruction], 2) end
     end
@@ -646,7 +647,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
                  "x1 = v;}\n"
     end
 
-    test "UTF gets and skips without a fail label raise CompileError" do
+    test "UTF gets and skips without a fail label raise UnsupportedError" do
       flags = {:field_flags, []}
 
       for {get, skip} <- [
@@ -658,7 +659,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
             {:test, get, {:f, 0}, [{:x, 1}, 2, flags, {:x, 2}]},
             {:test, skip, {:f, 0}, [{:x, 1}, 2, flags]}
           ] do
-        assert_raise Hologram.CompileError,
+        assert_raise UnsupportedError,
                      "the bytecode compiler can't compile #{inspect(instruction)}, in :m.f/2",
                      fn -> compile([instruction], 2) end
       end

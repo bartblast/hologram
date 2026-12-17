@@ -3,6 +3,7 @@ defmodule Hologram.Compiler.Bytecode.Constant do
 
   require Hologram.NativeRecord
 
+  alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
   alias Hologram.NativeRecord
 
@@ -12,8 +13,8 @@ defmodule Hologram.Compiler.Bytecode.Constant do
 
   Map pairs are sorted, so the output doesn't depend on the hash order of large maps. An external
   fun (`fun M:F/A`) becomes the capture of that function. A native record becomes a record built
-  from its definition, with its values in declaration order. Raises ArgumentError for a local fun,
-  pid, port or reference.
+  from its definition, with its values in declaration order. Raises
+  `Hologram.Compiler.Bytecode.UnsupportedError` for a local fun, pid, port or reference.
   """
   @spec encode(term) :: String.t()
   def encode(term)
@@ -94,7 +95,7 @@ defmodule Hologram.Compiler.Bytecode.Constant do
   def encode(term), do: raise_unencodable(term)
 
   defp raise_unencodable(term) do
-    raise ArgumentError, "can't encode #{inspect(term)} as a bytecode constant"
+    raise UnsupportedError, message: "can't encode #{inspect(term)} as a bytecode constant"
   end
 
   defp encode_all(terms), do: Enum.map_join(terms, ", ", &encode/1)
