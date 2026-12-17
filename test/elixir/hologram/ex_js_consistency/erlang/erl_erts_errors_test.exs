@@ -490,6 +490,41 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a list"}
     end
 
+    test "erlang localtime_to_universaltime/1: not a valid local time" do
+      stacktrace = [{:erlang, :localtime_to_universaltime, [:bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid local time"
+             }
+    end
+
+    test "erlang localtime_to_universaltime/2: not a valid local time" do
+      stacktrace = [{:erlang, :localtime_to_universaltime, [:bad, true], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid local time"
+             }
+    end
+
+    test "erlang localtime_to_universaltime/2: bad DST flag" do
+      stacktrace = [
+        {:erlang, :localtime_to_universaltime, [{{2026, 7, 15}, {12, 0, 0}}, :bad], @error_info}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not 'true', 'false', or 'undefined'"
+             }
+    end
+
+    test "erlang localtime_to_universaltime/2: not a valid local time and bad DST flag" do
+      stacktrace = [{:erlang, :localtime_to_universaltime, [:bad, :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid local time",
+               2 => "not 'true', 'false', or 'undefined'"
+             }
+    end
+
     test "erlang tuple_to_list: not a tuple" do
       stacktrace = [{:erlang, :tuple_to_list, [:a], @error_info}]
 
@@ -720,6 +755,63 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "out of range"}
     end
 
+    test "erlang md5: not an iodata term" do
+      stacktrace = [{:erlang, :md5, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an iodata term"}
+    end
+
+    test "erlang md5_final: context not a binary" do
+      stacktrace = [{:erlang, :md5_final, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "erlang md5_final: context with a wrong size" do
+      stacktrace = [{:erlang, :md5_final, ["abc"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid MD5 context"}
+    end
+
+    test "erlang md5_final: valid context" do
+      stacktrace = [{:erlang, :md5_final, [:erlang.md5_init()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang md5_update: context not a binary" do
+      stacktrace = [{:erlang, :md5_update, [:a, "data"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "erlang md5_update: context with a wrong size" do
+      stacktrace = [{:erlang, :md5_update, ["abc", "data"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid MD5 context"}
+    end
+
+    test "erlang md5_update: data not iodata" do
+      stacktrace = [{:erlang, :md5_update, [:erlang.md5_init(), :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not an iodata term"}
+    end
+
+    test "erlang md5_update: bad context and data" do
+      stacktrace = [{:erlang, :md5_update, ["abc", :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "invalid MD5 context",
+               2 => "not an iodata term"
+             }
+    end
+
+    test "erlang md5_update: valid args" do
+      stacktrace = [{:erlang, :md5_update, [:erlang.md5_init(), "data"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
     test "erlang monotonic_time: invalid time unit" do
       stacktrace = [{:erlang, :monotonic_time, [:bad], @error_info}]
 
@@ -730,6 +822,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       stacktrace = [{:erlang, :pid_to_list, [:a], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
+    end
+
+    test "erlang posixtime_to_universaltime: arity instead of args" do
+      stacktrace = [{:erlang, :posixtime_to_universaltime, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang posixtime_to_universaltime: not an integer" do
+      stacktrace = [{:erlang, :posixtime_to_universaltime, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an integer"}
     end
 
     test "erlang ref_to_list: not a reference" do
@@ -813,6 +917,50 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       stacktrace = [{:erlang, :unique_integer, [[:bad]], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid modifier"}
+    end
+
+    test "erlang universaltime_to_localtime: arity instead of args" do
+      stacktrace = [{:erlang, :universaltime_to_localtime, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang universaltime_to_localtime: not a valid universal time" do
+      stacktrace = [{:erlang, :universaltime_to_localtime, [:bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid universal time"
+             }
+    end
+
+    test "erlang universaltime_to_posixtime: arity instead of args" do
+      stacktrace = [{:erlang, :universaltime_to_posixtime, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang universaltime_to_posixtime: not a valid universal time" do
+      stacktrace = [{:erlang, :universaltime_to_posixtime, [:bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid universal time"
+             }
+    end
+
+    test "persistent_term get: missing key" do
+      stacktrace = [{:persistent_term, :get, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "no persistent term stored with this key"
+             }
+    end
+
+    test "persistent_term get: missing key with a system_limit reason" do
+      stacktrace = [{:persistent_term, :get, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:system_limit, stacktrace) == %{
+               1 => "no persistent term stored with this key"
+             }
     end
 
     test "raises FunctionClauseError when the stacktrace is empty" do

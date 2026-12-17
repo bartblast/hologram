@@ -62,6 +62,173 @@ const Erlang = {
   // End _is_valid_time_unit/1
   // Deps: []
 
+  // Runs the MD5 block transform (hash_part in OTP's erl_md5.c) over the blocks, a Uint8Array whose
+  // length is a multiple of 64, and updates the state in the given context, a 96-byte Uint8Array
+  // that nothing else may hold. The tables are built on each call, so pass all blocks at once.
+  // Start _md5_hash_blocks/2
+  "_md5_hash_blocks/2": (context, blocks) => {
+    const shifts = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+
+    // prettier-ignore
+    const constants = [
+      0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee,
+      0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+      0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be,
+      0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+      0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa,
+      0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+      0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
+      0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+      0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c,
+      0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+      0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05,
+      0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+      0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039,
+      0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+      0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1,
+      0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+    ];
+
+    const contextView = new DataView(
+      context.buffer,
+      context.byteOffset,
+      context.byteLength,
+    );
+
+    const blocksView = new DataView(
+      blocks.buffer,
+      blocks.byteOffset,
+      blocks.byteLength,
+    );
+
+    let stateA = contextView.getInt32(0, true);
+    let stateB = contextView.getInt32(4, true);
+    let stateC = contextView.getInt32(8, true);
+    let stateD = contextView.getInt32(12, true);
+
+    for (let offset = 0; offset < blocks.length; offset += 64) {
+      let a = stateA;
+      let b = stateB;
+      let c = stateC;
+      let d = stateD;
+
+      for (let i = 0; i < 64; i++) {
+        let mix;
+        let wordIndex;
+
+        if (i < 16) {
+          mix = d ^ (b & (c ^ d));
+          wordIndex = i;
+        } else if (i < 32) {
+          mix = c ^ (d & (b ^ c));
+          wordIndex = (5 * i + 1) & 15;
+        } else if (i < 48) {
+          mix = b ^ c ^ d;
+          wordIndex = (3 * i + 5) & 15;
+        } else {
+          mix = c ^ (b | ~d);
+          wordIndex = (7 * i) & 15;
+        }
+
+        const word = blocksView.getInt32(offset + 4 * wordIndex, true);
+        const sum = (a + mix + constants[i] + word) | 0;
+        const shift = shifts[4 * (i >> 4) + (i & 3)];
+        const rotated = (sum << shift) | (sum >>> (32 - shift));
+
+        a = d;
+        d = c;
+        c = b;
+        b = (b + rotated) | 0;
+      }
+
+      stateA = (stateA + a) | 0;
+      stateB = (stateB + b) | 0;
+      stateC = (stateC + c) | 0;
+      stateD = (stateD + d) | 0;
+    }
+
+    contextView.setInt32(0, stateA, true);
+    contextView.setInt32(4, stateB, true);
+    contextView.setInt32(8, stateC, true);
+    contextView.setInt32(12, stateD, true);
+  },
+  // End _md5_hash_blocks/2
+  // Deps: []
+
+  // Mirrors the ERTS time_to_parts/2 shape check plus the IN_RANGE bounds
+  // that univ_to_seconds, univ_to_local and local_to_univ apply. Returns
+  // [year, month, day, hour, minute, second] as BigInts, or null when the
+  // term is not a valid datetime with a year in minYear..2147483646.
+  // Start _parse_datetime/2
+  "_parse_datetime/2": (term, minYear) => {
+    if (!Type.isTuple(term) || Type.tupleSize(term) !== 2) {
+      return null;
+    }
+
+    const [date, time] = Type.tupleToArray(term);
+
+    if (
+      !Type.isTuple(date) ||
+      Type.tupleSize(date) !== 3 ||
+      !Type.isTuple(time) ||
+      Type.tupleSize(time) !== 3
+    ) {
+      return null;
+    }
+
+    const elems = [...Type.tupleToArray(date), ...Type.tupleToArray(time)];
+
+    if (!elems.every((elem) => Type.isInteger(elem))) {
+      return null;
+    }
+
+    const [year, month, day, hour, minute, second] = elems.map((elem) =>
+      Type.integerToBigInt(elem),
+    );
+
+    if (year < BigInt(minYear) || year > 2147483646n) {
+      return null;
+    }
+
+    if (month < 1n || month > 12n) {
+      return null;
+    }
+
+    const isLeap =
+      (year % 4n === 0n && year % 100n !== 0n) || year % 400n === 0n;
+
+    const daysInMonth = [
+      31n,
+      isLeap ? 29n : 28n,
+      31n,
+      30n,
+      31n,
+      30n,
+      31n,
+      31n,
+      30n,
+      31n,
+      30n,
+      31n,
+    ];
+
+    if (day < 1n || day > daysInMonth[Number(month) - 1]) {
+      return null;
+    }
+
+    if (hour < 0n || hour > 23n || minute < 0n || minute > 59n) {
+      return null;
+    }
+
+    if (second < 0n || second > 59n) {
+      return null;
+    }
+
+    return [year, month, day, hour, minute, second];
+  },
+  // End _parse_datetime/2
+  // Deps: []
+
   // Start */2
   "*/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
@@ -1863,6 +2030,14 @@ const Erlang = {
   // End convert_time_unit/3
   // Deps: [:erlang._is_valid_time_unit/1]
 
+  // Start date/0
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "date/0": () => {
+    return Type.tupleGet(Erlang["localtime/0"](), 0);
+  },
+  // End date/0
+  // Deps: [:erlang.localtime/0]
+
   // Start delete_element/2
   "delete_element/2": (index, tuple) => {
     const raiseBadarg = () => {
@@ -2041,6 +2216,19 @@ const Erlang = {
   // End float/1
   // Deps: []
 
+  // Start float_to_list/1
+  "float_to_list/1": (float) => {
+    if (!Type.isFloat(float)) {
+      Interpreter.raiseBifError("badarg", "erlang", "float_to_list", [float]);
+    }
+
+    return Bitstring.toCodepoints(
+      Erlang["float_to_binary/2"](float, Type.list()),
+    );
+  },
+  // End float_to_list/1
+  // Deps: [:erlang.float_to_binary/2]
+
   // Start float_to_list/2
   "float_to_list/2": (float, opts) => {
     try {
@@ -2059,6 +2247,17 @@ const Erlang = {
     }
   },
   // End float_to_list/2
+  // Deps: [:erlang.float_to_binary/2]
+
+  // Start float_to_binary/1
+  "float_to_binary/1": (float) => {
+    if (!Type.isFloat(float)) {
+      Interpreter.raiseBifError("badarg", "erlang", "float_to_binary", [float]);
+    }
+
+    return Erlang["float_to_binary/2"](float, Type.list());
+  },
+  // End float_to_binary/1
   // Deps: [:erlang.float_to_binary/2]
 
   // Start float_to_binary/2
@@ -2083,7 +2282,7 @@ const Erlang = {
     }
 
     const SHORT_EXPONENTIAL_THRESHOLD = 9_007_199_254_740_992.0; // 2^53 - Erlang always uses exponential notation at this boundary
-    const JS_PRECISION_LIMIT = 100; // Max precision for toFixed() and toExponential()
+    const JS_PRECISION_LIMIT = 100; // Max precision for toFixed()
     const ERLANG_BUFFER_LIMIT = 256;
     const ERLANG_DEFAULT_SCIENTIFIC = 20;
     const FIXED_PRECISION_FOR_NEGATIVE = 6;
@@ -2210,20 +2409,64 @@ const Erlang = {
       const precision =
         scientific < 0 ? FIXED_PRECISION_FOR_NEGATIVE : scientific;
 
-      // JavaScript's toExponential() has a limit of 100, but Erlang allows up to 249.
-      // For values > 100, we use toExponential(100) and manually pad with zeros.
-      if (precision > JS_PRECISION_LIMIT) {
-        result = floatValue.toExponential(JS_PRECISION_LIMIT);
-        const [mantissa, exponent] = result.split("e");
-        const currentDigits = mantissa.split(".")[1].length;
-        const additionalZeros = precision - currentDigits;
-        result = mantissa + "0".repeat(additionalZeros) + "e" + exponent;
-      } else {
-        result = floatValue.toExponential(precision);
+      // toExponential() can't be used here: it rounds exact ties up, while Erlang
+      // rounds them to even, and it's limited to 100 digits, while Erlang allows 249.
+      // So the float is expanded to its exact decimal digits and rounded by hand.
+      const view = new DataView(new ArrayBuffer(8));
+      view.setFloat64(0, Math.abs(floatValue));
+
+      const bits = view.getBigUint64(0);
+      const biasedExponent = Number(bits >> 52n);
+      const fraction = bits & 0xfffffffffffffn;
+
+      // Subnormals (biased exponent 0) have no implicit leading bit
+      const significand =
+        biasedExponent === 0 ? fraction : fraction | (1n << 52n);
+
+      const binaryExponent = Math.max(biasedExponent, 1) - 1075;
+
+      // abs(float) = significand * 2^binaryExponent, and 2^-n = 5^n / 10^n,
+      // so these are all the decimal digits of the float
+      const allDigits = (
+        binaryExponent < 0
+          ? significand * 5n ** BigInt(-binaryExponent)
+          : significand << BigInt(binaryExponent)
+      ).toString();
+
+      let decimalExponent =
+        floatValue === 0
+          ? 0
+          : allDigits.length - 1 + Math.min(binaryExponent, 0);
+
+      const digitCount = precision + 1;
+      let digits = allDigits.slice(0, digitCount).padEnd(digitCount, "0");
+      const rest = allDigits.slice(digitCount);
+
+      const isPastHalf = /^([6-9]|5\d*[1-9])/.test(rest);
+      const isHalf = /^50*$/.test(rest);
+      const isLastDigitOdd = Number(digits.at(-1)) % 2 === 1;
+
+      if (isPastHalf || (isHalf && isLastDigitOdd)) {
+        digits = (BigInt(digits) + 1n).toString();
+
+        // All digits were 9s, e.g. 999 -> 1000
+        if (digits.length > digitCount) {
+          digits = digits.slice(0, digitCount);
+          decimalExponent++;
+        }
       }
 
+      const sign = floatValue < 0 ? "-" : "";
+      const mantissa =
+        precision > 0 ? `${digits[0]}.${digits.slice(1)}` : digits;
+
       // Erlang format uses zero-padded exponents (e.g., e+00, e-04)
-      result = result.replace(/e([+-])(\d)$/, "e$10$2");
+      const exponentSign = decimalExponent < 0 ? "-" : "+";
+      const exponentDigits = Math.abs(decimalExponent)
+        .toString()
+        .padStart(2, "0");
+
+      result = `${sign}${mantissa}e${exponentSign}${exponentDigits}`;
     }
 
     // Preserve negative zero sign if needed
@@ -3231,32 +3474,201 @@ const Erlang = {
   // Start localtime/0
   // See: docs/erlang_time_functions_porting_strategy.md
   "localtime/0": () => {
-    const now = new Date();
-
-    const year = now.getFullYear();
-    const month = now.getMonth() + 1; // JavaScript months are 0-indexed
-    const day = now.getDate();
-
-    const hour = now.getHours();
-    const minute = now.getMinutes();
-    const second = now.getSeconds();
-
-    const date = Type.tuple([
-      Type.integer(year),
-      Type.integer(month),
-      Type.integer(day),
-    ]);
-
-    const time = Type.tuple([
-      Type.integer(hour),
-      Type.integer(minute),
-      Type.integer(second),
-    ]);
-
-    return Type.tuple([date, time]);
+    return Erlang["universaltime_to_localtime/1"](Erlang["universaltime/0"]());
   },
   // End localtime/0
-  // Deps: []
+  // Deps: [:erlang.universaltime/0, :erlang.universaltime_to_localtime/1]
+
+  // Start localtime_to_universaltime/1
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "localtime_to_universaltime/1": (datetime) => {
+    // Checked here so that the error carries the args of this function, not
+    // those of localtime_to_universaltime/2.
+    if (Erlang["_parse_datetime/2"](datetime, 1902) === null) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "localtime_to_universaltime",
+        [datetime],
+      );
+    }
+
+    return Erlang["localtime_to_universaltime/2"](
+      datetime,
+      Type.atom("undefined"),
+    );
+  },
+  // End localtime_to_universaltime/1
+  // Deps: [:erlang._parse_datetime/2, :erlang.localtime_to_universaltime/2]
+
+  // Ports ERTS's local_to_univ, which calls the C function mktime. The search
+  // for the DST state follows mktime from glibc 2.37+, since servers usually run
+  // Linux.
+  //
+  // The second argument says how to read the local time:
+  // - undefined: as JS Date resolves it, whether that's DST or not
+  // - true: as DST, so in winter it's converted with the summer offset
+  // - false: as standard time, so in summer it's converted with the winter
+  //   offset
+  //
+  // true and false count only if the time zone has the wanted state within
+  // about 7 years 3 months of the given time. Otherwise the flag is ignored and
+  // the result is the same as for undefined. E.g. Asia/Tokyo last had DST in
+  // 1951, so "noon in DST" makes no sense there in 2026.
+  //
+  // This differs on purpose from the server in two cases:
+  // - When the search finds nothing, glibc guesses that DST is one hour ahead
+  //   of standard time. That would give a DST time in a zone that has no DST
+  //   around that date.
+  // - ERTS reads every time as standard time when the C library says that the
+  //   zone has no DST. On Linux that follows the zone's current rule once a
+  //   current time has been converted, so in zones without DST today, past DST
+  //   dates can come out an hour off, e.g. 2022-07-01 in America/Mexico_City or
+  //   2009-07-01 in Europe/Moscow. calendar:local_time_to_universal_time_dst/1
+  //   then returns [] for them, as if those local times never existed. Here
+  //   they give the true answer, for undefined too.
+  //
+  // Other known differences from the server:
+  // - true and false can be off, usually by an hour, when a zone changed its
+  //   standard offset or had DST all year, e.g. Europe/Warsaw in 1941,
+  //   Europe/Moscow in 2011, Europe/Istanbul in 2016. Such a change can look like
+  //   DST, and the search can land on it from nearby years, so those are affected
+  //   too, not only the year of the change.
+  // - true and false can be wrong in zones where the tz database treats the
+  //   period with the lower offset as DST (Europe/Dublin in winter,
+  //   Africa/Casablanca in Ramadan).
+  // - A local time skipped by a standard offset change, e.g. 2011-03-27 02:30 in
+  //   Europe/Moscow, is converted with the offset from before the change, while
+  //   the server can raise badarg.
+  // - For a local time that happens twice, undefined gives the earlier instant,
+  //   while the server's pick depends on its platform.
+  // - The browser and the server can have different time zone data.
+  // Start localtime_to_universaltime/2
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "localtime_to_universaltime/2": (datetime, isDstFlag) => {
+    const parts = Erlang["_parse_datetime/2"](datetime, 1902);
+
+    const flag = Type.isAtom(isDstFlag) ? Type.atomToString(isDstFlag) : null;
+
+    if (parts === null || !["true", "false", "undefined"].includes(flag)) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "localtime_to_universaltime",
+        [datetime, isDstFlag],
+      );
+    }
+
+    const [year, month, day, hour, minute, second] = parts.map(Number);
+
+    // JS Date stops at year 275760, so far years are moved into 9600..9999 by
+    // a multiple of 400. The Gregorian calendar repeats every 400 years, down
+    // to the weekdays, so the time zone's current rule gives the same offset.
+    const yearShift = year >= 10000 ? Math.floor((year - 9600) / 400) * 400 : 0;
+
+    const dateArgs = [year - yearShift, month - 1, day, hour, minute, second];
+
+    // All instants and offsets below are in milliseconds.
+    const wallTime = Date.UTC(...dateArgs);
+
+    // JS resolves a local time that happens twice to the earlier instant, and
+    // a skipped one with the offset from before the transition.
+    const resolvedInstant = new Date(...dateArgs).getTime();
+
+    const offsetAt = (instant) => {
+      const date = new Date(instant);
+
+      // getTimezoneOffset() can't be used, since it returns minutes and local
+      // mean time offsets have seconds.
+      return (
+        Date.UTC(
+          date.getFullYear(),
+          date.getMonth(),
+          date.getDate(),
+          date.getHours(),
+          date.getMinutes(),
+          date.getSeconds(),
+        ) - instant
+      );
+    };
+
+    const januaryAndJulyOffsets = (localYear) => [
+      offsetAt(new Date(localYear, 0, 1).getTime()),
+      offsetAt(new Date(localYear, 6, 1).getTime()),
+    ];
+
+    // JS has no DST flag, so it's derived from the offsets: the lower one of
+    // January 1 and July 1 is taken as that year's standard offset, and anything
+    // above it as DST. Checking both dates covers both hemispheres.
+    const isDstAt = (instant) =>
+      offsetAt(instant) >
+      Math.min(...januaryAndJulyOffsets(new Date(instant).getFullYear()));
+
+    // Looks for the nearest instant with the wanted DST state, the same way as
+    // glibc's mktime. Returns null if there is none within the search window.
+    const findInstantWithDst = (isDst) => {
+      if (isDstAt(resolvedInstant) === isDst) {
+        return resolvedInstant;
+      }
+
+      // 601200 seconds is the shortest DST period that glibc found in the tz
+      // database (America/Recife in 2000), so the steps can't jump over one.
+      const stride = 601_200_000;
+
+      // glibc's search window is 457243209 seconds, the longest period in the tz
+      // database without a change of the DST state next to a DST difference
+      // other than one hour (America/Cambridge_Bay, 1965 to 1980). The search
+      // goes both ways, so each way covers half of it, about 7 years 3 months.
+      // The extra stride prevents stopping just short of that.
+      const maxDelta = 457_243_209_000 / 2 + stride;
+
+      for (let delta = stride; delta < maxDelta; delta += stride) {
+        for (const instant of [
+          resolvedInstant - delta,
+          resolvedInstant + delta,
+        ]) {
+          if (isDstAt(instant) === isDst) {
+            return instant;
+          }
+        }
+      }
+
+      return null;
+    };
+
+    const resolveWithDst = (isDst) => {
+      const instant = findInstantWithDst(isDst);
+
+      // The zone doesn't have the wanted state around that date, so the flag
+      // makes no sense and is ignored.
+      if (instant === null) {
+        return resolvedInstant;
+      }
+
+      // The found instant only provides the offset, the local time stays as
+      // given.
+      return wallTime - offsetAt(instant);
+    };
+
+    const result = new Date(
+      flag === "undefined" ? resolvedInstant : resolveWithDst(flag === "true"),
+    );
+
+    return Type.tuple([
+      Type.tuple([
+        Type.integer(result.getUTCFullYear() + yearShift),
+        Type.integer(result.getUTCMonth() + 1), // JavaScript months are 0-indexed
+        Type.integer(result.getUTCDate()),
+      ]),
+      Type.tuple([
+        Type.integer(result.getUTCHours()),
+        Type.integer(result.getUTCMinutes()),
+        Type.integer(result.getUTCSeconds()),
+      ]),
+    ]);
+  },
+  // End localtime_to_universaltime/2
+  // Deps: [:erlang._parse_datetime/2]
 
   // Start make_fun/3
   "make_fun/3": (module, functionName, arity) => {
@@ -3354,6 +3766,165 @@ const Erlang = {
   },
   // End max/2
   // Deps: []
+
+  // Start md5/1
+  "md5/1": (data) => {
+    let binary;
+
+    try {
+      binary = Erlang["iolist_to_binary/1"](data);
+    } catch {
+      // Re-raise with this function's own identity - the BEAM reports the
+      // called function's frame, not the delegate's.
+      Interpreter.raiseBifError("badarg", "erlang", "md5", [data]);
+    }
+
+    return Erlang["md5_final/1"](
+      Erlang["md5_update/2"](Erlang["md5_init/0"](), binary),
+    );
+  },
+  // End md5/1
+  // Deps: [:erlang.iolist_to_binary/1, :erlang.md5_final/1, :erlang.md5_init/0, :erlang.md5_update/2]
+
+  // Start md5_final/1
+  "md5_final/1": (context) => {
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "md5_final", [context]);
+    };
+
+    if (!Type.isBinary(context) || Bitstring.byteCount(context) !== 96) {
+      raiseBadarg();
+    }
+
+    // A copy, since toBytes() returns the term's own storage.
+    const contextBytes = new Uint8Array(Bitstring.toBytes(context));
+    const contextView = new DataView(contextBytes.buffer);
+
+    const hashedCount = contextView.getBigUint64(16, true);
+    const pendingCount = Number(contextView.getBigUint64(24, true));
+
+    // No MD5 function makes such a context, and the BEAM goes out of bounds on it.
+    if (pendingCount > 64) {
+      raiseBadarg();
+    }
+
+    // The pending bytes, a 0x80 byte, zeros, and the bit count in the last 8 bytes.
+    const padded = new Uint8Array(64 * Math.ceil((pendingCount + 9) / 64));
+    padded.set(contextBytes.subarray(32, 32 + pendingCount));
+    padded[pendingCount] = 0x80;
+
+    // setBigUint64() wraps at 2^64, like the BEAM's counts do.
+    new DataView(padded.buffer).setBigUint64(
+      padded.length - 8,
+      (hashedCount + BigInt(pendingCount)) * 8n,
+      true,
+    );
+
+    Erlang["_md5_hash_blocks/2"](contextBytes, padded);
+
+    return Bitstring.fromBytes(contextBytes.slice(0, 16));
+  },
+  // End md5_final/1
+  // Deps: [:erlang._md5_hash_blocks/2]
+
+  // The context has the layout of OTP 29: the state as four 32-bit integers, the count of hashed
+  // bytes and the count of pending bytes as 64-bit integers (all little-endian), and the 64-byte
+  // buffer with the pending bytes.
+  // Start md5_init/0
+  "md5_init/0": () => {
+    const context = new Uint8Array(96);
+
+    // The initial state words: 0x67452301, 0xefcdab89, 0x98badcfe and 0x10325476.
+    context.set([
+      0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98,
+      0x76, 0x54, 0x32, 0x10,
+    ]);
+
+    return Bitstring.fromBytes(context);
+  },
+  // End md5_init/0
+  // Deps: []
+
+  // Start md5_update/2
+  "md5_update/2": (context, data) => {
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "md5_update", [
+        context,
+        data,
+      ]);
+    };
+
+    if (!Type.isBinary(context) || Bitstring.byteCount(context) !== 96) {
+      raiseBadarg();
+    }
+
+    let binary;
+
+    try {
+      binary = Erlang["iolist_to_binary/1"](data);
+    } catch {
+      raiseBadarg();
+    }
+
+    const dataBytes = Bitstring.toBytes(binary);
+
+    // A copy, since toBytes() returns the term's own storage.
+    const contextBytes = new Uint8Array(Bitstring.toBytes(context));
+    const contextView = new DataView(contextBytes.buffer);
+
+    let hashedCount = contextView.getBigUint64(16, true);
+    let pendingCount = Number(contextView.getBigUint64(24, true));
+
+    // No MD5 function makes such a context, and the BEAM goes out of bounds on it.
+    if (pendingCount > 64) {
+      raiseBadarg();
+    }
+
+    let offset = 0;
+
+    if (pendingCount > 0) {
+      const freeCount = 64 - pendingCount;
+      const filler = dataBytes.subarray(0, freeCount);
+
+      contextBytes.set(filler, 32 + pendingCount);
+
+      // A full buffer is hashed only when more data follows.
+      if (dataBytes.length <= freeCount) {
+        contextView.setBigUint64(
+          24,
+          BigInt(pendingCount + dataBytes.length),
+          true,
+        );
+
+        return Bitstring.fromBytes(contextBytes);
+      }
+
+      Erlang["_md5_hash_blocks/2"](contextBytes, contextBytes.subarray(32));
+
+      hashedCount += 64n;
+      offset = freeCount;
+    }
+
+    pendingCount = (dataBytes.length - offset) % 64;
+
+    const pendingOffset = dataBytes.length - pendingCount;
+    const blocks = dataBytes.subarray(offset, pendingOffset);
+
+    Erlang["_md5_hash_blocks/2"](contextBytes, blocks);
+
+    hashedCount += BigInt(blocks.length);
+
+    // The rest of the buffer keeps its old bytes, like in OTP's erts_md5_update.
+    contextBytes.set(dataBytes.subarray(pendingOffset), 32);
+
+    // setBigUint64() wraps at 2^64, like the BEAM's counts do.
+    contextView.setBigUint64(16, hashedCount, true);
+    contextView.setBigUint64(24, BigInt(pendingCount), true);
+
+    return Bitstring.fromBytes(contextBytes);
+  },
+  // End md5_update/2
+  // Deps: [:erlang._md5_hash_blocks/2, :erlang.iolist_to_binary/1]
 
   // Start min/2
   "min/2": (term1, term2) => {
@@ -3463,6 +4034,70 @@ const Erlang = {
     return Bitstring.toCodepoints(Type.bitstring(pidText));
   },
   // End pid_to_list/1
+  // Deps: []
+
+  // Start posixtime_to_universaltime/1
+  "posixtime_to_universaltime/1": (posixtime) => {
+    if (!Type.isInteger(posixtime)) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "posixtime_to_universaltime",
+        [posixtime],
+      );
+    }
+
+    const time = Type.integerToBigInt(posixtime);
+
+    // ERTS takes the argument as a signed 64-bit integer.
+    if (time < -(2n ** 63n) || time > 2n ** 63n - 1n) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "posixtime_to_universaltime",
+        [posixtime],
+      );
+    }
+
+    // ERTS seconds_to_univ/2. BigInt division truncates toward zero like
+    // C integer division, so the steps match ERTS for negative values too.
+    let days = time / 86400n;
+    let secs = time % 86400n;
+
+    if (secs < 0n) {
+      days -= 1n;
+      secs += 86400n;
+    }
+
+    days += 719468n;
+
+    let y = (10000n * days + 14780n) / 3652425n;
+    let tmp = days - (365n * y + y / 4n - y / 100n + y / 400n);
+
+    if (tmp < 0n) {
+      y -= 1n;
+      tmp = days - (365n * y + y / 4n - y / 100n + y / 400n);
+    }
+
+    const mi = (100n * tmp + 52n) / 3060n;
+    const month = ((mi + 2n) % 12n) + 1n;
+    const year = y + (mi + 2n) / 12n;
+    const day = tmp - (mi * 306n + 5n) / 10n + 1n;
+
+    const hour = secs / 3600n;
+    const minute = (secs % 3600n) / 60n;
+    const second = secs % 60n;
+
+    return Type.tuple([
+      Type.tuple([Type.integer(year), Type.integer(month), Type.integer(day)]),
+      Type.tuple([
+        Type.integer(hour),
+        Type.integer(minute),
+        Type.integer(second),
+      ]),
+    ]);
+  },
+  // End posixtime_to_universaltime/1
   // Deps: []
 
   // Start raise/3
@@ -3720,6 +4355,14 @@ const Erlang = {
   // End throw/1
   // Deps: []
 
+  // Start time/0
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "time/0": () => {
+    return Type.tupleGet(Erlang["localtime/0"](), 1);
+  },
+  // End time/0
+  // Deps: [:erlang.localtime/0]
+
   // Start time_offset/0
   // See: docs/erlang_time_functions_porting_strategy.md
   "time_offset/0": () => {
@@ -3750,6 +4393,23 @@ const Erlang = {
   },
   // End time_offset/1
   // Deps: [:erlang._is_valid_time_unit/1, :erlang.convert_time_unit/3, :erlang.time_offset/0]
+
+  // Start timestamp/0
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "timestamp/0": () => {
+    // The OS system time is never negative here, so BigInt division
+    // (truncating) equals floor division.
+    const microseconds =
+      Type.integerToBigInt(Erlang_Os["system_time/0"]()) / 1000n;
+
+    return Type.tuple([
+      Type.integer(microseconds / 1_000_000_000_000n),
+      Type.integer((microseconds / 1_000_000n) % 1_000_000n),
+      Type.integer(microseconds % 1_000_000n),
+    ]);
+  },
+  // End timestamp/0
+  // Deps: [:os.system_time/0]
 
   // Start tl/1
   "tl/1": (list) => {
@@ -3839,6 +4499,115 @@ const Erlang = {
   },
   // End unique_integer/1
   // Deps: [:erlang.unique_integer/0]
+
+  // Start universaltime/0
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "universaltime/0": () => {
+    // The OS system time is never negative here, so BigInt division
+    // (truncating) equals floor division.
+    const seconds =
+      Type.integerToBigInt(Erlang_Os["system_time/0"]()) / 1_000_000_000n;
+
+    return Erlang["posixtime_to_universaltime/1"](Type.integer(seconds));
+  },
+  // End universaltime/0
+  // Deps: [:erlang.posixtime_to_universaltime/1, :os.system_time/0]
+
+  // Start universaltime_to_localtime/1
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "universaltime_to_localtime/1": (datetime) => {
+    const parts = Erlang["_parse_datetime/2"](datetime, 1902);
+
+    if (parts === null) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "universaltime_to_localtime",
+        [datetime],
+      );
+    }
+
+    const [year, month, day, hour, minute, second] = parts.map(Number);
+
+    // JS Date stops at year 275760, so far years are moved into 9600..9999 by
+    // a multiple of 400. The Gregorian calendar repeats every 400 years, down
+    // to the weekdays, so the time zone's current rule gives the same offset.
+    const yearShift = year >= 10000 ? Math.floor((year - 9600) / 400) * 400 : 0;
+
+    const instant = new Date(
+      Date.UTC(year - yearShift, month - 1, day, hour, minute, second),
+    );
+
+    return Type.tuple([
+      Type.tuple([
+        Type.integer(instant.getFullYear() + yearShift),
+        Type.integer(instant.getMonth() + 1), // JavaScript months are 0-indexed
+        Type.integer(instant.getDate()),
+      ]),
+      Type.tuple([
+        Type.integer(instant.getHours()),
+        Type.integer(instant.getMinutes()),
+        Type.integer(instant.getSeconds()),
+      ]),
+    ]);
+  },
+  // End universaltime_to_localtime/1
+  // Deps: [:erlang._parse_datetime/2]
+
+  // Start universaltime_to_posixtime/1
+  "universaltime_to_posixtime/1": (datetime) => {
+    const parts = Erlang["_parse_datetime/2"](datetime, 1600);
+
+    if (parts === null) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "universaltime_to_posixtime",
+        [datetime],
+      );
+    }
+
+    const [year, month, day, hour, minute, second] = parts;
+
+    // ERTS gregday/3: days since 1600-01-01, minus the 135140 days
+    // between 1600-01-01 and 1970-01-01. Year is at least 1600 here, and the
+    // 366 counts the days of the leap year 1600 itself.
+    const isLeap =
+      (year % 4n === 0n && year % 100n !== 0n) || year % 400n === 0n;
+
+    const daysInMonth = [
+      31n,
+      isLeap ? 29n : 28n,
+      31n,
+      30n,
+      31n,
+      30n,
+      31n,
+      31n,
+      30n,
+      31n,
+      30n,
+      31n,
+    ];
+
+    const gyear = year - 1600n;
+    let days = 0n;
+
+    if (gyear > 0n) {
+      const pyear = gyear - 1n;
+      days = pyear / 4n - pyear / 100n + pyear / 400n + pyear * 365n + 366n;
+    }
+
+    for (let m = 1n; m < month; m++) {
+      days += daysInMonth[Number(m) - 1];
+    }
+
+    days += day - 1n - 135140n;
+
+    return Type.integer(days * 86400n + hour * 3600n + minute * 60n + second);
+  },
+  // End universaltime_to_posixtime/1
+  // Deps: [:erlang._parse_datetime/2]
 
   // Start xor/2
   "xor/2": (left, right) => {

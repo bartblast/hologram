@@ -280,7 +280,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     key = Encoder.encode_as_string("#{name}/#{arity}")
     new_context = put_external_call(args_context, {module, name, arity})
 
-    {"#{Encoder.encode_as_class_name(module)}[#{key}](#{args})", new_context}
+    {"#{Encoder.encode_module_ref(module, context.module)}[#{key}](#{args})", new_context}
   end
 
   # apply/3 calls a function known only at run time, whether erlc emits it as an apply instruction

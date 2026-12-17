@@ -393,14 +393,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
       source = """
       -module(exceptions_test_js_error).
       -export([h/1]).
-      h(X) -> try erlang:md5(X) catch _:_ -> caught end.
+      h(X) -> try erlang:process_info(X, status) catch _:_ -> caught end.
       """
 
-      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "md5", 1);/
+      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "process_info", 2);/
 
-      assert_raise RuntimeError, ~r/is not yet ported/, fn ->
-        run_js(compile_erlang(source), [{:h, ["a"]}], tmp_dir, setup_js: setup_js)
-      end
+      assert [{:crash, message}] =
+               run_js(compile_erlang(source), [{:h, ["a"]}], tmp_dir, setup_js: setup_js)
+
+      assert message =~ "is not yet ported"
     end
 
     test "catch", %{tmp_dir: tmp_dir} do
@@ -636,6 +637,25 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
       """
 
       assert_runs_like_beam(source, [{:t, [1]}, {:t, [:a]}], tmp_dir)
+    end
+
+    test "compiled code catches function_clause from a ported function by its atom", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(exceptions_test_ported_clause_catch).
+      -export([t/1, s/1]).
+      t(X) ->
+          try lists:sort(X)
+          catch
+              error:function_clause:St ->
+                  [{M, F, A, _} | _] = St,
+                  {clause, M, F, A}
+          end.
+      s(X) -> lists:sort(X).
+      """
+
+      assert_runs_like_beam(source, [{:t, [[2, 1]]}, {:t, [:a]}, {:s, [:a]}], tmp_dir)
     end
   end
 end

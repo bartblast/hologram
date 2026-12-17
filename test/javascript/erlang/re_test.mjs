@@ -3905,6 +3905,60 @@ describe("Erlang_Re", () => {
         },
       ]);
     });
+
+    describe("client-only behaviour", () => {
+      const runForBinaries = (subject, pattern) =>
+        Type.listItems(
+          Type.tupleGet(
+            run(subject, Type.bitstring(pattern), [
+              captureOption(Type.atom("all"), "binary"),
+            ]),
+            1,
+          ),
+        );
+
+      it("returns the subject itself for a capture of the whole subject in byte mode", () => {
+        const subject = Bitstring.fromBytes([97, 233, 98]);
+        const [fullMatch, group] = runForBinaries(subject, "a(.+)");
+
+        assert.strictEqual(fullMatch, subject);
+        assert.notStrictEqual(group, subject);
+        assert.deepEqual(group, Bitstring.fromBytes([233, 98]));
+      });
+
+      it("returns the subject itself for an empty match on an empty subject in byte mode", () => {
+        const subject = Type.bitstring("");
+        const [fullMatch] = runForBinaries(subject, "");
+
+        assert.strictEqual(fullMatch, subject);
+      });
+
+      it("replaces a lone surrogate in the subject's text with U+FFFD for a capture of the whole subject in byte mode", () => {
+        const [fullMatch] = runForBinaries(Type.bitstring("a\ud800"), "a.+");
+
+        assert.equal(Bitstring.toText(fullMatch), "a\ufffd");
+      });
+
+      it("returns the whole binary for a capture of a whole iolist subject in byte mode", () => {
+        const subject = Type.list([
+          Bitstring.fromBytes([97]),
+          Bitstring.fromBytes([233, 98]),
+        ]);
+
+        const [fullMatch] = runForBinaries(subject, ".+");
+
+        assert.deepEqual(fullMatch, Bitstring.fromBytes([97, 233, 98]));
+      });
+
+      it("returns new binaries for captures that only touch one end of the subject in byte mode", () => {
+        const subject = Bitstring.fromBytes([97, 98, 99]);
+        const [prefix] = runForBinaries(subject, "ab");
+        const [suffix] = runForBinaries(subject, "bc");
+
+        assert.deepEqual(prefix, Bitstring.fromBytes([97, 98]));
+        assert.deepEqual(suffix, Bitstring.fromBytes([98, 99]));
+      });
+    });
   });
 
   describe("version/0", () => {

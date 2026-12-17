@@ -23,13 +23,25 @@ class MatchContext {
   }
 }
 
+// Maps an ArrayBuffer that build() allocated for an append to the bit position in it (counted
+// from bit 0 of byte 0) after which no bitstring's bits reach. The bits past it were never written
+// and are 0, so an append to the bitstring that ends there can write them in place. It counts
+// bits, not bytes: a bitstring that ends mid-byte and a longer one that ends in the same byte
+// mustn't both look like the end. Module-level, not a static private field, so esbuild's es2021
+// target leaves it as is.
+const WRITABLE_BUFFER_ENDS = new WeakMap();
+
 // A bitstring term is {type: "bitstring", text, bytes, bitOffset, leftoverBitCount, hex}:
 //
 //   text: the decoded string, false when the bytes aren't valid UTF-8, null when not decoded yet
 //   bytes: null while only the text is set, otherwise a Uint8Array holding the bits, which start at
 //     bit bitOffset of bytes[0] (0 is the most significant bit) and span exactly
 //     ceil((bitOffset + bitCount) / 8) bytes. The array may be shared with other bitstrings, as a
-//     subarray of their bytes, so it is never changed.
+//     subarray of their bytes. Its bits up to the bitstring's last bit never change, but the bits
+//     after it in the last byte may: build() grows an appended bitstring in place, and an append
+//     to a bitstring that ends mid-byte writes into that byte. So code reads the bytes through
+//     toBytes(), which makes a clean copy when those bits are set, right before using them, or
+//     masks the last byte.
 //   bitOffset: 0 to 7. Always 0 while bytes is null and for a bitstring with no bits, whose bytes
 //     is an empty array.
 //   leftoverBitCount: the bit count modulo 8
@@ -39,8 +51,14 @@ class MatchContext {
 // 0. Everything that reads the bytes by index reads them through toBytes(), which aligns them,
 // except the match context's bit reader. The length readers never align.
 //
+// A bitstring keeps the form it was created in, text or bytes. The other form is made when it's
+// first needed and then kept on the term too. A bitstring created from text doesn't get its bytes
+// up front, since most such strings are only rendered, and encoding them all costs script time on
+// every page. Some functions that cut a binary into parts, like :binary.split/3, decode the parts
+// right away.
+//
 // The text is set by fromText(), fromSegmentWithStringValue() and fromSegmentWithIntegerValue(),
-// with bytes null, and by maybeSetTextFromBytes() and #serializableText(), which decode toBytes().
+// with bytes null, and by maybeSetTextFromBytes() and wellFormedText(), which decode toBytes().
 // So a bitstring whose text is a string has bitOffset 0 and null or aligned bytes.
 export default class Bitstring {
   // Lazy for the same reason ERTS.INIT_PID is: bitstring and erts import one another, so reading
@@ -58,6 +76,11 @@ export default class Bitstring {
   }
 
   static #encoder = new TextEncoder("utf-8");
+
+  // The two hex digits of each byte value.
+  static #hexByByte = Array.from({length: 256}, (_item, byte) =>
+    byte.toString(16).padStart(2, "0"),
+  );
 
   // The BEAM's integers hold magnitudes below 2^4194240.
   static #MAX_INTEGER_BIT_COUNT = 4194240;
@@ -78,8 +101,8 @@ export default class Bitstring {
   //     a utf segment
   //
   // A string segment holds a binary constant, taken whole whatever its size. An append segment
-  // holds the bitstring the others are appended to, which the BEAM may grow in place - here it is
-  // copied, since terms are never mutated (growing in place is #2432).
+  // holds the bitstring the others are appended to. Like the BEAM, build() grows it in place when
+  // nothing has been appended past its end, so an accumulator loop takes linear time.
   //
   // The BEAM checks the segments in three passes and raises on the first failed check: the sizes,
   // whole binaries' types and utf8 and utf32 code points first, then the append segment, then the
@@ -106,6 +129,13 @@ export default class Bitstring {
 
     for (const segment of segments) {
       $.#checkBuildSegmentSecondPass(segment);
+    }
+
+    if (segments[0]?.[0] === "append") {
+      return $.#buildAppend(
+        segments[0][4],
+        segments.slice(1).map((segment) => $.#buildSegment(segment)),
+      );
     }
 
     return $.concat(segments.map((segment) => $.#buildSegment(segment)));
@@ -362,10 +392,13 @@ export default class Bitstring {
         endianness = segment.endianness || "big";
         return $.toInteger(chunk, signedness, endianness);
 
-      // The chunk holds exactly the sequence measured by utf8SegmentBitCount(),
-      // so it decodes to the one code point the segment matched.
-      case "utf8":
-        return Type.integer($.#decoder.decode($.toBytes(chunk)).codePointAt(0));
+      // The chunk holds exactly the sequence that utf8SegmentBitCount() measured and validated, so
+      // the code point is read without validating it again.
+      case "utf8": {
+        const bytes = $.toBytes(chunk);
+
+        return Type.integer($.decodeUtf8CodePoint(bytes, 0, bytes.length));
+      }
 
       default:
         throw new HologramInterpreterError(
@@ -399,7 +432,7 @@ export default class Bitstring {
   // a comma or a parenthesis can't run into the next item of a list or tuple key and make two
   // different keys equal. A bitstring that isn't text keys by its hex form, which holds neither.
   static encodeMapKey(bitstring) {
-    const text = $.#serializableText(bitstring);
+    const text = $.wellFormedText(bitstring);
 
     return text === null
       ? $.#serializeAsHex(bitstring)
@@ -1206,14 +1239,16 @@ export default class Bitstring {
 
   static maybeResolveHex(bitstring) {
     if (bitstring.hex === null) {
-      let hex = "";
       const bytes = $.toBytes(bitstring);
+      const parts = new Array(bytes.length);
 
       for (let i = 0; i < bytes.length; i++) {
-        hex += bytes[i].toString(16).padStart(2, "0");
+        parts[i] = $.#hexByByte[bytes[i]];
       }
 
-      bitstring.hex = hex;
+      // Joined once rather than built with +=, which makes V8 keep a tree of small strings that
+      // takes many times the memory of the flat string.
+      bitstring.hex = parts.join("");
     }
   }
 
@@ -1231,6 +1266,17 @@ export default class Bitstring {
         bitstring.text = false;
       }
     }
+  }
+
+  // Makes the text the bitstring holds match its bytes, where a lone surrogate is U+FFFD, and returns
+  // the bitstring. For functions that return their argument where a part built from its bytes would
+  // do. Never decodes when the text has no lone surrogate or isn't decoded yet.
+  static replaceLoneSurrogates(bitstring) {
+    if ($.cachedText(bitstring)?.isWellFormed() === false) {
+      $.wellFormedText(bitstring);
+    }
+
+    return bitstring;
   }
 
   // TODO: support utf8, utf16 and utf32 type modifiers
@@ -1269,7 +1315,7 @@ export default class Bitstring {
 
   // A bitstring that is a valid string travels as the string itself, any other one as hex.
   static serialize(bitstring) {
-    const text = $.#serializableText(bitstring);
+    const text = $.wellFormedText(bitstring);
 
     return text === null ? $.#serializeAsHex(bitstring) : `s${text}`;
   }
@@ -1549,6 +1595,24 @@ export default class Bitstring {
     return true;
   }
 
+  // The text a bitstring's bytes hold, or null when they aren't valid UTF-8 or aren't whole bytes.
+  //
+  // A string holding a lone surrogate, half of a pair, is not valid text in any encoding: JSON
+  // escapes it and the server refuses it. Its bytes are valid, since the encoder writes U+FFFD for
+  // the surrogate, so the text is taken from the bytes again, which also makes the bitstring equal
+  // to one built from those bytes.
+  static wellFormedText(bitstring) {
+    if (!$.isText(bitstring)) {
+      return null;
+    }
+
+    if (!bitstring.text.isWellFormed()) {
+      bitstring.text = $.#decoder.decode($.toBytes(bitstring));
+    }
+
+    return bitstring.text;
+  }
+
   static #calculateSegmentValueBitCount(value) {
     return value.type === "string"
       ? 8 * $.calculateTextByteCount(value.value)
@@ -1673,6 +1737,103 @@ export default class Bitstring {
     }
 
     return true;
+  }
+
+  // Appends the parts to the accumulator. When the accumulator ends where its buffer's written
+  // bits end and the buffer has room, the parts are written right after it and the result is a
+  // longer view on the same buffer, so every earlier view keeps its bits. Otherwise the
+  // accumulator is copied into a new buffer, with room for as much again when it ended where its
+  // buffer's written bits end (a loop that ran out of room), so growth is amortized.
+  static #buildAppend(acc, parts) {
+    // First, since a part may be the accumulator itself, and toBytes() may replace its bytes.
+    let partBitCount = 0;
+
+    for (const part of parts) {
+      $.toBytes(part);
+      partBitCount += $.calculateBitCount(part);
+    }
+
+    if (partBitCount === 0) {
+      return acc;
+    }
+
+    $.maybeSetBytesFromText(acc);
+
+    const accBitCount = $.calculateBitCount(acc);
+    const resultBitCount = accBitCount + partBitCount;
+
+    let buffer = acc.bytes.buffer;
+    let byteOffset = acc.bytes.byteOffset;
+    let bitOffset = acc.bitOffset;
+    let endBit = 8 * byteOffset + bitOffset + accBitCount;
+
+    const isAtWrittenEnd = WRITABLE_BUFFER_ENDS.get(buffer) === endBit;
+
+    if (!isAtWrittenEnd || 8 * buffer.byteLength < endBit + partBitCount) {
+      const accBytes = $.toBytes(acc);
+      const neededByteCount = Math.ceil(resultBitCount / 8);
+
+      buffer = null;
+
+      // When doubling doesn't fit, a smaller reserve still keeps the next appends in place,
+      // which an exact-size buffer wouldn't.
+      if (isAtWrittenEnd) {
+        for (const factor of [2, 1.25]) {
+          try {
+            buffer = new ArrayBuffer(Math.ceil(factor * neededByteCount));
+            break;
+          } catch (error) {
+            if (!(error instanceof RangeError)) throw error;
+          }
+        }
+      }
+
+      buffer ??= new ArrayBuffer(neededByteCount);
+      new Uint8Array(buffer).set(accBytes);
+
+      byteOffset = 0;
+      bitOffset = 0;
+      endBit = accBitCount;
+    }
+
+    const newEndBit = endBit + partBitCount;
+    const resultBytes = new Uint8Array(buffer, 0, Math.ceil(newEndBit / 8));
+
+    let position = endBit;
+
+    for (const part of parts) {
+      const bitCount = $.calculateBitCount(part);
+
+      if (bitCount === 0) continue;
+
+      // Not >>> 3, which wraps past 2^32 bits (512 MiB)
+      const positionByte = Math.floor(position / 8);
+
+      if (position % 8 === 0) {
+        $.#appendBitstringAtByteBoundary(resultBytes, positionByte, part);
+      } else {
+        // ORs into the byte it starts in, whose bits past position are 0
+        $.#appendBitstringNotAtByteBoundary(
+          resultBytes,
+          positionByte,
+          position,
+          part,
+        );
+      }
+
+      position += bitCount;
+    }
+
+    WRITABLE_BUFFER_ENDS.set(buffer, newEndBit);
+
+    return {
+      type: "bitstring",
+      text: null,
+      bytes: resultBytes.subarray(byteOffset),
+      bitOffset,
+      leftoverBitCount: resultBitCount % 8,
+      hex: null,
+    };
   }
 
   static #buildCodeUnits(codeUnits, byteCountPerUnit, isLittleEndian) {
@@ -2509,24 +2670,6 @@ export default class Bitstring {
     }
 
     return floor;
-  }
-
-  // The text a bitstring is written as, or null when it is written as hex.
-  //
-  // A string holding a lone surrogate, half of a pair, is not valid text in any encoding: JSON
-  // escapes it and the server refuses it. Its bytes are valid, since the encoder writes U+FFFD for
-  // the surrogate, so the text is taken from the bytes again, which also makes the bitstring equal
-  // to one built from those bytes.
-  static #serializableText(bitstring) {
-    if (!$.isText(bitstring)) {
-      return null;
-    }
-
-    if (!bitstring.text.isWellFormed()) {
-      bitstring.text = $.#decoder.decode($.toBytes(bitstring));
-    }
-
-    return bitstring.text;
   }
 
   static #serializeAsHex(bitstring) {

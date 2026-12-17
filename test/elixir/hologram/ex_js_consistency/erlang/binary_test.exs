@@ -1112,6 +1112,11 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
       assert result == "XcXc"
     end
 
+    test "passes a matched part that isn't valid UTF-8" do
+      assert :binary.replace(<<97, 255, 254, 98>>, <<255, 254>>, fn m -> m <> "X" end, []) ==
+               <<97, 255, 254, 88, 98>>
+    end
+
     test "raises error if function returns non-binary" do
       assert_error ArgumentError,
                    build_argument_error_msg(4, "invalid options"),
@@ -1189,6 +1194,29 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
     test "handles scope with global" do
       assert :binary.replace("abc def abc ghi abc", "abc", "X", [{:scope, {0, 15}}, :global]) ==
                "X def X ghi abc"
+    end
+
+    test "keeps the text around the scope with a replacement function" do
+      subject = "abc abc abc abc"
+      replacement = fn m -> "[" <> m <> "]" end
+
+      assert :binary.replace(subject, "abc", replacement, scope: {4, 8}) == "abc [abc] abc abc"
+
+      assert :binary.replace(subject, "abc", replacement, [{:scope, {4, 8}}, :global]) ==
+               "abc [abc] [abc] abc"
+    end
+
+    test "keeps the text around the scope with :insert_replaced" do
+      subject = "abc abc abc abc"
+
+      assert :binary.replace(subject, "abc", "[]", scope: {4, 8}, insert_replaced: 1) ==
+               "abc [abc] abc abc"
+
+      assert :binary.replace(subject, "abc", "[]", [
+               {:scope, {4, 8}},
+               {:insert_replaced, 1},
+               :global
+             ]) == "abc [abc] [abc] abc"
     end
 
     test "returns original subject when scope length is zero" do

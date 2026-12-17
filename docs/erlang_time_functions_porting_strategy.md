@@ -16,20 +16,24 @@ In Erlang, this formula is fundamental because Erlang System Time and OS System 
 
 ### Layer 1: Base Functions (JS API abstraction)
 
-These are the **only** functions that should directly use JavaScript APIs:
+These are the **only** functions that should read the JavaScript clocks:
 
 | Function | JS API | Notes |
 |----------|--------|-------|
 | `:os.system_time/0` | `Date.now()` | Convert to nanoseconds |
 | `:erlang.monotonic_time/0` | `performance.now()` | Convert to nanoseconds |
 
-All other functions should delegate to these rather than calling JS APIs directly.
+All other functions should delegate to these rather than calling JS APIs directly. The exceptions are the time zone conversions in `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2`, which use `Date` for its local time support, but never read the clock.
 
 ### Layer 2: Utility
 
 | Function | Implementation |
 |----------|----------------|
 | `:erlang.convert_time_unit/3` | Pure math conversion between time units |
+| `:erlang.universaltime_to_posixtime/1` | Pure calendar math (ERTS `gregday`), validates the datetime with `:erlang._parse_datetime/2` |
+| `:erlang.posixtime_to_universaltime/1` | Pure calendar math (ERTS `seconds_to_univ`), takes a signed 64-bit integer |
+| `:erlang.universaltime_to_localtime/1` | Local getters of a `Date` built from the UTC datetime, validates the datetime with `:erlang._parse_datetime/2`, moves years from 10000 up into 9600..9999 by a multiple of 400 because `Date` stops at year 275760 |
+| `:erlang.localtime_to_universaltime/2` | Local `Date` constructor, with a `true` or `false` DST flag takes the offset of the nearest instant with that DST state, searched like in `mktime` from glibc 2.37+, and ignores the flag if there is none within about 7 years 3 months, validates the datetime with `:erlang._parse_datetime/2`, moves far years the same way |
 
 Supported units: `second`, `millisecond`, `microsecond`, `nanosecond`, `native`
 
@@ -41,6 +45,14 @@ Supported units: `second`, `millisecond`, `microsecond`, `nanosecond`, `native`
 |----------|----------------|
 | `:erlang.time_offset/0` | `os.system_time() - erlang.monotonic_time()` (uses OS time directly, see Background) |
 | `:erlang.system_time/0` | Delegate to `:os.system_time/0` (see Background) |
+| `:erlang.universaltime/0` | `posixtime_to_universaltime(os.system_time() div 1_000_000_000)` |
+| `:erlang.timestamp/0` | `{us div 10^12, (us div 10^6) rem 10^6, us rem 10^6}` where `us = os.system_time() div 1000` |
+| `:erlang.localtime/0` | `universaltime_to_localtime(universaltime())` |
+| `:erlang.date/0` | The date element of `localtime()` |
+| `:erlang.time/0` | The time element of `localtime()` |
+| `:erlang.localtime_to_universaltime/1` | `localtime_to_universaltime(localtime, :undefined)`, validates the datetime with `:erlang._parse_datetime/2` first, so that the error carries its own args |
+| `:os.perf_counter/0` | Delegate to `:erlang.monotonic_time/0` (the `perf_counter` unit is nanoseconds) |
+| `:os.timestamp/0` | Split `:os.system_time/0` into `{MegaSecs, Secs, MicroSecs}` |
 
 ### Layer 4: Unit variants
 
@@ -53,12 +65,6 @@ Most `/1` variants delegate to their `/0` counterpart + `convert_time_unit/3`:
 | `:erlang.system_time/1` | Delegate to `:os.system_time/1` (same rationale as `/0` variant) |
 | `:erlang.time_offset/1` | `convert_time_unit(erlang.time_offset(), :native, unit)` |
 
-### Layer 5: Independent
-
-| Function | Implementation |
-|----------|----------------|
-| `:erlang.localtime/0` | `new Date()` with local timezone methods, returns `{{Year, Month, Day}, {Hour, Minute, Second}}` |
-
 ## Dependency Graph
 
 ```
@@ -68,13 +74,36 @@ Layer 1 (Base functions):
 
 Layer 2 (Utility):
     :erlang.convert_time_unit/3  (no dependencies, pure math)
+    :erlang._parse_datetime/2  ──►  :erlang.universaltime_to_posixtime/1  (pure math)
+    :erlang.posixtime_to_universaltime/1  (no dependencies, pure math)
+    :erlang._parse_datetime/2  ──►  :erlang.universaltime_to_localtime/1  (local time zone)
+    :erlang._parse_datetime/2  ──►  :erlang.localtime_to_universaltime/2  (local time zone)
 
 Layer 3 (Derived):
     :os.system_time/0  ──────►  :erlang.system_time/0
+    :os.system_time/0  ──────►  :os.timestamp/0
+    :erlang.monotonic_time/0  ──►  :os.perf_counter/0
 
     :os.system_time/0
             +                ──►  :erlang.time_offset/0
     :erlang.monotonic_time/0
+
+    :os.system_time/0
+            +                          ──►  :erlang.universaltime/0
+    :erlang.posixtime_to_universaltime/1
+
+    :os.system_time/0  ──────►  :erlang.timestamp/0
+
+    :erlang.universaltime/0
+            +                          ──►  :erlang.localtime/0
+    :erlang.universaltime_to_localtime/1
+
+    :erlang.localtime/0  ────►  :erlang.date/0
+    :erlang.localtime/0  ────►  :erlang.time/0
+
+    :erlang._parse_datetime/2
+            +                              ──►  :erlang.localtime_to_universaltime/1
+    :erlang.localtime_to_universaltime/2
 
 Layer 4 (Unit variants):
     :foo/0 + :erlang.convert_time_unit/3  ──►  :foo/1
@@ -91,11 +120,20 @@ If you're implementing multiple functions, this order respects dependencies:
 4. `:erlang.time_offset/0`
 5. `:erlang.system_time/0`
 6. All `/1` variants
-7. `:erlang.localtime/0`
+7. `:erlang.universaltime_to_posixtime/1`
+8. `:erlang.posixtime_to_universaltime/1`
+9. `:erlang.universaltime/0`
+10. `:erlang.timestamp/0`
+11. `:erlang.universaltime_to_localtime/1`
+12. `:erlang.localtime/0`
+13. `:erlang.date/0`
+14. `:erlang.time/0`
+15. `:erlang.localtime_to_universaltime/2`
+16. `:erlang.localtime_to_universaltime/1`
 
 ## Why This Strategy?
 
-1. **Single abstraction point**: Only two functions interact with JS APIs. Any future changes to the underlying JS APIs only require updating these two functions.
+1. **Single abstraction point**: Only the two base functions read the JS clocks, so any future change to how the clocks are read only requires updating these two functions. The time zone conversions `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2` use `Date` too, but without reading the clock.
 2. **Mirrors Erlang's design**: Base functions provide raw values, derived functions build on top.
 3. **Consistency**: All `/1` variants work the same way (delegate to `/0` + convert).
 4. **Testability**: Derived functions can be tested by verifying they correctly delegate to the base functions.

@@ -238,60 +238,40 @@ const Erlang_Filename = {
       return bytes.slice(start, end);
     };
 
-    const getBinaryAndValidateUtf8 = (flattened, isBinary) => {
-      const binary = isBinary
-        ? flattened
-        : Erlang["iolist_to_binary/1"](flattened);
+    const handleBinaryFilename = (flattened) => {
+      if (Bitstring.isEmpty(flattened)) {
+        return flattened;
+      }
 
-      const bytes = Bitstring.toBytes(binary);
+      const bytes = Bitstring.toBytes(flattened);
       const component = extractBasenameBytes(bytes);
 
       if (component === null) {
-        return {component: null, basenameBinary: null, isValidUtf8: true};
+        return Type.bitstring("");
+      }
+
+      // The basename is the whole filename, which may already hold its text
+      if (component.length === bytes.length) {
+        return Bitstring.replaceLoneSurrogates(flattened);
       }
 
       const basenameBinary = Bitstring.fromBytes(component);
+      Bitstring.maybeSetTextFromBytes(basenameBinary);
 
-      return {
-        component,
-        basenameBinary,
-        isValidUtf8: Bitstring.toText(basenameBinary) !== false,
-      };
-    };
-
-    const handleBinaryFilename = (flattened) => {
-      if (Bitstring.isEmpty(flattened)) {
-        return Type.bitstring("");
-      }
-
-      const {component, basenameBinary, isValidUtf8} = getBinaryAndValidateUtf8(
-        flattened,
-        true,
-      );
-
-      if (component === null) {
-        return Type.bitstring("");
-      }
-
-      if (!isValidUtf8) {
-        // For invalid UTF-8, return bitstring with text: null to preserve raw bytes
-        return Bitstring.fromBytes(component);
-      }
-
-      return Type.bitstring(Bitstring.toText(basenameBinary));
+      return basenameBinary;
     };
 
     const handleListFilename = (flattened) => {
-      const {component, basenameBinary, isValidUtf8} = getBinaryAndValidateUtf8(
-        flattened,
-        false,
-      );
+      const binary = Erlang["iolist_to_binary/1"](flattened);
+      const component = extractBasenameBytes(Bitstring.toBytes(binary));
 
       if (component === null) {
         return Type.list([]);
       }
 
-      if (!isValidUtf8) {
+      const basenameBinary = Bitstring.fromBytes(component);
+
+      if (Bitstring.toText(basenameBinary) === false) {
         // For invalid UTF-8, return raw bytes as integers
         return Type.list([...component].map((byte) => Type.integer(byte)));
       }
@@ -964,23 +944,30 @@ const Erlang_Filename = {
       ? flattened
       : Erlang["iolist_to_binary/1"](flattened);
 
-    const parts = splitPathBytes(Bitstring.toBytes(binary));
+    const bytes = Bitstring.toBytes(binary);
+    const parts = splitPathBytes(bytes);
+
+    // The only part is the whole filename, which may already hold its text
+    if (
+      flattenedIsBinary &&
+      parts.length === 1 &&
+      parts[0].length === bytes.length
+    ) {
+      return Type.list([Bitstring.replaceLoneSurrogates(flattened)]);
+    }
 
     // Map byte arrays to appropriate output format
     const resultParts = parts.map((partBytes) => {
       const partBinary = Bitstring.fromBytes(partBytes);
       const partText = Bitstring.toText(partBinary);
 
-      // Handle invalid UTF-8
-      if (partText === false) {
-        return flattenedIsBinary
-          ? partBinary // Preserve raw bytes in bitstring
-          : Type.list([...partBytes].map((byte) => Type.integer(byte)));
+      if (flattenedIsBinary) {
+        return partBinary;
       }
 
-      // Valid UTF-8
-      return flattenedIsBinary
-        ? Type.bitstring(partText)
+      // For invalid UTF-8, return raw bytes as integers
+      return partText === false
+        ? Type.list(partBytes.map((byte) => Type.integer(byte)))
         : Bitstring.toCodepoints(partBinary);
     });
 

@@ -5,6 +5,7 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
   import Hologram.Commons.TestUtils, only: [wrap_term: 1]
   import Kernel, except: [inspect: 1]
 
+  alias HologramFeatureTests.ModuleFixture2
   alias HologramFeatureTests.StructFixture1
 
   @dialyzer {:no_match, action: 3}
@@ -45,6 +46,15 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
       <button $click="catch_badfun"> Catch badfun </button>
       <button $click="catch_badarity"> Catch badarity </button>
       <button $click="catch_badmap"> Catch badmap </button>
+      <button $click="catch_function_clause"> Catch function_clause </button>
+      <button $click="catch_elixir_function_clause"> Catch Elixir function_clause </button>
+      <button $click="catch_anonymous_function_clause"> Catch anonymous function_clause </button>
+    </p>
+    <p>
+      <strong>Function clause errors</strong>
+      <button $click="rescue_function_clause"> Rescue function_clause </button>
+      <button $click="blame_function_clause"> Blame function_clause </button>
+      <button $click="raise_function_clause"> Raise function_clause </button>
     </p>
     <p>
       <strong>Stacktrace</strong>
@@ -101,6 +111,35 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
     end
   end
 
+  def action(:blame_function_clause, _params, component) do
+    term = wrap_term(:not_a_list)
+
+    result =
+      try do
+        :lists.sort(term)
+      rescue
+        e ->
+          {blamed, _stacktrace} = Exception.blame(:error, e, __STACKTRACE__)
+          {:blamed, Exception.message(blamed)}
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:catch_anonymous_function_clause, _params, component) do
+    fun = fn 1 -> :one end
+    arg = wrap_term(2)
+
+    result =
+      try do
+        fun.(arg)
+      catch
+        :error, :function_clause -> :caught_anonymous_function_clause
+      end
+
+    put_state(component, :result, result)
+  end
+
   def action(:catch_badarity, _params, component) do
     fun = wrap_term(fn x -> x end)
 
@@ -140,6 +179,20 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
     put_state(component, :result, result)
   end
 
+  def action(:catch_elixir_function_clause, _params, component) do
+    x = wrap_term(4)
+    y = wrap_term(5)
+
+    result =
+      try do
+        ModuleFixture2.fun_5(x, y)
+      catch
+        :error, :function_clause -> :caught_elixir_function_clause
+      end
+
+    put_state(component, :result, result)
+  end
+
   def action(:catch_error, _params, component) do
     result =
       try do
@@ -157,6 +210,19 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
         exit("my reason")
       catch
         :exit, reason -> {:caught_exit, reason}
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:catch_function_clause, _params, component) do
+    term = wrap_term(:not_a_list)
+
+    result =
+      try do
+        :lists.sort(term)
+      catch
+        :error, :function_clause -> :caught_function_clause
       end
 
     put_state(component, :result, result)
@@ -278,6 +344,11 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
     end
   end
 
+  def action(:raise_function_clause, _params, _component) do
+    term = wrap_term(:not_a_string)
+    String.trim(term)
+  end
+
   def action(:reraise_stacktrace, _params, component) do
     result =
       try do
@@ -299,6 +370,20 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
         :erlang.error(:badarg)
       rescue
         e in ArgumentError -> {:rescued_normalized, e.message}
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:rescue_function_clause, _params, component) do
+    term = wrap_term(:not_a_list)
+
+    result =
+      try do
+        :lists.sort(term)
+      rescue
+        e in FunctionClauseError ->
+          {FunctionClauseError, e.module, e.function, e.arity, Exception.message(e)}
       end
 
     put_state(component, :result, result)

@@ -168,6 +168,148 @@ function ertsErrorFrame(functionName, args) {
 }
 
 describe("Erlang", () => {
+  describe("_parse_datetime/2", () => {
+    const parseDatetime = Erlang["_parse_datetime/2"];
+
+    const datetime = (year, month, day, hour, minute, second) =>
+      Type.tuple([
+        Type.tuple([
+          Type.integer(year),
+          Type.integer(month),
+          Type.integer(day),
+        ]),
+        Type.tuple([
+          Type.integer(hour),
+          Type.integer(minute),
+          Type.integer(second),
+        ]),
+      ]);
+
+    it("returns the parts of a valid datetime as BigInts", () => {
+      assert.deepStrictEqual(
+        parseDatetime(datetime(2023, 11, 14, 22, 13, 20), 1600),
+        [2023n, 11n, 14n, 22n, 13n, 20n],
+      );
+    });
+
+    it("accepts bigint elements", () => {
+      const term = Type.tuple([
+        Type.tuple([Type.integer(2023n), Type.integer(11n), Type.integer(14n)]),
+        Type.tuple([Type.integer(22n), Type.integer(13n), Type.integer(20n)]),
+      ]);
+
+      assert.deepStrictEqual(parseDatetime(term, 1600), [
+        2023n,
+        11n,
+        14n,
+        22n,
+        13n,
+        20n,
+      ]);
+    });
+
+    it("accepts the lowest and highest datetime", () => {
+      assert.deepStrictEqual(
+        parseDatetime(datetime(1600, 1, 1, 0, 0, 0), 1600),
+        [1600n, 1n, 1n, 0n, 0n, 0n],
+      );
+
+      assert.deepStrictEqual(
+        parseDatetime(datetime(2147483646, 12, 31, 23, 59, 59), 1600),
+        [2147483646n, 12n, 31n, 23n, 59n, 59n],
+      );
+    });
+
+    it("rejects a year below the given minimum", () => {
+      assert.isNull(parseDatetime(datetime(1599, 12, 31, 23, 59, 59), 1600));
+      assert.isNull(parseDatetime(datetime(1901, 12, 31, 23, 59, 59), 1902));
+    });
+
+    it("accepts the given minimum year", () => {
+      assert.isNotNull(parseDatetime(datetime(1902, 1, 1, 0, 0, 0), 1902));
+    });
+
+    it("rejects a year above 2147483646", () => {
+      assert.isNull(parseDatetime(datetime(2147483647, 1, 1, 0, 0, 0), 1600));
+    });
+
+    it("rejects a month out of range", () => {
+      assert.isNull(parseDatetime(datetime(2023, 0, 1, 0, 0, 0), 1600));
+      assert.isNull(parseDatetime(datetime(2023, 13, 1, 0, 0, 0), 1600));
+    });
+
+    it("rejects a day out of range", () => {
+      assert.isNull(parseDatetime(datetime(2023, 1, 0, 0, 0, 0), 1600));
+      assert.isNull(parseDatetime(datetime(2023, 1, 32, 0, 0, 0), 1600));
+      assert.isNull(parseDatetime(datetime(2023, 4, 31, 0, 0, 0), 1600));
+    });
+
+    it("accepts the last day of each month", () => {
+      const lastDays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+      lastDays.forEach((day, index) => {
+        assert.isNotNull(
+          parseDatetime(datetime(2023, index + 1, day, 0, 0, 0), 1600),
+        );
+      });
+    });
+
+    it("accepts Feb 29 in leap years", () => {
+      assert.isNotNull(parseDatetime(datetime(2000, 2, 29, 0, 0, 0), 1600));
+      assert.isNotNull(parseDatetime(datetime(2024, 2, 29, 0, 0, 0), 1600));
+    });
+
+    it("rejects Feb 29 in common years", () => {
+      assert.isNull(parseDatetime(datetime(1900, 2, 29, 0, 0, 0), 1600));
+      assert.isNull(parseDatetime(datetime(2023, 2, 29, 0, 0, 0), 1600));
+    });
+
+    it("rejects an hour out of range", () => {
+      assert.isNull(parseDatetime(datetime(2023, 1, 1, -1, 0, 0), 1600));
+      assert.isNull(parseDatetime(datetime(2023, 1, 1, 24, 0, 0), 1600));
+    });
+
+    it("rejects a minute out of range", () => {
+      assert.isNull(parseDatetime(datetime(2023, 1, 1, 0, -1, 0), 1600));
+      assert.isNull(parseDatetime(datetime(2023, 1, 1, 0, 60, 0), 1600));
+    });
+
+    it("rejects a second out of range", () => {
+      assert.isNull(parseDatetime(datetime(2023, 1, 1, 0, 0, -1), 1600));
+      assert.isNull(parseDatetime(datetime(2023, 1, 1, 0, 0, 60), 1600));
+    });
+
+    it("rejects a term that is not a tuple", () => {
+      assert.isNull(parseDatetime(atomA, 1600));
+    });
+
+    it("rejects a tuple of the wrong size", () => {
+      const date = Type.tuple([integer1, integer1, integer1]);
+
+      assert.isNull(parseDatetime(Type.tuple([date]), 1600));
+      assert.isNull(parseDatetime(Type.tuple([date, date, date]), 1600));
+    });
+
+    it("rejects a date or time that is not a 3-tuple", () => {
+      const triple = Type.tuple([integer1, integer1, integer1]);
+      const pair = Type.tuple([integer1, integer1]);
+
+      assert.isNull(parseDatetime(Type.tuple([pair, triple]), 1600));
+      assert.isNull(parseDatetime(Type.tuple([triple, pair]), 1600));
+      assert.isNull(parseDatetime(Type.tuple([atomA, triple]), 1600));
+      assert.isNull(parseDatetime(Type.tuple([triple, atomA]), 1600));
+    });
+
+    it("rejects a non-integer element", () => {
+      const term = Type.tuple([
+        Type.tuple([Type.integer(2023), integer1, integer1]),
+        Type.tuple([integer0, integer0, float1]),
+      ]);
+
+      assert.isNull(parseDatetime(term, 1600));
+    });
+  });
+
   describe("*/2", () => {
     const testedFun = Erlang["*/2"];
 
@@ -7606,6 +7748,84 @@ describe("Erlang", () => {
     });
   });
 
+  describe("date/0", () => {
+    const date = Erlang["date/0"];
+
+    it("returns a 3-tuple", () => {
+      const result = date();
+
+      assert.isTrue(Type.isTuple(result));
+      assert.equal(Type.tupleSize(result), 3);
+
+      for (const element of Type.tupleToArray(result)) {
+        assert.isTrue(Type.isInteger(element));
+      }
+    });
+
+    it("matches localtime/0", () => {
+      const localtime = Erlang["localtime/0"];
+
+      let before, result, after;
+
+      // Repeated when the second changes between the calls
+      do {
+        before = localtime();
+        result = date();
+        after = localtime();
+      } while (!Interpreter.isStrictlyEqual(before, after));
+
+      assertBoxedStrictEqual(result, Type.tupleGet(before, 0));
+    });
+
+    describe("client-only behaviour", () => {
+      const withClock = (nanoseconds, timeZone, fun) => {
+        const originalSystemTime = Erlang_Os["system_time/0"];
+        const originalTimeZone = process.env.TZ;
+
+        try {
+          Erlang_Os["system_time/0"] = () => Type.integer(nanoseconds);
+          process.env.TZ = timeZone;
+
+          return fun();
+        } finally {
+          Erlang_Os["system_time/0"] = originalSystemTime;
+
+          if (originalTimeZone === undefined) {
+            delete process.env.TZ;
+          } else {
+            process.env.TZ = originalTimeZone;
+          }
+        }
+      };
+
+      it("returns the local date when it equals the UTC date", () => {
+        const result = withClock(
+          1_700_000_000_123_456_789n,
+          "Europe/Warsaw",
+          date,
+        );
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([Type.integer(2023), Type.integer(11), Type.integer(14)]),
+        );
+      });
+
+      it("returns the local date when it differs from the UTC date", () => {
+        const result = withClock(
+          1_700_000_000_123_456_789n,
+          "Asia/Kolkata",
+          date,
+        );
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([Type.integer(2023), Type.integer(11), Type.integer(15)]),
+        );
+      });
+    });
+  });
+
   describe("delete_element/2", () => {
     const delete_element = Erlang["delete_element/2"];
 
@@ -8470,6 +8690,61 @@ describe("Erlang", () => {
     });
   });
 
+  describe("float_to_binary/1", () => {
+    const float_to_binary = Erlang["float_to_binary/1"];
+
+    it("formats a float with 20 decimal digits in scientific notation", () => {
+      const result = float_to_binary(Type.float(0.1));
+      const expected = Type.bitstring("1.00000000000000005551e-01");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("negative zero", () => {
+      const result = float_to_binary(Type.float(-0.0));
+      const expected = Type.bitstring("-0.00000000000000000000e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("rounds a tie down to an even digit", () => {
+      const result = float_to_binary(Type.float(30362806462743.55));
+      const expected = Type.bitstring("3.03628064627435507812e+13");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("raises ArgumentError if the argument is not a float", () => {
+      assertBoxedError(
+        () => float_to_binary(atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a float"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is an integer", () => {
+      assertBoxedError(
+        () => float_to_binary(integer1),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a float"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        float_to_binary(integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("float_to_binary", Type.list([integer1])),
+      ]);
+    });
+  });
+
   describe("float_to_binary/2", () => {
     const float_to_binary = Erlang["float_to_binary/2"];
 
@@ -8557,6 +8832,30 @@ describe("Erlang", () => {
         const input = Type.float(-Type.floatToNumber(inputBetween1And10));
         const result = float_to_binary(input, opts);
         const expected = Type.bitstring("-3.33333333333333348136e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("tie rounds down to an even digit", () => {
+        const result = float_to_binary(Type.float(30362806462743.55), opts);
+        const expected = Type.bitstring("3.03628064627435507812e+13");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("smallest subnormal", () => {
+        const result = float_to_binary(Type.float(Number.MIN_VALUE), opts);
+        const expected = Type.bitstring("4.94065645841246544177e-324");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("largest float", () => {
+        const result = float_to_binary(
+          Type.float(1.7976931348623157e308),
+          opts,
+        );
+        const expected = Type.bitstring("1.79769313486231570815e+308");
 
         assert.deepStrictEqual(result, expected);
       });
@@ -8806,6 +9105,44 @@ describe("Erlang", () => {
         assert.deepStrictEqual(result, expected);
       });
 
+      it("zero option value, tie rounds down to an even digit", () => {
+        const result = float_to_binary(Type.float(2.5), optsZero);
+        const expected = Type.bitstring("2e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("zero option value, tie rounds up to an even digit", () => {
+        const result = float_to_binary(Type.float(3.5), optsZero);
+        const expected = Type.bitstring("4e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("zero option value, negative tie rounds to an even digit", () => {
+        const result = float_to_binary(Type.float(-2.5), optsZero);
+        const expected = Type.bitstring("-2e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("zero option value, just past a tie rounds up", () => {
+        const result = float_to_binary(
+          Type.float(2.5000000000000004),
+          optsZero,
+        );
+        const expected = Type.bitstring("3e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("zero option value, rounding carries into the exponent", () => {
+        const result = float_to_binary(Type.float(9.5), optsZero);
+        const expected = Type.bitstring("1e+01");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
       it("negative option value, input > 10, padding not needed", () => {
         const result = float_to_binary(inputAbove10, optsNegative);
         const expected = Type.bitstring("3.333333e+02");
@@ -8873,6 +9210,23 @@ describe("Erlang", () => {
         const input = Type.float(-Type.floatToNumber(inputBetween1And10));
         const result = float_to_binary(input, optsNegative);
         const expected = Type.bitstring("-3.333333e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("more than 100 significant digits", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("scientific"), Type.integer(150)]),
+        ]);
+
+        const result = float_to_binary(
+          Type.float(2.4283683267886632e-83),
+          opts,
+        );
+
+        const expected = Type.bitstring(
+          "2.428368326788663229335374289454063761414819802032413975683925332683929903795137260396954392157193413614040424618835156753033609696922883435212273613175e-83",
+        );
 
         assert.deepStrictEqual(result, expected);
       });
@@ -9465,6 +9819,96 @@ describe("Erlang", () => {
           "float_to_binary",
           Type.list([Type.float(1.0), Type.list([Type.atom("bad")])]),
         ),
+      ]);
+    });
+  });
+
+  describe("float_to_list/1", () => {
+    const float_to_list = Erlang["float_to_list/1"];
+
+    it("number with a short decimal representation", () => {
+      const result = float_to_list(Type.float(1.5));
+      const expected = Type.charlist("1.50000000000000000000e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("number without an exact binary representation", () => {
+      const result = float_to_list(Type.float(0.1));
+      const expected = Type.charlist("1.00000000000000005551e-01");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("number above 1 without an exact binary representation", () => {
+      const result = float_to_list(Type.float(3.14));
+      const expected = Type.charlist("3.14000000000000012434e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("large number", () => {
+      const result = float_to_list(Type.float(1.0e22));
+      const expected = Type.charlist("1.00000000000000000000e+22");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("zero", () => {
+      const result = float_to_list(Type.float(0.0));
+      const expected = Type.charlist("0.00000000000000000000e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("negative zero", () => {
+      const result = float_to_list(Type.float(-0.0));
+      const expected = Type.charlist("-0.00000000000000000000e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("negative number", () => {
+      const result = float_to_list(Type.float(-123.456));
+      const expected = Type.charlist("-1.23456000000000003070e+02");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("rounds a tie down to an even digit", () => {
+      const result = float_to_list(Type.float(30362806462743.55));
+      const expected = Type.charlist("3.03628064627435507812e+13");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("raises ArgumentError if the argument is not a float", () => {
+      assertBoxedError(
+        () => float_to_list(atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a float"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is an integer", () => {
+      assertBoxedError(
+        () => float_to_list(integer1),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a float"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        float_to_list(integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("float_to_list", Type.list([integer1])),
       ]);
     });
   });
@@ -13251,6 +13695,931 @@ describe("Erlang", () => {
       assert.isAtLeast(Type.integerToBigInt(second), 0n);
       assert.isAtMost(Type.integerToBigInt(second), 59n);
     });
+
+    describe("client-only behaviour", () => {
+      const withClock = (nanoseconds, timeZone, fun) => {
+        const originalSystemTime = Erlang_Os["system_time/0"];
+        const originalTimeZone = process.env.TZ;
+
+        try {
+          Erlang_Os["system_time/0"] = () => Type.integer(nanoseconds);
+          process.env.TZ = timeZone;
+
+          return fun();
+        } finally {
+          Erlang_Os["system_time/0"] = originalSystemTime;
+
+          if (originalTimeZone === undefined) {
+            delete process.env.TZ;
+          } else {
+            process.env.TZ = originalTimeZone;
+          }
+        }
+      };
+
+      it("converts the system time to the local time zone", () => {
+        const result = withClock(
+          1_700_000_000_123_456_789n,
+          "Europe/Warsaw",
+          localtime,
+        );
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([
+            Type.tuple([
+              Type.integer(2023),
+              Type.integer(11),
+              Type.integer(14),
+            ]),
+            Type.tuple([Type.integer(23), Type.integer(13), Type.integer(20)]),
+          ]),
+        );
+      });
+    });
+  });
+
+  describe("localtime_to_universaltime/1", () => {
+    const localtime_to_universaltime = Erlang["localtime_to_universaltime/1"];
+
+    const datetime = (year, month, day, hour, minute, second) =>
+      Type.tuple([
+        Type.tuple([
+          Type.integer(year),
+          Type.integer(month),
+          Type.integer(day),
+        ]),
+        Type.tuple([
+          Type.integer(hour),
+          Type.integer(minute),
+          Type.integer(second),
+        ]),
+      ]);
+
+    // No time zone changes its offset near noon on these dates
+    it("reverses universaltime_to_localtime/1 in January", () => {
+      const universaltime = datetime(2026, 1, 15, 12, 0, 0);
+      const localtime = Erlang["universaltime_to_localtime/1"](universaltime);
+
+      assertBoxedStrictEqual(
+        localtime_to_universaltime(localtime),
+        universaltime,
+      );
+    });
+
+    it("reverses universaltime_to_localtime/1 in July", () => {
+      const universaltime = datetime(2026, 7, 15, 12, 0, 0);
+      const localtime = Erlang["universaltime_to_localtime/1"](universaltime);
+
+      assertBoxedStrictEqual(
+        localtime_to_universaltime(localtime),
+        universaltime,
+      );
+    });
+
+    it("raises ArgumentError if the year is below 1902", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(datetime(1901, 12, 31, 23, 59, 59)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the year is above 2147483646", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(datetime(2147483647, 1, 1, 0, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the month is out of range", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(datetime(2023, 13, 1, 0, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the day doesn't exist", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(datetime(2023, 2, 29, 0, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the hour is 24", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(datetime(2023, 1, 1, 24, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the minute is 60", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(datetime(2023, 1, 1, 0, 60, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the second is 60", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(datetime(2023, 1, 1, 0, 0, 60)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is not a tuple", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the argument has the wrong shape", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            Type.tuple([Type.tuple([Type.integer(2023), integer1, integer1])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the date has the wrong shape", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            Type.tuple([
+              Type.tuple([Type.integer(2023), integer1]),
+              Type.tuple([integer0, integer0, integer0]),
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the time has the wrong shape", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            Type.tuple([
+              Type.tuple([Type.integer(2023), integer1, integer1]),
+              Type.tuple([integer0, integer0]),
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if an element is not an integer", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            Type.tuple([
+              Type.tuple([Type.integer(2023), integer1, integer1]),
+              Type.tuple([integer0, integer0, float1]),
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        Erlang["localtime_to_universaltime/1"](atomA);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("localtime_to_universaltime", Type.list([atomA])),
+      ]);
+    });
+
+    describe("client-only behaviour", () => {
+      const withTimeZone = (timeZone, fun) => {
+        const originalTimeZone = process.env.TZ;
+
+        try {
+          process.env.TZ = timeZone;
+
+          return fun();
+        } finally {
+          if (originalTimeZone === undefined) {
+            delete process.env.TZ;
+          } else {
+            process.env.TZ = originalTimeZone;
+          }
+        }
+      };
+
+      it("Europe/Warsaw: in summer", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(datetime(2026, 7, 15, 12, 0, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 10, 0, 0));
+      });
+
+      it("Europe/Warsaw: in winter", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(datetime(2026, 1, 15, 12, 0, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 1, 15, 11, 0, 0));
+      });
+
+      it("Europe/Warsaw: skipped time", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(datetime(2026, 3, 29, 2, 30, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 3, 29, 1, 30, 0));
+      });
+    });
+  });
+
+  describe("localtime_to_universaltime/2", () => {
+    const localtime_to_universaltime = Erlang["localtime_to_universaltime/2"];
+
+    const datetime = (year, month, day, hour, minute, second) =>
+      Type.tuple([
+        Type.tuple([
+          Type.integer(year),
+          Type.integer(month),
+          Type.integer(day),
+        ]),
+        Type.tuple([
+          Type.integer(hour),
+          Type.integer(minute),
+          Type.integer(second),
+        ]),
+      ]);
+
+    it("raises ArgumentError if the year is below 1902", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            datetime(1901, 12, 31, 23, 59, 59),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the year is above 2147483646", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            datetime(2147483647, 1, 1, 0, 0, 0),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the month is out of range", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            datetime(2023, 13, 1, 0, 0, 0),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the day doesn't exist", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            datetime(2023, 2, 29, 0, 0, 0),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the hour is 24", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            datetime(2023, 1, 1, 24, 0, 0),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the minute is 60", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            datetime(2023, 1, 1, 0, 60, 0),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the second is 60", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            datetime(2023, 1, 1, 0, 0, 60),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not a tuple", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(atomA, Type.atom("undefined")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument has the wrong shape", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            Type.tuple([Type.tuple([Type.integer(2023), integer1, integer1])]),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the date has the wrong shape", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            Type.tuple([
+              Type.tuple([Type.integer(2023), integer1]),
+              Type.tuple([integer0, integer0, integer0]),
+            ]),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the time has the wrong shape", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            Type.tuple([
+              Type.tuple([Type.integer(2023), integer1, integer1]),
+              Type.tuple([integer0, integer0]),
+            ]),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if an element is not an integer", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            Type.tuple([
+              Type.tuple([Type.integer(2023), integer1, integer1]),
+              Type.tuple([integer0, integer0, float1]),
+            ]),
+            Type.atom("undefined"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the flag is a different atom", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 0, 0),
+            Type.atom("nil"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not 'true', 'false', or 'undefined'"),
+      );
+    });
+
+    it("raises ArgumentError if the flag is not an atom", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(datetime(2026, 7, 15, 12, 0, 0), integer1),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not 'true', 'false', or 'undefined'"),
+      );
+    });
+
+    it("raises ArgumentError if both arguments are invalid", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(atomA, atomB),
+        "ArgumentError",
+        "errors were found at the given arguments:\n\n  * 1st argument: not a valid local time\n  * 2nd argument: not 'true', 'false', or 'undefined'\n",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        Erlang["localtime_to_universaltime/2"](atomA, atomB);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("localtime_to_universaltime", Type.list([atomA, atomB])),
+      ]);
+    });
+
+    describe("client-only behaviour", () => {
+      const withTimeZone = (timeZone, fun) => {
+        const originalTimeZone = process.env.TZ;
+
+        try {
+          process.env.TZ = timeZone;
+
+          return fun();
+        } finally {
+          if (originalTimeZone === undefined) {
+            delete process.env.TZ;
+          } else {
+            process.env.TZ = originalTimeZone;
+          }
+        }
+      };
+
+      it("Europe/Warsaw: in summer with undefined flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 0, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 10, 0, 0));
+      });
+
+      it("Europe/Warsaw: in summer with true flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 10, 0, 0));
+      });
+
+      it("Europe/Warsaw: in summer with false flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 0, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 11, 0, 0));
+      });
+
+      it("Europe/Warsaw: in winter with undefined flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 1, 15, 12, 0, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 1, 15, 11, 0, 0));
+      });
+
+      it("Europe/Warsaw: in winter with true flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 1, 15, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 1, 15, 10, 0, 0));
+      });
+
+      it("Europe/Warsaw: in winter with false flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 1, 15, 12, 0, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 1, 15, 11, 0, 0));
+      });
+
+      it("Europe/Warsaw: skipped time with undefined flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 3, 29, 2, 30, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 3, 29, 1, 30, 0));
+      });
+
+      it("Europe/Warsaw: skipped time with true flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 3, 29, 2, 30, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 3, 29, 0, 30, 0));
+      });
+
+      it("Europe/Warsaw: skipped time with false flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 3, 29, 2, 30, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 3, 29, 1, 30, 0));
+      });
+
+      it("Europe/Warsaw: repeated time with undefined flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 10, 25, 2, 30, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 10, 25, 0, 30, 0));
+      });
+
+      it("Europe/Warsaw: repeated time with true flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 10, 25, 2, 30, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 10, 25, 0, 30, 0));
+      });
+
+      it("Europe/Warsaw: repeated time with false flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2026, 10, 25, 2, 30, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 10, 25, 1, 30, 0));
+      });
+
+      it("Europe/Warsaw: true flag in a year without DST", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(1970, 7, 1, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(1970, 7, 1, 10, 0, 0));
+      });
+
+      it("Europe/Warsaw: local mean time", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(1910, 7, 1, 13, 24, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(1910, 7, 1, 12, 0, 0));
+      });
+
+      it("Europe/Warsaw: universal date in the previous year", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2027, 1, 1, 0, 30, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 12, 31, 23, 30, 0));
+      });
+
+      it("Europe/Warsaw: highest year with undefined flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2147483646, 7, 15, 12, 0, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2147483646, 7, 15, 10, 0, 0));
+      });
+
+      it("Europe/Warsaw: highest year with false flag", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(2147483646, 7, 15, 12, 0, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2147483646, 7, 15, 11, 0, 0));
+      });
+
+      it("Europe/Warsaw: first year with the year shift", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(
+            datetime(10000, 1, 1, 0, 30, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(9999, 12, 31, 23, 30, 0));
+      });
+
+      it("America/New_York: skipped time", () => {
+        const result = withTimeZone("America/New_York", () =>
+          localtime_to_universaltime(
+            datetime(2026, 3, 8, 2, 30, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 3, 8, 7, 30, 0));
+      });
+
+      it("America/New_York: repeated time", () => {
+        const result = withTimeZone("America/New_York", () =>
+          localtime_to_universaltime(
+            datetime(2026, 11, 1, 1, 30, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 11, 1, 5, 30, 0));
+      });
+
+      it("America/New_York: last year without the year shift", () => {
+        const result = withTimeZone("America/New_York", () =>
+          localtime_to_universaltime(
+            datetime(9999, 12, 31, 21, 0, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(10000, 1, 1, 2, 0, 0));
+      });
+
+      it("Australia/Sydney: in summer with false flag", () => {
+        const result = withTimeZone("Australia/Sydney", () =>
+          localtime_to_universaltime(
+            datetime(2026, 1, 15, 12, 0, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 1, 15, 2, 0, 0));
+      });
+
+      it("Australia/Sydney: in winter with true flag", () => {
+        const result = withTimeZone("Australia/Sydney", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 1, 0, 0));
+      });
+
+      it("Asia/Tokyo: with undefined flag", () => {
+        const result = withTimeZone("Asia/Tokyo", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 1, 12, 0, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 1, 3, 0, 0));
+      });
+
+      it("Asia/Tokyo: with false flag", () => {
+        const result = withTimeZone("Asia/Tokyo", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 1, 12, 0, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 1, 3, 0, 0));
+      });
+
+      it("Asia/Tokyo: true flag is ignored when there is no DST around the date", () => {
+        const result = withTimeZone("Asia/Tokyo", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 1, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 1, 3, 0, 0));
+      });
+
+      it("Africa/Lagos: true flag is ignored in a zone with only standard offset changes", () => {
+        const result = withTimeZone("Africa/Lagos", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 11, 0, 0));
+      });
+
+      it("America/Mexico_City: past DST date with true flag", () => {
+        const result = withTimeZone("America/Mexico_City", () =>
+          localtime_to_universaltime(
+            datetime(2022, 7, 1, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2022, 7, 1, 17, 0, 0));
+      });
+
+      it("America/Mexico_City: past DST date with false flag", () => {
+        const result = withTimeZone("America/Mexico_City", () =>
+          localtime_to_universaltime(
+            datetime(2022, 7, 1, 12, 0, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2022, 7, 1, 18, 0, 0));
+      });
+
+      it("America/Mexico_City: true flag after DST was abolished", () => {
+        const result = withTimeZone("America/Mexico_City", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 1, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 1, 17, 0, 0));
+      });
+
+      it("America/Mexico_City: false flag after DST was abolished", () => {
+        const result = withTimeZone("America/Mexico_City", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 1, 12, 0, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 1, 18, 0, 0));
+      });
+
+      it("Europe/Moscow: past DST date with undefined flag", () => {
+        const result = withTimeZone("Europe/Moscow", () =>
+          localtime_to_universaltime(
+            datetime(2009, 7, 1, 12, 0, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2009, 7, 1, 8, 0, 0));
+      });
+
+      it("Europe/Moscow: past DST date with true flag", () => {
+        const result = withTimeZone("Europe/Moscow", () =>
+          localtime_to_universaltime(
+            datetime(2009, 7, 1, 12, 0, 0),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2009, 7, 1, 8, 0, 0));
+      });
+
+      it("Europe/Moscow: past DST date with false flag", () => {
+        const result = withTimeZone("Europe/Moscow", () =>
+          localtime_to_universaltime(
+            datetime(2009, 7, 1, 12, 0, 0),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2009, 7, 1, 9, 0, 0));
+      });
+
+      it("UTC: with undefined flag", () => {
+        const result = withTimeZone("UTC", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 34, 56),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 12, 34, 56));
+      });
+
+      it("UTC: with true flag", () => {
+        const result = withTimeZone("UTC", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 34, 56),
+            Type.atom("true"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 12, 34, 56));
+      });
+
+      it("UTC: with false flag", () => {
+        const result = withTimeZone("UTC", () =>
+          localtime_to_universaltime(
+            datetime(2026, 7, 15, 12, 34, 56),
+            Type.atom("false"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 12, 34, 56));
+      });
+
+      it("UTC: leap day", () => {
+        const result = withTimeZone("UTC", () =>
+          localtime_to_universaltime(
+            datetime(2024, 2, 29, 12, 0, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2024, 2, 29, 12, 0, 0));
+      });
+
+      it("UTC: lowest year", () => {
+        const result = withTimeZone("UTC", () =>
+          localtime_to_universaltime(
+            datetime(1902, 1, 1, 0, 0, 0),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(result, datetime(1902, 1, 1, 0, 0, 0));
+      });
+
+      it("UTC: highest datetime", () => {
+        const result = withTimeZone("UTC", () =>
+          localtime_to_universaltime(
+            datetime(2147483646, 12, 31, 23, 59, 59),
+            Type.atom("undefined"),
+          ),
+        );
+
+        assertBoxedStrictEqual(
+          result,
+          datetime(2147483646, 12, 31, 23, 59, 59),
+        );
+      });
+    });
   });
 
   describe("make_fun/3", () => {
@@ -13574,6 +14943,490 @@ describe("Erlang", () => {
 
     it("returns the first map when the maps are equal", () => {
       assert.equal(testedFun(mapA1, mapA1Float), mapA1);
+    });
+  });
+
+  describe("md5/1", () => {
+    const md5 = Erlang["md5/1"];
+
+    it("hashes the RFC 1321 test vectors", () => {
+      const vectors = [
+        ["", "d41d8cd98f00b204e9800998ecf8427e"],
+        ["a", "0cc175b9c0f1b6a831c399e269772661"],
+        ["abc", "900150983cd24fb0d6963f7d28e17f72"],
+        ["message digest", "f96b697d7cb7938d525a2f31aaf161d0"],
+        ["abcdefghijklmnopqrstuvwxyz", "c3fcd3d76192e4007dfb496cca67e13b"],
+        [
+          "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+          "d174ab98d277d9f5a5611c2c9f419d9f",
+        ],
+        [
+          "12345678901234567890123456789012345678901234567890123456789012345678901234567890",
+          "57edf4a22be3c955ac49da2e2107b67a",
+        ],
+      ];
+
+      for (const [data, digest] of vectors) {
+        assertBoxedStrictEqual(
+          md5(Type.bitstring(data)),
+          Bitstring.fromHex(digest),
+        );
+      }
+    });
+
+    it("hashes data with a length around the padding and block edges", () => {
+      const digests = [
+        [55, "ef1772b6dff9a122358552954ad0df65"],
+        [56, "3b0c8ac703f828b04c6c197006d17218"],
+        [57, "652b906d60af96844ebd21b674f35e93"],
+        [63, "b06521f39153d618550606be297466d5"],
+        [64, "014842d480b571495a4a0363793f7367"],
+        [65, "c743a45e0d2e6a95cb859adae0248435"],
+        [119, "8a7bd0732ed6a28ce75f6dabc90e1613"],
+        [120, "5f61c0ccad4cac44c75ff505e1f1e537"],
+        [128, "e510683b3f5ffe4093d021808bc6ff70"],
+      ];
+
+      for (const [length, digest] of digests) {
+        assertBoxedStrictEqual(
+          md5(Type.bitstring("a".repeat(length))),
+          Bitstring.fromHex(digest),
+        );
+      }
+    });
+
+    it("hashes bytes that are not valid UTF-8", () => {
+      assertBoxedStrictEqual(
+        md5(Bitstring.fromBytes([255, 0, 128, 254])),
+        Bitstring.fromHex("9fbe01ce18f44006eab926b7c4cda950"),
+      );
+    });
+
+    it("hashes an iolist like the binary it makes", () => {
+      const iolist = Type.improperList([
+        Type.bitstring("he"),
+        Type.list([Type.integer(108), Type.list([Type.bitstring("lo")])]),
+        Type.integer(32),
+        Type.bitstring("world"),
+      ]);
+
+      assertBoxedStrictEqual(
+        md5(iolist),
+        Bitstring.fromHex("5eb63bbbe01eeed093cb22bb8f5acdc3"),
+      );
+    });
+
+    it("hashes a binary that starts inside a byte of a bigger bitstring", () => {
+      // "hello world" between two 4-bit integers
+      const bitstring = Bitstring.fromHex("568656c6c6f20776f726c645");
+      const data = Bitstring.takeChunk(bitstring, 4, 88);
+
+      assertBoxedStrictEqual(
+        md5(data),
+        Bitstring.fromHex("5eb63bbbe01eeed093cb22bb8f5acdc3"),
+      );
+    });
+
+    it("hashes a large binary", () => {
+      const bytes = Uint8Array.from({length: 100_000}, (_byte, i) => i % 251);
+
+      assertBoxedStrictEqual(
+        md5(Bitstring.fromBytes(bytes)),
+        Bitstring.fromHex("28cb595c158e9b74e34ae9e8da710fff"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is an atom", () => {
+      assertBoxedError(
+        () => md5(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is a bitstring that is not a binary", () => {
+      assertBoxedError(
+        () => md5(Type.bitstring([1, 0, 1])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError if the list has a byte out of range", () => {
+      assertBoxedError(
+        () => md5(Type.list([Type.integer(256)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError if the improper tail of the list is an integer", () => {
+      const iolist = Type.improperList([Type.bitstring("a"), Type.integer(1)]);
+
+      assertBoxedError(
+        () => md5(iolist),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        md5(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("md5", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("md5_final/1", () => {
+    const md5_final = Erlang["md5_final/1"];
+    const md5_init = Erlang["md5_init/0"];
+    const md5_update = Erlang["md5_update/2"];
+
+    it("gives the digest of empty data for a fresh context", () => {
+      assertBoxedStrictEqual(
+        md5_final(md5_init()),
+        Bitstring.fromHex("d41d8cd98f00b204e9800998ecf8427e"),
+      );
+    });
+
+    it("gives the same digest when called twice", () => {
+      const context = md5_update(md5_init(), Type.bitstring("abc"));
+      const digest = Bitstring.fromHex("900150983cd24fb0d6963f7d28e17f72");
+
+      assertBoxedStrictEqual(md5_final(context), digest);
+      assertBoxedStrictEqual(md5_final(context), digest);
+    });
+
+    it("leaves the context usable for another update", () => {
+      const context = md5_update(md5_init(), Type.bitstring("hello "));
+      md5_final(context);
+
+      assertBoxedStrictEqual(
+        md5_final(md5_update(context, Type.bitstring("world"))),
+        Bitstring.fromHex("5eb63bbbe01eeed093cb22bb8f5acdc3"),
+      );
+    });
+
+    it("finishes a context with a full buffer", () => {
+      const context = md5_update(
+        md5_update(md5_init(), Type.bitstring("a".repeat(60))),
+        Type.bitstring("bbbb"),
+      );
+
+      assertBoxedStrictEqual(
+        md5_final(context),
+        Bitstring.fromHex("be178d750c9dc9ab2b8b304a41ce263e"),
+      );
+    });
+
+    it("wraps the byte count at 2^64", () => {
+      // 2^64 - 64 hashed bytes and 64 pending ones
+      const context = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "c0ffffffffffffff" +
+          "4000000000000000" +
+          "61".repeat(64),
+      );
+
+      assertBoxedStrictEqual(
+        md5_final(context),
+        Bitstring.fromHex("9c06142d8ff072ddb52ff1e2e4029467"),
+      );
+    });
+
+    // JS only: no MD5 function makes such a context, and the BEAM reads out of bounds on it.
+    it("raises ArgumentError if the pending byte count is above 64", () => {
+      const context = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "0000000000000000" +
+          "4100000000000000" +
+          "00".repeat(64),
+      );
+
+      assertBoxedError(
+        () => md5_final(context),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the context is not a binary", () => {
+      assertBoxedError(
+        () => md5_final(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the context has a wrong size", () => {
+      assertBoxedError(
+        () => md5_final(Type.bitstring("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid MD5 context"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        md5_final(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("md5_final", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("md5_init/0", () => {
+    it("returns the initial context", () => {
+      const expected = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" + "00".repeat(80),
+      );
+
+      assert.deepStrictEqual(Erlang["md5_init/0"](), expected);
+    });
+  });
+
+  describe("md5_update/2", () => {
+    const md5_final = Erlang["md5_final/1"];
+    const md5_init = Erlang["md5_init/0"];
+    const md5_update = Erlang["md5_update/2"];
+
+    it("gives the digest of the whole data wherever it is split", () => {
+      const data = Bitstring.fromBytes(
+        Uint8Array.from({length: 130}, (_byte, i) => i),
+      );
+
+      const digest = Bitstring.fromHex("7c05c285d0263c40a0437421b387a2a1");
+
+      for (let size = 0; size <= 130; size++) {
+        const part1 = Bitstring.takeChunk(data, 0, 8 * size);
+        const part2 = Bitstring.takeChunk(data, 8 * size, 8 * (130 - size));
+        const context = md5_update(md5_update(md5_init(), part1), part2);
+
+        assertBoxedStrictEqual(md5_final(context), digest);
+      }
+    });
+
+    it("returns an equal context for empty data", () => {
+      const context = md5_update(md5_init(), Type.bitstring("abc"));
+
+      assertBoxedStrictEqual(md5_update(context, Type.bitstring("")), context);
+    });
+
+    it("hashes an iolist like the binary it makes", () => {
+      const iolist = Type.improperList([
+        Type.bitstring("he"),
+        Type.list([Type.integer(108), Type.list([Type.bitstring("lo")])]),
+        Type.integer(32),
+        Type.bitstring("world"),
+      ]);
+
+      assertBoxedStrictEqual(
+        md5_final(md5_update(md5_init(), iolist)),
+        Bitstring.fromHex("5eb63bbbe01eeed093cb22bb8f5acdc3"),
+      );
+    });
+
+    it("doesn't change the given context", () => {
+      const context = md5_update(md5_init(), Type.bitstring("abc"));
+      md5_update(context, Type.bitstring("a".repeat(100)));
+
+      assertBoxedStrictEqual(
+        md5_final(context),
+        Bitstring.fromHex("900150983cd24fb0d6963f7d28e17f72"),
+      );
+    });
+
+    it("continues from a context with a full buffer", () => {
+      const context = md5_update(
+        md5_update(md5_init(), Type.bitstring("a".repeat(60))),
+        Type.bitstring("bbbb"),
+      );
+
+      assertBoxedStrictEqual(md5_update(context, Type.bitstring("")), context);
+
+      assertBoxedStrictEqual(
+        md5_final(md5_update(context, Type.bitstring("c"))),
+        Bitstring.fromHex("296e768251a6a590e0a3bae7bfee85f0"),
+      );
+    });
+
+    it("context after 3 bytes", () => {
+      const context = md5_update(md5_init(), Type.bitstring("abc"));
+
+      const expected = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "0000000000000000" +
+          "0300000000000000" +
+          "616263" +
+          "00".repeat(61),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    it("context after 64 bytes", () => {
+      const context = md5_update(md5_init(), Type.bitstring("a".repeat(64)));
+
+      const expected = Bitstring.fromHex(
+        "56ffd48962d95c1233deca6925e33300" +
+          "4000000000000000" +
+          "0000000000000000" +
+          "00".repeat(64),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    it("context after 65 bytes", () => {
+      const context = md5_update(md5_init(), Type.bitstring("a".repeat(65)));
+
+      const expected = Bitstring.fromHex(
+        "56ffd48962d95c1233deca6925e33300" +
+          "4000000000000000" +
+          "0100000000000000" +
+          "61" +
+          "00".repeat(63),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    it("context after 60 and 4 bytes", () => {
+      const context = md5_update(
+        md5_update(md5_init(), Type.bitstring("a".repeat(60))),
+        Type.bitstring("b".repeat(4)),
+      );
+
+      const expected = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "0000000000000000" +
+          "4000000000000000" +
+          "61".repeat(60) +
+          "62".repeat(4),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    it("context after 60 and 5 bytes", () => {
+      const context = md5_update(
+        md5_update(md5_init(), Type.bitstring("a".repeat(60))),
+        Type.bitstring("b".repeat(5)),
+      );
+
+      const expected = Bitstring.fromHex(
+        "dda901dc94839f3f051e1a97fd115e3c" +
+          "4000000000000000" +
+          "0100000000000000" +
+          "62" +
+          "61".repeat(59) +
+          "62".repeat(4),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    it("wraps the byte count at 2^64", () => {
+      // 2^64 - 64 hashed bytes and 60 pending ones
+      const fullContext = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "c0ffffffffffffff" +
+          "3c00000000000000" +
+          "61".repeat(64),
+      );
+
+      const context = md5_update(fullContext, Type.bitstring("a".repeat(10)));
+
+      const expected = Bitstring.fromHex(
+        "56ffd48962d95c1233deca6925e33300" +
+          "0000000000000000" +
+          "0600000000000000" +
+          "61".repeat(64),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    // JS only: no MD5 function makes such a context, and the BEAM writes out of bounds on it.
+    it("raises ArgumentError if the pending byte count is above 64", () => {
+      const context = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "0000000000000000" +
+          "4100000000000000" +
+          "00".repeat(64),
+      );
+
+      assertBoxedError(
+        () => md5_update(context, Type.bitstring("abc")),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the context is not a binary", () => {
+      assertBoxedError(
+        () => md5_update(Type.atom("abc"), Type.bitstring("data")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the context has a wrong size", () => {
+      assertBoxedError(
+        () => md5_update(Type.bitstring("abc"), Type.bitstring("data")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid MD5 context"),
+      );
+    });
+
+    it("raises ArgumentError if the data is not iodata", () => {
+      assertBoxedError(
+        () => md5_update(md5_init(), Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError if both the context and the data are invalid", () => {
+      assertBoxedError(
+        () => md5_update(Type.bitstring("abc"), Type.atom("abc")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "invalid MD5 context"],
+          [2, "not an iodata term"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        md5_update(Type.atom("a"), Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "md5_update",
+          Type.list([Type.atom("a"), Type.atom("abc")]),
+        ),
+      ]);
     });
   });
 
@@ -13912,6 +15765,139 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("pid_to_list", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("posixtime_to_universaltime/1", () => {
+    const posixtime_to_universaltime = Erlang["posixtime_to_universaltime/1"];
+    const universaltime_to_posixtime = Erlang["universaltime_to_posixtime/1"];
+
+    const datetime = (year, month, day, hour, minute, second) =>
+      Type.tuple([
+        Type.tuple([
+          Type.integer(year),
+          Type.integer(month),
+          Type.integer(day),
+        ]),
+        Type.tuple([
+          Type.integer(hour),
+          Type.integer(minute),
+          Type.integer(second),
+        ]),
+      ]);
+
+    it("epoch", () => {
+      assert.deepStrictEqual(
+        posixtime_to_universaltime(Type.integer(0)),
+        datetime(1970, 1, 1, 0, 0, 0),
+      );
+    });
+
+    it("time after the epoch", () => {
+      assert.deepStrictEqual(
+        posixtime_to_universaltime(Type.integer(1700000000)),
+        datetime(2023, 11, 14, 22, 13, 20),
+      );
+    });
+
+    it("time before the epoch", () => {
+      assert.deepStrictEqual(
+        posixtime_to_universaltime(Type.integer(-1)),
+        datetime(1969, 12, 31, 23, 59, 59),
+      );
+    });
+
+    it("start of year 0", () => {
+      assert.deepStrictEqual(
+        posixtime_to_universaltime(Type.integer(-62167219200)),
+        datetime(-1, 12, 31, 0, 0, 0),
+      );
+    });
+
+    it("highest time", () => {
+      assert.deepStrictEqual(
+        posixtime_to_universaltime(Type.integer(9223372036854775807n)),
+        datetime(292277026596, 12, 4, 15, 30, 7),
+      );
+    });
+
+    it("lowest time", () => {
+      assert.deepStrictEqual(
+        posixtime_to_universaltime(Type.integer(-9223372036854775808n)),
+        datetime(-292277022657, 1, 26, 8, 29, 52),
+      );
+    });
+
+    it("leap day", () => {
+      assert.deepStrictEqual(
+        posixtime_to_universaltime(Type.integer(1709164800)),
+        datetime(2024, 2, 29, 0, 0, 0),
+      );
+    });
+
+    it("round trips with universaltime_to_posixtime/1", () => {
+      [
+        0,
+        1700000000,
+        -1,
+        -86401,
+        951782400,
+        -11676096000,
+        67767976201996799n,
+      ].forEach((time) => {
+        const posixtime = Type.integer(time);
+
+        assert.deepStrictEqual(
+          universaltime_to_posixtime(posixtime_to_universaltime(posixtime)),
+          posixtime,
+        );
+      });
+    });
+
+    it("raises ArgumentError if the argument is above the 64-bit range", () => {
+      assertBoxedError(
+        () => posixtime_to_universaltime(Type.integer(9223372036854775808n)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is below the 64-bit range", () => {
+      assertBoxedError(
+        () => posixtime_to_universaltime(Type.integer(-9223372036854775809n)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is a float", () => {
+      assertBoxedError(
+        () => posixtime_to_universaltime(float1),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is an atom", () => {
+      assertBoxedError(
+        () => posixtime_to_universaltime(atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        Erlang["posixtime_to_universaltime/1"](atomA);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("posixtime_to_universaltime", Type.list([atomA])),
       ]);
     });
   });
@@ -14874,6 +16860,84 @@ describe("Erlang", () => {
     });
   });
 
+  describe("time/0", () => {
+    const time = Erlang["time/0"];
+
+    it("returns a 3-tuple", () => {
+      const result = time();
+
+      assert.isTrue(Type.isTuple(result));
+      assert.equal(Type.tupleSize(result), 3);
+
+      for (const element of Type.tupleToArray(result)) {
+        assert.isTrue(Type.isInteger(element));
+      }
+    });
+
+    it("matches localtime/0", () => {
+      const localtime = Erlang["localtime/0"];
+
+      let before, result, after;
+
+      // Repeated when the second changes between the calls
+      do {
+        before = localtime();
+        result = time();
+        after = localtime();
+      } while (!Interpreter.isStrictlyEqual(before, after));
+
+      assertBoxedStrictEqual(result, Type.tupleGet(before, 1));
+    });
+
+    describe("client-only behaviour", () => {
+      const withClock = (nanoseconds, timeZone, fun) => {
+        const originalSystemTime = Erlang_Os["system_time/0"];
+        const originalTimeZone = process.env.TZ;
+
+        try {
+          Erlang_Os["system_time/0"] = () => Type.integer(nanoseconds);
+          process.env.TZ = timeZone;
+
+          return fun();
+        } finally {
+          Erlang_Os["system_time/0"] = originalSystemTime;
+
+          if (originalTimeZone === undefined) {
+            delete process.env.TZ;
+          } else {
+            process.env.TZ = originalTimeZone;
+          }
+        }
+      };
+
+      it("returns the local time", () => {
+        const result = withClock(
+          1_700_000_000_123_456_789n,
+          "Europe/Warsaw",
+          time,
+        );
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([Type.integer(23), Type.integer(13), Type.integer(20)]),
+        );
+      });
+
+      it("with a half-hour offset", () => {
+        const result = withClock(
+          1_700_000_000_123_456_789n,
+          "Asia/Kolkata",
+          time,
+        );
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([Type.integer(3), Type.integer(43), Type.integer(20)]),
+        );
+      });
+    });
+  });
+
   describe("time_offset/0", () => {
     const time_offset = Erlang["time_offset/0"];
 
@@ -14970,6 +17034,88 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("time_offset", Type.list([Type.atom("bad")])),
       ]);
+    });
+  });
+
+  describe("timestamp/0", () => {
+    const timestamp = Erlang["timestamp/0"];
+
+    it("returns a 3-tuple of non-negative integers", () => {
+      const result = timestamp();
+
+      assert.isTrue(Type.isTuple(result));
+      assert.equal(Type.tupleSize(result), 3);
+
+      for (const element of Type.tupleToArray(result)) {
+        assert.isTrue(Type.isInteger(element));
+        assert.isTrue(Type.integerToBigInt(element) >= 0n);
+      }
+    });
+
+    it("matches the system time", () => {
+      const systemTime = Erlang_Os["system_time/1"];
+      const second = Type.atom("second");
+
+      const before = Type.integerToBigInt(systemTime(second));
+      const result = timestamp();
+      const after = Type.integerToBigInt(systemTime(second));
+
+      const [megaSecs, secs] = Type.tupleToArray(result).map(
+        Type.integerToBigInt,
+      );
+
+      const seconds = megaSecs * 1_000_000n + secs;
+
+      assert.isTrue(seconds >= before && seconds <= after);
+    });
+
+    describe("client-only behaviour", () => {
+      const withSystemTime = (nanoseconds, fun) => {
+        const originalSystemTime = Erlang_Os["system_time/0"];
+
+        try {
+          Erlang_Os["system_time/0"] = () => Type.integer(nanoseconds);
+
+          return fun();
+        } finally {
+          Erlang_Os["system_time/0"] = originalSystemTime;
+        }
+      };
+
+      it("splits the system time into megaseconds, seconds and microseconds", () => {
+        const result = withSystemTime(1_712_345_678_901_234_567n, timestamp);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([
+            Type.integer(1712),
+            Type.integer(345678),
+            Type.integer(901234),
+          ]),
+        );
+      });
+
+      it("with zero seconds part", () => {
+        const result = withSystemTime(1_700_000_000_123_456_789n, timestamp);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([
+            Type.integer(1700),
+            Type.integer(0),
+            Type.integer(123456),
+          ]),
+        );
+      });
+
+      it("truncates nanoseconds", () => {
+        const result = withSystemTime(999n, timestamp);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([Type.integer(0), Type.integer(0), Type.integer(0)]),
+        );
+      });
     });
   });
 
@@ -15332,6 +17478,545 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("unique_integer", Type.list([Type.atom("bad")])),
+      ]);
+    });
+  });
+
+  describe("universaltime/0", () => {
+    const universaltime = Erlang["universaltime/0"];
+
+    it("returns a datetime tuple", () => {
+      const result = universaltime();
+
+      assert.isTrue(Type.isTuple(result));
+      assert.equal(Type.tupleSize(result), 2);
+
+      for (const part of Type.tupleToArray(result)) {
+        assert.isTrue(Type.isTuple(part));
+        assert.equal(Type.tupleSize(part), 3);
+
+        for (const element of Type.tupleToArray(part)) {
+          assert.isTrue(Type.isInteger(element));
+        }
+      }
+    });
+
+    it("matches the system time", () => {
+      const systemTime = Erlang_Os["system_time/1"];
+      const second = Type.atom("second");
+
+      const before = Type.integerToBigInt(systemTime(second));
+      const result = universaltime();
+      const after = Type.integerToBigInt(systemTime(second));
+
+      const seconds = Type.integerToBigInt(
+        Erlang["universaltime_to_posixtime/1"](result),
+      );
+
+      assert.isTrue(seconds >= before && seconds <= after);
+    });
+
+    describe("client-only behaviour", () => {
+      const withSystemTime = (nanoseconds, fun) => {
+        const originalSystemTime = Erlang_Os["system_time/0"];
+
+        try {
+          Erlang_Os["system_time/0"] = () => Type.integer(nanoseconds);
+
+          return fun();
+        } finally {
+          Erlang_Os["system_time/0"] = originalSystemTime;
+        }
+      };
+
+      const datetime = (year, month, day, hour, minute, second) =>
+        Type.tuple([
+          Type.tuple([
+            Type.integer(year),
+            Type.integer(month),
+            Type.integer(day),
+          ]),
+          Type.tuple([
+            Type.integer(hour),
+            Type.integer(minute),
+            Type.integer(second),
+          ]),
+        ]);
+
+      it("converts the system time to a UTC datetime", () => {
+        const result = withSystemTime(
+          1_700_000_000_123_456_789n,
+          universaltime,
+        );
+
+        assertBoxedStrictEqual(result, datetime(2023, 11, 14, 22, 13, 20));
+      });
+
+      it("truncates the fraction of a second", () => {
+        const result = withSystemTime(
+          1_700_000_000_999_999_999n,
+          universaltime,
+        );
+
+        assertBoxedStrictEqual(result, datetime(2023, 11, 14, 22, 13, 20));
+      });
+
+      it("at the epoch", () => {
+        const result = withSystemTime(0n, universaltime);
+
+        assertBoxedStrictEqual(result, datetime(1970, 1, 1, 0, 0, 0));
+      });
+    });
+  });
+
+  describe("universaltime_to_localtime/1", () => {
+    const universaltime_to_localtime = Erlang["universaltime_to_localtime/1"];
+
+    const datetime = (year, month, day, hour, minute, second) =>
+      Type.tuple([
+        Type.tuple([
+          Type.integer(year),
+          Type.integer(month),
+          Type.integer(day),
+        ]),
+        Type.tuple([
+          Type.integer(hour),
+          Type.integer(minute),
+          Type.integer(second),
+        ]),
+      ]);
+
+    it("raises ArgumentError if the year is below 1902", () => {
+      assertBoxedError(
+        () => universaltime_to_localtime(datetime(1901, 12, 31, 23, 59, 59)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the year is above 2147483646", () => {
+      assertBoxedError(
+        () => universaltime_to_localtime(datetime(2147483647, 1, 1, 0, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the month is out of range", () => {
+      assertBoxedError(
+        () => universaltime_to_localtime(datetime(2023, 13, 1, 0, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the day doesn't exist", () => {
+      assertBoxedError(
+        () => universaltime_to_localtime(datetime(2023, 2, 29, 0, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the hour is 24", () => {
+      assertBoxedError(
+        () => universaltime_to_localtime(datetime(2023, 1, 1, 24, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the minute is 60", () => {
+      assertBoxedError(
+        () => universaltime_to_localtime(datetime(2023, 1, 1, 0, 60, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the second is 60", () => {
+      assertBoxedError(
+        () => universaltime_to_localtime(datetime(2023, 1, 1, 0, 0, 60)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is not a tuple", () => {
+      assertBoxedError(
+        () => universaltime_to_localtime(atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the argument has the wrong shape", () => {
+      assertBoxedError(
+        () =>
+          universaltime_to_localtime(
+            Type.tuple([Type.tuple([Type.integer(2023), integer1, integer1])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the date has the wrong shape", () => {
+      assertBoxedError(
+        () =>
+          universaltime_to_localtime(
+            Type.tuple([
+              Type.tuple([Type.integer(2023), integer1]),
+              Type.tuple([integer0, integer0, integer0]),
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the time has the wrong shape", () => {
+      assertBoxedError(
+        () =>
+          universaltime_to_localtime(
+            Type.tuple([
+              Type.tuple([Type.integer(2023), integer1, integer1]),
+              Type.tuple([integer0, integer0]),
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if an element is not an integer", () => {
+      assertBoxedError(
+        () =>
+          universaltime_to_localtime(
+            Type.tuple([
+              Type.tuple([Type.integer(2023), integer1, integer1]),
+              Type.tuple([integer0, integer0, float1]),
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        Erlang["universaltime_to_localtime/1"](atomA);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("universaltime_to_localtime", Type.list([atomA])),
+      ]);
+    });
+
+    describe("client-only behaviour", () => {
+      const withTimeZone = (timeZone, fun) => {
+        const originalTimeZone = process.env.TZ;
+
+        try {
+          process.env.TZ = timeZone;
+
+          return fun();
+        } finally {
+          if (originalTimeZone === undefined) {
+            delete process.env.TZ;
+          } else {
+            process.env.TZ = originalTimeZone;
+          }
+        }
+      };
+
+      it("Europe/Warsaw in summer", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          universaltime_to_localtime(datetime(2026, 7, 15, 12, 0, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 14, 0, 0));
+      });
+
+      it("Europe/Warsaw in winter", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          universaltime_to_localtime(datetime(2026, 1, 15, 12, 0, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 1, 15, 13, 0, 0));
+      });
+
+      it("local mean time", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          universaltime_to_localtime(datetime(1910, 7, 1, 12, 0, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(1910, 7, 1, 13, 24, 0));
+      });
+
+      it("America/New_York in summer", () => {
+        const result = withTimeZone("America/New_York", () =>
+          universaltime_to_localtime(datetime(2026, 7, 15, 12, 0, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 8, 0, 0));
+      });
+
+      it("America/New_York in winter", () => {
+        const result = withTimeZone("America/New_York", () =>
+          universaltime_to_localtime(datetime(2026, 1, 15, 12, 0, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 1, 15, 7, 0, 0));
+      });
+
+      it("Australia/Sydney in summer", () => {
+        const result = withTimeZone("Australia/Sydney", () =>
+          universaltime_to_localtime(datetime(2026, 1, 15, 12, 0, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 1, 15, 23, 0, 0));
+      });
+
+      it("Australia/Sydney in winter", () => {
+        const result = withTimeZone("Australia/Sydney", () =>
+          universaltime_to_localtime(datetime(2026, 7, 15, 12, 0, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 22, 0, 0));
+      });
+
+      it("half-hour offset", () => {
+        const result = withTimeZone("Asia/Kolkata", () =>
+          universaltime_to_localtime(datetime(2026, 7, 15, 12, 0, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 17, 30, 0));
+      });
+
+      it("UTC", () => {
+        const result = withTimeZone("UTC", () =>
+          universaltime_to_localtime(datetime(2026, 7, 15, 12, 34, 56)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 12, 34, 56));
+      });
+
+      it("local date in the next year", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          universaltime_to_localtime(datetime(2026, 12, 31, 23, 30, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2027, 1, 1, 0, 30, 0));
+      });
+
+      it("local date in the previous year", () => {
+        const result = withTimeZone("America/New_York", () =>
+          universaltime_to_localtime(datetime(2026, 1, 1, 2, 0, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2025, 12, 31, 21, 0, 0));
+      });
+
+      it("leap day", () => {
+        const result = withTimeZone("UTC", () =>
+          universaltime_to_localtime(datetime(2024, 2, 29, 12, 0, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2024, 2, 29, 12, 0, 0));
+      });
+
+      it("lowest year", () => {
+        const result = withTimeZone("UTC", () =>
+          universaltime_to_localtime(datetime(1902, 1, 1, 0, 0, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(1902, 1, 1, 0, 0, 0));
+      });
+
+      it("highest year", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          universaltime_to_localtime(datetime(2147483646, 7, 15, 12, 0, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2147483646, 7, 15, 14, 0, 0));
+      });
+
+      it("highest datetime", () => {
+        const result = withTimeZone("UTC", () =>
+          universaltime_to_localtime(datetime(2147483646, 12, 31, 23, 59, 59)),
+        );
+
+        assertBoxedStrictEqual(
+          result,
+          datetime(2147483646, 12, 31, 23, 59, 59),
+        );
+      });
+
+      it("last year without the year shift", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          universaltime_to_localtime(datetime(9999, 12, 31, 23, 30, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(10000, 1, 1, 0, 30, 0));
+      });
+
+      it("first year with the year shift", () => {
+        const result = withTimeZone("America/New_York", () =>
+          universaltime_to_localtime(datetime(10000, 1, 1, 2, 0, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(9999, 12, 31, 21, 0, 0));
+      });
+    });
+  });
+
+  describe("universaltime_to_posixtime/1", () => {
+    const universaltime_to_posixtime = Erlang["universaltime_to_posixtime/1"];
+
+    const datetime = (year, month, day, hour, minute, second) =>
+      Type.tuple([
+        Type.tuple([
+          Type.integer(year),
+          Type.integer(month),
+          Type.integer(day),
+        ]),
+        Type.tuple([
+          Type.integer(hour),
+          Type.integer(minute),
+          Type.integer(second),
+        ]),
+      ]);
+
+    it("epoch", () => {
+      assert.deepStrictEqual(
+        universaltime_to_posixtime(datetime(1970, 1, 1, 0, 0, 0)),
+        Type.integer(0),
+      );
+    });
+
+    it("datetime after the epoch", () => {
+      assert.deepStrictEqual(
+        universaltime_to_posixtime(datetime(2023, 11, 14, 22, 13, 20)),
+        Type.integer(1700000000),
+      );
+    });
+
+    it("datetime before the epoch", () => {
+      assert.deepStrictEqual(
+        universaltime_to_posixtime(datetime(1969, 12, 31, 23, 59, 59)),
+        Type.integer(-1),
+      );
+    });
+
+    it("lowest datetime", () => {
+      assert.deepStrictEqual(
+        universaltime_to_posixtime(datetime(1600, 1, 1, 0, 0, 0)),
+        Type.integer(-11676096000),
+      );
+    });
+
+    it("highest datetime", () => {
+      assert.deepStrictEqual(
+        universaltime_to_posixtime(datetime(2147483646, 12, 31, 23, 59, 59)),
+        Type.integer(67767976201996799n),
+      );
+    });
+
+    it("leap day", () => {
+      assert.deepStrictEqual(
+        universaltime_to_posixtime(datetime(2024, 2, 29, 0, 0, 0)),
+        Type.integer(1709164800),
+      );
+    });
+
+    it("raises ArgumentError if the year is below 1600", () => {
+      assertBoxedError(
+        () => universaltime_to_posixtime(datetime(1599, 12, 31, 23, 59, 59)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the year is negative", () => {
+      assertBoxedError(
+        () => universaltime_to_posixtime(datetime(-1, 12, 31, 0, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the year is above 2147483646", () => {
+      assertBoxedError(
+        () => universaltime_to_posixtime(datetime(2147483647, 1, 1, 0, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the month is out of range", () => {
+      assertBoxedError(
+        () => universaltime_to_posixtime(datetime(2023, 13, 1, 0, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the day doesn't exist", () => {
+      assertBoxedError(
+        () => universaltime_to_posixtime(datetime(1900, 2, 29, 0, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the second is 60", () => {
+      assertBoxedError(
+        () => universaltime_to_posixtime(datetime(2023, 1, 1, 0, 0, 60)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if the argument has the wrong shape", () => {
+      assertBoxedError(
+        () =>
+          universaltime_to_posixtime(
+            Type.tuple([Type.tuple([Type.integer(2023), integer1, integer1])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("raises ArgumentError if an element is not an integer", () => {
+      const term = Type.tuple([
+        Type.tuple([Type.integer(2023), integer1, integer1]),
+        Type.tuple([integer0, integer0, float1]),
+      ]);
+
+      assertBoxedError(
+        () => universaltime_to_posixtime(term),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid universal time"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        Erlang["universaltime_to_posixtime/1"](atomA);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("universaltime_to_posixtime", Type.list([atomA])),
       ]);
     });
   });

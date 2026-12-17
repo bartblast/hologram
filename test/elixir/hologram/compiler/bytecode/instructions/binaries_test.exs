@@ -64,14 +64,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
   end
 
   defp assert_segment_types(binary, types) do
-    used =
-      for function <- BeamFile.read(binary).functions,
-          {:bs_create_bin, _fail, _alloc, _live, _unit, _dst, {:list, items}} <- function.body,
-          [{:atom, type} | _rest] <- Enum.chunk_every(items, 6),
-          into: MapSet.new(),
-          do: type
-
+    used = segment_types(BeamFile.read(binary).functions)
     assert Enum.all?(types, &(&1 in used)), "#{inspect(types)} not all in #{inspect(used)}"
+  end
+
+  defp segment_types(functions) do
+    for function <- functions,
+        {:bs_create_bin, _fail, _alloc, _live, _unit, _dst, {:list, items}} <- function.body,
+        [{:atom, type} | _rest] <- Enum.chunk_every(items, 6),
+        into: MapSet.new(),
+        do: type
   end
 
   defp assert_start_match4_modes(binary, modes) do
@@ -814,6 +816,34 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       assert_runs_like_beam(
         source,
         [{:a, [<<1, 2>>, 3]}, {:a, [<<>>, 3]}, {:a, [:a, 3]}, {:a, [<<1::3>>, 3]}],
+        tmp_dir
+      )
+    end
+
+    test "accumulator loop whose result is appended to twice", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_acc_loop).
+      -export([f/1]).
+      f(L) -> A = acc(L, <<>>), {A, <<A/binary, 1>>, <<A/binary, 2>>, A}.
+      acc([H | T], Acc) -> acc(T, <<Acc/binary, H:8>>);
+      acc([], Acc) -> Acc.
+      """
+
+      binary = compile_erlang(source)
+
+      acc_types =
+        binary
+        |> BeamFile.read()
+        |> Map.fetch!(:functions)
+        |> Enum.filter(&(&1.name == :acc and &1.arity == 2))
+        |> segment_types()
+
+      assert :append in acc_types or :private_append in acc_types,
+             "no append segment in acc/2: #{inspect(acc_types)}"
+
+      assert_runs_like_beam(
+        source,
+        [{:f, [[]]}, {:f, [[1, 2, 3]]}, {:f, [Enum.map(1..300, &rem(&1, 256))]}],
         tmp_dir
       )
     end

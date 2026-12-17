@@ -1308,9 +1308,10 @@ export default class Type {
     return `float(${Object.is(term.value, -0) ? "-0" : term.value})`;
   }
 
-  // The node goes last, so whatever characters it holds can't shift the segments.
+  // The node carries its length, like an atom's name, so a node holding a comma or a parenthesis
+  // can't run into the next item of a list or tuple key.
   static #encodeIdentifierTypeMapKey(term) {
-    return `${term.type}(${term.segments.join(".")},${term.node})`;
+    return `${term.type}(${term.segments.join(".")},${term.node.length}:${term.node})`;
   }
 
   static #encodeIntegerTypeMapKey(term) {

@@ -12,11 +12,16 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Encoder
   alias Hologram.NativeRecord
+  alias Hologram.Test.Differential
+  alias Hologram.Test.MadeFun
 
   @root Path.expand("../../..", __DIR__)
 
   @result_marker "BYTECODE_RUNNER_RESULT "
+
+  @default_js_timeout 30_000
 
   @js_term_types %{
     "anonymous_function" => :anonymous_function,
@@ -30,6 +35,13 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @type result :: {:ok, term} | {:error, atom, term}
 
+  @type js_result :: result | {:crash, String.t()} | {:missing, mfa}
+
+  @type result_with_stacktrace :: {:ok, term} | {:error, atom, term, Exception.stacktrace()}
+
+  @type js_result_with_stacktrace ::
+          result_with_stacktrace | {:crash, String.t()} | {:missing, mfa}
+
   @families [
     Instructions.Moves,
     Instructions.Calls,
@@ -41,18 +53,26 @@ defmodule Hologram.Test.BytecodeRunner do
   ]
 
   @doc """
-  Compiles Erlang module source, with its own -module and -export, to a BEAM binary.
+  Returns the instruction families the bytecode compiler compiles with.
   """
-  @spec compile_erlang(String.t()) :: binary
-  def compile_erlang(source) do
+  @spec families() :: [module]
+  def families, do: @families
+
+  @doc """
+  Compiles Erlang module source, with its own -module and -export, to a BEAM binary, with extra
+  `:compile` options like `:debug_info`.
+  """
+  @spec compile_erlang(String.t(), [term]) :: binary
+  def compile_erlang(source, options \\ []) do
     forms =
       source
       |> String.to_charlist()
       |> :merl.quote()
 
-    {:ok, _module, binary} = :compile.forms(forms, [:binary])
-
-    binary
+    case :compile.noenv_forms(forms, [:binary | options]) do
+      {:ok, _module, binary} -> binary
+      {:ok, _module, binary, _warnings} -> binary
+    end
   end
 
   @doc """
@@ -69,12 +89,24 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @doc """
   Compiles the module with the bytecode compiler, runs the calls on the JS runtime under node
-  and returns one result per call: `{:ok, term}` or `{:error, kind, value}` for a raised term.
+  and returns one result per call:
 
-  An arg is any term `Hologram.Compiler.Bytecode.Constant.encode/1` takes, external funs
-  included, or `{:js, expression}` for pids, ports, refs and local funs, which come back as
-  `{:js_term, type, inspect_text}`. Any other JS exception or a failed run raises with node's
-  output. Options:
+    * `{:ok, term}`
+    * `{:error, kind, value}` - a raised term
+    * `{:missing, {module, function, arity}}` - the call reached a function the BEAM has and the
+      client lacks: one the module imports, or a local one the module doesn't define, like a
+      function the BEAM implements in C
+    * `{:crash, "Name: message"}` - any other JS exception, which leaves the later calls running
+
+  What the BEAM has decides the expected result, not what the client runtime does today: a
+  function the BEAM has and the client lacks isn't ported yet, so it gives missing, while a call
+  to a function the module imports and the BEAM lacks raises undef like on the BEAM, also when
+  the client or the BEAM lacks its whole module. An arg is any term
+  `Hologram.Compiler.Bytecode.Constant.encode/1` takes, external funs included, a fun built by
+  `Hologram.Test.MadeFun.build/2`, also inside a list, tuple or map, or `{:js, expression}` for
+  pids, ports, refs and other local funs. Pids, ports, refs and funs come back as
+  `{:js_term, type, inspect_text}`. A failed node run raises with node's output, and a run past
+  the timeout kills node and raises. Options:
 
     * `:families` - the instruction families to compile with (default: the real ones)
     * `:functions`, `:skip` - the options of `Hologram.Compiler.Bytecode.compile/3` for the main
@@ -82,17 +114,96 @@ defmodule Hologram.Test.BytecodeRunner do
     * `:other_modules` - BEAM binaries of modules the main module calls, compiled with the same
       families and put before the main module's JS (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
+    * `:js_args` - whether a `{:js, expression}` arg is JS, or a plain tuple like any other term
+      (default: `true`)
+    * `:missing` - more `{module, function, arity}` functions the client lacks, stubbed like the
+      ones the module refers to, for calls that reach them dynamically (default: none)
+    * `:timeout` - the milliseconds the node run may take (default: 30 000)
   """
-  @spec run_js(binary | BeamFile.t(), [call], Path.t(), keyword) :: [result]
+  @spec run_js(binary | BeamFile.t(), [call], Path.t(), keyword) :: [js_result]
   def run_js(binary_or_beam_file, calls, tmp_dir, opts \\ []) do
     binary_or_beam_file
-    |> run_js_with_error_info(calls, tmp_dir, opts)
-    |> Enum.map(&elem(&1, 0))
+    |> run_js_with_stacktrace(calls, tmp_dir, opts)
+    |> Enum.map(&without_stacktrace/1)
+  end
+
+  @doc """
+  Like `run_js/4`, with a stacktrace in each error result: `{:error, kind, value, stacktrace}`. It
+  holds only the top frame, with the error_info map as its only location, or nothing when the
+  error has no frame. The frame is `{nil, nil, nil, location}` when it names no function, like for
+  a term raised by erlang:error with stacktraces off.
+  """
+  @spec run_js_with_stacktrace(binary | BeamFile.t(), [call], Path.t(), keyword) ::
+          [js_result_with_stacktrace]
+  def run_js_with_stacktrace(binary_or_beam_file, calls, tmp_dir, opts \\ []) do
+    timeout = Keyword.get(opts, :timeout, @default_js_timeout)
+
+    # Checked before node starts, since a bad timeout would leave node running. The upper bound is
+    # the longest wait receive ... after allows.
+    if !is_integer(timeout) or timeout <= 0 or timeout > 4_294_967_295 do
+      raise ArgumentError,
+            ":timeout must be a positive number of milliseconds up to 4294967295, " <>
+              "got: #{inspect(timeout)}"
+    end
+
+    families = Keyword.get(opts, :families, @families)
+    beam_file = without_module_info(beam_file(binary_or_beam_file))
+
+    other_beam_files =
+      opts
+      |> Keyword.get(:other_modules, [])
+      |> Enum.map(&without_module_info(beam_file(&1)))
+
+    beam_files = [beam_file | other_beam_files]
+    main_js = Bytecode.compile(beam_file, families, Keyword.take(opts, [:functions, :skip]))
+    other_js = Enum.map(other_beam_files, &Bytecode.compile(&1, families))
+    module_js = Enum.join([main_js | other_js], "\n")
+
+    imports =
+      Enum.flat_map(beam_files, &(&1.imports ++ absent_local_calls(&1))) ++
+        Keyword.get(opts, :missing, [])
+
+    made_fun_js =
+      if Enum.any?(calls, fn {_name, args} -> holds_made_fun?(args) end),
+        do: made_fun_module_js(),
+        else: ""
+
+    script_path = Path.join(tmp_dir, "run.mjs")
+
+    File.write!(
+      script_path,
+      script_js(
+        beam_file.module,
+        made_fun_js <> module_js,
+        Keyword.get(opts, :setup_js, ""),
+        Enum.split_with(imports, &beam_has_function?/1),
+        calls,
+        Keyword.get(opts, :js_args, true)
+      )
+    )
+
+    {output, status} = run_node(script_path, tmp_dir, beam_file.module, timeout)
+
+    if status != 0 do
+      raise "node failed with exit status #{status}:\n#{output}"
+    end
+
+    results =
+      for line <- String.split(output, ["\r\n", "\n"]),
+          String.starts_with?(line, @result_marker),
+          do: decode_line(String.replace_prefix(line, @result_marker, ""))
+
+    if length(results) != length(calls) do
+      raise "expected #{length(calls)} results from node, got #{length(results)}:\n#{output}"
+    end
+
+    results
   end
 
   @doc """
   Loads the BEAM binary and applies each call, returning one result per call: `{:ok, term}` or
-  `{:error, kind, reason}`. Options:
+  `{:error, kind, reason}`. A module already loaded with this code, like an OTP module from its
+  own BEAM file, isn't loaded again. Options:
 
     * `:other_modules` - BEAM binaries of modules the main module calls, loaded before it
       (default: none)
@@ -100,14 +211,36 @@ defmodule Hologram.Test.BytecodeRunner do
   @spec run_beam(binary, [{atom, [term]}], keyword) :: [result]
   def run_beam(binary, calls, opts \\ []) do
     binary
-    |> run_beam_with_error_info(calls, opts)
-    |> Enum.map(&elem(&1, 0))
+    |> run_beam_with_stacktrace(calls, opts)
+    |> Enum.map(&without_stacktrace/1)
+  end
+
+  @doc """
+  Like `run_beam/3`, with the stacktrace in each error result: `{:error, kind, reason, stacktrace}`.
+  """
+  @spec run_beam_with_stacktrace(binary, [{atom, [term]}], keyword) :: [result_with_stacktrace]
+  def run_beam_with_stacktrace(binary, calls, opts \\ []) do
+    opts
+    |> Keyword.get(:other_modules, [])
+    |> Enum.each(&load_beam/1)
+
+    module = load_beam(binary)
+
+    Enum.map(calls, fn {name, args} ->
+      try do
+        {:ok, apply(module, name, args)}
+      catch
+        kind, reason -> {:error, kind, reason, __STACKTRACE__}
+      end
+    end)
   end
 
   @doc """
   Compiles the Erlang source once, runs the calls on the BEAM and on the JS runtime, and asserts
-  each call gives the same result: equal values (`===`), or errors with the same kind, reason and
-  error_info map of the top stacktrace frame (nil when it has none). Takes the options of
+  each call gives the same result by a strict `Hologram.Test.Differential.compare/3`: equal
+  values, or errors with the same kind, reason and error_info map of the top stacktrace frame, and
+  a function_clause error raised by the same function. A call that reached a function missing on
+  the client fails too, so a test can't pass without running its calls. Takes the options of
   `run_js/4`, and passes `:other_modules` to `run_beam/3` too. Also:
 
     * `:beam_results` - a map of calls to the values they return, `{:ok, term}`, that stand in
@@ -120,124 +253,200 @@ defmodule Hologram.Test.BytecodeRunner do
 
     beam_results =
       binary
-      |> run_beam_with_error_info(calls, Keyword.take(opts, [:other_modules]))
-      |> Enum.zip_with(calls, fn beam_result, call ->
-        case overrides do
-          %{^call => result} -> {result, nil}
-          %{} -> beam_result
-        end
-      end)
+      |> run_beam_with_stacktrace(calls, Keyword.take(opts, [:other_modules]))
+      |> Enum.zip_with(calls, fn beam_result, call -> Map.get(overrides, call, beam_result) end)
 
-    js_results = run_js_with_error_info(binary, calls, tmp_dir, opts)
+    js_results = run_js_with_stacktrace(binary, calls, tmp_dir, opts)
 
     [calls, beam_results, js_results]
     |> Enum.zip()
     |> Enum.each(fn {call, beam_result, js_result} ->
-      assert_same_result(call, beam_result, js_result)
+      # Checked before comparing, since compare/3 matches a missing function with a BEAM undef.
+      if match?({:missing, _mfa}, js_result) do
+        flunk("#{inspect(call)} didn't run on JS: #{inspect(js_result)}")
+      end
+
+      case Differential.compare(beam_result, js_result, strict: true) do
+        :same ->
+          :ok
+
+        {:different, beam, js} ->
+          flunk("#{inspect(call)} gave #{inspect(js)} on JS and #{inspect(beam)} on the BEAM")
+      end
     end)
   end
 
-  # Like run_js/4, with each result paired with the error_info map of the top stacktrace frame
-  # (nil for a value or an error without one).
-  defp run_js_with_error_info(binary_or_beam_file, calls, tmp_dir, opts) do
-    families = Keyword.get(opts, :families, @families)
-    beam_file = without_module_info(beam_file(binary_or_beam_file))
+  @doc """
+  Loads the BEAM binary and returns its module. A module whose loaded code is this binary is left
+  as it is, and one whose BEAM file on the code path is this binary is loaded from there, so its
+  on_load function runs at most once. Reloading a sticky module, like an OTP one, fails, so this
+  raises for other code of a sticky module.
+  """
+  @spec load_beam(binary) :: module
+  def load_beam(binary) do
+    {:ok, {module, md5}} = :beam_lib.md5(binary)
 
-    module_js =
-      opts
-      |> Keyword.get(:other_modules, [])
-      |> Enum.map(&other_module_js(&1, families))
-      |> Enum.concat([
-        Bytecode.compile(beam_file, families, Keyword.take(opts, [:functions, :skip]))
-      ])
-      |> Enum.join("\n")
+    cond do
+      :code.is_loaded(module) != false and module.module_info(:md5) == md5 ->
+        :ok
 
-    script_path = Path.join(tmp_dir, "run.mjs")
+      :code.is_loaded(module) == false and code_path_md5(module) == md5 ->
+        {:module, ^module} = Code.ensure_loaded(module)
 
-    File.write!(
-      script_path,
-      script_js(beam_file.module, module_js, Keyword.get(opts, :setup_js, ""), calls)
-    )
+      true ->
+        load_other_code(module, binary)
+    end
 
-    {output, status} =
-      System.cmd(
-        node!(),
-        [
+    module
+  end
+
+  defp code_path_md5(module) do
+    with path when is_list(path) <- :code.which(module),
+         {:ok, {^module, md5}} <- :beam_lib.md5(path) do
+      md5
+    else
+      _not_found -> nil
+    end
+  end
+
+  defp load_other_code(module, binary) do
+    # The VM reports a module as sticky only once it's loaded, so it's loaded from the code path
+    # first.
+    Code.ensure_loaded(module)
+
+    if :code.is_sticky(module) do
+      raise ArgumentError, "can't load other code for the sticky module #{inspect(module)}"
+    end
+
+    {:module, ^module} = :code.load_binary(module, ~c"nofile", binary)
+  end
+
+  defp without_stacktrace({:error, kind, reason, _stacktrace}), do: {:error, kind, reason}
+
+  defp without_stacktrace(result), do: result
+
+  # The local functions the module's instructions refer to and the module doesn't define, as
+  # {module, name, arity} anywhere in an instruction outside a literal. The compiled code calls
+  # them through the module global, like the functions the BEAM implements in C.
+  defp absent_local_calls(%BeamFile{module: module, functions: functions}) do
+    # A function the BEAM implements in C keeps its BEAM stub body, which the compiler drops.
+    defined =
+      for function <- functions,
+          not :erlang.is_builtin(module, function.name, function.arity),
+          into: MapSet.new(),
+          do: {function.name, function.arity}
+
+    functions
+    |> Enum.flat_map(&local_refs(&1.body, module, []))
+    |> Enum.reject(fn {_module, name, arity} -> MapSet.member?(defined, {name, arity}) end)
+    |> Enum.uniq()
+  end
+
+  defp local_refs({module, name, arity} = ref, module, acc)
+       when is_atom(name) and is_integer(arity),
+       do: [ref | acc]
+
+  # A literal is data, so a {module, name, arity} tuple in it refers to nothing.
+  defp local_refs({:literal, _term}, _module, acc), do: acc
+
+  defp local_refs(term, module, acc) when is_tuple(term),
+    do: local_refs(Tuple.to_list(term), module, acc)
+
+  defp local_refs([head | tail], module, acc),
+    do: local_refs(tail, module, local_refs(head, module, acc))
+
+  defp local_refs(_term, _module, acc), do: acc
+
+  # Runs the script under node, killing it past the timeout, since a compiled loop that never ends
+  # would otherwise hang the test.
+  defp run_node(script_path, tmp_dir, module, timeout) do
+    port =
+      Port.open({:spawn_executable, node!()}, [
+        :binary,
+        :exit_status,
+        :stderr_to_stdout,
+        :hide,
+        args: [
           "--no-warnings",
           "--require",
           Path.join(@root, "assets/node_modules/jsdom-global/register.js"),
           script_path
         ],
-        cd: tmp_dir,
-        stderr_to_stdout: true
-      )
+        cd: tmp_dir
+      ])
 
-    if status != 0 do
-      raise "node failed with exit status #{status}:\n#{output}"
+    deadline = System.monotonic_time(:millisecond) + timeout
+
+    case collect_port_output(port, deadline, []) do
+      {:exit, output, status} ->
+        {output, status}
+
+      {:timeout, output} ->
+        kill_port_process(port)
+
+        raise "node didn't finish running #{inspect(module)} in #{timeout} ms, so it was " <>
+                "killed. Output so far:\n#{output}"
     end
-
-    results =
-      for line <- String.split(output, ["\r\n", "\n"]),
-          String.starts_with?(line, @result_marker),
-          do: decode_result(String.replace_prefix(line, @result_marker, ""))
-
-    if length(results) != length(calls) do
-      raise "expected #{length(calls)} results from node, got #{length(results)}:\n#{output}"
-    end
-
-    results
   end
 
-  # Like run_beam/3, with each result paired with the error_info map of the top stacktrace frame
-  # (nil for a value or an error without one).
-  defp run_beam_with_error_info(binary, calls, opts) do
-    opts
-    |> Keyword.get(:other_modules, [])
-    |> Enum.each(&load_binary!/1)
+  # The deadline is checked before each receive, since a receive takes queued output before its
+  # after clause, so a node that keeps printing would otherwise run past it.
+  defp collect_port_output(port, deadline, chunks) do
+    remaining = deadline - System.monotonic_time(:millisecond)
 
-    module = load_binary!(binary)
+    if remaining <= 0 do
+      {:timeout, IO.iodata_to_binary(chunks)}
+    else
+      receive do
+        {^port, {:data, data}} ->
+          collect_port_output(port, deadline, [chunks | data])
 
-    Enum.map(calls, fn {name, args} ->
-      try do
-        {{:ok, apply(module, name, args)}, nil}
-      catch
-        kind, reason -> {{:error, kind, reason}, top_frame_error_info(__STACKTRACE__)}
+        {^port, {:exit_status, status}} ->
+          {:exit, IO.iodata_to_binary(chunks), status}
+      after
+        remaining -> {:timeout, IO.iodata_to_binary(chunks)}
       end
-    end)
+    end
   end
 
-  defp top_frame_error_info([{_module, _function, _arity_or_args, location} | _frames]),
-    do: Keyword.get(location, :error_info)
+  # Closing the port doesn't stop node, so its OS process is killed, and the port closes once it
+  # exits.
+  defp kill_port_process(port) do
+    with {:os_pid, os_pid} <- Port.info(port, :os_pid) do
+      case :os.type() do
+        {:win32, _name} -> System.cmd("taskkill", ["/F", "/PID", "#{os_pid}"])
+        _unix -> System.cmd("kill", ["-KILL", "#{os_pid}"])
+      end
+    end
 
-  defp top_frame_error_info(_stacktrace), do: nil
-
-  defp assert_same_result(
-         call,
-         {{:ok, beam_value} = beam_result, nil},
-         {js_result, _js_error_info}
-       ) do
-    assert match?({:ok, js_value} when js_value === beam_value, js_result),
-           "#{inspect(call)} gave #{inspect(js_result)} on JS and #{inspect(beam_result)} on the BEAM"
+    await_port_exit(port)
   end
 
-  defp assert_same_result(call, beam_result_with_error_info, js_result_with_error_info) do
-    assert js_result_with_error_info === beam_result_with_error_info,
-           "#{inspect(call)} gave #{inspect(js_result_with_error_info)} on JS and " <>
-             "#{inspect(beam_result_with_error_info)} on the BEAM (result, error_info)"
+  defp await_port_exit(port) do
+    receive do
+      {^port, {:data, _data}} -> await_port_exit(port)
+      {^port, {:exit_status, _status}} -> :ok
+    after
+      5_000 -> Port.close(port)
+    end
   end
 
-  defp other_module_js(binary, families) do
-    binary
-    |> beam_file()
-    |> without_module_info()
-    |> Bytecode.compile(families)
+  defp beam_has_function?({module, name, arity}) do
+    cond do
+      :erlang.is_builtin(module, name, arity) -> true
+      :code.is_loaded(module) -> function_exported?(module, name, arity)
+      true -> {name, arity} in unloaded_exports(module)
+    end
   end
 
-  defp load_binary!(binary) do
-    {:ok, {module, _chunks}} = :beam_lib.chunks(binary, [])
-    {:module, ^module} = :code.load_binary(module, ~c"nofile", binary)
-
-    module
+  # Read from the module's BEAM file, so checking an import loads no module into the VM.
+  defp unloaded_exports(module) do
+    with path when is_list(path) <- :code.which(module),
+         {:ok, {^module, [exports: exports]}} <- :beam_lib.chunks(path, [:exports]) do
+      exports
+    else
+      _not_found -> []
+    end
   end
 
   defp beam_file(%BeamFile{} = beam_file), do: beam_file
@@ -267,10 +476,17 @@ defmodule Hologram.Test.BytecodeRunner do
     System.find_executable("node") || raise "node is not on the PATH"
   end
 
-  defp script_js(module, module_js, setup_js, calls) do
+  defp script_js(
+         module,
+         module_js,
+         setup_js,
+         {stubbed_imports, absent_imports},
+         calls,
+         js_args?
+       ) do
     calls_js =
       Enum.map_join(calls, ",\n", fn {name, args} ->
-        args_js = Enum.map_join(args, ", ", &arg_js/1)
+        args_js = Enum.map_join(args, ", ", &arg_js(&1, js_args?))
         "  [#{Jason.encode!(Atom.to_string(name))}, [#{args_js}]]"
       end)
 
@@ -280,21 +496,97 @@ defmodule Hologram.Test.BytecodeRunner do
     import Interpreter from "#{import_url("assets/js/interpreter.mjs")}";
     import Type from "#{import_url("assets/js/type.mjs")}";
     import {defineRuntimeGlobals} from "#{import_url("test/javascript/support/helpers.mjs")}";
-    import {runCalls} from "#{import_url("test/javascript/support/bytecode_runner.mjs")}";
+    import {installMissingImportStubs, runCalls} from "#{import_url("test/javascript/support/bytecode_runner.mjs")}";
 
     defineRuntimeGlobals();
 
     #{module_js}
     #{setup_js}
+    installMissingImportStubs(
+      #{Jason.encode!(Enum.map(stubbed_imports, &mfa_json/1))},
+      #{Jason.encode!(Enum.map(absent_imports, &mfa_json/1))}
+    );
+
     runCalls(#{Jason.encode!(Atom.to_string(module))}, [
     #{calls_js}
     ]);
     """
   end
 
-  defp arg_js({:js, expression}), do: expression
+  defp mfa_json({module, name, arity}), do: [Atom.to_string(module), Atom.to_string(name), arity]
 
-  defp arg_js(term), do: Constant.encode(term)
+  defp arg_js({:js, expression}, true), do: expression
+
+  defp arg_js(term, _js_args?), do: term_js(term)
+
+  # Constant.encode/1 raises on a local fun wherever it is in a term, so a term holding a made-up
+  # fun is walked here down to the fun, and the rest of it is left to Constant.encode/1.
+  defp term_js(term) do
+    cond do
+      MadeFun.made?(term) -> made_fun_js(term)
+      holds_made_fun?(term) -> container_js(term)
+      true -> Constant.encode(term)
+    end
+  end
+
+  defp made_fun_js(fun) do
+    {:arity, arity} = Function.info(fun, :arity)
+    outcomes_js = term_js(MadeFun.outcomes(fun))
+
+    ~s/#{Encoder.encode_as_class_name(MadeFun)}["build\/2"](#{Constant.encode(arity)}, #{outcomes_js})/
+  end
+
+  defp container_js(term) when is_tuple(term) do
+    "Type.tuple([#{terms_js(Tuple.to_list(term))}])"
+  end
+
+  defp container_js(term) when is_list(term) do
+    type = if List.improper?(term), do: "improperList", else: "list"
+
+    "Type.#{type}([#{terms_js(list_parts(term))}])"
+  end
+
+  defp container_js(term) when is_map(term) do
+    pairs_js =
+      term
+      |> :maps.to_list()
+      |> Enum.sort()
+      |> Enum.map_join(", ", fn {key, value} -> "[#{term_js(key)}, #{term_js(value)}]" end)
+
+    "Type.map([#{pairs_js}])"
+  end
+
+  defp terms_js(terms), do: Enum.map_join(terms, ", ", &term_js/1)
+
+  defp holds_made_fun?(term) when is_tuple(term), do: holds_made_fun?(Tuple.to_list(term))
+
+  defp holds_made_fun?(term) when is_list(term) do
+    term
+    |> list_parts()
+    |> Enum.any?(&holds_made_fun?/1)
+  end
+
+  defp holds_made_fun?(term) when is_map(term), do: holds_made_fun?(:maps.to_list(term))
+
+  defp holds_made_fun?(term), do: MadeFun.made?(term)
+
+  # The list's elements, with an improper tail as the last one.
+  defp list_parts([head | tail]) when is_list(tail), do: [head | list_parts(tail)]
+
+  defp list_parts([head | tail]), do: [head, tail]
+
+  defp list_parts([]), do: []
+
+  # Compiled with the real families whatever :families says, since the module isn't under test.
+  # Its imports get no stubs, so they don't change what the tested module sees.
+  defp made_fun_module_js do
+    {MadeFun, binary, _file} = :code.get_object_code(MadeFun)
+
+    binary
+    |> beam_file()
+    |> without_module_info()
+    |> Bytecode.compile(@families)
+  end
 
   # An absolute file URL, since a path relative to the script breaks when the tmp dir goes through
   # a symlink (node resolves the script's real path). Path.expand/1 gives forward slashes, also on
@@ -310,19 +602,40 @@ defmodule Hologram.Test.BytecodeRunner do
     if String.starts_with?(path, "/"), do: "file://" <> path, else: "file:///" <> path
   end
 
+  # A line node printed that isn't a result Elixir can read crashes its call only, like a JS
+  # exception does.
+  defp decode_line(json) do
+    decode_result(json)
+  rescue
+    error -> {:crash, "undecodable result: " <> Exception.message(error)}
+  end
+
   defp decode_result(json) do
     case Jason.decode!(json) do
       %{"ok" => term} ->
-        {{:ok, decode_term(term)}, nil}
+        {:ok, decode_term(term)}
 
-      %{"error" => %{"kind" => kind, "value" => value, "errorInfo" => error_info}} ->
-        {{:error, decode_term(kind), decode_term(value)}, decode_error_info(error_info)}
+      %{"error" => %{"kind" => kind, "value" => value, "topFrame" => top_frame}} ->
+        {:error, decode_term(kind), decode_term(value), decode_stacktrace(top_frame)}
+
+      %{"missing" => [module, name, arity]} ->
+        {:missing, {decode_term(%{"atom" => module}), decode_term(%{"atom" => name}), arity}}
+
+      %{"crash" => message} ->
+        {:crash, message}
     end
   end
 
-  defp decode_error_info(nil), do: nil
+  defp decode_stacktrace(nil), do: []
 
-  defp decode_error_info(error_info), do: decode_term(error_info)
+  defp decode_stacktrace(%{"errorInfo" => error_info} = frame) do
+    location = if error_info, do: [error_info: decode_term(error_info)], else: []
+
+    [
+      {decode_term(frame["module"]), decode_term(frame["function"]),
+       decode_term(frame["arityOrArgs"]), location}
+    ]
+  end
 
   # Test-only: atoms come from our own test modules.
   # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom

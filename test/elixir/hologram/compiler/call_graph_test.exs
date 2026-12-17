@@ -521,6 +521,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {:binary, :match, 2}, {:binary, :match, 3})
     end
 
+    test "adds @edges_used_by_client_runtime to the call graph", %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      assert has_edge?(call_graph, {Exception, :blame, 3}, {FunctionClauseError, :blame, 2})
+    end
+
     test "adds @dynamic_dispatch_edges to the call graph", %{empty_call_graph: call_graph} do
       add_non_discoverable_edges(call_graph)
 
@@ -5295,6 +5301,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert is_list(result)
     assert {Kernel, :inspect, 1} in result
     assert {String, :upcase, 1} in result
+
+    assert {FunctionClauseError, :blame, 2} in result
 
     assert {Hologram.Auth, :has_role?, 2} in result
     assert {Hologram.Auth, :has_role?, 3} in result

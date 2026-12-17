@@ -4768,6 +4768,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "date/0" do
+    test "returns a 3-tuple" do
+      assert {year, month, day} = :erlang.date()
+
+      assert year in 1970..2100
+      assert month in 1..12
+      assert day in 1..31
+    end
+
+    test "matches localtime/0" do
+      # Repeated when the second changes between the calls
+      {localtime, date} =
+        fn -> {:erlang.localtime(), :erlang.date(), :erlang.localtime()} end
+        |> Stream.repeatedly()
+        |> Enum.find_value(fn {before, date, after_call} ->
+          before == after_call && {before, date}
+        end)
+
+      assert date == elem(localtime, 0)
+    end
+  end
+
   describe "delete_element/2" do
     test "deletes the only item from a single-item tuple" do
       assert :erlang.delete_element(1, {5}) == {}
@@ -5306,6 +5328,45 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "float_to_binary/1" do
+    test "formats a float with 20 decimal digits in scientific notation" do
+      assert :erlang.float_to_binary(0.1) == "1.00000000000000005551e-01"
+    end
+
+    test "negative zero" do
+      assert :erlang.float_to_binary(-0.0) == "-0.00000000000000000000e+00"
+    end
+
+    test "rounds a tie down to an even digit" do
+      assert :erlang.float_to_binary(30_362_806_462_743.55) == "3.03628064627435507812e+13"
+    end
+
+    test "raises ArgumentError if the argument is not a float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a float"),
+                   {:erlang, :float_to_binary, [:abc]}
+    end
+
+    test "raises ArgumentError if the argument is an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a float"),
+                   {:erlang, :float_to_binary, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.float_to_binary(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :float_to_binary, [1], @erts_info}
+    end
+  end
+
   describe "float_to_binary/2" do
     @input_above_10 1000 / 3
     @input_between_1_and_10 10 / 3
@@ -5352,6 +5413,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "default format, input is negative" do
       assert :erlang.float_to_binary(-@input_between_1_and_10, []) ==
                "-3.33333333333333348136e+00"
+    end
+
+    test "default format, tie rounds down to an even digit" do
+      assert :erlang.float_to_binary(30_362_806_462_743.55, []) == "3.03628064627435507812e+13"
+    end
+
+    test "default format, smallest subnormal" do
+      assert :erlang.float_to_binary(5.0e-324, []) == "4.94065645841246544177e-324"
+    end
+
+    test "default format, largest float" do
+      assert :erlang.float_to_binary(1.797_693_134_862_315_7e308, []) ==
+               "1.79769313486231570815e+308"
     end
 
     test ":decimals option, input > 10, padding not needed" do
@@ -5485,6 +5559,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.float_to_binary(@input_below_1, [{:scientific, 0}]) == "3e-02"
     end
 
+    test ":scientific option, zero option value, tie rounds down to an even digit" do
+      assert :erlang.float_to_binary(2.5, [{:scientific, 0}]) == "2e+00"
+    end
+
+    test ":scientific option, zero option value, tie rounds up to an even digit" do
+      assert :erlang.float_to_binary(3.5, [{:scientific, 0}]) == "4e+00"
+    end
+
+    test ":scientific option, zero option value, negative tie rounds to an even digit" do
+      assert :erlang.float_to_binary(-2.5, [{:scientific, 0}]) == "-2e+00"
+    end
+
+    test ":scientific option, zero option value, just past a tie rounds up" do
+      assert :erlang.float_to_binary(2.5000000000000004, [{:scientific, 0}]) == "3e+00"
+    end
+
+    test ":scientific option, zero option value, rounding carries into the exponent" do
+      assert :erlang.float_to_binary(9.5, [{:scientific, 0}]) == "1e+01"
+    end
+
     test ":scientific option, negative option value, input > 10, padding not needed" do
       assert :erlang.float_to_binary(@input_above_10, [{:scientific, -4}]) == "3.333333e+02"
     end
@@ -5525,6 +5619,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test ":scientific option, negative option value, input is negative" do
       assert :erlang.float_to_binary(-@input_between_1_and_10, [{:scientific, -4}]) ==
                "-3.333333e+00"
+    end
+
+    test ":scientific option, more than 100 significant digits" do
+      assert :erlang.float_to_binary(2.4283683267886632e-83, [{:scientific, 150}]) ==
+               "2.428368326788663229335374289454063761414819802032413975683925332683929903795137260396954392157193413614040424618835156753033609696922883435212273613175e-83"
     end
 
     test ":scientific option, accepts option value 249 (the max allowed value)" do
@@ -5834,6 +5933,65 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert top_frame ==
                {:erlang, :float_to_binary, [1.0, [:bad]],
                 [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "float_to_list/1" do
+    test "number with a short decimal representation" do
+      assert :erlang.float_to_list(1.5) == ~c"1.50000000000000000000e+00"
+    end
+
+    test "number without an exact binary representation" do
+      assert :erlang.float_to_list(0.1) == ~c"1.00000000000000005551e-01"
+    end
+
+    test "number above 1 without an exact binary representation" do
+      assert :erlang.float_to_list(3.14) == ~c"3.14000000000000012434e+00"
+    end
+
+    test "large number" do
+      assert :erlang.float_to_list(1.0e22) == ~c"1.00000000000000000000e+22"
+    end
+
+    test "zero" do
+      assert :erlang.float_to_list(0.0) == ~c"0.00000000000000000000e+00"
+    end
+
+    test "negative zero" do
+      assert :erlang.float_to_list(-0.0) == ~c"-0.00000000000000000000e+00"
+    end
+
+    test "negative number" do
+      assert :erlang.float_to_list(-123.456) == ~c"-1.23456000000000003070e+02"
+    end
+
+    test "rounds a tie down to an even digit" do
+      assert :erlang.float_to_list(30_362_806_462_743.55) == ~c"3.03628064627435507812e+13"
+    end
+
+    test "raises ArgumentError if the argument is not a float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a float"),
+                   {:erlang, :float_to_list, [:abc]}
+    end
+
+    test "raises ArgumentError if the argument is an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a float"),
+                   {:erlang, :float_to_list, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.float_to_list(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :float_to_list, [1], @erts_info}
     end
   end
 
@@ -7845,6 +8003,221 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "localtime_to_universaltime/1" do
+    # No time zone changes its offset near noon on these dates
+    test "reverses universaltime_to_localtime/1 in January" do
+      datetime = {{2026, 1, 15}, {12, 0, 0}}
+      localtime = :erlang.universaltime_to_localtime(datetime)
+
+      assert :erlang.localtime_to_universaltime(localtime) == datetime
+    end
+
+    test "reverses universaltime_to_localtime/1 in July" do
+      datetime = {{2026, 7, 15}, {12, 0, 0}}
+      localtime = :erlang.universaltime_to_localtime(datetime)
+
+      assert :erlang.localtime_to_universaltime(localtime) == datetime
+    end
+
+    test "raises ArgumentError if the year is below 1902" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{1901, 12, 31}, {23, 59, 59}}]}
+    end
+
+    test "raises ArgumentError if the year is above 2147483646" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2_147_483_647, 1, 1}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the month is out of range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 13, 1}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the day doesn't exist" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 2, 29}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the hour is 24" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}, {24, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the minute is 60" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}, {0, 60, 0}}]}
+    end
+
+    test "raises ArgumentError if the second is 60" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}, {0, 0, 60}}]}
+    end
+
+    test "raises ArgumentError if the argument is not a tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [:a]}
+    end
+
+    test "raises ArgumentError if the argument has the wrong shape" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}}]}
+    end
+
+    test "raises ArgumentError if the date has the wrong shape" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the time has the wrong shape" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}, {0, 0}}]}
+    end
+
+    test "raises ArgumentError if an element is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}, {0, 0, 1.0}}]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.localtime_to_universaltime(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :localtime_to_universaltime, [:a], @erts_info}
+    end
+  end
+
+  describe "localtime_to_universaltime/2" do
+    test "raises ArgumentError if the year is below 1902" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime,
+                    [{{1901, 12, 31}, {23, 59, 59}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the year is above 2147483646" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime,
+                    [{{2_147_483_647, 1, 1}, {0, 0, 0}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the month is out of range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime,
+                    [{{2023, 13, 1}, {0, 0, 0}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the day doesn't exist" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime,
+                    [{{2023, 2, 29}, {0, 0, 0}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the hour is 24" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime,
+                    [{{2023, 1, 1}, {24, 0, 0}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the minute is 60" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime,
+                    [{{2023, 1, 1}, {0, 60, 0}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the second is 60" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime,
+                    [{{2023, 1, 1}, {0, 0, 60}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the first argument is not a tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [:a, :undefined]}
+    end
+
+    test "raises ArgumentError if the first argument has the wrong shape" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the date has the wrong shape" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1}, {0, 0, 0}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the time has the wrong shape" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}, {0, 0}}, :undefined]}
+    end
+
+    test "raises ArgumentError if an element is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime,
+                    [{{2023, 1, 1}, {0, 0, 1.0}}, :undefined]}
+    end
+
+    test "raises ArgumentError if the flag is a different atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not 'true', 'false', or 'undefined'"),
+                   {:erlang, :localtime_to_universaltime, [{{2026, 7, 15}, {12, 0, 0}}, nil]}
+    end
+
+    test "raises ArgumentError if the flag is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not 'true', 'false', or 'undefined'"),
+                   {:erlang, :localtime_to_universaltime, [{{2026, 7, 15}, {12, 0, 0}}, 1]}
+    end
+
+    test "raises ArgumentError if both arguments are invalid" do
+      assert_error ArgumentError,
+                   "errors were found at the given arguments:\n\n  * 1st argument: not a valid local time\n  * 2nd argument: not 'true', 'false', or 'undefined'\n",
+                   {:erlang, :localtime_to_universaltime, [:a, :b]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.localtime_to_universaltime(arg, :b)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :localtime_to_universaltime, [:a, :b], @erts_info}
+    end
+  end
+
   describe "make_fun/3" do
     test "creates a function capture from an Elixir module function with no args" do
       assert :erlang.make_fun(Module1, :fun_0, 0) == (&Module1.fun_0/0)
@@ -8047,6 +8420,372 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       right = wrap_term(%{a: 1.0})
 
       assert :erlang.max(left, right) === %{a: 1}
+    end
+  end
+
+  describe "md5/1" do
+    test "hashes the RFC 1321 test vectors" do
+      vectors = [
+        {"", "d41d8cd98f00b204e9800998ecf8427e"},
+        {"a", "0cc175b9c0f1b6a831c399e269772661"},
+        {"abc", "900150983cd24fb0d6963f7d28e17f72"},
+        {"message digest", "f96b697d7cb7938d525a2f31aaf161d0"},
+        {"abcdefghijklmnopqrstuvwxyz", "c3fcd3d76192e4007dfb496cca67e13b"},
+        {"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+         "d174ab98d277d9f5a5611c2c9f419d9f"},
+        {"12345678901234567890123456789012345678901234567890123456789012345678901234567890",
+         "57edf4a22be3c955ac49da2e2107b67a"}
+      ]
+
+      for {data, digest} <- vectors do
+        assert :erlang.md5(data) == Base.decode16!(digest, case: :lower)
+      end
+    end
+
+    test "hashes data with a length around the padding and block edges" do
+      digests = [
+        {55, "ef1772b6dff9a122358552954ad0df65"},
+        {56, "3b0c8ac703f828b04c6c197006d17218"},
+        {57, "652b906d60af96844ebd21b674f35e93"},
+        {63, "b06521f39153d618550606be297466d5"},
+        {64, "014842d480b571495a4a0363793f7367"},
+        {65, "c743a45e0d2e6a95cb859adae0248435"},
+        {119, "8a7bd0732ed6a28ce75f6dabc90e1613"},
+        {120, "5f61c0ccad4cac44c75ff505e1f1e537"},
+        {128, "e510683b3f5ffe4093d021808bc6ff70"}
+      ]
+
+      for {length, digest} <- digests do
+        data = String.duplicate("a", length)
+
+        assert :erlang.md5(data) == Base.decode16!(digest, case: :lower)
+      end
+    end
+
+    test "hashes bytes that are not valid UTF-8" do
+      assert :erlang.md5(<<255, 0, 128, 254>>) ==
+               Base.decode16!("9fbe01ce18f44006eab926b7c4cda950", case: :lower)
+    end
+
+    test "hashes an iolist like the binary it makes" do
+      iolist = ["he", [?l, ["lo"]], ?\s | "world"]
+
+      assert :erlang.md5(iolist) ==
+               Base.decode16!("5eb63bbbe01eeed093cb22bb8f5acdc3", case: :lower)
+    end
+
+    test "hashes a binary that starts inside a byte of a bigger bitstring" do
+      <<_prefix::4, data::binary-11, _suffix::4>> = wrap_term(<<5::4, "hello world", 5::4>>)
+
+      assert :erlang.md5(data) == Base.decode16!("5eb63bbbe01eeed093cb22bb8f5acdc3", case: :lower)
+    end
+
+    test "hashes a large binary" do
+      data = for i <- 0..99_999, into: <<>>, do: <<rem(i, 251)>>
+
+      assert :erlang.md5(data) == Base.decode16!("28cb595c158e9b74e34ae9e8da710fff", case: :lower)
+    end
+
+    test "raises ArgumentError if the argument is an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :md5, [:abc]}
+    end
+
+    test "raises ArgumentError if the argument is a bitstring that is not a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :md5, [<<5::3>>]}
+    end
+
+    test "raises ArgumentError if the list has a byte out of range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :md5, [[256]]}
+    end
+
+    test "raises ArgumentError if the improper tail of the list is an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :md5, [["a" | 1]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.md5(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :md5, [:abc], @erts_info}
+    end
+  end
+
+  describe "md5_final/1" do
+    test "gives the digest of empty data for a fresh context" do
+      assert :erlang.md5_final(:erlang.md5_init()) ==
+               Base.decode16!("d41d8cd98f00b204e9800998ecf8427e", case: :lower)
+    end
+
+    test "gives the same digest when called twice" do
+      context = :erlang.md5_update(:erlang.md5_init(), "abc")
+      digest = Base.decode16!("900150983cd24fb0d6963f7d28e17f72", case: :lower)
+
+      assert :erlang.md5_final(context) == digest
+      assert :erlang.md5_final(context) == digest
+    end
+
+    test "leaves the context usable for another update" do
+      context = :erlang.md5_update(:erlang.md5_init(), "hello ")
+      :erlang.md5_final(context)
+
+      digest =
+        context
+        |> :erlang.md5_update("world")
+        |> :erlang.md5_final()
+
+      assert digest == Base.decode16!("5eb63bbbe01eeed093cb22bb8f5acdc3", case: :lower)
+    end
+
+    test "finishes a context with a full buffer" do
+      context =
+        :erlang.md5_init()
+        |> :erlang.md5_update(String.duplicate("a", 60))
+        |> :erlang.md5_update("bbbb")
+
+      assert :erlang.md5_final(context) ==
+               Base.decode16!("be178d750c9dc9ab2b8b304a41ce263e", case: :lower)
+    end
+
+    # The context has another layout before OTP 29. The client follows OTP 29.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "wraps the byte count at 2^64" do
+        # 2^64 - 64 hashed bytes and 64 pending ones
+        context =
+          Base.decode16!("0123456789ABCDEFFEDCBA9876543210") <>
+            <<0xFFFFFFFFFFFFFFC0::little-64, 64::little-64>> <> String.duplicate("a", 64)
+
+        assert :erlang.md5_final(context) ==
+                 Base.decode16!("9c06142d8ff072ddb52ff1e2e4029467", case: :lower)
+      end
+    end
+
+    test "raises ArgumentError if the context is not a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   {:erlang, :md5_final, [:abc]}
+    end
+
+    test "raises ArgumentError if the context has a wrong size" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid MD5 context"),
+                   {:erlang, :md5_final, ["abc"]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.md5_final(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :md5_final, [:abc], @erts_info}
+    end
+  end
+
+  describe "md5_init/0" do
+    # The context has another layout before OTP 29. The client follows OTP 29.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "returns the initial context" do
+        expected =
+          Base.decode16!("0123456789ABCDEFFEDCBA9876543210") <> :binary.copy(<<0>>, 80)
+
+        assert :erlang.md5_init() == expected
+      end
+    else
+      test "returns the initial context" do
+        expected =
+          Base.decode16!("0123456789ABCDEFFEDCBA9876543210") <> :binary.copy(<<0>>, 76)
+
+        assert :erlang.md5_init() == expected
+      end
+    end
+  end
+
+  describe "md5_update/2" do
+    test "gives the digest of the whole data wherever it is split" do
+      data = for i <- 0..129, into: <<>>, do: <<i>>
+      digest = Base.decode16!("7c05c285d0263c40a0437421b387a2a1", case: :lower)
+
+      for size <- 0..130 do
+        {part_1, part_2} = :erlang.split_binary(data, size)
+
+        context =
+          :erlang.md5_init()
+          |> :erlang.md5_update(part_1)
+          |> :erlang.md5_update(part_2)
+
+        assert :erlang.md5_final(context) == digest
+      end
+    end
+
+    test "returns an equal context for empty data" do
+      context = :erlang.md5_update(:erlang.md5_init(), "abc")
+
+      assert :erlang.md5_update(context, "") == context
+    end
+
+    test "hashes an iolist like the binary it makes" do
+      iolist = ["he", [?l, ["lo"]], ?\s | "world"]
+      context = :erlang.md5_update(:erlang.md5_init(), iolist)
+
+      assert :erlang.md5_final(context) ==
+               Base.decode16!("5eb63bbbe01eeed093cb22bb8f5acdc3", case: :lower)
+    end
+
+    test "doesn't change the given context" do
+      context = :erlang.md5_update(:erlang.md5_init(), "abc")
+      :erlang.md5_update(context, String.duplicate("a", 100))
+
+      assert :erlang.md5_final(context) ==
+               Base.decode16!("900150983cd24fb0d6963f7d28e17f72", case: :lower)
+    end
+
+    test "continues from a context with a full buffer" do
+      context =
+        :erlang.md5_init()
+        |> :erlang.md5_update(String.duplicate("a", 60))
+        |> :erlang.md5_update("bbbb")
+
+      assert :erlang.md5_update(context, "") == context
+
+      digest =
+        context
+        |> :erlang.md5_update("c")
+        |> :erlang.md5_final()
+
+      assert digest == Base.decode16!("296e768251a6a590e0a3bae7bfee85f0", case: :lower)
+    end
+
+    # The context has another layout before OTP 29. The client follows OTP 29.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "context after 3 bytes" do
+        context = :erlang.md5_update(:erlang.md5_init(), "abc")
+
+        expected =
+          Base.decode16!("0123456789abcdeffedcba9876543210", case: :lower) <>
+            <<0::little-64, 3::little-64>> <> "abc" <> :binary.copy(<<0>>, 61)
+
+        assert context == expected
+      end
+
+      test "context after 64 bytes" do
+        context = :erlang.md5_update(:erlang.md5_init(), String.duplicate("a", 64))
+
+        expected =
+          Base.decode16!("56ffd48962d95c1233deca6925e33300", case: :lower) <>
+            <<64::little-64, 0::little-64>> <> :binary.copy(<<0>>, 64)
+
+        assert context == expected
+      end
+
+      test "context after 65 bytes" do
+        context = :erlang.md5_update(:erlang.md5_init(), String.duplicate("a", 65))
+
+        expected =
+          Base.decode16!("56ffd48962d95c1233deca6925e33300", case: :lower) <>
+            <<64::little-64, 1::little-64>> <> "a" <> :binary.copy(<<0>>, 63)
+
+        assert context == expected
+      end
+
+      test "context after 60 and 4 bytes" do
+        context =
+          :erlang.md5_init()
+          |> :erlang.md5_update(String.duplicate("a", 60))
+          |> :erlang.md5_update(String.duplicate("b", 4))
+
+        expected =
+          Base.decode16!("0123456789abcdeffedcba9876543210", case: :lower) <>
+            <<0::little-64, 64::little-64>> <> String.duplicate("a", 60) <> "bbbb"
+
+        assert context == expected
+      end
+
+      test "context after 60 and 5 bytes" do
+        context =
+          :erlang.md5_init()
+          |> :erlang.md5_update(String.duplicate("a", 60))
+          |> :erlang.md5_update(String.duplicate("b", 5))
+
+        expected =
+          Base.decode16!("dda901dc94839f3f051e1a97fd115e3c", case: :lower) <>
+            <<64::little-64, 1::little-64>> <> "b" <> String.duplicate("a", 59) <> "bbbb"
+
+        assert context == expected
+      end
+
+      test "wraps the byte count at 2^64" do
+        # 2^64 - 64 hashed bytes and 60 pending ones
+        full_context =
+          Base.decode16!("0123456789ABCDEFFEDCBA9876543210") <>
+            <<0xFFFFFFFFFFFFFFC0::little-64, 60::little-64>> <> String.duplicate("a", 64)
+
+        context = :erlang.md5_update(full_context, String.duplicate("a", 10))
+
+        expected =
+          Base.decode16!("56ffd48962d95c1233deca6925e33300", case: :lower) <>
+            <<0::little-64, 6::little-64>> <> String.duplicate("a", 64)
+
+        assert context == expected
+      end
+    end
+
+    test "raises ArgumentError if the context is not a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   {:erlang, :md5_update, [:abc, "data"]}
+    end
+
+    test "raises ArgumentError if the context has a wrong size" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid MD5 context"),
+                   {:erlang, :md5_update, ["abc", "data"]}
+    end
+
+    test "raises ArgumentError if the data is not iodata" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an iodata term"),
+                   {:erlang, :md5_update, [:erlang.md5_init(), :abc]}
+    end
+
+    test "raises ArgumentError if both the context and the data are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "invalid MD5 context"},
+                     {2, "not an iodata term"}
+                   ]),
+                   {:erlang, :md5_update, ["abc", :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      context = wrap_term(:a)
+      data = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.md5_update(context, data)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :md5_update, [:a, :abc], @erts_info}
     end
   end
 
@@ -8280,6 +9019,91 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :pid_to_list, [:abc], @erts_info}
+    end
+  end
+
+  describe "posixtime_to_universaltime/1" do
+    test "epoch" do
+      assert :erlang.posixtime_to_universaltime(0) == {{1970, 1, 1}, {0, 0, 0}}
+    end
+
+    test "time after the epoch" do
+      assert :erlang.posixtime_to_universaltime(1_700_000_000) == {{2023, 11, 14}, {22, 13, 20}}
+    end
+
+    test "time before the epoch" do
+      assert :erlang.posixtime_to_universaltime(-1) == {{1969, 12, 31}, {23, 59, 59}}
+    end
+
+    test "start of year 0" do
+      assert :erlang.posixtime_to_universaltime(-62_167_219_200) == {{-1, 12, 31}, {0, 0, 0}}
+    end
+
+    test "highest time" do
+      assert :erlang.posixtime_to_universaltime(9_223_372_036_854_775_807) ==
+               {{292_277_026_596, 12, 4}, {15, 30, 7}}
+    end
+
+    test "lowest time" do
+      assert :erlang.posixtime_to_universaltime(-9_223_372_036_854_775_808) ==
+               {{-292_277_022_657, 1, 26}, {8, 29, 52}}
+    end
+
+    test "leap day" do
+      assert :erlang.posixtime_to_universaltime(1_709_164_800) == {{2024, 2, 29}, {0, 0, 0}}
+    end
+
+    test "round trips with universaltime_to_posixtime/1" do
+      for time <- [
+            0,
+            1_700_000_000,
+            -1,
+            -86_401,
+            951_782_400,
+            -11_676_096_000,
+            67_767_976_201_996_799
+          ] do
+        datetime = :erlang.posixtime_to_universaltime(time)
+
+        assert :erlang.universaltime_to_posixtime(datetime) == time
+      end
+    end
+
+    test "raises ArgumentError if the argument is above the 64-bit range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:erlang, :posixtime_to_universaltime, [9_223_372_036_854_775_808]}
+    end
+
+    test "raises ArgumentError if the argument is below the 64-bit range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:erlang, :posixtime_to_universaltime, [-9_223_372_036_854_775_809]}
+    end
+
+    test "raises ArgumentError if the argument is a float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:erlang, :posixtime_to_universaltime, [1.0]}
+    end
+
+    test "raises ArgumentError if the argument is an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:erlang, :posixtime_to_universaltime, [:a]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.posixtime_to_universaltime(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :posixtime_to_universaltime, [:a], @erts_info}
     end
   end
 
@@ -8850,6 +9674,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "time/0" do
+    test "returns a 3-tuple" do
+      assert {hour, minute, second} = :erlang.time()
+
+      assert hour in 0..23
+      assert minute in 0..59
+      assert second in 0..59
+    end
+
+    test "matches localtime/0" do
+      # Repeated when the second changes between the calls
+      {localtime, time} =
+        fn -> {:erlang.localtime(), :erlang.time(), :erlang.localtime()} end
+        |> Stream.repeatedly()
+        |> Enum.find_value(fn {before, time, after_call} ->
+          before == after_call && {before, time}
+        end)
+
+      assert time == elem(localtime, 1)
+    end
+  end
+
   describe "time_offset/0" do
     test "returns an integer" do
       assert is_integer(:erlang.time_offset())
@@ -8925,6 +9771,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :time_offset, [:bad], @erts_info}
+    end
+  end
+
+  describe "timestamp/0" do
+    test "returns a 3-tuple of non-negative integers" do
+      assert {mega_secs, secs, micro_secs} = :erlang.timestamp()
+
+      assert is_integer(mega_secs) and mega_secs >= 0
+      assert is_integer(secs) and secs in 0..999_999
+      assert is_integer(micro_secs) and micro_secs in 0..999_999
+    end
+
+    test "matches the system time" do
+      before = :os.system_time(:second)
+      {mega_secs, secs, _micro_secs} = :erlang.timestamp()
+      after_call = :os.system_time(:second)
+
+      assert (mega_secs * 1_000_000 + secs) in before..after_call
     end
   end
 
@@ -9163,6 +10027,197 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :unique_integer, [:bad], @erts_info}
+    end
+  end
+
+  describe "universaltime/0" do
+    test "returns a datetime tuple" do
+      assert {{year, month, day}, {hour, minute, second}} = :erlang.universaltime()
+
+      assert Enum.all?([year, month, day, hour, minute, second], &is_integer/1)
+    end
+
+    test "matches the system time" do
+      before = :os.system_time(:second)
+      result = :erlang.universaltime()
+      after_call = :os.system_time(:second)
+
+      assert :erlang.universaltime_to_posixtime(result) in before..after_call
+    end
+  end
+
+  describe "universaltime_to_localtime/1" do
+    test "raises ArgumentError if the year is below 1902" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_localtime, [{{1901, 12, 31}, {23, 59, 59}}]}
+    end
+
+    test "raises ArgumentError if the year is above 2147483646" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_localtime, [{{2_147_483_647, 1, 1}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the month is out of range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_localtime, [{{2023, 13, 1}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the day doesn't exist" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_localtime, [{{2023, 2, 29}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the hour is 24" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_localtime, [{{2023, 1, 1}, {24, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the minute is 60" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_localtime, [{{2023, 1, 1}, {0, 60, 0}}]}
+    end
+
+    test "raises ArgumentError if the second is 60" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_localtime, [{{2023, 1, 1}, {0, 0, 60}}]}
+    end
+
+    test "raises ArgumentError if the argument is not a tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_localtime, [:a]}
+    end
+
+    test "raises ArgumentError if the argument has the wrong shape" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_localtime, [{{2023, 1, 1}}]}
+    end
+
+    test "raises ArgumentError if the date has the wrong shape" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_localtime, [{{2023, 1}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the time has the wrong shape" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_localtime, [{{2023, 1, 1}, {0, 0}}]}
+    end
+
+    test "raises ArgumentError if an element is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_localtime, [{{2023, 1, 1}, {0, 0, 1.0}}]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.universaltime_to_localtime(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :universaltime_to_localtime, [:a], @erts_info}
+    end
+  end
+
+  describe "universaltime_to_posixtime/1" do
+    test "epoch" do
+      assert :erlang.universaltime_to_posixtime({{1970, 1, 1}, {0, 0, 0}}) == 0
+    end
+
+    test "datetime after the epoch" do
+      assert :erlang.universaltime_to_posixtime({{2023, 11, 14}, {22, 13, 20}}) == 1_700_000_000
+    end
+
+    test "datetime before the epoch" do
+      assert :erlang.universaltime_to_posixtime({{1969, 12, 31}, {23, 59, 59}}) == -1
+    end
+
+    test "lowest datetime" do
+      assert :erlang.universaltime_to_posixtime({{1600, 1, 1}, {0, 0, 0}}) == -11_676_096_000
+    end
+
+    test "highest datetime" do
+      assert :erlang.universaltime_to_posixtime({{2_147_483_646, 12, 31}, {23, 59, 59}}) ==
+               67_767_976_201_996_799
+    end
+
+    test "leap day" do
+      assert :erlang.universaltime_to_posixtime({{2024, 2, 29}, {0, 0, 0}}) == 1_709_164_800
+    end
+
+    test "raises ArgumentError if the year is below 1600" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_posixtime, [{{1599, 12, 31}, {23, 59, 59}}]}
+    end
+
+    test "raises ArgumentError if the year is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_posixtime, [{{-1, 12, 31}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the year is above 2147483646" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_posixtime, [{{2_147_483_647, 1, 1}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the month is out of range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_posixtime, [{{2023, 13, 1}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the day doesn't exist" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_posixtime, [{{1900, 2, 29}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the second is 60" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_posixtime, [{{2023, 1, 1}, {0, 0, 60}}]}
+    end
+
+    test "raises ArgumentError if the argument has the wrong shape" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_posixtime, [{{2023, 1, 1}}]}
+    end
+
+    test "raises ArgumentError if an element is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid universal time"),
+                   {:erlang, :universaltime_to_posixtime, [{{2023, 1, 1}, {0, 0, 1.0}}]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.universaltime_to_posixtime(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :universaltime_to_posixtime, [:a], @erts_info}
     end
   end
 

@@ -804,15 +804,6 @@ const Erlang_Binary = {
   "replace/4": (subject, pattern, replacement, options) => {
     // Helpers (alphabetical)
 
-    const bytesToBitstring = (bytes) => {
-      try {
-        const text = ERTS.utf8Decoder.decode(bytes);
-        return Bitstring.fromText(text);
-      } catch {
-        return Bitstring.fromBytes(bytes);
-      }
-    };
-
     const compilePatternOrRaise = (pat) => {
       const isCompiled = Type.isCompiledPattern(pat);
 
@@ -869,7 +860,7 @@ const Erlang_Binary = {
 
     const insertReplacedAtPositions = (
       replacementBin,
-      matchedBin,
+      matchedBytes,
       insertPositions,
     ) => {
       const positions = Type.isList(insertPositions)
@@ -879,7 +870,6 @@ const Erlang_Binary = {
         : [Type.integerToNumber(insertPositions)];
 
       const repBytes = Bitstring.toBytes(replacementBin);
-      const matchedBytes = Bitstring.toBytes(matchedBin);
       const replacementLength = repBytes.length;
 
       for (const pos of positions) {
@@ -896,17 +886,10 @@ const Erlang_Binary = {
         resultBytes.splice(pos, 0, ...matchedBytes);
       }
 
-      try {
-        const text = ERTS.utf8Decoder.decode(new Uint8Array(resultBytes));
-        return Bitstring.fromText(text);
-      } catch {
-        return Bitstring.fromBytes(new Uint8Array(resultBytes));
-      }
+      return new Uint8Array(resultBytes);
     };
 
     const interleaveReplacement = (partsList, replacementBin) => {
-      Bitstring.maybeSetBytesFromText(replacementBin);
-
       const items = [];
 
       for (const part of Type.listItems(partsList)) {
@@ -1027,14 +1010,14 @@ const Erlang_Binary = {
     };
 
     // Helper closes over isReplacementFunction and replacement for clarity
-    const buildReplacementBytes = (matchedBitstring, insertPositionsOpt) => {
+    const buildReplacementBytes = (matchedBytes, insertPositionsOpt) => {
       if (isReplacementFunction) {
         let replacementResult;
 
         try {
           replacementResult = Interpreter.callAnonymousFunctionSync(
             replacement,
-            [matchedBitstring],
+            [Bitstring.fromBytes(matchedBytes)],
           );
         } catch (error) {
           // OTP's replace/4 ends its body with a catch-all over every kind, so
@@ -1065,13 +1048,11 @@ const Erlang_Binary = {
       }
 
       if (insertPositionsOpt !== null) {
-        const withInserted = insertReplacedAtPositions(
+        return insertReplacedAtPositions(
           replacement,
-          matchedBitstring,
+          matchedBytes,
           insertPositionsOpt,
         );
-
-        return Bitstring.toBytes(withInserted);
       }
 
       return Bitstring.toBytes(replacement);
@@ -1205,11 +1186,8 @@ const Erlang_Binary = {
         absMatchStart + matchLength,
       );
 
-      const matchedBitstring = bytesToBitstring(matchedBytes);
-      Bitstring.maybeSetBytesFromText(matchedBitstring);
-
       const replacementBytes = buildReplacementBytes(
-        matchedBitstring,
+        matchedBytes,
         insertPositionsOpt,
       );
 
@@ -1218,22 +1196,18 @@ const Erlang_Binary = {
       cursor = matchStartScoped + matchLength;
 
       if (!global) {
-        if (cursor < scopedBytes.length) {
-          scopedSegments.push(
-            subjectBytes.subarray(actualStart + cursor, actualEnd),
-          );
-        }
-
         break;
       }
     }
 
-    if (foundAny && global && cursor < scopedBytes.length) {
+    if (!foundAny) {
+      return Bitstring.replaceLoneSurrogates(subject);
+    }
+
+    if (cursor < scopedBytes.length) {
       scopedSegments.push(
         subjectBytes.subarray(actualStart + cursor, actualEnd),
       );
-    } else if (!foundAny) {
-      scopedSegments.push(subjectBytes.subarray(actualStart, actualEnd));
     }
 
     // Add the scoped segments to result
@@ -1258,9 +1232,7 @@ const Erlang_Binary = {
       offset += segment.length;
     }
 
-    const result = bytesToBitstring(resultBytes);
-
-    return result;
+    return Bitstring.fromBytes(resultBytes);
   },
   // End replace/4
   // Deps: [:erlang.iolist_to_binary/1, :binary.compile_pattern/1, :binary.match/3, :binary.split/3]
@@ -1273,21 +1245,23 @@ const Erlang_Binary = {
 
     // A first run of the sync version, with a stand-in for the replacement
     // fun that records each match, lists the matches in the order the sync
-    // version calls the fun. The stand-in is a copy of the fun with other
-    // clauses. Whatever the first run raises comes from checking the args,
-    // before any call of the fun, so a run with the fun itself raises it too,
-    // with the fun in the error frame. A second run puts the awaited results
-    // in.
-    const standIn = (body) => ({
-      ...replacement,
-      clauses: [
-        {
-          params: (_context) => [Type.variablePattern("matched")],
-          guards: [],
-          body: (context) => body(context.vars.matched),
-        },
-      ],
-    });
+    // version calls the fun. The stand-in is a plain fun of arity 1 in the
+    // fun's context, so it runs its own clause even when the fun is compiled.
+    // Whatever the first run raises comes from checking the args, before any
+    // call of the fun, so a run with the fun itself raises it too, with the
+    // fun in the error frame. A second run puts the awaited results in.
+    const standIn = (body) =>
+      Type.anonymousFunction(
+        1,
+        [
+          {
+            params: (_context) => [Type.variablePattern("matched")],
+            guards: [],
+            body: (context) => body(context.vars.matched),
+          },
+        ],
+        replacement.context,
+      );
 
     const matches = [];
 
@@ -1468,18 +1442,11 @@ const Erlang_Binary = {
     const actualStart = Math.min(scopeStart, scopeEnd);
     const actualEnd = Math.max(scopeStart, scopeEnd);
 
-    // No search range available - return unsplit subject
-    if (actualStart >= subjectBytes.length) {
-      const parts = [bytesToBitstring(subjectBytes)];
-      return Type.list(applyTrim(parts));
-    }
-
     // Main split logic using match/3
 
     const results = [];
     let cursor = 0; // position in full subject where next segment starts
     let searchPos = actualStart; // current search position
-    let foundMatch = true; // track if loop exited naturally vs via break
 
     while (searchPos < actualEnd) {
       const remainingLength = actualEnd - searchPos;
@@ -1503,14 +1470,6 @@ const Erlang_Binary = {
         Type.isAtom(matchResult) &&
         Type.atomToString(matchResult) === "nomatch"
       ) {
-        const remaining =
-          cursor < subjectBytes.length
-            ? bytesToBitstring(subjectBytes.slice(cursor))
-            : Bitstring.fromText("");
-
-        results.push(remaining);
-        foundMatch = false;
-
         break;
       }
 
@@ -1535,33 +1494,18 @@ const Erlang_Binary = {
       searchPos = cursor;
 
       if (!global) {
-        // For non-global split, append remaining and stop
-        const remaining =
-          cursor < subjectBytes.length
-            ? bytesToBitstring(subjectBytes.slice(cursor))
-            : Bitstring.fromText("");
-
-        results.push(remaining);
-        foundMatch = false;
-
         break;
       }
     }
 
-    // Collect any remaining bytes after the last match (for global splits that exited naturally)
-    if (global && foundMatch && cursor < subjectBytes.length) {
-      const remaining = bytesToBitstring(subjectBytes.slice(cursor));
-      results.push(remaining);
-    }
+    // The part after the last match, empty when that match ends the subject. When nothing matched or
+    // there was no range to search it's the subject itself, so its text isn't decoded again.
+    const remaining =
+      cursor === 0
+        ? Bitstring.replaceLoneSurrogates(subject)
+        : bytesToBitstring(subjectBytes.slice(cursor));
 
-    // Add trailing empty when global split ends at subject boundary
-    if (global && cursor === subjectBytes.length && results.length > 0) {
-      results.push(Bitstring.fromText(""));
-    }
-
-    if (results.length === 0) {
-      results.push(bytesToBitstring(subjectBytes));
-    }
+    results.push(remaining);
 
     const trimmedResults = applyTrim(results);
 

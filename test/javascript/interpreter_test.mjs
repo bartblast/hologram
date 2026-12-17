@@ -1412,6 +1412,49 @@ describe("Interpreter", () => {
 
       assert.deepStrictEqual(Interpreter.asyncDotOperator(left, key), value);
     });
+
+    it("raises undef for a module the client doesn't have", async () => {
+      let error;
+
+      try {
+        await Interpreter.asyncDotOperator(
+          Type.atom("nomod"),
+          Type.atom("my_fun"),
+        );
+      } catch (thrown) {
+        error = thrown;
+      }
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(error.value, Type.atom("undef"));
+
+      assert.deepStrictEqual(
+        Erlang["hd/1"](Interpreter.boxStacktrace(error)),
+        Type.tuple([
+          Type.atom("nomod"),
+          Type.atom("my_fun"),
+          Type.list(),
+          Type.list(),
+        ]),
+      );
+    });
+
+    it("raises BadMapError for nil", async () => {
+      await assertBoxedErrorAsync(
+        () => Interpreter.asyncDotOperator(Type.nil(), Type.atom("my_fun")),
+        "BadMapError",
+        "expected a map, got:\n\n    nil\n",
+      );
+    });
+
+    it("raises BadMapError for a boolean", async () => {
+      await assertBoxedErrorAsync(
+        () =>
+          Interpreter.asyncDotOperator(Type.boolean(true), Type.atom("my_fun")),
+        "BadMapError",
+        "expected a map, got:\n\n    true\n",
+      );
+    });
   });
 
   describe("asyncTry()", () => {
@@ -1883,6 +1926,31 @@ describe("Interpreter", () => {
       const result = Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
 
       assert.deepStrictEqual(result, Type.tuple([Type.integer(1)]));
+    });
+
+    it("raises the raw function_clause reason when no clause matches", () => {
+      const fun = Type.anonymousFunction(
+        1,
+        [
+          {
+            params: (_context) => [Type.integer(1)],
+            guards: [],
+            body: (_context) => Type.atom("ok"),
+          },
+        ],
+        contextFixture({module: "Aaa.Bbb"}),
+      );
+
+      let caught;
+
+      try {
+        Interpreter.callAnonymousFunction(fun, [Type.integer(2)]);
+      } catch (error) {
+        caught = error;
+      }
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
     });
 
     it("raises BadFunctionError for a term that isn't a fun", () => {
@@ -6950,6 +7018,19 @@ describe("Interpreter", () => {
       );
     });
 
+    it("raises the raw function_clause reason if there are no matching clauses", () => {
+      let caught;
+
+      try {
+        globalThis.Elixir_Aaa_Bbb["my_fun_a/1"](Type.integer(3));
+      } catch (error) {
+        caught = error;
+      }
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
+    });
+
     it("raises FunctionClauseError blaming the clause heads that carry rendered sources", () => {
       // def my_fun_f(1), do: :expr_1
       // def my_fun_f(x) when is_atom(x), do: :expr_2
@@ -8239,6 +8320,45 @@ describe("Interpreter", () => {
       const result = Interpreter.dotOperator(left, key);
 
       assert.deepStrictEqual(result, value);
+    });
+
+    it("raises undef for a module the client doesn't have", () => {
+      let error;
+
+      try {
+        Interpreter.dotOperator(Type.atom("nomod"), Type.atom("my_fun"));
+      } catch (thrown) {
+        error = thrown;
+      }
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(error.value, Type.atom("undef"));
+
+      assert.deepStrictEqual(
+        Erlang["hd/1"](Interpreter.boxStacktrace(error)),
+        Type.tuple([
+          Type.atom("nomod"),
+          Type.atom("my_fun"),
+          Type.list(),
+          Type.list(),
+        ]),
+      );
+    });
+
+    it("raises BadMapError for nil", () => {
+      assertBoxedError(
+        () => Interpreter.dotOperator(Type.nil(), Type.atom("my_fun")),
+        "BadMapError",
+        "expected a map, got:\n\n    nil\n",
+      );
+    });
+
+    it("raises BadMapError for a boolean", () => {
+      assertBoxedError(
+        () => Interpreter.dotOperator(Type.boolean(true), Type.atom("my_fun")),
+        "BadMapError",
+        "expected a map, got:\n\n    true\n",
+      );
     });
   });
 
@@ -9731,6 +9851,27 @@ describe("Interpreter", () => {
 
           assert.isTrue(Interpreter.isStrictlyEqual(left, right));
         });
+
+        it("lone surrogate and U+FFFD", () => {
+          const left = Type.bitstring("a\uD800");
+          const right = Type.bitstring("a\uFFFD");
+
+          assert.isTrue(Interpreter.isStrictlyEqual(left, right));
+        });
+
+        it("U+FFFD and lone surrogate", () => {
+          const left = Type.bitstring("a\uFFFD");
+          const right = Type.bitstring("a\uD800");
+
+          assert.isTrue(Interpreter.isStrictlyEqual(left, right));
+        });
+
+        it("different lone surrogates", () => {
+          const left = Type.bitstring("a\uD800");
+          const right = Type.bitstring("a\uDC00");
+
+          assert.isTrue(Interpreter.isStrictlyEqual(left, right));
+        });
       });
 
       describe("not equal - different length", () => {
@@ -9739,6 +9880,10 @@ describe("Interpreter", () => {
           const right = Type.bitstring("ab");
 
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+
+          // Still the same as fresh terms, so neither holds bytes
+          assert.deepStrictEqual(left, Type.bitstring("abc"));
+          assert.deepStrictEqual(right, Type.bitstring("ab"));
         });
 
         it("both have bytes field", () => {
@@ -9788,6 +9933,10 @@ describe("Interpreter", () => {
           const right = Type.bitstring("xyz");
 
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+
+          // Still the same as fresh terms, so neither holds bytes
+          assert.deepStrictEqual(left, Type.bitstring("abc"));
+          assert.deepStrictEqual(right, Type.bitstring("xyz"));
         });
 
         it("both have bytes field", () => {
@@ -9826,6 +9975,13 @@ describe("Interpreter", () => {
           Bitstring.toText(left);
 
           const right = Type.bitstring("a");
+
+          assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+        });
+
+        it("lone surrogate in one of the texts", () => {
+          const left = Type.bitstring("a\uD800");
+          const right = Type.bitstring("b\uFFFD");
 
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
         });
@@ -15936,6 +16092,92 @@ describe("Interpreter", () => {
     assert.equal(result, name);
   });
 
+  describe("missingModule()", () => {
+    const raised = (fun) => {
+      try {
+        fun();
+      } catch (thrown) {
+        return thrown;
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    beforeEach(() => {
+      delete globalThis.Erlang_Nomod;
+      CallStack.reset();
+    });
+
+    afterEach(() => CallStack.reset());
+
+    it("gives functions that raise undef with the module, function and args in the top frame", () => {
+      const args = [Type.integer(1), Type.integer(2)];
+      const fun = Interpreter.missingModule("nomod")["my_fun/2"];
+      const error = raised(() => fun(...args));
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(error.value, Type.atom("undef"));
+
+      assert.deepStrictEqual(
+        Erlang["hd/1"](Interpreter.boxStacktrace(error)),
+        Type.tuple([
+          Type.atom("nomod"),
+          Type.atom("my_fun"),
+          Type.list(args),
+          Type.list(),
+        ]),
+      );
+    });
+
+    it("gives the module is not available message", () => {
+      assertBoxedError(
+        () =>
+          Interpreter.missingModule("Elixir.Aaa.Nomod")["my_fun/1"](
+            Type.integer(1),
+          ),
+        "UndefinedFunctionError",
+        "function Aaa.Nomod.my_fun/1 is undefined (module Aaa.Nomod is not available)",
+      );
+    });
+
+    it("names the function a waiting call reads", () => {
+      const fun = Interpreter.missingModule("nomod")["my_fun@async/1"];
+      const error = raised(() => fun(Type.integer(1)));
+
+      assert.deepStrictEqual(
+        Erlang["hd/1"](Interpreter.boxStacktrace(error)),
+        Type.tuple([
+          Type.atom("nomod"),
+          Type.atom("my_fun"),
+          Type.list([Type.integer(1)]),
+          Type.list(),
+        ]),
+      );
+    });
+
+    it("returns the same proxy for the same module", () => {
+      assert.strictEqual(
+        Interpreter.missingModule("nomod"),
+        Interpreter.missingModule("nomod"),
+      );
+    });
+
+    it("leaves the module absent", () => {
+      Interpreter.missingModule("nomod");
+
+      assert.isUndefined(globalThis.Erlang_Nomod);
+
+      assert.deepStrictEqual(
+        Erlang["function_exported/3"](
+          Type.atom("nomod"),
+          Type.atom("module_info"),
+          Type.integer(0),
+        ),
+        Type.boolean(false),
+      );
+    });
+  });
+
   describe("moduleJsName()", () => {
     describe("boxed alias argument", () => {
       it("Elixir module alias without camel case segments", () => {
@@ -16386,6 +16628,23 @@ describe("Interpreter", () => {
 
       try {
         Interpreter.raiseBifError("badarg", "erts_internal", "map_next", args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        caught.stacktrace[0].errorInfo,
+        Type.map([[Type.atom("module"), Type.atom("erl_erts_errors")]]),
+      );
+    });
+
+    it("names the erts formatter for persistent_term", () => {
+      const args = [Type.atom("abc")];
+
+      let caught;
+
+      try {
+        Interpreter.raiseBifError("badarg", "persistent_term", "get", args);
       } catch (e) {
         caught = e;
       }
@@ -16971,6 +17230,27 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(caught.stacktrace, [raisingFrame, callerFrame]);
     });
 
+    it("blames the error with the args", () => {
+      let caught;
+
+      try {
+        Interpreter.raiseFunctionClause(
+          "Elixir.MyModule",
+          "my_fun",
+          args,
+          "lib/my_module.ex",
+          7,
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      assert.equal(
+        boxedErrorMessage(caught),
+        "(FunctionClauseError) no function clause matching in MyModule.my_fun/2\n\nThe following arguments were given to MyModule.my_fun/2:\n\n    # 1\n    :a\n\n    # 2\n    :b\n",
+      );
+    });
+
     it("gives a trace of the raising frame alone when no frame is tracked", () => {
       let caught;
 
@@ -16993,6 +17273,19 @@ describe("Interpreter", () => {
   });
 
   describe("raiseFunctionClauseError()", () => {
+    // The struct rescue gets, which leaves the args, the clauses and the kind
+    // to blame/2.
+    const functionClauseErrorStruct = (module, functionName, arity) =>
+      Type.struct("FunctionClauseError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+        [Type.atom("args"), Type.nil()],
+        [Type.atom("arity"), Type.integer(arity)],
+        [Type.atom("clauses"), Type.nil()],
+        [Type.atom("function"), Type.atom(functionName)],
+        [Type.atom("kind"), Type.nil()],
+        [Type.atom("module"), Type.atom(module)],
+      ]);
+
     beforeEach(() => {
       CallStack.reset();
     });
@@ -17041,18 +17334,12 @@ describe("Interpreter", () => {
         callerFrame,
       ]);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
+
       assert.deepStrictEqual(
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        caught.value,
-        Type.struct("FunctionClauseError", [
-          [Type.atom("__exception__"), Type.boolean(true)],
-          [Type.atom("args"), Type.list(args)],
-          [Type.atom("arity"), Type.integer(2)],
-          [Type.atom("clauses"), Type.nil()],
-          [Type.atom("function"), Type.atom("filter")],
-          [Type.atom("kind"), Type.nil()],
-          [Type.atom("module"), Type.atom("sets")],
-        ]),
+        caught.struct,
+        functionClauseErrorStruct("sets", "filter", 2),
       );
 
       assert.equal(
@@ -17081,24 +17368,44 @@ describe("Interpreter", () => {
         },
       ]);
 
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
+
       assert.deepStrictEqual(
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        caught.value,
-        Type.struct("FunctionClauseError", [
-          [Type.atom("__exception__"), Type.boolean(true)],
-          [Type.atom("args"), Type.nil()],
-          [Type.atom("arity"), Type.integer(3)],
-          [Type.atom("clauses"), Type.nil()],
-          [Type.atom("function"), Type.atom("fold")],
-          [Type.atom("kind"), Type.nil()],
-          [Type.atom("module"), Type.atom("sets")],
-        ]),
+        caught.struct,
+        functionClauseErrorStruct("sets", "fold", 3),
       );
 
       assert.equal(
         boxedErrorMessage(caught),
         "(FunctionClauseError) no function clause matching in :sets.fold/3",
       );
+    });
+
+    it("blames the args again when the rescued struct is raised again with its stacktrace", () => {
+      const args = [Type.atom("a"), Type.atom("b")];
+
+      let caught;
+
+      try {
+        Interpreter.raiseFunctionClauseError("sets", "filter", 2, args);
+      } catch (e) {
+        caught = e;
+      }
+
+      let reraised;
+
+      try {
+        Erlang["raise/3"](
+          Type.atom("error"),
+          caught.struct,
+          Interpreter.boxStacktrace(caught),
+        );
+      } catch (e) {
+        reraised = e;
+      }
+
+      assert.equal(boxedErrorMessage(reraised), boxedErrorMessage(caught));
     });
 
     describe("with registered clause heads", () => {
@@ -17161,8 +17468,7 @@ describe("Interpreter", () => {
       // The blamed guards of def my_fun(x) with the given guards, called with the given x
       const blamedGuards = (guards, x) => {
         const error = raisedError(guards, x);
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        const clauses = Type.mapGet(error.value, Type.atom("clauses"));
+        const clauses = Type.mapGet(error.blamedStruct, Type.atom("clauses"));
 
         return Type.tupleGet(Type.listHead(clauses), 1);
       };
@@ -17285,8 +17591,7 @@ describe("Interpreter", () => {
           caught = e;
         }
 
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        const clauses = Type.mapGet(caught.value, Type.atom("clauses"));
+        const clauses = Type.mapGet(caught.blamedStruct, Type.atom("clauses"));
 
         assert.deepStrictEqual(
           clauses,
@@ -17307,10 +17612,56 @@ describe("Interpreter", () => {
         );
 
         assert.deepStrictEqual(
-          // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          Type.mapGet(caught.value, Type.atom("kind")),
+          Type.mapGet(caught.blamedStruct, Type.atom("kind")),
           Type.atom("def"),
         );
+      });
+
+      it("finds the heads given with the raise again when the caught error is raised again", () => {
+        // defp my_fun(1)
+        const clauseHeads = {
+          visibility: "private",
+          clauses: [
+            {
+              params: (_context) => [Type.integer(1)],
+              guards: [],
+              blame: {params: ["1"], guards: []},
+            },
+          ],
+        };
+
+        let caught;
+
+        try {
+          Interpreter.raiseFunctionClauseError(
+            "MyGivenHeadsModule",
+            "my_fun",
+            1,
+            [Type.integer(2)],
+            clauseHeads,
+          );
+        } catch (e) {
+          caught = e;
+        }
+
+        const expectedMessage =
+          "(FunctionClauseError) no function clause matching in MyGivenHeadsModule.my_fun/1\n\nThe following arguments were given to MyGivenHeadsModule.my_fun/1:\n\n    # 1\n    2\n\nAttempted function clauses (showing 1 out of 1):\n\n    defp my_fun(-1-)\n";
+
+        assert.equal(boxedErrorMessage(caught), expectedMessage);
+
+        let reraised;
+
+        try {
+          Erlang["raise/3"](
+            Type.atom("error"),
+            Type.atom("function_clause"),
+            Interpreter.boxStacktrace(caught),
+          );
+        } catch (e) {
+          reraised = e;
+        }
+
+        assert.equal(boxedErrorMessage(reraised), expectedMessage);
       });
 
       it("raises a FunctionClauseError with its attempted clause for a guard of 5,000 operands", () => {
@@ -17346,8 +17697,7 @@ describe("Interpreter", () => {
           caught = e;
         }
 
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        const clauses = Type.mapGet(caught.value, Type.atom("clauses"));
+        const clauses = Type.mapGet(caught.blamedStruct, Type.atom("clauses"));
         const guard = Type.listHead(Type.tupleGet(Type.listHead(clauses), 1));
 
         assert.deepStrictEqual(
@@ -17400,8 +17750,7 @@ describe("Interpreter", () => {
           }
 
           assert.deepStrictEqual(
-            // eslint-disable-next-line hologram/no-term-field-access -- not a term
-            Type.mapGet(caught.value, Type.atom("clauses")),
+            Type.mapGet(caught.blamedStruct, Type.atom("clauses")),
             Type.nil(),
           );
         }
@@ -17422,26 +17771,16 @@ describe("Interpreter", () => {
         }
 
         assert.deepStrictEqual(
-          // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          Type.mapGet(caught.value, Type.atom("clauses")),
+          Type.mapGet(caught.blamedStruct, Type.atom("clauses")),
           Type.nil(),
         );
 
         assert.deepStrictEqual(
-          // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          Type.mapGet(caught.value, Type.atom("kind")),
+          Type.mapGet(caught.blamedStruct, Type.atom("kind")),
           Type.nil(),
         );
       });
     });
-  });
-
-  it("raiseFunctionClauseErrorMsg()", () => {
-    assertBoxedError(
-      () => Interpreter.raiseFunctionClauseErrorMsg("my_message"),
-      "FunctionClauseError",
-      "my_message",
-    );
   });
 
   it("raiseMatchError()", () => {

@@ -46,8 +46,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
   @spec encode(BeamFile.instruction(), Context.t()) :: {iodata, Context.t()}
   def encode(instruction, context)
 
-  # Terms are never mutated, so the writable binary is a plain empty one: the bs_create_bin that
-  # appends to it builds a new bitstring.
+  # The writable binary is a plain empty one: Bitstring.build/1 grows the accumulator in place
+  # while nothing has been appended past its end.
   def encode(:bs_init_writable, context) do
     {x0, new_context} = Context.register(context, {:x, 0})
     {~s/#{x0} = Type.bitstring("");/, new_context}
@@ -377,8 +377,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
     {segment_js("string", index, unit, flags, value, "null"), new_context}
   end
 
-  # Bitstring.build/1 copies an append segment into a new bitstring instead of growing it in place
-  # as the BEAM may (#2432).
+  # Bitstring.build/1 grows an append segment's bitstring in place when nothing has been appended
+  # past its end, and copies it otherwise, like the BEAM.
   defp segment(context, [{:atom, type}, index, unit, flags, src, size]) do
     {value, value_context} = Context.operand(context, src)
     {size, new_context} = size(value_context, size)
