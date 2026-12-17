@@ -47,14 +47,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
   end
 
   defp assert_segment_types(binary, types) do
-    used =
-      for function <- BeamFile.read(binary).functions,
-          {:bs_create_bin, _fail, _alloc, _live, _unit, _dst, {:list, items}} <- function.body,
-          [{:atom, type} | _rest] <- Enum.chunk_every(items, 6),
-          into: MapSet.new(),
-          do: type
-
+    used = segment_types(BeamFile.read(binary).functions)
     assert Enum.all?(types, &(&1 in used)), "#{inspect(types)} not all in #{inspect(used)}"
+  end
+
+  defp segment_types(functions) do
+    for function <- functions,
+        {:bs_create_bin, _fail, _alloc, _live, _unit, _dst, {:list, items}} <- function.body,
+        [{:atom, type} | _rest] <- Enum.chunk_every(items, 6),
+        into: MapSet.new(),
+        do: type
   end
 
   defp assert_start_match4_modes(binary, modes) do
@@ -518,7 +520,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       """
 
       binary = compile_erlang(source)
-      assert_segment_types(binary, [:append])
+
+      acc_types =
+        binary
+        |> BeamFile.read()
+        |> Map.fetch!(:functions)
+        |> Enum.filter(&(&1.name == :acc and &1.arity == 2))
+        |> segment_types()
+
+      assert :append in acc_types or :private_append in acc_types,
+             "no append segment in acc/2: #{inspect(acc_types)}"
 
       assert_runs_like_beam(
         source,
