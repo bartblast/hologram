@@ -1795,14 +1795,15 @@ export default class Bitstring {
       buffer = null;
 
       // When doubling doesn't fit, a smaller reserve still keeps the next appends in place,
-      // which an exact-size buffer wouldn't.
+      // which an exact-size buffer wouldn't. The error isn't checked, since Firefox throws the
+      // plain string "out of memory" instead of a RangeError for a buffer it can't allocate.
       if (isAtWrittenEnd) {
         for (const factor of [2, 1.25]) {
           try {
             buffer = new ArrayBuffer(Math.ceil(factor * neededByteCount));
             break;
-          } catch (error) {
-            if (!(error instanceof RangeError)) throw error;
+          } catch {
+            // Goes on to the smaller reserve
           }
         }
       }

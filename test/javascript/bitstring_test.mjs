@@ -886,49 +886,55 @@ describe("Bitstring", () => {
         );
       });
 
-      it("reserves less room when doubling the buffer fails", () => {
-        let acc = appendBuild(Type.bitstring(""), byte(2, 1));
-        acc = appendBuild(acc, byte(2, 2));
+      // Firefox throws the plain string for a buffer it can't allocate.
+      for (const [errorName, error] of [
+        ["a RangeError", new RangeError("Array buffer allocation failed")],
+        ["a string", "out of memory"],
+      ]) {
+        it(`reserves less room when doubling the buffer fails with ${errorName}`, () => {
+          let acc = appendBuild(Type.bitstring(""), byte(2, 1));
+          acc = appendBuild(acc, byte(2, 2));
 
-        const capacity = acc.bytes.buffer.byteLength;
-        const fillCount = capacity - acc.bytes.length;
+          const capacity = acc.bytes.buffer.byteLength;
+          const fillCount = capacity - acc.bytes.length;
 
-        for (let i = 0; i < fillCount; i++) {
-          acc = appendBuild(acc, byte(2, 3));
-        }
-
-        assert.strictEqual(acc.bytes.length, capacity);
-
-        const neededByteCount = acc.bytes.length + 1;
-        const RealArrayBuffer = globalThis.ArrayBuffer;
-
-        globalThis.ArrayBuffer = class extends RealArrayBuffer {
-          constructor(byteLength) {
-            if (byteLength >= 2 * neededByteCount) {
-              throw new RangeError("Array buffer allocation failed");
-            }
-
-            super(byteLength);
+          for (let i = 0; i < fillCount; i++) {
+            acc = appendBuild(acc, byte(2, 3));
           }
-        };
 
-        let result;
+          assert.strictEqual(acc.bytes.length, capacity);
 
-        try {
-          result = appendBuild(acc, byte(2, 4));
-        } finally {
-          globalThis.ArrayBuffer = RealArrayBuffer;
-        }
+          const neededByteCount = acc.bytes.length + 1;
+          const RealArrayBuffer = globalThis.ArrayBuffer;
 
-        assert.strictEqual(
-          result.bytes.buffer.byteLength,
-          Math.ceil(1.25 * neededByteCount),
-        );
+          globalThis.ArrayBuffer = class extends RealArrayBuffer {
+            constructor(byteLength) {
+              if (byteLength >= 2 * neededByteCount) {
+                throw error;
+              }
 
-        const next = appendBuild(result, byte(2, 5));
+              super(byteLength);
+            }
+          };
 
-        assert.strictEqual(next.bytes.buffer, result.bytes.buffer);
-      });
+          let result;
+
+          try {
+            result = appendBuild(acc, byte(2, 4));
+          } finally {
+            globalThis.ArrayBuffer = RealArrayBuffer;
+          }
+
+          assert.strictEqual(
+            result.bytes.buffer.byteLength,
+            Math.ceil(1.25 * neededByteCount),
+          );
+
+          const next = appendBuild(result, byte(2, 5));
+
+          assert.strictEqual(next.bytes.buffer, result.bytes.buffer);
+        });
+      }
 
       it("a view ending where its buffer's written bits end grows in place", () => {
         let grown = appendBuild(Type.bitstring(""), byte(2, 1));

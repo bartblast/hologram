@@ -405,13 +405,13 @@ const Erlang_Binary = {
       return Bitstring.fromBytes(Bitstring.toBytes(subject).slice());
     }
 
-    // The engine throws a RangeError for a string or a buffer it can't make that large.
+    // Wraps only the call that makes the string or the buffer, so any error means that it can't be
+    // made that large. Most are a RangeError, but Firefox throws the plain string "out of memory"
+    // for a buffer it can't allocate.
     const buildOrRaiseSystemLimit = (build) => {
       try {
         return build();
-      } catch (error) {
-        if (!(error instanceof RangeError)) throw error;
-
+      } catch {
         Interpreter.raiseBifError("system_limit", "binary", "copy", [
           subject,
           count,
@@ -965,8 +965,8 @@ const Erlang_Binary = {
   //      it makes it, so there it gives the part's own size.
   //   2. A binary built by appending gives its buffer's size with the spare room. The BEAM counts
   //      the spare room too, but reserves other amounts.
-  //   3. A part that starts mid-byte gives its own size once something has read its bytes, since the
-  //      client then keeps an aligned copy of them instead of the part.
+  //   3. A part that starts or ends mid-byte can give its own size once something has read its
+  //      bytes, since the client then keeps an aligned copy of them instead of the part.
   // Start referenced_byte_size/1
   "referenced_byte_size/1": (subject) => {
     if (!Type.isBitstring(subject)) {

@@ -16,6 +16,7 @@ import {
   contextFixture,
   countDecodeCalls,
   defineRuntimeGlobals,
+  sinon,
   syncFunFixture,
 } from "../support/helpers.mjs";
 
@@ -657,6 +658,30 @@ describe("Erlang_Binary", () => {
         const result = testedFun(Bitstring.fromText("a\ud800"), integer1);
 
         assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+
+      // Firefox throws this plain string for a buffer it can't allocate.
+      it("raises SystemLimitError if the engine throws a string for a buffer it can't allocate", () => {
+        const subject = Bitstring.fromBytes([255, 254]);
+        const RealUint8Array = globalThis.Uint8Array;
+
+        const stub = sinon.stub(globalThis, "Uint8Array").callsFake(function (
+          ...args
+        ) {
+          if (args[0] === 2000) throw "out of memory";
+
+          return new RealUint8Array(...args);
+        });
+
+        try {
+          assertBoxedError(
+            () => testedFun(subject, Type.integer(1000)),
+            "SystemLimitError",
+            "a system limit has been reached",
+          );
+        } finally {
+          stub.restore();
+        }
       });
     });
 
@@ -3539,6 +3564,15 @@ describe("Erlang_Binary", () => {
 
         Bitstring.toBytes(part);
         assert.deepStrictEqual(testedFun(part), Type.integer(70));
+      });
+
+      it("part that ends mid-byte gives its own size once its bytes are read, if bits after its last one are set", () => {
+        const whole = Bitstring.fromBytes(new Uint8Array(100).fill(255));
+        const part = Bitstring.takeChunk(whole, 0, 564);
+        assert.deepStrictEqual(testedFun(part), Type.integer(100));
+
+        Bitstring.toBytes(part);
+        assert.deepStrictEqual(testedFun(part), Type.integer(71));
       });
     });
   });
