@@ -535,6 +535,19 @@ defmodule Hologram.Test.BytecodeRunnerTest do
            ] = run_js(compile_erlang(source), [{:f, []}, {:exported, []}], tmp_dir)
   end
 
+  test "a proxy made for an import the BEAM lacks stays hidden from code:ensure_loaded/1", %{
+    tmp_dir: tmp_dir
+  } do
+    source = """
+    -module(bytecode_runner_test_ensure).
+    -export([f/0, loaded/0]).
+    f() -> bytecode_runner_test_nodep:f().
+    loaded() -> code:ensure_loaded(bytecode_runner_test_nodep).
+    """
+
+    assert run_js(compile_erlang(source), [{:loaded, []}], tmp_dir) == [{:ok, {:error, :nofile}}]
+  end
+
   test "a call to a module with no functions raises undef", %{tmp_dir: tmp_dir} do
     assert [{:error, :error, %UndefinedFunctionError{module: :bytecode_runner_test_empty}}] =
              run_js(

@@ -452,7 +452,7 @@ defmodule Hologram.Test.BytecodeRunner do
     #{module_js}
     #{setup_js}
     installMissingImportStubs(
-      #{Jason.encode!(Enum.map(import_modules, &Atom.to_string/1))},
+      #{Jason.encode!(Enum.map(import_modules, &import_module_json/1))},
       #{Jason.encode!(Enum.map(stubbed_imports, &mfa_json/1))},
       #{Jason.encode!(Enum.map(absent_imports, &absent_import_json/1))}
     );
@@ -462,6 +462,14 @@ defmodule Hologram.Test.BytecodeRunner do
     ]);
     """
   end
+
+  # Whether the BEAM has the module, so code:ensure_loaded/1 gives nofile for a proxy made only
+  # for a module it lacks.
+  defp import_module_json(module),
+    do: [
+      Atom.to_string(module),
+      :code.is_loaded(module) != false or :code.which(module) != :non_existing
+    ]
 
   # The module is available when the BEAM can load it, so the error names the same reason.
   defp absent_import_json({module, name, arity}),

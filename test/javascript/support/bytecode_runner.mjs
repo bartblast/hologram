@@ -84,8 +84,10 @@ export class MissingFunction extends Error {
   }
 }
 
-// Creates a module proxy for each imported module without a module global, so a call to a
-// function the client lacks raises undef rather than ReferenceError, then puts a stub throwing
+// Creates a module proxy for each [module, isOnBeam] imported module without a module global, so
+// a call to a function the client lacks raises undef rather than ReferenceError. A proxy made for
+// a module the BEAM lacks stays hidden from code:ensure_loaded/1, which gives nofile for it as on
+// the BEAM. Then puts a stub throwing
 // MissingFunction in place of each [module, function, arity] import the module global lacks.
 // Checked with `in`, since reading a missing function from a module proxy raises
 // UndefinedFunctionError. A stub is exported, so apply/3 reaches it too, but function_exported/3
@@ -100,12 +102,16 @@ export function installMissingImportStubs(
   // Function/arity keys by module, since a module or function name can hold a colon.
   const stubbedKeys = new Map();
 
-  for (const module of modules) {
-    Interpreter.maybeInitModuleProxy(
-      module,
-      Interpreter.moduleJsName(module),
-      "erlang",
-    );
+  const modulesOnlyInProxies = new Set();
+
+  for (const [module, isOnBeam] of modules) {
+    const moduleJsName = Interpreter.moduleJsName(module);
+
+    if (!isOnBeam && globalThis[moduleJsName] === undefined) {
+      modulesOnlyInProxies.add(module);
+    }
+
+    Interpreter.maybeInitModuleProxy(module, moduleJsName, "erlang");
   }
 
   for (const [module, functionName, arity] of stubbedImports) {
@@ -150,6 +156,23 @@ export function installMissingImportStubs(
   if (stubbedKeys.size > 0) {
     hideStubsFromFunctionExported(stubbedKeys);
   }
+
+  if (modulesOnlyInProxies.size > 0) {
+    hideProxiesFromEnsureLoaded(modulesOnlyInProxies);
+  }
+}
+
+function hideProxiesFromEnsureLoaded(modules) {
+  const code = globalThis[Interpreter.moduleJsName("code")];
+  const ensureLoaded = code["ensure_loaded/1"];
+
+  code["ensure_loaded/1"] = (module) => {
+    if (Type.isAtom(module) && modules.has(Type.atomToString(module))) {
+      return Type.tuple([Type.atom("error"), Type.atom("nofile")]);
+    }
+
+    return ensureLoaded(module);
+  };
 }
 
 function hideStubsFromFunctionExported(stubbedKeys) {
