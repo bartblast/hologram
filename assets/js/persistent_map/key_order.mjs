@@ -304,8 +304,7 @@ export default class KeyOrder {
   static #comparePidsOrPorts(term1, term2) {
     return (
       KeyOrder.#compareArraysFromLast(term1.segments, term2.segments) ||
-      StringOrder.compare(term1.node, term2.node) ||
-      StringOrder.compare(term1.origin, term2.origin)
+      StringOrder.compare(term1.node, term2.node)
     );
   }
 

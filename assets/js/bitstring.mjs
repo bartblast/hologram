@@ -406,6 +406,54 @@ export default class Bitstring {
       : `s${text.length}:${text}`;
   }
 
+  // Returns null when the BEAM can build the segment, otherwise the parts of the error the BEAM
+  // raises: {reason, segmentType, tag, value}, where reason is "badarg" or "system_limit" and the
+  // rest is the cause. Checks run in the BEAM's order: the size first, then the value against
+  // the segment's type. Never throws, whatever the size term holds.
+  static findSegmentFailure(segment) {
+    // The BEAM names a bitstring segment binary in its errors.
+    const segmentType = segment.type === "bitstring" ? "binary" : segment.type;
+
+    if (segment.size !== null) {
+      if (
+        !Type.isInteger(segment.size) ||
+        Type.integerToBigInt(segment.size) < 0n
+      ) {
+        return $.#segmentFailure(segmentType, "size", segment.size);
+      }
+
+      if ($.#isSegmentSizeTooLarge(segment)) {
+        return $.#segmentFailure(
+          segmentType,
+          "size",
+          segment.size,
+          "system_limit",
+        );
+      }
+    }
+
+    switch (segment.type) {
+      case "binary":
+      case "bitstring":
+        return $.#findBinarySegmentFailure(segment, segmentType);
+
+      case "float":
+        return $.#findFloatSegmentFailure(segment);
+
+      case "integer":
+        return Type.isInteger(segment.value)
+          ? null
+          : $.#segmentFailure(segmentType, "type", segment.value);
+
+      case "utf8":
+      case "utf16":
+      case "utf32":
+        return $.#findUtfSegmentFailure(segment);
+    }
+
+    return null;
+  }
+
   static fromBits(bits) {
     const bitCount = bits.length;
     const byteCount = Math.ceil(bitCount / 8);
@@ -486,18 +534,22 @@ export default class Bitstring {
     return $.fromBytes(bytes, leftoverBitCount);
   }
 
+  // Like the BEAM, raises for a segment it can't build, naming its 1-based position.
+  // #validateSegments() picks the segment the BEAM names when several fail.
   static fromSegments(segments) {
-    const bitstrings = segments.map((segment, index) => {
+    $.#validateSegments(segments);
+
+    const bitstrings = segments.map((segment) => {
       switch ($.#segmentValueType(segment)) {
         case "bitstring":
           return $.fromSegmentWithBitstringValue(segment);
 
         case "float":
-          return $.fromSegmentWithFloatValue(segment, index + 1);
+          return $.fromSegmentWithFloatValue(segment);
 
         case "integer":
           return segment.type === "float"
-            ? $.fromSegmentWithFloatValue(segment, index + 1)
+            ? $.fromSegmentWithFloatValue(segment)
             : $.fromSegmentWithIntegerValue(segment);
 
         case "string":
@@ -517,27 +569,12 @@ export default class Bitstring {
     return $.takeChunk(segment.value, 0, $.calculateSegmentBitCount(segment));
   }
 
-  // The index is the segment's 1-based position in the bitstring, which the error names.
-  static fromSegmentWithFloatValue(segment, index) {
-    let value;
-
-    if (Type.isFloat(segment.value)) {
-      value = segment.value.value;
-    } else {
-      // integer
-      value = Interpreter.integerToDouble(Type.integerToBigInt(segment.value));
-
-      // Like the BEAM, raise only for an integer too big for a double. An integer that fits a
-      // double but not a narrower segment gives infinity's bytes, the same as a float does.
-      if (!Number.isFinite(value)) {
-        Interpreter.raiseBitstringConstructionError(
-          index,
-          "float",
-          "no_float",
-          segment.value,
-        );
-      }
-    }
+  // Expects a segment that findSegmentFailure() accepts. An integer value too big for a double
+  // fails there, so every value reaching this converts to a finite number.
+  static fromSegmentWithFloatValue(segment) {
+    const value = Type.isFloat(segment.value)
+      ? Type.floatToNumber(segment.value)
+      : Type.integerToNumber(segment.value);
 
     const isLittleEndian = $.#isLittleEndian(segment);
 
@@ -1213,9 +1250,17 @@ export default class Bitstring {
   }
 
   static toFloat(bitstring, endianness) {
-    return Type.float(
-      $.#decodeFloat($.toBytes(bitstring), endianness === "little"),
-    );
+    const bytes = $.toBytes(bitstring);
+
+    if (bytes.length === 0) {
+      return Type.float(0.0);
+    }
+
+    const result = $.#decodeFloat(bytes, endianness === "little");
+
+    // The BEAM has no NaN or infinity floats, so bits that encode one
+    // don't decode to a float.
+    return Number.isFinite(result) ? Type.float(result) : null;
   }
 
   static toInteger(bitstring, signedness, endianness) {
@@ -1379,25 +1424,28 @@ export default class Bitstring {
     }
   }
 
+  // Raises the BEAM's construction error for a segment it can't build, otherwise returns true.
+  // The index is the segment's 1-based position in the bitstring, which the error names.
   static validateSegment(segment, index) {
-    switch (segment.type) {
-      case "binary":
-        return $.#validateSegmentWithBinaryType(segment, index);
+    const failure = $.findSegmentFailure(segment);
 
-      case "bitstring":
-        return $.#validateSegmentWithBitstringType(segment, index);
-
-      case "float":
-        return $.#validateSegmentWithFloatType(segment, index);
-
-      case "integer":
-        return $.#validateSegmentWithIntegerType(segment, index);
-
-      case "utf8":
-      case "utf16":
-      case "utf32":
-        return $.#validateSegmentWithUtfType(segment, index);
+    if (failure !== null) {
+      Interpreter.raiseBitstringConstructionError(
+        index,
+        failure.segmentType,
+        failure.tag,
+        failure.value,
+        failure.reason,
+      );
     }
+
+    return true;
+  }
+
+  static #calculateSegmentValueBitCount(value) {
+    return value.type === "string"
+      ? 8 * $.calculateTextByteCount(value.value)
+      : $.calculateBitCount(value);
   }
 
   // An aligned copy of the bitstring's bits: shifted to start at bit 0, with the bits after the
@@ -1747,9 +1795,7 @@ export default class Bitstring {
 
         if (
           Type.isInteger(value) &&
-          !Number.isFinite(
-            Interpreter.integerToDouble(Type.integerToBigInt(value)),
-          )
+          !Number.isFinite(Type.integerToNumber(value))
         ) {
           Interpreter.raiseBitstringConstructionError(
             index,
@@ -1854,8 +1900,86 @@ export default class Bitstring {
       return sign * Math.pow(2, -14) * (fraction / 1024);
     }
 
+    if (exponent === 31) {
+      return fraction === 0 ? sign * Infinity : NaN;
+    }
+
     // Normalized number
     return sign * Math.pow(2, exponent - 15) * (1 + fraction / 1024);
+  }
+
+  static #findBinarySegmentFailure(segment, segmentType) {
+    const value = segment.value;
+
+    if (value.type !== "bitstring" && value.type !== "string") {
+      return $.#segmentFailure(segmentType, "type", value);
+    }
+
+    const unit = $.resolveSegmentUnit(segment);
+
+    // A text-backed value is whole bytes, so its bit count is a multiple of any
+    // unit that divides 8. Checking that without encoding the text keeps large
+    // text values from being encoded just to be measured.
+    const text = $.#segmentValueText(value);
+
+    if (segment.size === null) {
+      if (unit === 1 || (text !== null && 8 % unit === 0)) {
+        return null;
+      }
+
+      return $.#calculateSegmentValueBitCount(value) % unit === 0
+        ? null
+        : $.#segmentFailure(segmentType, "unit", value);
+    }
+
+    const segmentBitCount = Type.integerToNumber(segment.size) * unit;
+
+    // Each UTF-16 code unit takes at least one byte in UTF-8, so text with
+    // enough code units is long enough without being encoded.
+    if (text !== null && 8 * text.length >= segmentBitCount) {
+      return null;
+    }
+
+    // A value longer than the segment is fine, the segment takes its leading bits.
+    return $.#calculateSegmentValueBitCount(value) < segmentBitCount
+      ? $.#segmentFailure(segmentType, "short", value)
+      : null;
+  }
+
+  // The BEAM checks the size before the value, so an unsupported size wins over a wrong value.
+  static #findFloatSegmentFailure(segment) {
+    const bitCount = $.calculateSegmentBitCount(segment);
+
+    if (bitCount !== 16 && bitCount !== 32 && bitCount !== 64) {
+      return $.#segmentFailure("float", "invalid", Type.integer(bitCount));
+    }
+
+    const value = segment.value;
+
+    if (Type.isFloat(value)) {
+      return null;
+    }
+
+    if (!Type.isInteger(value)) {
+      return $.#segmentFailure("float", "type", value);
+    }
+
+    // Like the BEAM, fail only for an integer too big for a double. An integer that fits a
+    // double but not a narrower segment gives infinity's bytes, the same as a float does.
+    return Number.isFinite(Type.integerToNumber(value))
+      ? null
+      : $.#segmentFailure("float", "no_float", value);
+  }
+
+  // A string literal is encoded at compile time on the BEAM, so it always fits a utf segment.
+  static #findUtfSegmentFailure(segment) {
+    const value = segment.value;
+
+    if (value.type === "string" || $.#isBuildCodePoint(value)) {
+      return null;
+    }
+
+    return $.#segmentFailure(segment.type, "type", value);
   }
 
   // Expects a segment of 32 bits or less with a safe integer value.
@@ -2137,6 +2261,58 @@ export default class Bitstring {
     return segment.endianness === "little";
   }
 
+  // The 64-bit BEAM takes a unit 1 size up to its largest small integer, 2^59 - 1, and
+  // multiplies a size by any other unit only below 2^52, so the product can't overflow. A bigger
+  // size raises system_limit before any other check, even when the value is of the wrong type.
+  // Measured on OTP 29: 2^52 holds for every unit from 2 to 256.
+  static #isSegmentSizeTooLarge(segment) {
+    const limit = $.resolveSegmentUnit(segment) === 1 ? 1n << 59n : 1n << 52n;
+
+    return Type.integerToBigInt(segment.size) >= limit;
+  }
+
+  // A failure the BEAM finds while it works out the binary's size, before it writes any segment.
+  // Measured on OTP 29, that covers every size, the value of a utf8 or utf32 segment (not utf16),
+  // and the value type of a binary or bitstring segment without a size. The first segment is the
+  // exception: the BEAM appends the rest to an unsized first binary, so it checks that one's type
+  // when writing it.
+  static #isSizingFailure(segment, failure, offset) {
+    if (failure.tag === "size") {
+      return true;
+    }
+
+    switch (segment.type) {
+      case "binary":
+      case "bitstring":
+        return segment.size === null && failure.tag === "type" && offset > 0;
+
+      case "utf8":
+      case "utf32":
+        return true;
+
+      default:
+        return false;
+    }
+  }
+
+  // A string literal segment value is a raw JS string, which the error shows as the binary it is.
+  static #segmentFailure(segmentType, tag, value, reason = "badarg") {
+    if (value.type === "string") {
+      value = Type.bitstring(value.value);
+    }
+
+    return {reason, segmentType, tag, value};
+  }
+
+  // The text of a text-backed segment value: a string literal or a bitstring held as text.
+  static #segmentValueText(value) {
+    if (value.type === "string") {
+      return value.value;
+    }
+
+    return value.bytes === null ? value.text : null;
+  }
+
   // Rounds to the nearest 16-bit float, ties to even, the way the BEAM writes one: a value past
   // the largest finite one becomes infinity and a value below the smallest normal one a subnormal.
   static #setFloat16(dataView, value, isLittleEndian) {
@@ -2369,131 +2545,26 @@ export default class Bitstring {
     return Type.typeOf(segment.value) ?? segment.value.type;
   }
 
-  static #validateSegmentWithBinaryType(segment, index) {
-    const valueType = $.#segmentValueType(segment);
+  // The BEAM builds a binary in two passes, so with several failing segments it doesn't always
+  // name the first one. The first pass works out the size and stops at the first failure
+  // #isSizingFailure() accepts, in segment order. The second pass writes the segments and stops at
+  // the first failure left. Measured on OTP 29.
+  static #validateSegments(segments) {
+    const failures = segments.map((segment) => $.findSegmentFailure(segment));
 
-    if (valueType !== "bitstring" && valueType !== "string") {
-      Interpreter.raiseBitstringConstructionError(
-        index,
-        "binary",
-        "type",
-        segment.value,
-      );
+    let offset = failures.findIndex(
+      (failure, failureOffset) =>
+        failure !== null &&
+        $.#isSizingFailure(segments[failureOffset], failure, failureOffset),
+    );
+
+    if (offset === -1) {
+      offset = failures.findIndex((failure) => failure !== null);
     }
 
-    if (valueType === "bitstring" && segment.value.leftoverBitCount !== 0) {
-      Interpreter.raiseBitstringConstructionError(
-        index,
-        "binary",
-        "unit",
-        segment.value,
-      );
+    if (offset !== -1) {
+      $.validateSegment(segments[offset], offset + 1);
     }
-
-    return true;
-  }
-
-  static #validateSegmentWithBitstringType(segment, index) {
-    const valueType = $.#segmentValueType(segment);
-
-    if (valueType === "float" || valueType === "integer") {
-      Interpreter.raiseBitstringConstructionError(
-        index,
-        "binary",
-        "type",
-        segment.value,
-      );
-    }
-
-    if (segment.size !== null || segment.signedness !== null) {
-      Interpreter.raiseBitstringConstructionError(
-        index,
-        "integer",
-        "type",
-        segment.value,
-      );
-    }
-
-    return true;
-  }
-
-  static #validateSegmentWithFloatType(segment, index) {
-    const valueType = $.#segmentValueType(segment);
-
-    if (
-      valueType !== "float" &&
-      valueType !== "integer" &&
-      valueType !== "variable_pattern"
-    ) {
-      Interpreter.raiseBitstringConstructionError(
-        index,
-        "float",
-        "type",
-        segment.value,
-      );
-    }
-
-    if (!(segment.size !== null) && segment.unit !== null) {
-      Interpreter.raiseCompileError(
-        "integer and float types require a size specifier if the unit specifier is given",
-      );
-    }
-
-    const bitCount = $.calculateSegmentBitCount(segment);
-
-    if (bitCount !== 16 && bitCount !== 32 && bitCount !== 64) {
-      Interpreter.raiseBitstringConstructionError(
-        index,
-        "float",
-        "invalid",
-        Type.integer(bitCount),
-      );
-    }
-
-    return true;
-  }
-
-  static #validateSegmentWithIntegerType(segment, index) {
-    const valueType = $.#segmentValueType(segment);
-
-    if (valueType !== "integer" && valueType !== "variable_pattern") {
-      Interpreter.raiseBitstringConstructionError(
-        index,
-        "integer",
-        "type",
-        segment.value,
-      );
-    }
-
-    return true;
-  }
-
-  static #validateSegmentWithUtfType(segment, index) {
-    const valueType = $.#segmentValueType(segment);
-
-    if (valueType === "bitstring" || valueType === "float") {
-      Interpreter.raiseBitstringConstructionError(
-        index,
-        segment.type,
-        "type",
-        segment.value,
-      );
-    }
-
-    if (
-      segment.size !== null ||
-      segment.unit !== null ||
-      segment.signedness !== null
-    ) {
-      Interpreter.raiseBitstringConstructionError(
-        index,
-        "integer",
-        "type",
-        segment.value,
-      );
-    }
-
-    return true;
   }
 }
 

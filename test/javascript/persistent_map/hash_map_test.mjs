@@ -92,7 +92,7 @@ function mixedKeys() {
     keys.push(list([integer(i), integer(i + 1)]));
     keys.push(Type.improperList([integer(i), integer(i + 1)]));
     keys.push(Type.map([[integer(i), atom("x")]]));
-    keys.push(Type.pid("my_node", [0, i, 0], "server"));
+    keys.push(Type.pid("my_node", [0, i, 0]));
   }
 
   keys.push(integer(10000000000000000000000n));
@@ -718,7 +718,7 @@ describe("HashMap", () => {
         list([integer(1), integer(2)]),
         Type.improperList([integer(1), integer(2)]),
         Type.map([[integer(1), atom("x")]]),
-        Type.pid("my_node", [0, 1, 0], "server"),
+        Type.pid("my_node", [0, 1, 0]),
         float(-0.0),
         float(0.0),
         list([]),

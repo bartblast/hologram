@@ -10,6 +10,7 @@ import {
 import Deserializer from "../../assets/js/deserializer.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
+import NodeTable from "../../assets/js/erts/node_table.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -452,10 +453,10 @@ describe("Serializer", () => {
       });
 
       describe("pid", () => {
-        describe("originating in server", () => {
+        describe("of a server node", () => {
           describe("top-level", () => {
-            const term = Type.pid('my_node@my_"host', [0, 11, 222], "server");
-            const expected = `[4,"pmy_node@my_\\"host${DELIMITER}0,11,222${DELIMITER}server"]`;
+            const term = Type.pid('my_node@my_"host', [11, 222, 3]);
+            const expected = `[4,"pmy_node@my_\\"host${DELIMITER}11,222,3"]`;
 
             it("server destination", () => {
               assert.equal(serialize(term, "server"), expected);
@@ -468,10 +469,10 @@ describe("Serializer", () => {
 
           describe("nested", () => {
             const term = {
-              a: Type.pid('my_node@my_"host', [0, 11, 222], "server"),
+              a: Type.pid('my_node@my_"host', [11, 222, 3]),
             };
 
-            const expected = `[4,{"a":"pmy_node@my_\\"host${DELIMITER}0,11,222${DELIMITER}server"}]`;
+            const expected = `[4,{"a":"pmy_node@my_\\"host${DELIMITER}11,222,3"}]`;
 
             it("server destination", () => {
               assert.equal(serialize(term, "server"), expected);
@@ -483,9 +484,9 @@ describe("Serializer", () => {
           });
         });
 
-        describe("originating in client", () => {
+        describe("of the client node", () => {
           describe("top-level", () => {
-            const term = Type.pid('my_node@my_"host', [0, 11, 222], "client");
+            const term = Type.pid(NodeTable.CLIENT_NODE, [11, 222, 0]);
 
             it("server destination", () => {
               assert.throw(
@@ -496,7 +497,7 @@ describe("Serializer", () => {
             });
 
             it("client destination", () => {
-              const expected = `[4,"pmy_node@my_\\"host${DELIMITER}0,11,222${DELIMITER}client"]`;
+              const expected = `[4,"phologram_client${DELIMITER}11,222,0"]`;
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -504,7 +505,7 @@ describe("Serializer", () => {
 
           describe("nested", () => {
             const term = {
-              a: Type.pid('my_node@my_"host', [0, 11, 222], "client"),
+              a: Type.pid(NodeTable.CLIENT_NODE, [11, 222, 0]),
             };
 
             it("server destination", () => {
@@ -516,7 +517,7 @@ describe("Serializer", () => {
             });
 
             it("client destination", () => {
-              const expected = `[4,{"a":"pmy_node@my_\\"host${DELIMITER}0,11,222${DELIMITER}client"}]`;
+              const expected = `[4,{"a":"phologram_client${DELIMITER}11,222,0"}]`;
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -525,10 +526,10 @@ describe("Serializer", () => {
       });
 
       describe("port", () => {
-        describe("originating in server", () => {
+        describe("of a server node", () => {
           describe("top-level", () => {
-            const term = Type.port('my_node@my_"host', [0, 11], "server");
-            const expected = `[4,"omy_node@my_\\"host${DELIMITER}0,11${DELIMITER}server"]`;
+            const term = Type.port('my_node@my_"host', [11, 3]);
+            const expected = `[4,"omy_node@my_\\"host${DELIMITER}11,3"]`;
 
             it("server destination", () => {
               assert.equal(serialize(term, "server"), expected);
@@ -541,10 +542,10 @@ describe("Serializer", () => {
 
           describe("nested", () => {
             const term = {
-              a: Type.port('my_node@my_"host', [0, 11], "server"),
+              a: Type.port('my_node@my_"host', [11, 3]),
             };
 
-            const expected = `[4,{"a":"omy_node@my_\\"host${DELIMITER}0,11${DELIMITER}server"}]`;
+            const expected = `[4,{"a":"omy_node@my_\\"host${DELIMITER}11,3"}]`;
 
             it("server destination", () => {
               assert.equal(serialize(term, "server"), expected);
@@ -556,9 +557,9 @@ describe("Serializer", () => {
           });
         });
 
-        describe("originating in client", () => {
+        describe("of the client node", () => {
           describe("top-level", () => {
-            const term = Type.port('my_node@my_"host', [0, 11], "client");
+            const term = Type.port(NodeTable.CLIENT_NODE, [11, 0]);
 
             it("server destination", () => {
               assert.throw(
@@ -569,7 +570,7 @@ describe("Serializer", () => {
             });
 
             it("client destination", () => {
-              const expected = `[4,"omy_node@my_\\"host${DELIMITER}0,11${DELIMITER}client"]`;
+              const expected = `[4,"ohologram_client${DELIMITER}11,0"]`;
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -577,7 +578,7 @@ describe("Serializer", () => {
 
           describe("nested", () => {
             const term = {
-              a: Type.port('my_node@my_"host', [0, 11], "client"),
+              a: Type.port(NodeTable.CLIENT_NODE, [11, 0]),
             };
 
             it("server destination", () => {
@@ -589,7 +590,7 @@ describe("Serializer", () => {
             });
 
             it("client destination", () => {
-              const expected = `[4,{"a":"omy_node@my_\\"host${DELIMITER}0,11${DELIMITER}client"}]`;
+              const expected = `[4,{"a":"ohologram_client${DELIMITER}11,0"}]`;
 
               assert.equal(serialize(term, "client"), expected);
             });

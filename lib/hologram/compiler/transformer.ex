@@ -595,6 +595,36 @@ defmodule Hologram.Compiler.Transformer do
     match?({:|, _meta, _args}, List.last(list))
   end
 
+  # An integer literal in a float segment stands for the float with the same value,
+  # so <<1::float>> = <<1.0::float>> matches on the BEAM. A pinned integer doesn't,
+  # and only the compiler can tell the two apart.
+  defp maybe_convert_float_segment_integer_literal(%IR.IntegerType{value: value} = ir, :float) do
+    integer_to_float_type(value, ir)
+  end
+
+  defp maybe_convert_float_segment_integer_literal(
+         %IR.LocalFunctionCall{function: :-, args: [%IR.IntegerType{value: value}]} = ir,
+         :float
+       ) do
+    integer_to_float_type(-value, ir)
+  end
+
+  defp maybe_convert_float_segment_integer_literal(
+         %IR.LocalFunctionCall{function: :+, args: [%IR.IntegerType{value: value}]} = ir,
+         :float
+       ) do
+    integer_to_float_type(value, ir)
+  end
+
+  defp maybe_convert_float_segment_integer_literal(ir, _type), do: ir
+
+  # An integer outside the float range stays an integer.
+  defp integer_to_float_type(value, ir) do
+    %IR.FloatType{value: :erlang.float(value)}
+  rescue
+    ArgumentError -> ir
+  end
+
   defp maybe_add_default_bitstring_type_modifier(modifiers, value) do
     if Keyword.has_key?(modifiers, :type) do
       modifiers
@@ -603,13 +633,19 @@ defmodule Hologram.Compiler.Transformer do
         %IR.FloatType{} ->
           [{:type, :float} | modifiers]
 
-        %IR.StringType{} ->
-          [{:type, :utf8} | modifiers]
+        %IR.StringType{value: value} ->
+          [{:type, string_literal_segment_type(value)} | modifiers]
 
         _value ->
           [{:type, :integer} | modifiers]
       end
     end
+  end
+
+  # A literal with bytes that aren't valid UTF-8 can't be a utf8 segment, so the BEAM splices its
+  # bytes in as a binary.
+  defp string_literal_segment_type(value) do
+    if String.valid?(value), do: :utf8, else: :binary
   end
 
   defp transform_anonymous_function_clause(
@@ -721,7 +757,10 @@ defmodule Hologram.Compiler.Transformer do
       |> transform_bitstring_modifiers(context, [])
       |> maybe_add_default_bitstring_type_modifier(value)
 
-    %IR.BitstringSegment{value: value, modifiers: modifiers}
+    %IR.BitstringSegment{
+      value: maybe_convert_float_segment_integer_literal(value, modifiers[:type]),
+      modifiers: modifiers
+    }
   end
 
   defp transform_bitstring_segment(ast, context) do

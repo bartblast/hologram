@@ -276,12 +276,17 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
     # asserts the message without them.
     test "raises FunctionClauseError if the first arg is not a bitstring" do
       expected_msg =
-        build_function_clause_error_msg("String.downcase/2", [:abc, :default], [
-          "def downcase(-\"\"-, _mode)",
-          "def downcase(string, :default) when -is_binary(string)-",
-          "def downcase(string, -:ascii-) when -is_binary(string)-",
-          "def downcase(string, mode) when -is_binary(string)- and (-mode === :greek- or -mode === :turkic-)"
-        ])
+        build_function_clause_error_msg(
+          "String.downcase/2",
+          [:abc, :default],
+          downcase_clauses([
+            "def downcase(-\"\"-, _mode)",
+            "def downcase(string, :default) when -is_binary(string)-",
+            "def downcase(string, -:ascii-) when -is_binary(string)-",
+            "def downcase(string, -:greek-) when -is_binary(string)-",
+            "def downcase(string, mode) when -is_binary(string)- and (-mode === :greek- or -mode === :turkic-)"
+          ])
+        )
 
       assert_error FunctionClauseError, expected_msg, fn ->
         :abc
@@ -297,12 +302,17 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
       arg_1 = <<1::1, 0::1, 1::1, 0::1>>
 
       expected_msg =
-        build_function_clause_error_msg("String.downcase/2", [arg_1, :default], [
-          "def downcase(-\"\"-, _mode)",
-          "def downcase(string, :default) when -is_binary(string)-",
-          "def downcase(string, -:ascii-) when -is_binary(string)-",
-          "def downcase(string, mode) when -is_binary(string)- and (-mode === :greek- or -mode === :turkic-)"
-        ])
+        build_function_clause_error_msg(
+          "String.downcase/2",
+          [arg_1, :default],
+          downcase_clauses([
+            "def downcase(-\"\"-, _mode)",
+            "def downcase(string, :default) when -is_binary(string)-",
+            "def downcase(string, -:ascii-) when -is_binary(string)-",
+            "def downcase(string, -:greek-) when -is_binary(string)-",
+            "def downcase(string, mode) when -is_binary(string)- and (-mode === :greek- or -mode === :turkic-)"
+          ])
+        )
 
       assert_error FunctionClauseError, expected_msg, fn ->
         arg_1
@@ -316,12 +326,17 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
     # asserts the message without them.
     test "raises FunctionClauseError if the second arg is not an atom" do
       expected_msg =
-        build_function_clause_error_msg("String.downcase/2", ["HoLoGrAm", 123], [
-          "def downcase(-\"\"-, _mode)",
-          "def downcase(string, -:default-) when is_binary(string)",
-          "def downcase(string, -:ascii-) when is_binary(string)",
-          "def downcase(string, mode) when is_binary(string) and (-mode === :greek- or -mode === :turkic-)"
-        ])
+        build_function_clause_error_msg(
+          "String.downcase/2",
+          ["HoLoGrAm", 123],
+          downcase_clauses([
+            "def downcase(-\"\"-, _mode)",
+            "def downcase(string, -:default-) when is_binary(string)",
+            "def downcase(string, -:ascii-) when is_binary(string)",
+            "def downcase(string, -:greek-) when is_binary(string)",
+            "def downcase(string, mode) when is_binary(string) and (-mode === :greek- or -mode === :turkic-)"
+          ])
+        )
 
       assert_error FunctionClauseError, expected_msg, fn ->
         String.downcase("HoLoGrAm", 123)
@@ -333,12 +348,17 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
     # asserts the message without them.
     test "raises FunctionClauseError if the second arg is an atom, but is not a valid mode" do
       expected_msg =
-        build_function_clause_error_msg("String.downcase/2", ["HoLoGrAm", :abc], [
-          "def downcase(-\"\"-, _mode)",
-          "def downcase(string, -:default-) when is_binary(string)",
-          "def downcase(string, -:ascii-) when is_binary(string)",
-          "def downcase(string, mode) when is_binary(string) and (-mode === :greek- or -mode === :turkic-)"
-        ])
+        build_function_clause_error_msg(
+          "String.downcase/2",
+          ["HoLoGrAm", :abc],
+          downcase_clauses([
+            "def downcase(-\"\"-, _mode)",
+            "def downcase(string, -:default-) when is_binary(string)",
+            "def downcase(string, -:ascii-) when is_binary(string)",
+            "def downcase(string, -:greek-) when is_binary(string)",
+            "def downcase(string, mode) when is_binary(string) and (-mode === :greek- or -mode === :turkic-)"
+          ])
+        )
 
       assert_error FunctionClauseError, expected_msg, fn ->
         String.downcase("HoLoGrAm", :abc)
@@ -650,6 +670,15 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
       # client doesn't mirror.
       assert {String, :upcase, [:abc, :default], location} = wrap_term(top_frame)
       assert location[:error_info] == nil
+    end
+  end
+
+  # Elixir 1.20.4 added a separate String.downcase/2 clause for the :greek mode.
+  defp downcase_clauses(clauses) do
+    if Version.match?(System.version(), ">= 1.20.4") do
+      clauses
+    else
+      Enum.reject(clauses, &String.starts_with?(&1, "def downcase(string, -:greek-)"))
     end
   end
 end

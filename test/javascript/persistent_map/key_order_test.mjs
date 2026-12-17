@@ -369,11 +369,10 @@ describe("KeyOrder", () => {
       ]);
     });
 
-    it("orders pids with equal segments by node, then origin", () => {
+    it("orders pids with equal segments by node", () => {
       assertInOrder([
-        Type.pid("a@host", [0, 1, 2], "server"),
-        Type.pid("b@host", [0, 1, 2], "client"),
-        Type.pid("b@host", [0, 1, 2], "server"),
+        Type.pid("a@host", [0, 1, 2]),
+        Type.pid("b@host", [0, 1, 2]),
       ]);
     });
 

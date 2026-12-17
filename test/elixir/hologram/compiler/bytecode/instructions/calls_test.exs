@@ -388,7 +388,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                  ~s/const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {\n/ <>
                  ~s/let fr0;\n/ <>
                  ~s/fr0 = Type.isFloat(x0) ? Type.floatToNumber(x0) : / <>
-                 ~s/Type.isInteger(x0) ? Interpreter.integerToDouble(Type.integerToBigInt(x0)) / <>
+                 ~s/Type.isInteger(x0) ? Type.integerToNumber(x0) / <>
                  ~s/: NaN;\n/ <>
                  ~s/if (!Number.isFinite(fr0)) {\n/ <>
                  ~s/Interpreter.setFrameLocation("m.erl", 9);\n/ <>
@@ -398,7 +398,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "fconv of a constant" do
       assert compile([{:fconv, {:integer, 3}, {:fr, 0}}, :return]) =~
                ~s/\nfr0 = Type.isFloat(c0) ? Type.floatToNumber(c0) : / <>
-                 ~s/Type.isInteger(c0) ? Interpreter.integerToDouble(Type.integerToBigInt(c0)) / <>
+                 ~s/Type.isInteger(c0) ? Type.integerToNumber(c0) / <>
                  ~s/: NaN;\nif (!Number.isFinite(fr0)) {\nErlang["error\/1"](c1);\n}\n/
     end
 

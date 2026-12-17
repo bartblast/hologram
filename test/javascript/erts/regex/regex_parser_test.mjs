@@ -1597,7 +1597,7 @@ describe("RegexParser", () => {
         assertRegexParseError(
           "\\x{41",
           "non-hex character in \\x{} (closing brace missing?)",
-          6,
+          5,
         );
       });
 
@@ -1644,6 +1644,23 @@ describe("RegexParser", () => {
           "\\o{8}",
           "non-octal character in \\o{} (closing brace missing?)",
           4,
+        );
+      });
+
+      it("raises on \\o{} without closing brace", () => {
+        assertRegexParseError(
+          "\\o{7",
+          "non-octal character in \\o{} (closing brace missing?)",
+          4,
+        );
+      });
+
+      it("raises on \\N{U+} without closing brace in unicode mode", () => {
+        assertRegexParseError(
+          "\\N{U+41",
+          "non-hex character in \\x{} (closing brace missing?)",
+          7,
+          {unicode: true},
         );
       });
 

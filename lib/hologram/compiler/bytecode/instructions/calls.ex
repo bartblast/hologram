@@ -161,7 +161,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
     {[
        "#{dst} = Type.isFloat(#{src}) ? Type.floatToNumber(#{src}) : ",
-       "Type.isInteger(#{src}) ? Interpreter.integerToDouble(Type.integerToBigInt(#{src})) : NaN;\n",
+       "Type.isInteger(#{src}) ? Type.integerToNumber(#{src}) : NaN;\n",
        check
      ], new_context}
   end

@@ -1145,12 +1145,16 @@ export default class Type {
     return Type.isInteger(term) ? term : term.value;
   }
 
-  static pid(node, segments, origin = "server") {
-    return {type: "pid", node: node, origin: origin, segments: segments};
+  // The fields the external term format writes for a PID (NEW_PID_EXT): the node name and
+  // segments [id, serial, creation]. A PID of the browser's own has node NodeTable.CLIENT_NODE.
+  static pid(node, segments) {
+    return {type: "pid", node: node, segments: segments};
   }
 
-  static port(node, segments, origin = "server") {
-    return {type: "port", node: node, origin: origin, segments: segments};
+  // The fields the external term format writes for a port (V4_PORT_EXT): the node name and
+  // segments [id, creation]. A port of the browser's own has node NodeTable.CLIENT_NODE.
+  static port(node, segments) {
+    return {type: "port", node: node, segments: segments};
   }
 
   static range(first, last, step) {
@@ -1304,9 +1308,9 @@ export default class Type {
     return `float(${Object.is(term.value, -0) ? "-0" : term.value})`;
   }
 
-  // The node goes last, so whatever characters it holds can't shift the origin or the segments.
+  // The node goes last, so whatever characters it holds can't shift the segments.
   static #encodeIdentifierTypeMapKey(term) {
-    return `${term.type}(${term.origin},${term.segments.join(".")},${term.node})`;
+    return `${term.type}(${term.segments.join(".")},${term.node})`;
   }
 
   static #encodeIntegerTypeMapKey(term) {
