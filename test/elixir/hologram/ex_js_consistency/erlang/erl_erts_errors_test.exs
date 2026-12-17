@@ -755,6 +755,63 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "out of range"}
     end
 
+    test "erlang md5: not an iodata term" do
+      stacktrace = [{:erlang, :md5, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an iodata term"}
+    end
+
+    test "erlang md5_final: context not a binary" do
+      stacktrace = [{:erlang, :md5_final, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "erlang md5_final: context with a wrong size" do
+      stacktrace = [{:erlang, :md5_final, ["abc"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid MD5 context"}
+    end
+
+    test "erlang md5_final: valid context" do
+      stacktrace = [{:erlang, :md5_final, [:erlang.md5_init()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang md5_update: context not a binary" do
+      stacktrace = [{:erlang, :md5_update, [:a, "data"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "erlang md5_update: context with a wrong size" do
+      stacktrace = [{:erlang, :md5_update, ["abc", "data"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid MD5 context"}
+    end
+
+    test "erlang md5_update: data not iodata" do
+      stacktrace = [{:erlang, :md5_update, [:erlang.md5_init(), :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not an iodata term"}
+    end
+
+    test "erlang md5_update: bad context and data" do
+      stacktrace = [{:erlang, :md5_update, ["abc", :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "invalid MD5 context",
+               2 => "not an iodata term"
+             }
+    end
+
+    test "erlang md5_update: valid args" do
+      stacktrace = [{:erlang, :md5_update, [:erlang.md5_init(), "data"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
     test "erlang monotonic_time: invalid time unit" do
       stacktrace = [{:erlang, :monotonic_time, [:bad], @error_info}]
 

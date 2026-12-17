@@ -726,10 +726,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       source = """
       -module(calls_test_not_ported).
       -export([h/1]).
-      h(X) -> erlang:md5(X).
+      h(X) -> erlang:process_info(X, status).
       """
 
-      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "md5", 1);/
+      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "process_info", 2);/
 
       assert [{:crash, message}] =
                run_js(compile_erlang(source), [{:h, ["a"]}], tmp_dir, setup_js: setup_js)

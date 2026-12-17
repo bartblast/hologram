@@ -38,13 +38,18 @@ defmodule Hologram.Compiler.Bytecode do
        neither compiled code nor the runtime functions it calls may mutate a term they get.
        The one exception is `set_tuple_element`, which changes the fresh tuple
        `erlang:setelement/3` just returned, as the BEAM does. A match context isn't a term:
-       compiled code moves its position in place, as the BEAM does.
+       compiled code moves its position in place, as the BEAM does,
+    7. record with `Context.put_call/2` each function the statements reach by its JS name or
+       through a module proxy, each fun call and each native record definition they name by its
+       module, since `list_calls/2` returns only what is recorded (`Context.constant/2` records
+       what a constant holds).
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
 
   @families [
@@ -62,18 +67,35 @@ defmodule Hologram.Compiler.Bytecode do
   @doc """
   Returns the JS of the given module, encoding its instructions with the given families.
 
-  Functions the BEAM implements in C (BIFs, whose BEAM code is a stub) are skipped: they stay
-  hand-written. Raises `Hologram.CompileError` for an instruction no family claims, and
-  `ArgumentError` when two families claim one key.
+  Functions the BEAM implements in C (BIFs, whose BEAM code is a stub) are left out: they stay
+  hand-written. The module's records are always registered. Options:
+
+    * `:functions` - the functions to compile, along with every local function they call or make
+      a fun of, directly or through each other (default: all). Functions the module doesn't
+      define are ignored.
+    * `:skip` - functions to leave out, like the hand-ported ones, even when they are in
+      `:functions` or compiled code calls them, which it then does through the module proxy
+      (default: none)
+
+  Raises `Hologram.Compiler.Bytecode.UnsupportedError` for an instruction or a literal it can't
+  compile yet in a function it compiles, and `ArgumentError` when two families claim one key.
   """
-  @spec compile(BeamFile.t(), [module]) :: String.t()
-  def compile(%BeamFile{} = beam_file, families \\ @families) do
+  @spec compile(BeamFile.t(), [module],
+          functions: MapSet.t({atom, arity}),
+          skip: MapSet.t({atom, arity})
+        ) :: String.t()
+  def compile(%BeamFile{} = beam_file, families \\ @families, opts \\ []) do
     table = build_table(families)
-    module_context = Context.new(beam_file)
+
+    module_context =
+      beam_file
+      |> Context.new()
+      |> skip_functions(opts[:skip])
+      |> keep_needed_functions(opts[:functions], beam_file, table)
 
     {functions_js, context} =
-      beam_file.functions
-      |> Enum.filter(&Map.has_key?(module_context.functions, {&1.name, &1.arity}))
+      beam_file
+      |> compiled_functions(module_context)
       |> Enum.map_reduce(module_context, &compile_function(&1, &2, beam_file.exports, table))
 
     IO.iodata_to_binary([
@@ -83,6 +105,34 @@ defmodule Hologram.Compiler.Bytecode do
       functions_js,
       "})();\n"
     ])
+  end
+
+  @doc """
+  Returns the instruction families used by default.
+  """
+  @spec families() :: [module]
+  def families, do: @families
+
+  @doc """
+  Returns what each function of the given module calls (see `t:Context.call/0`), or `:unsupported`
+  for a function holding an instruction or a literal that can't be compiled yet.
+
+  Functions the BEAM implements in C are left out, as in `compile/2`. Any error other
+  than `Hologram.Compiler.Bytecode.UnsupportedError` is a bug in the compiler and is raised.
+  """
+  @spec list_calls(BeamFile.t(), [module]) :: %{
+          {atom, arity} => MapSet.t(Context.call()) | :unsupported
+        }
+  def list_calls(%BeamFile{} = beam_file, families \\ @families) do
+    table = build_table(families)
+    module_context = Context.new(beam_file)
+
+    {calls, _context} =
+      beam_file
+      |> compiled_functions(module_context)
+      |> Enum.map_reduce(module_context, &function_calls(&1, &2, beam_file.exports, table))
+
+    Map.new(calls)
   end
 
   defp build_table(families) do
@@ -99,6 +149,71 @@ defmodule Hologram.Compiler.Bytecode do
       _no_family ->
         Map.put(table, key, family)
     end
+  end
+
+  defp skip_functions(module_context, nil), do: module_context
+
+  defp skip_functions(module_context, skip) do
+    %{module_context | functions: Map.drop(module_context.functions, MapSet.to_list(skip))}
+  end
+
+  # Compiled code calls a local function by its JS name, which only exists inside the module's
+  # IIFE, so the functions kept are closed under local calls. What a function calls is only known
+  # once it's compiled, so the needed ones are compiled here and again for the output, where only
+  # their constants are interned, in BEAM order.
+  defp keep_needed_functions(module_context, nil, _beam_file, _table), do: module_context
+
+  defp keep_needed_functions(module_context, functions, beam_file, table) do
+    infos =
+      beam_file
+      |> compiled_functions(module_context)
+      |> Map.new(&{{&1.name, &1.arity}, &1})
+
+    local_calls = fn function ->
+      {_js, context} =
+        infos
+        |> Map.fetch!(function)
+        |> compile_function(module_context, beam_file.exports, table)
+
+      for {:local, callee} <- context.calls, do: callee
+    end
+
+    needed =
+      functions
+      |> Enum.filter(&Map.has_key?(infos, &1))
+      |> close_under_calls(local_calls, %{})
+
+    %{module_context | functions: Map.take(module_context.functions, Map.keys(needed))}
+  end
+
+  # closed is a map used as a set: Dialyzer rejects a MapSet built as an argument here, since its
+  # type is opaque.
+  defp close_under_calls([], _local_calls, closed), do: closed
+
+  defp close_under_calls([function | rest], local_calls, closed) do
+    if Map.has_key?(closed, function) do
+      close_under_calls(rest, local_calls, closed)
+    else
+      close_under_calls(
+        local_calls.(function) ++ rest,
+        local_calls,
+        Map.put(closed, function, true)
+      )
+    end
+  end
+
+  defp compiled_functions(beam_file, module_context) do
+    Enum.filter(
+      beam_file.functions,
+      &Map.has_key?(module_context.functions, {&1.name, &1.arity})
+    )
+  end
+
+  defp function_calls(function, module_context, exports, table) do
+    {_js, context} = compile_function(function, module_context, exports, table)
+    {{{function.name, function.arity}, context.calls}, context}
+  rescue
+    UnsupportedError -> {{{function.name, function.arity}, :unsupported}, module_context}
   end
 
   defp compile_function(function, module_context, exports, table) do
@@ -172,7 +287,7 @@ defmodule Hologram.Compiler.Bytecode do
 
     case Enum.find_value(keys, &Map.get(table, &1)) do
       nil ->
-        raise Hologram.CompileError,
+        raise UnsupportedError,
           message:
             "the bytecode compiler can't compile the #{key_name(hd(keys))} instruction yet, " <>
               "in #{Exception.format_mfa(context.module, context.function, context.arity)}"

@@ -8,6 +8,7 @@ defmodule Hologram.Test.Differential do
 
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.MadeFun
   alias Hologram.Test.TermGenerator
@@ -255,7 +256,8 @@ defmodule Hologram.Test.Differential do
 
     * `:c_function` - the BEAM implements it in C, so it stays hand-written. Its callers are kept,
       since they reach the hand-written function
-    * `{:cant_compile, message}` - compiling the function alone raised `Hologram.CompileError`
+    * `{:cant_compile, message}` - compiling the function alone raised
+      `Hologram.Compiler.Bytecode.UnsupportedError`
     * `{:calls, {name, arity}}` - the function refers to a skipped local function
   """
   @spec compilable(BeamFile.t(), [module]) :: {BeamFile.t(), %{{atom, arity} => skip_reason}}
@@ -593,14 +595,14 @@ defmodule Hologram.Test.Differential do
     end
   end
 
-  # The returned message when compiling the function alone raises Hologram.CompileError, else nil.
+  # The returned message when compiling the function alone raises UnsupportedError, else nil.
   # A local call to an absent function goes through the module global, so the function compiles
   # alone.
   defp compile_error(beam_file, function, families) do
     Bytecode.compile(%{beam_file | functions: [function]}, families)
     nil
   rescue
-    error in Hologram.CompileError -> {:cant_compile, Exception.message(error)}
+    error in UnsupportedError -> {:cant_compile, Exception.message(error)}
   end
 
   # The local functions an instruction refers to, as a {module, name, arity} tuple anywhere in it:

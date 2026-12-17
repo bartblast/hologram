@@ -22,7 +22,10 @@ defmodule Mix.Tasks.Holo.Compiler.RuntimeToMfaPaths do
   def run([dest_mfa_code]) do
     {dest_mfa, _binding} = Code.eval_string(dest_mfa_code)
 
-    call_graph = CallGraph.remove_manually_ported_mfas(Compiler.build_call_graph())
+    call_graph =
+      Compiler.build_ir_plt()
+      |> Compiler.build_bundle_call_graph!()
+      |> CallGraph.remove_manually_ported_mfas()
 
     runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
 
