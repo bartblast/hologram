@@ -607,6 +607,9 @@ defmodule Hologram.Compiler.CallGraph do
       {:maps, :get, 3},
       {:maps, :is_key, 2}
     ],
+    erlang_term_printer_class: [
+      {:erlang, :float_to_binary, 2}
+    ],
     hologram_class: [
       {:maps, :get, 2},
       {:maps, :get, 3},
@@ -641,10 +644,12 @@ defmodule Hologram.Compiler.CallGraph do
     manually_ported_code_module: [
       {:code, :ensure_loaded, 1}
     ],
-    # Raised by name by the DB and Job ports, for the reason given at manually_ported_auth_module.
+    # The errors are raised by name by the DB and Job ports, for the reason given at
+    # manually_ported_auth_module.
     manually_ported_db_module: [
       {Hologram.WriteBatchTooLargeError, :message, 1},
-      {Hologram.WriteError, :message, 1}
+      {Hologram.WriteError, :message, 1},
+      {:erlang, :error, 1}
     ],
     # The entity port matches a declared format against a value by running the pattern the model
     # compiled. It reaches the engine through a module proxy, so no :re atom appears in
@@ -688,6 +693,7 @@ defmodule Hologram.Compiler.CallGraph do
       {:lists, :flatten, 1},
       {:lists, :keyfind, 3},
       {:lists, :keymember, 3},
+      {:lists, :member, 2},
       {:maps, :from_list, 1},
       {:maps, :get, 2},
       {:maps, :get, 3},

@@ -236,6 +236,21 @@ defmodule Hologram.Compiler.CallGraphTest do
     {String.to_atom(module), String.to_atom(fun), String.to_integer(arity)}
   end
 
+  # The client's JavaScript sources except the Erlang ports, each with its path under assets/js.
+  defp read_client_js_outside_ports do
+    js_dir = Path.dirname(@erlang_js_dir)
+
+    file_paths =
+      [js_dir, "**", "*.mjs"]
+      |> Path.join()
+      |> Path.wildcard()
+
+    for file_path <- file_paths,
+        not String.starts_with?(file_path, @erlang_js_dir <> "/") do
+      {Path.relative_to(file_path, js_dir), File.read!(file_path)}
+    end
+  end
+
   # Builds the given modules into the call graph, from reach_ir/2.
   defp reach_build(call_graph, modules, built_modules) do
     Enum.each(built_modules, &build(call_graph, reach_ir(modules, &1)))
@@ -4445,23 +4460,60 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  test "list_runtime_entry_mfas/0" do
-    result = list_runtime_entry_mfas()
+  describe "list_runtime_entry_mfas/0" do
+    test "returns the MFAs used by the client runtime, pages, components and encoded terms" do
+      result = list_runtime_entry_mfas()
 
-    assert {:erlang, :error, 1} in result
-    assert {String.Chars, :to_string, 1} in result
+      assert {:erlang, :error, 1} in result
+      assert {String.Chars, :to_string, 1} in result
 
-    assert {Hologram.Router.Helpers, :page_path, 1} in result
+      assert {Hologram.Router.Helpers, :page_path, 1} in result
 
-    assert {:re, :import, 1} in result
+      assert {:re, :import, 1} in result
 
-    # The regex engine the model and the entity port reach through a module proxy, which no
-    # client-reachable code names for the compiler to follow.
-    assert {:re, :compile, 2} in result
-    assert {:re, :run, 3} in result
+      # The regex engine the model and the entity port reach through a module proxy, which no
+      # client-reachable code names for the compiler to follow.
+      assert {:re, :compile, 2} in result
+      assert {:re, :run, 3} in result
 
-    refute {:unicode, :characters_to_binary, 1} in result
-    refute {Hologram.Router.Helpers, :asset_path, 1} in result
+      refute {:unicode, :characters_to_binary, 1} in result
+      refute {Hologram.Router.Helpers, :asset_path, 1} in result
+    end
+
+    # The runtime ships only the Erlang ports the compiler knows are used, and it can't see the
+    # calls the hand-written client code makes through the globals.
+    test "includes every Erlang function the hand-written client code calls" do
+      entry_mfas =
+        MapSet.new(list_runtime_entry_mfas(), fn {module, function, arity} ->
+          "#{module}.#{function}/#{arity}"
+        end)
+
+      calls =
+        for {path, js} <- read_client_js_outside_ports(),
+            [_call, module, function] <-
+              Regex.scan(~r/\bErlang(?:_(\w+))?\["([^"]+\/\d+)"\]/, js) do
+          erlang_module = if module == "", do: "erlang", else: String.downcase(module)
+
+          {path, "#{erlang_module}.#{function}"}
+        end
+
+      assert {"elixir/io.mjs", "erlang.iolist_to_binary/1"} in calls
+      assert {"elixir/hologram/db.mjs", "erlang.error/1"} in calls
+
+      assert Enum.reject(calls, fn {_path, mfa} -> MapSet.member?(entry_mfas, mfa) end) == []
+    end
+  end
+
+  # esbuild puts an imported module whole into the bundle, with all it imports, so one import of a
+  # port module ships every port in it to every app.
+  test "no client code outside the Erlang ports imports a port module" do
+    importing_paths =
+      for {path, js} <- read_client_js_outside_ports(),
+          js =~ ~r/(?:\bfrom|\bimport)\s*\(?\s*["'][^"']*\/erlang\/[^"']+["']/ do
+        path
+      end
+
+    assert importing_paths == []
   end
 
   describe "list_runtime_mfas/1" do
