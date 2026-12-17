@@ -8,6 +8,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions.Calls
+  alias Hologram.Compiler.Bytecode.UnsupportedError
 
   @doc """
   Returns the instruction keys this family encodes.
@@ -333,7 +334,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
     do: unsupported!(instruction, context)
 
   defp unsupported!(instruction, context) do
-    raise Hologram.CompileError,
+    raise UnsupportedError,
       message:
         "the bytecode compiler can't compile #{inspect(instruction)}, " <>
           "in #{Exception.format_mfa(context.module, context.function, context.arity)}"

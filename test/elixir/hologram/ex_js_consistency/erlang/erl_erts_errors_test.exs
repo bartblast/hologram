@@ -755,10 +755,127 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "out of range"}
     end
 
+    test "erlang md5: not an iodata term" do
+      stacktrace = [{:erlang, :md5, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an iodata term"}
+    end
+
+    test "erlang md5_final: context not a binary" do
+      stacktrace = [{:erlang, :md5_final, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "erlang md5_final: context with a wrong size" do
+      stacktrace = [{:erlang, :md5_final, ["abc"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid MD5 context"}
+    end
+
+    test "erlang md5_final: valid context" do
+      stacktrace = [{:erlang, :md5_final, [:erlang.md5_init()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang md5_update: context not a binary" do
+      stacktrace = [{:erlang, :md5_update, [:a, "data"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "erlang md5_update: context with a wrong size" do
+      stacktrace = [{:erlang, :md5_update, ["abc", "data"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid MD5 context"}
+    end
+
+    test "erlang md5_update: data not iodata" do
+      stacktrace = [{:erlang, :md5_update, [:erlang.md5_init(), :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not an iodata term"}
+    end
+
+    test "erlang md5_update: bad context and data" do
+      stacktrace = [{:erlang, :md5_update, ["abc", :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "invalid MD5 context",
+               2 => "not an iodata term"
+             }
+    end
+
+    test "erlang md5_update: valid args" do
+      stacktrace = [{:erlang, :md5_update, [:erlang.md5_init(), "data"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
     test "erlang monotonic_time: invalid time unit" do
       stacktrace = [{:erlang, :monotonic_time, [:bad], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid time unit"}
+    end
+
+    test "erlang phash: arity instead of args" do
+      stacktrace = [{:erlang, :phash, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang phash: range not an integer" do
+      stacktrace = [{:erlang, :phash, [:a, 1.0], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not an integer"}
+    end
+
+    test "erlang phash: range below 1" do
+      stacktrace = [{:erlang, :phash, [:a, 0], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
+    end
+
+    test "erlang phash: range over 2^32" do
+      stacktrace = [{:erlang, :phash, [:a, 4_294_967_297], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang phash: wrong arg count" do
+      stacktrace = [{:erlang, :phash, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang phash2: arity instead of args" do
+      stacktrace = [{:erlang, :phash2, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang phash2: range not an integer" do
+      stacktrace = [{:erlang, :phash2, [:a, 1.0], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not an integer"}
+    end
+
+    test "erlang phash2: range below 1" do
+      stacktrace = [{:erlang, :phash2, [:a, 0], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
+    end
+
+    test "erlang phash2: range over 2^32" do
+      stacktrace = [{:erlang, :phash2, [:a, 4_294_967_297], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang phash2: wrong arg count" do
+      stacktrace = [{:erlang, :phash2, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
     end
 
     test "erlang pid_to_list: not a pid" do

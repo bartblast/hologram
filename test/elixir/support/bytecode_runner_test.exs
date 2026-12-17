@@ -5,6 +5,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Test.MadeFun
 
   @moduletag :tmp_dir
@@ -215,9 +216,11 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       fun = fn x -> x end
 
       for arg <- [fun, [MadeFun.build(1, {:args}), fun], MadeFun.build(1, {{:value, fun}})] do
-        assert_raise ArgumentError, ~r/can't encode #Function<.*> as a bytecode constant/, fn ->
-          run_js(binary, [{:id, [arg]}], tmp_dir)
-        end
+        assert_raise UnsupportedError,
+                     ~r/can't encode #Function<.*> as a bytecode constant/,
+                     fn ->
+                       run_js(binary, [{:id, [arg]}], tmp_dir)
+                     end
       end
     end
   end

@@ -8423,6 +8423,372 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "md5/1" do
+    test "hashes the RFC 1321 test vectors" do
+      vectors = [
+        {"", "d41d8cd98f00b204e9800998ecf8427e"},
+        {"a", "0cc175b9c0f1b6a831c399e269772661"},
+        {"abc", "900150983cd24fb0d6963f7d28e17f72"},
+        {"message digest", "f96b697d7cb7938d525a2f31aaf161d0"},
+        {"abcdefghijklmnopqrstuvwxyz", "c3fcd3d76192e4007dfb496cca67e13b"},
+        {"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+         "d174ab98d277d9f5a5611c2c9f419d9f"},
+        {"12345678901234567890123456789012345678901234567890123456789012345678901234567890",
+         "57edf4a22be3c955ac49da2e2107b67a"}
+      ]
+
+      for {data, digest} <- vectors do
+        assert :erlang.md5(data) == Base.decode16!(digest, case: :lower)
+      end
+    end
+
+    test "hashes data with a length around the padding and block edges" do
+      digests = [
+        {55, "ef1772b6dff9a122358552954ad0df65"},
+        {56, "3b0c8ac703f828b04c6c197006d17218"},
+        {57, "652b906d60af96844ebd21b674f35e93"},
+        {63, "b06521f39153d618550606be297466d5"},
+        {64, "014842d480b571495a4a0363793f7367"},
+        {65, "c743a45e0d2e6a95cb859adae0248435"},
+        {119, "8a7bd0732ed6a28ce75f6dabc90e1613"},
+        {120, "5f61c0ccad4cac44c75ff505e1f1e537"},
+        {128, "e510683b3f5ffe4093d021808bc6ff70"}
+      ]
+
+      for {length, digest} <- digests do
+        data = String.duplicate("a", length)
+
+        assert :erlang.md5(data) == Base.decode16!(digest, case: :lower)
+      end
+    end
+
+    test "hashes bytes that are not valid UTF-8" do
+      assert :erlang.md5(<<255, 0, 128, 254>>) ==
+               Base.decode16!("9fbe01ce18f44006eab926b7c4cda950", case: :lower)
+    end
+
+    test "hashes an iolist like the binary it makes" do
+      iolist = ["he", [?l, ["lo"]], ?\s | "world"]
+
+      assert :erlang.md5(iolist) ==
+               Base.decode16!("5eb63bbbe01eeed093cb22bb8f5acdc3", case: :lower)
+    end
+
+    test "hashes a binary that starts inside a byte of a bigger bitstring" do
+      <<_prefix::4, data::binary-11, _suffix::4>> = wrap_term(<<5::4, "hello world", 5::4>>)
+
+      assert :erlang.md5(data) == Base.decode16!("5eb63bbbe01eeed093cb22bb8f5acdc3", case: :lower)
+    end
+
+    test "hashes a large binary" do
+      data = for i <- 0..99_999, into: <<>>, do: <<rem(i, 251)>>
+
+      assert :erlang.md5(data) == Base.decode16!("28cb595c158e9b74e34ae9e8da710fff", case: :lower)
+    end
+
+    test "raises ArgumentError if the argument is an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :md5, [:abc]}
+    end
+
+    test "raises ArgumentError if the argument is a bitstring that is not a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :md5, [<<5::3>>]}
+    end
+
+    test "raises ArgumentError if the list has a byte out of range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :md5, [[256]]}
+    end
+
+    test "raises ArgumentError if the improper tail of the list is an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :md5, [["a" | 1]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.md5(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :md5, [:abc], @erts_info}
+    end
+  end
+
+  describe "md5_final/1" do
+    test "gives the digest of empty data for a fresh context" do
+      assert :erlang.md5_final(:erlang.md5_init()) ==
+               Base.decode16!("d41d8cd98f00b204e9800998ecf8427e", case: :lower)
+    end
+
+    test "gives the same digest when called twice" do
+      context = :erlang.md5_update(:erlang.md5_init(), "abc")
+      digest = Base.decode16!("900150983cd24fb0d6963f7d28e17f72", case: :lower)
+
+      assert :erlang.md5_final(context) == digest
+      assert :erlang.md5_final(context) == digest
+    end
+
+    test "leaves the context usable for another update" do
+      context = :erlang.md5_update(:erlang.md5_init(), "hello ")
+      :erlang.md5_final(context)
+
+      digest =
+        context
+        |> :erlang.md5_update("world")
+        |> :erlang.md5_final()
+
+      assert digest == Base.decode16!("5eb63bbbe01eeed093cb22bb8f5acdc3", case: :lower)
+    end
+
+    test "finishes a context with a full buffer" do
+      context =
+        :erlang.md5_init()
+        |> :erlang.md5_update(String.duplicate("a", 60))
+        |> :erlang.md5_update("bbbb")
+
+      assert :erlang.md5_final(context) ==
+               Base.decode16!("be178d750c9dc9ab2b8b304a41ce263e", case: :lower)
+    end
+
+    # The context has another layout before OTP 29. The client follows OTP 29.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "wraps the byte count at 2^64" do
+        # 2^64 - 64 hashed bytes and 64 pending ones
+        context =
+          Base.decode16!("0123456789ABCDEFFEDCBA9876543210") <>
+            <<0xFFFFFFFFFFFFFFC0::little-64, 64::little-64>> <> String.duplicate("a", 64)
+
+        assert :erlang.md5_final(context) ==
+                 Base.decode16!("9c06142d8ff072ddb52ff1e2e4029467", case: :lower)
+      end
+    end
+
+    test "raises ArgumentError if the context is not a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   {:erlang, :md5_final, [:abc]}
+    end
+
+    test "raises ArgumentError if the context has a wrong size" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid MD5 context"),
+                   {:erlang, :md5_final, ["abc"]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.md5_final(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :md5_final, [:abc], @erts_info}
+    end
+  end
+
+  describe "md5_init/0" do
+    # The context has another layout before OTP 29. The client follows OTP 29.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "returns the initial context" do
+        expected =
+          Base.decode16!("0123456789ABCDEFFEDCBA9876543210") <> :binary.copy(<<0>>, 80)
+
+        assert :erlang.md5_init() == expected
+      end
+    else
+      test "returns the initial context" do
+        expected =
+          Base.decode16!("0123456789ABCDEFFEDCBA9876543210") <> :binary.copy(<<0>>, 76)
+
+        assert :erlang.md5_init() == expected
+      end
+    end
+  end
+
+  describe "md5_update/2" do
+    test "gives the digest of the whole data wherever it is split" do
+      data = for i <- 0..129, into: <<>>, do: <<i>>
+      digest = Base.decode16!("7c05c285d0263c40a0437421b387a2a1", case: :lower)
+
+      for size <- 0..130 do
+        {part_1, part_2} = :erlang.split_binary(data, size)
+
+        context =
+          :erlang.md5_init()
+          |> :erlang.md5_update(part_1)
+          |> :erlang.md5_update(part_2)
+
+        assert :erlang.md5_final(context) == digest
+      end
+    end
+
+    test "returns an equal context for empty data" do
+      context = :erlang.md5_update(:erlang.md5_init(), "abc")
+
+      assert :erlang.md5_update(context, "") == context
+    end
+
+    test "hashes an iolist like the binary it makes" do
+      iolist = ["he", [?l, ["lo"]], ?\s | "world"]
+      context = :erlang.md5_update(:erlang.md5_init(), iolist)
+
+      assert :erlang.md5_final(context) ==
+               Base.decode16!("5eb63bbbe01eeed093cb22bb8f5acdc3", case: :lower)
+    end
+
+    test "doesn't change the given context" do
+      context = :erlang.md5_update(:erlang.md5_init(), "abc")
+      :erlang.md5_update(context, String.duplicate("a", 100))
+
+      assert :erlang.md5_final(context) ==
+               Base.decode16!("900150983cd24fb0d6963f7d28e17f72", case: :lower)
+    end
+
+    test "continues from a context with a full buffer" do
+      context =
+        :erlang.md5_init()
+        |> :erlang.md5_update(String.duplicate("a", 60))
+        |> :erlang.md5_update("bbbb")
+
+      assert :erlang.md5_update(context, "") == context
+
+      digest =
+        context
+        |> :erlang.md5_update("c")
+        |> :erlang.md5_final()
+
+      assert digest == Base.decode16!("296e768251a6a590e0a3bae7bfee85f0", case: :lower)
+    end
+
+    # The context has another layout before OTP 29. The client follows OTP 29.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "context after 3 bytes" do
+        context = :erlang.md5_update(:erlang.md5_init(), "abc")
+
+        expected =
+          Base.decode16!("0123456789abcdeffedcba9876543210", case: :lower) <>
+            <<0::little-64, 3::little-64>> <> "abc" <> :binary.copy(<<0>>, 61)
+
+        assert context == expected
+      end
+
+      test "context after 64 bytes" do
+        context = :erlang.md5_update(:erlang.md5_init(), String.duplicate("a", 64))
+
+        expected =
+          Base.decode16!("56ffd48962d95c1233deca6925e33300", case: :lower) <>
+            <<64::little-64, 0::little-64>> <> :binary.copy(<<0>>, 64)
+
+        assert context == expected
+      end
+
+      test "context after 65 bytes" do
+        context = :erlang.md5_update(:erlang.md5_init(), String.duplicate("a", 65))
+
+        expected =
+          Base.decode16!("56ffd48962d95c1233deca6925e33300", case: :lower) <>
+            <<64::little-64, 1::little-64>> <> "a" <> :binary.copy(<<0>>, 63)
+
+        assert context == expected
+      end
+
+      test "context after 60 and 4 bytes" do
+        context =
+          :erlang.md5_init()
+          |> :erlang.md5_update(String.duplicate("a", 60))
+          |> :erlang.md5_update(String.duplicate("b", 4))
+
+        expected =
+          Base.decode16!("0123456789abcdeffedcba9876543210", case: :lower) <>
+            <<0::little-64, 64::little-64>> <> String.duplicate("a", 60) <> "bbbb"
+
+        assert context == expected
+      end
+
+      test "context after 60 and 5 bytes" do
+        context =
+          :erlang.md5_init()
+          |> :erlang.md5_update(String.duplicate("a", 60))
+          |> :erlang.md5_update(String.duplicate("b", 5))
+
+        expected =
+          Base.decode16!("dda901dc94839f3f051e1a97fd115e3c", case: :lower) <>
+            <<64::little-64, 1::little-64>> <> "b" <> String.duplicate("a", 59) <> "bbbb"
+
+        assert context == expected
+      end
+
+      test "wraps the byte count at 2^64" do
+        # 2^64 - 64 hashed bytes and 60 pending ones
+        full_context =
+          Base.decode16!("0123456789ABCDEFFEDCBA9876543210") <>
+            <<0xFFFFFFFFFFFFFFC0::little-64, 60::little-64>> <> String.duplicate("a", 64)
+
+        context = :erlang.md5_update(full_context, String.duplicate("a", 10))
+
+        expected =
+          Base.decode16!("56ffd48962d95c1233deca6925e33300", case: :lower) <>
+            <<0::little-64, 6::little-64>> <> String.duplicate("a", 64)
+
+        assert context == expected
+      end
+    end
+
+    test "raises ArgumentError if the context is not a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   {:erlang, :md5_update, [:abc, "data"]}
+    end
+
+    test "raises ArgumentError if the context has a wrong size" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid MD5 context"),
+                   {:erlang, :md5_update, ["abc", "data"]}
+    end
+
+    test "raises ArgumentError if the data is not iodata" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an iodata term"),
+                   {:erlang, :md5_update, [:erlang.md5_init(), :abc]}
+    end
+
+    test "raises ArgumentError if both the context and the data are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "invalid MD5 context"},
+                     {2, "not an iodata term"}
+                   ]),
+                   {:erlang, :md5_update, ["abc", :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      context = wrap_term(:a)
+      data = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.md5_update(context, data)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :md5_update, [:a, :abc], @erts_info}
+    end
+  end
+
   describe "min/2" do
     test "returns the first term when it is smaller" do
       left = wrap_term(1)
@@ -8617,6 +8983,570 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :or, [1, true], @erts_info}
+    end
+  end
+
+  describe "phash/2" do
+    test "atom" do
+      assert phash(:abc) == 26_500
+    end
+
+    test "atom with a latin1 character" do
+      assert phash(:é) == 234
+    end
+
+    test "atom with a character beyond latin1" do
+      assert phash(:日本) == 251_805_805
+    end
+
+    test "atom long enough to wrap the hash" do
+      assert phash(:"a much longer atom name that overflows the hash twice") == 8_392_614
+    end
+
+    test "empty atom" do
+      assert phash(:"") == 1
+    end
+
+    test "atom after another term" do
+      assert phash({:abc}) == 915_833_699
+    end
+
+    test "zero" do
+      assert phash(0) == 1
+    end
+
+    test "positive integer" do
+      assert phash(123) == 3_732_090_138
+    end
+
+    test "negative integer" do
+      assert phash(-123) == 504_357_880
+    end
+
+    test "small negative integer" do
+      assert phash(-5) == 4_105_959_050
+    end
+
+    test "-2^27" do
+      term = -Integer.pow(2, 27)
+      assert phash(term) == 2_147_489_129
+    end
+
+    test "2^27 - 1" do
+      term = Integer.pow(2, 27) - 1
+      assert phash(term) == 1_192_343_453
+    end
+
+    test "2^27" do
+      term = Integer.pow(2, 27)
+      assert phash(term) == 2_147_483_673
+    end
+
+    test "-2^27 - 1" do
+      term = -Integer.pow(2, 27) - 1
+      assert phash(term) == 3_827_674_398
+    end
+
+    test "2^32" do
+      term = Integer.pow(2, 32)
+      assert phash(term) == 2_788_898_428
+    end
+
+    test "2^64 - 1" do
+      term = Integer.pow(2, 64) - 1
+      assert phash(term) == 966_800_009
+    end
+
+    test "2^64" do
+      term = Integer.pow(2, 64)
+      assert phash(term) == 2_788_898_428
+    end
+
+    test "negative big integer" do
+      term = -Integer.pow(2, 130)
+      assert phash(term) == 2_425_773_781
+    end
+
+    test "float" do
+      assert phash(1.5) == 1_073_217_537
+    end
+
+    test "0.0" do
+      assert phash(0.0) == 1
+    end
+
+    test "-0.0, like 0.0" do
+      assert phash(-0.0) == 1
+    end
+
+    test "empty binary" do
+      assert phash("") == 1
+    end
+
+    test "binary under 12 bytes" do
+      assert phash("hello") == 476_327_964
+    end
+
+    test "binary of 12 bytes" do
+      assert phash("hello world!") == 625_310_646
+    end
+
+    test "binary over 12 bytes" do
+      assert phash("hello world!!") == 3_968_928_950
+    end
+
+    test "binary that isn't text" do
+      assert phash(<<1, 2, 255>>) == 3_909_090_682
+    end
+
+    test "bitstring with leftover bits" do
+      assert phash(<<1, 2, 5::5>>) == 3_363_651_576
+    end
+
+    test "bitstring under 1 byte" do
+      assert phash(<<1::3>>) == 1_345_689_961
+    end
+
+    test "empty list" do
+      assert phash([]) == 2
+    end
+
+    test "byte list" do
+      assert phash([1, 2]) == 1_096_597_535
+    end
+
+    test "list with bytes and other items" do
+      assert phash([1, 2, :a, 3, 256]) == 793_437_714
+    end
+
+    test "list with a nested list of bytes and other items" do
+      assert phash([[1, :a], 2, :b]) == 1_582_883_309
+    end
+
+    test "list with integers next to the byte range" do
+      assert phash([255, 256, -1]) == 1_958_111_569
+    end
+
+    test "improper list with a byte" do
+      assert phash([1 | 2]) == 2_402_949_552
+    end
+
+    test "improper list with no bytes" do
+      assert phash([:a | :b]) == 4_159_696_708
+    end
+
+    test "nested list" do
+      assert phash([[1], [[:a], 2]]) == 650_189_165
+    end
+
+    test "empty tuple" do
+      assert phash({}) == 1
+    end
+
+    test "tuple" do
+      assert phash({1, :a, "x"}) == 3_493_925_601
+    end
+
+    test "empty map" do
+      assert phash(%{}) == 1_113_425_985
+    end
+
+    test "map" do
+      assert phash(%{a: 1, b: 2}) == 2_251_123_467
+    end
+
+    test "map with over 32 keys" do
+      term = Map.new(1..40, &{&1, &1 * 2})
+      assert phash(term) == 1_554_451_579
+    end
+
+    test "nested map" do
+      assert phash(%{a: %{b: 1}, c: 2}) == 2_386_035_241
+    end
+
+    test "map inside a tuple" do
+      assert phash({%{a: 1}, 2}) == 3_507_274_550
+    end
+
+    test "pid" do
+      term = build_pid(:a@host, 11, 5, 1)
+      assert phash(term) == 2_392_405_116
+    end
+
+    test "port" do
+      term = build_port(:a@host, 5, 1)
+      assert phash(term) == 3_777_324_194
+    end
+
+    test "port with a number over 2^32" do
+      term = build_port(:a@host, 5_000_000_007, 1)
+      assert phash(term) == 3_443_565_512
+    end
+
+    test "reference" do
+      term = build_ref(:a@host, 1, [11, 22, 33])
+      assert phash(term) == 1_438_165_552
+    end
+
+    test "capture of an Elixir function" do
+      assert phash(&Enum.map/2) == 3_304_570_586
+    end
+
+    test "capture of an Erlang function" do
+      assert phash(&:lists.map/2) == 904_024_396
+    end
+
+    test "deeply nested list" do
+      term = Enum.reduce(1..200_000, [], fn _i, acc -> [acc] end)
+      assert phash(term) == 3_299_406_914
+    end
+
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "native record with no fields" do
+        record = Hologram.NativeRecord.from_parts(:nr, :empty, true, [])
+        assert phash(record) == 3_313_950_340
+      end
+
+      test "exported native record" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, true, x: 1)
+        assert phash(record) == 2_646_475_405
+      end
+
+      test "non-exported native record" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, false, x: 1)
+        assert phash(record) == 3_212_439_024
+      end
+    end
+
+    test "small range" do
+      assert phash(:abc, 1000) == 500
+    end
+
+    test "range of 1" do
+      assert phash(:abc, 1) == 1
+    end
+
+    test "raises ArgumentError if the range is 0" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :phash, [:abc, 0]}
+    end
+
+    test "raises ArgumentError if the range is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :phash, [:abc, -1]}
+    end
+
+    test "raises ArgumentError if the range is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an integer"),
+                   {:erlang, :phash, [:abc, 1.0]}
+    end
+
+    test "raises ArgumentError if the range is over 2^32" do
+      assert_error ArgumentError, "argument error", {:erlang, :phash, [:abc, 4_294_967_297]}
+    end
+
+    test "error frame carries args and error_info" do
+      range = wrap_term(0)
+
+      top_frame =
+        try do
+          phash(:abc, range)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :phash, [:abc, 0], @erts_info}
+    end
+  end
+
+  describe "phash2/1" do
+    test "keeps the low 27 bits of the hash" do
+      assert :erlang.phash2([]) == 113_427_502
+    end
+
+    test "hash under 2^27" do
+      assert :erlang.phash2(:abc) == 26_499
+    end
+  end
+
+  # The range of 2^32 gives the whole hash.
+  describe "phash2/2" do
+    test "atom" do
+      assert :erlang.phash2(:abc, 4_294_967_296) == 26_499
+    end
+
+    test "atom with a latin1 character" do
+      assert :erlang.phash2(:é, 4_294_967_296) == 233
+    end
+
+    test "atom with a character beyond latin1" do
+      assert :erlang.phash2(:日本, 4_294_967_296) == 251_805_804
+    end
+
+    test "atom long enough to wrap the hash" do
+      assert :erlang.phash2(
+               :"a much longer atom name that overflows the hash twice",
+               4_294_967_296
+             ) == 8_392_613
+    end
+
+    test "empty atom" do
+      assert :erlang.phash2(:"", 4_294_967_296) == 0
+    end
+
+    test "atom after another term" do
+      assert :erlang.phash2({:abc}, 4_294_967_296) == 2_032_039_329
+    end
+
+    test "zero" do
+      assert :erlang.phash2(0, 4_294_967_296) == 3_175_731_469
+    end
+
+    test "positive integer" do
+      assert :erlang.phash2(123, 4_294_967_296) == 1_784_059_606
+    end
+
+    test "negative integer" do
+      assert :erlang.phash2(-123, 4_294_967_296) == 2_831_902_324
+    end
+
+    test "-2^27" do
+      term = -Integer.pow(2, 27)
+      assert :erlang.phash2(term, 4_294_967_296) == 874_979_335
+    end
+
+    test "2^27 - 1" do
+      term = Integer.pow(2, 27) - 1
+      assert :erlang.phash2(term, 4_294_967_296) == 4_273_352_567
+    end
+
+    test "2^27" do
+      term = Integer.pow(2, 27)
+      assert :erlang.phash2(term, 4_294_967_296) == 2_562_491_755
+    end
+
+    test "-2^27 - 1" do
+      term = -Integer.pow(2, 27) - 1
+      assert :erlang.phash2(term, 4_294_967_296) == 1_418_916_782
+    end
+
+    test "2^32" do
+      term = Integer.pow(2, 32)
+      assert :erlang.phash2(term, 4_294_967_296) == 2_108_323_275
+    end
+
+    test "2^64 - 1" do
+      term = Integer.pow(2, 64) - 1
+      assert :erlang.phash2(term, 4_294_967_296) == 321_870_806
+    end
+
+    test "2^64" do
+      term = Integer.pow(2, 64)
+      assert :erlang.phash2(term, 4_294_967_296) == 2_519_041_713
+    end
+
+    test "negative big integer" do
+      term = -Integer.pow(2, 130)
+      assert :erlang.phash2(term, 4_294_967_296) == 552_595_767
+    end
+
+    test "float" do
+      assert :erlang.phash2(1.5, 4_294_967_296) == 2_023_646_235
+    end
+
+    test "0.0" do
+      assert :erlang.phash2(0.0, 4_294_967_296) == 423_528_920
+    end
+
+    test "-0.0, like 0.0" do
+      assert :erlang.phash2(-0.0, 4_294_967_296) == 423_528_920
+    end
+
+    test "empty binary" do
+      assert :erlang.phash2("", 4_294_967_296) == 147_926_629
+    end
+
+    test "binary under 12 bytes" do
+      assert :erlang.phash2("hello", 4_294_967_296) == 1_658_093_459
+    end
+
+    test "binary of 12 bytes" do
+      assert :erlang.phash2("hello world!", 4_294_967_296) == 965_223_795
+    end
+
+    test "binary over 12 bytes" do
+      assert :erlang.phash2("hello world!!", 4_294_967_296) == 2_552_201_628
+    end
+
+    test "binary that isn't text" do
+      assert :erlang.phash2(<<1, 2, 255>>, 4_294_967_296) == 2_144_384_101
+    end
+
+    test "bitstring with leftover bits" do
+      assert :erlang.phash2(<<1, 2, 5::5>>, 4_294_967_296) == 3_057_004_998
+    end
+
+    test "bitstring under 1 byte" do
+      assert :erlang.phash2(<<1::3>>, 4_294_967_296) == 3_965_351_140
+    end
+
+    test "empty list" do
+      assert :erlang.phash2([], 4_294_967_296) == 3_468_870_702
+    end
+
+    test "byte list with no leftover bytes" do
+      assert :erlang.phash2([1, 2, 3, 4], 4_294_967_296) == 1_029_573_448
+    end
+
+    test "byte list with leftover bytes" do
+      assert :erlang.phash2([1, 2, 3, 4, 5, 6], 4_294_967_296) == 3_827_357_235
+    end
+
+    test "list with bytes and other items" do
+      assert :erlang.phash2([1, 2, :a, 3, 256], 4_294_967_296) == 1_432_785_149
+    end
+
+    test "list with integers next to the byte range" do
+      assert :erlang.phash2([255, 256, -1], 4_294_967_296) == 3_936_543_069
+    end
+
+    test "improper list with a byte" do
+      assert :erlang.phash2([1 | 2], 4_294_967_296) == 3_844_221_178
+    end
+
+    test "improper list with no bytes" do
+      assert :erlang.phash2([:a | :b], 4_294_967_296) == 2_356_411_656
+    end
+
+    test "nested list" do
+      assert :erlang.phash2([[1], [[:a], 2]], 4_294_967_296) == 571_479_868
+    end
+
+    test "empty tuple" do
+      assert :erlang.phash2({}, 4_294_967_296) == 221_703_996
+    end
+
+    test "tuple" do
+      assert :erlang.phash2({1, :a, "x"}, 4_294_967_296) == 2_382_252_364
+    end
+
+    test "empty map" do
+      assert :erlang.phash2(%{}, 4_294_967_296) == 844_985_373
+    end
+
+    test "map" do
+      assert :erlang.phash2(%{a: 1, b: 2}, 4_294_967_296) == 1_982_682_855
+    end
+
+    test "map with over 32 keys" do
+      term = Map.new(1..40, &{&1, &1 * 2})
+      assert :erlang.phash2(term, 4_294_967_296) == 1_286_010_967
+    end
+
+    test "nested map" do
+      assert :erlang.phash2(%{a: %{b: 1}, c: 2}, 4_294_967_296) == 2_117_594_629
+    end
+
+    test "map inside a tuple" do
+      assert :erlang.phash2({%{a: 1}, 2}, 4_294_967_296) == 674_598_296
+    end
+
+    test "pid" do
+      term = build_pid(:a@host, 11, 5, 1)
+      assert :erlang.phash2(term, 4_294_967_296) == 3_001_080_532
+    end
+
+    test "port" do
+      term = build_port(:a@host, 5, 1)
+      assert :erlang.phash2(term, 4_294_967_296) == 2_004_953_508
+    end
+
+    test "port with a number over 2^32" do
+      term = build_port(:a@host, 5_000_000_007, 1)
+      assert :erlang.phash2(term, 4_294_967_296) == 2_859_030_588
+    end
+
+    test "reference" do
+      term = build_ref(:a@host, 1, [11, 22, 33])
+      assert :erlang.phash2(term, 4_294_967_296) == 778_779_601
+    end
+
+    test "capture of an Elixir function" do
+      assert :erlang.phash2(&Enum.map/2, 4_294_967_296) == 3_561_230_584
+    end
+
+    test "capture of an Erlang function" do
+      assert :erlang.phash2(&:lists.map/2, 4_294_967_296) == 840_287_883
+    end
+
+    test "deeply nested list" do
+      term = Enum.reduce(1..200_000, [], fn _i, acc -> [acc] end)
+      assert :erlang.phash2(term, 4_294_967_296) == 4_086_731_718
+    end
+
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "native record with no fields" do
+        record = Hologram.NativeRecord.from_parts(:nr, :empty, true, [])
+        assert :erlang.phash2(record, 4_294_967_296) == 318_950_346
+      end
+
+      test "exported native record" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, true, x: 1)
+        assert :erlang.phash2(record, 4_294_967_296) == 104_362_012
+      end
+
+      test "non-exported native record" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, false, x: 1)
+        assert :erlang.phash2(record, 4_294_967_296) == 1_393_367_639
+      end
+    end
+
+    test "small range" do
+      assert :erlang.phash2(:abc, 1000) == 499
+    end
+
+    test "range of 1" do
+      assert :erlang.phash2(:abc, 1) == 0
+    end
+
+    test "raises ArgumentError if the range is 0" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :phash2, [:abc, 0]}
+    end
+
+    test "raises ArgumentError if the range is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :phash2, [:abc, -1]}
+    end
+
+    test "raises ArgumentError if the range is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an integer"),
+                   {:erlang, :phash2, [:abc, 1.0]}
+    end
+
+    test "raises ArgumentError if the range is over 2^32" do
+      assert_error ArgumentError, "argument error", {:erlang, :phash2, [:abc, 4_294_967_297]}
+    end
+
+    test "error frame carries args and error_info" do
+      range = wrap_term(0)
+
+      top_frame =
+        try do
+          :erlang.phash2(:abc, range)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :phash2, [:abc, 0], @erts_info}
     end
   end
 
@@ -9910,5 +10840,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     :erlang.binary_to_term(
       <<131, 120, 119, byte_size(node_name), node_name::binary, id::64, creation::32>>
     )
+  end
+
+  # Builds a reference of another node from its NEWER_REFERENCE_EXT fields, so no cluster is needed.
+  defp build_ref(node, creation, id_words) do
+    node_name = Atom.to_string(node)
+    words = for word <- id_words, into: <<>>, do: <<word::32>>
+
+    :erlang.binary_to_term(
+      <<131, 90, length(id_words)::16, 119, byte_size(node_name), node_name::binary, creation::32,
+        words::binary>>
+    )
+  end
+
+  # Elixir warns about a direct call, since phash/2 is deprecated. The default range of 2^32 gives the
+  # whole hash.
+  defp phash(term, range \\ 4_294_967_296) do
+    # credo:disable-for-next-line Credo.Check.Refactor.Apply
+    apply(:erlang, :phash, [term, range])
   end
 end

@@ -5,6 +5,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
 
   # The JS predicate of each one-operand type test, with $ standing for the operand.
@@ -101,7 +102,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
         float_chain(selector_context, selector, pairs, fail)
 
       _other ->
-        raise Hologram.CompileError,
+        raise UnsupportedError,
           message:
             "the bytecode compiler can't compile #{inspect(instruction)}, " <>
               "in #{Exception.format_mfa(context.module, context.function, context.arity)}"
