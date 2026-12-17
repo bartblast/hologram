@@ -4867,6 +4867,12 @@ const Erlang = {
       return Bitstring.fromBytes(encoded);
     }
 
+    // The shortest zlib stream is 8 bytes: a 2-byte header, an empty block and a 4-byte checksum.
+    // A shorter term would only grow, so it isn't compressed at all.
+    if (COMPRESSED_HEADER_SIZE + 8 > encoded.length) {
+      return Bitstring.fromBytes(encoded);
+    }
+
     const payload = encoded.subarray(1);
     const stream = Erlang_Zlib["_deflate/2"](payload, level);
 
