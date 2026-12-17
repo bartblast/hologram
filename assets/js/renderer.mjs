@@ -6092,9 +6092,18 @@ export default class Renderer {
   // An input can also hold half of a surrogate pair, between the two input events Chrome on Windows
   // may send for one emoji. State holds U+FFFD for it, and writing that over the half would leave the
   // other half nothing to join.
+  //
+  // An input right inside an <svg> is created in the SVG namespace, where it has no value property
+  // until the first write sets one, and that one keeps whatever was written, true for a value
+  // attribute written without a value.
   static #updateFormInputValue(element, newValue) {
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    const currentValue = element.value.toWellFormed();
+    const elementValue = element.value;
+
+    const currentValue =
+      typeof elementValue === "string"
+        ? elementValue.toWellFormed()
+        : elementValue;
 
     // Skip redundant DOM writes
     if (newValue === currentValue) {

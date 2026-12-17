@@ -3962,6 +3962,93 @@ describe("Renderer", () => {
             assert.strictEqual(input.value, "a\uD83D");
           });
 
+          it("sets the value on an input in the SVG namespace, which has no value property", () => {
+            const node = Type.tuple([
+              Type.atom("element"),
+              Type.bitstring("input"),
+              Type.list([
+                Type.tuple([
+                  Type.bitstring("type"),
+                  Type.keywordList([
+                    [Type.atom("text"), Type.bitstring("text")],
+                  ]),
+                ]),
+                Type.tuple([
+                  Type.bitstring("value"),
+                  Type.keywordList([[Type.atom("text"), Type.bitstring("a")]]),
+                ]),
+              ]),
+              Type.list(),
+            ]);
+
+            const result = Renderer.renderDom(
+              node,
+              context,
+              slots,
+              defaultTarget,
+              parentTagName,
+            );
+
+            const svgInput = document.createElementNS(
+              "http://www.w3.org/2000/svg",
+              "input",
+            );
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            assert.isUndefined(svgInput.value);
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            result.data.hook.create(null, {elm: svgInput});
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            assert.strictEqual(svgInput.value, "a");
+          });
+
+          it("updates an input in the SVG namespace that holds a value which isn't a string", () => {
+            const node = Type.tuple([
+              Type.atom("element"),
+              Type.bitstring("input"),
+              Type.list([
+                Type.tuple([
+                  Type.bitstring("type"),
+                  Type.keywordList([
+                    [Type.atom("text"), Type.bitstring("text")],
+                  ]),
+                ]),
+                Type.tuple([Type.bitstring("value"), Type.list()]),
+              ]),
+              Type.list(),
+            ]);
+
+            const result = Renderer.renderDom(
+              node,
+              context,
+              slots,
+              defaultTarget,
+              parentTagName,
+            );
+
+            const svgInput = document.createElementNS(
+              "http://www.w3.org/2000/svg",
+              "input",
+            );
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            result.data.hook.create(null, {elm: svgInput});
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            assert.isTrue(svgInput.value);
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            result.data.hook.postpatch(null, {
+              elm: svgInput,
+              data: {hologramFormInputValue: "b"},
+            });
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            assert.strictEqual(svgInput.value, "b");
+          });
+
           it("does not write a value the input clamps to the lower bound it already holds", () => {
             const node = Type.tuple([
               Type.atom("element"),
