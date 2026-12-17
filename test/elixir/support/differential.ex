@@ -674,7 +674,8 @@ defmodule Hologram.Test.Differential do
   end
 
   # The worker waits for the go-ahead until its guard is up, so it never runs without one, and
-  # exits when it never gets one, like when the caller dies before the guard starts.
+  # exits when it never gets one, like when the caller dies before the guard starts. That exit
+  # holds the ref, so a call that never started counts as past the limit, not as its own exit.
   defp run_beam_call(module, {name, args}) do
     parent = self()
     ref = make_ref()
@@ -685,7 +686,7 @@ defmodule Hologram.Test.Differential do
           receive do
             ^ref -> send(parent, {ref, apply_call(module, name, args)})
           after
-            @beam_timeout -> :ok
+            @beam_timeout -> exit({ref, :not_started})
           end
         end,
         [
@@ -723,6 +724,9 @@ defmodule Hologram.Test.Differential do
         {:ok, result}
 
       {:DOWN, ^monitor, :process, ^pid, :killed} ->
+        :beam_limit
+
+      {:DOWN, ^monitor, :process, ^pid, {^ref, :not_started}} ->
         :beam_limit
 
       # An exit signal, like from exit(self(), reason), which the call can't catch.
