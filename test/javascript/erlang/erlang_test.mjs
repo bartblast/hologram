@@ -7260,6 +7260,24 @@ describe("Erlang", () => {
           assertBoxedStrictEqual(decodeText("1.5\0\nabc"), Type.float(1.5));
         });
 
+        it("accepts a NUL in the last byte", () => {
+          assertBoxedStrictEqual(
+            decodeText("1.5" + "0".repeat(27) + "\0"),
+            Type.float(1.5),
+          );
+        });
+
+        it("refuses text with no NUL", () => {
+          assertBoxedError(
+            () => decodeText("1.5" + "0".repeat(28)),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
         it('refuses "1"', () => {
           assertBoxedError(
             () => decodeText("1"),

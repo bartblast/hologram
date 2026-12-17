@@ -1955,11 +1955,13 @@ const Erlang = {
 
       const floatBytes = bytes.slice(offset, offset + 31);
 
-      // The BEAM reads the text up to the first NUL and ignores the rest
+      // The BEAM reads the text up to the first NUL, ignores the rest, and
+      // refuses a field with no NUL
       const nulIndex = floatBytes.indexOf(0);
+      if (nulIndex === -1) raiseInvalid();
 
       const floatString = String.fromCharCode(
-        ...(nulIndex === -1 ? floatBytes : floatBytes.subarray(0, nulIndex)),
+        ...floatBytes.subarray(0, nulIndex),
       );
 
       // The BEAM takes only an optional sign, digits, a point, digits and an
