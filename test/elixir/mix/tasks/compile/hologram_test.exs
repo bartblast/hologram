@@ -1672,10 +1672,21 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   # Compiles on top of what the last compile left, and returns what the compile built and kept: the
-  # digest of each bundle, the modules with kept IR, the functions with a kept encoding, the modules
-  # the bundles reach and the names of the files in the static dir.
+  # digest of each bundle, what it built and how many bundles that was, the modules with kept IR, the
+  # functions with a kept encoding, the modules the bundles reach and the names of the files in the
+  # static dir.
   defp build_incrementally(opts) do
-    assert run(opts) == :ok
+    {record_built, recorded_built} = record_calls()
+
+    built_count =
+      count_built_bundles(fn ->
+        assert run(Keyword.put(opts, :bundles_built, record_built)) == :ok
+      end)
+
+    built_entries =
+      recorded_built.()
+      |> Enum.concat()
+      |> Enum.sort()
 
     %{
       chunks: chunks,
@@ -1724,6 +1735,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     %{
       bundles: Map.new([{:runtime, runtime.bundle_info.digest} | page_digests ++ chunk_digests]),
+      built: {built_count, built_entries},
       encoded_mfas: encoded_mfas,
       ir_modules: ir_modules,
       reached_modules: MapSet.new(reached_modules),
@@ -1939,6 +1951,22 @@ defmodule Mix.Tasks.Compile.HologramTest do
     |> Map.keys()
     |> Enum.filter(&(record_1.bundles[&1] != record_2.bundles[&1]))
     |> Enum.sort()
+  end
+
+  # What a build that builds only the given bundles records as built: how many they are, and what the
+  # :bundles_built option is told, which does not say which chunks.
+  defp expected_built(bundles) do
+    entries =
+      bundles
+      |> Enum.map(fn
+        :runtime -> :runtime
+        {:chunk, _signature} -> :chunks
+        {:page, page_module} -> page_module
+      end)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    {length(bundles), entries}
   end
 
   # What sets an incremental build apart from the build from scratch of the same sources, by name.
@@ -8096,11 +8124,23 @@ defmodule Mix.Tasks.Compile.HologramTest do
                ]
              ]
 
+      incremental_records = running_vm_records ++ [restarted_vm_record] ++ new_vm_records
+
+      # Only those bundles are built, and none after a restart with no edit: a build that builds them
+      # all would have the bundles of a build from scratch too.
+      expected_built =
+        Enum.map(incremental_records, fn
+          {{:restarted_vm, _step} = build, _record} -> {build, expected_built([])}
+          {{_vm, step} = build, _record} -> {build, expected_built(changed_bundles[step])}
+        end)
+
+      assert Enum.map(incremental_records, fn {build, record} -> {build, record.built} end) ==
+               expected_built
+
       scratch_records_by_step = Map.new(scratch_records)
 
       differences =
-        for {{vm, step}, record} <-
-              running_vm_records ++ [restarted_vm_record] ++ new_vm_records,
+        for {{vm, step}, record} <- incremental_records,
             scratch_record = scratch_records_by_step[step],
             {name, [_item | _items] = items} <- list_differences(vm, record, scratch_record) do
           {vm, step, name, items}
