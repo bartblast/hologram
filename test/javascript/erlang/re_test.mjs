@@ -3933,12 +3933,6 @@ describe("Erlang_Re", () => {
         assert.strictEqual(fullMatch, subject);
       });
 
-      it("replaces a lone surrogate in the subject's text with U+FFFD for a capture of the whole subject in byte mode", () => {
-        const [fullMatch] = runForBinaries(Type.bitstring("a\ud800"), "a.+");
-
-        assert.equal(Bitstring.toText(fullMatch), "a\ufffd");
-      });
-
       it("returns the whole binary for a capture of a whole iolist subject in byte mode", () => {
         const subject = Type.list([
           Bitstring.fromBytes([97]),

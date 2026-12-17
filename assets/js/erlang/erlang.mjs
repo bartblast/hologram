@@ -39,6 +39,32 @@ MFAs for sorting:
 */
 
 const Erlang = {
+  // Mirrors the atom hash of ERTS (atom_hash in atom.c), as an unsigned 32-bit JS number. It runs
+  // over the name's UTF-8 bytes, except that a latin1 character counts as its one latin1 byte.
+  // Start _atom_hash/1
+  "_atom_hash/1": (atom) => {
+    const bytes = Bitstring.toBytes(Type.bitstring(Type.atomToString(atom)));
+    let hash = 0;
+
+    for (let i = 0; i < bytes.length; ++i) {
+      let value = bytes[i];
+
+      // The 2-byte sequences of U+0080..U+00FF start with 0xC2 or 0xC3.
+      if ((value & 0xfe) === 0xc2) {
+        value = ((value << 6) & 0xff) | (bytes[++i] & 0x3f);
+      }
+
+      hash = (hash << 4) + value;
+
+      const highBits = hash & 0xf0000000;
+      hash ^= (highBits >>> 24) ^ highBits;
+    }
+
+    return hash >>> 0;
+  },
+  // End _atom_hash/1
+  // Deps: []
+
   // Start _is_valid_time_unit/1
   "_is_valid_time_unit/1": (unit) => {
     const validAtomUnits = [
@@ -61,6 +87,565 @@ const Erlang = {
   },
   // End _is_valid_time_unit/1
   // Deps: []
+
+  // Mirrors make_hash of ERTS (erl_term_hashing.c), as an unsigned 32-bit JS number.
+  //
+  // The walk keeps its own stack instead of recursing, so a deeply nested term can't overflow the JS
+  // stack. An entry is either a term to mix into the running hash or a function that does a later
+  // step of the walk (a term is never a JS function).
+  // Start _make_hash/1
+  "_make_hash/1": (term) => {
+    // FUNNY_NUMBER1 to FUNNY_NUMBER15 of ERTS, at the index of their number
+    const PRIMES = [
+      0, 268440163, 268439161, 268435459, 268436141, 268438633, 268437017,
+      268438039, 268437511, 268439627, 268440479, 268440577, 268440581,
+      268440593, 268440611, 268440629,
+    ];
+
+    const stack = [term];
+    let hash = 0;
+
+    const mix = (primeIndex, value) => {
+      hash = (Math.imul(hash, PRIMES[primeIndex]) + value) | 0;
+    };
+
+    const mixAtom = (atom) => mix(1, Erlang["_atom_hash/1"](atom));
+
+    // Mixes the 4 bytes of a 32-bit word, the lowest first.
+    const mixWord = (primeIndex, word) => {
+      mix(primeIndex, word & 0xff);
+      mix(primeIndex, (word >>> 8) & 0xff);
+      mix(primeIndex, (word >>> 16) & 0xff);
+      mix(primeIndex, word >>> 24);
+    };
+
+    const mixBitstring = (bitstring) => {
+      const bytes = Bitstring.toBytes(bitstring);
+      const leftoverBitCount = Bitstring.leftoverBitCount(bitstring);
+      const byteCount = bytes.length - (leftoverBitCount > 0 ? 1 : 0);
+
+      for (let i = 0; i < byteCount; ++i) {
+        mix(1, bytes[i]);
+      }
+
+      if (leftoverBitCount > 0) {
+        mix(1, bytes[byteCount] >>> (8 - leftoverBitCount));
+        mix(12, leftoverBitCount);
+      }
+
+      mix(4, byteCount);
+    };
+
+    const mixFloat = (float) => {
+      const value = Type.floatToNumber(float);
+      const view = new DataView(new ArrayBuffer(8));
+
+      // -0.0 hashes as 0.0
+      view.setFloat64(0, value === 0 ? 0 : value);
+
+      mix(6, view.getUint32(0) ^ view.getUint32(4));
+    };
+
+    const mixInteger = (integer) => {
+      // 32-bit words of the absolute value, the lowest first. Cut from the hex text, since shifting
+      // a huge BigInt once per word takes quadratic time.
+      const hex = (integer < 0 ? -integer : integer).toString(16);
+
+      for (let end = hex.length; end > 0; end -= 8) {
+        mixWord(2, parseInt(hex.slice(Math.max(end - 8, 0), end), 16));
+      }
+
+      mix(integer < 0 ? 4 : 3, 0);
+    };
+
+    const mixPort = (port) => {
+      // A port number takes up to 64 bits, so it can be a BigInt.
+      const number = BigInt(port.segments[0]);
+      const lowWord = Number(number & 0xffffffffn);
+      const highWord = Number(number >> 32n);
+
+      if (highWord !== 0) {
+        mixWord(11, highWord);
+      }
+
+      mixWord(9, lowWord);
+      mix(10, 0);
+    };
+
+    const pushReversed = (terms) => {
+      for (let i = terms.length - 1; i >= 0; --i) {
+        stack.push(terms[i]);
+      }
+    };
+
+    const walkFun = (fun) => {
+      if (fun.capturedModule !== null) {
+        // Erlang modules are prefixed with ":" (e.g. ":erlang"), Elixir modules are not
+        const module = fun.capturedModule.startsWith(":")
+          ? Type.atom(fun.capturedModule.slice(1))
+          : Type.alias(fun.capturedModule);
+
+        mix(11, fun.arity);
+        mixAtom(module);
+        mixAtom(Type.atom(fun.capturedFunction));
+
+        return;
+      }
+
+      // TODO: remove the fallbacks with the old compiler in #2300. Its funs have no index, old uniq
+      // or ordered env, so they hash by their module and uniq.
+      const env = fun.env ?? [];
+      const index = fun.index ?? fun.uniq;
+      const oldUniq = fun.oldUniq ?? fun.uniq;
+
+      mix(10, env.length);
+      mixAtom(fun.context.module);
+      mix(2, index);
+      mix(2, oldUniq);
+      pushReversed(env);
+    };
+
+    const walkList = (list) => {
+      let cell = list;
+
+      while (Type.isList(cell) && !Type.isEmptyList(cell)) {
+        const item = Type.listHead(cell);
+        const tail = Type.listTail(cell);
+
+        if (!Type.isInteger(item) || item < 0 || item > 255) {
+          stack.push(() => walkList(tail), item);
+          return;
+        }
+
+        // A byte takes one step, unlike an integer anywhere else.
+        mix(2, item);
+        cell = tail;
+      }
+
+      // The last step comes once per list, after the tail that ends it.
+      stack.push(() => mix(8, 0), cell);
+    };
+
+    // The BEAM takes the field names and the values in the order its atom table has the names, which
+    // differs from one VM to another. The client can't know that order, so it takes them in
+    // declaration order.
+    const walkNativeRecord = (record) => {
+      const values = Type.nativeRecordValues(record);
+
+      const definition = [
+        Type.nativeRecordModule(record),
+        Type.nativeRecordName(record),
+        Type.boolean(Type.nativeRecordIsExported(record)),
+        ...Type.nativeRecordFieldNames(record),
+      ];
+
+      const definitionHash = Erlang["_make_hash2/1"](Type.tuple(definition));
+      const fieldOrder = values.map((_value, index) => Type.integer(index));
+
+      stack.push(() => mix(15, values.length + 1));
+      pushReversed(values);
+
+      stack.push(
+        Type.tuple([
+          Type.tuple(fieldOrder),
+          Type.integer(definitionHash),
+          ...definition,
+        ]),
+      );
+    };
+
+    const walkTuple = (tuple) => {
+      stack.push(() => mix(9, Type.tupleSize(tuple)));
+      pushReversed(Type.tupleToArray(tuple));
+    };
+
+    while (stack.length > 0) {
+      const entry = stack.pop();
+
+      if (typeof entry === "function") {
+        entry();
+        continue;
+      }
+
+      switch (Type.typeOf(entry)) {
+        case "anonymous_function":
+          walkFun(entry);
+          break;
+
+        case "atom":
+          mixAtom(entry);
+          break;
+
+        case "bitstring":
+          mixBitstring(entry);
+          break;
+
+        case "float":
+          mixFloat(entry);
+          break;
+
+        case "integer":
+          mixInteger(entry);
+          break;
+
+        case "list":
+          if (Type.isEmptyList(entry)) {
+            mix(3, 1);
+          } else {
+            walkList(entry);
+          }
+          break;
+
+        case "map":
+          mix(13, PRIMES[14] + Erlang["_make_hash2/1"](entry));
+          break;
+
+        case "native_record":
+          walkNativeRecord(entry);
+          break;
+
+        case "pid":
+          mixWord(5, entry.segments[0]);
+          mix(6, 0);
+          break;
+
+        case "port":
+          mixPort(entry);
+          break;
+
+        case "reference":
+          mixWord(9, entry.idWords[0]);
+          mix(10, 0);
+          break;
+
+        case "tuple":
+          walkTuple(entry);
+          break;
+      }
+    }
+
+    return hash >>> 0;
+  },
+  // End _make_hash/1
+  // Deps: [:erlang._atom_hash/1, :erlang._make_hash2/1]
+
+  // Mirrors make_hash2 of ERTS (erl_term_hashing.c), as an unsigned 32-bit JS number.
+  //
+  // The walk keeps its own stack instead of recursing, so a deeply nested term can't overflow the JS
+  // stack. An entry is either a term to mix into the running hash or a function from the running
+  // hash to the next one (a term is never a JS function).
+  // Start _make_hash2/1
+  "_make_hash2/1": (term) => {
+    const GOLDEN_RATIO = 0x9e3779b9;
+
+    let a, b, c;
+
+    const mix = () => {
+      a = (a - b - c) ^ (c >>> 13);
+      b = (b - c - a) ^ (a << 8);
+      c = (c - a - b) ^ (b >>> 13);
+      a = (a - b - c) ^ (c >>> 12);
+      b = (b - c - a) ^ (a << 16);
+      c = (c - a - b) ^ (b >>> 5);
+      a = (a - b - c) ^ (c >>> 3);
+      b = (b - c - a) ^ (a << 10);
+      c = (c - a - b) ^ (b >>> 15);
+    };
+
+    // Mixes two 32-bit words into the hash. The salt is the number ERTS gives the kind of data.
+    const mixWords = (hash, word1, word2, salt) => {
+      const base = Math.imul(GOLDEN_RATIO, salt);
+
+      a = (base + word1) | 0;
+      b = (base + word2) | 0;
+      c = hash | 0;
+      mix();
+
+      return c >>> 0;
+    };
+
+    const mixAtom = (hash, atom) => {
+      const atomHash = Erlang["_atom_hash/1"](atom);
+
+      return hash === 0 ? atomHash : mixWords(hash, atomHash, 0, 3);
+    };
+
+    const mixBitstring = (hash, bitstring) => {
+      const bytes = Bitstring.toBytes(bitstring);
+      const leftoverBitCount = Bitstring.leftoverBitCount(bitstring);
+      const byteCount = bytes.length - (leftoverBitCount > 0 ? 1 : 0);
+
+      const byteAt = (index) => (index < byteCount ? bytes[index] : 0);
+
+      const wordAt = (index) =>
+        byteAt(index) |
+        (byteAt(index + 1) << 8) |
+        (byteAt(index + 2) << 16) |
+        (byteAt(index + 3) << 24);
+
+      a = GOLDEN_RATIO | 0;
+      b = GOLDEN_RATIO | 0;
+      c = (Math.imul(GOLDEN_RATIO, 13) + hash) | 0;
+
+      if (bytes.length === 0) {
+        return c >>> 0;
+      }
+
+      let index = 0;
+
+      for (; index + 12 <= byteCount; index += 12) {
+        a = (a + wordAt(index)) | 0;
+        b = (b + wordAt(index + 4)) | 0;
+        c = (c + wordAt(index + 8)) | 0;
+        mix();
+      }
+
+      // The last 0 to 11 bytes. The lowest byte of the third word is left for the byte count.
+      a = (a + wordAt(index)) | 0;
+      b = (b + wordAt(index + 4)) | 0;
+      c = (c + byteCount + (wordAt(index + 8) << 8)) | 0;
+      mix();
+
+      if (leftoverBitCount === 0) {
+        return c >>> 0;
+      }
+
+      const leftoverBits = bytes[byteCount] >>> (8 - leftoverBitCount);
+
+      return mixWords(c, leftoverBitCount, leftoverBits, 15);
+    };
+
+    const mixFloat = (hash, float) => {
+      const value = Type.floatToNumber(float);
+      const view = new DataView(new ArrayBuffer(8));
+
+      // -0.0 hashes as 0.0
+      view.setFloat64(0, value === 0 ? 0 : value);
+
+      return mixWords(hash, view.getUint32(0), view.getUint32(4), 12);
+    };
+
+    const mixInteger = (hash, integer) => {
+      if (integer >= -0x8000000 && integer < 0x8000000) {
+        const signHash = integer < 0 ? mixWords(hash, -integer, 0, 1) : hash;
+
+        return mixWords(signHash, integer, 0, 1);
+      }
+
+      const salt = integer < 0 ? 10 : 11;
+
+      if (typeof integer === "number") {
+        const absolute = Math.abs(integer);
+        const highWord = Math.floor(absolute / 0x100000000);
+
+        return mixWords(hash, absolute >>> 0, highWord, salt);
+      }
+
+      // 64-bit chunks of the absolute value, the lowest first. Cut from the hex text, since
+      // shifting a huge BigInt once per chunk takes quadratic time.
+      const hex = (integer < 0n ? -integer : integer).toString(16);
+      const paddedHex = hex.padStart(Math.ceil(hex.length / 16) * 16, "0");
+
+      for (let end = paddedHex.length; end > 0; end -= 16) {
+        const lowWord = parseInt(paddedHex.slice(end - 8, end), 16);
+        const highWord = parseInt(paddedHex.slice(end - 16, end - 8), 16);
+
+        hash = mixWords(hash, lowWord, highWord, salt);
+      }
+
+      return hash;
+    };
+
+    const stack = [term];
+    let hash = 0;
+
+    const pushReversed = (terms) => {
+      for (let i = terms.length - 1; i >= 0; --i) {
+        stack.push(terms[i]);
+      }
+    };
+
+    const walkFun = (fun) => {
+      if (fun.capturedModule !== null) {
+        // Erlang modules are prefixed with ":" (e.g. ":erlang"), Elixir modules are not
+        const module = fun.capturedModule.startsWith(":")
+          ? Type.atom(fun.capturedModule.slice(1))
+          : Type.alias(fun.capturedModule);
+
+        const moduleHash = Erlang["_atom_hash/1"](module);
+        const name = Type.atom(fun.capturedFunction);
+
+        hash = mixWords(hash, fun.arity, moduleHash, 1);
+        hash = mixWords(hash, Erlang["_atom_hash/1"](name), 0, 14);
+
+        return;
+      }
+
+      // TODO: remove the fallbacks with the old compiler in #2300. Its funs have no index, old uniq
+      // or ordered env, so they hash by their module and uniq.
+      const env = fun.env ?? [];
+      const index = fun.index ?? fun.uniq;
+      const oldUniq = fun.oldUniq ?? fun.uniq;
+
+      const moduleHash = Erlang["_atom_hash/1"](fun.context.module);
+
+      hash = mixWords(hash, env.length, moduleHash, 1);
+      hash = mixWords(hash, index, oldUniq, 1);
+      pushReversed(env);
+    };
+
+    const walkList = (list) => {
+      let cell = list;
+      let byteCount = 0;
+      let word = 0;
+
+      // A run of bytes is packed 4 to a word, like a string.
+      while (
+        Type.isList(cell) &&
+        !Type.isEmptyList(cell) &&
+        Type.isInteger(Type.listHead(cell)) &&
+        Type.listHead(cell) >= 0 &&
+        Type.listHead(cell) <= 255
+      ) {
+        word = (word << 8) | Type.listHead(cell);
+        byteCount += 1;
+        cell = Type.listTail(cell);
+
+        if (byteCount === 4) {
+          hash = mixWords(hash, word, 0, 4);
+          byteCount = 0;
+          word = 0;
+        }
+      }
+
+      if (byteCount > 0) {
+        hash = mixWords(hash, word, 0, 4);
+      }
+
+      if (!Type.isList(cell)) {
+        stack.push(cell);
+      } else if (Type.isEmptyList(cell)) {
+        hash = hash === 0 ? 3468870702 : mixWords(hash, 2, 0, 2);
+      } else {
+        stack.push(Type.listTail(cell), Type.listHead(cell));
+      }
+    };
+
+    // Each entry is hashed from 0 and the results are xored, so the order of the entries doesn't
+    // count.
+    const walkMap = (map) => {
+      hash = mixWords(hash, Type.mapSize(map), 0, 16);
+
+      if (Type.mapSize(map) === 0) {
+        return;
+      }
+
+      const outerHash = hash;
+      let entriesHash = 0;
+
+      const finishEntry = (entryHash) => {
+        entriesHash ^= entryHash;
+        return 0;
+      };
+
+      stack.push(() => mixWords(outerHash, entriesHash, 0, 19));
+
+      for (const [key, value] of Type.mapEntries(map)) {
+        stack.push(finishEntry, value, key);
+      }
+
+      hash = 0;
+    };
+
+    // The BEAM hashes the field names in declaration order, but the values in the order its atom
+    // table has the names, which differs from one VM to another. The client can't know that order,
+    // so it takes the values in declaration order too.
+    const walkNativeRecord = (record) => {
+      const values = Type.nativeRecordValues(record);
+
+      const definitionHash = Erlang["_make_hash2/1"](
+        Type.tuple([
+          Type.nativeRecordModule(record),
+          Type.nativeRecordName(record),
+          Type.boolean(Type.nativeRecordIsExported(record)),
+          ...Type.nativeRecordFieldNames(record),
+        ]),
+      );
+
+      hash = mixWords(hash, values.length, definitionHash, 23);
+      pushReversed(values);
+    };
+
+    while (stack.length > 0) {
+      const entry = stack.pop();
+
+      if (typeof entry === "function") {
+        hash = entry(hash);
+        continue;
+      }
+
+      switch (Type.typeOf(entry)) {
+        case "anonymous_function":
+          walkFun(entry);
+          break;
+
+        case "atom":
+          hash = mixAtom(hash, entry);
+          break;
+
+        case "bitstring":
+          hash = mixBitstring(hash, entry);
+          break;
+
+        case "float":
+          hash = mixFloat(hash, entry);
+          break;
+
+        case "integer":
+          hash = mixInteger(hash, entry);
+          break;
+
+        case "list":
+          walkList(entry);
+          break;
+
+        case "map":
+          walkMap(entry);
+          break;
+
+        case "native_record":
+          walkNativeRecord(entry);
+          break;
+
+        case "pid":
+          hash = mixWords(hash, entry.segments[0], 0, 5);
+          break;
+
+        case "port": {
+          // A port number takes up to 64 bits, so it can be a BigInt.
+          const number = BigInt(entry.segments[0]);
+          const lowWord = Number(number & 0xffffffffn);
+          const highWord = Number(number >> 32n);
+
+          hash = mixWords(hash, lowWord, highWord, 6);
+          break;
+        }
+
+        case "reference":
+          hash = mixWords(hash, entry.idWords[0], 0, 7);
+          break;
+
+        case "tuple":
+          hash = mixWords(hash, Type.tupleSize(entry), 0, 9);
+          pushReversed(Type.tupleToArray(entry));
+          break;
+      }
+    }
+
+    return hash;
+  },
+  // End _make_hash2/1
+  // Deps: [:erlang._atom_hash/1]
 
   // Runs the MD5 block transform (hash_part in OTP's erl_md5.c) over the blocks, a Uint8Array whose
   // length is a multiple of 64, and updates the state in the given context, a 96-byte Uint8Array
@@ -2282,7 +2867,6 @@ const Erlang = {
     }
 
     const SHORT_EXPONENTIAL_THRESHOLD = 9_007_199_254_740_992.0; // 2^53 - Erlang always uses exponential notation at this boundary
-    const JS_PRECISION_LIMIT = 100; // Max precision for toFixed()
     const ERLANG_BUFFER_LIMIT = 256;
     const ERLANG_DEFAULT_SCIENTIFIC = 20;
     const FIXED_PRECISION_FOR_NEGATIVE = 6;
@@ -2391,17 +2975,75 @@ const Erlang = {
           expResult.length < decimalResult.length ? expResult : decimalResult;
       }
     } else if (decimals !== null) {
-      // JavaScript's toFixed() has a limit of 100, but Erlang allows up to 253.
-      // For values > 100, we use toFixed(100) and manually pad with zeros.
-      if (decimals > JS_PRECISION_LIMIT) {
-        result = floatValue.toFixed(JS_PRECISION_LIMIT);
-        const additionalZeros = decimals - JS_PRECISION_LIMIT;
-        result = result + "0".repeat(additionalZeros);
+      // JavaScript's toFixed() can't be used here: it rounds the exact value, switches to
+      // exponential notation from 1e21 and has a limit of 100 decimals. The BEAM has two paths:
+      // its own conversion, which rounds the fraction scaled in float arithmetic, for values
+      // up to 2^53 with at most 18 decimals, and C printf for everything else.
+      const absVal = Math.abs(floatValue);
+      const isPrintfPath = absVal > 2 ** 53 || decimals > 18;
+      const scale = 10n ** BigInt(decimals);
+
+      // All digits of the result, the last `decimals` of them after the decimal point
+      let digits;
+
+      if (isPrintfPath) {
+        // printf rounds the exact value, ties to even, so the value is taken apart into
+        // an integer significand and a power of 2
+        const view = new DataView(new ArrayBuffer(8));
+        view.setFloat64(0, absVal);
+        const bits = view.getBigUint64(0);
+
+        const exponentBits = Number(bits >> 52n);
+        const fractionBits = bits & 0xfffffffffffffn;
+
+        // Subnormals have no implicit leading bit
+        const significand =
+          exponentBits === 0 ? fractionBits : fractionBits | (1n << 52n);
+
+        const binaryExponent = Math.max(exponentBits, 1) - 1075;
+        const scaled = significand * scale;
+
+        if (binaryExponent >= 0) {
+          digits = scaled << BigInt(binaryExponent);
+        } else {
+          const shift = BigInt(-binaryExponent);
+          const half = 1n << (shift - 1n);
+
+          digits = scaled >> shift;
+          const remainder = scaled - (digits << shift);
+
+          if (remainder > half || (remainder === half && digits % 2n === 1n)) {
+            digits += 1n;
+          }
+        }
       } else {
-        result = floatValue.toFixed(decimals);
+        const whole = Math.floor(absVal);
+
+        // The BEAM rounds half away from zero, same as Math.round() for non-negative values
+        const fraction = Math.round((absVal - whole) * Number(scale));
+
+        // A fraction rounded up to the scale carries into the whole part
+        digits = BigInt(whole) * scale + BigInt(fraction);
       }
 
-      if (isCompact && decimals > 0) {
+      result = digits.toString().padStart(decimals + 1, "0");
+
+      if (decimals > 0) {
+        result = `${result.slice(0, -decimals)}.${result.slice(-decimals)}`;
+      }
+
+      if (floatValue < 0 || isNegativeZero) {
+        result = "-" + result;
+      }
+
+      // The BEAM checks the buffer limit before it compacts the result
+      if (result.length >= ERLANG_BUFFER_LIMIT) {
+        raiseBadarg();
+      }
+
+      // With 0 decimals the BEAM's own conversion skips compacting, but the printf path
+      // strips the trailing zeros of the whole part (e.g. 1.0e22 gives "1")
+      if (isCompact && (decimals > 0 || isPrintfPath)) {
         result = result.replace(/0+$/, "").replace(/\.$/, ".0");
       }
     } else {
@@ -2470,7 +3112,7 @@ const Erlang = {
     }
 
     // Preserve negative zero sign if needed
-    // JavaScript's toString/toFixed/toExponential lose the sign of -0, so we restore it
+    // JavaScript's toString/toExponential lose the sign of -0, so we restore it
     if (isNegativeZero && !result.startsWith("-")) {
       result = "-" + result;
     }
@@ -2953,6 +3595,13 @@ const Erlang = {
 
   // Start is_function/2
   "is_function/2": (term, arity) => {
+    if (!Type.isInteger(arity) || Type.integerToBigInt(arity) < 0n) {
+      Interpreter.raiseBifError("badarg", "erlang", "is_function", [
+        term,
+        arity,
+      ]);
+    }
+
     return Type.boolean(
       Type.isAnonymousFunction(term) &&
         term.arity === Type.integerToNumber(arity),
@@ -4015,6 +4664,37 @@ const Erlang = {
   },
   // End or/2
   // Deps: []
+
+  // Start phash/2
+  "phash/2": (term, range) => {
+    // The range goes up to 2^32
+    if (!Type.isInteger(range) || range < 1 || range > 0x100000000) {
+      Interpreter.raiseBifError("badarg", "erlang", "phash", [term, range]);
+    }
+
+    return Type.integer(1 + (Erlang["_make_hash/1"](term) % range));
+  },
+  // End phash/2
+  // Deps: [:erlang._make_hash/1]
+
+  // Start phash2/1
+  "phash2/1": (term) => {
+    return Type.integer(Erlang["_make_hash2/1"](term) & 0x7ffffff);
+  },
+  // End phash2/1
+  // Deps: [:erlang._make_hash2/1]
+
+  // Start phash2/2
+  "phash2/2": (term, range) => {
+    // The range goes up to 2^32
+    if (!Type.isInteger(range) || range < 1 || range > 0x100000000) {
+      Interpreter.raiseBifError("badarg", "erlang", "phash2", [term, range]);
+    }
+
+    return Type.integer(Erlang["_make_hash2/1"](term) % range);
+  },
+  // End phash2/2
+  // Deps: [:erlang._make_hash2/1]
 
   // Start pid_to_list/1
   "pid_to_list/1": (pid) => {

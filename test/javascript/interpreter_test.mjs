@@ -5086,6 +5086,146 @@ describe("Interpreter", () => {
         assertBoxedStrictEqual(result, expected);
       });
 
+      it("skips an element that doesn't match its pattern when the unique flag is set", () => {
+        // for <<1::8, y::8 <- <<1, 5, 2, 6, 1, 7, 1, 5>>>>, uniq: true, do: y
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.integer(1), {
+              type: "integer",
+              size: Type.integer(8),
+            }),
+            Type.bitstringSegment(Type.variablePattern("y"), {
+              type: "integer",
+              size: Type.integer(8),
+            }),
+          ]),
+          body: (_context) => Bitstring.fromBytes([1, 5, 2, 6, 1, 7, 1, 5]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          true,
+          (context) => context.vars.y,
+          context,
+        );
+
+        const expected = Type.list([Type.integer(5), Type.integer(7)]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("skips an element whose pinned size doesn't fit when the unique flag is set", () => {
+        // s = 1
+        // for <<x::binary-size(^s), 0 <- <<?a, 0, ?b, 1, ?c, 0, ?a, 0>>>>, uniq: true, do: x
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.variablePattern("x"), {
+              type: "binary",
+              size: Type.integer(1),
+            }),
+            Type.bitstringSegment(Type.integer(0), {type: "integer"}),
+          ]),
+          body: (_context) => Bitstring.fromBytes([97, 0, 98, 1, 99, 0, 97, 0]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          true,
+          (context) => context.vars.x,
+          context,
+        );
+
+        const expected = Type.list([Type.bitstring("a"), Type.bitstring("c")]);
+
+        assertBoxedStrictEqual(result, expected);
+      });
+
+      it("skips an element that doesn't match its pattern when collecting into a map", () => {
+        // for <<1::8, y::8 <- <<1, 5, 2, 6, 1, 7>>>>, into: %{}, do: {y, true}
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.integer(1), {
+              type: "integer",
+              size: Type.integer(8),
+            }),
+            Type.bitstringSegment(Type.variablePattern("y"), {
+              type: "integer",
+              size: Type.integer(8),
+            }),
+          ]),
+          body: (_context) => Bitstring.fromBytes([1, 5, 2, 6, 1, 7]),
+        };
+
+        globalThis.Elixir_Enum["into/2"] = (enumerable, _collectable) =>
+          Type.map(
+            Type.listToArray(enumerable).map((tuple) =>
+              Type.tupleToArray(tuple),
+            ),
+          );
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.map(),
+          false,
+          (context) => Type.tuple([context.vars.y, Type.boolean(true)]),
+          context,
+        );
+
+        const expected = Type.map([
+          [Type.integer(5), Type.boolean(true)],
+          [Type.integer(7), Type.boolean(true)],
+        ]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("skips an element whose pinned size doesn't fit when collecting into a map", () => {
+        // s = 1
+        // for <<x::binary-size(^s), 0 <- <<?a, 0, ?b, 1, ?c, 0>>>>, into: %{}, do: {x, true}
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.variablePattern("x"), {
+              type: "binary",
+              size: Type.integer(1),
+            }),
+            Type.bitstringSegment(Type.integer(0), {type: "integer"}),
+          ]),
+          body: (_context) => Bitstring.fromBytes([97, 0, 98, 1, 99, 0]),
+        };
+
+        globalThis.Elixir_Enum["into/2"] = (enumerable, _collectable) =>
+          Type.map(
+            Type.listToArray(enumerable).map((tuple) =>
+              Type.tupleToArray(tuple),
+            ),
+          );
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.map(),
+          false,
+          (context) => Type.tuple([context.vars.x, Type.boolean(true)]),
+          context,
+        );
+
+        const expected = Type.map([
+          [Type.bitstring("a"), Type.boolean(true)],
+          [Type.bitstring("c"), Type.boolean(true)],
+        ]);
+
+        assertBoxedStrictEqual(result, expected);
+      });
+
       it("stops at an element whose pinned float size is negative", () => {
         // s = -1
         // for <<x::float-size(^s) <- <<1, 2, 3, 4>>>>, do: x
@@ -8866,6 +9006,12 @@ describe("Interpreter", () => {
         it("ASCII", () => {
           const result = Interpreter.inspect(Type.bitstring("abc"));
           assert.equal(result, '"abc"');
+        });
+
+        // Client-only, Elixir can't build a string holding a lone surrogate
+        it("lone surrogate", () => {
+          const result = Interpreter.inspect(Type.bitstring("\uD83D"));
+          assert.equal(result, '"\uFFFD"');
         });
 
         it("Unicode", () => {

@@ -7,6 +7,7 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
   alias HologramFeatureTests.JavaScriptInterop.DispatchActionPage
   alias HologramFeatureTests.JavaScriptInterop.DispatchEventPage
   alias HologramFeatureTests.JavaScriptInterop.DOMPatchingPage
+  alias HologramFeatureTests.JavaScriptInterop.LoneSurrogatesPage
   alias HologramFeatureTests.JavaScriptInterop.NpmImportPage
   alias HologramFeatureTests.JavaScriptInterop.PendingActionsPage
   alias HologramFeatureTests.JavaScriptInterop.PendingActionsSourcePage
@@ -502,6 +503,24 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> visit(NpmImportPage)
       |> click(button("Call npm method"))
       |> assert_text(css("#call_result"), "{123, true}")
+    end
+  end
+
+  describe "lone surrogates" do
+    feature "two halves of a pair don't join when concatenated", %{session: session} do
+      session
+      |> visit(LoneSurrogatesPage)
+      |> click(button("Get byte sizes"))
+      |> assert_text(css("#result"), "{3, 3, 6}")
+      |> click(button("Compare joined"))
+      |> assert_text(css("#result"), "{:compare_joined, true}")
+    end
+
+    feature "a half is read as U+FFFD", %{session: session} do
+      session
+      |> visit(LoneSurrogatesPage)
+      |> click(button("Convert to list"))
+      |> assert_text(css("#result"), "{:convert_to_list, [65533]}")
     end
   end
 

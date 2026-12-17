@@ -85,7 +85,7 @@ defmodule Hologram.MixProject do
       {:phoenix, "~> 1.7"},
       {:phoenix_pubsub, "~> 2.0"},
       {:plug_crypto, "~> 2.0"},
-      {:postgrex, "~> 0.22"},
+      {:postgrex, "~> 0.23 and >= 0.23.1"},
       {:recode, "~> 0.7", only: :dev, runtime: false},
       {:sobelow, "~> 0.12", only: [:dev, :test], runtime: false},
       {:telemetry, "~> 1.0"},

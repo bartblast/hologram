@@ -2,6 +2,9 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Test.Differential
 
+  require Hologram.NativeRecord
+
+  alias Hologram.NativeRecord
   alias Hologram.Test.MadeFun
 
   @moduletag :tmp_dir
@@ -49,12 +52,10 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       args: sets_args(),
       skipped: [
         # every call that doesn't raise reaches a function the client lacks: lists:filtermap/2 for a
-        # version 2 set, proplists:get_value/3 for a version 1 set, and erlang:phash/2 too when that
-        # one isn't empty
+        # version 2 set, proplists:get_value/3 for a version 1 set
         filtermap: 2,
         # every call that doesn't raise reaches a function the client lacks:
-        # erts_internal:mc_iterator/1 for a version 2 set, proplists:get_value/3 for a version 1 set,
-        # and erlang:phash/2 too when that one isn't empty
+        # erts_internal:mc_iterator/1 for a version 2 set, proplists:get_value/3 for a version 1 set
         map: 2
       ]
     )
@@ -169,6 +170,75 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     [filter: 2, filtermap: 2, map: 2]
     |> args_of(for(fun <- made_funs(1), set <- sets, do: [fun, set]))
     |> Map.put({:fold, 3}, for(fun <- made_funs(2), set <- sets, do: [fun, :acc, set]))
+    |> Map.merge(args_of([add_element: 2, del_element: 2, is_element: 2], element_set_args()))
+  end
+
+  # A version 1 set keeps an element in the bucket its erlang:phash/2 picks, so a wrong hash on the
+  # client changes the set or misses the element. The 100 integers give the sets enough buckets that
+  # two hashes rarely pick the same one. Deleting an element a set holds reaches lists:delete/2, which
+  # the client lacks, so those calls are skipped until it's ported.
+  defp element_set_args do
+    elements = set_elements()
+    integers = Enum.to_list(1..100)
+
+    sets = for list <- [[], integers, integers ++ elements], do: :sets.from_list(list, version: 1)
+
+    # Adding to the first one splits a bucket, and deleting from the second one merges two.
+    full_set =
+      1..80
+      |> Enum.to_list()
+      |> :sets.from_list(version: 1)
+
+    split_set = :sets.add_element(81, full_set)
+    sparse_set = Enum.reduce(52..81, split_set, &:sets.del_element/2)
+
+    for(element <- elements, set <- sets, do: [element, set]) ++
+      for(element <- [1, :new], set <- [full_set, sparse_set], do: [element, set])
+  end
+
+  # Elements of every type the harness can encode.
+  defp set_elements do
+    [
+      :a,
+      :é,
+      :日本,
+      0,
+      -5,
+      2 ** 27,
+      2 ** 64,
+      -(2 ** 100),
+      1.5,
+      -0.0,
+      "",
+      "abc",
+      <<255, 0, 1>>,
+      <<5::3>>,
+      [],
+      [1, 2],
+      [1, :a, "x"],
+      [1 | 2],
+      [:a | :b],
+      {},
+      {1, {:a, 2.5}},
+      %{},
+      %{1 => :a, b: [2]},
+      Map.new(1..40, &{&1, &1}),
+      &Enum.map/2,
+      &:lists.map/2
+    ] ++ made_funs(1) ++ native_records()
+  end
+
+  # With at most one field, since the hash of more depends on the order the VM first saw their names.
+  if NativeRecord.supported?() do
+    defp native_records do
+      [
+        NativeRecord.from_parts(:nr, :empty, true, []),
+        NativeRecord.from_parts(:nr, :point, true, x: 1),
+        NativeRecord.from_parts(:nr, :point, false, x: 1)
+      ]
+    end
+  else
+    defp native_records, do: []
   end
 
   # The functions taking a key or two maps call their fun only for a key that is found or shared too.

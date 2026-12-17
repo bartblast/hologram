@@ -462,6 +462,14 @@ const Erlang_Erl_Erts_Errors = {
         ];
       }
 
+      case "is_function": {
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        return ["", mustBeNonNegInt(args[1])];
+      }
+
       case "is_map_key":
         return ["", "not_map"];
 
@@ -566,6 +574,20 @@ const Erlang_Erl_Erts_Errors = {
       case "system_time":
       case "time_offset":
         return ["bad_time_unit"];
+
+      case "phash":
+      case "phash2": {
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        if (!Type.isInteger(args[1])) {
+          return ["", "not_integer"];
+        }
+
+        // A range over 2^32 gets no message on the BEAM either.
+        return args[1] < 1 ? ["", "range"] : [];
+      }
 
       case "pid_to_list":
         return ["not_pid"];
