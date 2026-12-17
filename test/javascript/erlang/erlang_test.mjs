@@ -8480,6 +8480,13 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("negative zero", () => {
+      const result = float_to_binary(Type.float(-0.0));
+      const expected = Type.bitstring("-0.00000000000000000000e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     it("rounds a tie down to an even digit", () => {
       const result = float_to_binary(Type.float(30362806462743.55));
       const expected = Type.bitstring("3.03628064627435507812e+13");
@@ -9613,6 +9620,13 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("number above 1 without an exact binary representation", () => {
+      const result = float_to_list(Type.float(3.14));
+      const expected = Type.charlist("3.14000000000000012434e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     it("large number", () => {
       const result = float_to_list(Type.float(1.0e22));
       const expected = Type.charlist("1.00000000000000000000e+22");
@@ -9623,6 +9637,13 @@ describe("Erlang", () => {
     it("zero", () => {
       const result = float_to_list(Type.float(0.0));
       const expected = Type.charlist("0.00000000000000000000e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("negative zero", () => {
+      const result = float_to_list(Type.float(-0.0));
+      const expected = Type.charlist("-0.00000000000000000000e+00");
 
       assert.deepStrictEqual(result, expected);
     });

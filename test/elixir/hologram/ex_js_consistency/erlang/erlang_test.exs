@@ -5311,6 +5311,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.float_to_binary(0.1) == "1.00000000000000005551e-01"
     end
 
+    test "negative zero" do
+      assert :erlang.float_to_binary(-0.0) == "-0.00000000000000000000e+00"
+    end
+
     test "rounds a tie down to an even digit" do
       assert :erlang.float_to_binary(30_362_806_462_743.55) == "3.03628064627435507812e+13"
     end
@@ -5919,12 +5923,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.float_to_list(0.1) == ~c"1.00000000000000005551e-01"
     end
 
+    test "number above 1 without an exact binary representation" do
+      assert :erlang.float_to_list(3.14) == ~c"3.14000000000000012434e+00"
+    end
+
     test "large number" do
       assert :erlang.float_to_list(1.0e22) == ~c"1.00000000000000000000e+22"
     end
 
     test "zero" do
       assert :erlang.float_to_list(0.0) == ~c"0.00000000000000000000e+00"
+    end
+
+    test "negative zero" do
+      assert :erlang.float_to_list(-0.0) == ~c"-0.00000000000000000000e+00"
     end
 
     test "negative number" do
