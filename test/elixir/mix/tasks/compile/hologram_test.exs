@@ -1803,11 +1803,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
        end
        """},
       {IncrementalBuild.Shared, shared_source("shared")},
-      # It calls a module the steps write only later.
+      # It calls and captures a module the steps write only later.
       {IncrementalBuild.Page1,
        page_source(
          "Page1",
-         "{IncrementalBuild.DroppedHelper.text()}{IncrementalBuild.SplitHelper.text_1()}{IncrementalBuild.LateHelper.text()}<IncrementalBuild.Shared />"
+         "{IncrementalBuild.DroppedHelper.text()}{IncrementalBuild.SplitHelper.text_1()}{IncrementalBuild.LateHelper.text()}{Enum.map_join([1], &IncrementalBuild.LateHelper.suffix/1)}<IncrementalBuild.Shared />"
        )},
       {IncrementalBuild.Page2,
        page_source(
@@ -1832,7 +1832,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
           IncrementalBuild.Page1,
           page_source(
             "Page1",
-            "{IncrementalBuild.LateHelper.text()}<IncrementalBuild.Shared />"
+            "{IncrementalBuild.LateHelper.text()}{Enum.map_join([1], &IncrementalBuild.LateHelper.suffix/1)}<IncrementalBuild.Shared />"
           )
         )
       end,
@@ -1879,6 +1879,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
         edit_incremental_source(IncrementalBuild.LateHelper, """
         defmodule Hologram.Test.IncrementalBuild.LateHelper do
           def text, do: Hologram.Test.IncrementalBuild.LateCallee.text()
+
+          def suffix(_value), do: "!"
         end
         """)
       end
