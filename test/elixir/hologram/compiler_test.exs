@@ -95,6 +95,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Entity.Module51, as: Entity51
   alias Hologram.Test.Fixtures.Entity.Module52, as: Entity52
   alias Hologram.Test.Fixtures.Entity.Module53, as: Entity53
+  alias Hologram.Test.Fixtures.Entity.Module59, as: Entity59
   alias Hologram.Test.Fixtures.Entity.Module62, as: Entity62
   alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
   alias Hologram.Test.Fixtures.Job.Module5, as: JobModule5
@@ -596,9 +597,19 @@ defmodule Hologram.CompilerTest do
     Agent.get(call_graph.pid, & &1.reach.reached_vertices)
   end
 
-  # Like write_erlang_module/3, for the source of an Elixir module.
+  # Like write_erlang_module/3, for the source of an Elixir module. Code compiled inside the test run
+  # carries no debug info unless asked for, and the defaults of server-only attributes can't be hidden
+  # in a module without it.
   defp write_elixir_module(source, module, dir) do
-    [{^module, binary}] = Code.compile_string(source)
+    debug_info? = Code.get_compiler_option(:debug_info)
+    Code.put_compiler_option(:debug_info, true)
+
+    [{^module, binary}] =
+      try do
+        Code.compile_string(source)
+      after
+        Code.put_compiler_option(:debug_info, debug_info?)
+      end
 
     # Compiling loads the module too, and only one older version of a module can stay loaded.
     :code.delete(module)
@@ -4991,6 +5002,51 @@ defmodule Hologram.CompilerTest do
 
       assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1,/
       assert js =~ ~s/Interpreter.defineErlangFunction("queue", "peek", 1,/
+    end
+
+    # Writes a module that builds a struct of an entity type with a server-only default, and returns
+    # its MFAs.
+    defp write_unprefixed_entity_module(dir) do
+      module = :compiler_test_unprefixed_entity
+
+      write_elixir_module(
+        """
+        defmodule :compiler_test_unprefixed_entity do
+          def build(label), do: %#{inspect(Entity59)}{label: label}
+        end
+        """,
+        module,
+        dir
+      )
+
+      {module, [{module, :build, 1}]}
+    end
+
+    # Asserts that the script holds the module's code with the placeholder in place of the default.
+    defp assert_entity_default_hidden(js, module) do
+      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "build", 1,/
+      assert js =~ ~s/"Elixir.Hologram.Entity.ServerOnly"/
+      refute js =~ "token-default"
+    end
+
+    @tag :tmp_dir
+    test "holds no server-only default in a page script", %{ir_plt: ir_plt, tmp_dir: tmp_dir} do
+      {module, mfas} = write_unprefixed_entity_module(tmp_dir)
+      opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir]
+
+      mfas
+      |> build_page_js(ir_plt, PLT.start(), @async_sets, opts)
+      |> assert_entity_default_hidden(module)
+    end
+
+    @tag :tmp_dir
+    test "holds no server-only default in the runtime script", %{ir_plt: ir_plt, tmp_dir: tmp_dir} do
+      {module, mfas} = write_unprefixed_entity_module(tmp_dir)
+      opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir, subsystems: []]
+
+      mfas
+      |> build_runtime_js(ir_plt, PLT.start(), @async_sets, [], opts)
+      |> assert_entity_default_hidden(module)
     end
   end
 
@@ -10073,6 +10129,34 @@ defmodule Hologram.CompilerTest do
         |> literal_fields_ir()
 
       assert fields[:a] === %IR.FloatType{value: -0.0}
+    end
+
+    test "drops the server-only defaults from a literal of an entity type with an Erlang name" do
+      module = :compiler_test_erlang_named_entity
+      caller = __MODULE__.ErlangNamedEntityCaller
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :label, :string, default: "label-default"
+        attribute :token, :string, default: "token-default", server_only: true
+      end
+
+      defmodule #{inspect(caller)} do
+        def entity, do: %#{inspect(module)}{}
+      end
+      """
+
+      fields =
+        caller
+        |> IR.for_module(compile_modules(code)[caller])
+        |> hide_server_only_defaults()
+        |> body_ir(:entity)
+        |> literal_fields_ir()
+
+      assert fields[:label] == IR.for_term!("label-default")
+      refute Keyword.has_key?(fields, :token)
     end
 
     test "keeps the patterns that spell some of the fields" do

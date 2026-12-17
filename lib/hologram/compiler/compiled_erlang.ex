@@ -13,12 +13,16 @@ defmodule Hologram.Compiler.CompiledErlang do
     4. the bytecode compiler can't compile it yet.
 
   A function that is neither compiled nor hand-ported raises on the client when it's called.
+
+  The functions are compiled from the module's BEAM with the defaults of server-only attributes
+  hidden (see `beam_file/1`).
   """
 
   alias Hologram.Commons.TaskUtils
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.NativeRecord
 
   @compiler_modules [
@@ -65,6 +69,21 @@ defmodule Hologram.Compiler.CompiledErlang do
         }
 
   @doc """
+  Returns the BEAM file the functions of the module with the given BEAM binary are compiled from:
+  the binary with the defaults of server-only attributes hidden (see
+  `Hologram.Compiler.Bytecode.ServerOnlyDefaults.hide/1`), read. Both `info/2` and the JS of the
+  module are built from it, so they see the same code.
+
+  Raises `Hologram.CompileError` when the defaults can't be hidden.
+  """
+  @spec beam_file(binary) :: BeamFile.t()
+  def beam_file(binary) do
+    binary
+    |> ServerOnlyDefaults.hide()
+    |> BeamFile.read()
+  end
+
+  @doc """
   Returns the absolute path of the given module's BEAM file, or nil when there is none.
 
   The file is found for a preloaded module (like `:erlang`) and a cover-compiled one too, which
@@ -98,8 +117,14 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   @doc """
   Returns the digest of everything the given module's info is built from: the path and content of
-  its BEAM file, its hand-ported functions, the compiler's own code and the Erlang/OTP version.
-  Returns `:missing` when the module has no BEAM file.
+  its BEAM file, the server-only attributes of the entity types it names, with their defaults (see
+  `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_hidden/1`), its hand-ported functions, the
+  compiler's own code and the Erlang/OTP version. Returns `:missing` when the module has no BEAM
+  file.
+
+  The entity types count because the module's BEAM file doesn't change when one of their defaults
+  does, or when an attribute becomes server-only or stops being so, but the code compiled from it
+  does.
   """
   @spec digest(module, Path.t()) :: binary | :missing
   def digest(module, erlang_js_dir) do
@@ -169,7 +194,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     case read_beam(module) do
       {beam_path, binary} ->
         hand_ported = hand_ported_functions(module, erlang_js_dir)
-        beam_file = BeamFile.read(binary)
+        beam_file = beam_file(binary)
 
         compiled =
           beam_file
@@ -209,14 +234,17 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   # The path counts because the info holds it: an OTP upgrade can move a BEAM file without changing
   # it. The OTP version counts because OTP reads the BEAM file and says which functions are in C.
-  # MD5 only tells changed inputs apart here, it isn't used for security.
+  # MD5 only tells changed inputs apart here, it isn't used for security. The hidden values are
+  # listed from the original binary: a hidden one lists none.
   # sobelow_skip ["Crypto.WeakHash"]
   defp build_digest(beam_path, binary, hand_ported) do
+    hidden = ServerOnlyDefaults.list_hidden(binary)
     compiler_digests = Enum.map(@compiler_modules, & &1.module_info(:md5))
 
     otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
-    {beam_path, :erlang.md5(binary), Enum.sort(hand_ported), compiler_digests, otp_version}
+    {beam_path, :erlang.md5(binary), hidden, Enum.sort(hand_ported), compiler_digests,
+     otp_version}
     |> :erlang.term_to_binary(minor_version: 2)
     |> :erlang.md5()
   end

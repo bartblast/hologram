@@ -11,7 +11,6 @@ defmodule Hologram.Compiler do
   alias Hologram.Commons.TaskUtils
   alias Hologram.Commons.Types, as: T
   alias Hologram.Compiler.Bytecode
-  alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Context
@@ -4970,8 +4969,9 @@ defmodule Hologram.Compiler do
   # See hidden_values/2. The grant type is left out for the reason hide_server_only_defaults/2 gives.
   defp list_hidden_values(RoleGrant), do: %{}
 
+  # An entity type with an Erlang name is one too, which Reflection.entity?/1 isn't true for.
   defp list_hidden_values(module) do
-    if Reflection.entity?(module) do
+    if Reflection.has_function?(module, :__is_hologram_entity__, 0) do
       sentinels = server_only_sentinels(module)
 
       for {name, _type, opts} <- module.__attributes__(),
@@ -6967,7 +6967,7 @@ defmodule Hologram.Compiler do
       |> fetch_or_put({:beam_file, module}, fn ->
         source.beam_path
         |> File.read!()
-        |> BeamFile.read()
+        |> CompiledErlang.beam_file()
       end)
       |> Bytecode.compile(Bytecode.families(),
         functions: MapSet.new(functions),
