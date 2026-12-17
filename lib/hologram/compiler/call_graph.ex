@@ -263,6 +263,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :list_to_integer, 1}, {:erlang, :list_to_integer, 2}},
     {{:erlang, :localtime, 0}, {:erlang, :universaltime, 0}},
     {{:erlang, :localtime, 0}, {:erlang, :universaltime_to_localtime, 1}},
+    {{:erlang, :localtime_to_universaltime, 1}, {:erlang, :_parse_datetime, 2}},
+    {{:erlang, :localtime_to_universaltime, 1}, {:erlang, :localtime_to_universaltime, 2}},
     {{:erlang, :localtime_to_universaltime, 2}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :map_get, 2}, {:maps, :get, 2}},
     {{:erlang, :monotonic_time, 1}, {:erlang, :_is_valid_time_unit, 1}},

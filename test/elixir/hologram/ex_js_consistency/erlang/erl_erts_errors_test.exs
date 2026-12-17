@@ -490,6 +490,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a list"}
     end
 
+    test "erlang localtime_to_universaltime/1: not a valid local time" do
+      stacktrace = [{:erlang, :localtime_to_universaltime, [:bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid local time"
+             }
+    end
+
     test "erlang localtime_to_universaltime/2: not a valid local time" do
       stacktrace = [{:erlang, :localtime_to_universaltime, [:bad, true], @error_info}]
 

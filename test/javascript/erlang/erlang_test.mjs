@@ -13500,6 +13500,197 @@ describe("Erlang", () => {
     });
   });
 
+  describe("localtime_to_universaltime/1", () => {
+    const localtime_to_universaltime = Erlang["localtime_to_universaltime/1"];
+
+    const datetime = (year, month, day, hour, minute, second) =>
+      Type.tuple([
+        Type.tuple([
+          Type.integer(year),
+          Type.integer(month),
+          Type.integer(day),
+        ]),
+        Type.tuple([
+          Type.integer(hour),
+          Type.integer(minute),
+          Type.integer(second),
+        ]),
+      ]);
+
+    it("raises ArgumentError if the year is below 1902", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(datetime(1901, 12, 31, 23, 59, 59)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the year is above 2147483646", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(datetime(2147483647, 1, 1, 0, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the month is out of range", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(datetime(2023, 13, 1, 0, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the day doesn't exist", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(datetime(2023, 2, 29, 0, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the hour is 24", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(datetime(2023, 1, 1, 24, 0, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the minute is 60", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(datetime(2023, 1, 1, 0, 60, 0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the second is 60", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(datetime(2023, 1, 1, 0, 0, 60)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is not a tuple", () => {
+      assertBoxedError(
+        () => localtime_to_universaltime(atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the argument has the wrong shape", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            Type.tuple([Type.tuple([Type.integer(2023), integer1, integer1])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the date has the wrong shape", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            Type.tuple([
+              Type.tuple([Type.integer(2023), integer1]),
+              Type.tuple([integer0, integer0, integer0]),
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if the time has the wrong shape", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            Type.tuple([
+              Type.tuple([Type.integer(2023), integer1, integer1]),
+              Type.tuple([integer0, integer0]),
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("raises ArgumentError if an element is not an integer", () => {
+      assertBoxedError(
+        () =>
+          localtime_to_universaltime(
+            Type.tuple([
+              Type.tuple([Type.integer(2023), integer1, integer1]),
+              Type.tuple([integer0, integer0, float1]),
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid local time"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        Erlang["localtime_to_universaltime/1"](atomA);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("localtime_to_universaltime", Type.list([atomA])),
+      ]);
+    });
+
+    describe("client-only behaviour", () => {
+      const withTimeZone = (timeZone, fun) => {
+        const originalTimeZone = process.env.TZ;
+
+        try {
+          process.env.TZ = timeZone;
+
+          return fun();
+        } finally {
+          if (originalTimeZone === undefined) {
+            delete process.env.TZ;
+          } else {
+            process.env.TZ = originalTimeZone;
+          }
+        }
+      };
+
+      it("Europe/Warsaw: in summer", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(datetime(2026, 7, 15, 12, 0, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 7, 15, 10, 0, 0));
+      });
+
+      it("Europe/Warsaw: in winter", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(datetime(2026, 1, 15, 12, 0, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 1, 15, 11, 0, 0));
+      });
+
+      it("Europe/Warsaw: skipped time", () => {
+        const result = withTimeZone("Europe/Warsaw", () =>
+          localtime_to_universaltime(datetime(2026, 3, 29, 2, 30, 0)),
+        );
+
+        assertBoxedStrictEqual(result, datetime(2026, 3, 29, 1, 30, 0));
+      });
+    });
+  });
+
   describe("localtime_to_universaltime/2", () => {
     const localtime_to_universaltime = Erlang["localtime_to_universaltime/2"];
 

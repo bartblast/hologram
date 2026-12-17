@@ -531,6 +531,10 @@ const Erlang_Erl_Erts_Errors = {
         return ["not_list"];
 
       case "localtime_to_universaltime": {
+        if (args?.length === 1) {
+          return [mustBeLocaltime(args[0])];
+        }
+
         if (args?.length !== 2) {
           return [];
         }

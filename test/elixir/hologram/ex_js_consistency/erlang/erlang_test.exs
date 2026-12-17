@@ -7867,6 +7867,108 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "localtime_to_universaltime/1" do
+    # No time zone changes its offset near noon on these dates
+    test "reverses universaltime_to_localtime/1 in January" do
+      datetime = {{2026, 1, 15}, {12, 0, 0}}
+      localtime = :erlang.universaltime_to_localtime(datetime)
+
+      assert :erlang.localtime_to_universaltime(localtime) == datetime
+    end
+
+    test "reverses universaltime_to_localtime/1 in July" do
+      datetime = {{2026, 7, 15}, {12, 0, 0}}
+      localtime = :erlang.universaltime_to_localtime(datetime)
+
+      assert :erlang.localtime_to_universaltime(localtime) == datetime
+    end
+
+    test "raises ArgumentError if the year is below 1902" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{1901, 12, 31}, {23, 59, 59}}]}
+    end
+
+    test "raises ArgumentError if the year is above 2147483646" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2_147_483_647, 1, 1}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the month is out of range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 13, 1}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the day doesn't exist" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 2, 29}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the hour is 24" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}, {24, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the minute is 60" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}, {0, 60, 0}}]}
+    end
+
+    test "raises ArgumentError if the second is 60" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}, {0, 0, 60}}]}
+    end
+
+    test "raises ArgumentError if the argument is not a tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [:a]}
+    end
+
+    test "raises ArgumentError if the argument has the wrong shape" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}}]}
+    end
+
+    test "raises ArgumentError if the date has the wrong shape" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1}, {0, 0, 0}}]}
+    end
+
+    test "raises ArgumentError if the time has the wrong shape" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}, {0, 0}}]}
+    end
+
+    test "raises ArgumentError if an element is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid local time"),
+                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}, {0, 0, 1.0}}]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.localtime_to_universaltime(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :localtime_to_universaltime, [:a], @erts_info}
+    end
+  end
+
   describe "localtime_to_universaltime/2" do
     test "raises ArgumentError if the year is below 1902" do
       assert_error ArgumentError,

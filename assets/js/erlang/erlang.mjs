@@ -3318,6 +3318,28 @@ const Erlang = {
   // End localtime/0
   // Deps: [:erlang.universaltime/0, :erlang.universaltime_to_localtime/1]
 
+  // Start localtime_to_universaltime/1
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "localtime_to_universaltime/1": (datetime) => {
+    // Checked here so that the error carries the args of this function, not
+    // those of localtime_to_universaltime/2.
+    if (Erlang["_parse_datetime/2"](datetime, 1902) === null) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "localtime_to_universaltime",
+        [datetime],
+      );
+    }
+
+    return Erlang["localtime_to_universaltime/2"](
+      datetime,
+      Type.atom("undefined"),
+    );
+  },
+  // End localtime_to_universaltime/1
+  // Deps: [:erlang._parse_datetime/2, :erlang.localtime_to_universaltime/2]
+
   // Ports ERTS's local_to_univ, which calls the C function mktime. The search
   // for the DST state follows mktime from glibc 2.39+, since servers usually run
   // Linux.

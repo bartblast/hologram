@@ -50,6 +50,7 @@ Supported units: `second`, `millisecond`, `microsecond`, `nanosecond`, `native`
 | `:erlang.localtime/0` | `universaltime_to_localtime(universaltime())` |
 | `:erlang.date/0` | The date element of `localtime()` |
 | `:erlang.time/0` | The time element of `localtime()` |
+| `:erlang.localtime_to_universaltime/1` | `localtime_to_universaltime(localtime, :undefined)`, validates the datetime with `:erlang._parse_datetime/2` first, so that the error carries its own args |
 
 ### Layer 4: Unit variants
 
@@ -96,6 +97,10 @@ Layer 3 (Derived):
     :erlang.localtime/0  ────►  :erlang.date/0
     :erlang.localtime/0  ────►  :erlang.time/0
 
+    :erlang._parse_datetime/2
+            +                              ──►  :erlang.localtime_to_universaltime/1
+    :erlang.localtime_to_universaltime/2
+
 Layer 4 (Unit variants):
     :foo/0 + :erlang.convert_time_unit/3  ──►  :foo/1
     :os.system_time/1  ───────────────────►  :erlang.system_time/1
@@ -120,6 +125,7 @@ If you're implementing multiple functions, this order respects dependencies:
 13. `:erlang.date/0`
 14. `:erlang.time/0`
 15. `:erlang.localtime_to_universaltime/2`
+16. `:erlang.localtime_to_universaltime/1`
 
 ## Why This Strategy?
 
