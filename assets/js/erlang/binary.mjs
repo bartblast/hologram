@@ -390,7 +390,7 @@ const Erlang_Binary = {
     const text = Bitstring.cachedText(subject);
 
     if (text !== null) {
-      return Bitstring.fromText(text.repeat(countNumber));
+      return Bitstring.fromWellFormedText(text.repeat(countNumber));
     }
 
     const sourceBytes = Bitstring.toBytes(subject);

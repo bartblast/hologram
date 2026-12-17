@@ -70,6 +70,16 @@ describe("Erlang_Unicode_Util", () => {
         );
       });
 
+      // Client-only, Elixir can't build a string holding a lone surrogate
+      it("takes a lone surrogate as U+FFFD", () => {
+        const result = cp(Type.bitstring("\uD83Da"));
+
+        assert.deepStrictEqual(
+          result,
+          Type.improperList([Type.integer(65533), Type.bitstring("a")]),
+        );
+      });
+
       it("returns error tuple for invalid UTF-8", () => {
         const input = Bitstring.fromBytes([255, 255]);
         const result = cp(input);
@@ -1045,6 +1055,16 @@ describe("Erlang_Unicode_Util", () => {
             Type.list([Type.integer(101), Type.integer(778)]),
             Type.bitstring("x"),
           ]),
+        );
+      });
+
+      // Client-only, Elixir can't build a string holding a lone surrogate
+      it("takes a lone surrogate as U+FFFD", () => {
+        const result = gc(Type.bitstring("\uD83Da"));
+
+        assert.deepStrictEqual(
+          result,
+          Type.improperList([Type.integer(65533), Type.bitstring("a")]),
         );
       });
 

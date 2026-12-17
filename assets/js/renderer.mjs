@@ -6088,15 +6088,20 @@ export default class Renderer {
   // its hex, a range clamps to its bounds, a textarea turns CRLF into LF. Compared as plain strings,
   // state holding "#FF0000" never matches the "#ff0000" read back, so every render would write
   // again - and a write moves an open color picker, so it fights the pointer while it's dragged.
+  //
+  // An input can also hold half of a surrogate pair, between the two input events Chrome on Windows
+  // may send for one emoji. State holds U+FFFD for it, and writing that over the half would leave the
+  // other half nothing to join.
   static #updateFormInputValue(element, newValue) {
-    // Skip redundant DOM writes
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    if (newValue === element.value) {
+    const currentValue = element.value.toWellFormed();
+
+    // Skip redundant DOM writes
+    if (newValue === currentValue) {
       return;
     }
 
-    // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    if ($.#normalizeFormInputValue(element, newValue) === element.value) {
+    if ($.#normalizeFormInputValue(element, newValue) === currentValue) {
       return;
     }
 

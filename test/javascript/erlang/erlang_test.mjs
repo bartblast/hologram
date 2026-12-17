@@ -4178,6 +4178,13 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.atom("\uFEFFa"));
     });
 
+    // Client-only, Elixir can't build a string holding a lone surrogate
+    it("takes a lone surrogate as U+FFFD", () => {
+      const result = binary_to_atom(Type.bitstring("a\uD83D"), encoding);
+
+      assert.deepStrictEqual(result, Type.atom("a\uFFFD"));
+    });
+
     it("raises ArgumentError if the first argument is a non-binary bitstring", () => {
       assertBoxedError(
         () => binary_to_atom(Type.bitstring([1, 0, 1]), encoding),

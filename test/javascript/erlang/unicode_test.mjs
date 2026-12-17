@@ -823,6 +823,33 @@ describe("Erlang_Unicode", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    // Client-only, Elixir can't build a string holding a lone surrogate
+    describe("lone surrogates", () => {
+      it("binary", () => {
+        const result = fun(Type.bitstring("\uD83D"));
+
+        assert.deepStrictEqual(result, Type.list([Type.integer(65533)]));
+      });
+
+      it("binary in a list", () => {
+        const result = fun(Type.list([Type.bitstring("\uD83D")]));
+
+        assert.deepStrictEqual(result, Type.list([Type.integer(65533)]));
+      });
+
+      it("two halves of a surrogate pair in a list", () => {
+        const input = Type.list([
+          Type.bitstring("\uD83D"),
+          Type.bitstring("\uDE00"),
+        ]);
+
+        const result = fun(input);
+        const expected = Type.list([Type.integer(65533), Type.integer(65533)]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+    });
+
     it("converts list of codepoints to list of codepoints", () => {
       const input = Type.list([
         Type.integer(97),

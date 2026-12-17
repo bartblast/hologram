@@ -57,9 +57,16 @@ const WRITABLE_BUFFER_ENDS = new WeakMap();
 // every page. Some functions that cut a binary into parts, like :binary.split/3, decode the parts
 // right away.
 //
-// The text is set by fromText(), fromSegmentWithStringValue() and fromSegmentWithIntegerValue(),
-// with bytes null, and by maybeSetTextFromBytes() and wellFormedText(), which decode toBytes().
-// So a bitstring whose text is a string has bitOffset 0 and null or aligned bytes.
+// The text is set by fromText(), fromWellFormedText(), fromSegmentWithStringValue() and
+// fromSegmentWithIntegerValue(), with bytes null, and by maybeSetTextFromBytes() and
+// wellFormedText(), which decode toBytes(). So a bitstring whose text is a string has bitOffset 0
+// and null or aligned bytes.
+//
+// A text that is a string is always well-formed, so it says the same as the bytes. A JS string can
+// hold a lone surrogate, half of a pair, which the encoder writes as U+FFFD. fromText() and
+// fromSegmentWithStringValue() put U+FFFD in the text too, fromWellFormedText() and
+// fromSegmentWithIntegerValue() are only given valid text and code points, and decoding never gives
+// a lone surrogate.
 export default class Bitstring {
   // Lazy for the same reason ERTS.INIT_PID is: bitstring and erts import one another, so reading
   // ERTS here at class-initializer time reads it before it exists whenever a bundle's import
@@ -316,7 +323,7 @@ export default class Bitstring {
     // Notice: this also covers the case when an empty array is given (an empty bitstring is returned)
     if (bitstrings.every((bs) => typeof bs.text === "string")) {
       const text = bitstrings.map((bs) => bs.text).join("");
-      return $.fromText(text);
+      return $.fromWellFormedText(text);
     }
 
     bitstrings.forEach((bs) => $.toBytes(bs));
@@ -639,6 +646,7 @@ export default class Bitstring {
   static fromSegmentWithIntegerValue(segment) {
     const value = Type.integerToBigInt(segment.value);
 
+    // Every caller has checked that the code point isn't a surrogate, so the text is well-formed
     if (segment.type === "utf8") {
       return {
         type: "bitstring",
@@ -665,19 +673,12 @@ export default class Bitstring {
   }
 
   static fromSegmentWithStringValue(segment) {
-    const valueStr = segment.value.value;
+    const valueStr = segment.value.value.toWellFormed();
 
     // TODO: this won't work correctly for utf16 and utf32
     // Fast path: if no size specified, use the entire string
     if (segment.size === null) {
-      return {
-        type: "bitstring",
-        text: valueStr,
-        bytes: null,
-        bitOffset: 0,
-        leftoverBitCount: 0,
-        hex: null,
-      };
+      return $.fromWellFormedText(valueStr);
     }
 
     // Calculate the bit count from size and unit (do this before encoding for potential early returns)
@@ -689,14 +690,7 @@ export default class Bitstring {
 
     // If we know we need the complete string and no leftover bits, avoid encoding
     if (completeBytes === byteLength && leftoverBits === 0) {
-      return {
-        type: "bitstring",
-        text: valueStr,
-        bytes: null,
-        bitOffset: 0,
-        leftoverBitCount: 0,
-        hex: null,
-      };
+      return $.fromWellFormedText(valueStr);
     }
 
     const sourceBytes = $.#encoder.encode(valueStr);
@@ -742,15 +736,11 @@ export default class Bitstring {
     };
   }
 
+  // Builds a binary from a JS string. A lone surrogate becomes U+FFFD, as it does in the bytes.
   static fromText(text) {
-    return {
-      type: "bitstring",
-      text,
-      bytes: null,
-      bitOffset: 0,
-      leftoverBitCount: 0,
-      hex: null,
-    };
+    return $.fromWellFormedText(
+      text.isWellFormed() ? text : text.toWellFormed(),
+    );
   }
 
   // Builds a binary from runs given by toUtf8Runs(): a string is encoded as UTF-8, a Uint8Array is
@@ -761,6 +751,19 @@ export default class Bitstring {
         typeof run === "string" ? $.fromText(run) : $.fromBytes(run),
       ),
     );
+  }
+
+  // Builds a binary from text known to hold no lone surrogate, like text joined from the texts of
+  // bitstrings, without scanning it.
+  static fromWellFormedText(text) {
+    return {
+      type: "bitstring",
+      text,
+      bytes: null,
+      bitOffset: 0,
+      leftoverBitCount: 0,
+      hex: null,
+    };
   }
 
   // Determines the expected UTF-8 sequence length from the leader byte.

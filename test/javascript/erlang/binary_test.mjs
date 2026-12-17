@@ -361,6 +361,20 @@ describe("Erlang_Binary", () => {
       });
     });
 
+    // Client-only, Elixir can't build a string holding a lone surrogate
+    it("doesn't join the halves of a surrogate pair at the end and the start of the text", () => {
+      const subject = Bitstring.fromText("\uDE00a\uD83D");
+      const result = testedFun(subject, Type.integer(2));
+
+      assert.deepStrictEqual(
+        Bitstring.toBytes(result),
+        new Uint8Array([
+          0xef, 0xbf, 0xbd, 97, 0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd, 97, 0xef,
+          0xbf, 0xbd,
+        ]),
+      );
+    });
+
     describe("bytes-based", () => {
       describe("empty binary", () => {
         it("zero times", () => {

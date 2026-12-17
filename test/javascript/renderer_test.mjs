@@ -3917,6 +3917,51 @@ describe("Renderer", () => {
             assert.strictEqual(input.value, "50");
           });
 
+          it("does not write U+FFFD over the lone surrogate the input holds", () => {
+            const node = Type.tuple([
+              Type.atom("element"),
+              Type.bitstring("input"),
+              Type.list([
+                Type.tuple([
+                  Type.bitstring("type"),
+                  Type.keywordList([
+                    [Type.atom("text"), Type.bitstring("text")],
+                  ]),
+                ]),
+                Type.tuple([
+                  Type.bitstring("value"),
+                  Type.keywordList([[Type.atom("text"), Type.bitstring("a")]]),
+                ]),
+              ]),
+              Type.list(),
+            ]);
+
+            const result = Renderer.renderDom(
+              node,
+              context,
+              slots,
+              defaultTarget,
+              parentTagName,
+            );
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            input.type = "text";
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            input.value = "a\uD83D";
+
+            const writes = recordValueWrites(input);
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            result.data.hook.postpatch(null, {
+              elm: input,
+              data: {hologramFormInputValue: "a\uFFFD"},
+            });
+
+            assert.deepStrictEqual(writes, []);
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            assert.strictEqual(input.value, "a\uD83D");
+          });
+
           it("does not write a value the input clamps to the lower bound it already holds", () => {
             const node = Type.tuple([
               Type.atom("element"),
