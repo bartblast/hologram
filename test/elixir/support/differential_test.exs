@@ -6,6 +6,7 @@ defmodule Hologram.Test.DifferentialTest do
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Test.MadeFun
 
   @moduletag :tmp_dir
 
@@ -253,7 +254,7 @@ defmodule Hologram.Test.DifferentialTest do
   # Functions for module runs, each picked with :only.
   @run_source """
   -module(differential_test_run).
-  -export([id/1, ignore_pid/1, pair/1, dyn/1, anno/1, rev/1, grow/1, loop/1, die/1]).
+  -export([id/1, ignore_pid/1, pair/1, dyn/1, anno/1, part/1, rev/1, grow/1, loop/1, die/1]).
   -spec id(integer()) -> integer().
   id(X) -> X.
   -spec ignore_pid(pid()) -> ok.
@@ -264,6 +265,11 @@ defmodule Hologram.Test.DifferentialTest do
   dyn(F) -> differential_test_run:F(1).
   -spec anno(integer()) -> term().
   anno(X) -> erl_anno:new(X).
+  -spec part(a | b | c | d) -> term().
+  part(a) -> erl_anno:new(1);
+  part(b) -> erlang:error(b);
+  part(c) -> c;
+  part(d) -> part(d).
   -spec rev([integer()]) -> [integer()].
   rev(L) -> lists:reverse(L).
   -spec grow(ok) -> non_neg_integer().
@@ -293,6 +299,15 @@ defmodule Hologram.Test.DifferentialTest do
       Process.sleep(10)
       await_loop_worker(tries - 1)
     end
+  end
+
+  # Runs part/1 with each of the args and nothing generated.
+  defp run_part(tmp_dir, args, opts \\ []) do
+    run_module(
+      run_binary(),
+      tmp_dir,
+      [only: [{:part, 1}], calls: 0, args: %{{:part, 1} => Enum.map(args, &[&1])}] ++ opts
+    )
   end
 
   defp run_binary, do: compile_erlang(@run_source, [:debug_info])
@@ -485,11 +500,79 @@ defmodule Hologram.Test.DifferentialTest do
   } do
     run = run_module(run_binary(), tmp_dir, only: [{:id, 1}, {:anno, 1}])
 
-    assert %{{:anno, 1} => {:no_passing_call, %{{:missing, {:erl_anno, :new, 1}} => count}}} =
+    assert %{{:anno, 1} => {:no_passing_value, %{{:missing, {:erl_anno, :new, 1}} => count}}} =
              run.skipped_functions
 
     assert map_size(run.skipped_functions) == 1
     assert count == run.skipped_calls[{:missing, {:erl_anno, :new, 1}}]
+  end
+
+  # part/1 reaches a function the client lacks for a, raises for b, returns for c and never ends for d.
+  test "a module run skips a function whose passing calls all raised when some were left out", %{
+    tmp_dir: tmp_dir
+  } do
+    run = run_part(tmp_dir, [:a, :b])
+
+    assert run.skipped_functions == %{
+             {:part, 1} =>
+               {:no_passing_value, %{{:missing, {:erl_anno, :new, 1}} => 1, :raised => 1}}
+           }
+
+    assert run.passed == 1
+  end
+
+  test "a module run doesn't skip a function whose calls all ran and raised", %{tmp_dir: tmp_dir} do
+    run = run_part(tmp_dir, [:b])
+
+    assert run.skipped_functions == %{}
+    assert run.passed == 1
+  end
+
+  test "a module run doesn't skip a function with a passing value when some calls were left out",
+       %{tmp_dir: tmp_dir} do
+    run = run_part(tmp_dir, [:a, :b, :c])
+
+    assert run.skipped_functions == %{}
+    assert run.skipped_calls == %{{:missing, {:erl_anno, :new, 1}} => 1}
+    assert run.passed == 2
+  end
+
+  test "a module run doesn't skip a function that raised when only the BEAM's limit left calls out",
+       %{tmp_dir: tmp_dir} do
+    run = run_part(tmp_dir, [:b, :d])
+
+    assert run.skipped_functions == %{}
+    assert run.skipped_calls == %{beam_limit: 1}
+    assert run.passed == 1
+  end
+
+  test "a module run still reports the differences of a function skipped for its errors", %{
+    tmp_dir: tmp_dir
+  } do
+    # Reaches the missing function for a, raises for b like the BEAM and returns another value for c.
+    setup_js = """
+    const part = Erlang_Differential_Test_Run["part/1"];
+    Interpreter.defineErlangFunction("differential_test_run", "part", 1, (x) =>
+      Interpreter.isEqual(x, Type.atom("c")) ? Type.atom("planted") : part(x));
+    """
+
+    run = run_part(tmp_dir, [:a, :b, :c], setup_js: setup_js)
+
+    assert run.different == [{{:part, [:c]}, {:ok, :c}, {:ok, :planted}}]
+
+    assert run.skipped_functions == %{
+             {:part, 1} =>
+               {:no_passing_value,
+                %{{:missing, {:erl_anno, :new, 1}} => 1, :different => 1, :raised => 1}}
+           }
+  end
+
+  test "a module run doesn't skip a known function whose passing calls all raised", %{
+    tmp_dir: tmp_dir
+  } do
+    run = run_part(tmp_dir, [:a, :b], known: %{{:part, 1} => "#0"})
+
+    assert run.skipped_functions == %{}
   end
 
   test "a module run reports a known difference as known", %{tmp_dir: tmp_dir} do
@@ -549,7 +632,7 @@ defmodule Hologram.Test.DifferentialTest do
     run = run_module(run_binary(), tmp_dir, only: [{:loop, 1}], calls: 1)
 
     assert run.skipped_calls == %{beam_limit: 1}
-    assert run.skipped_functions == %{{:loop, 1} => {:no_passing_call, %{beam_limit: 1}}}
+    assert run.skipped_functions == %{{:loop, 1} => {:no_passing_value, %{beam_limit: 1}}}
     assert run.passed == 0
   end
 
@@ -595,6 +678,54 @@ defmodule Hologram.Test.DifferentialTest do
     assert error.message =~ "JS:   {:ok, :planted}"
   end
 
+  test "assert_module_runs_like_beam/3 prints a made-up fun as the expression building it", %{
+    tmp_dir: tmp_dir
+  } do
+    inner = MadeFun.build(0, {{:value, 1}})
+    fun = MadeFun.build(2, {:args, {:value, inner}})
+
+    error =
+      assert_raise ExUnit.AssertionError, fn ->
+        assert_module_runs_like_beam(run_binary(), tmp_dir,
+          only: [{:rev, 1}],
+          calls: 0,
+          args: %{{:rev, 1} => [[fun], [[%{a: {fun}}]]]},
+          setup_js: @planted_setup_js
+        )
+      end
+
+    fun_text = "MadeFun.build(2, {:args, {:value, MadeFun.build(0, {{:value, 1}})}})"
+
+    assert error.message =~ "rev(#{fun_text})"
+    assert error.message =~ "rev([%{a: {#{fun_text}}}])"
+    assert error.message =~ "BEAM: {:ok, [%{a: {#{fun_text}}}]}"
+  end
+
+  test "assert_module_runs_like_beam/3 prints a call's args in full and cuts its results", %{
+    tmp_dir: tmp_dir
+  } do
+    list = Enum.to_list(1001..1300)
+    text = String.duplicate("a", 5_000)
+    fun = MadeFun.build(1, {{:value, list}})
+
+    error =
+      assert_raise ExUnit.AssertionError, fn ->
+        assert_module_runs_like_beam(run_binary(), tmp_dir,
+          only: [{:rev, 1}],
+          calls: 0,
+          args: %{{:rev, 1} => [[list], [[text]], [[fun]]]},
+          setup_js: @planted_setup_js
+        )
+      end
+
+    list_text = "[#{Enum.join(list, ", ")}]"
+
+    assert error.message =~ "rev(#{list_text})"
+    assert error.message =~ ~s/rev(["#{text}"])/
+    assert error.message =~ "rev([MadeFun.build(1, {{:value, #{list_text}}})])"
+    assert error.message =~ ~r/BEAM: {:ok, \[1300, 1299, .*, \.\.\.\]}/
+  end
+
   test "assert_module_runs_like_beam/3 flunks on a known entry with no difference", %{
     tmp_dir: tmp_dir
   } do
@@ -617,7 +748,7 @@ defmodule Hologram.Test.DifferentialTest do
   test "assert_module_runs_like_beam/3 flunks on a function with no passing call not in the list",
        %{tmp_dir: tmp_dir} do
     assert_raise ExUnit.AssertionError,
-                 ~r/anno\/1: {:no_passing_call, %{{:missing, {:erl_anno, :new, 1}} => \d+}}/,
+                 ~r/anno\/1: {:no_passing_value, %{{:missing, {:erl_anno, :new, 1}} => \d+}}/,
                  fn ->
                    assert_module_runs_like_beam(run_binary(), tmp_dir,
                      only: [{:id, 1}, {:anno, 1}]
@@ -635,6 +766,31 @@ defmodule Hologram.Test.DifferentialTest do
       )
 
     assert run.passed > 0
+  end
+
+  test "assert_module_runs_like_beam/3 flunks on an unlisted function whose passing calls all raised",
+       %{tmp_dir: tmp_dir} do
+    assert_raise ExUnit.AssertionError, ~r/part\/1: {:no_passing_value, %{.*:raised => 1/, fn ->
+      assert_module_runs_like_beam(run_binary(), tmp_dir,
+        only: [{:part, 1}],
+        calls: 0,
+        args: %{{:part, 1} => [[:a], [:b]]}
+      )
+    end
+  end
+
+  test "assert_module_runs_like_beam/3 flunks on a listed function once a call returns a value",
+       %{
+         tmp_dir: tmp_dir
+       } do
+    assert_raise ExUnit.AssertionError, ~r/listed in :skipped ran, remove them: part\/1/, fn ->
+      assert_module_runs_like_beam(run_binary(), tmp_dir,
+        only: [{:part, 1}],
+        calls: 0,
+        args: %{{:part, 1} => [[:a], [:b], [:c]]},
+        skipped: [part: 1]
+      )
+    end
   end
 
   # A listed function with no passing call that gets one is stale like any other listed function.

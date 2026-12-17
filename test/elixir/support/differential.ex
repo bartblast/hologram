@@ -9,6 +9,7 @@ defmodule Hologram.Test.Differential do
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Test.BytecodeRunner
+  alias Hologram.Test.MadeFun
   alias Hologram.Test.TermGenerator
 
   @default_calls 50
@@ -44,9 +45,9 @@ defmodule Hologram.Test.Differential do
           | {:cant_compile, String.t()}
           | {:calls, {atom, arity}}
           | {:unsupported_arg, atom}
-          | {:no_passing_call, %{call_outcome => pos_integer}}
+          | {:no_passing_value, %{call_outcome => pos_integer}}
 
-  @type call_outcome :: :beam_limit | :different | {:missing, mfa}
+  @type call_outcome :: :beam_limit | :different | {:missing, mfa} | :raised
 
   @type difference :: {{atom, [term]}, compared_result, compared_result}
 
@@ -298,10 +299,16 @@ defmodule Hologram.Test.Differential do
   path, or a BEAM binary with debug info.
 
   Skips the functions `compilable/2` skips and those the generator can't build args for, and drops
-  the calls that run longer than 1 s or grow their heap past 10 M words on the BEAM. A function
-  that ran with no call passing, outside `:known`, is skipped too, as
-  `{:no_passing_call, outcomes}`, with how many of its calls each outcome got: `:beam_limit`,
-  `:different` or `{:missing, mfa}`. Options:
+  the calls that run longer than 1 s or grow their heap past 10 M words on the BEAM.
+
+  A function outside `:known` with no passing call that returned a value is skipped too, when no
+  call passed at all or when some were left out because they reached a function the client lacks,
+  since then only its errors were compared. One whose calls all ran and raised alike isn't. The
+  reason is `{:no_passing_value, outcomes}`, with how many of its calls each outcome got:
+  `:beam_limit`, `:different`, `{:missing, mfa}` or `:raised`, a passing call that raised. Its
+  different results are still reported.
+
+  ## Options
 
     * `:calls` - the most calls generated per function, before deduplication (default: 50)
     * `:seed` - the generator's seed (default: 2284)
@@ -374,8 +381,8 @@ defmodule Hologram.Test.Differential do
 
     ran_functions = for {function, {:ok, _calls}} <- generated, do: function
 
-    no_passing_call =
-      no_passing_call(ran_functions, compared, limited_calls, Map.keys(opts[:known]))
+    no_passing_value =
+      no_passing_value(ran_functions, compared, limited_calls, Map.keys(opts[:known]))
 
     limit_hits = length(limited_calls)
 
@@ -385,7 +392,7 @@ defmodule Hologram.Test.Differential do
       passed: 0,
       different: [],
       known: [],
-      skipped_functions: Map.merge(skipped_functions, no_passing_call),
+      skipped_functions: Map.merge(skipped_functions, no_passing_value),
       skipped_calls: if(limit_hits > 0, do: %{beam_limit: limit_hits}, else: %{})
     }
 
@@ -399,8 +406,9 @@ defmodule Hologram.Test.Differential do
   Runs the module with `run_module/3` and flunks, printing the seed, when a call gives different
   results (showing the first 10), when a `:known` function gave no difference, when a function
   missing from `:skipped` is skipped or a listed one isn't (C functions are always skipped and
-  needn't be listed), or when no call passed. A function with no passing call counts as skipped,
-  so it must be listed. Takes the options of `run_module/3`.
+  needn't be listed), or when no call passed. A function skipped as `:no_passing_value`, like one
+  whose passing calls all raised while others reached a function the client lacks, must be listed
+  too. Takes the options of `run_module/3`.
   """
   @spec assert_module_runs_like_beam(module | binary, Path.t(), keyword) :: run
   def assert_module_runs_like_beam(module_or_binary, tmp_dir, opts \\ []) do
@@ -513,12 +521,13 @@ defmodule Hologram.Test.Differential do
     end
   end
 
-  # The functions that ran with no call passing, outside the known ones, each with how many of its
-  # calls got each outcome.
-  defp no_passing_call(functions, compared, limited_calls, known_functions) do
+  # The functions outside the known ones that ran with no passing call returning a value, each with
+  # how many of its calls got each outcome. One with passing calls that raised counts only when
+  # others reached a function the client lacks, since those could have returned a value.
+  defp no_passing_value(functions, compared, limited_calls, known_functions) do
     outcomes =
-      Enum.map(compared, fn {call, _beam_result, _js_result, comparison} ->
-        {function_of(call), outcome(comparison)}
+      Enum.map(compared, fn {call, beam_result, _js_result, comparison} ->
+        {function_of(call), outcome(comparison, beam_result)}
       end) ++ Enum.map(limited_calls, &{function_of(&1), :beam_limit})
 
     by_function = Enum.group_by(outcomes, &elem(&1, 0), &elem(&1, 1))
@@ -526,16 +535,23 @@ defmodule Hologram.Test.Differential do
     for function <- functions,
         function not in known_functions,
         function_outcomes = Map.get(by_function, function, []),
-        :passed not in function_outcomes,
+        no_passing_value?(function_outcomes),
         into: %{},
-        do: {function, {:no_passing_call, Enum.frequencies(function_outcomes)}}
+        do: {function, {:no_passing_value, Enum.frequencies(function_outcomes)}}
   end
 
-  defp outcome(:same), do: :passed
+  defp no_passing_value?(outcomes) do
+    :returned not in outcomes and
+      (:raised not in outcomes or Enum.any?(outcomes, &match?({:missing, _mfa}, &1)))
+  end
 
-  defp outcome({:skipped, reason}), do: reason
+  defp outcome(:same, {:ok, _value}), do: :returned
 
-  defp outcome({:different, _beam, _js}), do: :different
+  defp outcome(:same, _beam_error), do: :raised
+
+  defp outcome({:skipped, reason}, _beam_result), do: reason
+
+  defp outcome({:different, _beam, _js}, _beam_result), do: :different
 
   defp only_filter(nil), do: fn _function -> true end
 
@@ -774,9 +790,29 @@ defmodule Hologram.Test.Differential do
     differences
     |> Enum.take(@max_reported_differences)
     |> Enum.map_join(fn {{name, args}, beam, js} ->
-      "\n\n  #{name}(#{Enum.map_join(args, ", ", &inspect/1)})" <>
-        "\n    BEAM: #{inspect(beam)}\n    JS:   #{inspect(js)}"
+      "\n\n  #{name}(#{Enum.map_join(args, ", ", &inspect_arg/1)})" <>
+        "\n    BEAM: #{inspect_term(beam)}\n    JS:   #{inspect_term(js)}"
     end)
+  end
+
+  # In full, so the call can be pasted into :args.
+  defp inspect_arg(arg), do: inspect_term(arg, limit: :infinity, printable_limit: :infinity)
+
+  defp inspect_term(term, opts \\ []),
+    do: inspect(term, [inspect_fun: &inspect_made_fun/2] ++ opts)
+
+  # A made-up fun prints as the expression building it, so a failing call can be pasted into :args.
+  # Called for each nested term too.
+  defp inspect_made_fun(term, opts) do
+    if MadeFun.made?(term) do
+      {:arity, arity} = Function.info(term, :arity)
+      outcomes = MadeFun.outcomes(term)
+      outcomes_doc = Inspect.Algebra.to_doc(outcomes, opts)
+
+      Inspect.Algebra.concat(["MadeFun.build(#{arity}, ", outcomes_doc, ")"])
+    else
+      Inspect.inspect(term, opts)
+    end
   end
 
   defp format_functions(functions), do: Enum.map_join(functions, ", ", &format_function/1)

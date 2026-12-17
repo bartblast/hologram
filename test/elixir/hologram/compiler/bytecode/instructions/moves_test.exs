@@ -379,7 +379,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
     end
 
     # A boolean result folds into a bif, which calls_test.exs covers, so the comparisons return yes
-    # or no. Maps, funs, ports and refs are left out: the runtime can't order them yet (#1821).
+    # or no. Local funs other than made-up ones, pids, ports and refs are left out: they can't be
+    # encoded as JS args.
     test "comparisons", %{tmp_dir: tmp_dir} do
       source = """
       -module(moves_test_compare).
@@ -416,7 +417,27 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
         [{}, []],
         ["ab", "ab"],
         ["ab", "b"],
-        [<<1::3>>, <<1::4>>]
+        [<<1::3>>, <<1::4>>],
+        [%{}, %{}],
+        [%{a: 1, b: 2}, %{a: 1, b: 2}],
+        [%{b: 1}, %{a: 1, c: 1}],
+        [%{a: 2}, %{b: 1}],
+        [%{a: 1, b: 2}, %{a: 2, b: 1}],
+        [%{1 => :a}, %{1.0 => :a}],
+        [%{a: 1}, %{a: 1.0}],
+        [%{}, 1],
+        [%{}, :a],
+        [%{a: 1}, {1, 2}],
+        [%{a: 1}, []],
+        [%{a: 1}, [1]],
+        [%{a: 1}, "ab"],
+        [&:lists.map/2, &:lists.map/2],
+        [&:lists.map/2, &:lists.filter/2],
+        [&:lists.seq/2, &:lists.seq/3],
+        [&:lists.map/2, &:maps.map/2],
+        [&:lists.map/2, :a],
+        [&:lists.map/2, {}],
+        [&:lists.map/2, %{a: 1}]
       ]
 
       calls = for name <- [:eq, :eqx, :lt, :ge], args <- pairs, do: {name, args}
