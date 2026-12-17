@@ -1,5 +1,6 @@
 "use strict";
 
+import ERTS from "../erts.mjs";
 import Erlang from "./erlang.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
@@ -9,6 +10,52 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Os = {
+  // Start env/0
+  // Names come in code point order. The BEAM's order follows the shape of its own tree of names,
+  // which can't be matched.
+  "env/0": () => {
+    return Type.list(
+      ERTS.osEnv
+        .entries()
+        .map(([name, value]) =>
+          Type.tuple([Type.charlist(name), Type.charlist(value)]),
+        ),
+    );
+  },
+  // End env/0
+  // Deps: []
+
+  // Start getenv/1
+  "getenv/1": (name) => {
+    const nameCheck = ERTS.osEnv.checkChars(name, true);
+
+    if (nameCheck.error) {
+      Interpreter.raiseBifError("badarg", "os", "getenv", [name]);
+    }
+
+    const value = ERTS.osEnv.get(nameCheck.chars);
+
+    return value === undefined ? Type.boolean(false) : Type.charlist(value);
+  },
+  // End getenv/1
+  // Deps: []
+
+  // Start putenv/2
+  "putenv/2": (name, value) => {
+    const nameCheck = ERTS.osEnv.checkChars(name, true);
+    const valueCheck = ERTS.osEnv.checkChars(value, false);
+
+    if (nameCheck.error || valueCheck.error) {
+      Interpreter.raiseBifError("badarg", "os", "putenv", [name, value]);
+    }
+
+    ERTS.osEnv.put(nameCheck.chars, valueCheck.chars);
+
+    return Type.boolean(true);
+  },
+  // End putenv/2
+  // Deps: []
+
   // Start system_time/0
   // See: docs/erlang_time_functions_porting_strategy.md
   "system_time/0": () => {
@@ -38,6 +85,21 @@ const Erlang_Os = {
     return Type.tuple([Type.atom("unix"), Type.atom("web")]);
   },
   // End type/0
+  // Deps: []
+
+  // Start unsetenv/1
+  "unsetenv/1": (name) => {
+    const nameCheck = ERTS.osEnv.checkChars(name, true);
+
+    if (nameCheck.error) {
+      Interpreter.raiseBifError("badarg", "os", "unsetenv", [name]);
+    }
+
+    ERTS.osEnv.delete(nameCheck.chars);
+
+    return Type.boolean(true);
+  },
+  // End unsetenv/1
   // Deps: []
 };
 

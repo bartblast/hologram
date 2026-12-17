@@ -4,10 +4,12 @@ import {
   assert,
   assertBoxedError,
   buildArgumentErrorMsg,
+  buildMultiArgumentErrorMsg,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
 import Erlang_Os from "../../../assets/js/erlang/os.mjs";
+import OsEnv from "../../../assets/js/erts/os_env.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -17,6 +19,180 @@ defineRuntimeGlobals();
 // Always update both together.
 
 describe("Erlang_Os", () => {
+  beforeEach(() => {
+    OsEnv.clear();
+  });
+
+  const envFrame = (functionName, args) => ({
+    module: "os",
+    function: functionName,
+    arityOrArgs: Type.list(args),
+    file: null,
+    line: null,
+    errorInfo: Type.map([
+      [Type.atom("module"), Type.atom("erl_kernel_errors")],
+    ]),
+  });
+
+  const catchError = (fun) => {
+    try {
+      fun();
+    } catch (e) {
+      return e;
+    }
+
+    return null;
+  };
+
+  describe("env/0", () => {
+    const env = Erlang_Os["env/0"];
+    const putenv = Erlang_Os["putenv/2"];
+
+    // Client-only, with no Elixir consistency twin - the BEAM's environment is never empty.
+    it("returns an empty list when no variable is set", () => {
+      assert.deepStrictEqual(env(), Type.list());
+    });
+
+    it("lists the variables that were put", () => {
+      putenv(Type.charlist("B"), Type.charlist("2"));
+      putenv(Type.charlist("A"), Type.charlist("1"));
+
+      assert.deepStrictEqual(
+        env(),
+        Type.list([
+          Type.tuple([Type.charlist("A"), Type.charlist("1")]),
+          Type.tuple([Type.charlist("B"), Type.charlist("2")]),
+        ]),
+      );
+    });
+  });
+
+  describe("getenv/1", () => {
+    const getenv = Erlang_Os["getenv/1"];
+    const putenv = Erlang_Os["putenv/2"];
+
+    it("returns false when the variable is missing", () => {
+      assert.deepStrictEqual(
+        getenv(Type.charlist("MISSING")),
+        Type.boolean(false),
+      );
+    });
+
+    it("returns the value of a variable that was put", () => {
+      putenv(
+        Type.charlist("NAME"),
+        Type.list([Type.integer(322), Type.charlist("b")]),
+      );
+
+      assert.deepStrictEqual(
+        getenv(Type.charlist("NAME")),
+        Type.list([Type.integer(322), Type.integer(98)]),
+      );
+    });
+
+    it("accepts a deep list name", () => {
+      putenv(Type.charlist("PATH"), Type.charlist("x"));
+
+      const name = Type.list([
+        Type.charlist("PA"),
+        Type.list([Type.charlist("TH")]),
+      ]);
+
+      assert.deepStrictEqual(getenv(name), Type.charlist("x"));
+    });
+
+    it("raises ArgumentError when the name is invalid", () => {
+      assertBoxedError(
+        () => getenv(Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const name = Type.atom("a");
+      const error = catchError(() => getenv(name));
+
+      assert.deepStrictEqual(error.stacktrace, [envFrame("getenv", [name])]);
+    });
+  });
+
+  describe("putenv/2", () => {
+    const getenv = Erlang_Os["getenv/1"];
+    const putenv = Erlang_Os["putenv/2"];
+
+    it("returns true", () => {
+      assert.deepStrictEqual(
+        putenv(Type.charlist("NAME"), Type.charlist("value")),
+        Type.boolean(true),
+      );
+    });
+
+    it("accepts an empty value", () => {
+      putenv(Type.charlist("NAME"), Type.list());
+
+      assert.deepStrictEqual(getenv(Type.charlist("NAME")), Type.list());
+    });
+
+    it("accepts a value with =", () => {
+      putenv(Type.charlist("NAME"), Type.charlist("a=b"));
+
+      assert.deepStrictEqual(
+        getenv(Type.charlist("NAME")),
+        Type.charlist("a=b"),
+      );
+    });
+
+    it("accepts an empty name", () => {
+      putenv(Type.list(), Type.charlist("e"));
+
+      assert.deepStrictEqual(getenv(Type.list()), Type.charlist("e"));
+    });
+
+    it("raises ArgumentError when the name is invalid", () => {
+      assertBoxedError(
+        () => putenv(Type.charlist("A=B"), Type.charlist("value")),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          '"=" characters is not allowed in environment variable names',
+        ),
+      );
+    });
+
+    it("raises ArgumentError when the value is invalid", () => {
+      assertBoxedError(
+        () => putenv(Type.charlist("NAME"), Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a list"),
+      );
+    });
+
+    it("raises ArgumentError when both the name and the value are invalid", () => {
+      assertBoxedError(
+        () => putenv(Type.atom("a"), Type.list([Type.integer(0)])),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a list"],
+          [
+            2,
+            '"\\0" characters is not allowed in environment variable names or values',
+          ],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const name = Type.atom("a");
+      const value = Type.atom("b");
+      const error = catchError(() => putenv(name, value));
+
+      assert.deepStrictEqual(error.stacktrace, [
+        envFrame("putenv", [name, value]),
+      ]);
+    });
+  });
+
   describe("system_time/0", () => {
     const systemTime = Erlang_Os["system_time/0"];
 
@@ -123,6 +299,50 @@ describe("Erlang_Os", () => {
         result,
         Type.tuple([Type.atom("unix"), Type.atom("web")]),
       );
+    });
+  });
+
+  describe("unsetenv/1", () => {
+    const getenv = Erlang_Os["getenv/1"];
+    const putenv = Erlang_Os["putenv/2"];
+    const unsetenv = Erlang_Os["unsetenv/1"];
+
+    it("removes the variable", () => {
+      putenv(Type.charlist("NAME"), Type.charlist("value"));
+
+      assert.deepStrictEqual(
+        unsetenv(Type.charlist("NAME")),
+        Type.boolean(true),
+      );
+      assert.deepStrictEqual(
+        getenv(Type.charlist("NAME")),
+        Type.boolean(false),
+      );
+    });
+
+    it("returns true when the variable is missing", () => {
+      assert.deepStrictEqual(
+        unsetenv(Type.charlist("MISSING")),
+        Type.boolean(true),
+      );
+    });
+
+    it("raises ArgumentError when the name is invalid", () => {
+      assertBoxedError(
+        () => unsetenv(Type.list([Type.integer(65), Type.integer(0)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          '"\\0" characters is not allowed in environment variable names or values',
+        ),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const name = Type.atom("a");
+      const error = catchError(() => unsetenv(name));
+
+      assert.deepStrictEqual(error.stacktrace, [envFrame("unsetenv", [name])]);
     });
   });
 });
