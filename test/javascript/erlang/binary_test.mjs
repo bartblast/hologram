@@ -422,6 +422,30 @@ describe("Erlang_Binary", () => {
 
         assert.equal(Bitstring.toText(result), "a\ufffd");
       });
+
+      // Firefox throws this plain string for a buffer it can't allocate.
+      it("raises SystemLimitError if the engine can't allocate the copy", () => {
+        const subject = Bitstring.fromBytes(new Uint8Array(1000).fill(255));
+        const realSlice = Uint8Array.prototype.slice;
+
+        const stub = sinon
+          .stub(Uint8Array.prototype, "slice")
+          .callsFake(function (...args) {
+            if (this.length === 1000) throw "out of memory";
+
+            return realSlice.apply(this, args);
+          });
+
+        try {
+          assertBoxedError(
+            () => testedFun(subject),
+            "SystemLimitError",
+            "a system limit has been reached",
+          );
+        } finally {
+          stub.restore();
+        }
+      });
     });
   });
 
@@ -661,7 +685,7 @@ describe("Erlang_Binary", () => {
       });
 
       // Firefox throws this plain string for a buffer it can't allocate.
-      it("raises SystemLimitError if the engine throws a string for a buffer it can't allocate", () => {
+      it("raises SystemLimitError if the engine throws a string for a buffer it can't allocate, count above 1", () => {
         const subject = Bitstring.fromBytes([255, 254]);
         const RealUint8Array = globalThis.Uint8Array;
 
@@ -676,6 +700,30 @@ describe("Erlang_Binary", () => {
         try {
           assertBoxedError(
             () => testedFun(subject, Type.integer(1000)),
+            "SystemLimitError",
+            "a system limit has been reached",
+          );
+        } finally {
+          stub.restore();
+        }
+      });
+
+      // Firefox throws this plain string for a buffer it can't allocate.
+      it("raises SystemLimitError if the engine can't allocate the copy, count 1", () => {
+        const subject = Bitstring.fromBytes(new Uint8Array(1000).fill(255));
+        const realSlice = Uint8Array.prototype.slice;
+
+        const stub = sinon
+          .stub(Uint8Array.prototype, "slice")
+          .callsFake(function (...args) {
+            if (this.length === 1000) throw "out of memory";
+
+            return realSlice.apply(this, args);
+          });
+
+        try {
+          assertBoxedError(
+            () => testedFun(subject, Type.integer(1)),
             "SystemLimitError",
             "a system limit has been reached",
           );

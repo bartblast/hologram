@@ -372,8 +372,17 @@ const Erlang_Binary = {
       Interpreter.raiseBifError("badarg", "binary", "copy", [subject]);
     }
 
-    // A copy must not keep the larger binary the subject may be a part of in memory.
-    return Bitstring.fromBytes(Bitstring.toBytes(subject).slice());
+    let bytes;
+
+    // Only a buffer the engine can't allocate fails here, see copy/2.
+    try {
+      // A copy must not keep the larger binary the subject may be a part of in memory.
+      bytes = Bitstring.toBytes(subject).slice();
+    } catch {
+      Interpreter.raiseBifError("system_limit", "binary", "copy", [subject]);
+    }
+
+    return Bitstring.fromBytes(bytes);
   },
   // End copy/1
   // Deps: []
@@ -399,13 +408,7 @@ const Erlang_Binary = {
       return Bitstring.fromText("");
     }
 
-    // A copy must not keep the larger binary the subject may be a part of in memory. It's made from
-    // the bytes, since the engine may return the same string for a text repeated once.
-    if (countValue === 1n) {
-      return Bitstring.fromBytes(Bitstring.toBytes(subject).slice());
-    }
-
-    // Wraps only the call that makes the string or the buffer, so any error means that it can't be
+    // Wraps only what makes the string or the buffer, so any error means that it can't be
     // made that large. Most are a RangeError, but Firefox throws the plain string "out of memory"
     // for a buffer it can't allocate.
     const buildOrRaiseSystemLimit = (build) => {
@@ -418,6 +421,14 @@ const Erlang_Binary = {
         ]);
       }
     };
+
+    // A copy must not keep the larger binary the subject may be a part of in memory. It's made from
+    // the bytes, since the engine may return the same string for a text repeated once.
+    if (countValue === 1n) {
+      return Bitstring.fromBytes(
+        buildOrRaiseSystemLimit(() => Bitstring.toBytes(subject).slice()),
+      );
+    }
 
     const countNumber = Number(countValue);
     const text = Bitstring.cachedText(subject);
