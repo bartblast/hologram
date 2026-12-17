@@ -117,6 +117,19 @@ function unbox(term, callerModule) {
   }
 }
 
+function unboxNonFiniteNumber(boxedValue) {
+  switch (Type.atomToString(boxedValue)) {
+    case "infinity":
+      return Infinity;
+
+    case "nan":
+      return NaN;
+
+    case "neg_infinity":
+      return -Infinity;
+  }
+}
+
 function unboxNativeValue(term) {
   const jsType = Type.atomToString(Type.mapGet(term, Type.atom("type")));
   const boxedValue = Type.mapGet(term, Type.atom("value"));
@@ -129,6 +142,9 @@ function unboxNativeValue(term) {
     case "object":
     case "symbol":
       return ERTS.nativeObjectRegistry.get(boxedValue);
+
+    case "number":
+      return unboxNonFiniteNumber(boxedValue);
 
     case "undefined":
       return undefined;

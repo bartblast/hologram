@@ -213,6 +213,38 @@ defmodule Hologram.ExJsConsistency.Erlang.MapsTest do
       assert :maps.get(:b, %{a: 1, b: 2}) == 2
     end
 
+    for size <- [3, 40] do
+      test "decoded identifier keys, finds the values in a map of #{size} keys" do
+        # NEW_PID_EXT of nonode@nohost, ID=11, Serial=222, Creation=0
+        pid_binary = <<131, 88, 119, 13, "nonode@nohost", 0, 0, 0, 11, 0, 0, 0, 222, 0, 0, 0, 0>>
+
+        # V4_PORT_EXT of nonode@nohost, ID=11, Creation=0
+        port_binary = <<131, 120, 119, 13, "nonode@nohost", 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 0, 0>>
+
+        # NEWER_REFERENCE_EXT of nonode@nohost, Creation=0, ID=[1, 2, 3]
+        ref_binary =
+          <<131, 90, 0, 3, 119, 13, "nonode@nohost", 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0,
+            3>>
+
+        filler = Map.new(0..(unquote(size) - 4)//1, &{&1, &1})
+
+        map =
+          Map.merge(filler, %{
+            pid("0.11.222") => :pid,
+            port("0.11") => :port,
+            ref("0.3.2.1") => :ref
+          })
+
+        decoded_pid = :erlang.binary_to_term(pid_binary)
+        decoded_port = :erlang.binary_to_term(port_binary)
+        decoded_ref = :erlang.binary_to_term(ref_binary)
+
+        assert :maps.get(decoded_pid, map) == :pid
+        assert :maps.get(decoded_port, map) == :port
+        assert :maps.get(decoded_ref, map) == :ref
+      end
+    end
+
     test "raises BadMapError if the second argument is not a map" do
       assert_error BadMapError, build_bad_map_error_msg(1), {:maps, :get, [:a, 1]}
     end

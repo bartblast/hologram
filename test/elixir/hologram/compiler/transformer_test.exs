@@ -1190,6 +1190,13 @@ defmodule Hologram.Compiler.TransformerTest do
                transform(ast, %Context{})
     end
 
+    test "default type for string literal that isn't valid UTF-8" do
+      ast = ast("<<\"\\xFF\">>")
+
+      assert %IR.BitstringType{segments: [%IR.BitstringSegment{modifiers: [type: :binary]}]} =
+               transform(ast, %Context{})
+    end
+
     test "default type for variable" do
       ast = ast("<<xyz>>")
 
@@ -1237,6 +1244,64 @@ defmodule Hologram.Compiler.TransformerTest do
 
       assert %IR.BitstringType{segments: [%IR.BitstringSegment{modifiers: [type: :float]}]} =
                transform(ast, %Context{})
+    end
+
+    test "integer literal in a float segment becomes a float" do
+      ast = ast("<<1::float>>")
+
+      assert %IR.BitstringType{
+               segments: [
+                 %IR.BitstringSegment{value: %IR.FloatType{value: 1.0}, modifiers: [type: :float]}
+               ]
+             } = transform(ast, %Context{})
+    end
+
+    test "negative integer literal in a float segment becomes a float" do
+      ast = ast("<<-1::float>>")
+
+      assert %IR.BitstringType{
+               segments: [
+                 %IR.BitstringSegment{
+                   value: %IR.FloatType{value: -1.0},
+                   modifiers: [type: :float]
+                 }
+               ]
+             } = transform(ast, %Context{})
+    end
+
+    test "plus-signed integer literal in a float segment becomes a float" do
+      ast = ast("<<+1::float>>")
+
+      assert %IR.BitstringType{
+               segments: [
+                 %IR.BitstringSegment{value: %IR.FloatType{value: 1.0}, modifiers: [type: :float]}
+               ]
+             } = transform(ast, %Context{})
+    end
+
+    test "integer literal too big for a float stays an integer in a float segment" do
+      ast = ast("<<#{Integer.pow(2, 1100)}::float>>")
+
+      assert %IR.BitstringType{
+               segments: [
+                 %IR.BitstringSegment{value: %IR.IntegerType{}, modifiers: [type: :float]}
+               ]
+             } = transform(ast, %Context{})
+    end
+
+    test "pinned variable in a float segment stays a pinned variable" do
+      ast = ast("<<^x::float>> = y")
+
+      assert %IR.MatchOperator{
+               left: %IR.BitstringType{
+                 segments: [
+                   %IR.BitstringSegment{
+                     value: %IR.PinOperator{variable: %IR.Variable{name: :x}},
+                     modifiers: [type: :float]
+                   }
+                 ]
+               }
+             } = transform(ast, %Context{})
     end
 
     test "integer type modifier" do

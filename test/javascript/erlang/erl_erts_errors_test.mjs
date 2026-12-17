@@ -1275,6 +1275,93 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang is_record/2: not an atom", () => {
+      const stacktrace = erlangStacktrace(
+        "is_record",
+        Type.list([Type.tuple([]), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an atom")]]),
+      );
+    });
+
+    it("erlang is_record/3: not an atom", () => {
+      const stacktrace = erlangStacktrace(
+        "is_record",
+        Type.list([Type.tuple([]), Type.integer(1), Type.integer(2)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not an atom")]]),
+      );
+    });
+
+    it("erlang is_record/3: not an integer", () => {
+      const stacktrace = erlangStacktrace(
+        "is_record",
+        Type.list([Type.tuple([]), Type.atom("a"), Type.float(2.0)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not an integer")]]),
+      );
+    });
+
+    it("erlang is_record/3: not an atom and not an integer", () => {
+      const stacktrace = erlangStacktrace(
+        "is_record",
+        Type.list([Type.tuple([]), Type.integer(1), Type.float(2.0)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("not an atom")],
+          [Type.integer(3), Type.bitstring("not an integer")],
+        ]),
+      );
+    });
+
+    it("erlang is_record/3: not an atom with an atom size", () => {
+      const stacktrace = erlangStacktrace(
+        "is_record",
+        Type.list([Type.tuple([]), Type.integer(1), Type.atom("b")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("not an atom")],
+          [Type.integer(3), Type.bitstring("not an integer")],
+        ]),
+      );
+    });
+
+    it("erlang is_record/3: bignum size", () => {
+      const stacktrace = erlangStacktrace(
+        "is_record",
+        Type.list([Type.tuple([]), Type.atom("a"), Type.integer(2n ** 59n)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map([]));
+    });
+
     it("erlang length: not a list", () => {
       const stacktrace = erlangStacktrace(
         "length",
@@ -1506,6 +1593,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
           [Type.integer(1), Type.bitstring("not an integer")],
           [Type.integer(2), Type.bitstring("not a tuple")],
         ]),
+      );
+    });
+
+    it("erlang iolist_size: not an iodata term", () => {
+      const stacktrace = erlangStacktrace(
+        "iolist_size",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an iodata term")]]),
       );
     });
 

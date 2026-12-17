@@ -1,9 +1,9 @@
 defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
   @moduledoc false
 
-  # Binary construction (#2281) and matching (#2425). A match context is a mutable runtime object
-  # that lives only in registers and local call args, and a match position is a plain JS number,
-  # so neither is a term.
+  # Binary construction (#2281) and matching (#2425, UTF matching #2473). A match context is a
+  # mutable runtime object that lives only in registers and local call args, and a match position
+  # is a plain JS number, so neither is a term.
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
@@ -16,11 +16,22 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
   def instructions do
     [
       :bs_create_bin,
+      {:test, :bs_get_binary2},
+      {:test, :bs_get_float2},
+      {:test, :bs_get_integer2},
       :bs_get_position,
       :bs_get_tail,
+      {:test, :bs_get_utf16},
+      {:test, :bs_get_utf32},
+      {:test, :bs_get_utf8},
       :bs_init_writable,
       :bs_match,
+      {:test, :bs_match_string},
       :bs_set_position,
+      {:test, :bs_skip_bits2},
+      {:test, :bs_skip_utf16},
+      {:test, :bs_skip_utf32},
+      {:test, :bs_skip_utf8},
       {:test, :bs_start_match3},
       :bs_start_match4,
       {:gc_bif, :bit_size},
@@ -112,6 +123,131 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
       end)
 
     {Enum.intersperse(js, "\n"), new_context}
+  end
+
+  # A variable-size get. Like every matching test, it writes Dst only on success, after every
+  # check: the size can come from Dst's register, and the fail label can be the func_info label.
+  # A size that isn't a non-negative integer, or needs more bits than are left, fails.
+  def encode(
+        {:test, :bs_get_integer2, {:f, label}, _live,
+         [match_context, size, unit, {:field_flags, flag_list} = flags], dst},
+        context
+      )
+      when label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {size, size_context} = Context.operand(match_context_context, size)
+    {dst, dst_context} = Context.operand(size_context, dst)
+    {jump, new_context} = Context.jump(dst_context, label)
+
+    {"{const n = Bitstring.matchSize(#{match_context}, #{size}, #{unit}); " <>
+       "const v = n < 0 ? null : Bitstring.matchIntegerChecked(#{match_context}, n, " <>
+       "#{:signed in flag_list}, #{little?(flags)}); if (v === null) #{jump} #{dst} = v;}",
+     new_context}
+  end
+
+  # A float of 0 bits matches and gives 0.0. One of 16, 32 or 64 bits matches unless it is an
+  # infinity or NaN, and any other size fails.
+  def encode(
+        {:test, :bs_get_float2, {:f, label}, _live, [match_context, size, unit, flags], dst},
+        context
+      )
+      when label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {size, size_context} = Context.operand(match_context_context, size)
+    {dst, dst_context} = Context.operand(size_context, dst)
+    {jump, new_context} = Context.jump(dst_context, label)
+
+    {"{const n = Bitstring.matchSize(#{match_context}, #{size}, #{unit}); " <>
+       "const v = n < 0 ? null : Bitstring.matchFloat(#{match_context}, n, #{little?(flags)}); " <>
+       "if (v === null) #{jump} #{dst} = v;}", new_context}
+  end
+
+  # Size all takes the rest, and fails unless its bit count is a multiple of the unit.
+  def encode(
+        {:test, :bs_get_binary2, {:f, label}, _live, [match_context, {:atom, :all}, unit, _flags],
+         dst},
+        context
+      )
+      when label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {dst, dst_context} = Context.operand(match_context_context, dst)
+    {jump, new_context} = Context.jump(dst_context, label)
+
+    {"{const n = #{match_context}.bitCount - #{match_context}.offset; " <>
+       "if (n % #{unit} !== 0) #{jump} #{dst} = Bitstring.matchBitstring(#{match_context}, n);}",
+     new_context}
+  end
+
+  def encode(
+        {:test, :bs_get_binary2, {:f, label}, _live, [match_context, size, unit, _flags], dst},
+        context
+      )
+      when label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {size, size_context} = Context.operand(match_context_context, size)
+    {dst, dst_context} = Context.operand(size_context, dst)
+    {jump, new_context} = Context.jump(dst_context, label)
+
+    {"{const n = Bitstring.matchSize(#{match_context}, #{size}, #{unit}); " <>
+       "if (n < 0) #{jump} #{dst} = Bitstring.matchBitstring(#{match_context}, n);}", new_context}
+  end
+
+  def encode(
+        {:test, :bs_skip_bits2, {:f, label}, [match_context, {:atom, :all}, unit, _flags]},
+        context
+      )
+      when label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {jump, new_context} = Context.jump(match_context_context, label)
+
+    {"if ((#{match_context}.bitCount - #{match_context}.offset) % #{unit} !== 0) #{jump} " <>
+       "#{match_context}.offset = #{match_context}.bitCount;", new_context}
+  end
+
+  def encode(
+        {:test, :bs_skip_bits2, {:f, label}, [match_context, size, unit, _flags]},
+        context
+      )
+      when label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {size, size_context} = Context.operand(match_context_context, size)
+    {jump, new_context} = Context.jump(size_context, label)
+
+    {"{const n = Bitstring.matchSize(#{match_context}, #{size}, #{unit}); " <>
+       "if (n < 0) #{jump} #{match_context}.offset += n;}", new_context}
+  end
+
+  # The string is a binary constant padded with zero bits when the bit count isn't a multiple of 8.
+  # A match that fails leaves the position.
+  def encode(
+        {:test, :bs_match_string, {:f, label}, [match_context, bits, {:string, string}]},
+        context
+      )
+      when label != 0 and is_integer(bits) do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {string, string_context} = Context.constant(match_context_context, string)
+    {jump, new_context} = Context.jump(string_context, label)
+
+    {"if (!Bitstring.matchString(#{match_context}, #{bits}, #{string})) #{jump}", new_context}
+  end
+
+  # A UTF get or skip moves the position only on success. The get writes Dst after the check,
+  # since Dst can be the match context's register and the fail label the func_info label.
+  def encode({:test, op, {:f, label}, [match_context, _live, flags, dst]}, context)
+      when op in [:bs_get_utf8, :bs_get_utf16, :bs_get_utf32] and label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {dst, dst_context} = Context.operand(match_context_context, dst)
+    {jump, new_context} = Context.jump(dst_context, label)
+
+    {"{const v = #{utf_match_js(op, match_context, flags)}; if (v === null) #{jump} #{dst} = v;}",
+     new_context}
+  end
+
+  def encode({:test, op, {:f, label}, [match_context, _live, flags]}, context)
+      when op in [:bs_skip_utf8, :bs_skip_utf16, :bs_skip_utf32] and label != 0 do
+    {match_context, match_context_context} = Context.operand(context, match_context)
+    {jump, new_context} = Context.jump(match_context_context, label)
+    {"if (#{utf_match_js(op, match_context, flags)} === null) #{jump}", new_context}
   end
 
   # byte_size and bit_size are the only BIFs that can take a match context, and they give its
@@ -212,6 +348,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
     {"{const c = Bitstring.startMatch(#{src}); if (c === null) #{jump} #{dst} = c;}", new_context}
   end
 
+  # UTF-8 has no byte order.
+  defp utf_match_js(op, match_context, _flags) when op in [:bs_get_utf8, :bs_skip_utf8],
+    do: "Bitstring.matchUtf8(#{match_context})"
+
+  defp utf_match_js(op, match_context, flags) when op in [:bs_get_utf16, :bs_skip_utf16],
+    do: "Bitstring.matchUtf16(#{match_context}, #{little?(flags)})"
+
+  defp utf_match_js(op, match_context, flags) when op in [:bs_get_utf32, :bs_skip_utf32],
+    do: "Bitstring.matchUtf32(#{match_context}, #{little?(flags)})"
+
   defp construction(context, {:f, 0}, build), do: {[Context.location_js(context), build], context}
 
   # A boxed error means the guard failed, a too-large segment's system_limit included. Any other
@@ -251,4 +397,5 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
   # Native order is little-endian on every machine Hologram runs on.
   defp little?(nil), do: false
   defp little?({:literal, flags}), do: :little in flags or :native in flags
+  defp little?({:field_flags, flags}), do: :little in flags or :native in flags
 end

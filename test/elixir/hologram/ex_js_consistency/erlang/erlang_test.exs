@@ -33,6 +33,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.*(2, 3) === 6
     end
 
+    test "converts an integer of 2^64 or more the way the BEAM does" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :erlang.*(n, 1.0) === 1.329_227_995_784_916_2e36
+    end
+
     test "raises ArithmeticError if the first argument is not a number" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: :a * 1",
@@ -142,6 +148,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "integer + integer" do
       assert :erlang.+(1, 2) === 3
+    end
+
+    test "converts an integer of 2^64 or more the way the BEAM does (integer on the left)" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :erlang.+(n, 0.0) === 1.329_227_995_784_916_2e36
+    end
+
+    test "converts an integer of 2^64 or more the way the BEAM does (integer on the right)" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :erlang.+(0.0, n) === 1.329_227_995_784_916_2e36
     end
 
     test "raises ArithmeticError if the first argument is not a number" do
@@ -304,6 +322,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.-(3, 2) === 1
     end
 
+    test "converts an integer of 2^64 or more the way the BEAM does" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :erlang.-(n, 0.0) === 1.329_227_995_784_916_2e36
+    end
+
     test "raises ArithmeticError if the first argument is not a number" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: :a - 1",
@@ -441,6 +465,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "divides integer by integer" do
       assert :erlang./(3, 2) == 1.5
+    end
+
+    test "converts an integer of 2^64 or more the way the BEAM does (dividend)" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :erlang./(n, 1) === 1.329_227_995_784_916_2e36
+    end
+
+    test "converts an integer of 2^64 or more the way the BEAM does (divisor)" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :erlang./(1.0e36, n) === 0.7523163845262638
     end
 
     test "first arg is not a number" do
@@ -805,6 +841,110 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       right_pid = pid("0.11.111")
 
       assert :erlang.<(left_pid, right_pid) == false
+    end
+
+    test "pid < pid, only the serial differs" do
+      left = build_pid(:a@host, 11, 1, 1)
+      right = build_pid(:a@host, 11, 2, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "pid < pid, only the id differs" do
+      left = build_pid(:a@host, 1, 5, 1)
+      right = build_pid(:a@host, 2, 5, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "pid < pid, only the node differs" do
+      left = build_pid(:a@host, 11, 5, 1)
+      right = build_pid(:b@host, 11, 5, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "pid < pid, only the creation differs" do
+      left = build_pid(:a@host, 11, 5, 1)
+      right = build_pid(:a@host, 11, 5, 2)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "pid < pid, the serial decides before the id" do
+      left = build_pid(:a@host, 2, 1, 1)
+      right = build_pid(:a@host, 1, 2, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "pid < pid, the id decides before the node" do
+      left = build_pid(:b@host, 1, 5, 1)
+      right = build_pid(:a@host, 2, 5, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "pid < pid, the id decides before the creation" do
+      left = build_pid(:a@host, 0, 5, 9)
+      right = build_pid(:a@host, 1, 5, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "pid < pid, the node decides before the creation" do
+      left = build_pid(:a@host, 11, 5, 2)
+      right = build_pid(:b@host, 11, 5, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "port < port, only the node differs" do
+      left = build_port(:a@host, 5, 1)
+      right = build_port(:b@host, 5, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "port < port, only the creation differs" do
+      left = build_port(:a@host, 5, 1)
+      right = build_port(:a@host, 5, 2)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "port < port, only the id differs" do
+      left = build_port(:a@host, 1, 1)
+      right = build_port(:a@host, 2, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "port < port, the node decides before the creation" do
+      left = build_port(:a@host, 5, 2)
+      right = build_port(:b@host, 5, 1)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
+    end
+
+    test "port < port, the creation decides before the id" do
+      left = build_port(:a@host, 1, 1)
+      right = build_port(:a@host, 0, 9)
+
+      assert :erlang.<(left, right) == true
+      assert :erlang.<(right, left) == false
     end
 
     test "tuple > tuple" do
@@ -2015,6 +2155,49 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :abs, [:abc], @erts_info}
+    end
+  end
+
+  describe "and/2" do
+    test "true and true" do
+      assert apply(:erlang, :and, wrap_term([true, true])) == true
+    end
+
+    test "true and false" do
+      assert apply(:erlang, :and, wrap_term([true, false])) == false
+    end
+
+    test "false and true" do
+      assert apply(:erlang, :and, wrap_term([false, true])) == false
+    end
+
+    test "false and false" do
+      assert apply(:erlang, :and, wrap_term([false, false])) == false
+    end
+
+    test "raises ArgumentError if the first argument is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :and, [:abc, true]}
+    end
+
+    test "raises ArgumentError if the second argument is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :and, [true, :abc]}
+    end
+
+    test "raises ArgumentError if the first argument decides the result but the second is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :and, [false, 1]}
+    end
+
+    test "error frame carries args and error_info" do
+      module = wrap_term(:erlang)
+
+      top_frame =
+        try do
+          module.and(1, true)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :and, [1, true], @erts_info}
     end
   end
 
@@ -3673,6 +3856,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_term, [binary]}
     end
 
+    test "decodes the same NEWER_REFERENCE_EXT twice into equal references" do
+      binary =
+        <<131, 90, 0, 3, 119, 13, "nonode@nohost", 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0,
+          3>>
+
+      assert :erlang.binary_to_term(binary) === :erlang.binary_to_term(binary)
+    end
+
+    test "raises ArgumentError for NEWER_REFERENCE_EXT with a non-atom node" do
+      # NEWER_REFERENCE_EXT (90), Len=1, Node=SMALL_INTEGER_EXT 1 (not an
+      # atom), Creation=0 (4 bytes), ID=1
+      binary = <<131, 90, 0, 1, 97, 1, 0, 0, 0, 0, 0, 0, 0, 1>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
     # === PIDs ===
 
     test "decodes PID_EXT" do
@@ -3693,6 +3894,47 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.binary_to_term(binary)
 
       assert is_pid(result)
+    end
+
+    test "decodes the same NEW_PID_EXT twice into equal PIDs" do
+      binary = <<131, 88, 119, 13, "nonode@nohost", 0, 0, 0, 100, 0, 0, 0, 50, 0, 0, 0, 0>>
+
+      assert :erlang.binary_to_term(binary) === :erlang.binary_to_term(binary)
+    end
+
+    test "decodes NEW_PID_EXT into a PID equal to the one the server sends" do
+      # NEW_PID_EXT of nonode@nohost, ID=11, Serial=222, Creation=0
+      binary = <<131, 88, 119, 13, "nonode@nohost", 0, 0, 0, 11, 0, 0, 0, 222, 0, 0, 0, 0>>
+
+      result = :erlang.binary_to_term(binary)
+      expected = pid("0.11.222")
+
+      assert result === expected
+      assert :erlang.<(result, expected) == false
+      assert :erlang.>(result, expected) == false
+    end
+
+    test "decodes PIDs of different nodes with the same serial and creation, which order by id" do
+      # NEW_PID_EXT of a@host, ID=2, Serial=5, Creation=1
+      pid_1 =
+        :erlang.binary_to_term(<<131, 88, 119, 6, "a@host", 0, 0, 0, 2, 0, 0, 0, 5, 0, 0, 0, 1>>)
+
+      # NEW_PID_EXT of b@host, ID=1, Serial=5, Creation=1
+      pid_2 =
+        :erlang.binary_to_term(<<131, 88, 119, 6, "b@host", 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 1>>)
+
+      assert :erlang.<(pid_2, pid_1) == true
+      assert :erlang.<(pid_1, pid_2) == false
+    end
+
+    test "raises ArgumentError for NEW_PID_EXT with a non-atom node" do
+      # NEW_PID_EXT (88), Node=SMALL_INTEGER_EXT 1 (not an atom), ID=1,
+      # Serial=2, Creation=3
+      binary = <<131, 88, 97, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
     end
 
     # === ports ===
@@ -3722,6 +3964,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.binary_to_term(binary)
 
       assert is_port(result)
+    end
+
+    test "decodes the same V4_PORT_EXT twice into equal ports" do
+      binary = <<131, 120, 119, 13, "nonode@nohost", 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0>>
+
+      assert :erlang.binary_to_term(binary) === :erlang.binary_to_term(binary)
+    end
+
+    test "raises ArgumentError for V4_PORT_EXT with a non-atom node" do
+      # V4_PORT_EXT (120), Node=SMALL_INTEGER_EXT 1 (not an atom), ID=5
+      # (8 bytes), Creation=0 (4 bytes)
+      binary = <<131, 120, 97, 1, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
     end
 
     # === exports (function captures) ===
@@ -4991,6 +5249,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.float(1.0) == 1.0
     end
 
+    test "converts an integer of 2^64 or more the way the BEAM does" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :erlang.float(n) === 1.329_227_995_784_916_2e36
+    end
+
+    test "converts an integer of 2^64 or more the way the BEAM does (negative integer)" do
+      n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
+
+      assert :erlang.float(-n) === -1.329_227_995_784_916_2e36
+    end
+
     test "raises ArgumentError if the argument is not a number" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a number"),
@@ -6221,6 +6491,105 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "iolist_size/1" do
+    test "binary" do
+      iodata = wrap_term("abc")
+
+      assert :erlang.iolist_size(iodata) == 3
+    end
+
+    test "binary with multi-byte characters counts bytes" do
+      iodata = wrap_term("aé")
+
+      assert :erlang.iolist_size(iodata) == 3
+    end
+
+    test "empty list" do
+      iodata = wrap_term([])
+
+      assert :erlang.iolist_size(iodata) == 0
+    end
+
+    test "list of empty lists" do
+      iodata = wrap_term([[] | []])
+
+      assert :erlang.iolist_size(iodata) == 0
+    end
+
+    test "nested list with integers, binaries and a binary tail" do
+      iodata = wrap_term([1, [2, "ab" | "cd"]])
+
+      assert :erlang.iolist_size(iodata) == 6
+    end
+
+    test "binary improper tail" do
+      iodata = wrap_term([1 | "ab"])
+
+      assert :erlang.iolist_size(iodata) == 3
+    end
+
+    test "integers at the byte range bounds" do
+      iodata = wrap_term([0, 255])
+
+      assert :erlang.iolist_size(iodata) == 2
+    end
+
+    test "raises ArgumentError for an integer improper tail" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [[1 | 2]]}
+    end
+
+    test "raises ArgumentError for a non-binary bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [<<1::3>>]}
+    end
+
+    test "raises ArgumentError for a nested non-binary bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [["a", <<1::3>>]]}
+    end
+
+    test "raises ArgumentError for an integer above 255" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [[256]]}
+    end
+
+    test "raises ArgumentError for a negative integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [[-1]]}
+    end
+
+    test "raises ArgumentError for a float item" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [[1.0]]}
+    end
+
+    test "raises ArgumentError for an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_size, [:a]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.iolist_size(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :iolist_size, [:abc], @erts_info}
+    end
+  end
+
   describe "iolist_to_binary/1" do
     test "returns a binary unchanged" do
       binary = <<1, 2, 3>>
@@ -6417,6 +6786,199 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "non-port" do
       assert :erlang.is_port(:abc) == false
+    end
+  end
+
+  # OTP 28 has no native records and no is_record/1.
+  if String.to_integer(System.otp_release()) >= 29 do
+    describe "is_record/1" do
+      test "exported native record" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, true, x: 1, y: 2)
+        assert :erlang.is_record(record) == true
+      end
+
+      test "non-exported native record" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, false, x: 1, y: 2)
+        assert :erlang.is_record(record) == true
+      end
+
+      test "tuple" do
+        assert :erlang.is_record({:point, 1}) == false
+      end
+
+      test "atom" do
+        assert :erlang.is_record(:point) == false
+      end
+    end
+  end
+
+  describe "is_record/2" do
+    test "tuple with the given tag" do
+      assert :erlang.is_record({:point, 1}, :point) == true
+    end
+
+    test "tuple with another tag" do
+      assert :erlang.is_record({:point, 1}, :line) == false
+    end
+
+    test "empty tuple" do
+      assert :erlang.is_record({}, :point) == false
+    end
+
+    test "non-tuple" do
+      assert :erlang.is_record(:point, :point) == false
+    end
+
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "own module's native record with the given name" do
+        record = Hologram.NativeRecord.from_parts(:my_mod, :point, true, x: 1, y: 2)
+        assert :erlang.is_record(record, :point) == true
+      end
+
+      test "another module's non-exported native record with the given name" do
+        record = Hologram.NativeRecord.from_parts(:other_mod, :point, false, x: 1, y: 2)
+        assert :erlang.is_record(record, :point) == true
+      end
+
+      test "native record with another name" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, true, x: 1, y: 2)
+        assert :erlang.is_record(record, :line) == false
+      end
+    end
+
+    # OTP's error formatter blames the 1st argument, though the tag is the 2nd.
+    test "raises ArgumentError if the tag is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :is_record, [{1}, 1]}
+    end
+
+    test "error frame carries args and error_info" do
+      tag = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.is_record({1}, tag)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :is_record, [{1}, 1], @erts_info}
+    end
+  end
+
+  describe "is_record/3" do
+    test "tuple of the given size with the given tag" do
+      assert :erlang.is_record({:point, 1}, :point, 2) == true
+    end
+
+    test "tuple of another size" do
+      assert :erlang.is_record({:point, 1}, :point, 3) == false
+    end
+
+    test "tuple with another tag" do
+      assert :erlang.is_record({:point, 1}, :line, 2) == false
+    end
+
+    test "negative size" do
+      assert :erlang.is_record({:point, 1}, :point, -2) == false
+    end
+
+    test "empty tuple with size 0" do
+      assert :erlang.is_record({}, :point, 0) == false
+    end
+
+    test "largest small integer size" do
+      size = wrap_term(Integer.pow(2, 59) - 1)
+      assert :erlang.is_record({:point, 1}, :point, size) == false
+    end
+
+    test "smallest small integer size" do
+      size = wrap_term(-Integer.pow(2, 59))
+      assert :erlang.is_record({:point, 1}, :point, size) == false
+    end
+
+    # OTP 28 has no native records and raises badarg for an atom third argument.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "atom name with a tuple" do
+        assert :erlang.is_record({:point, 1}, :nr, :point) == false
+      end
+
+      test "exported native record with the given module and name" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, true, x: 1, y: 2)
+        assert :erlang.is_record(record, :nr, :point) == true
+      end
+
+      test "non-exported native record with the given module and name" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, false, x: 1, y: 2)
+        assert :erlang.is_record(record, :nr, :point) == true
+      end
+
+      test "native record from another module" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, true, x: 1, y: 2)
+        assert :erlang.is_record(record, :other, :point) == false
+      end
+
+      test "native record with another name" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, true, x: 1, y: 2)
+        assert :erlang.is_record(record, :nr, :line) == false
+      end
+
+      test "native record with an integer size" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, true, x: 1, y: 2)
+        assert :erlang.is_record(record, :nr, 3) == false
+      end
+    end
+
+    test "raises ArgumentError if the size is above the small integer range" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :is_record, [{:point, 1}, :point, Integer.pow(2, 59)]}
+    end
+
+    test "raises ArgumentError if the size is below the small integer range" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :is_record, [{:point, 1}, :point, -Integer.pow(2, 59) - 1]}
+    end
+
+    test "raises ArgumentError if the second argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an atom"),
+                   {:erlang, :is_record, [{:point, 1}, 1, 2]}
+    end
+
+    test "raises ArgumentError if the third argument is not an atom or an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not an integer"),
+                   {:erlang, :is_record, [{:point, 1}, :point, 2.0]}
+    end
+
+    test "raises ArgumentError if both the second and third arguments are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([{2, "not an atom"}, {3, "not an integer"}]),
+                   {:erlang, :is_record, [{:point, 1}, 1, 2.0]}
+    end
+
+    # OTP's error formatter blames an atom third argument too.
+    test "raises ArgumentError if the second argument is not an atom and the third is an atom" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([{2, "not an atom"}, {3, "not an integer"}]),
+                   {:erlang, :is_record, [{:point, 1}, 1, :point]}
+    end
+
+    test "error frame carries args and error_info" do
+      module_or_tag = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.is_record({:point, 1}, module_or_tag, 2)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :is_record, [{:point, 1}, 1, 2], @erts_info}
     end
   end
 
@@ -7119,6 +7681,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.list_to_pid(~c"<0.11.222>") == pid("0.11.222")
     end
 
+    test "textual representation of the init process PID" do
+      assert :erlang.list_to_pid(~c"<0.0.0>") == pid("0.0.0")
+    end
+
+    # Not testable in a practical way
+    # test "textual representation of a server node PID"
+
+    # Not testable in a practical way
+    # test "reads back what pid_to_list/1 writes for a server node PID"
+
+    test "non-existent local incarnation ID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a pid"),
+                   {:erlang, :list_to_pid, [~c"<999.11.222>"]}
+    end
+
     test "invalid textual representation of PID" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a textual representation of a pid"),
@@ -7141,6 +7719,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a textual representation of a pid"),
                    {:erlang, :list_to_pid, [[60, 255, 46]]}
+    end
+
+    test "a list that contains a surrogate" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a pid"),
+                   {:erlang, :list_to_pid, [[60, 0xD800, 46]]}
     end
 
     test "error frame carries args and error_info" do
@@ -7202,6 +7786,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "not a textual representation of a reference"),
                    # 36 = $, 82 = R
                    {:erlang, :list_to_ref, [[36, 255, 82]]}
+    end
+
+    test "a list that contains a surrogate" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a reference"),
+                   # 36 = $, 82 = R
+                   {:erlang, :list_to_ref, [[36, 0xD800, 82]]}
     end
   end
 
@@ -7613,6 +8204,49 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "or/2" do
+    test "true or true" do
+      assert apply(:erlang, :or, wrap_term([true, true])) == true
+    end
+
+    test "true or false" do
+      assert apply(:erlang, :or, wrap_term([true, false])) == true
+    end
+
+    test "false or true" do
+      assert apply(:erlang, :or, wrap_term([false, true])) == true
+    end
+
+    test "false or false" do
+      assert apply(:erlang, :or, wrap_term([false, false])) == false
+    end
+
+    test "raises ArgumentError if the first argument is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :or, [:abc, true]}
+    end
+
+    test "raises ArgumentError if the second argument is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :or, [true, :abc]}
+    end
+
+    test "raises ArgumentError if the first argument decides the result but the second is not a boolean" do
+      assert_error ArgumentError, "argument error", {:erlang, :or, [true, 1]}
+    end
+
+    test "error frame carries args and error_info" do
+      module = wrap_term(:erlang)
+
+      top_frame =
+        try do
+          module.or(1, true)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :or, [1, true], @erts_info}
+    end
+  end
+
   describe "pid_to_list/1" do
     test "single digit segments" do
       pid = pid("0.1.2")
@@ -7625,6 +8259,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert :erlang.pid_to_list(pid) == ~c"<0.11.222>"
     end
+
+    # Not testable in a practical way
+    # test "server node PID"
 
     test "not a pid" do
       assert_error ArgumentError,
@@ -8566,5 +9203,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert top_frame == {:erlang, :xor, [1, true], @erts_info}
     end
+  end
+
+  # Builds a PID of another node from its NEW_PID_EXT fields, so no cluster is needed.
+  defp build_pid(node, id, serial, creation) do
+    node_name = Atom.to_string(node)
+
+    :erlang.binary_to_term(
+      <<131, 88, 119, byte_size(node_name), node_name::binary, id::32, serial::32, creation::32>>
+    )
+  end
+
+  # Builds a port of another node from its V4_PORT_EXT fields, so no cluster is needed.
+  defp build_port(node, id, creation) do
+    node_name = Atom.to_string(node)
+
+    :erlang.binary_to_term(
+      <<131, 120, 119, byte_size(node_name), node_name::binary, id::64, creation::32>>
+    )
   end
 end

@@ -308,7 +308,7 @@ const Erlang_Erl_Erts_Errors = {
           return errors;
         }
 
-        if (Type.integerToBigInt(pos) > BigInt(Bitstring.toBytes(bin).length)) {
+        if (Type.integerToBigInt(pos) > BigInt(Bitstring.byteCount(bin))) {
           return ["", "range"];
         }
 
@@ -395,6 +395,7 @@ const Erlang_Erl_Erts_Errors = {
         return elementFragments(args[0], args[1]);
       }
 
+      case "iolist_size":
       case "iolist_to_binary":
         return ["not_iodata"];
 
@@ -439,6 +440,17 @@ const Erlang_Erl_Erts_Errors = {
 
       case "is_map_key":
         return ["", "not_map"];
+
+      case "is_record":
+        if (args?.length === 2) {
+          return ["not_atom"];
+        }
+
+        if (args?.length === 3) {
+          return ["", mustBeAtom(args[1]), mustBeInt(args[2])];
+        }
+
+        return [];
 
       case "list_to_atom": {
         if (args?.length !== 1) {
@@ -537,7 +549,7 @@ const Erlang_Erl_Erts_Errors = {
           return errors;
         }
 
-        return Type.integerToBigInt(pos) > BigInt(Bitstring.toBytes(bin).length)
+        return Type.integerToBigInt(pos) > BigInt(Bitstring.byteCount(bin))
           ? ["", "range"]
           : [];
       }

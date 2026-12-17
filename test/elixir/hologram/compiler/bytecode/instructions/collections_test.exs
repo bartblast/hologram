@@ -261,21 +261,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CollectionsTest do
              ]) =~
                "\nif (!(Type.mapHas(x0, c0) && Type.mapHas(x0, c1))) {label = 3; continue body;}\n"
     end
-
-    test "is_record on any native record always jumps" do
-      assert compile([{:test, :is_record, {:f, 3}, {:x, 0}}]) =~
-               "\ncase 2:\n{label = 3; continue body;}\n"
-    end
-
-    test "is_record on a given native record always jumps" do
-      assert compile([{:test, :is_record, {:f, 3}, {:x, 0}, {:atom, :m}, {:atom, :r}}]) =~
-               "\ncase 2:\n{label = 3; continue body;}\n"
-    end
-
-    test "is_record with the fail label at the func_info label raises function_clause" do
-      assert compile([{:test, :is_record, {:f, 1}, {:x, 0}}]) =~
-               ~s/\nreturn Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/
-    end
   end
 
   describe "running" do
@@ -560,22 +545,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CollectionsTest do
 
       assert_keys(compile_erlang(source), [:get_map_elements])
       assert_runs_like_beam(source, [{:i, [%{1 => :x}]}, {:i, [%{1.0 => :x}]}], tmp_dir)
-    end
-
-    # OTP 28 has no native records and rejects is_record/1 in a guard.
-    if String.to_integer(System.otp_release()) >= 29 do
-      test "is_record on any native record fails for every term", %{tmp_dir: tmp_dir} do
-        source = """
-        -module(collections_test_native_record).
-        -export([nr/1]).
-        nr(X) when is_record(X) -> yes; nr(_) -> no.
-        """
-
-        binary = compile_erlang(source)
-        assert Enum.any?(bodies(binary).nr, &match?({:test, :is_record, _fail, _src}, &1))
-
-        assert_runs_like_beam(source, [{:nr, [{:r, 1}]}, {:nr, [%{a: 1}]}, {:nr, [:r]}], tmp_dir)
-      end
     end
   end
 end

@@ -674,14 +674,19 @@ export default class RegexParser {
   }
 
   // Parses the digit run of a braced escape and returns its value, with
-  // the position left at the closing brace.
+  // the position left at the closing brace. A missing closing brace is
+  // reported after the offending character, or at the pattern end when the
+  // digits run to it.
   #parseBracedDigits(isDigit, radix, unterminatedMessage) {
     const digitsStart = this.#position;
 
     while (isDigit(this.#peek())) this.#position++;
 
     if (this.#peek() !== "}") {
-      throw new RegexParseError(unterminatedMessage, this.#position + 1);
+      throw new RegexParseError(
+        unterminatedMessage,
+        Math.min(this.#position + 1, this.#source.length),
+      );
     }
 
     if (this.#position === digitsStart) {
