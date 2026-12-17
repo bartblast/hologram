@@ -865,11 +865,14 @@ describe("Bitstring", () => {
 
         const capacity = acc.bytes.buffer.byteLength;
         const expected = [1, 2];
+        const fillCount = capacity - acc.bytes.length;
 
-        while (acc.bytes.length < capacity) {
+        for (let i = 0; i < fillCount; i++) {
           expected.push(expected.length + 1);
           acc = appendBuild(acc, byte(2, expected.length));
         }
+
+        assert.strictEqual(acc.bytes.length, capacity);
 
         const buffer = acc.bytes.buffer;
         expected.push(expected.length + 1);
@@ -887,9 +890,14 @@ describe("Bitstring", () => {
         let acc = appendBuild(Type.bitstring(""), byte(2, 1));
         acc = appendBuild(acc, byte(2, 2));
 
-        while (acc.bytes.length < acc.bytes.buffer.byteLength) {
+        const capacity = acc.bytes.buffer.byteLength;
+        const fillCount = capacity - acc.bytes.length;
+
+        for (let i = 0; i < fillCount; i++) {
           acc = appendBuild(acc, byte(2, 3));
         }
+
+        assert.strictEqual(acc.bytes.length, capacity);
 
         const neededByteCount = acc.bytes.length + 1;
         const RealArrayBuffer = globalThis.ArrayBuffer;
