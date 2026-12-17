@@ -283,6 +283,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :system_time, 0}, {:os, :system_time, 0}},
     {{:erlang, :system_time, 1}, {:os, :system_time, 1}},
     {{:erlang, :term_to_binary, 1}, {:erlang, :_encode_external_term, 2}},
+    {{:erlang, :term_to_binary, 2}, {:erlang, :_encode_external_term, 2}},
+    {{:erlang, :term_to_binary, 2}, {:zlib, :_deflate, 2}},
     {{:erlang, :time, 0}, {:erlang, :localtime, 0}},
     {{:erlang, :time_offset, 0}, {:erlang, :monotonic_time, 0}},
     {{:erlang, :time_offset, 0}, {:os, :system_time, 0}},

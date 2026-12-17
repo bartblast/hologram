@@ -826,6 +826,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid time unit"}
     end
 
+    test "erlang term_to_binary/2: bad option" do
+      stacktrace = [{:erlang, :term_to_binary, [1, [:bad]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid option in list"
+             }
+    end
+
+    test "erlang term_to_binary/2: options not a list" do
+      stacktrace = [{:erlang, :term_to_binary, [1, :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a list"}
+    end
+
+    test "erlang term_to_binary/2: improper options" do
+      stacktrace = [{:erlang, :term_to_binary, [1, [:a | :b]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a proper list"}
+    end
+
     test "erlang time_offset: invalid time unit" do
       stacktrace = [{:erlang, :time_offset, [:bad], @error_info}]
 

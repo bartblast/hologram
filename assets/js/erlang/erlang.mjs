@@ -4780,6 +4780,107 @@ const Erlang = {
   // End term_to_binary/1
   // Deps: [:erlang._encode_external_term/2]
 
+  // Start term_to_binary/2
+  "term_to_binary/2": (term, opts) => {
+    const VERSION_MAGIC = 131;
+    const COMPRESSED = 80;
+
+    // The version byte, the COMPRESSED tag and the payload size.
+    const COMPRESSED_HEADER_SIZE = 6;
+
+    const DEFAULT_COMPRESSION_LEVEL = 6;
+    const MAX_COMPRESSION_LEVEL = 9;
+    const MAX_MINOR_VERSION = 2;
+
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "term_to_binary", [
+        term,
+        opts,
+      ]);
+    };
+
+    const parseNumber = (value, max) => {
+      if (!Type.isInteger(value)) {
+        raiseBadarg();
+      }
+
+      const number = Type.integerToBigInt(value);
+
+      if (number < 0n || number > BigInt(max)) {
+        raiseBadarg();
+      }
+
+      return Number(number);
+    };
+
+    if (!Type.isProperList(opts)) {
+      raiseBadarg();
+    }
+
+    let level = 0;
+    let minorVersion = MAX_MINOR_VERSION;
+    let deterministic = false;
+    let local = false;
+
+    // A repeated option overrides the earlier one.
+    for (const opt of Type.listItems(opts)) {
+      if (Interpreter.isStrictlyEqual(opt, Type.atom("compressed"))) {
+        level = DEFAULT_COMPRESSION_LEVEL;
+      } else if (Interpreter.isStrictlyEqual(opt, Type.atom("deterministic"))) {
+        deterministic = true;
+      } else if (Interpreter.isStrictlyEqual(opt, Type.atom("local"))) {
+        local = true;
+      } else if (Type.isTuple(opt) && Type.tupleSize(opt) === 2) {
+        const [key, value] = Type.tupleToArray(opt);
+
+        if (Interpreter.isStrictlyEqual(key, Type.atom("compressed"))) {
+          level = parseNumber(value, MAX_COMPRESSION_LEVEL);
+        } else if (
+          Interpreter.isStrictlyEqual(key, Type.atom("minor_version"))
+        ) {
+          minorVersion = parseNumber(value, MAX_MINOR_VERSION);
+        } else {
+          raiseBadarg();
+        }
+      } else {
+        raiseBadarg();
+      }
+    }
+
+    if (deterministic && local) {
+      raiseBadarg();
+    }
+
+    const encoded = Erlang["_encode_external_term/2"](term, {
+      minorVersion,
+      deterministic,
+      local,
+    });
+
+    if (level === 0) {
+      return Bitstring.fromBytes(encoded);
+    }
+
+    const payload = encoded.subarray(1);
+    const stream = Erlang_Zlib["_deflate/2"](payload, level);
+
+    // As in OTP, the term stays uncompressed when compressing it would make it larger.
+    if (COMPRESSED_HEADER_SIZE + stream.length > encoded.length) {
+      return Bitstring.fromBytes(encoded);
+    }
+
+    // Format: 131 | 80 | PayloadSize (uint32 BE) | zlib stream.
+    const compressed = new Uint8Array(COMPRESSED_HEADER_SIZE + stream.length);
+    compressed[0] = VERSION_MAGIC;
+    compressed[1] = COMPRESSED;
+    new DataView(compressed.buffer).setUint32(2, payload.length);
+    compressed.set(stream, COMPRESSED_HEADER_SIZE);
+
+    return Bitstring.fromBytes(compressed);
+  },
+  // End term_to_binary/2
+  // Deps: [:erlang._encode_external_term/2, :zlib._deflate/2]
+
   // Start throw/1
   "throw/1": (value) => {
     Interpreter.raiseFromCaller("throw", value);

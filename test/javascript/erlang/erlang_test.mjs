@@ -18999,6 +18999,274 @@ describe("Erlang", () => {
     });
   });
 
+  describe("term_to_binary/2", () => {
+    const binary_to_term = Erlang["binary_to_term/1"];
+    const term_to_binary = Erlang["term_to_binary/2"];
+
+    const compressed = Type.atom("compressed");
+    const deterministic = Type.atom("deterministic");
+    const local = Type.atom("local");
+
+    const option = (name, value) => Type.tuple([Type.atom(name), value]);
+    const level = (value) => option("compressed", Type.integer(value));
+    const minorVersion = (value) =>
+      option("minor_version", Type.integer(value));
+
+    const assertBytes = (term, opts, expected) =>
+      assertBoxedStrictEqual(
+        term_to_binary(term, Type.list(opts)),
+        Bitstring.fromBytes(expected),
+      );
+
+    // A list with "hologram" 5 times, 71 bytes without the version byte.
+    const compressible = Type.list(
+      new Array(5).fill(Type.bitstring("hologram")),
+    );
+
+    const uncompressedBytes = Bitstring.toBytes(
+      Erlang["term_to_binary/1"](compressible),
+    );
+
+    // These are the bytes unmodified zlib gives. For this term the levels differ only in the second
+    // byte of the zlib header.
+    const compressedBytes = (secondByte) => [
+      131,
+      80,
+      0,
+      0,
+      0,
+      71,
+      120,
+      secondByte,
+      203,
+      97,
+      96,
+      96,
+      96,
+      205,
+      5,
+      18,
+      28,
+      25,
+      249,
+      57,
+      249,
+      233,
+      69,
+      137,
+      185,
+      228,
+      112,
+      178,
+      0,
+      138,
+      90,
+      19,
+      226,
+    ];
+
+    it("no options", () => {
+      assertBytes(integer1, [], [131, 97, 1]);
+    });
+
+    describe("compressed", () => {
+      it("uses level 6 by default", () => {
+        assertBytes(compressible, [compressed], compressedBytes(156));
+      });
+
+      it("gives a term that decodes back", () => {
+        const result = term_to_binary(compressible, Type.list([compressed]));
+        assertBoxedStrictEqual(binary_to_term(result), compressible);
+      });
+
+      for (const [value, secondByte] of [
+        [1, 1],
+        [2, 94],
+        [5, 94],
+        [6, 156],
+        [7, 218],
+        [9, 218],
+      ]) {
+        it(`level ${value}`, () => {
+          assertBytes(
+            compressible,
+            [level(value)],
+            compressedBytes(secondByte),
+          );
+        });
+      }
+
+      it("level 0 doesn't compress", () => {
+        assertBytes(compressible, [level(0)], uncompressedBytes);
+      });
+
+      it("keeps the uncompressed form when the compressed one would be larger", () => {
+        assertBytes(
+          Type.bitstring("a".repeat(14)),
+          [compressed],
+          [131, 109, 0, 0, 0, 14, ...new Array(14).fill(97)],
+        );
+      });
+
+      it("uses the compressed form when both are equally long", () => {
+        assertBytes(
+          Type.bitstring("a".repeat(15)),
+          [compressed],
+          [
+            131, 80, 0, 0, 0, 20, 120, 156, 203, 101, 96, 96, 224, 79, 68, 5, 0,
+            55, 0, 6, 44,
+          ],
+        );
+      });
+
+      it("keeps a term of a few bytes uncompressed", () => {
+        assertBytes(Type.list(), [compressed], [131, 106]);
+      });
+    });
+
+    describe("minor_version", () => {
+      const term = Type.tuple([Type.atom("é"), Type.float(1.5)]);
+
+      it("0", () => {
+        const floatText = new TextEncoder().encode(
+          "1.50000000000000000000e+00",
+        );
+
+        assertBytes(
+          term,
+          [minorVersion(0)],
+          [131, 104, 2, 100, 0, 1, 233, 99, ...floatText, 0, 0, 0, 0, 0],
+        );
+      });
+
+      it("1", () => {
+        assertBytes(
+          term,
+          [minorVersion(1)],
+          [131, 104, 2, 100, 0, 1, 233, 70, 63, 248, 0, 0, 0, 0, 0, 0],
+        );
+      });
+
+      it("2", () => {
+        assertBytes(
+          term,
+          [minorVersion(2)],
+          [131, 104, 2, 119, 2, 195, 169, 70, 63, 248, 0, 0, 0, 0, 0, 0],
+        );
+      });
+    });
+
+    it("deterministic", () => {
+      // %{1 => 1, ..., 40 => 40}, its pairs are stored in another order.
+      const numbers = Array.from({length: 40}, (_item, index) => index + 1);
+
+      const map = Type.map(
+        numbers.map((number) => [Type.integer(number), Type.integer(number)]),
+      );
+
+      const pairs = numbers.flatMap((number) => [97, number, 97, number]);
+
+      assertBytes(map, [deterministic], [131, 116, 0, 0, 0, 40, ...pairs]);
+    });
+
+    describe("local", () => {
+      it("gives the local form, which decodes back", () => {
+        const term = Type.tuple([ERTS.INIT_PID, integer1]);
+        const result = term_to_binary(term, Type.list([local]));
+
+        assert.equal(Bitstring.toBytes(result)[1], 121);
+        assertBoxedStrictEqual(binary_to_term(result), term);
+      });
+
+      it("together with compressed, decodes back", () => {
+        const term = Type.list([ERTS.INIT_PID, compressible]);
+        const result = term_to_binary(term, Type.list([local, compressed]));
+
+        assert.equal(Bitstring.toBytes(result)[1], 80);
+        assertBoxedStrictEqual(binary_to_term(result), term);
+      });
+    });
+
+    describe("repeated options", () => {
+      it("the last compression level wins", () => {
+        assertBytes(compressible, [level(1), level(9)], compressedBytes(218));
+      });
+
+      it("level 0 after compressed", () => {
+        assertBytes(compressible, [compressed, level(0)], uncompressedBytes);
+      });
+
+      it("compressed after level 0", () => {
+        assertBytes(compressible, [level(0), compressed], compressedBytes(156));
+      });
+
+      it("the last minor version wins", () => {
+        assertBytes(
+          Type.atom("é"),
+          [minorVersion(2), minorVersion(1)],
+          [131, 100, 0, 1, 233],
+        );
+      });
+    });
+
+    describe("error handling", () => {
+      const assertBadOptions = (opts, message) =>
+        assertBoxedError(
+          () => term_to_binary(integer1, opts),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, message),
+        );
+
+      for (const [name, opts] of [
+        ["unknown atom", [Type.atom("bad")]],
+        ["unknown option in a tuple", [option("bad", integer1)]],
+        ["an option that isn't an atom or a tuple", [integer1]],
+        ["a tuple of another size", [Type.tuple([compressed])]],
+        ["a flag given as a tuple", [option("local", Type.boolean(true))]],
+        ["compression level below 0", [level(-1)]],
+        ["compression level above 9", [level(10)]],
+        ["compression level over 64 bits", [level(2n ** 64n + 1n)]],
+        ["float compression level", [option("compressed", float1)]],
+        ["minor version below 0", [minorVersion(-1)]],
+        ["minor version above 2", [minorVersion(3)]],
+        ["float minor version", [option("minor_version", float1)]],
+        ["bad option before a valid one", [level(10), compressed]],
+        ["deterministic with local", [deterministic, local]],
+        ["local with deterministic", [local, deterministic]],
+      ]) {
+        it(`raises ArgumentError on ${name}`, () => {
+          assertBadOptions(Type.list(opts), "invalid option in list");
+        });
+      }
+
+      it("raises ArgumentError if the options are not a list", () => {
+        assertBadOptions(compressed, "not a list");
+      });
+
+      it("raises ArgumentError if the options are an improper list", () => {
+        assertBadOptions(
+          Type.improperList([compressed, local]),
+          "not a proper list",
+        );
+      });
+
+      it("error frame carries args and error_info", () => {
+        const opts = Type.list([Type.atom("bad")]);
+        let caught;
+
+        try {
+          term_to_binary(integer1, opts);
+        } catch (e) {
+          caught = e;
+        }
+
+        assert.deepStrictEqual(caught.stacktrace, [
+          ertsErrorFrame("term_to_binary", Type.list([integer1, opts])),
+        ]);
+      });
+    });
+  });
+
   describe("throw/1", () => {
     const throwFun = Erlang["throw/1"];
 

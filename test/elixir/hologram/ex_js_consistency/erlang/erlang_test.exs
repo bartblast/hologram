@@ -9975,6 +9975,135 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # What the BEAM compresses to depends on the zlib it's linked to, so compressed bytes aren't
+  # compared here.
+  describe "term_to_binary/2" do
+    @compressible List.duplicate("hologram", 5)
+
+    test "no options" do
+      assert :erlang.term_to_binary(1, []) == <<131, 97, 1>>
+    end
+
+    test "compressed" do
+      result = :erlang.term_to_binary(@compressible, [:compressed])
+
+      assert <<131, 80, 71::32, _stream::binary>> = result
+      assert :erlang.binary_to_term(result) == @compressible
+    end
+
+    test "compressed with a level" do
+      for level <- 1..9 do
+        result = :erlang.term_to_binary(@compressible, compressed: level)
+
+        assert <<131, 80, 71::32, _stream::binary>> = result
+        assert :erlang.binary_to_term(result) == @compressible
+      end
+    end
+
+    test "compressed with level 0 doesn't compress" do
+      assert :erlang.term_to_binary(@compressible, compressed: 0) ==
+               :erlang.term_to_binary(@compressible)
+    end
+
+    test "compressed keeps the uncompressed form when the compressed one would be larger" do
+      assert :erlang.term_to_binary("abcdefghijklmn", [:compressed]) ==
+               <<131, 109, 14::32, "abcdefghijklmn">>
+    end
+
+    test "compressed keeps a term of a few bytes uncompressed" do
+      assert :erlang.term_to_binary([], [:compressed]) == <<131, 106>>
+    end
+
+    test "minor_version 0" do
+      assert :erlang.term_to_binary({:é, 1.5}, minor_version: 0) ==
+               <<131, 104, 2, 100, 1::16, 233, 99, "1.50000000000000000000e+00", 0::40>>
+    end
+
+    test "minor_version 1" do
+      assert :erlang.term_to_binary({:é, 1.5}, minor_version: 1) ==
+               <<131, 104, 2, 100, 1::16, 233, 70, 1.5::float>>
+    end
+
+    test "minor_version 2" do
+      assert :erlang.term_to_binary({:é, 1.5}, minor_version: 2) ==
+               <<131, 104, 2, 119, 2, "é", 70, 1.5::float>>
+    end
+
+    test "deterministic" do
+      map = Map.new(1..40, &{&1, &1})
+      pairs = for number <- 1..40, into: "", do: <<97, number, 97, number>>
+
+      assert :erlang.term_to_binary(map, [:deterministic]) == <<131, 116, 40::32, pairs::binary>>
+    end
+
+    test "local" do
+      term = {self(), 1}
+      result = :erlang.term_to_binary(term, [:local])
+
+      assert <<131, 121, _rest::binary>> = result
+      assert :erlang.binary_to_term(result) == term
+    end
+
+    test "local with compressed" do
+      term = [self(), @compressible]
+      result = :erlang.term_to_binary(term, [:local, :compressed])
+
+      assert <<131, 80, _rest::binary>> = result
+      assert :erlang.binary_to_term(result) == term
+    end
+
+    test "repeated compressed, the last one wins" do
+      uncompressed = :erlang.term_to_binary(@compressible)
+
+      assert :erlang.term_to_binary(@compressible, [:compressed, {:compressed, 0}]) ==
+               uncompressed
+
+      assert <<131, 80, _rest::binary>> =
+               :erlang.term_to_binary(@compressible, [{:compressed, 0}, :compressed])
+    end
+
+    test "repeated minor_version, the last one wins" do
+      assert :erlang.term_to_binary(:é, minor_version: 2, minor_version: 1) ==
+               <<131, 100, 1::16, 233>>
+    end
+
+    test "raises ArgumentError on an invalid option" do
+      for opts <- [
+            [:bad],
+            [bad: 1],
+            [1],
+            [{:compressed}],
+            [local: true],
+            [compressed: -1],
+            [compressed: 10],
+            [compressed: 18_446_744_073_709_551_617],
+            [compressed: 1.0],
+            [minor_version: -1],
+            [minor_version: 3],
+            [minor_version: 1.0],
+            [{:compressed, 10}, :compressed],
+            [:deterministic, :local],
+            [:local, :deterministic]
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid option in list"),
+                     {:erlang, :term_to_binary, [1, opts]}
+      end
+    end
+
+    test "raises ArgumentError if the options are not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a list"),
+                   {:erlang, :term_to_binary, [1, :compressed]}
+    end
+
+    test "raises ArgumentError if the options are an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a proper list"),
+                   {:erlang, :term_to_binary, [1, [:compressed | :local]]}
+    end
+  end
+
   describe "throw/1" do
     test "throws the given value" do
       value = :my_value

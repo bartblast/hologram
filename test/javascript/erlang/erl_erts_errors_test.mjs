@@ -1897,6 +1897,51 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang term_to_binary/2: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "term_to_binary",
+        Type.list([Type.integer(1), Type.list([Type.atom("bad")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang term_to_binary/2: options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "term_to_binary",
+        Type.list([Type.integer(1), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang term_to_binary/2: improper options", () => {
+      const stacktrace = erlangStacktrace(
+        "term_to_binary",
+        Type.list([
+          Type.integer(1),
+          Type.improperList([Type.atom("a"), Type.atom("b")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a proper list")]]),
+      );
+    });
+
     it("erlang time_offset: invalid time unit", () => {
       const stacktrace = erlangStacktrace(
         "time_offset",
