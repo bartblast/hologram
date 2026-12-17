@@ -171,7 +171,8 @@ defmodule Hologram.Compiler.Cache do
   the template modules and refs, the bundle inputs and the paths of the files the kept bundles read,
   which a compile in a new VM needs to keep this VM's bundles (the after picture of a compile, next
   to the before picture the call graph and module info dumps are). The page MFA lists are left out:
-  they are read only after a change of the runtime's MFAs, and a page without one is rebuilt then.
+  a page without one is rebuilt after a change of the runtime's MFAs, and the lists are compared only
+  to drop encodings, which are not dumped either.
   Skipped when nothing in it changed since it was last written or loaded, unless forced: the compile
   task forces it when the dumps on disk are not this VM's. A change is marked by the functions that
   change what it holds, and a put of the value already kept marks none, so a compile that changes
@@ -204,7 +205,8 @@ defmodule Hologram.Compiler.Cache do
   and token of the module info dump it wrote and the modules whose beams a save can rewrite, what
   the runtime bundle and the chunk bundles were built from, what the data layer was derived from,
   the stack trace metadata of every module, the MFA list of each page (apart from the rest of its
-  state, since only a relisting after a change of the runtime's MFAs reads it), the modules each
+  state, since only a relisting after a change of the runtime's MFAs and the drop of the encodings
+  no bundle holds any more read it), the modules each
   template uses and the inputs the bundles were built with (the dump time and token, the editable
   modules, the encoding inputs, the module metadata, the runtime state, the chunk state, the data
   layer state, the template modules and refs and the bundle inputs are nil when no compile has

@@ -802,9 +802,13 @@ defmodule Mix.Tasks.Compile.Hologram do
             {page_module, page_state_modules(mfas)}
           end)
 
-      # What an earlier compile kept that no page or the runtime reaches any more is dropped first,
-      # encodings included: the encodings go with the modules this prune drops and with the removed
-      # modules, whose IR was deleted before it. A component no page reaches keeps no IR: the prop
+      # What an earlier compile kept that no page or the runtime reaches any more is dropped in two
+      # steps, encodings included. The modules neither this compile's listings nor any page's last
+      # built state names go here, before the bundling: the encodings go with the modules this prune
+      # drops and with the removed modules, whose IR was deleted before it. What only the old state of
+      # a page to rebuild names goes once the batches have listed the page again (see
+      # drop_unreached_modules/2), and so do the functions no bundle holds any more of the modules
+      # that stay (see drop_unreached_functions/2). A component no page reaches keeps no IR: the prop
       # usage validation builds it when it checks the component (see validate_prop_usages/4). A page
       # rebuilt reads mostly what its old state names, and the IR it reads for the first time is
       # built with its batch. The IR of a page with no state is kept too: on a build into an empty
@@ -1018,7 +1022,12 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> File.ls!()
         |> Enum.map(fn file_name -> Path.join(opts[:static_dir], file_name) end)
 
-      forget_removed_pages(cache.pages_plt, page_modules)
+      # The functions that leave a page's MFA list in this compile, as keys: with the removed pages
+      # here, and with each page a batch builds (see keep_built_bundles/3). Stopped with the
+      # supervisor.
+      left_mfas_plt = PLT.start(supervisor: sup)
+
+      forget_removed_pages(cache, page_modules, left_mfas_plt)
 
       # A kept bundle is the file an earlier compile wrote, with the digest it recorded, so it
       # belongs in the page digest PLT and among the artifacts the cleanup below keeps. So does the
@@ -1063,10 +1072,12 @@ defmodule Mix.Tasks.Compile.Hologram do
         held_types: held_types,
         ir_plt: ir_plt,
         kept_chunk_bundles_info: kept_chunk_bundles_info,
+        left_mfas_plt: left_mfas_plt,
         links: links,
         listed_mfas_by_page: Map.new(unrecorded_mfas_by_page),
         module_info_plt: new_module_info_plt,
         opts: opts,
+        page_mfas_plt: cache.page_mfas_plt,
         read_graph: nil,
         runtime_js_binding_modules: runtime_js_binding_modules,
         runtime_mfas: runtime_mfas,
@@ -1097,6 +1108,25 @@ defmodule Mix.Tasks.Compile.Hologram do
           bundles,
           batch_context
         )
+
+      # After the batches, so that no page they build waits for it.
+      reach = %{
+        chunk_mfas_by_signature: chunk_mfas_by_signature,
+        encode_plt: encode_plt,
+        ir_plt: ir_plt,
+        module_info_plt: new_module_info_plt,
+        modules_by_page: modules_by_page,
+        page_mfas_plt: cache.page_mfas_plt,
+        pages_plt: cache.pages_plt,
+        runtime_mfas: runtime_mfas
+      }
+
+      drop_unreached_modules(old_page_states, reach)
+
+      drop_unreached_functions(
+        %{chunks: cache.chunks, left_mfas_plt: left_mfas_plt, runtime: cache.runtime},
+        reach
+      )
 
       # The pages built are in their states now, and no longer pending. The module info dump on disk
       # is the one this compile wrote or kept, so only a change of the state writes it.
@@ -1502,6 +1532,84 @@ defmodule Mix.Tasks.Compile.Hologram do
     Compiler.create_chunk_entry_files(chunks, ir_plt, encode_plt, async_sets, opts)
   end
 
+  # Drops the encodings of the functions that the bundles of before held and no bundle holds now: an
+  # edit can stop calling a function of a module that is still reached. Only the lists this compile
+  # replaced or deleted can name one, and an ordinary save moves no function out of them, so it stops
+  # at the comparison. A kept page has no list in a VM that did not build it, and none of its
+  # functions was encoded for it there: one dropped here is encoded again if its rebuild needs it.
+  # The exception is a compile that fails while bundling: it loses the lists it replaced, so what left
+  # them stays encoded until its module is edited or leaves the reach. That takes only a little memory:
+  # no bundle holds it.
+  defp drop_unreached_functions(old, reach) do
+    %{encode_plt: encode_plt, page_mfas_plt: page_mfas_plt, runtime_mfas: runtime_mfas} = reach
+
+    left_page_mfas =
+      old.left_mfas_plt
+      |> PLT.keys()
+      |> Enum.sort()
+
+    # Every list is sorted, so each is compared in one pass.
+    left_runtime_mfas =
+      if old.runtime, do: :ordsets.subtract(old.runtime.mfas, runtime_mfas), else: []
+
+    left_chunk_mfas = list_left_chunk_mfas(old.chunks, reach.chunk_mfas_by_signature)
+
+    left_mfas = :ordsets.union([left_page_mfas, left_runtime_mfas, left_chunk_mfas])
+
+    if left_mfas != [] do
+      # Read one at a time, until no function is left to look for.
+      page_mfa_lists =
+        page_mfas_plt
+        |> PLT.keys()
+        |> Stream.map(&PLT.get!(page_mfas_plt, &1))
+
+      [runtime_mfas, sorted_chunk_mfas(reach.chunk_mfas_by_signature)]
+      |> Stream.concat(page_mfa_lists)
+      |> Enum.reduce_while(left_mfas, fn
+        _mfas, [] -> {:halt, []}
+        mfas, unreached_mfas -> {:cont, :ordsets.subtract(unreached_mfas, mfas)}
+      end)
+      |> Enum.each(&PLT.delete(encode_plt, &1))
+    end
+
+    :ok
+  end
+
+  # Drops the IR and the encodings of the modules that only the old states of the pages this compile
+  # rebuilt name, which the prune before the batches had to keep. An ordinary save moves no module out
+  # of a page's reach, and stops at the comparison. A page the batches did not get to still has its old
+  # state, or its own listing when it has none, so what it reaches stays.
+  defp drop_unreached_modules(old_page_states, reach) do
+    new_modules_by_page =
+      Map.new(old_page_states, fn {page_module, _old_page_state} ->
+        {page_module, PLT.get!(reach.pages_plt, page_module).modules}
+      end)
+
+    modules_left? =
+      Enum.any?(old_page_states, fn {page_module, old_page_state} ->
+        not MapSet.subset?(old_page_state.modules, new_modules_by_page[page_module])
+      end)
+
+    if modules_left? do
+      modules_by_page =
+        Enum.map(reach.modules_by_page, fn {page_module, modules} ->
+          {page_module, Map.get(new_modules_by_page, page_module, modules)}
+        end)
+
+      kept_modules =
+        Compiler.list_kept_modules(
+          reach.runtime_mfas ++ chunk_mfas(reach.chunk_mfas_by_signature),
+          modules_by_page,
+          reach.module_info_plt
+        )
+
+      dropped_modules = Compiler.prune_ir_plt(reach.ir_plt, kept_modules)
+      Compiler.delete_module_encodings(reach.encode_plt, dropped_modules)
+    end
+
+    :ok
+  end
+
   # The call graph and the module infos are the before picture of the next VM's first compile (see
   # load_before_state/3). While both dumps on disk are the ones this VM wrote or loaded (the module
   # info dump's stamp is the given one), the graph dump describes this graph when the graph is
@@ -1839,11 +1947,14 @@ defmodule Mix.Tasks.Compile.Hologram do
     Compiler.fold_chunks(listed, ir_plt, encode_plt, async_sets, opts)
   end
 
-  defp forget_removed_pages(pages_plt, page_modules) do
-    pages_plt
+  defp forget_removed_pages(cache, page_modules, left_mfas_plt) do
+    cache.pages_plt
     |> PLT.keys()
     |> Kernel.--(page_modules)
-    |> Enum.each(&Cache.delete_page/1)
+    |> Enum.each(fn page_module ->
+      put_left_page_mfas(left_mfas_plt, cache.page_mfas_plt, page_module, [])
+      Cache.delete_page(page_module)
+    end)
   end
 
   # Whether the module's source is in Hologram's lib dir, given with a trailing slash.
@@ -1901,6 +2012,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           modules: page_state_modules(mfas)
         }
 
+        put_left_page_mfas(context.left_mfas_plt, context.page_mfas_plt, page_module, mfas)
         Cache.put_page(page_module, page_state, mfas)
 
       %{bundle_name: "runtime"} = bundle_info ->
@@ -2241,6 +2353,17 @@ defmodule Mix.Tasks.Compile.Hologram do
       modules: modules,
       sizes: chunk_sizes
     })
+  end
+
+  # Records the functions that the page's kept MFA list names and its new one does not, for
+  # drop_unreached_functions/2. Called while the old list is still kept. Both lists are sorted.
+  defp put_left_page_mfas(left_mfas_plt, page_mfas_plt, page_module, new_mfas) do
+    with {:ok, old_mfas} <- PLT.get(page_mfas_plt, page_module) do
+      left_mfas = :ordsets.subtract(old_mfas, new_mfas)
+      PLT.put(left_mfas_plt, Enum.map(left_mfas, &{&1, true}))
+    end
+
+    :ok
   end
 
   # Replaces what the running app knows of the data model. The caches derived from the model cache
@@ -2651,6 +2774,22 @@ defmodule Mix.Tasks.Compile.Hologram do
     |> Map.new()
   end
 
+  # The functions the kept chunks hold and no chunk holds now. A compile that kept the chunk analysis
+  # has the kept chunks' own lists.
+  defp list_left_chunk_mfas(nil, _chunk_mfas_by_signature), do: []
+
+  defp list_left_chunk_mfas(
+         %{mfas_by_signature: chunk_mfas_by_signature},
+         chunk_mfas_by_signature
+       ),
+       do: []
+
+  defp list_left_chunk_mfas(kept_chunks, chunk_mfas_by_signature) do
+    kept_chunks.mfas_by_signature
+    |> sorted_chunk_mfas()
+    |> :ordsets.subtract(sorted_chunk_mfas(chunk_mfas_by_signature))
+  end
+
   # The states of the pages to rebuild that an earlier compile built. Each still serves its bundle
   # until its new one is written, and its modules say what IR to keep and which pages it links to.
   defp list_old_page_states(page_modules, pages_plt) do
@@ -3042,6 +3181,13 @@ defmodule Mix.Tasks.Compile.Hologram do
     |> Path.join(Reflection.module_info_plt_dump_file_name())
     |> Compiler.module_info_dump_stamp()
     |> Cache.put_seen_dump_stamp()
+  end
+
+  # Every chunk's MFAs, sorted.
+  defp sorted_chunk_mfas(chunk_mfas_by_signature) do
+    chunk_mfas_by_signature
+    |> chunk_mfas()
+    |> Enum.sort()
   end
 
   defp stamp_mtime(nil), do: nil

@@ -367,6 +367,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # A module of the test build that no page and no runtime function reaches.
   @unreached_module Hologram.Test.Fixtures.Compiler.CallGraph.Module9
 
+  # A function of a module the pages reach, which none of them calls.
+  @left_mfa {Module1, :left, 0}
+
   # A page no other page's bundle holds, whose copies the tests fake a change of.
   @copy_page Hologram.Test.Fixtures.UI.Link.Module3
 
@@ -994,6 +997,43 @@ defmodule Mix.Tasks.Compile.HologramTest do
     Cache.put_encoding_inputs(%{encoding_inputs | async_copy_mfas: copy_mfas})
   end
 
+  # Adds a function to the kept MFA list of the page, with an encoding, as if the page had called it
+  # when it was last built.
+  defp put_left_function(page_module) do
+    %{encode_plt: encode_plt, page_mfas_plt: page_mfas_plt, pages_plt: pages_plt} = cache_state()
+
+    {:ok, page_state} = PLT.get(pages_plt, page_module)
+    {:ok, mfas} = PLT.get(page_mfas_plt, page_module)
+
+    Cache.put_page(page_module, page_state, Enum.sort([@left_mfa | mfas]))
+    PLT.put(encode_plt, @left_mfa, "js")
+  end
+
+  # Adds a module to the kept state of the page, with its IR and an encoding, as if the page had
+  # reached it when it was last built.
+  defp put_left_module(page_module) do
+    %{
+      encode_plt: encode_plt,
+      ir_plt: ir_plt,
+      page_mfas_plt: page_mfas_plt,
+      pages_plt: pages_plt
+    } = cache_state()
+
+    {:ok, page_state} = PLT.get(pages_plt, page_module)
+
+    mfas =
+      case PLT.get(page_mfas_plt, page_module) do
+        {:ok, mfas} -> mfas
+        :error -> []
+      end
+
+    modules = MapSet.put(page_state.modules, @unreached_module)
+    Cache.put_page(page_module, %{page_state | modules: modules}, mfas)
+
+    PLT.put(ir_plt, @unreached_module, :ir)
+    PLT.put(encode_plt, {@unreached_module, :fun_1, 0}, "js")
+  end
+
   # Makes the first kept pages by name pending, so that a run rebuilds them with no edit, and
   # returns them.
   defp put_pending_kept_pages(count) do
@@ -1197,6 +1237,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
       file_path = Path.join(@static_dir, file_name)
       File.cp!(snapshot_file_path, file_path)
     end)
+  end
+
+  # Runs a compile that rebuilds the given pages with no edit, so that their MFA lists are kept: a VM
+  # that did not build a page has no list of it.
+  defp run_rebuilding(opts, page_modules) do
+    run(opts)
+    Cache.put_pending_pages(page_modules)
+    run(opts)
   end
 
   # A build dir with nothing compiled.
@@ -4670,6 +4718,130 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       assert MapSet.size(encoded_modules) > 0
       assert MapSet.subset?(encoded_modules, MapSet.new(PLT.keys(ir_plt)))
+    end
+
+    test "drops a module a rebuilt page stopped reaching, IR and encodings", %{opts: opts} do
+      run(opts)
+
+      put_left_module(Module1)
+      Cache.put_pending_pages([Module1])
+
+      run(opts)
+
+      %{encode_plt: encode_plt, ir_plt: ir_plt} = cache_state()
+
+      assert PLT.get(ir_plt, @unreached_module) == :error
+      assert PLT.get(encode_plt, {@unreached_module, :fun_1, 0}) == :error
+      assert PLT.member?(ir_plt, Module1)
+    end
+
+    test "keeps what a rebuilt page stopped reaching and a page the batches did not get to names",
+         %{opts: opts} do
+      run_rebuilding(opts, [Module1, Module3])
+
+      put_left_module(Module1)
+      put_left_module(Module3)
+      put_left_function(Module1)
+      put_left_function(Module3)
+      Cache.put_pending_pages([Module1, Module3])
+
+      next_batch = fn remaining_pages, _links ->
+        if MapSet.member?(remaining_pages, Module1), do: [Module1], else: :stop
+      end
+
+      run(Keyword.put(opts, :next_batch, next_batch))
+
+      %{encode_plt: encode_plt, ir_plt: ir_plt, pending_pages: pending_pages} = cache_state()
+
+      assert pending_pages == MapSet.new([Module3])
+
+      assert PLT.get(ir_plt, @unreached_module) == {:ok, :ir}
+      assert PLT.get(encode_plt, {@unreached_module, :fun_1, 0}) == {:ok, "js"}
+      assert PLT.get(encode_plt, @left_mfa) == {:ok, "js"}
+    end
+
+    test "drops the encoding of a function a rebuilt page stopped reaching, not of its module's others",
+         %{opts: opts} do
+      run_rebuilding(opts, [Module1])
+
+      put_left_function(Module1)
+      Cache.put_pending_pages([Module1])
+
+      run(opts)
+
+      %{encode_plt: encode_plt} = cache_state()
+
+      assert PLT.get(encode_plt, @left_mfa) == :error
+      assert {:ok, _versions} = PLT.get(encode_plt, {Module1, :template, 0})
+    end
+
+    test "keeps the encoding of a function another page still reaches", %{opts: opts} do
+      run_rebuilding(opts, [Module1, Module3])
+
+      put_left_function(Module1)
+      put_left_function(Module3)
+      Cache.put_pending_pages([Module1])
+
+      run(opts)
+
+      assert PLT.get(cache_state().encode_plt, @left_mfa) == {:ok, "js"}
+    end
+
+    test "keeps a module another page still reaches, IR and encodings", %{opts: opts} do
+      run(opts)
+
+      put_left_module(Module1)
+      put_left_module(Module3)
+      Cache.put_pending_pages([Module1])
+
+      run(opts)
+
+      %{encode_plt: encode_plt, ir_plt: ir_plt} = cache_state()
+
+      assert PLT.get(ir_plt, @unreached_module) == {:ok, :ir}
+      assert PLT.get(encode_plt, {@unreached_module, :fun_1, 0}) == {:ok, "js"}
+    end
+
+    test "drops the encoding of a function only a removed page reached", %{opts: opts} do
+      run_rebuilding(opts, [Module1])
+
+      %{encode_plt: encode_plt, pages_plt: pages_plt} = cache_state()
+      {:ok, page_state} = PLT.get(pages_plt, Module1)
+
+      Cache.put_page(@unreached_module, page_state, [@left_mfa])
+      PLT.put(encode_plt, @left_mfa, "js")
+
+      run(opts)
+
+      assert PLT.get(encode_plt, @left_mfa) == :error
+    end
+
+    test "drops the encodings of the functions the runtime and the chunks stopped holding", %{
+      opts: opts
+    } do
+      run(opts)
+
+      %{chunks: chunks, encode_plt: encode_plt, runtime: runtime} = cache_state()
+
+      left_chunk_mfa = {Module1, :left_by_chunk, 0}
+      {signature, chunk_mfas} = Enum.at(chunks.mfas_by_signature, 0)
+
+      mfas_by_signature =
+        Map.put(chunks.mfas_by_signature, signature, Enum.sort([left_chunk_mfa | chunk_mfas]))
+
+      Cache.put_chunks(%{chunks | mfas_by_signature: mfas_by_signature})
+      Cache.put_runtime(%{runtime | mfas: Enum.sort([@left_mfa | runtime.mfas])})
+
+      PLT.put(encode_plt, @left_mfa, "js")
+      PLT.put(encode_plt, left_chunk_mfa, "js")
+
+      # Makes the compile list the runtime and the chunks again. Not an edit of the functions' own
+      # module, which would drop their encodings by itself.
+      fake_edit(Module3)
+      run(opts)
+
+      assert PLT.get(encode_plt, @left_mfa) == :error
+      assert PLT.get(encode_plt, left_chunk_mfa) == :error
     end
 
     test "a pending page that no longer exists is forgotten", %{opts: opts} do
