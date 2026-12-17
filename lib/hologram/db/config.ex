@@ -17,11 +17,11 @@ defmodule Hologram.DB.Config do
   @default_port 5432
 
   # How long a held connection may sit idle before it pings the server - Postgrex.SimpleConnection's
-  # default, set explicitly so that the check in held_connection_opts/1 reads the value sent.
+  # default.
   @idle_interval_ms :timer.seconds(5)
 
   # How long a held connection waits between tries while the database refuses it. One log line per
-  # connection per try, so not much shorter; below the idle interval, see held_connection_opts/1.
+  # connection per try, so not much shorter.
   @reconnect_backoff_ms :timer.seconds(2)
 
   @discrete_keys [:database, :host, :password, :pool_size, :port, :ssl, :user]
@@ -177,32 +177,18 @@ defmodule Hologram.DB.Config do
   and whatever depends on it, which start over from where they stand.
 
   `auto_reconnect: true` is what has SimpleConnection try again after a failed connect - it would
-  reconnect a lost session too, but the process has ended by then. The backoff has to stay below
-  the connection's `:idle_interval`: a call arriving between two tries arms the idle ping, which
-  crashes on the missing socket if it fires before the next try. Raises ArgumentError when the
-  given overrides break that.
+  reconnect a lost session too, but the process has ended by then.
   """
   @spec held_connection_opts(keyword) :: keyword
   def held_connection_opts(overrides \\ []) do
-    opts =
-      [
-        auto_reconnect: true,
-        idle_interval: @idle_interval_ms,
-        reconnect_backoff: @reconnect_backoff_ms,
-        sync_connect: false
-      ]
-      |> Keyword.merge(overrides)
-      |> connection_opts()
-
-    backoff = Keyword.fetch!(opts, :reconnect_backoff)
-    idle_interval = Keyword.fetch!(opts, :idle_interval)
-
-    if backoff >= idle_interval do
-      raise ArgumentError,
-            "the reconnect backoff of a held connection must be below its idle interval, got #{backoff} ms and #{idle_interval} ms"
-    end
-
-    opts
+    [
+      auto_reconnect: true,
+      idle_interval: @idle_interval_ms,
+      reconnect_backoff: @reconnect_backoff_ms,
+      sync_connect: false
+    ]
+    |> Keyword.merge(overrides)
+    |> connection_opts()
   end
 
   @doc """
