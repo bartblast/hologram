@@ -1,5 +1,7 @@
 "use strict";
 
+import {createHash} from "node:crypto";
+
 import {
   assert,
   assertBoxedError,
@@ -19305,6 +19307,42 @@ describe("Erlang", () => {
           );
         });
       }
+
+      describe("on a term whose levels 7 and 9 differ", () => {
+        // 2000 bytes of "a" and "b" in a fixed pseudo-random order.
+        const chars = [];
+        let seed = 1;
+
+        for (let i = 0; i < 2000; i++) {
+          seed = (seed * 75 + 74) % 65537;
+          chars.push(97 + ((seed >> 8) % 2));
+        }
+
+        const term = Bitstring.fromBytes(chars);
+
+        // MD5 of the bytes OTP gives for the term at each level.
+        const otpMd5s = {
+          7: "eca861fa06347a18fedb126b79b71db3",
+          9: "5608eff68e3a2ff4dae5ef6694b2e4ee",
+        };
+
+        const md5 = (opts) =>
+          createHash("md5")
+            .update(Bitstring.toBytes(term_to_binary(term, Type.list(opts))))
+            .digest("hex");
+
+        it("level 7", () => {
+          assert.equal(md5([level(7)]), otpMd5s[7]);
+        });
+
+        it("level 9", () => {
+          assert.equal(md5([level(9)]), otpMd5s[9]);
+        });
+
+        it("the last of two levels wins", () => {
+          assert.equal(md5([level(7), level(9)]), otpMd5s[9]);
+        });
+      });
 
       it("level 0 doesn't compress", () => {
         assertBytes(compressible, [level(0)], uncompressedBytes);
