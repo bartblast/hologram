@@ -176,6 +176,24 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
       assert :unicode_util.cp([[97, 98], [99], "d"]) == [97, 98, 99 | "d"]
     end
 
+    test "flattens a nested list followed by a code point and a binary" do
+      assert :unicode_util.cp([[97], 98, "c"]) == [97, 98 | "c"]
+    end
+
+    test "flattens a nested list followed by a list of a code point and a binary" do
+      assert :unicode_util.cp([[97], [98, "c"]]) == [97, 98 | "c"]
+    end
+
+    test "reads a binary after an empty nested list" do
+      assert :unicode_util.cp([[], "a"]) == [97 | ""]
+    end
+
+    test "gives the map key of the same list built by hand" do
+      map = %{[97, 98 | "c"] => :value}
+
+      assert Map.fetch!(map, :unicode_util.cp([[97], [98], "c"])) == :value
+    end
+
     test "handles a deeply nested list" do
       input = nest([97], &[&1])
 
@@ -310,6 +328,10 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
 
     test "returns error tuple with the whole list for improper list of 3+ items with invalid binary head" do
       assert :unicode_util.cp([<<255>>, "d" | "e"]) == {:error, [<<255>>, "d" | "e"]}
+    end
+
+    test "returns error tuple with the rest for a nested invalid binary followed by an improper tail" do
+      assert :unicode_util.cp([[<<255>>] | "a"]) == {:error, [<<255>> | "a"]}
     end
 
     test "raises FunctionClauseError for nested improper list with empty list and integer tail" do
@@ -597,6 +619,26 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
 
     test "handles integer followed by empty binary" do
       assert :unicode_util.gc([97, <<>>]) == [97, <<>>]
+    end
+
+    test "groups a combining mark that follows the binary of its base character" do
+      assert :unicode_util.gc(["a", "\u0301b"]) == [[97, 769] | "b"]
+    end
+
+    test "keeps a carriage return and the newline in a binary after it in one cluster" do
+      assert :unicode_util.gc([[13, "\n"], 98]) == [~c"\r\n", "", 98]
+    end
+
+    test "keeps two regional indicators in one cluster when the second is in a binary" do
+      assert :unicode_util.gc([[127_482, "\u{1F1F8}"], 98]) == [[127_482, 127_480], "", 98]
+    end
+
+    test "keeps a combining mark after an empty binary out of a control character's cluster" do
+      assert :unicode_util.gc([0, "", "\u0301"]) == [0, "", "\u0301"]
+    end
+
+    test "handles an empty nested list followed by a binary" do
+      assert :unicode_util.gc([[], "a"]) == [97 | ""]
     end
 
     test "treats invalid UTF-8 tail binary as boundary" do

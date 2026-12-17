@@ -2,6 +2,7 @@
 
 import Bitstring from "../bitstring.mjs";
 import ERTS from "../erts.mjs";
+import HologramBoxedError from "../errors/boxed_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -23,286 +24,157 @@ const Erlang_Unicode_Util = {
   // End _is_cp/1
   // Deps: []
 
-  // Start _merge_lcr/2
-  "_merge_lcr/2": (binary, restList) => {
-    // Combine an invalid binary with a rest list for error reporting
-    // If rest list is empty or not a list, return just the binary
-    if (!Type.isList(restList) || Type.isEmptyList(restList)) {
-      return binary;
-    }
-
-    // Prepend binary to rest list elements
-    return Type.list([binary, ...Type.listToArray(restList)]);
-  },
-  // End _merge_lcr/2
-  // Deps: []
-
   // Start cp/1
   "cp/1": (string) => {
     const isCP = Erlang_Unicode_Util["_is_cp/1"];
 
+    // The server's first clause: a list that starts with a code point is returned as it is
+    if (
+      Type.isList(string) &&
+      !Type.isEmptyList(string) &&
+      isCP(Type.listHead(string))
+    ) {
+      return string;
+    }
+
+    // A port of the server's cp/1 and its helpers, clause for clause, as one loop that doesn't
+    // recurse, since char data can nest deeper than the JS stack allows. fun is the server's
+    // function the loop is in: cp, cpl, cpl_cont (cpl_cont2 and cpl_cont3 at levels 2 and 3) or
+    // cpl_1_cont (likewise), and rest is its second argument, the char data that follows the term.
+    // The server puts at most three code points in front of the result of a tail call, kept in
+    // codePoints until the loop ends.
+    const codePoints = [];
+    let fun = "cp";
+    let level = 1;
+    let rest = null;
     let term = string;
+    let result = null;
 
-    // The most common char data is done before the walk below is set up: a list
-    // that already starts with a code point, a binary, or either in lists of one
-    // item
-    while (Type.isList(term)) {
-      if (Type.isEmptyList(term) || isCP(Type.listHead(term))) {
-        return term;
-      }
+    while (result === null) {
+      const isList = Type.isList(term);
 
-      if (!Type.isEmptyList(Type.listTail(term))) {
-        break;
-      }
+      if (isList && !Type.isEmptyList(term)) {
+        const head = Type.listHead(term);
+        const tail = Type.listTail(term);
+        const isLast = Type.isEmptyList(tail);
 
-      term = Type.listHead(term);
-    }
-
-    // Gives null for an empty binary and false for invalid UTF-8
-    const splitBinary = (binary) => {
-      const text = Bitstring.toText(binary);
-
-      if (text === false) {
-        return false;
-      }
-
-      if (text.length === 0) {
-        return null;
-      }
-
-      // Calculate character length in UTF-16 code units (surrogate pairs are 2 units)
-      const codePoint = text.codePointAt(0);
-      const charLength = codePoint > 0xffff ? 2 : 1;
-
-      return {
-        codePoint: Type.integer(codePoint),
-        rest: Bitstring.fromText(text.slice(charLength)),
-      };
-    };
-
-    const readBinary = (binary) => {
-      const split = splitBinary(binary);
-
-      if (split === null) {
-        return Type.list();
-      }
-
-      return split === false
-        ? Type.tuple([Type.atom("error"), binary])
-        : Type.cons(split.codePoint, split.rest);
-    };
-
-    if (Type.isBinary(term)) {
-      return readBinary(term);
-    }
-
-    const itemsOf = (term) =>
-      Type.isList(term) ? Type.listToArray(term) : [term];
-
-    const prepend = (items, tail) => {
-      let result = tail;
-
-      for (let i = items.length - 1; i >= 0; --i) {
-        result = Type.cons(items[i], result);
-      }
-
-      return result;
-    };
-
-    const walk = (string) => {
-      // What's left to do with the result, the innermost last: code points to put
-      // in front of it, or an improper list whose tail goes behind it. The walk
-      // doesn't recurse, as char data can nest deeper than the JS stack allows.
-      const pending = [];
-
-      // The server's function the walk is in. The cpl and cpl_cont clauses also
-      // have a rest, the non-empty proper list that follows the term.
-      let clause = "cp";
-      let rest = null;
-      let term = string;
-
-      while (true) {
-        let result;
-
-        if (clause === "cp") {
-          if (Type.isList(term)) {
-            if (Type.isEmptyList(term) || isCP(Type.listHead(term))) {
+        if (fun === "cp" || fun === "cpl") {
+          if (isCP(head)) {
+            if (fun === "cp") {
               result = term;
             } else {
-              const head = Type.listHead(term);
-              const tail = Type.listTail(term);
-
-              // [List]
-              if (Type.isEmptyList(tail)) {
-                term = head;
-                continue;
-              }
-
-              // [List|R] - proper list
-              if (Type.isProperList(term)) {
-                clause = "cpl";
-                rest = tail;
-                term = head;
-                continue;
-              }
-
-              // [List|R] - improper list
-              if (Type.isList(head)) {
-                pending.push({codePoints: null, improperList: term});
-                term = head;
-                continue;
-              }
-
-              if (!Type.isBinary(head)) {
-                Interpreter.raiseFunctionClauseError("unicode_util", "cpl", 2, [
-                  head,
-                  tail,
-                ]);
-              }
-
-              const split = splitBinary(head);
-
-              if (split === null) {
-                term = tail;
-                continue;
-              }
-
-              // The server reports the whole list, not just the binary
-              result =
-                split === false
-                  ? Type.tuple([Type.atom("error"), term])
-                  : prepend([split.codePoint, split.rest], tail);
+              codePoints.push(head);
+              fun = isLast ? "cpl_1_cont" : "cpl_cont";
+              term = isLast ? rest : tail;
             }
-          } else if (Type.isBinary(term)) {
-            result = readBinary(term);
+          } else if (isLast) {
+            term = head;
           } else {
-            Interpreter.raiseFunctionClauseError("unicode_util", "cp", 1, [
-              term,
-            ]);
+            rest = fun === "cp" ? tail : Type.cons(tail, rest);
+            fun = "cpl";
+            term = head;
           }
-        } else if (Type.isList(term)) {
-          const isBinaryNext = Type.isBinary(Type.listHead(rest));
-
-          if (Type.isEmptyList(term)) {
-            // Only cpl leaves a binary that comes next whole
-            if (clause === "cpl" && isBinaryNext) {
-              result = rest;
-            } else {
-              clause = "cp";
-              term = rest;
-              continue;
-            }
+        } else if (Type.isInteger(head)) {
+          if (level < 3) {
+            codePoints.push(head);
+            ++level;
+            term = tail;
+          } else if (fun === "cpl_1_cont") {
+            result = term;
           } else {
-            const codePoints = [];
-
-            // An improper list's tail is read as its last item
-            let items = Type.isProperList(term)
-              ? term
-              : Type.list(Type.listToArray(term));
-
-            while (!Type.isEmptyList(items) && isCP(Type.listHead(items))) {
-              codePoints.push(Type.listHead(items));
-              items = Type.listTail(items);
-            }
-
-            if (codePoints.length > 0) {
-              pending.push({codePoints, improperList: null});
-            }
-
-            if (!Type.isEmptyList(items)) {
-              const itemsTail = Type.listTail(items);
-
-              if (!Type.isEmptyList(itemsTail)) {
-                rest = Type.cons(itemsTail, rest);
-              }
-
-              clause = clause === "cpl" ? "cpl_cont" : "cpl";
-              term = Type.listHead(items);
-              continue;
-            }
-
-            if (!isBinaryNext) {
-              clause = "cp";
-              term = rest;
-              continue;
-            }
-
-            result = Type.listLength(rest) === 1 ? Type.listHead(rest) : rest;
+            result = Type.cons(head, isLast ? rest : Type.cons(tail, rest));
           }
-        } else if (Type.isBinary(term)) {
-          const split = splitBinary(term);
-
-          if (split === null) {
-            clause = "cp";
-            term = rest;
-            continue;
-          }
-
-          result =
-            split === false
-              ? Type.tuple([
-                  Type.atom("error"),
-                  Erlang_Unicode_Util["_merge_lcr/2"](term, rest),
-                ])
-              : prepend([split.codePoint, split.rest], rest);
+        } else if (isLast) {
+          term = head;
         } else {
-          // Also a non-byte-aligned bitstring
-          Interpreter.raiseFunctionClauseError("unicode_util", clause, 2, [
-            term,
-            rest,
+          rest = fun === "cpl_cont" ? Type.cons(tail, rest) : tail;
+          fun = "cpl_cont";
+          term = head;
+        }
+      } else if (isList) {
+        if (fun === "cp") {
+          result = term;
+        } else if (fun === "cpl") {
+          fun = "cp";
+          term = rest;
+        } else if (fun === "cpl_cont") {
+          fun = "cpl_1_cont";
+          term = rest;
+        } else {
+          result = term;
+        }
+      } else if (fun === "cpl_cont") {
+        result = Type.cons(term, rest);
+      } else if (fun === "cpl_1_cont") {
+        result = term;
+      } else if (Type.isBinary(term)) {
+        // The text is cached on the binary, so reading it is quicker than a match. A binary
+        // that isn't valid UTF-8 as a whole is matched, as it may still start with a code point,
+        // and so is text that starts with a lone surrogate, which its bytes hold as U+FFFD.
+        const text = Bitstring.toText(term);
+        const textCodePoint =
+          text === false || text === "" ? null : text.codePointAt(0);
+
+        let codePoint = null;
+        let binaryRest = null;
+
+        if (
+          textCodePoint === null ||
+          (textCodePoint >= 0xd800 && textCodePoint <= 0xdfff)
+        ) {
+          const context = Bitstring.startMatch(term);
+          codePoint = Bitstring.matchUtf8(context);
+
+          if (codePoint !== null) {
+            binaryRest = Bitstring.matchTail(context);
+
+            // The rest still holds the bytes that made the binary invalid, so the next call
+            // doesn't decode it all again to find out
+            if (text === false) Bitstring.markNotText(binaryRest);
+          }
+        } else {
+          codePoint = Type.integer(textCodePoint);
+
+          binaryRest = Bitstring.fromText(
+            text.slice(textCodePoint > 0xffff ? 2 : 1),
+          );
+        }
+
+        if (codePoint !== null) {
+          result =
+            fun === "cp"
+              ? Type.cons(codePoint, binaryRest)
+              : Type.cons(codePoint, Type.cons(binaryRest, rest));
+        } else if (text === false) {
+          result = Type.tuple([
+            Type.atom("error"),
+            fun === "cp" ? term : Type.cons(term, rest),
           ]);
+        } else if (fun === "cp") {
+          result = Type.list();
+        } else {
+          fun = "cp";
+          term = rest;
         }
-
-        const improperList = pending.at(-1)?.improperList ?? null;
-
-        if (improperList !== null) {
-          // The head held no code points, so the walk goes on with the tail
-          if (Type.isList(result) && Type.isEmptyList(result)) {
-            pending.pop();
-            clause = "cp";
-            term = Type.listTail(improperList);
-            continue;
-          }
-
-          // The head gave an error tuple
-          if (!Type.isList(result)) {
-            Interpreter.raiseFunctionClauseError("unicode_util", "cp", 1, [
-              improperList,
-            ]);
-          }
-        }
-
-        // From here the walk can't go on, so all that's pending is put around the
-        // result at once. The tails are joined from the outermost, so that none is
-        // copied again for each level around it.
-        let tail = null;
-
-        for (const entry of pending) {
-          if (entry.improperList !== null) {
-            const entryTail = Type.listTail(entry.improperList);
-            tail =
-              tail === null ? entryTail : prepend(itemsOf(entryTail), tail);
-          }
-        }
-
-        if (tail !== null) {
-          result = prepend(itemsOf(result), tail);
-        }
-
-        for (let i = pending.length - 1; i >= 0; --i) {
-          if (pending[i].codePoints !== null) {
-            result = prepend(pending[i].codePoints, result);
-          }
-        }
-
-        return result;
+      } else if (fun === "cp") {
+        // Also a bitstring that isn't a binary
+        Interpreter.raiseFunctionClauseError("unicode_util", "cp", 1, [term]);
+      } else {
+        Interpreter.raiseFunctionClauseError("unicode_util", "cpl", 2, [
+          term,
+          rest,
+        ]);
       }
-    };
+    }
 
-    return walk(term);
+    for (let i = codePoints.length - 1; i >= 0; --i) {
+      result = Type.cons(codePoints[i], result);
+    }
+
+    return result;
   },
   // End cp/1
-  // Deps: [:unicode_util._is_cp/1, :unicode_util._merge_lcr/2]
+  // Deps: [:unicode_util._is_cp/1]
 
   // Start gc/1
   "gc/1": (arg) => {
@@ -341,6 +213,28 @@ const Erlang_Unicode_Util = {
       if (!Type.isList(rest)) return rest;
 
       return Type.cons(Type.integer(codepoint), rest);
+    };
+
+    // Whether the first code point of the char data joins the grapheme in the text.
+    // Char data that holds no more code points or isn't valid ends the grapheme.
+    const continuesGrapheme = (text, chardata) => {
+      let cpResult;
+
+      try {
+        cpResult = Erlang_Unicode_Util["cp/1"](chardata);
+      } catch (error) {
+        if (error instanceof HologramBoxedError) return false;
+
+        throw error;
+      }
+
+      if (!Type.isList(cpResult) || Type.isEmptyList(cpResult)) return false;
+
+      const char = String.fromCodePoint(
+        Type.integerToNumber(Type.listHead(cpResult)),
+      );
+
+      return firstSegment(text + char).length > text.length;
     };
 
     const extractHead = (input) => {
@@ -425,9 +319,12 @@ const Erlang_Unicode_Util = {
             ? Bitstring.toText(Type.listHead(tail))
             : null;
 
+        // An empty binary in front hides the code point that decides whether the
+        // grapheme goes on
         const tailStartsWithEmptyBinary =
-          tailFirstBinaryText !== null &&
-          (tailFirstBinaryText === false || tailFirstBinaryText.length === 0);
+          tailFirstBinaryText === false ||
+          (tailFirstBinaryText === "" &&
+            !continuesGrapheme(collectedText, tail));
 
         // When we've consumed exactly one grapheme and the tail starts with a binary,
         // check if that binary starts with a combining character. If it starts with a
@@ -448,15 +345,16 @@ const Erlang_Unicode_Util = {
         const hasValidBinaryText =
           typeof tailBinaryText === "string" && tailBinaryText.length > 0;
 
-        // Test if the next character combines with a base character.
-        // If "a" + nextChar segments as just "a", then nextChar doesn't combine.
+        // Test if the next character joins the collected grapheme: if the collected text
+        // followed by it segments as just the collected text, it doesn't.
         const nextCharForCombiningCheck = hasValidBinaryText
           ? String.fromCodePoint(tailBinaryText.codePointAt(0))
           : null;
 
         const tailStartsWithNonCombiningChar =
           nextCharForCombiningCheck !== null &&
-          firstSegment("a" + nextCharForCombiningCheck) === "a";
+          firstSegment(collectedText + nextCharForCombiningCheck) ===
+            collectedText;
 
         const boundaryKnown =
           segmentLength < consumedLength ||

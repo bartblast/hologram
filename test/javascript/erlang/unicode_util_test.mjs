@@ -49,14 +49,14 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.bitstring("");
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list());
+        assertBoxedStrictEqual(result, Type.list());
       });
 
       it("extracts first codepoint from single character", () => {
         const input = Type.bitstring("a");
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([Type.integer(97), Type.bitstring("")]),
         );
@@ -66,7 +66,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.bitstring("hello");
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([Type.integer(104), Type.bitstring("ello")]),
         );
@@ -76,7 +76,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.bitstring("ßtest");
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([Type.integer(223), Type.bitstring("test")]),
         );
@@ -86,7 +86,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.bitstring("😀test");
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([Type.integer(128_512), Type.bitstring("test")]),
         );
@@ -96,7 +96,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Bitstring.fromBytes([255, 255]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.tuple([Type.atom("error"), input]));
+        assertBoxedStrictEqual(result, Type.tuple([Type.atom("error"), input]));
       });
 
       it("returns error tuple for surrogate pair", () => {
@@ -105,7 +105,31 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.tuple([Type.atom("error"), input]));
+        assertBoxedStrictEqual(result, Type.tuple([Type.atom("error"), input]));
+      });
+
+      // A binary built from JS text with a lone surrogate holds U+FFFD in its bytes
+      it("reads the replacement character from text with a lone surrogate", () => {
+        const result = cp(Type.bitstring("\uD800a"));
+
+        assertBoxedStrictEqual(
+          result,
+          Type.improperList([Type.integer(65_533), Type.bitstring("a")]),
+        );
+      });
+
+      it("reads the code point at the front of an invalid binary", () => {
+        const result = cp(Bitstring.fromBytes([97, 98, 255]));
+
+        assertBoxedStrictEqual(
+          result,
+          Type.improperList([Type.integer(97), Bitstring.fromBytes([98, 255])]),
+        );
+
+        assertBoxedStrictEqual(
+          cp(Type.listTail(result)),
+          Type.improperList([Type.integer(98), Bitstring.fromBytes([255])]),
+        );
       });
     });
 
@@ -114,14 +138,14 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.list();
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list());
+        assertBoxedStrictEqual(result, Type.list());
       });
 
       it("extracts single integer", () => {
         const input = Type.list([Type.integer(97)]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(97)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(97)]));
       });
 
       it("extracts first integer from list", () => {
@@ -133,7 +157,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(104), Type.integer(101), Type.integer(108)]),
         );
@@ -143,14 +167,14 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.list([Type.integer(0)]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(0)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(0)]));
       });
 
       it("handles maximum valid codepoint", () => {
         const input = Type.list([Type.integer(0x10ffff)]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(0x10ffff)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(0x10ffff)]));
       });
 
       it("does not validate surrogate pair codepoint in list", () => {
@@ -159,7 +183,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(55296)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(55296)]));
       });
 
       it("raises FunctionClauseError for negative integer", () => {
@@ -190,7 +214,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.list([Type.bitstring("a"), Type.integer(98)]);
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(97), Type.bitstring(""), Type.integer(98)]),
         );
@@ -200,7 +224,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.list([Type.bitstring("hello"), Type.integer(97)]);
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.integer(104),
@@ -214,7 +238,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.list([Type.bitstring("test")]);
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([Type.integer(116), Type.bitstring("est")]),
         );
@@ -224,7 +248,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.list([Type.bitstring(""), Type.integer(97)]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(97)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(97)]));
       });
 
       it("handles multiple empty binaries", () => {
@@ -236,7 +260,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(97)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(97)]));
       });
 
       it("returns error tuple for invalid UTF-8 in binary", () => {
@@ -244,7 +268,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.list([invalidBinary]);
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.tuple([Type.atom("error"), invalidBinary]),
         );
@@ -267,7 +291,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.list([Type.list([Type.integer(97)])]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(97)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(97)]));
       });
 
       it("extracts from nested list with multiple integers", () => {
@@ -278,7 +302,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(104), Type.integer(101), Type.integer(108)]),
         );
@@ -292,7 +316,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(97), Type.bitstring("b"), Type.integer(99)]),
         );
@@ -302,21 +326,21 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.list([Type.list(), Type.integer(97)]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(97)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(97)]));
       });
 
       it("handles deeply nested list", () => {
         const input = Type.list([Type.list([Type.list([Type.integer(97)])])]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(97)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(97)]));
       });
 
       it("returns empty list for nested empty lists", () => {
         const input = Type.list([Type.list(), Type.list()]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list());
+        assertBoxedStrictEqual(result, Type.list());
       });
 
       it("flattens nested lists followed by a binary", () => {
@@ -394,12 +418,79 @@ describe("Erlang_Unicode_Util", () => {
         );
       });
 
+      it("flattens a nested list followed by a code point and a binary", () => {
+        const input = Type.list([
+          Type.list([Type.integer(97)]),
+          Type.integer(98),
+          Type.bitstring("c"),
+        ]);
+
+        const result = cp(input);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.improperList([
+            Type.integer(97),
+            Type.integer(98),
+            Type.bitstring("c"),
+          ]),
+        );
+      });
+
+      it("flattens a nested list followed by a list of a code point and a binary", () => {
+        const input = Type.list([
+          Type.list([Type.integer(97)]),
+          Type.list([Type.integer(98), Type.bitstring("c")]),
+        ]);
+
+        const result = cp(input);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.improperList([
+            Type.integer(97),
+            Type.integer(98),
+            Type.bitstring("c"),
+          ]),
+        );
+      });
+
+      it("reads a binary after an empty nested list", () => {
+        const input = Type.list([Type.list(), Type.bitstring("a")]);
+        const result = cp(input);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.improperList([Type.integer(97), Type.bitstring("")]),
+        );
+      });
+
+      it("gives the map key of the same list built by hand", () => {
+        const input = Type.list([
+          Type.list([Type.integer(97)]),
+          Type.list([Type.integer(98)]),
+          Type.bitstring("c"),
+        ]);
+
+        const expected = Type.cons(
+          Type.integer(97),
+          Type.cons(Type.integer(98), Type.bitstring("c")),
+        );
+
+        const result = cp(input);
+
+        assert.strictEqual(
+          Type.encodeMapKey(result),
+          Type.encodeMapKey(expected),
+        );
+      });
+
       it("handles a deeply nested list", () => {
         const result = cp(
           deepTermFixture("list", {leaf: Type.list([Type.integer(97)])}),
         );
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(97)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(97)]));
       });
 
       it("handles a deeply nested list with code points around each level", () => {
@@ -463,7 +554,7 @@ describe("Erlang_Unicode_Util", () => {
           Type.bitstring("d"),
         ]);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           cp(input),
           Type.improperList([
             Type.integer(97),
@@ -478,7 +569,7 @@ describe("Erlang_Unicode_Util", () => {
         const invalidBinary = Bitstring.fromBytes([255]);
         const result = cp(deepTermFixture("list", {leaf: invalidBinary}));
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.tuple([Type.atom("error"), invalidBinary]),
         );
@@ -500,7 +591,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.improperList([Type.integer(97), Type.integer(98)]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, input);
+        assertBoxedStrictEqual(result, input);
       });
 
       it("handles improper list with binary tail", () => {
@@ -511,7 +602,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(result, input);
+        assertBoxedStrictEqual(result, input);
       });
 
       it("handles improper list with binary head and tail", () => {
@@ -522,7 +613,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([
             Type.integer(97),
@@ -536,7 +627,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.improperList([Type.bitstring("ab"), Type.list()]);
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([Type.integer(97), Type.bitstring("b")]),
         );
@@ -546,28 +637,28 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.improperList([Type.bitstring(""), Type.list()]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list());
+        assertBoxedStrictEqual(result, Type.list());
       });
 
       it("handles improper list with empty lists", () => {
         const input = Type.improperList([Type.list(), Type.list()]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list());
+        assertBoxedStrictEqual(result, Type.list());
       });
 
       it("passes through improper list with atom tail", () => {
         const input = Type.improperList([Type.integer(97), Type.atom("atom")]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, input);
+        assertBoxedStrictEqual(result, input);
       });
 
       it("passes through improper list with float tail", () => {
         const input = Type.improperList([Type.integer(97), Type.float(3.14)]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, input);
+        assertBoxedStrictEqual(result, input);
       });
 
       it("passes through improper list with non-byte-aligned bitstring tail", () => {
@@ -575,7 +666,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.improperList([Type.integer(97), bitstring]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, input);
+        assertBoxedStrictEqual(result, input);
       });
 
       it("passes through improper list with invalid UTF-8 binary tail", () => {
@@ -583,7 +674,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.improperList([Type.integer(97), invalidBinary]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, input);
+        assertBoxedStrictEqual(result, input);
       });
 
       it("handles nested improper list with integers", () => {
@@ -593,7 +684,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([Type.integer(97), Type.integer(98)]),
         );
@@ -606,7 +697,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([Type.integer(97), Type.atom("atom")]),
         );
@@ -619,7 +710,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([Type.integer(97), Type.bitstring("b")]),
         );
@@ -633,7 +724,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([
             Type.integer(97),
@@ -652,7 +743,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([
             Type.integer(98),
@@ -672,7 +763,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([
             Type.integer(98),
@@ -690,7 +781,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.tuple([Type.atom("error"), input]));
+        assertBoxedStrictEqual(result, Type.tuple([Type.atom("error"), input]));
       });
 
       it("returns error tuple with the whole list for improper list of 3+ items with invalid binary head", () => {
@@ -702,7 +793,26 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.tuple([Type.atom("error"), input]));
+        assertBoxedStrictEqual(result, Type.tuple([Type.atom("error"), input]));
+      });
+
+      it("returns error tuple with the rest for a nested invalid binary followed by an improper tail", () => {
+        const invalidBinary = Bitstring.fromBytes([255]);
+
+        const input = Type.improperList([
+          Type.list([invalidBinary]),
+          Type.bitstring("a"),
+        ]);
+
+        const result = cp(input);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([
+            Type.atom("error"),
+            Type.improperList([invalidBinary, Type.bitstring("a")]),
+          ]),
+        );
       });
 
       it("raises FunctionClauseError for nested improper list with empty list and integer tail", () => {
@@ -740,7 +850,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.integer(97),
@@ -760,7 +870,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.integer(97),
@@ -781,7 +891,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.integer(97),
@@ -797,7 +907,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.list([Type.integer(97), invalidBinary]);
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(97), invalidBinary]),
         );
@@ -812,7 +922,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.list(longList);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, input);
+        assertBoxedStrictEqual(result, input);
         assert.strictEqual(Type.listLength(result), 100);
       });
 
@@ -825,7 +935,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.integer(97),
@@ -843,7 +953,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(97)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(97)]));
       });
 
       it("handles multiple nested empty binaries with following integer", () => {
@@ -855,7 +965,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(97)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(97)]));
       });
 
       it("handles nested empty binary and empty list with following integer", () => {
@@ -866,21 +976,21 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(97)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(97)]));
       });
 
       it("handles empty nested list followed by valid nested list", () => {
         const input = Type.list([Type.list(), Type.list([Type.integer(97)])]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(97)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(97)]));
       });
 
       it("handles list with only empty nested lists", () => {
         const input = Type.list([Type.list(), Type.list(), Type.list()]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list());
+        assertBoxedStrictEqual(result, Type.list());
       });
     });
 
@@ -889,14 +999,14 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.list([Type.integer(0)]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(0)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(0)]));
       });
 
       it("handles binary containing null character", () => {
         const input = Bitstring.fromBytes([0, 97, 98]);
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([Type.integer(0), Type.bitstring("ab")]),
         );
@@ -906,21 +1016,21 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.list([Type.integer(0xffff)]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(0xffff)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(0xffff)]));
       });
 
       it("handles first codepoint above BMP", () => {
         const input = Type.list([Type.integer(0x10000)]);
         const result = cp(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(0x10000)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(0x10000)]));
       });
 
       it("handles UTF-8 two-byte character (¢)", () => {
         const input = Bitstring.fromBytes([0xc2, 0xa2, 99]);
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([Type.integer(162), Type.bitstring("c")]),
         );
@@ -930,7 +1040,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Bitstring.fromBytes([0xe2, 0x82, 0xac]);
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([Type.integer(8364), Type.bitstring("")]),
         );
@@ -940,7 +1050,7 @@ describe("Erlang_Unicode_Util", () => {
         const invalidBinary = Bitstring.fromBytes([0xc0, 0x80]);
         const result = cp(invalidBinary);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.tuple([Type.atom("error"), invalidBinary]),
         );
@@ -950,7 +1060,7 @@ describe("Erlang_Unicode_Util", () => {
         const invalidBinary = Bitstring.fromBytes([0x80]);
         const result = cp(invalidBinary);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.tuple([Type.atom("error"), invalidBinary]),
         );
@@ -963,7 +1073,7 @@ describe("Erlang_Unicode_Util", () => {
 
         const result = cp(invalidBinary);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.tuple([Type.atom("error"), invalidBinary]),
         );
@@ -973,7 +1083,7 @@ describe("Erlang_Unicode_Util", () => {
         const invalidBinary = Bitstring.fromBytes([0xc3]);
         const result = cp(invalidBinary);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.tuple([Type.atom("error"), invalidBinary]),
         );
@@ -984,7 +1094,7 @@ describe("Erlang_Unicode_Util", () => {
         const input = Type.list([Type.list([invalidBinary])]);
         const result = cp(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.tuple([Type.atom("error"), invalidBinary]),
         );
@@ -1146,13 +1256,13 @@ describe("Erlang_Unicode_Util", () => {
       it("returns empty list for empty binary", () => {
         const result = gc(Type.bitstring(""));
 
-        assert.deepStrictEqual(result, Type.list());
+        assertBoxedStrictEqual(result, Type.list());
       });
 
       it("extracts first grapheme from ascii string", () => {
         const result = gc(Type.bitstring("ab"));
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([Type.integer(97), Type.bitstring("b")]),
         );
@@ -1161,7 +1271,7 @@ describe("Erlang_Unicode_Util", () => {
       it("handles grapheme with combining mark", () => {
         const result = gc(Type.bitstring("e̊x"));
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([
             Type.list([Type.integer(101), Type.integer(778)]),
@@ -1174,7 +1284,7 @@ describe("Erlang_Unicode_Util", () => {
         const invalid = Bitstring.fromBytes([255, 255]);
         const result = gc(invalid);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.tuple([Type.atom("error"), invalid]),
         );
@@ -1183,7 +1293,7 @@ describe("Erlang_Unicode_Util", () => {
       it("extracts single character binary", () => {
         const result = gc(Type.bitstring("a"));
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([Type.integer(97), Type.bitstring("")]),
         );
@@ -1192,7 +1302,7 @@ describe("Erlang_Unicode_Util", () => {
       it("handles emoji outside BMP", () => {
         const result = gc(Type.bitstring("😀x"));
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([Type.integer(128512), Type.bitstring("x")]),
         );
@@ -1201,7 +1311,7 @@ describe("Erlang_Unicode_Util", () => {
       it("handles flag emoji as single grapheme cluster", () => {
         const result = gc(Type.bitstring("🇺🇸"));
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([
             Type.list([Type.integer(0x1f1fa), Type.integer(0x1f1f8)]),
@@ -1215,13 +1325,13 @@ describe("Erlang_Unicode_Util", () => {
       it("returns empty list for empty list", () => {
         const result = gc(Type.list());
 
-        assert.deepStrictEqual(result, Type.list());
+        assertBoxedStrictEqual(result, Type.list());
       });
 
       it("extracts single-codepoint cluster when next codepoint is non-combining", () => {
         const result = gc(Type.list([Type.integer(97), Type.integer(98)]));
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(97), Type.integer(98)]),
         );
@@ -1232,7 +1342,7 @@ describe("Erlang_Unicode_Util", () => {
           Type.list([Type.integer(97), Type.integer(778), Type.integer(120)]),
         );
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.list([Type.integer(97), Type.integer(778)]),
@@ -1244,7 +1354,7 @@ describe("Erlang_Unicode_Util", () => {
       it("handles list starting with binary", () => {
         const result = gc(Type.list([Type.bitstring("ab"), Type.integer(98)]));
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(97), Type.bitstring("b"), Type.integer(98)]),
         );
@@ -1253,7 +1363,7 @@ describe("Erlang_Unicode_Util", () => {
       it("handles binary with combining marks inside list", () => {
         const result = gc(Type.list([Type.bitstring("e̊"), Type.integer(120)]));
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.list([Type.integer(101), Type.integer(778)]),
@@ -1266,9 +1376,80 @@ describe("Erlang_Unicode_Util", () => {
       it("handles integer followed by empty binary", () => {
         const result = gc(Type.list([Type.integer(97), Type.bitstring("")]));
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(97), Type.bitstring("")]),
+        );
+      });
+
+      it("groups a combining mark that follows the binary of its base character", () => {
+        const result = gc(
+          Type.list([Type.bitstring("a"), Type.bitstring("\u0301b")]),
+        );
+
+        assertBoxedStrictEqual(
+          result,
+          Type.improperList([
+            Type.list([Type.integer(97), Type.integer(769)]),
+            Type.bitstring("b"),
+          ]),
+        );
+      });
+
+      it("keeps a carriage return and the newline in a binary after it in one cluster", () => {
+        const input = Type.list([
+          Type.list([Type.integer(13), Type.bitstring("\n")]),
+          Type.integer(98),
+        ]);
+
+        const result = gc(input);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.list([
+            Type.list([Type.integer(13), Type.integer(10)]),
+            Type.bitstring(""),
+            Type.integer(98),
+          ]),
+        );
+      });
+
+      it("keeps two regional indicators in one cluster when the second is in a binary", () => {
+        const input = Type.list([
+          Type.list([Type.integer(127_482), Type.bitstring("\u{1F1F8}")]),
+          Type.integer(98),
+        ]);
+
+        const result = gc(input);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.list([
+            Type.list([Type.integer(127_482), Type.integer(127_480)]),
+            Type.bitstring(""),
+            Type.integer(98),
+          ]),
+        );
+      });
+
+      it("keeps a combining mark after an empty binary out of a control character's cluster", () => {
+        const input = Type.list([
+          Type.integer(0),
+          Type.bitstring(""),
+          Type.bitstring("\u0301"),
+        ]);
+
+        const result = gc(input);
+
+        assertBoxedStrictEqual(result, input);
+      });
+
+      it("handles an empty nested list followed by a binary", () => {
+        const result = gc(Type.list([Type.list(), Type.bitstring("a")]));
+
+        assertBoxedStrictEqual(
+          result,
+          Type.improperList([Type.integer(97), Type.bitstring("")]),
         );
       });
 
@@ -1276,7 +1457,7 @@ describe("Erlang_Unicode_Util", () => {
         const invalid = Bitstring.fromBytes(new Uint8Array([255]));
         const result = gc(Type.list([Type.integer(97), invalid]));
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([Type.integer(97), invalid]),
         );
@@ -1285,7 +1466,7 @@ describe("Erlang_Unicode_Util", () => {
       it("handles single integer list", () => {
         const result = gc(Type.list([Type.integer(97)]));
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(97)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(97)]));
       });
 
       it("handles list with nested list", () => {
@@ -1293,7 +1474,7 @@ describe("Erlang_Unicode_Util", () => {
           Type.list([Type.list([Type.integer(97)]), Type.integer(98)]),
         );
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(97), Type.integer(98)]),
         );
@@ -1303,7 +1484,7 @@ describe("Erlang_Unicode_Util", () => {
         const invalid = Bitstring.fromBytes(new Uint8Array([255]));
         const result = gc(Type.improperList([Type.integer(97), invalid]));
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([Type.integer(97), invalid]),
         );
@@ -1314,7 +1495,7 @@ describe("Erlang_Unicode_Util", () => {
           Type.improperList([Type.bitstring("ab"), Type.bitstring("cd")]),
         );
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.improperList([
             Type.integer(97),
@@ -1327,7 +1508,7 @@ describe("Erlang_Unicode_Util", () => {
       it("handles a deeply nested list", () => {
         const result = gc(deepTermFixture("list", {leaf: Type.charlist("ab")}));
 
-        assert.deepStrictEqual(result, Type.charlist("ab"));
+        assertBoxedStrictEqual(result, Type.charlist("ab"));
       });
 
       it("handles a deeply nested improper list", () => {

@@ -381,7 +381,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:unicode, :characters_to_nfkc_binary, 1}, {:unicode, :_chardata_to_utf8_binary, 1}},
     {{:unicode, :characters_to_nfkd_binary, 1}, {:unicode, :_chardata_to_utf8_binary, 1}},
     {{:unicode_util, :cp, 1}, {:unicode_util, :_is_cp, 1}},
-    {{:unicode_util, :cp, 1}, {:unicode_util, :_merge_lcr, 2}},
     {{:unicode_util, :gc, 1}, {:unicode_util, :cp, 1}},
     {{:uri_string, :parse, 1}, {:unicode, :characters_to_binary, 1}}
   ]
