@@ -407,6 +407,14 @@ const Erlang_Erl_Erts_Errors = {
         ];
       }
 
+      case "is_function": {
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        return ["", mustBeNonNegInt(args[1])];
+      }
+
       case "is_map_key":
         return ["", "not_map"];
 
