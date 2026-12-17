@@ -62,6 +62,80 @@ const Erlang = {
   // End _is_valid_time_unit/1
   // Deps: []
 
+  // Mirrors the ERTS time_to_parts/2 shape check plus the IN_RANGE bounds
+  // that univ_to_seconds, univ_to_local and local_to_univ apply. Returns
+  // [year, month, day, hour, minute, second] as BigInts, or null when the
+  // term is not a valid datetime with a year in minYear..2147483646.
+  // Start _parse_datetime/2
+  "_parse_datetime/2": (term, minYear) => {
+    if (!Type.isTuple(term) || Type.tupleSize(term) !== 2) {
+      return null;
+    }
+
+    const [date, time] = Type.tupleToArray(term);
+
+    if (
+      !Type.isTuple(date) ||
+      Type.tupleSize(date) !== 3 ||
+      !Type.isTuple(time) ||
+      Type.tupleSize(time) !== 3
+    ) {
+      return null;
+    }
+
+    const elems = [...Type.tupleToArray(date), ...Type.tupleToArray(time)];
+
+    if (!elems.every((elem) => Type.isInteger(elem))) {
+      return null;
+    }
+
+    const [year, month, day, hour, minute, second] = elems.map((elem) =>
+      Type.integerToBigInt(elem),
+    );
+
+    if (year < BigInt(minYear) || year > 2147483646n) {
+      return null;
+    }
+
+    if (month < 1n || month > 12n) {
+      return null;
+    }
+
+    const isLeap =
+      (year % 4n === 0n && year % 100n !== 0n) || year % 400n === 0n;
+
+    const daysInMonth = [
+      31n,
+      isLeap ? 29n : 28n,
+      31n,
+      30n,
+      31n,
+      30n,
+      31n,
+      31n,
+      30n,
+      31n,
+      30n,
+      31n,
+    ];
+
+    if (day < 1n || day > daysInMonth[Number(month) - 1]) {
+      return null;
+    }
+
+    if (hour < 0n || hour > 23n || minute < 0n || minute > 59n) {
+      return null;
+    }
+
+    if (second < 0n || second > 59n) {
+      return null;
+    }
+
+    return [year, month, day, hour, minute, second];
+  },
+  // End _parse_datetime/2
+  // Deps: []
+
   // Start */2
   "*/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
@@ -1863,6 +1937,14 @@ const Erlang = {
   // End convert_time_unit/3
   // Deps: [:erlang._is_valid_time_unit/1]
 
+  // Start date/0
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "date/0": () => {
+    return Type.tupleGet(Erlang["localtime/0"](), 0);
+  },
+  // End date/0
+  // Deps: [:erlang.localtime/0]
+
   // Start delete_element/2
   "delete_element/2": (index, tuple) => {
     const raiseBadarg = () => {
@@ -3299,32 +3381,201 @@ const Erlang = {
   // Start localtime/0
   // See: docs/erlang_time_functions_porting_strategy.md
   "localtime/0": () => {
-    const now = new Date();
-
-    const year = now.getFullYear();
-    const month = now.getMonth() + 1; // JavaScript months are 0-indexed
-    const day = now.getDate();
-
-    const hour = now.getHours();
-    const minute = now.getMinutes();
-    const second = now.getSeconds();
-
-    const date = Type.tuple([
-      Type.integer(year),
-      Type.integer(month),
-      Type.integer(day),
-    ]);
-
-    const time = Type.tuple([
-      Type.integer(hour),
-      Type.integer(minute),
-      Type.integer(second),
-    ]);
-
-    return Type.tuple([date, time]);
+    return Erlang["universaltime_to_localtime/1"](Erlang["universaltime/0"]());
   },
   // End localtime/0
-  // Deps: []
+  // Deps: [:erlang.universaltime/0, :erlang.universaltime_to_localtime/1]
+
+  // Start localtime_to_universaltime/1
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "localtime_to_universaltime/1": (datetime) => {
+    // Checked here so that the error carries the args of this function, not
+    // those of localtime_to_universaltime/2.
+    if (Erlang["_parse_datetime/2"](datetime, 1902) === null) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "localtime_to_universaltime",
+        [datetime],
+      );
+    }
+
+    return Erlang["localtime_to_universaltime/2"](
+      datetime,
+      Type.atom("undefined"),
+    );
+  },
+  // End localtime_to_universaltime/1
+  // Deps: [:erlang._parse_datetime/2, :erlang.localtime_to_universaltime/2]
+
+  // Ports ERTS's local_to_univ, which calls the C function mktime. The search
+  // for the DST state follows mktime from glibc 2.37+, since servers usually run
+  // Linux.
+  //
+  // The second argument says how to read the local time:
+  // - undefined: as JS Date resolves it, whether that's DST or not
+  // - true: as DST, so in winter it's converted with the summer offset
+  // - false: as standard time, so in summer it's converted with the winter
+  //   offset
+  //
+  // true and false count only if the time zone has the wanted state within
+  // about 7 years 3 months of the given time. Otherwise the flag is ignored and
+  // the result is the same as for undefined. E.g. Asia/Tokyo last had DST in
+  // 1951, so "noon in DST" makes no sense there in 2026.
+  //
+  // This differs on purpose from the server in two cases:
+  // - When the search finds nothing, glibc guesses that DST is one hour ahead
+  //   of standard time. That would give a DST time in a zone that has no DST
+  //   around that date.
+  // - ERTS reads every time as standard time when the C library says that the
+  //   zone has no DST. On Linux that follows the zone's current rule once a
+  //   current time has been converted, so in zones without DST today, past DST
+  //   dates can come out an hour off, e.g. 2022-07-01 in America/Mexico_City or
+  //   2009-07-01 in Europe/Moscow. calendar:local_time_to_universal_time_dst/1
+  //   then returns [] for them, as if those local times never existed. Here
+  //   they give the true answer, for undefined too.
+  //
+  // Other known differences from the server:
+  // - true and false can be off, usually by an hour, when a zone changed its
+  //   standard offset or had DST all year, e.g. Europe/Warsaw in 1941,
+  //   Europe/Moscow in 2011, Europe/Istanbul in 2016. Such a change can look like
+  //   DST, and the search can land on it from nearby years, so those are affected
+  //   too, not only the year of the change.
+  // - true and false can be wrong in zones where the tz database treats the
+  //   period with the lower offset as DST (Europe/Dublin in winter,
+  //   Africa/Casablanca in Ramadan).
+  // - A local time skipped by a standard offset change, e.g. 2011-03-27 02:30 in
+  //   Europe/Moscow, is converted with the offset from before the change, while
+  //   the server can raise badarg.
+  // - For a local time that happens twice, undefined gives the earlier instant,
+  //   while the server's pick depends on its platform.
+  // - The browser and the server can have different time zone data.
+  // Start localtime_to_universaltime/2
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "localtime_to_universaltime/2": (datetime, isDstFlag) => {
+    const parts = Erlang["_parse_datetime/2"](datetime, 1902);
+
+    const flag = Type.isAtom(isDstFlag) ? Type.atomToString(isDstFlag) : null;
+
+    if (parts === null || !["true", "false", "undefined"].includes(flag)) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "localtime_to_universaltime",
+        [datetime, isDstFlag],
+      );
+    }
+
+    const [year, month, day, hour, minute, second] = parts.map(Number);
+
+    // JS Date stops at year 275760, so far years are moved into 9600..9999 by
+    // a multiple of 400. The Gregorian calendar repeats every 400 years, down
+    // to the weekdays, so the time zone's current rule gives the same offset.
+    const yearShift = year >= 10000 ? Math.floor((year - 9600) / 400) * 400 : 0;
+
+    const dateArgs = [year - yearShift, month - 1, day, hour, minute, second];
+
+    // All instants and offsets below are in milliseconds.
+    const wallTime = Date.UTC(...dateArgs);
+
+    // JS resolves a local time that happens twice to the earlier instant, and
+    // a skipped one with the offset from before the transition.
+    const resolvedInstant = new Date(...dateArgs).getTime();
+
+    const offsetAt = (instant) => {
+      const date = new Date(instant);
+
+      // getTimezoneOffset() can't be used, since it returns minutes and local
+      // mean time offsets have seconds.
+      return (
+        Date.UTC(
+          date.getFullYear(),
+          date.getMonth(),
+          date.getDate(),
+          date.getHours(),
+          date.getMinutes(),
+          date.getSeconds(),
+        ) - instant
+      );
+    };
+
+    const januaryAndJulyOffsets = (localYear) => [
+      offsetAt(new Date(localYear, 0, 1).getTime()),
+      offsetAt(new Date(localYear, 6, 1).getTime()),
+    ];
+
+    // JS has no DST flag, so it's derived from the offsets: the lower one of
+    // January 1 and July 1 is taken as that year's standard offset, and anything
+    // above it as DST. Checking both dates covers both hemispheres.
+    const isDstAt = (instant) =>
+      offsetAt(instant) >
+      Math.min(...januaryAndJulyOffsets(new Date(instant).getFullYear()));
+
+    // Looks for the nearest instant with the wanted DST state, the same way as
+    // glibc's mktime. Returns null if there is none within the search window.
+    const findInstantWithDst = (isDst) => {
+      if (isDstAt(resolvedInstant) === isDst) {
+        return resolvedInstant;
+      }
+
+      // 601200 seconds is the shortest DST period that glibc found in the tz
+      // database (America/Recife in 2000), so the steps can't jump over one.
+      const stride = 601_200_000;
+
+      // glibc's search window is 457243209 seconds, the longest period in the tz
+      // database without a change of the DST state next to a DST difference
+      // other than one hour (America/Cambridge_Bay, 1965 to 1980). The search
+      // goes both ways, so each way covers half of it, about 7 years 3 months.
+      // The extra stride prevents stopping just short of that.
+      const maxDelta = 457_243_209_000 / 2 + stride;
+
+      for (let delta = stride; delta < maxDelta; delta += stride) {
+        for (const instant of [
+          resolvedInstant - delta,
+          resolvedInstant + delta,
+        ]) {
+          if (isDstAt(instant) === isDst) {
+            return instant;
+          }
+        }
+      }
+
+      return null;
+    };
+
+    const resolveWithDst = (isDst) => {
+      const instant = findInstantWithDst(isDst);
+
+      // The zone doesn't have the wanted state around that date, so the flag
+      // makes no sense and is ignored.
+      if (instant === null) {
+        return resolvedInstant;
+      }
+
+      // The found instant only provides the offset, the local time stays as
+      // given.
+      return wallTime - offsetAt(instant);
+    };
+
+    const result = new Date(
+      flag === "undefined" ? resolvedInstant : resolveWithDst(flag === "true"),
+    );
+
+    return Type.tuple([
+      Type.tuple([
+        Type.integer(result.getUTCFullYear() + yearShift),
+        Type.integer(result.getUTCMonth() + 1), // JavaScript months are 0-indexed
+        Type.integer(result.getUTCDate()),
+      ]),
+      Type.tuple([
+        Type.integer(result.getUTCHours()),
+        Type.integer(result.getUTCMinutes()),
+        Type.integer(result.getUTCSeconds()),
+      ]),
+    ]);
+  },
+  // End localtime_to_universaltime/2
+  // Deps: [:erlang._parse_datetime/2]
 
   // Start make_fun/3
   "make_fun/3": (module, functionName, arity) => {
@@ -3531,6 +3782,70 @@ const Erlang = {
     return Bitstring.toCodepoints(Type.bitstring(pidText));
   },
   // End pid_to_list/1
+  // Deps: []
+
+  // Start posixtime_to_universaltime/1
+  "posixtime_to_universaltime/1": (posixtime) => {
+    if (!Type.isInteger(posixtime)) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "posixtime_to_universaltime",
+        [posixtime],
+      );
+    }
+
+    const time = Type.integerToBigInt(posixtime);
+
+    // ERTS takes the argument as a signed 64-bit integer.
+    if (time < -(2n ** 63n) || time > 2n ** 63n - 1n) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "posixtime_to_universaltime",
+        [posixtime],
+      );
+    }
+
+    // ERTS seconds_to_univ/2. BigInt division truncates toward zero like
+    // C integer division, so the steps match ERTS for negative values too.
+    let days = time / 86400n;
+    let secs = time % 86400n;
+
+    if (secs < 0n) {
+      days -= 1n;
+      secs += 86400n;
+    }
+
+    days += 719468n;
+
+    let y = (10000n * days + 14780n) / 3652425n;
+    let tmp = days - (365n * y + y / 4n - y / 100n + y / 400n);
+
+    if (tmp < 0n) {
+      y -= 1n;
+      tmp = days - (365n * y + y / 4n - y / 100n + y / 400n);
+    }
+
+    const mi = (100n * tmp + 52n) / 3060n;
+    const month = ((mi + 2n) % 12n) + 1n;
+    const year = y + (mi + 2n) / 12n;
+    const day = tmp - (mi * 306n + 5n) / 10n + 1n;
+
+    const hour = secs / 3600n;
+    const minute = (secs % 3600n) / 60n;
+    const second = secs % 60n;
+
+    return Type.tuple([
+      Type.tuple([Type.integer(year), Type.integer(month), Type.integer(day)]),
+      Type.tuple([
+        Type.integer(hour),
+        Type.integer(minute),
+        Type.integer(second),
+      ]),
+    ]);
+  },
+  // End posixtime_to_universaltime/1
   // Deps: []
 
   // Start raise/3
@@ -3788,6 +4103,14 @@ const Erlang = {
   // End throw/1
   // Deps: []
 
+  // Start time/0
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "time/0": () => {
+    return Type.tupleGet(Erlang["localtime/0"](), 1);
+  },
+  // End time/0
+  // Deps: [:erlang.localtime/0]
+
   // Start time_offset/0
   // See: docs/erlang_time_functions_porting_strategy.md
   "time_offset/0": () => {
@@ -3818,6 +4141,23 @@ const Erlang = {
   },
   // End time_offset/1
   // Deps: [:erlang._is_valid_time_unit/1, :erlang.convert_time_unit/3, :erlang.time_offset/0]
+
+  // Start timestamp/0
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "timestamp/0": () => {
+    // The OS system time is never negative here, so BigInt division
+    // (truncating) equals floor division.
+    const microseconds =
+      Type.integerToBigInt(Erlang_Os["system_time/0"]()) / 1000n;
+
+    return Type.tuple([
+      Type.integer(microseconds / 1_000_000_000_000n),
+      Type.integer((microseconds / 1_000_000n) % 1_000_000n),
+      Type.integer(microseconds % 1_000_000n),
+    ]);
+  },
+  // End timestamp/0
+  // Deps: [:os.system_time/0]
 
   // Start tl/1
   "tl/1": (list) => {
@@ -3907,6 +4247,115 @@ const Erlang = {
   },
   // End unique_integer/1
   // Deps: [:erlang.unique_integer/0]
+
+  // Start universaltime/0
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "universaltime/0": () => {
+    // The OS system time is never negative here, so BigInt division
+    // (truncating) equals floor division.
+    const seconds =
+      Type.integerToBigInt(Erlang_Os["system_time/0"]()) / 1_000_000_000n;
+
+    return Erlang["posixtime_to_universaltime/1"](Type.integer(seconds));
+  },
+  // End universaltime/0
+  // Deps: [:erlang.posixtime_to_universaltime/1, :os.system_time/0]
+
+  // Start universaltime_to_localtime/1
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "universaltime_to_localtime/1": (datetime) => {
+    const parts = Erlang["_parse_datetime/2"](datetime, 1902);
+
+    if (parts === null) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "universaltime_to_localtime",
+        [datetime],
+      );
+    }
+
+    const [year, month, day, hour, minute, second] = parts.map(Number);
+
+    // JS Date stops at year 275760, so far years are moved into 9600..9999 by
+    // a multiple of 400. The Gregorian calendar repeats every 400 years, down
+    // to the weekdays, so the time zone's current rule gives the same offset.
+    const yearShift = year >= 10000 ? Math.floor((year - 9600) / 400) * 400 : 0;
+
+    const instant = new Date(
+      Date.UTC(year - yearShift, month - 1, day, hour, minute, second),
+    );
+
+    return Type.tuple([
+      Type.tuple([
+        Type.integer(instant.getFullYear() + yearShift),
+        Type.integer(instant.getMonth() + 1), // JavaScript months are 0-indexed
+        Type.integer(instant.getDate()),
+      ]),
+      Type.tuple([
+        Type.integer(instant.getHours()),
+        Type.integer(instant.getMinutes()),
+        Type.integer(instant.getSeconds()),
+      ]),
+    ]);
+  },
+  // End universaltime_to_localtime/1
+  // Deps: [:erlang._parse_datetime/2]
+
+  // Start universaltime_to_posixtime/1
+  "universaltime_to_posixtime/1": (datetime) => {
+    const parts = Erlang["_parse_datetime/2"](datetime, 1600);
+
+    if (parts === null) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "universaltime_to_posixtime",
+        [datetime],
+      );
+    }
+
+    const [year, month, day, hour, minute, second] = parts;
+
+    // ERTS gregday/3: days since 1600-01-01, minus the 135140 days
+    // between 1600-01-01 and 1970-01-01. Year is at least 1600 here, and the
+    // 366 counts the days of the leap year 1600 itself.
+    const isLeap =
+      (year % 4n === 0n && year % 100n !== 0n) || year % 400n === 0n;
+
+    const daysInMonth = [
+      31n,
+      isLeap ? 29n : 28n,
+      31n,
+      30n,
+      31n,
+      30n,
+      31n,
+      31n,
+      30n,
+      31n,
+      30n,
+      31n,
+    ];
+
+    const gyear = year - 1600n;
+    let days = 0n;
+
+    if (gyear > 0n) {
+      const pyear = gyear - 1n;
+      days = pyear / 4n - pyear / 100n + pyear / 400n + pyear * 365n + 366n;
+    }
+
+    for (let m = 1n; m < month; m++) {
+      days += daysInMonth[Number(m) - 1];
+    }
+
+    days += day - 1n - 135140n;
+
+    return Type.integer(days * 86400n + hour * 3600n + minute * 60n + second);
+  },
+  // End universaltime_to_posixtime/1
+  // Deps: [:erlang._parse_datetime/2]
 
   // Start xor/2
   "xor/2": (left, right) => {

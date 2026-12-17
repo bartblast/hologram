@@ -16602,6 +16602,23 @@ describe("Interpreter", () => {
       );
     });
 
+    it("names the erts formatter for persistent_term", () => {
+      const args = [Type.atom("abc")];
+
+      let caught;
+
+      try {
+        Interpreter.raiseBifError("badarg", "persistent_term", "get", args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        caught.stacktrace[0].errorInfo,
+        Type.map([[Type.atom("module"), Type.atom("erl_erts_errors")]]),
+      );
+    });
+
     it("names the format module the raise site states over the inferred one", () => {
       const args = [Type.atom("abc")];
 

@@ -822,7 +822,7 @@ describe("Type", () => {
       const pid = Type.pid("my_node@my_host", [11, 222, 3]);
       const result = Type.encodeMapKey(pid);
 
-      assert.equal(result, "pid(11.222.3,my_node@my_host)");
+      assert.equal(result, "pid(11.222.3,15:my_node@my_host)");
     });
 
     it("encodes boxed pid values that differ in a segment or the node as different map keys", () => {
@@ -830,16 +830,16 @@ describe("Type", () => {
       const pidOtherSegment = Type.pid("my_node@my_host", [11, 222, 4]);
       const pidOtherNode = Type.pid("other_node@my_host", [11, 222, 3]);
 
-      assert.equal(Type.encodeMapKey(pid), "pid(11.222.3,my_node@my_host)");
+      assert.equal(Type.encodeMapKey(pid), "pid(11.222.3,15:my_node@my_host)");
 
       assert.equal(
         Type.encodeMapKey(pidOtherSegment),
-        "pid(11.222.4,my_node@my_host)",
+        "pid(11.222.4,15:my_node@my_host)",
       );
 
       assert.equal(
         Type.encodeMapKey(pidOtherNode),
-        "pid(11.222.3,other_node@my_host)",
+        "pid(11.222.3,18:other_node@my_host)",
       );
     });
 
@@ -847,15 +847,30 @@ describe("Type", () => {
       const port = Type.port("my_node@my_host", [11, 3]);
       const result = Type.encodeMapKey(port);
 
-      assert.equal(result, "port(11.3,my_node@my_host)");
+      assert.equal(result, "port(11.3,15:my_node@my_host)");
     });
 
     it("encodes a boxed pid and a boxed port with the same fields as different map keys", () => {
       const pid = Type.pid("my_node@my_host", [11, 3]);
       const port = Type.port("my_node@my_host", [11, 3]);
 
-      assert.equal(Type.encodeMapKey(pid), "pid(11.3,my_node@my_host)");
-      assert.equal(Type.encodeMapKey(port), "port(11.3,my_node@my_host)");
+      assert.equal(Type.encodeMapKey(pid), "pid(11.3,15:my_node@my_host)");
+      assert.equal(Type.encodeMapKey(port), "port(11.3,15:my_node@my_host)");
+    });
+
+    // A node name holding a comma or a parenthesis must not run into the next item of a tuple key.
+    it("encodes boxed tuple values whose pid node names would join the same way as different map keys", () => {
+      const tuple1 = Type.tuple([Type.pid("x", [1, 2, 3]), Type.integer(3)]);
+      const tuple2 = Type.tuple([Type.pid("x),integer(3", [1, 2, 3])]);
+
+      assert.notEqual(Type.encodeMapKey(tuple1), Type.encodeMapKey(tuple2));
+    });
+
+    it("encodes boxed tuple values whose port node names would join the same way as different map keys", () => {
+      const tuple1 = Type.tuple([Type.port("x", [1, 2]), Type.integer(3)]);
+      const tuple2 = Type.tuple([Type.port("x),integer(3", [1, 2])]);
+
+      assert.notEqual(Type.encodeMapKey(tuple1), Type.encodeMapKey(tuple2));
     });
 
     it("reference type", () => {
