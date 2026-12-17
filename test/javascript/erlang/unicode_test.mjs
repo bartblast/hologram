@@ -1786,6 +1786,14 @@ describe("Erlang_Unicode", () => {
   describe("characters_to_nfc_list/1", () => {
     const fun = Erlang_Unicode["characters_to_nfc_list/1"];
 
+    const bytes = (...items) => Bitstring.fromBytes(items);
+    const int = (value) => Type.integer(value);
+    const str = (text) => Type.bitstring(text);
+    const codes = (...codePoints) => Type.list(codePoints.map(int));
+
+    const errorTuple = (list, rest) =>
+      Type.tuple([Type.atom("error"), list, rest]);
+
     it("normalizes combining characters to NFC", () => {
       const result = fun(Type.list([Type.integer(97), Type.integer(0x030a)]));
       const expected = Type.list([Type.integer(229)]); // å
@@ -2087,7 +2095,188 @@ describe("Erlang_Unicode", () => {
         expectedRest,
       ]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
+    });
+
+    it("invalid binary followed by another element", () => {
+      const input = Type.list([str("a"), bytes(255), str("b")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(codes(97), Type.list([bytes(255), str("b")])),
+      );
+    });
+
+    it("invalid binary first, followed by a code point", () => {
+      const input = Type.list([bytes(255), int(98)]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(codes(), Type.list([bytes(255), int(98)])),
+      );
+    });
+
+    it("last binary breaking after valid text", () => {
+      const input = Type.list([str("a"), bytes(98, 255)]);
+
+      assertBoxedStrictEqual(fun(input), errorTuple(codes(97, 98), bytes(255)));
+    });
+
+    it("binary breaking in the middle, followed by another element", () => {
+      const input = Type.list([str("a"), bytes(98, 255, 99), str("d")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(codes(97, 98), Type.list([bytes(255, 99), str("d")])),
+      );
+    });
+
+    it("invalid binary last in a nested list", () => {
+      const input = Type.list([Type.list([str("a"), bytes(255)]), str("b")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(codes(97), Type.list([bytes(255), str("b")])),
+      );
+    });
+
+    it("invalid binary in the middle of a nested list", () => {
+      const input = Type.list([
+        Type.list([str("a"), bytes(255), str("c")]),
+        str("b"),
+      ]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(
+          codes(97),
+          Type.list([bytes(255), Type.list([str("c")]), str("b")]),
+        ),
+      );
+    });
+
+    it("invalid binary nested two lists deep", () => {
+      const input = Type.list([
+        Type.list([Type.list([str("a"), bytes(255)]), str("c")]),
+        str("b"),
+      ]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(
+          codes(97),
+          Type.list([bytes(255), Type.list([str("c")]), str("b")]),
+        ),
+      );
+    });
+
+    it("empty lists after an invalid binary", () => {
+      const input = Type.list([
+        Type.list([bytes(255), Type.list()]),
+        Type.list(),
+      ]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(
+          codes(),
+          Type.list([bytes(255), Type.list([Type.list()]), Type.list()]),
+        ),
+      );
+    });
+
+    it("invalid binary before an improper tail", () => {
+      const input = Type.improperList([str("a"), bytes(255), str("b")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(codes(97), Type.improperList([bytes(255), str("b")])),
+      );
+    });
+
+    it("invalid binary as the improper tail of a nested list", () => {
+      const input = Type.list([
+        Type.improperList([str("a"), bytes(98, 255)]),
+        str("c"),
+      ]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(codes(97, 98), Type.list([bytes(255), str("c")])),
+      );
+    });
+
+    it("code point as the improper tail of a nested list", () => {
+      const input = Type.list([
+        Type.improperList([int(97), int(98)]),
+        str("c"),
+      ]);
+
+      assertBoxedStrictEqual(fun(input), codes(97, 98, 99));
+    });
+
+    it("code point as the improper tail of a nested list before an invalid binary", () => {
+      const input = Type.list([
+        Type.improperList([int(97), int(98)]),
+        bytes(255),
+      ]);
+
+      assertBoxedStrictEqual(fun(input), errorTuple(codes(97, 98), bytes(255)));
+    });
+
+    it("truncated UTF-8 sequence followed by another element", () => {
+      const input = Type.list([str("a"), bytes(0xc3), str("b")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(codes(97), Type.list([bytes(0xc3), str("b")])),
+      );
+    });
+
+    it("UTF-8 sequence split across binaries", () => {
+      const input = Type.list([bytes(0xc3), bytes(0xa9)]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(codes(), Type.list([bytes(0xc3), bytes(0xa9)])),
+      );
+    });
+
+    it("term that isn't chardata after an invalid binary", () => {
+      const input = Type.list([str("a"), bytes(255), Type.atom("x")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(codes(97), Type.list([bytes(255), Type.atom("x")])),
+      );
+    });
+
+    it("text normalized across elements before an invalid binary", () => {
+      const input = Type.list([str("e"), int(0x0301), bytes(255), str("b")]);
+
+      assertBoxedStrictEqual(
+        fun(input),
+        errorTuple(codes(233), Type.list([bytes(255), str("b")])),
+      );
+    });
+
+    it("binary breaking in the middle, not wrapped in a list", () => {
+      const input = bytes(97, 255, 98);
+
+      assertBoxedStrictEqual(fun(input), errorTuple(codes(97), bytes(255, 98)));
+    });
+
+    it("deeply nested invalid binary followed by another element", () => {
+      let deep = bytes(255);
+
+      for (let i = 0; i < 100_000; ++i) {
+        deep = Type.list([deep]);
+      }
+
+      assertBoxedStrictEqual(
+        fun(Type.list([deep, str("b")])),
+        errorTuple(codes(), Type.list([bytes(255), str("b")])),
+      );
     });
 
     it("raises ArgumentError when input is not a list or a bitstring", () => {

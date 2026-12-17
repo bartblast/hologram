@@ -1217,6 +1217,97 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeTest do
       assert :unicode.characters_to_nfc_list(invalid_binary) == expected
     end
 
+    test "invalid binary followed by another element" do
+      assert :unicode.characters_to_nfc_list(["a", <<255>>, "b"]) ==
+               {:error, ~c"a", [<<255>>, "b"]}
+    end
+
+    test "invalid binary first, followed by a code point" do
+      assert :unicode.characters_to_nfc_list([<<255>>, 98]) ==
+               {:error, [], [<<255>>, 98]}
+    end
+
+    test "last binary breaking after valid text" do
+      assert :unicode.characters_to_nfc_list(["a", <<98, 255>>]) ==
+               {:error, ~c"ab", <<255>>}
+    end
+
+    test "binary breaking in the middle, followed by another element" do
+      assert :unicode.characters_to_nfc_list(["a", <<98, 255, 99>>, "d"]) ==
+               {:error, ~c"ab", [<<255, 99>>, "d"]}
+    end
+
+    test "invalid binary last in a nested list" do
+      assert :unicode.characters_to_nfc_list([["a", <<255>>], "b"]) ==
+               {:error, ~c"a", [<<255>>, "b"]}
+    end
+
+    test "invalid binary in the middle of a nested list" do
+      assert :unicode.characters_to_nfc_list([["a", <<255>>, "c"], "b"]) ==
+               {:error, ~c"a", [<<255>>, ["c"], "b"]}
+    end
+
+    test "invalid binary nested two lists deep" do
+      assert :unicode.characters_to_nfc_list([[["a", <<255>>], "c"], "b"]) ==
+               {:error, ~c"a", [<<255>>, ["c"], "b"]}
+    end
+
+    test "empty lists after an invalid binary" do
+      assert :unicode.characters_to_nfc_list([[<<255>>, []], []]) ==
+               {:error, [], [<<255>>, [[]], []]}
+    end
+
+    test "invalid binary before an improper tail" do
+      assert :unicode.characters_to_nfc_list(["a", <<255>> | "b"]) ==
+               {:error, ~c"a", [<<255>> | "b"]}
+    end
+
+    test "invalid binary as the improper tail of a nested list" do
+      assert :unicode.characters_to_nfc_list([["a" | <<98, 255>>], "c"]) ==
+               {:error, ~c"ab", [<<255>>, "c"]}
+    end
+
+    test "code point as the improper tail of a nested list" do
+      assert :unicode.characters_to_nfc_list([[97 | 98], "c"]) ==
+               ~c"abc"
+    end
+
+    test "code point as the improper tail of a nested list before an invalid binary" do
+      assert :unicode.characters_to_nfc_list([[97 | 98], <<255>>]) ==
+               {:error, ~c"ab", <<255>>}
+    end
+
+    test "truncated UTF-8 sequence followed by another element" do
+      assert :unicode.characters_to_nfc_list(["a", <<0xC3>>, "b"]) ==
+               {:error, ~c"a", [<<0xC3>>, "b"]}
+    end
+
+    test "UTF-8 sequence split across binaries" do
+      assert :unicode.characters_to_nfc_list([<<0xC3>>, <<0xA9>>]) ==
+               {:error, [], [<<0xC3>>, <<0xA9>>]}
+    end
+
+    test "term that isn't chardata after an invalid binary" do
+      assert :unicode.characters_to_nfc_list(["a", <<255>>, :x]) ==
+               {:error, ~c"a", [<<255>>, :x]}
+    end
+
+    test "text normalized across elements before an invalid binary" do
+      assert :unicode.characters_to_nfc_list(["e", 0x0301, <<255>>, "b"]) ==
+               {:error, [233], [<<255>>, "b"]}
+    end
+
+    test "binary breaking in the middle, not wrapped in a list" do
+      assert :unicode.characters_to_nfc_list(<<97, 255, 98>>) ==
+               {:error, ~c"a", <<255, 98>>}
+    end
+
+    test "deeply nested invalid binary followed by another element" do
+      deep = Enum.reduce(1..100_000, <<255>>, fn _i, acc -> [acc] end)
+
+      assert :unicode.characters_to_nfc_list([deep, "b"]) == {:error, [], [<<255>>, "b"]}
+    end
+
     test "raises ArgumentError when input is not a list or a bitstring" do
       expected_msg =
         build_argument_error_msg(1, "not valid character data (an iodata term)")
