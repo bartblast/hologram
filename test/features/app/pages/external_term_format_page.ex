@@ -32,6 +32,7 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
       <button $click="encode_compressed"> Encode compressed </button>
       <button $click="decode_compressed"> Decode compressed </button>
       <button $click="call_decoded_capture"> Call decoded capture </button>
+      <button $click="send_decoded_capture"> Send decoded capture </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -71,6 +72,12 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
     put_state(component, :result, {double(1), fun.(21)})
   end
 
+  def action(:send_decoded_capture, _params, component) do
+    fun = :erlang.binary_to_term(component.state.capture_binary)
+
+    put_command(component, :check_decoded_capture, fun: fun)
+  end
+
   def action(:put_result, params, component) do
     put_state(component, :result, params.result)
   end
@@ -92,6 +99,10 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
     result = {compressed?(binary), :erlang.binary_to_term(binary) === repetitive_term()}
 
     put_action(server, :put_result, result: result)
+  end
+
+  def command(:check_decoded_capture, params, server) do
+    put_action(server, :put_result, result: params.fun === (&__MODULE__.double/1))
   end
 
   def double(number), do: number * 2

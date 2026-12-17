@@ -39,4 +39,11 @@ defmodule HologramFeatureTests.ExternalTermFormatTest do
     |> click(button("Call decoded capture"))
     |> assert_text(css("#result"), "{2, 42}")
   end
+
+  feature "the server reads a capture the browser decoded", %{session: session} do
+    session
+    |> visit(ExternalTermFormatPage)
+    |> click(button("Send decoded capture"))
+    |> assert_text(css("#result"), "true")
+  end
 end
