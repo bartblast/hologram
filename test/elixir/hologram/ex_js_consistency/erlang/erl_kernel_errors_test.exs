@@ -11,6 +11,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlKernelErrorsTest do
 
   @error_info [error_info: %{module: :erl_kernel_errors}]
 
+  defp format_os_error(function, args) do
+    :erl_kernel_errors.format_error(:badarg, [{:os, function, args, @error_info}])
+  end
+
   describe "format_error/2" do
     test "returns an empty map when the module has no formatter" do
       stacktrace = [{:some_module, :f, [1], @error_info}]
@@ -40,6 +44,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlKernelErrorsTest do
       stacktrace = [{:os, :system_time, 1, @error_info}]
 
       assert :erl_kernel_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "os getenv: not a proper list" do
+      assert format_os_error(:getenv, [[65 | 66]]) == %{1 => "not a proper list"}
+    end
+
+    test "os getenv: not a list of characters" do
+      assert format_os_error(:getenv, [[:a]]) == %{1 => "not a list of characters"}
+    end
+
+    test "os getenv: invalid characters" do
+      assert format_os_error(:getenv, [[0xD800]]) == %{1 => "invalid characters"}
+    end
+
+    test "os getenv: valid name" do
+      assert format_os_error(:getenv, [~c"PATH"]) == %{}
+    end
+
+    test "os perf_counter: invalid time unit" do
+      assert format_os_error(:perf_counter, [:bad]) == %{1 => "invalid time unit"}
     end
 
     test "os system_time: invalid time unit" do
