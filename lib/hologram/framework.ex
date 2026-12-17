@@ -4,6 +4,7 @@ defmodule Hologram.Framework do
   alias Hologram.Commons.PLT
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
+  alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Digraph
   alias Hologram.Reflection
 
@@ -573,11 +574,9 @@ defmodule Hologram.Framework do
     |> File.ls!()
     |> Enum.flat_map(fn file ->
       module = extract_module_name(file)
-      path = Path.join(erlang_js_dir, file)
 
-      path
-      |> File.read!()
-      |> extract_function_signatures()
+      module
+      |> CompiledErlang.hand_ported_functions(erlang_js_dir)
       |> Enum.map(fn {fun, arity} -> {module, fun, arity} end)
     end)
   end
@@ -730,20 +729,14 @@ defmodule Hologram.Framework do
     end
   end
 
-  # An async version of a port (see CallGraph.async_ported_erlang_mfas/0) isn't a ported function
-  # of its own.
-  defp extract_function_signatures(content) do
-    ~r/\/\/ Start (?!async )(.+?)\/(\d+)/
-    |> Regex.scan(content)
-    |> Enum.map(fn [_full, fun, arity] ->
-      {String.to_existing_atom(fun), String.to_integer(arity)}
-    end)
-  end
-
+  # The port files are the library's own. A ported module may not be loaded yet, so its name may not
+  # exist as an atom.
+  # sobelow_skip ["DOS.StringToAtom"]
   defp extract_module_name(filename) do
     filename
     |> Path.basename(".mjs")
-    |> String.to_existing_atom()
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+    |> String.to_atom()
   end
 
   defp filter_out_internal(funs_and_macros) do

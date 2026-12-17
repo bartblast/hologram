@@ -2,6 +2,8 @@ defmodule Hologram.Compiler.Bytecode.ConstantTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Compiler.Bytecode.Constant
 
+  alias Hologram.Compiler.Bytecode.UnsupportedError
+
   describe "encode/1" do
     test "integer" do
       assert encode(-5) == "Type.integer(-5n)"
@@ -97,13 +99,15 @@ defmodule Hologram.Compiler.Bytecode.ConstantTest do
     end
 
     test "local fun" do
-      assert_raise ArgumentError, ~r/^can't encode #Function<.+> as a bytecode constant$/, fn ->
-        encode(fn x -> x end)
-      end
+      assert_raise UnsupportedError,
+                   ~r/^can't encode #Function<.+> as a bytecode constant$/,
+                   fn ->
+                     encode(fn x -> x end)
+                   end
     end
 
     test "pid" do
-      assert_raise ArgumentError, ~r/^can't encode #PID<.+> as a bytecode constant$/, fn ->
+      assert_raise UnsupportedError, ~r/^can't encode #PID<.+> as a bytecode constant$/, fn ->
         encode(self())
       end
     end

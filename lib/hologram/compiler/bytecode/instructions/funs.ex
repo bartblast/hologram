@@ -27,7 +27,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
       ) do
     {module_js, module_context} = Context.constant(context, module)
     {env_js, env_context} = Enum.map_reduce(env, module_context, &Context.operand(&2, &1))
-    {dst, new_context} = Context.operand(env_context, dst)
+    {dst, dst_context} = Context.operand(env_context, dst)
+    {lambda_js, new_context} = lambda(dst_context, mfa)
 
     name_js =
       name
@@ -36,7 +37,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
 
     js =
       "#{dst} = Type.compiledFunction(#{module_js}, #{name_js}, #{total_arity - length(env)}, " <>
-        "#{index}, #{old_uniq}, [#{Enum.join(env_js, ", ")}], #{lambda(context, mfa)});"
+        "#{index}, #{old_uniq}, [#{Enum.join(env_js, ", ")}], #{lambda_js});"
 
     {js, new_context}
   end
@@ -70,19 +71,23 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
   defp call_js(context, function, fun, arity) do
     {fun, fun_context} = Context.operand(context, fun)
 
-    {args, new_context} =
+    {args, args_context} =
       Enum.map_reduce(0..(arity - 1)//1, fun_context, &Context.register(&2, {:x, &1}))
 
-    {"Interpreter.#{function}(#{fun}, [#{Enum.join(args, ", ")}])", new_context}
+    {"Interpreter.#{function}(#{fun}, [#{Enum.join(args, ", ")}])",
+     Context.put_call(args_context, :callback)}
   end
 
-  # A function the BEAM implements in C has no JS name, so its proxy entry is read at call time.
+  # A function left out of the output (implemented in C or skipped) has no JS name, so its proxy
+  # entry is read at call time.
   defp lambda(context, {module, name, arity} = mfa) do
     if Map.has_key?(context.functions, {name, arity}) do
-      Context.local_function(context, mfa)
+      {Context.local_function(context, mfa), Context.put_call(context, {:local, {name, arity}})}
     else
       key = Encoder.encode_as_string("#{name}/#{arity}")
-      "(...args) => #{Encoder.encode_as_class_name(module)}[#{key}](...args)"
+
+      {"(...args) => #{Encoder.encode_as_class_name(module)}[#{key}](...args)",
+       Context.put_call(context, mfa)}
     end
   end
 end
