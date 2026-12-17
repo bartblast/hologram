@@ -1379,7 +1379,7 @@ defmodule Hologram.Compiler do
 
     erlang_function_defs =
       runtime_mfas
-      |> render_erlang_function_defs(ir_plt, Path.join(js_dir, "erlang"), opts)
+      |> render_erlang_function_defs(Path.join(js_dir, "erlang"), opts)
       |> render_block()
 
     elixir_function_defs =
@@ -3953,7 +3953,7 @@ defmodule Hologram.Compiler do
   # Builds the given modules into the call graph: the Elixir ones from their IR, built into the IR PLT
   # first, the Erlang ones from their BEAM files.
   defp build_graph_modules!(call_graph, ir_plt, modules) do
-    {elixir_modules, erlang_modules} = Enum.split_with(modules, &Reflection.alias?/1)
+    {erlang_modules, elixir_modules} = Enum.split_with(modules, &built_from_beam?/1)
 
     build_missing_ir!(ir_plt, elixir_modules)
 
@@ -3964,6 +3964,11 @@ defmodule Hologram.Compiler do
 
     TaskUtils.map_concurrently(erlang_modules, &build_erlang_graph_module!(call_graph, &1))
   end
+
+  # Whether the module is built into the call graph and rendered from its BEAM file, like every Erlang
+  # module, rather than from its IR. Only the name counts: a module defined in Elixir under a name
+  # without the Elixir prefix (defmodule :foo) has no IR in the IR PLT, so it's an Erlang one here.
+  defp built_from_beam?(module), do: not Reflection.alias?(module)
 
   # The digest of a bundle: the content hash esbuild put behind the given name in its file name.
   defp bundle_digest(bundle_file_name, output_name) do
@@ -4476,10 +4481,10 @@ defmodule Hologram.Compiler do
     end)
   end
 
-  defp filter_erlang_mfas(mfas, ir_plt) do
-    Enum.filter(mfas, fn {module, _function, _arity} ->
-      Reflection.erlang_module?(module, ir_plt)
-    end)
+  # The MFAs of the modules built into the call graph from their BEAM files, so that everything the
+  # graph follows the calls of is rendered.
+  defp filter_erlang_mfas(mfas) do
+    Enum.filter(mfas, fn {module, _function, _arity} -> built_from_beam?(module) end)
   end
 
   defp fingerprint_js_input(path, started_at) do
@@ -7181,7 +7186,7 @@ defmodule Hologram.Compiler do
 
     erlang_function_defs =
       mfas
-      |> render_erlang_function_defs(ir_plt, Path.join(js_dir, "erlang"), opts)
+      |> render_erlang_function_defs(Path.join(js_dir, "erlang"), opts)
       |> render_block()
 
     copy_mfas = Keyword.get(opts, :copy_mfas, async_sets.copy_mfas)
@@ -7221,11 +7226,11 @@ defmodule Hologram.Compiler do
 
   # The functions compiled from a BEAM file are rendered after the others, by module. Without an
   # Erlang info PLT nothing is compiled.
-  defp render_erlang_function_defs(mfas, ir_plt, erlang_js_dir, opts) do
+  defp render_erlang_function_defs(mfas, erlang_js_dir, opts) do
     # Read here, so that the tasks below don't each copy all the options.
     compiled_erlang_plt = opts[:compiled_erlang_plt]
 
-    erlang_mfas = filter_erlang_mfas(mfas, ir_plt)
+    erlang_mfas = filter_erlang_mfas(mfas)
     compiled_modules = list_compiled_erlang_modules(erlang_mfas, opts[:erlang_info_plt])
 
     compiled_mfas =

@@ -588,12 +588,29 @@ defmodule Hologram.CompilerTest do
     Agent.get(call_graph.pid, & &1.reach.reached_vertices)
   end
 
+  # Like write_erlang_module/3, for the source of an Elixir module.
+  defp write_elixir_module(source, module, dir) do
+    [{^module, binary}] = Code.compile_string(source)
+
+    # Compiling loads the module too, and only one older version of a module can stay loaded.
+    :code.delete(module)
+    :code.purge(module)
+
+    write_beam(binary, module, dir)
+  end
+
   # Compiles the Erlang module's source to a BEAM file in the dir, puts the dir on the code path and
   # loads the module. Each test uses a module name of its own, since the whole VM shares them.
   defp write_erlang_module(source, module, dir) do
+    source
+    |> compile_erlang()
+    |> write_beam(module, dir)
+  end
+
+  defp write_beam(binary, module, dir) do
     dir
     |> Path.join("#{module}.beam")
-    |> File.write!(compile_erlang(source))
+    |> File.write!(binary)
 
     path = String.to_charlist(dir)
     true = :code.add_patha(path)
@@ -4860,6 +4877,109 @@ defmodule Hologram.CompilerTest do
       PLT.put(erlang_info_plt, :queue, %{info | beam_path: ~c"/nonexistent.beam"})
 
       assert render.(opts) == expected
+    end
+  end
+
+  describe "Elixir module named without the Elixir prefix" do
+    setup %{tmp_dir: tmp_dir} do
+      module = :compiler_test_unprefixed
+
+      write_elixir_module(
+        """
+        defmodule :compiler_test_unprefixed do
+          def run(x), do: {helper(x), :queue.peek(x)}
+
+          def wait do
+            receive do
+              x -> x
+            end
+          end
+
+          defp helper(x), do: [x]
+        end
+        """,
+        module,
+        tmp_dir
+      )
+
+      [module: module, mfas: [{module, :run, 1}, {module, :wait, 0}]]
+    end
+
+    # Asserts that the script holds the compiled code of run/1 and a stub of wait/0, which uses an
+    # instruction that can't be compiled yet.
+    defp assert_unprefixed_module_rendered(js, module) do
+      assert [module_js] = erlang_iifes(js)
+      assert module_js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1,/
+      assert module_js =~ ~s/Interpreter.defineErlangFunction("#{module}", "helper", 1,/
+      refute module_js =~ ~s/"wait"/
+
+      assert js =~ ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "wait", 0);/
+    end
+
+    @tag :tmp_dir
+    test "is rendered from its BEAM file in a page script", %{
+      ir_plt: ir_plt,
+      mfas: mfas,
+      module: module
+    } do
+      opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir]
+
+      mfas
+      |> build_page_js(ir_plt, PLT.start(), @async_sets, opts)
+      |> assert_unprefixed_module_rendered(module)
+    end
+
+    @tag :tmp_dir
+    test "is rendered from its BEAM file in the runtime script", %{
+      ir_plt: ir_plt,
+      mfas: mfas,
+      module: module
+    } do
+      opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir, subsystems: []]
+
+      mfas
+      |> build_runtime_js(ir_plt, PLT.start(), @async_sets, [], opts)
+      |> assert_unprefixed_module_rendered(module)
+    end
+
+    @tag :tmp_dir
+    test "is built into the call graph from its BEAM file", %{
+      ir_plt: ir_plt,
+      module: module,
+      module_info_plt: module_info_plt
+    } do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+
+      call_graph =
+        CallGraph.start(
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
+        )
+
+      CallGraph.build_for_module(call_graph, ir_plt, page)
+      CallGraph.add_edge(call_graph, {page, :template, 0}, {module, :run, 1})
+
+      diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
+      build_reach!(call_graph, ir_plt, diff)
+
+      assert CallGraph.has_edge?(call_graph, {module, :run, 1}, {:queue, :peek, 1})
+
+      page_mfas =
+        call_graph
+        |> CallGraph.get_graph()
+        |> CallGraph.list_page_mfas(page, PLT.start(), module_info_plt)
+
+      assert {module, :run, 1} in page_mfas
+
+      js =
+        build_page_js(page_mfas, ir_plt, PLT.start(), @async_sets,
+          erlang_info_plt: call_graph.erlang_info_plt,
+          js_dir: @js_dir
+        )
+
+      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1,/
+      assert js =~ ~s/Interpreter.defineErlangFunction("queue", "peek", 1,/
     end
   end
 
