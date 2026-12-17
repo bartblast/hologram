@@ -33,6 +33,18 @@ describe("Erlang_Persistent_Term", () => {
       assert.deepStrictEqual(result, value);
     });
 
+    it("key exists with value 0", () => {
+      const encodedKey = Type.encodeMapKey(
+        Type.tuple([Type.atom("persistent_term"), Type.atom("my_key")]),
+      );
+      const value = Type.integer(0);
+      MemoryStorage.put(encodedKey, value);
+
+      const result = get(Type.atom("my_key"), Type.integer(234));
+
+      assert.deepStrictEqual(result, value);
+    });
+
     it("key doesn't exist", () => {
       const defaultValue = Type.integer(234);
 

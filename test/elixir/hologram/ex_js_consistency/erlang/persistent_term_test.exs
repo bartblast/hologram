@@ -18,8 +18,15 @@ defmodule Hologram.ExJsConsistency.Erlang.PersistentTermTest do
       assert :persistent_term.get(key, 234) == 123
     end
 
-    test "key doesn't exist" do
+    test "key exists with value 0" do
       key = {PersistentTermTest, :my_key_2}
+      :persistent_term.put(key, 0)
+
+      assert :persistent_term.get(key, 234) == 0
+    end
+
+    test "key doesn't exist" do
+      key = {PersistentTermTest, :my_key_3}
       assert :persistent_term.get(key, 234) == 234
     end
   end

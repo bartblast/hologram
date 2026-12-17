@@ -11,7 +11,9 @@ const Erlang_Persistent_Term = {
   // Start get/2
   "get/2": (key, defaultValue) => {
     const scopedKey = Type.tuple([Type.atom("persistent_term"), key]);
-    return MemoryStorage.get(Type.encodeMapKey(scopedKey)) || defaultValue;
+    const value = MemoryStorage.get(Type.encodeMapKey(scopedKey));
+
+    return value !== null ? value : defaultValue;
   },
   // End get/2
   // Deps: []
