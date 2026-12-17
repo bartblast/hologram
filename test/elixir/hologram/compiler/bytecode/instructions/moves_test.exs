@@ -13,8 +13,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
   @context_js ~s/Interpreter.buildContext({module: Type.alias("MovesTest")})/
 
   @fun_js "Type.anonymousFunction(2, [], #{@context_js})"
-  @pid_js ~s/Type.pid("nonode@nohost", [0, 11, 222], "server")/
-  @port_js ~s/Type.port("nonode@nohost", [0, 11], "server")/
+  @pid_js ~s/Type.pid("nonode@nohost", [11, 222, 0])/
+  @port_js ~s/Type.port("nonode@nohost", [11, 0])/
   @ref_js ~s/Type.reference("nonode@nohost", 0, [3, 2, 1])/
 
   defp beam_file(module, functions) do
