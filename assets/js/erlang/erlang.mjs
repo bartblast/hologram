@@ -4,12 +4,12 @@ import Bitstring from "../bitstring.mjs";
 import Erlang_Erts_Internal from "../erlang/erts_internal.mjs";
 import Erlang_Maps from "../erlang/maps.mjs";
 import Erlang_Os from "../erlang/os.mjs";
+import Erlang_Zlib from "../erlang/zlib.mjs";
 import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
-import Utils from "../utils.mjs";
 
 // IMPORTANT!
 // If the given ported Erlang function calls other Erlang functions, then list such dependencies in the "Deps" comment (see :erlang./=/2 for an example).
@@ -948,7 +948,7 @@ const Erlang = {
   // Deps: []
 
   // Start binary_to_term/1
-  "binary_to_term/1": async (binary) => {
+  "binary_to_term/1": (binary) => {
     const raiseBadarg = () => {
       Interpreter.raiseBifError("badarg", "erlang", "binary_to_term", [binary]);
     };
@@ -992,45 +992,10 @@ const Erlang = {
 
     const raiseInvalid = raiseBadarg;
 
-    // Decompresses zlib-compressed data using native DecompressionStream API.
-    // Returns a Promise that resolves to a Uint8Array; throws on failure.
-    const zlibInflate = async (compressedData) => {
-      const stream = new ReadableStream({
-        start(controller) {
-          controller.enqueue(compressedData);
-          controller.close();
-        },
-      });
-
-      const decompressedStream = stream.pipeThrough(
-        new DecompressionStream("deflate"),
-      );
-
-      const reader = decompressedStream.getReader();
-      const chunks = [];
-
-      while (true) {
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        const {done, value} = await reader.read();
-        if (done) break;
-        chunks.push(value);
-      }
-
-      // TODO: binary_to_term/2 with :used must report the exact number of
-      // bytes consumed by the zlib stream, which DecompressionStream does
-      // not expose. binary_to_term/1 does not care - it accepts trailing
-      // bytes and decodes only the first term. Options when we get there:
-      //   1. Parse the zlib header/trailer ourselves to find the stream end.
-      //   2. Switch to a sync zlib (e.g. pako) that returns bytes consumed.
-      //   3. Drop COMPRESSED support and reject tag 80.
-      return Utils.concatUint8Arrays(chunks);
-    };
-
-    // Sync recursive dispatcher. The COMPRESSED tag is intentionally NOT
+    // Recursive dispatcher. The COMPRESSED tag is intentionally NOT
     // handled here - OTP only allows it at the top level (immediately after
     // the version byte), so a nested tag 80 falls to the default case and
-    // raises. Keeping this function sync avoids a Promise allocation per
-    // recursive call, which matters for deeply nested / large terms.
+    // raises.
     //
     // TODO: NEW_FUN_EXT (tag 112, anonymous fun encoding) is not implemented
     // and currently falls to the default case, raising. OTP accepts it; we
@@ -1718,23 +1683,18 @@ const Erlang = {
       if (dataView.getUint8(0) !== VERSION_MAGIC) raiseInvalid();
 
       // COMPRESSED is only valid immediately after the version byte. OTP
-      // rejects nested COMPRESSED tags, so handling it here (rather than as
-      // a case in decodeTerm's switch) keeps the recursive decoder sync.
+      // rejects nested COMPRESSED tags, so it's handled here and not as a
+      // case in decodeTerm's switch.
       // Format: 80 | UncompressedSize (uint32 BE) | zlib-compressed payload.
       if (dataView.getUint8(1) === COMPRESSED) {
         if (bytes.length < 6) raiseInvalid();
 
         const uncompressedSize = dataView.getUint32(2, false);
-        const compressedData = bytes.slice(6);
 
-        let decompressed;
-        try {
-          decompressed = await zlibInflate(compressedData);
-        } catch {
-          raiseInvalid();
-        }
-
-        if (decompressed.length !== uncompressedSize) raiseInvalid();
+        const decompressed = Erlang_Zlib["_inflate/2"](
+          bytes.subarray(6),
+          uncompressedSize,
+        );
 
         const decompressedView = new DataView(
           decompressed.buffer,
@@ -1758,7 +1718,8 @@ const Erlang = {
     } catch (err) {
       // RangeError is the only generic signal for malformed input we accept
       // here: DataView.getXxx throws it when reading past the end of the
-      // buffer, which any decoder can hit on truncated input. Everything
+      // buffer, which any decoder can hit on truncated input, and the
+      // inflate port throws it for a bad compressed payload. Everything
       // else - TypeError, HologramInterpreterError, etc. - is treated as a
       // real bug and bubbles up. Decoder helpers that have other legitimate
       // failure modes (e.g. invalid UTF-8 in atom names) raise ArgumentError
@@ -1768,7 +1729,7 @@ const Erlang = {
     }
   },
   // End binary_to_term/1
-  // Deps: []
+  // Deps: [:zlib._inflate/2]
 
   // Start bit_size/1
   "bit_size/1": (term) => {

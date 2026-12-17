@@ -4068,6 +4068,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.binary_to_term(binary) == expected
     end
 
+    test "ignores bytes after the compressed data" do
+      # The term of the first test with 3 bytes added
+      binary =
+        <<131, 80, 0, 0, 1, 249, 120, 218, 203, 101, 96, 96, 252, 146, 145, 154, 147, 147, 63, 74,
+          140, 40, 2, 0, 21, 94, 209, 51, 99, 99, 99>>
+
+      expected = String.duplicate("hello", 100)
+
+      assert :erlang.binary_to_term(binary) == expected
+    end
+
     test "raises ArgumentError for compressed term with truncated uncompressed size" do
       # COMPRESSED tag but missing uncompressed size bytes
       binary = <<131, 80, 0, 0>>
@@ -4087,12 +4098,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     test "raises ArgumentError for compressed term with size mismatch" do
-      # COMPRESSED tag where decompressed size doesn't match declared size
-      binary = <<131, 80, 0, 0, 0, 10, 120, 156, 74, 180, 2, 0, 0, 121, 0, 121>>
+      # The term of the first test, with a size 1 byte lower and 1 byte higher than its 505 bytes
+      for size <- [504, 506] do
+        binary =
+          <<131, 80, size::32, 120, 218, 203, 101, 96, 96, 252, 146, 145, 154, 147, 147, 63, 74,
+            140, 40, 2, 0, 21, 94, 209, 51>>
 
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
     end
 
     test "raises ArgumentError for nested COMPRESSED tag" do

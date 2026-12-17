@@ -250,6 +250,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :binary_to_existing_atom, 2}, {:erlang, :binary_to_atom, 2}},
     {{:erlang, :binary_to_integer, 1}, {:erlang, :binary_to_integer, 2}},
     {{:erlang, :binary_to_integer, 2}, {:erts_internal, :binary_to_integer, 2}},
+    {{:erlang, :binary_to_term, 1}, {:zlib, :_inflate, 2}},
     {{:erlang, :convert_time_unit, 3}, {:erlang, :_is_valid_time_unit, 1}},
     {{:erlang, :date, 0}, {:erlang, :localtime, 0}},
     {{:erlang, :error, 1}, {:erlang, :error, 3}},
@@ -406,7 +407,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:unicode_util, :cp, 1}, {:unicode_util, :_cpl, 2}},
     {{:unicode_util, :cp, 1}, {:unicode_util, :_is_cp, 1}},
     {{:unicode_util, :gc, 1}, {:unicode_util, :cp, 1}},
-    {{:uri_string, :parse, 1}, {:unicode, :characters_to_binary, 1}}
+    {{:uri_string, :parse, 1}, {:unicode, :characters_to_binary, 1}},
+    {{:zlib, :_inflate, 2}, {:zlib, :_adler32, 1}}
   ]
 
   # Ported Erlang functions that call callbacks. Each has an async version in its JS file, between
