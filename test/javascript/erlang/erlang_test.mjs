@@ -15206,6 +15206,443 @@ describe("Erlang", () => {
     });
   });
 
+  describe("phash/2", () => {
+    const testedFun = Erlang["phash/2"];
+
+    // The range of 2^32 gives the whole hash.
+    const assertHash = (term, expected) =>
+      assert.deepStrictEqual(
+        testedFun(term, Type.integer(2 ** 32)),
+        Type.integer(expected),
+      );
+
+    it("atom", () => {
+      assertHash(Type.atom("abc"), 26500);
+    });
+
+    it("atom with a latin1 character", () => {
+      assertHash(Type.atom("é"), 234);
+    });
+
+    it("atom with a character beyond latin1", () => {
+      assertHash(Type.atom("日本"), 251805805);
+    });
+
+    it("atom long enough to wrap the hash", () => {
+      assertHash(
+        Type.atom("a much longer atom name that overflows the hash twice"),
+        8392614,
+      );
+    });
+
+    it("empty atom", () => {
+      assertHash(Type.atom(""), 1);
+    });
+
+    it("atom after another term", () => {
+      assertHash(Type.tuple([Type.atom("abc")]), 915833699);
+    });
+
+    it("zero", () => {
+      assertHash(Type.integer(0), 1);
+    });
+
+    it("positive integer", () => {
+      assertHash(Type.integer(123), 3732090138);
+    });
+
+    it("negative integer", () => {
+      assertHash(Type.integer(-123), 504357880);
+    });
+
+    it("small negative integer", () => {
+      assertHash(Type.integer(-5), 4105959050);
+    });
+
+    it("-2^27", () => {
+      assertHash(Type.integer(-(2 ** 27)), 2147489129);
+    });
+
+    it("2^27 - 1", () => {
+      assertHash(Type.integer(2 ** 27 - 1), 1192343453);
+    });
+
+    it("2^27", () => {
+      assertHash(Type.integer(2 ** 27), 2147483673);
+    });
+
+    it("-2^27 - 1", () => {
+      assertHash(Type.integer(-(2 ** 27) - 1), 3827674398);
+    });
+
+    it("2^32", () => {
+      assertHash(Type.integer(2 ** 32), 2788898428);
+    });
+
+    it("2^64 - 1", () => {
+      assertHash(Type.integer(2n ** 64n - 1n), 966800009);
+    });
+
+    it("2^64", () => {
+      assertHash(Type.integer(2n ** 64n), 2788898428);
+    });
+
+    it("negative big integer", () => {
+      assertHash(Type.integer(-(2n ** 130n)), 2425773781);
+    });
+
+    it("float", () => {
+      assertHash(Type.float(1.5), 1073217537);
+    });
+
+    it("0.0", () => {
+      assertHash(Type.float(0.0), 1);
+    });
+
+    it("-0.0, like 0.0", () => {
+      assertHash(Type.float(-0.0), 1);
+    });
+
+    it("empty binary", () => {
+      assertHash(Type.bitstring(""), 1);
+    });
+
+    it("binary under 12 bytes", () => {
+      assertHash(Type.bitstring("hello"), 476327964);
+    });
+
+    it("binary of 12 bytes", () => {
+      assertHash(Type.bitstring("hello world!"), 625310646);
+    });
+
+    it("binary over 12 bytes", () => {
+      assertHash(Type.bitstring("hello world!!"), 3968928950);
+    });
+
+    it("binary that isn't text", () => {
+      assertHash(Bitstring.fromBytes([1, 2, 255]), 3909090682);
+    });
+
+    it("bitstring with leftover bits", () => {
+      assertHash(Bitstring.fromBytes([1, 2, 0b00101000], 5), 3363651576);
+    });
+
+    it("bitstring under 1 byte", () => {
+      assertHash(Bitstring.fromBytes([0b00100000], 3), 1345689961);
+    });
+
+    it("empty list", () => {
+      assertHash(Type.list(), 2);
+    });
+
+    it("byte list", () => {
+      assertHash(Type.list([Type.integer(1), Type.integer(2)]), 1096597535);
+    });
+
+    it("list with bytes and other items", () => {
+      assertHash(
+        Type.list([
+          Type.integer(1),
+          Type.integer(2),
+          Type.atom("a"),
+          Type.integer(3),
+          Type.integer(256),
+        ]),
+        793437714,
+      );
+    });
+
+    it("list with a nested list of bytes and other items", () => {
+      assertHash(
+        Type.list([
+          Type.list([Type.integer(1), Type.atom("a")]),
+          Type.integer(2),
+          Type.atom("b"),
+        ]),
+        1582883309,
+      );
+    });
+
+    it("list with integers next to the byte range", () => {
+      assertHash(
+        Type.list([Type.integer(255), Type.integer(256), Type.integer(-1)]),
+        1958111569,
+      );
+    });
+
+    it("improper list with a byte", () => {
+      assertHash(
+        Type.improperList([Type.integer(1), Type.integer(2)]),
+        2402949552,
+      );
+    });
+
+    it("improper list with no bytes", () => {
+      assertHash(
+        Type.improperList([Type.atom("a"), Type.atom("b")]),
+        4159696708,
+      );
+    });
+
+    it("nested list", () => {
+      assertHash(
+        Type.list([
+          Type.list([Type.integer(1)]),
+          Type.list([Type.list([Type.atom("a")]), Type.integer(2)]),
+        ]),
+        650189165,
+      );
+    });
+
+    it("empty tuple", () => {
+      assertHash(Type.tuple(), 1);
+    });
+
+    it("tuple", () => {
+      assertHash(
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.bitstring("x")]),
+        3493925601,
+      );
+    });
+
+    it("empty map", () => {
+      assertHash(Type.map(), 1113425985);
+    });
+
+    it("map", () => {
+      assertHash(
+        Type.map([
+          [Type.atom("a"), Type.integer(1)],
+          [Type.atom("b"), Type.integer(2)],
+        ]),
+        2251123467,
+      );
+    });
+
+    it("map with over 32 keys", () => {
+      assertHash(
+        Type.map(
+          Array.from({length: 40}, (_item, i) => [
+            Type.integer(i + 1),
+            Type.integer((i + 1) * 2),
+          ]),
+        ),
+        1554451579,
+      );
+    });
+
+    it("nested map", () => {
+      assertHash(
+        Type.map([
+          [Type.atom("a"), Type.map([[Type.atom("b"), Type.integer(1)]])],
+          [Type.atom("c"), Type.integer(2)],
+        ]),
+        2386035241,
+      );
+    });
+
+    it("map inside a tuple", () => {
+      assertHash(
+        Type.tuple([
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.integer(2),
+        ]),
+        3507274550,
+      );
+    });
+
+    it("pid", () => {
+      assertHash(Type.pid("a@host", [11, 5, 1]), 2392405116);
+    });
+
+    it("port", () => {
+      assertHash(Type.port("a@host", [5, 1]), 3777324194);
+    });
+
+    it("port with a number over 2^32", () => {
+      assertHash(Type.port("a@host", [5_000_000_007n, 1]), 3443565512);
+    });
+
+    it("reference", () => {
+      assertHash(Type.reference("a@host", 1, [11, 22, 33]), 1438165552);
+    });
+
+    it("capture of an Elixir function", () => {
+      assertHash(
+        Type.functionCapture("Enum", "map", 2, [], contextFixture()),
+        3304570586,
+      );
+    });
+
+    it("capture of an Erlang function", () => {
+      assertHash(
+        Type.functionCapture(":lists", "map", 2, [], contextFixture()),
+        904024396,
+      );
+    });
+
+    it("deeply nested list", () => {
+      let term = Type.list();
+
+      for (let i = 0; i < 200_000; ++i) {
+        term = Type.list([term]);
+      }
+
+      assertHash(term, 3299406914);
+    });
+
+    it("native record with no fields", () => {
+      assertHash(
+        nativeRecordFixture([], {name: "empty", fieldNames: []}),
+        3313950340,
+      );
+    });
+
+    it("exported native record", () => {
+      assertHash(
+        nativeRecordFixture([Type.integer(1)], {
+          isExported: true,
+          fieldNames: ["x"],
+        }),
+        2646475405,
+      );
+    });
+
+    it("non-exported native record", () => {
+      assertHash(
+        nativeRecordFixture([Type.integer(1)], {
+          isExported: false,
+          fieldNames: ["x"],
+        }),
+        3212439024,
+      );
+    });
+
+    it("small range", () => {
+      assert.deepStrictEqual(
+        testedFun(atomAbc, Type.integer(1000)),
+        Type.integer(500),
+      );
+    });
+
+    it("range of 1", () => {
+      assert.deepStrictEqual(
+        testedFun(atomAbc, Type.integer(1)),
+        Type.integer(1),
+      );
+    });
+
+    it("raises ArgumentError if the range is 0", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc, Type.integer(0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the range is negative", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc, Type.integer(-1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the range is not an integer", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc, Type.float(1.0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the range is over 2^32", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc, Type.integer(2 ** 32 + 1)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        testedFun(atomAbc, integer0);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("phash", Type.list([atomAbc, integer0])),
+      ]);
+    });
+
+    // These have no Elixir consistency twins.
+    describe("client-only behaviour", () => {
+      it("binary held as bytes", () => {
+        assertHash(Bitstring.fromBytes([104, 101, 108, 108, 111]), 476327964);
+      });
+
+      it("ignores the unused low bits of the last byte", () => {
+        assertHash(Bitstring.fromBytes([0b00111111], 3), 1345689961);
+      });
+
+      // The BEAM's values for funs of a module compiled on OTP 29, whose index and uniq depend on
+      // the module's code.
+      it("compiled fun with env", () => {
+        const env = [integer1, Type.list([integer2, Type.bitstring("x")])];
+
+        assertHash(
+          Type.compiledFunction(
+            Type.alias("HashFuns"),
+            "-a/2-fun-0-",
+            1,
+            0,
+            44881708,
+            env,
+            () => null,
+          ),
+          71021321,
+        );
+      });
+
+      it("compiled fun with no env", () => {
+        assertHash(
+          Type.compiledFunction(
+            Type.alias("HashFuns"),
+            "-b/0-fun-0-",
+            0,
+            1,
+            44881708,
+            [],
+            () => null,
+          ),
+          3609969593,
+        );
+      });
+
+      // TODO: remove with the old compiler in #2300.
+      it("old compiler's fun hashes the same each time", () => {
+        const fun = Type.anonymousFunction(0, [], contextFixture());
+        const range = Type.integer(2 ** 32);
+
+        assert.deepStrictEqual(testedFun(fun, range), testedFun(fun, range));
+      });
+
+      // The BEAM orders the names and the values by its atom table, so the hash differs from one VM
+      // to another.
+      // This is its value for a VM that first saw the names in declaration order.
+      it("native record takes its fields in declaration order", () => {
+        const record = nativeRecordFixture([integer1, integer2, integer3], {
+          fieldNames: ["zeta", "alpha", "mid"],
+        });
+
+        assertHash(record, 1241611200);
+      });
+    });
+  });
+
   describe("phash2/1", () => {
     const testedFun = Erlang["phash2/1"];
 
@@ -15599,7 +16036,7 @@ describe("Erlang", () => {
 
     // These have no Elixir consistency twins.
     describe("client-only behaviour", () => {
-      it("binary held as text and as bytes", () => {
+      it("binary held as bytes", () => {
         assertHash(Bitstring.fromBytes([104, 101, 108, 108, 111]), 1658093459);
       });
 

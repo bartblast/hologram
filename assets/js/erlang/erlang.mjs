@@ -88,6 +88,247 @@ const Erlang = {
   // End _is_valid_time_unit/1
   // Deps: []
 
+  // Mirrors make_hash of ERTS (erl_term_hashing.c), as an unsigned 32-bit JS number.
+  //
+  // The walk keeps its own stack instead of recursing, so a deeply nested term can't overflow the JS
+  // stack. An entry is either a term to mix into the running hash or a function that does a later
+  // step of the walk (a term is never a JS function).
+  // Start _make_hash/1
+  "_make_hash/1": (term) => {
+    // FUNNY_NUMBER1 to FUNNY_NUMBER15 of ERTS, at the index of their number
+    const PRIMES = [
+      0, 268440163, 268439161, 268435459, 268436141, 268438633, 268437017,
+      268438039, 268437511, 268439627, 268440479, 268440577, 268440581,
+      268440593, 268440611, 268440629,
+    ];
+
+    const stack = [term];
+    let hash = 0;
+
+    const mix = (primeIndex, value) => {
+      hash = (Math.imul(hash, PRIMES[primeIndex]) + value) | 0;
+    };
+
+    const mixAtom = (atom) => mix(1, Erlang["_atom_hash/1"](atom));
+
+    // Mixes the 4 bytes of a 32-bit word, the lowest first.
+    const mixWord = (primeIndex, word) => {
+      mix(primeIndex, word & 0xff);
+      mix(primeIndex, (word >>> 8) & 0xff);
+      mix(primeIndex, (word >>> 16) & 0xff);
+      mix(primeIndex, word >>> 24);
+    };
+
+    const mixBitstring = (bitstring) => {
+      const bytes = Bitstring.toBytes(bitstring);
+      const leftoverBitCount = Bitstring.leftoverBitCount(bitstring);
+      const byteCount = bytes.length - (leftoverBitCount > 0 ? 1 : 0);
+
+      for (let i = 0; i < byteCount; ++i) {
+        mix(1, bytes[i]);
+      }
+
+      if (leftoverBitCount > 0) {
+        mix(1, bytes[byteCount] >>> (8 - leftoverBitCount));
+        mix(12, leftoverBitCount);
+      }
+
+      mix(4, byteCount);
+    };
+
+    const mixFloat = (float) => {
+      const value = Type.floatToNumber(float);
+      const view = new DataView(new ArrayBuffer(8));
+
+      // -0.0 hashes as 0.0
+      view.setFloat64(0, value === 0 ? 0 : value);
+
+      mix(6, view.getUint32(0) ^ view.getUint32(4));
+    };
+
+    const mixInteger = (integer) => {
+      // 32-bit words of the absolute value, the lowest first. Cut from the hex text, since shifting
+      // a huge BigInt once per word takes quadratic time.
+      const hex = (integer < 0 ? -integer : integer).toString(16);
+
+      for (let end = hex.length; end > 0; end -= 8) {
+        mixWord(2, parseInt(hex.slice(Math.max(end - 8, 0), end), 16));
+      }
+
+      mix(integer < 0 ? 4 : 3, 0);
+    };
+
+    const mixPort = (port) => {
+      // A port number takes up to 64 bits, so it can be a BigInt.
+      const number = BigInt(port.segments[0]);
+      const lowWord = Number(number & 0xffffffffn);
+      const highWord = Number(number >> 32n);
+
+      if (highWord !== 0) {
+        mixWord(11, highWord);
+      }
+
+      mixWord(9, lowWord);
+      mix(10, 0);
+    };
+
+    const pushReversed = (terms) => {
+      for (let i = terms.length - 1; i >= 0; --i) {
+        stack.push(terms[i]);
+      }
+    };
+
+    const walkFun = (fun) => {
+      if (fun.capturedModule !== null) {
+        // Erlang modules are prefixed with ":" (e.g. ":erlang"), Elixir modules are not
+        const module = fun.capturedModule.startsWith(":")
+          ? Type.atom(fun.capturedModule.slice(1))
+          : Type.alias(fun.capturedModule);
+
+        mix(11, fun.arity);
+        mixAtom(module);
+        mixAtom(Type.atom(fun.capturedFunction));
+
+        return;
+      }
+
+      // TODO: remove the fallbacks with the old compiler in #2300. Its funs have no index, old uniq
+      // or ordered env, so they hash by their module and uniq.
+      const env = fun.env ?? [];
+      const index = fun.index ?? fun.uniq;
+      const oldUniq = fun.oldUniq ?? fun.uniq;
+
+      mix(10, env.length);
+      mixAtom(fun.context.module);
+      mix(2, index);
+      mix(2, oldUniq);
+      pushReversed(env);
+    };
+
+    const walkList = (list) => {
+      let cell = list;
+
+      while (Type.isList(cell) && !Type.isEmptyList(cell)) {
+        const item = Type.listHead(cell);
+        const tail = Type.listTail(cell);
+
+        if (!Type.isInteger(item) || item < 0 || item > 255) {
+          stack.push(() => walkList(tail), item);
+          return;
+        }
+
+        // A byte takes one step, unlike an integer anywhere else.
+        mix(2, item);
+        cell = tail;
+      }
+
+      // The last step comes once per list, after the tail that ends it.
+      stack.push(() => mix(8, 0), cell);
+    };
+
+    // The BEAM takes the field names and the values in the order its atom table has the names, which
+    // differs from one VM to another. The client can't know that order, so it takes them in
+    // declaration order.
+    const walkNativeRecord = (record) => {
+      const values = Type.nativeRecordValues(record);
+
+      const definition = [
+        Type.nativeRecordModule(record),
+        Type.nativeRecordName(record),
+        Type.boolean(Type.nativeRecordIsExported(record)),
+        ...Type.nativeRecordFieldNames(record),
+      ];
+
+      const definitionHash = Erlang["_make_hash2/1"](Type.tuple(definition));
+      const fieldOrder = values.map((_value, index) => Type.integer(index));
+
+      stack.push(() => mix(15, values.length + 1));
+      pushReversed(values);
+
+      stack.push(
+        Type.tuple([
+          Type.tuple(fieldOrder),
+          Type.integer(definitionHash),
+          ...definition,
+        ]),
+      );
+    };
+
+    const walkTuple = (tuple) => {
+      stack.push(() => mix(9, Type.tupleSize(tuple)));
+      pushReversed(Type.tupleToArray(tuple));
+    };
+
+    while (stack.length > 0) {
+      const entry = stack.pop();
+
+      if (typeof entry === "function") {
+        entry();
+        continue;
+      }
+
+      switch (Type.typeOf(entry)) {
+        case "anonymous_function":
+          walkFun(entry);
+          break;
+
+        case "atom":
+          mixAtom(entry);
+          break;
+
+        case "bitstring":
+          mixBitstring(entry);
+          break;
+
+        case "float":
+          mixFloat(entry);
+          break;
+
+        case "integer":
+          mixInteger(entry);
+          break;
+
+        case "list":
+          if (Type.isEmptyList(entry)) {
+            mix(3, 1);
+          } else {
+            walkList(entry);
+          }
+          break;
+
+        case "map":
+          mix(13, PRIMES[14] + Erlang["_make_hash2/1"](entry));
+          break;
+
+        case "native_record":
+          walkNativeRecord(entry);
+          break;
+
+        case "pid":
+          mixWord(5, entry.segments[0]);
+          mix(6, 0);
+          break;
+
+        case "port":
+          mixPort(entry);
+          break;
+
+        case "reference":
+          mixWord(9, entry.idWords[0]);
+          mix(10, 0);
+          break;
+
+        case "tuple":
+          walkTuple(entry);
+          break;
+      }
+    }
+
+    return hash >>> 0;
+  },
+  // End _make_hash/1
+  // Deps: [:erlang._atom_hash/1, :erlang._make_hash2/1]
+
   // Mirrors make_hash2 of ERTS (erl_term_hashing.c), as an unsigned 32-bit JS number.
   //
   // The walk keeps its own stack instead of recursing, so a deeply nested term can't overflow the JS
@@ -241,7 +482,7 @@ const Erlang = {
       }
 
       // TODO: remove the fallbacks with the old compiler in #2300. Its funs have no index, old uniq
-      // or ordered env, so they hash by their uniq alone.
+      // or ordered env, so they hash by their module and uniq.
       const env = fun.env ?? [];
       const index = fun.index ?? fun.uniq;
       const oldUniq = fun.oldUniq ?? fun.uniq;
@@ -4107,6 +4348,18 @@ const Erlang = {
   },
   // End or/2
   // Deps: []
+
+  // Start phash/2
+  "phash/2": (term, range) => {
+    // The range goes up to 2^32
+    if (!Type.isInteger(range) || range < 1 || range > 0x100000000) {
+      Interpreter.raiseBifError("badarg", "erlang", "phash", [term, range]);
+    }
+
+    return Type.integer(1 + (Erlang["_make_hash/1"](term) % range));
+  },
+  // End phash/2
+  // Deps: [:erlang._make_hash/1]
 
   // Start phash2/1
   "phash2/1": (term) => {

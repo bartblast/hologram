@@ -8620,6 +8620,283 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "phash/2" do
+    test "atom" do
+      assert phash(:abc) == 26_500
+    end
+
+    test "atom with a latin1 character" do
+      assert phash(:é) == 234
+    end
+
+    test "atom with a character beyond latin1" do
+      assert phash(:日本) == 251_805_805
+    end
+
+    test "atom long enough to wrap the hash" do
+      assert phash(:"a much longer atom name that overflows the hash twice") == 8_392_614
+    end
+
+    test "empty atom" do
+      assert phash(:"") == 1
+    end
+
+    test "atom after another term" do
+      assert phash({:abc}) == 915_833_699
+    end
+
+    test "zero" do
+      assert phash(0) == 1
+    end
+
+    test "positive integer" do
+      assert phash(123) == 3_732_090_138
+    end
+
+    test "negative integer" do
+      assert phash(-123) == 504_357_880
+    end
+
+    test "small negative integer" do
+      assert phash(-5) == 4_105_959_050
+    end
+
+    test "-2^27" do
+      term = -Integer.pow(2, 27)
+      assert phash(term) == 2_147_489_129
+    end
+
+    test "2^27 - 1" do
+      term = Integer.pow(2, 27) - 1
+      assert phash(term) == 1_192_343_453
+    end
+
+    test "2^27" do
+      term = Integer.pow(2, 27)
+      assert phash(term) == 2_147_483_673
+    end
+
+    test "-2^27 - 1" do
+      term = -Integer.pow(2, 27) - 1
+      assert phash(term) == 3_827_674_398
+    end
+
+    test "2^32" do
+      term = Integer.pow(2, 32)
+      assert phash(term) == 2_788_898_428
+    end
+
+    test "2^64 - 1" do
+      term = Integer.pow(2, 64) - 1
+      assert phash(term) == 966_800_009
+    end
+
+    test "2^64" do
+      term = Integer.pow(2, 64)
+      assert phash(term) == 2_788_898_428
+    end
+
+    test "negative big integer" do
+      term = -Integer.pow(2, 130)
+      assert phash(term) == 2_425_773_781
+    end
+
+    test "float" do
+      assert phash(1.5) == 1_073_217_537
+    end
+
+    test "0.0" do
+      assert phash(0.0) == 1
+    end
+
+    test "-0.0, like 0.0" do
+      assert phash(-0.0) == 1
+    end
+
+    test "empty binary" do
+      assert phash("") == 1
+    end
+
+    test "binary under 12 bytes" do
+      assert phash("hello") == 476_327_964
+    end
+
+    test "binary of 12 bytes" do
+      assert phash("hello world!") == 625_310_646
+    end
+
+    test "binary over 12 bytes" do
+      assert phash("hello world!!") == 3_968_928_950
+    end
+
+    test "binary that isn't text" do
+      assert phash(<<1, 2, 255>>) == 3_909_090_682
+    end
+
+    test "bitstring with leftover bits" do
+      assert phash(<<1, 2, 5::5>>) == 3_363_651_576
+    end
+
+    test "bitstring under 1 byte" do
+      assert phash(<<1::3>>) == 1_345_689_961
+    end
+
+    test "empty list" do
+      assert phash([]) == 2
+    end
+
+    test "byte list" do
+      assert phash([1, 2]) == 1_096_597_535
+    end
+
+    test "list with bytes and other items" do
+      assert phash([1, 2, :a, 3, 256]) == 793_437_714
+    end
+
+    test "list with a nested list of bytes and other items" do
+      assert phash([[1, :a], 2, :b]) == 1_582_883_309
+    end
+
+    test "list with integers next to the byte range" do
+      assert phash([255, 256, -1]) == 1_958_111_569
+    end
+
+    test "improper list with a byte" do
+      assert phash([1 | 2]) == 2_402_949_552
+    end
+
+    test "improper list with no bytes" do
+      assert phash([:a | :b]) == 4_159_696_708
+    end
+
+    test "nested list" do
+      assert phash([[1], [[:a], 2]]) == 650_189_165
+    end
+
+    test "empty tuple" do
+      assert phash({}) == 1
+    end
+
+    test "tuple" do
+      assert phash({1, :a, "x"}) == 3_493_925_601
+    end
+
+    test "empty map" do
+      assert phash(%{}) == 1_113_425_985
+    end
+
+    test "map" do
+      assert phash(%{a: 1, b: 2}) == 2_251_123_467
+    end
+
+    test "map with over 32 keys" do
+      term = Map.new(1..40, &{&1, &1 * 2})
+      assert phash(term) == 1_554_451_579
+    end
+
+    test "nested map" do
+      assert phash(%{a: %{b: 1}, c: 2}) == 2_386_035_241
+    end
+
+    test "map inside a tuple" do
+      assert phash({%{a: 1}, 2}) == 3_507_274_550
+    end
+
+    test "pid" do
+      term = build_pid(:a@host, 11, 5, 1)
+      assert phash(term) == 2_392_405_116
+    end
+
+    test "port" do
+      term = build_port(:a@host, 5, 1)
+      assert phash(term) == 3_777_324_194
+    end
+
+    test "port with a number over 2^32" do
+      term = build_port(:a@host, 5_000_000_007, 1)
+      assert phash(term) == 3_443_565_512
+    end
+
+    test "reference" do
+      term = build_ref(:a@host, 1, [11, 22, 33])
+      assert phash(term) == 1_438_165_552
+    end
+
+    test "capture of an Elixir function" do
+      assert phash(&Enum.map/2) == 3_304_570_586
+    end
+
+    test "capture of an Erlang function" do
+      assert phash(&:lists.map/2) == 904_024_396
+    end
+
+    test "deeply nested list" do
+      term = Enum.reduce(1..200_000, [], fn _i, acc -> [acc] end)
+      assert phash(term) == 3_299_406_914
+    end
+
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "native record with no fields" do
+        record = Hologram.NativeRecord.from_parts(:nr, :empty, true, [])
+        assert phash(record) == 3_313_950_340
+      end
+
+      test "exported native record" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, true, x: 1)
+        assert phash(record) == 2_646_475_405
+      end
+
+      test "non-exported native record" do
+        record = Hologram.NativeRecord.from_parts(:nr, :point, false, x: 1)
+        assert phash(record) == 3_212_439_024
+      end
+    end
+
+    test "small range" do
+      assert phash(:abc, 1000) == 500
+    end
+
+    test "range of 1" do
+      assert phash(:abc, 1) == 1
+    end
+
+    test "raises ArgumentError if the range is 0" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :phash, [:abc, 0]}
+    end
+
+    test "raises ArgumentError if the range is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :phash, [:abc, -1]}
+    end
+
+    test "raises ArgumentError if the range is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an integer"),
+                   {:erlang, :phash, [:abc, 1.0]}
+    end
+
+    test "raises ArgumentError if the range is over 2^32" do
+      assert_error ArgumentError, "argument error", {:erlang, :phash, [:abc, 4_294_967_297]}
+    end
+
+    test "error frame carries args and error_info" do
+      range = wrap_term(0)
+
+      top_frame =
+        try do
+          phash(:abc, range)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :phash, [:abc, 0], @erts_info}
+    end
+  end
+
   describe "phash2/1" do
     test "keeps the low 27 bits of the hash" do
       assert :erlang.phash2([]) == 113_427_502
@@ -10208,5 +10485,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       <<131, 90, length(id_words)::16, 119, byte_size(node_name), node_name::binary, creation::32,
         words::binary>>
     )
+  end
+
+  # Elixir warns about a direct call, since phash/2 is deprecated. The default range of 2^32 gives the
+  # whole hash.
+  defp phash(term, range \\ 4_294_967_296) do
+    # credo:disable-for-next-line Credo.Check.Refactor.Apply
+    apply(:erlang, :phash, [term, range])
   end
 end
