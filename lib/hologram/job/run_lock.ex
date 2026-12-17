@@ -231,17 +231,12 @@ defmodule Hologram.Job.RunLock do
     {:noreply, state}
   end
 
-  # SimpleConnection keeps the idle ping off after a connect (it drops what handle_connect/1
-  # returns), so without the message below a session nobody calls would never be pinged.
-  #
   # The settings are bounded by a kill (see Hologram.DB.Config.first_statement_timeout_ms/0), since
   # nobody waiting on the session gives up (see await_connected/1): a link that went silent as the
   # session opened would leave the worker waiting. Killed, the connection takes the worker with it,
   # and a new one replaces both. The waits while the database refuses connections stay unbounded.
   @impl SimpleConnection
   def handle_connect(state) do
-    send(self(), :arm_ping)
-
     {:ok, timer} = :timer.kill_after(state.setup_timeout_ms)
 
     {:query, @session_settings, %{state | from: nil, timer: timer}}
@@ -254,7 +249,7 @@ defmodule Hologram.Job.RunLock do
     Config.end_lost_session!()
   end
 
-  # :arm_ping, and anything else - the connection traps exits.
+  # Anything else is dropped - the connection traps exits.
   @impl SimpleConnection
   def handle_info(_message, state), do: {:noreply, state}
 

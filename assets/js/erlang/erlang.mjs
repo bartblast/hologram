@@ -2867,7 +2867,6 @@ const Erlang = {
     }
 
     const SHORT_EXPONENTIAL_THRESHOLD = 9_007_199_254_740_992.0; // 2^53 - Erlang always uses exponential notation at this boundary
-    const JS_PRECISION_LIMIT = 100; // Max precision for toFixed()
     const ERLANG_BUFFER_LIMIT = 256;
     const ERLANG_DEFAULT_SCIENTIFIC = 20;
     const FIXED_PRECISION_FOR_NEGATIVE = 6;
@@ -2976,17 +2975,75 @@ const Erlang = {
           expResult.length < decimalResult.length ? expResult : decimalResult;
       }
     } else if (decimals !== null) {
-      // JavaScript's toFixed() has a limit of 100, but Erlang allows up to 253.
-      // For values > 100, we use toFixed(100) and manually pad with zeros.
-      if (decimals > JS_PRECISION_LIMIT) {
-        result = floatValue.toFixed(JS_PRECISION_LIMIT);
-        const additionalZeros = decimals - JS_PRECISION_LIMIT;
-        result = result + "0".repeat(additionalZeros);
+      // JavaScript's toFixed() can't be used here: it rounds the exact value, switches to
+      // exponential notation from 1e21 and has a limit of 100 decimals. The BEAM has two paths:
+      // its own conversion, which rounds the fraction scaled in float arithmetic, for values
+      // up to 2^53 with at most 18 decimals, and C printf for everything else.
+      const absVal = Math.abs(floatValue);
+      const isPrintfPath = absVal > 2 ** 53 || decimals > 18;
+      const scale = 10n ** BigInt(decimals);
+
+      // All digits of the result, the last `decimals` of them after the decimal point
+      let digits;
+
+      if (isPrintfPath) {
+        // printf rounds the exact value, ties to even, so the value is taken apart into
+        // an integer significand and a power of 2
+        const view = new DataView(new ArrayBuffer(8));
+        view.setFloat64(0, absVal);
+        const bits = view.getBigUint64(0);
+
+        const exponentBits = Number(bits >> 52n);
+        const fractionBits = bits & 0xfffffffffffffn;
+
+        // Subnormals have no implicit leading bit
+        const significand =
+          exponentBits === 0 ? fractionBits : fractionBits | (1n << 52n);
+
+        const binaryExponent = Math.max(exponentBits, 1) - 1075;
+        const scaled = significand * scale;
+
+        if (binaryExponent >= 0) {
+          digits = scaled << BigInt(binaryExponent);
+        } else {
+          const shift = BigInt(-binaryExponent);
+          const half = 1n << (shift - 1n);
+
+          digits = scaled >> shift;
+          const remainder = scaled - (digits << shift);
+
+          if (remainder > half || (remainder === half && digits % 2n === 1n)) {
+            digits += 1n;
+          }
+        }
       } else {
-        result = floatValue.toFixed(decimals);
+        const whole = Math.floor(absVal);
+
+        // The BEAM rounds half away from zero, same as Math.round() for non-negative values
+        const fraction = Math.round((absVal - whole) * Number(scale));
+
+        // A fraction rounded up to the scale carries into the whole part
+        digits = BigInt(whole) * scale + BigInt(fraction);
       }
 
-      if (isCompact && decimals > 0) {
+      result = digits.toString().padStart(decimals + 1, "0");
+
+      if (decimals > 0) {
+        result = `${result.slice(0, -decimals)}.${result.slice(-decimals)}`;
+      }
+
+      if (floatValue < 0 || isNegativeZero) {
+        result = "-" + result;
+      }
+
+      // The BEAM checks the buffer limit before it compacts the result
+      if (result.length >= ERLANG_BUFFER_LIMIT) {
+        raiseBadarg();
+      }
+
+      // With 0 decimals the BEAM's own conversion skips compacting, but the printf path
+      // strips the trailing zeros of the whole part (e.g. 1.0e22 gives "1")
+      if (isCompact && (decimals > 0 || isPrintfPath)) {
         result = result.replace(/0+$/, "").replace(/\.$/, ".0");
       }
     } else {
@@ -3055,7 +3112,7 @@ const Erlang = {
     }
 
     // Preserve negative zero sign if needed
-    // JavaScript's toString/toFixed/toExponential lose the sign of -0, so we restore it
+    // JavaScript's toString/toExponential lose the sign of -0, so we restore it
     if (isNegativeZero && !result.startsWith("-")) {
       result = "-" + result;
     }
@@ -3538,6 +3595,13 @@ const Erlang = {
 
   // Start is_function/2
   "is_function/2": (term, arity) => {
+    if (!Type.isInteger(arity) || Type.integerToBigInt(arity) < 0n) {
+      Interpreter.raiseBifError("badarg", "erlang", "is_function", [
+        term,
+        arity,
+      ]);
+    }
+
     return Type.boolean(
       Type.isAnonymousFunction(term) &&
         term.arity === Type.integerToNumber(arity),

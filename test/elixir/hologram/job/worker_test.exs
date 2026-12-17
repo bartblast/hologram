@@ -606,6 +606,12 @@ defmodule Hologram.Job.WorkerTest do
       wake(worker)
 
       assert_receive {:ran, Module1, "a"}, @timeout_ms
+
+      # The look after the run's :held answer, which has passed "a" over. A wake before it would find
+      # the run still going, and leave "a" out.
+      skip_ids = MapSet.new(["a"])
+
+      assert_receive {:asked, Module1, ^skip_ids}, @timeout_ms
       refute_receive {:ran, Module1, "a"}, 100
       assert Process.alive?(worker)
 
@@ -631,6 +637,9 @@ defmodule Hologram.Job.WorkerTest do
       for job_type <- Runner.job_types() do
         assert_receive {:asked, ^job_type}, @timeout_ms
       end
+
+      # The start look done before the hold is set, so it can't use up the hold meant for the wake's.
+      :sys.get_state(worker)
 
       # The look finds the hold, and gives up before the other types.
       Agent.update(held, fn _held -> true end)
@@ -1499,7 +1508,7 @@ defmodule Hologram.Job.WorkerTest do
         )
 
       assert_receive {:running, Module1, "a", run_pid}, @timeout_ms
-      monitor_ref = Process.monitor(run_pid)
+      monitor_ref = monitor_delivered(run_pid)
 
       announce_cancel(worker, Module1, "a")
 
@@ -1523,7 +1532,7 @@ defmodule Hologram.Job.WorkerTest do
       worker = start_cancel_worker!(queues, start_cancelled([{Module1, "a"}]), run: run)
 
       assert_receive {:running, Module1, "a", run_pid}, @timeout_ms
-      monitor_ref = Process.monitor(run_pid)
+      monitor_ref = monitor_delivered(run_pid)
 
       announce_cancel(worker, Module1, "a")
 
@@ -1569,7 +1578,7 @@ defmodule Hologram.Job.WorkerTest do
       assert_receive {:running, Module1, "a", run_pid}, @timeout_ms
       assert_receive {:running, Module1, "b", same_type_pid}, @timeout_ms
       assert_receive {:running, Module2, "a", other_type_pid}, @timeout_ms
-      monitor_ref = Process.monitor(run_pid)
+      monitor_ref = monitor_delivered(run_pid)
 
       announce_cancel(worker, Module1, "a")
 
@@ -1676,8 +1685,8 @@ defmodule Hologram.Job.WorkerTest do
       assert_receive {:running, Module1, "a", first_pid}, @timeout_ms
       assert_receive {:running, Module1, "b", other_pid}, @timeout_ms
       assert_receive {:running, Module2, "c", second_pid}, @timeout_ms
-      first_ref = Process.monitor(first_pid)
-      second_ref = Process.monitor(second_pid)
+      first_ref = monitor_delivered(first_pid)
+      second_ref = monitor_delivered(second_pid)
 
       send(worker, :poll)
 
