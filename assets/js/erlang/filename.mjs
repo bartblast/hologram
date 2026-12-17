@@ -252,7 +252,7 @@ const Erlang_Filename = {
 
       // The basename is the whole filename, which may already hold its text
       if (component.length === bytes.length) {
-        return flattened;
+        return Bitstring.replaceLoneSurrogates(flattened);
       }
 
       const basenameBinary = Bitstring.fromBytes(component);
@@ -953,7 +953,7 @@ const Erlang_Filename = {
       parts.length === 1 &&
       parts[0].length === bytes.length
     ) {
-      return Type.list([flattened]);
+      return Type.list([Bitstring.replaceLoneSurrogates(flattened)]);
     }
 
     // Map byte arrays to appropriate output format

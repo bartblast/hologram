@@ -193,6 +193,12 @@ describe("Erlang_Filename", () => {
     });
 
     describe("client-only behaviour", () => {
+      it("replaces a lone surrogate in the filename's text with U+FFFD when it has no separator", () => {
+        const result = basename(Type.bitstring("a\ud800"));
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+
       it("returns the filename itself when it has no separator", () => {
         const filename = Type.bitstring("file.txt");
         let result;
@@ -2776,6 +2782,12 @@ describe("Erlang_Filename", () => {
     });
 
     describe("client-only behaviour", () => {
+      it("replaces a lone surrogate in the filename's text with U+FFFD when it has no separator", () => {
+        const result = split(Type.bitstring("a\ud800"));
+
+        assert.equal(Bitstring.toText(Type.listToArray(result)[0]), "a\ufffd");
+      });
+
       it("returns the filename itself when it has no separator", () => {
         const filename = Type.bitstring("file.txt");
         let result;

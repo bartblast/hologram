@@ -1261,6 +1261,17 @@ export default class Bitstring {
     }
   }
 
+  // Makes the text the bitstring holds match its bytes, where a lone surrogate is U+FFFD, and returns
+  // the bitstring. For functions that return their argument where a part built from its bytes would
+  // do. Never decodes when the text has no lone surrogate or isn't decoded yet.
+  static replaceLoneSurrogates(bitstring) {
+    if ($.cachedText(bitstring)?.isWellFormed() === false) {
+      $.wellFormedText(bitstring);
+    }
+
+    return bitstring;
+  }
+
   // TODO: support utf8, utf16 and utf32 type modifiers
   static resolveSegmentSize(segment) {
     if (segment.size !== null) {

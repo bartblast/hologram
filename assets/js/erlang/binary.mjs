@@ -1201,7 +1201,7 @@ const Erlang_Binary = {
     }
 
     if (!foundAny) {
-      return subject;
+      return Bitstring.replaceLoneSurrogates(subject);
     }
 
     if (cursor < scopedBytes.length) {
@@ -1499,7 +1499,9 @@ const Erlang_Binary = {
     // The part after the last match, empty when that match ends the subject. When nothing matched or
     // there was no range to search it's the subject itself, so its text isn't decoded again.
     const remaining =
-      cursor === 0 ? subject : bytesToBitstring(subjectBytes.slice(cursor));
+      cursor === 0
+        ? Bitstring.replaceLoneSurrogates(subject)
+        : bytesToBitstring(subjectBytes.slice(cursor));
 
     results.push(remaining);
 

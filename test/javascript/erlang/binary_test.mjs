@@ -2724,6 +2724,21 @@ describe("Erlang_Binary", () => {
         assert.strictEqual(result, subject);
       });
 
+      it("replaces a lone surrogate in the subject's text with U+FFFD when nothing matches", () => {
+        const fun = syncFunFixture(["_matched"], (_context) => replacement);
+
+        for (const value of [replacement, fun]) {
+          const result = replace(
+            Type.bitstring("a\ud800"),
+            noMatchPattern,
+            value,
+            Type.list(),
+          );
+
+          assert.equal(Bitstring.toText(result), "a\ufffd");
+        }
+      });
+
       it("doesn't make the replacement's bytes when nothing matches", () => {
         const textReplacement = Bitstring.fromText("[]");
         replace(subject, noMatchPattern, textReplacement, Type.list());
@@ -4046,6 +4061,14 @@ describe("Erlang_Binary", () => {
           Bitstring.fromText("abc"),
           Type.list([Type.atom("global")]),
         );
+      });
+
+      it("replaces a lone surrogate in the subject's text with U+FFFD when there is no match", () => {
+        const parts = split(Type.bitstring("a\ud800"), pattern, Type.list());
+
+        assert.deepEqual(Type.listToArray(parts).map(Bitstring.toText), [
+          "a\ufffd",
+        ]);
       });
 
       it("returns the subject itself when it's empty", () => {
