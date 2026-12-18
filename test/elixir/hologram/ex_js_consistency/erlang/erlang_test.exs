@@ -4079,20 +4079,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    # The expected references come from build_ref/3, since list_to_ref/1 refuses a middle word over
+    # the node's scheduler count.
     test "gives the node's own references 3 ID words" do
       # NEWER_REFERENCE_EXT (90), Creation=0
-      for {id_words, expected_id} <- [
-            {<<7::32>>, "0.0.7"},
-            {<<7::32, 8::32>>, "0.8.7"},
-            {<<7::32, 0::32, 9::32>>, "9.0.7"},
-            {<<7::32, 0::32, 9::32, 10::32, 11::32>>, "9.0.7"}
+      for {id_words, expected_id_words} <- [
+            {[7], [7, 0, 0]},
+            {[7, 8], [7, 8, 0]},
+            {[7, 0, 9], [7, 0, 9]},
+            {[7, 0, 9, 10, 11], [7, 0, 9]}
           ] do
-        word_count = div(byte_size(id_words), 4)
-
-        binary =
-          <<131, 90, word_count::16, 119, 13, "nonode@nohost", 0::32, id_words::binary>>
-
-        assert :erlang.binary_to_term(binary) == ref("0.#{expected_id}")
+        assert build_ref(:nonode@nohost, 0, id_words) ==
+                 build_ref(:nonode@nohost, 0, expected_id_words)
       end
     end
 

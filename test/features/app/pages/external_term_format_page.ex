@@ -119,6 +119,8 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
     |> Map.merge(%{:b => 1, :a => 2, 1.0 => 3, "key" => 4, {:nested, 1} => %{z: 1, y: 2}})
   end
 
+  # The improper list is one of the terms the page encodes.
+  @dialyzer {:no_improper_lists, mixed_term: 0}
   defp mixed_term do
     %{
       :atom => :zażółć,
