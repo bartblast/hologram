@@ -145,6 +145,12 @@ export default class Scheduler {
       while (queueHead < queue.length) {
         const process = takeFromQueue();
 
+        // A block can resume its own process and then throw or end it, which leaves a finished
+        // process in the queue.
+        if (process.status !== "runnable") {
+          continue;
+        }
+
         // Switching the process in. Anything else that has to follow the running process goes here
         // and in the switch out below.
         state.process = process;

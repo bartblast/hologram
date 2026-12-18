@@ -393,6 +393,24 @@ describe("Scheduler", () => {
       assert.isNull(process.stack);
     });
 
+    it("keeps the error of a process that resumes itself and then throws", () => {
+      const error = new Error("my error");
+
+      function resumingThrower() {
+        Scheduler.pause(identity);
+        Scheduler.resume(state.process, [1]);
+        throw error;
+      }
+
+      const process = Scheduler.spawn(resumingThrower, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      assert.strictEqual(process.error, error);
+      assert.isNull(process.stack);
+    });
+
     it("throws when resuming a runnable process", () => {
       const process = Scheduler.spawn(identity, []);
 
