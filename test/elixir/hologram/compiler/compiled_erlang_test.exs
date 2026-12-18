@@ -7,6 +7,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
   alias Hologram.Compiler
   alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Framework
   alias Hologram.NativeRecord
@@ -40,6 +41,68 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     on_exit(fn -> :code.del_path(path) end)
   end
 
+  # Compiles the source of an entity type with a server-only attribute, replacing an earlier version
+  # of the type. The compiler warns about the redefinition.
+  defp compile_entity_type(type, token_opts, other_attributes \\ "") do
+    source = """
+    defmodule #{inspect(type)} do
+      use Hologram.Entity
+
+      attribute :label, :string
+      attribute :token, :string, #{token_opts}
+      #{other_attributes}
+    end
+    """
+
+    {[{^type, _binary}], _diagnostics} =
+      Code.with_diagnostics(fn -> Code.compile_string(source) end)
+
+    on_exit(fn ->
+      :code.purge(type)
+      :code.delete(type)
+    end)
+  end
+
+  # Compiles an Elixir module with an Erlang name that builds a struct of the given type, with debug
+  # info, which code compiled inside the test run carries only when asked for. Returns its BEAM.
+  defp compile_struct_builder(module, type) do
+    source = """
+    defmodule #{inspect(module)} do
+      @compile :debug_info
+
+      def build(label), do: %#{inspect(type)}{label: label}
+    end
+    """
+
+    [{^module, binary}] = Code.compile_string(source)
+
+    # Compiling loads the module, which the tests find by its BEAM file instead.
+    :code.purge(module)
+    :code.delete(module)
+
+    binary
+  end
+
+  # Writes the BEAM of compile_struct_builder/2 to the dir and puts the dir on the code path.
+  defp write_struct_builder(module, type, dir) do
+    dir
+    |> Path.join("#{module}.beam")
+    |> File.write!(compile_struct_builder(module, type))
+
+    path = String.to_charlist(dir)
+    true = :code.add_patha(path)
+    on_exit(fn -> :code.del_path(path) end)
+  end
+
+  # Whether the functions of the given BEAM file, other than __info__/1 and module_info/0,1, spell
+  # the given text.
+  defp spells?(beam_file, text) do
+    beam_file.functions
+    |> Enum.reject(&(&1.name in [:__info__, :module_info]))
+    |> inspect(limit: :infinity, printable_limit: :infinity)
+    |> String.contains?(text)
+  end
+
   defp write_port(content, module, dir) do
     js_dir = Path.join(dir, "js")
     File.mkdir_p!(js_dir)
@@ -47,6 +110,34 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     js_dir
     |> Path.join("#{module}.mjs")
     |> File.write!(content)
+  end
+
+  describe "beam_file/1" do
+    test "reads the BEAM with the server-only defaults hidden" do
+      type = __MODULE__.BeamFileType
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+
+      binary = compile_struct_builder(:compiled_erlang_test_beam_file, type)
+
+      assert spells?(BeamFile.read(binary), "token-default")
+
+      result = beam_file(binary)
+
+      assert %BeamFile{} = result
+      refute spells?(result, "token-default")
+      assert spells?(result, "Hologram.Entity.ServerOnly")
+    end
+
+    test "reads an Erlang module's BEAM as it is" do
+      binary =
+        compile_erlang("""
+        -module(compiled_erlang_test_beam_file_erlang).
+        -export([run/0]).
+        run() -> <<"token-default">>.
+        """)
+
+      assert beam_file(binary) == BeamFile.read(binary)
+    end
   end
 
   describe "beam_path/1" do
@@ -283,7 +374,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     end
 
     @tag :tmp_dir
-    test "covers the code of the compiler's modules and the OTP version", %{
+    test "covers the hidden values, the code of the compiler's modules and the OTP version", %{
       js_dir: js_dir,
       module: module
     } do
@@ -298,7 +389,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
       expected =
-        {path, beam_digest, [], compiler_digests, otp_version}
+        {path, beam_digest, [], [], [], compiler_digests, otp_version}
         |> :erlang.term_to_binary(minor_version: 2)
         |> :erlang.md5()
 
@@ -308,6 +399,59 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     @tag :tmp_dir
     test "missing module", %{js_dir: js_dir} do
       assert digest(:compiled_erlang_test_nonexistent, js_dir) == :missing
+    end
+
+    @tag :tmp_dir
+    test "changes with the default of a server-only attribute of an entity type the module names",
+         %{js_dir: js_dir, tmp_dir: tmp_dir} do
+      module = :compiled_erlang_test_digest_default
+      type = __MODULE__.DigestDefaultType
+
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+      write_struct_builder(module, type, tmp_dir)
+      digest = digest(module, js_dir)
+
+      compile_entity_type(type, ~s/default: "other-default", server_only: true/)
+
+      assert digest(module, js_dir) != digest
+    end
+
+    @tag :tmp_dir
+    test "changes when an attribute of an entity type the module names becomes server-only", %{
+      js_dir: js_dir,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiled_erlang_test_digest_server_only
+      type = __MODULE__.DigestServerOnlyType
+
+      compile_entity_type(type, ~s/default: "token-default"/)
+      write_struct_builder(module, type, tmp_dir)
+      digest = digest(module, js_dir)
+
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+
+      assert digest(module, js_dir) != digest
+    end
+
+    @tag :tmp_dir
+    test "changes when an entity type the module names gains a field", %{
+      js_dir: js_dir,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiled_erlang_test_digest_new_field
+      type = __MODULE__.DigestNewFieldType
+
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+      write_struct_builder(module, type, tmp_dir)
+      digest = digest(module, js_dir)
+
+      compile_entity_type(
+        type,
+        ~s/default: "token-default", server_only: true/,
+        "attribute :note, :string"
+      )
+
+      assert digest(module, js_dir) != digest
     end
   end
 
@@ -545,6 +689,22 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       assert MapSet.member?(info.skipped, {:loop, 5})
       assert compiled?(info, {:call, 2})
+    end
+
+    @tag :tmp_dir
+    test "module that builds a struct of an entity type with a server-only default", %{
+      tmp_dir: tmp_dir
+    } do
+      module = :compiled_erlang_test_info_entity
+      type = __MODULE__.InfoType
+
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+      write_struct_builder(module, type, tmp_dir)
+
+      info = info(module, @erlang_js_dir)
+
+      assert compiled?(info, {:build, 1})
+      assert info.digest == digest(module, @erlang_js_dir)
     end
 
     test "missing module" do
