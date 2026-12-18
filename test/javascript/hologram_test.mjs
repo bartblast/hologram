@@ -5418,6 +5418,7 @@ describe("Hologram", () => {
           .returns(Type.atom("Elixir.Hologram.Test.Fixtures.PageLeft"));
 
         Hologram.historyId = "history-left-page";
+        Hologram.isPageOnItsWay = false;
 
         frames = [];
         window.requestAnimationFrame = (callback) => frames.push(callback);
@@ -5436,6 +5437,7 @@ describe("Hologram", () => {
 
         history.replaceState(null, "", originalUrl);
         Hologram.historyId = originalHistoryId;
+        Hologram.isPageOnItsWay = false;
         Hologram.pagePath = originalPagePath;
         Hologram.pageUrl = originalPageUrl;
       });
@@ -5485,6 +5487,57 @@ describe("Hologram", () => {
         Hologram.handleBeforeunloadEvent();
 
         assert.isNotNull(savedSnapshot(historyId, "/target"));
+      });
+
+      it("leaves the page being left saved under its own entry while a restore waits for the entry's page", async () => {
+        const leftPageModule = pageModuleStub();
+
+        const restoredPageModule = Type.atom(
+          "Elixir.Hologram.Test.Fixtures.RestoredWhileOnItsWay",
+        );
+
+        const originalPageIdentityPeriod = Hologram.pageIdentityPeriod;
+
+        // The entry's snapshot, saved when the browser was there, from a page whose code the tab
+        // doesn't hold, for the identity that lasts now.
+        IdentityTracker.init("1.tag-1");
+        Hologram.pageIdentityPeriod = IdentityTracker.period;
+        Hologram.historyId = "history-restored";
+        Hologram.pageUrl = "/restored";
+        history.replaceState("history-restored", "", "/restored");
+        pageModuleStub.returns(restoredPageModule);
+
+        Hologram.handleBeforeunloadEvent();
+
+        Hologram.historyId = "history-left-page";
+        Hologram.pageUrl = "/left";
+        pageModuleStub.returns(leftPageModule);
+
+        // The restore waits for the digest the server serves the entry's page under.
+        const fetchPageDigestStub = sinon
+          .stub(Client, "fetchPageDigest")
+          .returns(new Promise(() => {}));
+
+        try {
+          Hologram.handlePopstateEvent({state: "history-restored"});
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(
+            Hologram.loadingPageModule(),
+            restoredPageModule,
+          );
+
+          // What the popstate saved as it left the page.
+          sessionStorage.clear();
+
+          Hologram.handleBeforeunloadEvent();
+        } finally {
+          fetchPageDigestStub.restore();
+          clearIdentityTracker();
+          Hologram.pageIdentityPeriod = originalPageIdentityPeriod;
+        }
+
+        assert.equal(savedSnapshot("history-left-page", "/left").url, "/left");
       });
     });
 
@@ -10315,7 +10368,7 @@ describe("Hologram", () => {
       it("saves nothing for the page it leaves", async () => {
         // A page is on screen and none is on its way, so only the missing id keeps it from being
         // saved.
-        sinon.stub(Hologram, "loadingPageModule").returns(null);
+        Hologram.isPageOnItsWay = false;
 
         sinon
           .stub(Hologram, "pageModule")
@@ -10325,7 +10378,6 @@ describe("Hologram", () => {
           await Hologram.handlePopstateEvent({state: "history-other-entry"});
         } finally {
           Hologram.pageModule.restore();
-          Hologram.loadingPageModule.restore();
         }
 
         const snapshotKeys = Object.keys(sessionStorage).filter((key) =>
@@ -10919,7 +10971,6 @@ describe("Hologram", () => {
     // gave no id.
     describe("entry the browser made for a #fragment", () => {
       let consoleErrorStub,
-        loadingPageModuleStub,
         originalHistoryId,
         originalPagePath,
         replaceStateStub,
@@ -10937,9 +10988,7 @@ describe("Hologram", () => {
         replaceStateStub = sinon.stub(history, "replaceState");
 
         // No navigation's page is on its way, so leaving the page saves it.
-        loadingPageModuleStub = sinon
-          .stub(Hologram, "loadingPageModule")
-          .returns(null);
+        Hologram.isPageOnItsWay = false;
 
         // A page that is left is saved first, so a save means the handler left the page.
         serializeSpy = sinon.spy(Serializer, "serialize");
@@ -10947,7 +10996,6 @@ describe("Hologram", () => {
 
       afterEach(() => {
         serializeSpy.restore();
-        loadingPageModuleStub.restore();
         replaceStateStub.restore();
         consoleErrorStub.restore();
 
@@ -11167,7 +11215,6 @@ describe("Hologram", () => {
       let consoleErrorStub,
         fetchPageDigestStub,
         instanceId,
-        loadingPageModuleStub,
         originalHistoryId,
         originalPagePath,
         originalState,
@@ -11197,9 +11244,7 @@ describe("Hologram", () => {
           .stub(Hologram, "pageModule")
           .returns(leftPageModule);
 
-        loadingPageModuleStub = sinon
-          .stub(Hologram, "loadingPageModule")
-          .returns(null);
+        Hologram.isPageOnItsWay = false;
 
         sessionStorage.clear();
 
@@ -11209,7 +11254,6 @@ describe("Hologram", () => {
       });
 
       afterEach(() => {
-        loadingPageModuleStub.restore();
         pageModuleStub.restore();
         fetchPageDigestStub.restore();
         reloadStub.restore();

@@ -141,6 +141,13 @@ export default class Hologram {
   static isPageAtLocation = false;
 
   // Made public to make tests easier
+  // Whether a navigation has put its page on screen under the page's own entry while the registry
+  // still holds the page it was left from. Set by #showNewPage and cleared when the registry takes
+  // a page, in #loadMountData or #restorePageSnapshot. A history restore waiting for its page
+  // leaves it alone: the page being left stays on screen under its own entry until the restore.
+  static isPageOnItsWay = false;
+
+  // Made public to make tests easier
   // Whether the destination of the navigation in progress is on screen already, put there by the
   // interim patch in #showNewPage. That patch is where the page appears, so it is where focus is
   // settled, and the mount's render then has nothing of the kind to do. A history restore has no
@@ -3048,8 +3055,8 @@ export default class Hologram {
       }
 
       // The history id stays the page being left's until the registry holds the page of the entry
-      // the browser went to, which the restore below puts there in the same frame, so that the two
-      // always name the same page.
+      // the browser went to, which the restore below puts there in the same frame: a snapshot saved
+      // meanwhile is of the page still on screen, and belongs under that page's entry.
       $.historyId = historyEntryId;
       $.pagePath = window.location.pathname;
       $.#markPageAtLocation();
@@ -3956,6 +3963,7 @@ export default class Hologram {
 
     Hologram.#pageModule = mountData.pageModule;
     Hologram.#loadingPageModule = null;
+    Hologram.isPageOnItsWay = false;
     Hologram.#pageParams = mountData.pageParams;
     Hologram.#requestedPage = mountData.requestedPage;
 
@@ -4497,6 +4505,7 @@ export default class Hologram {
     // Whether or not the tab holds the page's code, a live reload of it before the mount reloads
     // the tab (see LiveReload.handleReload()).
     $.#loadingPageModule = pageModule;
+    $.isPageOnItsWay = true;
 
     // The fetch is started before the patch, which is local work, so the network has a head start
     // on it. Nothing the bundle does can run before the patch is done, since it cannot execute
@@ -5082,6 +5091,7 @@ export default class Hologram {
 
     Hologram.#pageModule = pageModule;
     Hologram.#loadingPageModule = null;
+    Hologram.isPageOnItsWay = false;
     Hologram.#pageParams = pageParams;
 
     // A snapshot taken before snapshots saved the requested page has none.
@@ -5262,8 +5272,9 @@ export default class Hologram {
     // A navigation's page is on its way: the page on screen is the one it went to, while the
     // registry still holds the page it was left from. That page's state belongs under its own
     // entry, where it was saved when it was left, and a save now would put it under the entry of
-    // the page on its way.
-    if ($.loadingPageModule() !== null) {
+    // the page on its way. A history restore waiting for its page is not such a case: the page
+    // being left is still on screen under its own entry, and is saved there.
+    if ($.isPageOnItsWay) {
       return;
     }
 
