@@ -121,10 +121,6 @@ const stdlibErrorInfo = () =>
   Type.map([[Type.atom("module"), Type.atom("erl_stdlib_errors")]]);
 
 describe("Erlang_Lists", () => {
-  // The server has no async version, so these have no Elixir consistency
-  // tests: the sync version's tests cover the behavior the two share.
-  // The server has no async version, so these have no Elixir consistency
-  // tests: the sync version's tests cover the behavior the two share.
   describe("filter/2", () => {
     const filter = Erlang_Lists["filter/2"];
 
@@ -1118,8 +1114,6 @@ describe("Erlang_Lists", () => {
     });
   });
 
-  // The server has no async version, so these have no Elixir consistency
-  // tests: the sync version's tests cover the behavior the two share.
   describe("foldr/3", () => {
     const foldr = Erlang_Lists["foldr/3"];
 
@@ -1389,8 +1383,6 @@ describe("Erlang_Lists", () => {
     });
   });
 
-  // The server has no async version, so these have no Elixir consistency
-  // tests: the sync version's tests cover the behavior the two share.
   describe("keydelete/3", () => {
     const keydelete = Erlang_Lists["keydelete/3"];
 
