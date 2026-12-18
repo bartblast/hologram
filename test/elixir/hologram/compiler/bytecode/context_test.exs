@@ -107,8 +107,8 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
       assert put_alias(context, :ok).calls == MapSet.new()
     end
 
-    test "records no module's own alias", %{elixir_context: context} do
-      assert put_alias(context, MyModule).calls == MapSet.new()
+    test "records the module's own alias", %{elixir_context: context} do
+      assert put_alias(context, MyModule).calls == MapSet.new([{:module, MyModule}])
     end
 
     test "records nothing in an Erlang module", %{context: context} do

@@ -673,7 +673,7 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert named_modules[{:alias_argument, 1}] == [Module2]
       assert Enum.sort(named_modules[{:case_over_aliases, 1}]) == [Module1, Module2]
       assert named_modules[{:tagged_tuple, 1}] == [Module1]
-      assert named_modules[{:own_module, 0}] == []
+      assert named_modules[{:own_module, 0}] == [Module3]
     end
 
     test "no modules an Erlang module names by their alias atoms" do

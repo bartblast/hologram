@@ -218,13 +218,13 @@ defmodule Hologram.Compiler.Bytecode.Context do
   end
 
   @doc """
-  Records the given atom as a module the current function names when it is an Elixir alias other
-  than the module's own, and the module is Elixir-named. Erlang modules record none, so their
-  infos stay as they are.
+  Records the given atom as a module the current function names when it is an Elixir alias, the
+  module's own included as in the IR build, and the module is Elixir-named. Erlang modules record
+  none, so their infos stay as they are.
   """
   @spec put_alias(t, atom) :: t
-  def put_alias(%Context{module: module, names_modules?: true} = context, atom) do
-    if atom != module and alias?(atom) do
+  def put_alias(%Context{names_modules?: true} = context, atom) do
+    if alias?(atom) do
       put_call(context, {:module, atom})
     else
       context
