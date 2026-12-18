@@ -209,8 +209,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:binary, :split, 3}, {:binary, :_parse_search_opts, 1}},
     {{:binary, :split, 3}, {:binary, :compile_pattern, 1}},
     {{:binary, :split, 3}, {:binary, :match, 3}},
-    {{:elixir_aliases, :safe_concat, 1}, {:elixir_aliases, :concat, 1}},
-    {{:elixir_utils, :jaro_similarity, 2}, {:unicode_util, :cp, 1}},
     {{:erl_erts_errors, :_format_erlang_error, 3}, {:erl_stdlib_errors, :_is_iodata, 1}},
     {{:erl_erts_errors, :_format_erlang_error, 3}, {:erlang, :_is_valid_time_unit, 1}},
     {{:erl_erts_errors, :_format_erlang_error, 3}, {:erlang, :_parse_datetime, 2}},

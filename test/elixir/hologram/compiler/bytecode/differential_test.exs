@@ -110,6 +110,58 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  test ":elixir_aliases", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:elixir_aliases, tmp_dir,
+      args: elixir_aliases_args(),
+      skipped: [
+        # every call that doesn't raise reaches erlang:get/1, which the client lacks
+        ensure_loaded: 3,
+        # every call that doesn't raise reaches elixir_config:is_bootstrap/0, which the client lacks
+        inspect: 1
+      ]
+    )
+  end
+
+  # Its other exports write to the running compiler's config server.
+  test ":elixir_config", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:elixir_config, tmp_dir, only: [identifier_tokenizer: 0])
+  end
+
+  # Elixir 1.20 dropped jaro_similarity/2.
+  if Version.match?(System.version(), "< 1.20.0") do
+    test ":elixir_utils", %{tmp_dir: tmp_dir} do
+      assert_module_runs_like_beam(:elixir_utils, tmp_dir,
+        only: [jaro_similarity: 2],
+        args: %{
+          {:jaro_similarity, 2} => [
+            ["", ""],
+            ["", "abc"],
+            ["martha", "martha"],
+            ["martha", "marhta"],
+            ["dwayne", "duane"],
+            ["e\u0301clair", "eclair"]
+          ]
+        },
+        # generated invalid UTF-8 goes through the client's hand-written unicode_util:gc/1, which
+        # splits it otherwise than the BEAM
+        known: %{{:jaro_similarity, 2} => "#2288"},
+        setup_js: """
+        import Erlang_Unicode_Util from "file://#{Path.expand("assets/js/erlang/unicode_util.mjs")}";
+        globalThis.Erlang_Unicode_Util = Erlang_Unicode_Util;
+        """
+      )
+    end
+  end
+
+  # Generated atoms and binaries rarely concatenate to an existing atom, which safe_concat/1 needs
+  # to return a value. The client's binary_to_existing_atom/2 makes a missing atom instead of
+  # raising, so no part list here makes a new one.
+  defp elixir_aliases_args do
+    parts = [[Foo, "Bar"], [nil, Foo], ["Elixir.Foo", :bar], [], [String, "Tokenizer"]]
+
+    args_of([concat: 1, safe_concat: 1], Enum.map(parts, &[&1]))
+  end
+
   # Drawn tuples rarely all have the key position, and drawn lists are rarely of equal length, which
   # zipwith/3 and zipwith3/4 need to return a value.
   defp lists_args do
