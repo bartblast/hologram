@@ -4,10 +4,13 @@ defmodule HologramPagesBenchmark.Components.Layout do
   alias Hologram.UI.Link
   alias Hologram.UI.Runtime
   alias HologramPagesBenchmark.BigListPage
+  alias HologramPagesBenchmark.BigStatePage
   alias HologramPagesBenchmark.DeepTreePage
   alias HologramPagesBenchmark.HomePage
   alias HologramPagesBenchmark.ManyComponentsPage
   alias HologramPagesBenchmark.SortedListPage
+  alias HologramPagesBenchmark.StringsPage
+  alias HologramPagesBenchmark.TreeWalkPage
 
   def template do
     ~HOLO"""
@@ -39,6 +42,9 @@ defmodule HologramPagesBenchmark.Components.Layout do
           <Link to={SortedListPage}>Sorted list</Link>
           <Link to={DeepTreePage}>Deep tree</Link>
           <Link to={ManyComponentsPage}>Many components</Link>
+          <Link to={StringsPage}>Strings</Link>
+          <Link to={BigStatePage}>Big state</Link>
+          <Link to={TreeWalkPage}>Tree walk</Link>
         </nav>
         <main>
           <slot />

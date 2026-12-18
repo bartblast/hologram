@@ -55,6 +55,24 @@ nav_link = fn path -> "nav a[href=\"#{path}\"]" end
         clicks.("#toggle-highlight", "toggle_highlight", 0, 4) ++
           clicks.("#bump-card", "bump_card", 0, 5) ++
           clicks.("#counter-7", "increment", 0, 5),
+      nav_link: nav_link.("/strings")
+    },
+    %{
+      path: "/strings",
+      steps: clicks.("#reformat", "reformat", 0, 3) ++ clicks.("#censor", "censor", 0, 4),
+      nav_link: nav_link.("/big-state")
+    },
+    %{
+      path: "/big-state",
+      steps:
+        clicks.("#restock", "restock", 0, 3) ++
+          clicks.("#retune", "retune", 0, 3) ++
+          clicks.("#sell", "sell", 0, 5),
+      nav_link: nav_link.("/tree-walk")
+    },
+    %{
+      path: "/tree-walk",
+      steps: clicks.("#evaluate", "evaluate", 0, 4) ++ clicks.("#simplify", "simplify", 0, 4),
       nav_link: nav_link.("/big-list")
     }
   ]
