@@ -11,16 +11,31 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
 
   state :capture_binary, :any
   state :compressed_binary, :any
+  state :fun_binary, :any
+  state :fun_new_uniq, :any
   state :identifiers, :any
+  state :other_version_fun_binary, :any
   state :result, :any
+  state :unbundled_fun_binary, :any
+  state :voucher_fun_new_uniq, :any
 
   # The binaries and identifiers are made on the server and reach the browser in the page's state.
   def init(_params, component, _server) do
+    fun = :hologram_feature_tests_funs.adder(10)
+    fun_binary = :erlang.term_to_binary(fun)
+    unbundled_fun = :hologram_feature_tests_unbundled_funs.multiplier(2)
+    voucher_fun = :hologram_feature_tests_voucher_builder.builder()
+
     put_state(component,
       capture_binary: :erlang.term_to_binary(&__MODULE__.double/1),
       compressed_binary: :erlang.term_to_binary(repetitive_term(), [:compressed]),
+      fun_binary: fun_binary,
+      fun_new_uniq: new_uniq(fun),
       identifiers: identifiers(),
-      result: nil
+      other_version_fun_binary: other_version(fun_binary),
+      result: nil,
+      unbundled_fun_binary: :erlang.term_to_binary(unbundled_fun),
+      voucher_fun_new_uniq: new_uniq(voucher_fun)
     )
   end
 
@@ -33,6 +48,11 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
       <button $click="decode_compressed"> Decode compressed </button>
       <button $click="call_decoded_capture"> Call decoded capture </button>
       <button $click="send_decoded_capture"> Send decoded capture </button>
+      <button $click="call_decoded_fun"> Call decoded fun </button>
+      <button $click="send_encoded_fun"> Send encoded fun </button>
+      <button $click="call_unbundled_fun"> Call unbundled fun </button>
+      <button $click="call_other_version_fun"> Call other version fun </button>
+      <button $click="check_voucher_fun_new_uniq"> Check voucher fun new_uniq </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -78,6 +98,43 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
     put_command(component, :check_decoded_capture, fun: fun)
   end
 
+  # The direct adder/1 call puts the module's lambda in the page's bundle.
+  def action(:call_decoded_fun, _params, component) do
+    fun = :erlang.binary_to_term(component.state.fun_binary)
+    adder = :hologram_feature_tests_funs.adder(10)
+
+    put_state(
+      component,
+      :result,
+      {fun.(1), fun == adder, new_uniq(fun) == component.state.fun_new_uniq}
+    )
+  end
+
+  def action(:send_encoded_fun, _params, component) do
+    fun = :hologram_feature_tests_funs.adder(10)
+    binary = :erlang.term_to_binary(fun)
+
+    put_command(component, :check_encoded_fun, binary: binary)
+  end
+
+  def action(:call_unbundled_fun, _params, component) do
+    fun = :erlang.binary_to_term(component.state.unbundled_fun_binary)
+
+    put_state(component, :result, {inspect(fun), call_error(fun)})
+  end
+
+  def action(:call_other_version_fun, _params, component) do
+    fun = :erlang.binary_to_term(component.state.other_version_fun_binary)
+
+    put_state(component, :result, call_error(fun))
+  end
+
+  def action(:check_voucher_fun_new_uniq, _params, component) do
+    fun = :hologram_feature_tests_voucher_builder.builder()
+
+    put_state(component, :result, new_uniq(fun) == component.state.voucher_fun_new_uniq)
+  end
+
   def action(:put_result, params, component) do
     put_state(component, :result, params.result)
   end
@@ -105,7 +162,20 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
     put_action(server, :put_result, result: params.fun === (&__MODULE__.double/1))
   end
 
+  def command(:check_encoded_fun, params, server) do
+    fun = :erlang.binary_to_term(params.binary)
+    result = {fun.(1), new_uniq(fun) == :hologram_feature_tests_funs.module_info(:md5)}
+
+    put_action(server, :put_result, result: result)
+  end
+
   def double(number), do: number * 2
+
+  defp call_error(fun) do
+    {:no_error, fun.(1)}
+  rescue
+    error -> error.__struct__
+  end
 
   # 80 is the tag of a compressed term.
   defp compressed?(binary), do: match?(<<131, 80, _rest::binary>>, binary)
@@ -132,6 +202,16 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
       "binary" => "zażółć",
       {1, 2} => {nil, true, {}}
     }
+  end
+
+  defp new_uniq(fun) do
+    {:new_uniq, new_uniq} = :erlang.fun_info(fun, :new_uniq)
+    new_uniq
+  end
+
+  # The 16 new_uniq bytes follow the version byte, the fun tag, the size and the arity.
+  defp other_version(<<prefix::binary-size(7), _new_uniq::binary-size(16), rest::binary>>) do
+    <<prefix::binary, 0::128, rest::binary>>
   end
 
   defp repetitive_term, do: List.duplicate({:item, "Hologram", 1.5}, 200)

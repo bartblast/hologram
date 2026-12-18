@@ -9,6 +9,9 @@ defmodule Hologram.Compiler.BytecodeTest do
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.NativeRecord
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Module1
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Module2
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Module3
 
   # Test-only families: a few made-up instructions that emit simple JS.
   defmodule Basic do
@@ -453,6 +456,91 @@ defmodule Hologram.Compiler.BytecodeTest do
     end
   end
 
+  describe "compile/3 with :copy_mfas" do
+    @source """
+    -module(copy_test).
+    -export([a/1, b/1]).
+    a(X) -> c(X).
+    b(X) -> X.
+    c(X) -> X.
+    """
+
+    test "gives a function of the set a waiting copy right after its plain function" do
+      js =
+        compile_source(@source,
+          functions: MapSet.new(a: 1, b: 1),
+          copy_mfas: MapSet.new([{:copy_test, :a, 1}])
+        )
+
+      assert definitions(js) == [
+               {"f0", "defineErlangFunction", "a/1"},
+               {"w0", "defineErlangFunctionCopy", "a/1"},
+               {"f1", "defineErlangFunction", "b/1"},
+               {"f2", "defineErlangFunction", "c/1"}
+             ]
+
+      assert js =~
+               ~s/const w0 = Interpreter.defineErlangFunctionCopy("copy_test", "a", 1, async (x0) => {\n/ <>
+                 ~s/Interpreter.markTailCall("copy_test.erl", 3);\nreturn f2(x0);\n});\n/
+    end
+
+    test "gives a kept local function of the set a non-exported copy" do
+      js =
+        compile_source(@source,
+          functions: MapSet.new(a: 1),
+          copy_mfas: MapSet.new([{:copy_test, :c, 1}, {:copy_test, :b, 1}])
+        )
+
+      assert definitions(js) == [
+               {"f0", "defineErlangFunction", "a/1"},
+               {"f2", "defineErlangFunction", "c/1"},
+               {"w2", "defineErlangFunctionCopy", "c/1"}
+             ]
+
+      assert js =~
+               ~s/const w2 = Interpreter.defineErlangFunctionCopy("copy_test", "c", 1, async (x0) => {\n/ <>
+                 ~s/return x0;\n}, false);\n/
+    end
+
+    test "gives a function of the async set no copy" do
+      mfas = MapSet.new([{:copy_test, :b, 1}])
+
+      js =
+        compile_source(@source,
+          functions: MapSet.new(a: 1, b: 1),
+          async_mfas: mfas,
+          copy_mfas: mfas
+        )
+
+      assert definitions(js) == [
+               {"f0", "defineErlangFunction", "a/1"},
+               {"f1", "defineErlangFunction", "b/1"},
+               {"f2", "defineErlangFunction", "c/1"}
+             ]
+
+      assert js =~ ~s/Interpreter.defineErlangFunction("copy_test", "b", 1, async (x0) => {/
+    end
+
+    @tag :tmp_dir
+    test "copies run like their plain functions", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@source)
+      copy_mfas = MapSet.new([{:copy_test, :a, 1}, {:copy_test, :c, 1}])
+
+      assert run_js(binary, [{:a@async, [1]}, {:a, [2]}], tmp_dir, copy_mfas: copy_mfas) ==
+               [{:ok, 1}, {:ok, 2}]
+    end
+
+    # The JS name, the defining function and the function/arity of each function the JS defines,
+    # in order.
+    defp definitions(js) do
+      ~r/^const (\w+) = Interpreter\.(defineErlangFunction(?:Copy)?)\("[^"]+", "([^"]+)", (\d+)/m
+      |> Regex.scan(js, capture: :all_but_first)
+      |> Enum.map(fn [name, define, function, arity] ->
+        {name, define, "#{function}/#{arity}"}
+      end)
+    end
+  end
+
   describe "list_calls/2" do
     test "local call" do
       assert calls("""
@@ -619,6 +707,68 @@ defmodule Hologram.Compiler.BytecodeTest do
              """) == %{{:f, 2} => [{:erlang, :error, 1}]}
     end
 
+    test "error_info formatter of a function raising with erlang:error/3" do
+      assert calls("""
+             -export([named/1, default/1, non_atom/1, runtime_map/1, no_error_call/0]).
+             named(X) -> erlang:error(badarg, [X], [{error_info, \#{module => m, function => fmt}}]).
+             default(X) -> erlang:error(badarg, [X], [{error_info, \#{}}]).
+             non_atom(X) -> erlang:error(badarg, [X], [{error_info, \#{module => "m"}}]).
+             runtime_map(X) -> erlang:error(badarg, [X], [{error_info, \#{cause => X}}]).
+             no_error_call() -> [{error_info, \#{}}].
+             """) == %{
+               {:named, 1} => [{:erlang, :error, 3}, {:m, :fmt, 2}],
+               {:default, 1} => [{:calls_test, :format_error, 2}, {:erlang, :error, 3}],
+               {:non_atom, 1} => [{:erlang, :error, 3}],
+               {:runtime_map, 1} => [{:erlang, :error, 3}],
+               {:no_error_call, 0} => []
+             }
+    end
+
+    test "error_info formatter of an Erlang module, by default the module's own" do
+      calls = stdlib_calls(:base64)[{:decode_binary, 6}]
+
+      assert MapSet.member?(calls, {:base64, :format_error, 2})
+    end
+
+    test "error_info formatter of an Erlang module, named by the error_info" do
+      calls = stdlib_calls(:lists)[{:seq, 3}]
+
+      assert MapSet.member?(calls, {:erl_stdlib_errors, :format_error, 2})
+    end
+
+    test "error_info formatter of an Elixir module" do
+      {_module, binary, _path} = :code.get_object_code(Module1)
+      calls = list_calls(BeamFile.read(binary))
+
+      assert MapSet.member?(calls[{:named_formatter, 1}], {:my_formatter_module, :fmt, 2})
+      assert MapSet.member?(calls[{:default_formatter, 1}], {Module1, :format_error, 2})
+    end
+
+    test "Elixir modules an Elixir module names by their alias atoms" do
+      {_module, binary, _path} = :code.get_object_code(Module3)
+      calls = list_calls(BeamFile.read(binary))
+
+      named_modules =
+        Map.new(calls, fn {function, function_calls} ->
+          {function, for({:module, module} <- function_calls, do: module)}
+        end)
+
+      assert named_modules[{:literal_struct, 0}] == [Module2]
+      assert named_modules[{:built_struct, 1}] == [Module2]
+      assert named_modules[{:alias_argument, 1}] == [Module2]
+      assert Enum.sort(named_modules[{:case_over_aliases, 1}]) == [Module1, Module2]
+      assert named_modules[{:tagged_tuple, 1}] == [Module1]
+      assert named_modules[{:own_module, 0}] == [Module3]
+    end
+
+    test "no modules an Erlang module names by their alias atoms" do
+      calls = stdlib_calls(:elixir_erl_pass)
+
+      refute Enum.any?(calls, fn {_function, function_calls} ->
+               Enum.any?(function_calls, &match?({:module, _module}, &1))
+             end)
+    end
+
     test "function without calls" do
       assert calls("-export([f/1]).\nf(X) -> {X}.") == %{{:f, 1} => []}
     end
@@ -702,6 +852,11 @@ defmodule Hologram.Compiler.BytecodeTest do
 
         assert list_calls(beam_file) == %{{:g, 0} => calls, {:h, 0} => calls}
       end
+    end
+
+    defp stdlib_calls(module) do
+      {^module, binary, _path} = :code.get_object_code(module)
+      list_calls(BeamFile.read(binary))
     end
 
     # The calls of each function of the given module body, sorted, without module_info/0,1.
@@ -793,6 +948,27 @@ defmodule Hologram.Compiler.BytecodeTest do
                Interpreter.defineCompiledLambda("m", "g", 0, 1, 7, f1);
                Interpreter.defineCompiledLambda("m", "g", 0, 2, 7, f1);
                Interpreter.defineCompiledLambda("m", "g", 0, 10, 7, f1);
+               })();
+               """)
+             )
+    end
+
+    test "passes the module's MD5 as the new uniq" do
+      make_fun = fn index -> {:make_fun3, {:m, :g, 0}, index, 7, {:x, 0}, {:list, []}} end
+      f = %{@f | body: [make_fun.(1), make_fun.(0), :return]}
+
+      js =
+        compile(%{
+          @beam_file
+          | functions: [f, %{@g | body: [:return]}],
+            md5: Base.decode16!("00112233445566778899AABBCCDDEEFF")
+        })
+
+      assert String.ends_with?(
+               js,
+               normalize_newlines("""
+               Interpreter.defineCompiledLambda("m", "g", 0, 0, 7, f1, c1);
+               Interpreter.defineCompiledLambda("m", "g", 0, 1, 7, f1, c1);
                })();
                """)
              )

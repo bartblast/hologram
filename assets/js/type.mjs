@@ -149,6 +149,8 @@ export default class Type {
       env: null,
       index: null,
       lambda: null,
+      newUniq: null,
+      oldIndex: null,
       oldUniq: null,
     };
   }
@@ -245,10 +247,26 @@ export default class Type {
   // A fun made by bytecode-compiled code (the BEAM's make_fun3). module is the module atom, name
   // the name of the function the fun runs (the lambda), arity the fun's arity, index and oldUniq
   // the BEAM's identity of the fun within its module, env the captured values and lambda the JS
-  // function, called with the fun's args followed by env. env is never mutated.
+  // function, called with the fun's args followed by env. env is never mutated. newUniq is the
+  // module's MD5 as a binary term, or null when it isn't known (a fun built by hand). oldIndex is
+  // the old index a decoded fun was encoded with, which fun_info reports as its index, and null on
+  // any other fun, whose index serves as both. asyncLambda is the lambda's waiting copy, called the
+  // same way by waiting code, or null when the fun was made outside waiting code or its function
+  // has no waiting copy.
   // The context is built directly, since Interpreter.buildContext() turns any module into an
   // Elixir alias.
-  static compiledFunction(module, name, arity, index, oldUniq, env, lambda) {
+  static compiledFunction(
+    module,
+    name,
+    arity,
+    index,
+    oldUniq,
+    env,
+    lambda,
+    newUniq = null,
+    oldIndex = null,
+    asyncLambda = null,
+  ) {
     return {
       type: "anonymous_function",
       arity: arity,
@@ -260,9 +278,12 @@ export default class Type {
       name: name,
       // Kept so code that doesn't know compiled funs yet keeps working.
       uniq: ERTS.funSequence.next(),
+      asyncLambda: asyncLambda,
       env: env,
       index: index,
       lambda: lambda,
+      newUniq: newUniq,
+      oldIndex: oldIndex,
       oldUniq: oldUniq,
     };
   }
@@ -396,6 +417,8 @@ export default class Type {
       env: null,
       index: null,
       lambda: null,
+      newUniq: null,
+      oldIndex: null,
       oldUniq: null,
     };
   }
@@ -1282,9 +1305,9 @@ export default class Type {
     }
   }
 
-  // A fun's key follows its identity: a compiled fun's is its module, index, oldUniq, arity and env, a
-  // capture's what it captures, and any other fun's is its own. The JSON parts keep whatever
-  // characters the names hold from shifting one part into another.
+  // A fun's key follows its identity: a compiled fun's is its module, index, oldUniq, arity, newUniq
+  // and env, a capture's what it captures, and any other fun's is its own. The JSON parts keep
+  // whatever characters the names hold from shifting one part into another.
   static #encodeAnonymousFunctionTypeMapKey(anonymousFunction, depth, results) {
     if (anonymousFunction.lambda !== null) {
       if (depth === MAX_DEPTH) return DeepWalk.cut(anonymousFunction, results);
@@ -1294,6 +1317,9 @@ export default class Type {
         anonymousFunction.index,
         anonymousFunction.oldUniq,
         anonymousFunction.arity,
+        anonymousFunction.newUniq === null
+          ? null
+          : Bitstring.encodeMapKey(anonymousFunction.newUniq),
       ]);
 
       const envStr = Type.#encodeItems(anonymousFunction.env, depth, results);

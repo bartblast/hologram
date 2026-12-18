@@ -46,4 +46,49 @@ defmodule HologramFeatureTests.ExternalTermFormatTest do
     |> click(button("Send decoded capture"))
     |> assert_text(css("#result"), "true")
   end
+
+  feature "the browser calls a fun it decoded from the server's bytes", %{session: session} do
+    session
+    |> visit(ExternalTermFormatPage)
+    |> click(button("Call decoded fun"))
+    |> assert_text(css("#result"), "{11, true, true}")
+  end
+
+  feature "the server calls a fun the browser encoded", %{session: session} do
+    session
+    |> visit(ExternalTermFormatPage)
+    |> click(button("Send encoded fun"))
+    |> assert_text(css("#result"), "{11, true}")
+  end
+
+  feature "a decoded fun whose code isn't in the bundle raises UndefinedFunctionError", %{
+    session: session
+  } do
+    fun = :hologram_feature_tests_unbundled_funs.multiplier(2)
+    {:uniq, uniq} = :erlang.fun_info(fun, :uniq)
+
+    expected =
+      ~s({"#Function<0.#{uniq}/1 in :hologram_feature_tests_unbundled_funs>", UndefinedFunctionError})
+
+    session
+    |> visit(ExternalTermFormatPage)
+    |> click(button("Call unbundled fun"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "a decoded fun of another module version raises BadFunctionError", %{session: session} do
+    session
+    |> visit(ExternalTermFormatPage)
+    |> click(button("Call other version fun"))
+    |> assert_text(css("#result"), "BadFunctionError")
+  end
+
+  feature "a fun made in a module with hidden server-only defaults has the server's new_uniq", %{
+    session: session
+  } do
+    session
+    |> visit(ExternalTermFormatPage)
+    |> click(button("Check voucher fun new_uniq"))
+    |> assert_text(css("#result"), "true")
+  end
 end

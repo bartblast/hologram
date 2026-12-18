@@ -8,6 +8,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   alias Hologram.Compiler
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Framework
   alias Hologram.NativeRecord
@@ -71,6 +72,18 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       @compile :debug_info
 
       def build(label), do: %#{inspect(type)}{label: label}
+
+      def builder, do: fn label -> %#{inspect(type)}{label: label} end
+
+      def prefixed_builder(prefix), do: fn label -> %#{inspect(type)}{label: prefix <> label} end
+
+      # Hiding the default drops the first lambda, so the second gets a lower index.
+      def pick do
+        case %#{inspect(type)}{} do
+          %{token: "token-default"} -> fn -> :default end
+          _token -> fn -> :other end
+        end
+      end
     end
     """
 
@@ -103,6 +116,14 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     |> String.contains?(text)
   end
 
+  # The {index, old uniq} of each make_fun3 of the BEAM file, by lambda name and total arity.
+  defp fun_identities(beam_file) do
+    for function <- beam_file.functions,
+        {:make_fun3, {_module, name, total_arity}, index, old_uniq, _dst, _env} <- function.body,
+        into: %{},
+        do: {{name, total_arity}, {index, old_uniq}}
+  end
+
   defp write_port(content, module, dir) do
     js_dir = Path.join(dir, "js")
     File.mkdir_p!(js_dir)
@@ -128,12 +149,43 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert spells?(result, "Hologram.Entity.ServerOnly")
     end
 
+    test "keeps the server's MD5 and fun identities when it hides defaults" do
+      type = __MODULE__.BeamFileFunsType
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+
+      binary = compile_struct_builder(:compiled_erlang_test_beam_file_funs, type)
+      original = BeamFile.read(binary)
+
+      hidden =
+        binary
+        |> ServerOnlyDefaults.hide()
+        |> BeamFile.read()
+
+      {:ok, {_module, md5}} = :beam_lib.md5(binary)
+      result = beam_file(binary)
+
+      assert result.md5 == md5
+      assert hidden.md5 != md5
+
+      original_identities = fun_identities(original)
+      hidden_identities = fun_identities(hidden)
+
+      assert map_size(original_identities) == 4
+      refute Map.has_key?(hidden_identities, {:"-pick/0-fun-0-", 0})
+
+      assert elem(hidden_identities[{:"-pick/0-fun-1-", 0}], 0) !=
+               elem(original_identities[{:"-pick/0-fun-1-", 0}], 0)
+
+      assert fun_identities(result) == Map.delete(original_identities, {:"-pick/0-fun-0-", 0})
+    end
+
     test "reads an Erlang module's BEAM as it is" do
       binary =
         compile_erlang("""
         -module(compiled_erlang_test_beam_file_erlang).
-        -export([run/0]).
+        -export([run/0, make/1]).
         run() -> <<"token-default">>.
+        make(X) -> fun(Y) -> {X, Y} end.
         """)
 
       assert beam_file(binary) == BeamFile.read(binary)
