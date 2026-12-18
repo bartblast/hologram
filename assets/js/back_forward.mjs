@@ -357,17 +357,23 @@ export default class BackForward {
     MountGate.cancel();
     MountGate.require([]);
 
-    // Closes the transition. A snapshot is restored only once its chunks are in, so that one that
-    // cannot be restored leaves the tab as it was, and the entry's page is asked for instead. The
-    // chunks are asked for only once the snapshot has passed every check of its code: an old
-    // snapshot's chunks can still come from the HTTP cache, and loaded they would define old struct
-    // code over the current one.
+    // Closes the transition. A snapshot is restored only once its chunks and the page's bundle are
+    // in, so that one that cannot be restored leaves the tab as it was, and the entry's page is
+    // asked for instead. Nothing is waited for between the last check and the mount. The chunks are
+    // asked for only once the snapshot has passed every check of its code: an old snapshot's chunks
+    // can still come from the HTTP cache, and loaded they would define old struct code over the
+    // current one.
     const mount = async (
       isPageModuleRegistered,
       pageBundleDigests,
       snapshotChunksLoaded,
     ) => {
       const loaded = await snapshotChunksLoaded;
+
+      // Without its chunks the snapshot gives way at once, whatever the bundle does.
+      if (loaded) {
+        await $.#waitForScripts(pageBundleDigests);
+      }
 
       // A later navigation took over meanwhile, or the page's bundle failed to load, which ended
       // this navigation already.
@@ -381,7 +387,7 @@ export default class BackForward {
         return Hologram.loadAfresh(navigation, null);
       }
 
-      // While the chunks loaded, app code can have changed the entry's URL, and a command's reply
+      // While the scripts loaded, app code can have changed the entry's URL, and a command's reply
       // that was in flight can have changed the identity.
       const refusal = $.#refusalOf(pageSnapshot, {
         isDocumentLoad: false,
@@ -763,15 +769,16 @@ export default class BackForward {
   // A snapshot can need more chunks than the server rendered the page with. It is restored once
   // they are in, and passed over when one cannot be had. It is checked before they are asked for:
   // an old snapshot's chunks can still come from the HTTP cache, and loaded they would define old
-  // struct code over the current one. And again once they are in, since the identity and the URL can
-  // have changed while they loaded. Only then is the URL asked about: until then a Back or Forward
-  // that makes it not count can still come.
+  // struct code over the current one. And again once they and the document's own scripts, which the
+  // mount needs, are in, since the identity and the URL can have changed while they loaded. Nothing
+  // is waited for between that check and the mount. Only then is the URL asked about: until then a
+  // Back or Forward that makes it not count can still come.
   //
   // A start one of whose own scripts failed has failed, and restores nothing: its mount never
   // comes, and the epoch recorded dead for it (see Hologram.handleScriptFailure) is the one it has,
   // which a restore would move past. Checked before the chunks are asked for, so that a chunk of
-  // the document's that failed is not fetched again for the snapshot, and after they are in, for a
-  // script that failed while they loaded.
+  // the document's that failed is not fetched again for the snapshot, and after the waits, for a
+  // script that failed during them.
   static async restoreStartSnapshot(pageSnapshot) {
     const hasStartFailed = () =>
       ScriptRegistry.hasFailed(Hologram.initialScriptDigests());
@@ -787,9 +794,13 @@ export default class BackForward {
       return;
     }
 
-    const areChunksLoaded = await $.#loadSnapshotChunks(pageSnapshot);
+    if (!(await $.#loadSnapshotChunks(pageSnapshot))) {
+      return;
+    }
 
-    if (areChunksLoaded && !hasStartFailed() && !isRefused(pageSnapshot.url)) {
+    await $.#waitForScripts(Hologram.initialScriptDigests());
+
+    if (!hasStartFailed() && !isRefused(pageSnapshot.url)) {
       $.restoreDocumentSnapshot(pageSnapshot);
     }
   }
@@ -1299,11 +1310,7 @@ export default class BackForward {
     Hologram.requestChunks(digests);
 
     try {
-      await ScriptRegistry.whenLoaded(digests);
-
-      return true;
-    } catch {
-      return false;
+      return await $.#waitForScripts(digests);
     } finally {
       $.#restoresInFlight.delete(digests);
     }
@@ -1537,6 +1544,18 @@ export default class BackForward {
     }
 
     return note !== null && $.#navigationTiming()?.type === "reload";
+  }
+
+  // Waits until the scripts with the given digests are loaded, or one of them has failed, and
+  // answers whether they are all in.
+  static async #waitForScripts(digests) {
+    try {
+      await ScriptRegistry.whenLoaded(digests);
+
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // Writes the list of entries the tab left untagged through to session storage (see

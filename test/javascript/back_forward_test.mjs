@@ -108,6 +108,7 @@ describe("BackForward", () => {
     let consoleErrorStub,
       fetchPageDigestStub,
       fetchPageStub,
+      mountWhenReadyStub,
       originalFields,
       originalHistoryId,
       originalState,
@@ -118,10 +119,11 @@ describe("BackForward", () => {
 
     let historyIdCount = 0;
 
-    const announce = () => {
-      globalThis.Hologram.pendingScripts = [
-        {define: () => null, digest: "CHECKED-CHUNK"},
-      ];
+    const announce = (...digests) => {
+      globalThis.Hologram.pendingScripts = digests.map((digest) => ({
+        define: () => null,
+        digest: digest,
+      }));
 
       ScriptRegistry.defineLoaded({});
     };
@@ -240,6 +242,7 @@ describe("BackForward", () => {
 
       consoleErrorStub = sinon.stub(console, "error");
       fetchPageStub = sinon.stub(Client, "fetchPage");
+      mountWhenReadyStub = sinon.stub(Hologram, "mountWhenReady");
       reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
       restorePageStateStub = sinon.stub(Hologram, "restorePageState");
 
@@ -256,6 +259,7 @@ describe("BackForward", () => {
       fetchPageDigestStub.restore();
       restorePageStateStub.restore();
       reloadStub.restore();
+      mountWhenReadyStub.restore();
       fetchPageStub.restore();
       consoleErrorStub.restore();
 
@@ -296,7 +300,13 @@ describe("BackForward", () => {
           const restoring = restore(snapshot());
           await waitForEventLoop();
 
-          announce();
+          announce("CHECKED-CHUNK");
+          await waitForEventLoop();
+
+          // The page's own bundle is still loading.
+          sinon.assert.notCalled(restorePageStateStub);
+
+          announce("page-1");
           await restoring;
           await waitForEventLoop();
 
@@ -334,21 +344,51 @@ describe("BackForward", () => {
             assertAddressRefused,
           ],
         ]) {
-          it(`passes over a snapshot when the ${changed} changes while its chunks load`, async () => {
-            const restoring = restore(snapshot());
-            await waitForEventLoop();
+          for (const [waitedFor, loadedBefore, loadedAfter] of [
+            ["its chunks load", [], ["CHECKED-CHUNK", "page-1"]],
+            [
+              "the page's bundle loads after its chunks",
+              ["CHECKED-CHUNK"],
+              ["page-1"],
+            ],
+          ]) {
+            it(`passes over a snapshot when the ${changed} changes while ${waitedFor}`, async () => {
+              const restoring = restore(snapshot());
+              await waitForEventLoop();
 
-            assert.strictEqual(chunkScripts().length, 1);
+              assert.strictEqual(chunkScripts().length, 1);
 
-            change();
-            announce();
-            await restoring;
-            await waitForEventLoop();
+              announce(...loadedBefore);
+              await waitForEventLoop();
 
-            sinon.assert.notCalled(restorePageStateStub);
-            assertGivenWay();
-          });
+              change();
+              announce(...loadedAfter);
+              await restoring;
+              await waitForEventLoop();
+
+              sinon.assert.notCalled(restorePageStateStub);
+              sinon.assert.notCalled(mountWhenReadyStub);
+              assertGivenWay();
+            });
+          }
         }
+
+        it("restores nothing when the page's bundle fails after the chunks are in", async () => {
+          const restoring = restore(snapshot());
+          await waitForEventLoop();
+
+          announce("CHECKED-CHUNK");
+          await waitForEventLoop();
+
+          errorsRaisedLater(() => ScriptRegistry.markFailed("page-1"));
+          await restoring;
+          await waitForEventLoop();
+
+          sinon.assert.notCalled(restorePageStateStub);
+          sinon.assert.notCalled(mountWhenReadyStub);
+          sinon.assert.notCalled(fetchPageStub);
+          sinon.assert.notCalled(reloadStub);
+        });
       });
     }
 
@@ -460,6 +500,32 @@ describe("BackForward", () => {
         assert.isNull(MountGate.pendingMount);
         assert.strictEqual(MountGate.requiredDigests.size, 0);
       });
+    });
+
+    // Nothing else says the navigation is over: the tab keeps the page being left.
+    it("ends the navigation when the page's bundle fails after the chunks are in, on Back or Forward in a document", async () => {
+      ScriptRegistry.failureHandler = (digest) =>
+        Hologram.handleScriptFailure(digest);
+
+      await goBackTo(snapshot());
+      await waitForEventLoop();
+
+      announce("CHECKED-CHUNK");
+      await waitForEventLoop();
+
+      const epoch = Hologram.registryEpoch;
+
+      const errors = errorsRaisedLater(() => pageBundleScripts()[0].onerror());
+
+      await waitForEventLoop();
+
+      try {
+        assert.strictEqual(errors.length, 1);
+        assert.isTrue(Hologram.deadEpochs.has(epoch));
+        sinon.assert.notCalled(restorePageStateStub);
+      } finally {
+        Hologram.deadEpochs.delete(epoch);
+      }
     });
   });
 
@@ -1095,7 +1161,7 @@ describe("BackForward", () => {
         );
       });
 
-      it("is restored at once when the tab has its chunks", async () => {
+      it("asks for no chunks when the tab has them, and is restored once the page's bundle has loaded", async () => {
         ScriptRegistry.statuses.set("SNAPSHOT", "loaded");
         seedSnapshot("history-chunks-2");
 
@@ -1103,12 +1169,24 @@ describe("BackForward", () => {
         await flushPromises();
 
         assert.deepStrictEqual(snapshotChunkScripts(), []);
+        assert.strictEqual(App.instanceId, instanceId);
+
+        const mountWhenReadyStub = sinon.stub(Hologram, "mountWhenReady");
+
+        try {
+          announce("restored-1");
+          await flushPromises();
+
+          sinon.assert.calledOnce(mountWhenReadyStub);
+        } finally {
+          mountWhenReadyStub.restore();
+        }
+
         assert.strictEqual(App.instanceId, "restored-instance");
-        assert.isNotNull(MountGate.pendingMount);
         sinon.assert.notCalled(fetchPageStub);
       });
 
-      it("is restored once its chunks have loaded", async () => {
+      it("is restored once its chunks and the page's bundle have loaded", async () => {
         seedSnapshot("history-chunks-3");
 
         await BackForward.handlePopstateEvent({state: "history-chunks-3"});
@@ -1121,13 +1199,24 @@ describe("BackForward", () => {
         announce("SNAPSHOT");
         await flushPromises();
 
-        assert.strictEqual(App.instanceId, "restored-instance");
+        assert.strictEqual(App.instanceId, instanceId);
 
         assert.deepStrictEqual(Array.from(MountGate.requiredDigests), [
           "restored-1",
         ]);
 
-        assert.isNotNull(MountGate.pendingMount);
+        const mountWhenReadyStub = sinon.stub(Hologram, "mountWhenReady");
+
+        try {
+          announce("restored-1");
+          await flushPromises();
+
+          sinon.assert.calledOnce(mountWhenReadyStub);
+        } finally {
+          mountWhenReadyStub.restore();
+        }
+
+        assert.strictEqual(App.instanceId, "restored-instance");
         sinon.assert.notCalled(fetchPageStub);
       });
 
@@ -1169,9 +1258,8 @@ describe("BackForward", () => {
 
           await flushPromises();
 
-          // What the runtime does once a script announces itself (#defineLoadedScripts).
           announce("restored-1");
-          MountGate.settle();
+          await flushPromises();
 
           assert.isNotNull(frame);
           assert.equal(Hologram.registryEpoch, 1);
@@ -1231,7 +1319,7 @@ describe("BackForward", () => {
           await flushPromises();
 
           announce("restored-1");
-          MountGate.settle();
+          await flushPromises();
 
           assert.isNotNull(frame);
 
@@ -1335,7 +1423,7 @@ describe("BackForward", () => {
         announce("OTHER-CODE");
         await flushPromises();
         announce("page-1");
-        MountGate.settle();
+        await flushPromises();
         frame();
 
         frame = null;
@@ -1608,11 +1696,14 @@ describe("BackForward", () => {
         announce("OTHER-CODE");
         await flushPromises();
 
-        assert.strictEqual(App.instanceId, "restored-instance");
-
         assert.deepStrictEqual(Array.from(MountGate.requiredDigests), [
           "page-1",
         ]);
+
+        announce("page-1");
+        await flushPromises();
+
+        assert.strictEqual(App.instanceId, "restored-instance");
 
         sinon.assert.notCalled(fetchPageStub);
       });
@@ -2587,6 +2678,7 @@ describe("BackForward", () => {
       let consoleErrorStub,
         fetchPageDigestStub,
         instanceId,
+        mountWhenReadyStub,
         originalHistoryId,
         originalPagePath,
         originalState,
@@ -2603,6 +2695,10 @@ describe("BackForward", () => {
 
         consoleErrorStub = sinon.stub(console, "error");
         reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+
+        // The page's bundle is in, so the snapshot is restored, and the mount is left out.
+        ScriptRegistry.statuses.set("restored-under-url-1", "loaded");
+        mountWhenReadyStub = sinon.stub(Hologram, "mountWhenReady");
 
         fetchPageDigestStub = sinon
           .stub(Client, "fetchPageDigest")
@@ -2627,6 +2723,7 @@ describe("BackForward", () => {
 
       afterEach(() => {
         pageModuleStub.restore();
+        mountWhenReadyStub.restore();
         fetchPageDigestStub.restore();
         reloadStub.restore();
         consoleErrorStub.restore();
@@ -3115,6 +3212,10 @@ describe("BackForward", () => {
         fetchPageStub = sinon.stub(Client, "fetchPage");
         reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
 
+        // The page's bundle is in, so the snapshot is restored, and the mount is left out.
+        ScriptRegistry.statuses.set("restored-before-first-render-1", "loaded");
+        sinon.stub(Hologram, "mountWhenReady");
+
         fetchPageDigestStub = sinon
           .stub(Client, "fetchPageDigest")
           .callsFake((_pageModule, onSuccess) => {
@@ -3464,8 +3565,12 @@ describe("BackForward", () => {
             await waitForEventLoop();
             sinon.assert.notCalled(moveSpy);
 
-            ScriptRegistry.statuses.set("restored-1", "loaded");
-            MountGate.settle();
+            globalThis.Hologram.pendingScripts = [
+              {define: () => null, digest: "restored-1"},
+            ];
+
+            ScriptRegistry.defineLoaded({});
+            await waitForEventLoop();
 
             sinon.assert.calledOnce(renderStub);
             sinon.assert.calledOnce(moveSpy);
@@ -3629,6 +3734,7 @@ describe("BackForward", () => {
         fetchPageDigestStub,
         fetchPageStub,
         instanceId,
+        mountWhenReadyStub,
         originalHistoryId;
 
       let resetCount = 0;
@@ -3640,6 +3746,10 @@ describe("BackForward", () => {
         originalHistoryId = BackForward.historyId;
         consoleErrorStub = sinon.stub(console, "error");
         fetchPageStub = sinon.stub(Client, "fetchPage");
+
+        // The page's bundle is in, so the snapshot is restored, and the mount is left out.
+        ScriptRegistry.statuses.set("restored-error-page-1", "loaded");
+        mountWhenReadyStub = sinon.stub(Hologram, "mountWhenReady");
 
         fetchPageDigestStub = sinon
           .stub(Client, "fetchPageDigest")
@@ -3666,6 +3776,7 @@ describe("BackForward", () => {
 
         const requestedPageAfterReset = Hologram.requestedPageModule();
 
+        mountWhenReadyStub.restore();
         fetchPageDigestStub.restore();
         fetchPageStub.restore();
         consoleErrorStub.restore();
@@ -3858,6 +3969,7 @@ describe("BackForward", () => {
         fetchPageDigestStub,
         fetchPageStub,
         instanceId,
+        mountWhenReadyStub,
         originalHistoryId;
 
       beforeEach(() => {
@@ -3865,6 +3977,10 @@ describe("BackForward", () => {
         originalHistoryId = BackForward.historyId;
         consoleErrorStub = sinon.stub(console, "error");
         fetchPageStub = sinon.stub(Client, "fetchPage");
+
+        // The page's bundle is in, so the snapshot is restored, and the mount is left out.
+        ScriptRegistry.statuses.set("restored-for-identity-1", "loaded");
+        mountWhenReadyStub = sinon.stub(Hologram, "mountWhenReady");
 
         fetchPageDigestStub = sinon
           .stub(Client, "fetchPageDigest")
@@ -3878,6 +3994,7 @@ describe("BackForward", () => {
       });
 
       afterEach(() => {
+        mountWhenReadyStub.restore();
         fetchPageDigestStub.restore();
         fetchPageStub.restore();
         consoleErrorStub.restore();
@@ -5315,6 +5432,9 @@ describe("BackForward", () => {
       );
 
       loadDocument(serializedPage(pageModule, Type.map()));
+
+      // The document's own page bundle is in.
+      ScriptRegistry.statuses.set("page-1", "loaded");
     });
 
     afterEach(() => {

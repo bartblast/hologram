@@ -7409,8 +7409,9 @@ describe("Hologram", () => {
             url: ownUrl(),
           });
 
-          let digestStub, instanceId;
+          let digestStub, instanceId, restoring;
 
+          // The restore waits for the page's bundle, which restoredBundleArrives() brings.
           const restore = async (
             historyId,
             digest,
@@ -7426,8 +7427,18 @@ describe("Hologram", () => {
 
             digestStub.callsFake((_module, onSuccess) => onSuccess(digest));
 
-            await BackForward.handlePopstateEvent({state: historyId});
+            restoring = BackForward.handlePopstateEvent({state: historyId});
             await waitForEventLoop();
+          };
+
+          const restoredBundleArrives = async (pageDigest) => {
+            globalThis.Hologram.pendingScripts = [
+              {define: () => null, digest: pageDigest},
+            ];
+
+            ScriptRegistry.defineLoaded({});
+
+            await restoring;
           };
 
           beforeEach(() => {
@@ -7447,21 +7458,35 @@ describe("Hologram", () => {
 
           it("takes the page as rendered for the previous user when none rendered since the move", async () => {
             const mark = sinon.stub(ComponentRegistry, "markForPreviousUser");
+            const mountWhenReady = sinon.stub(Hologram, "mountWhenReady");
             dataLayer.isRenderedForPreviousUser = true;
 
-            await restore("history-snapshot-5", "restored-5");
-            mark.restore();
+            try {
+              await restore("history-snapshot-5", "restored-5");
+              await restoredBundleArrives("restored-5");
+            } finally {
+              mark.restore();
+              mountWhenReady.restore();
+            }
 
+            sinon.assert.calledOnce(mountWhenReady);
             sinon.assert.calledOnce(mark);
           });
 
           it("takes the page as it was saved when a page rendered since the move", async () => {
             const mark = sinon.stub(ComponentRegistry, "markForPreviousUser");
+            const mountWhenReady = sinon.stub(Hologram, "mountWhenReady");
             dataLayer.isRenderedForPreviousUser = false;
 
-            await restore("history-snapshot-6", "restored-6");
-            mark.restore();
+            try {
+              await restore("history-snapshot-6", "restored-6");
+              await restoredBundleArrives("restored-6");
+            } finally {
+              mark.restore();
+              mountWhenReady.restore();
+            }
 
+            sinon.assert.calledOnce(mountWhenReady);
             sinon.assert.notCalled(mark);
           });
 
@@ -7469,7 +7494,7 @@ describe("Hologram", () => {
             await restore("history-snapshot-1", "restored-1");
 
             IdentityTracker.observe("2.tag-2");
-            bundleArrives("restored-1");
+            await restoredBundleArrives("restored-1");
 
             sinon.assert.calledOnce(fetchPageStub);
 
@@ -7491,15 +7516,17 @@ describe("Hologram", () => {
 
             sinon.assert.notCalled(dataLayer.mountRestoredPage);
 
+            let error = null;
+
             try {
-              assert.throws(
-                () => bundleArrives("restored-answers"),
-                "mount failed",
-              );
+              await restoredBundleArrives("restored-answers");
+            } catch (caught) {
+              error = caught;
             } finally {
               Hologram.isMounting = false;
             }
 
+            assert.strictEqual(error?.message, "mount failed");
             sinon.assert.calledOnce(dataLayer.mountRestoredPage);
           });
 
@@ -7509,7 +7536,7 @@ describe("Hologram", () => {
             await restore("history-snapshot-2", "restored-2");
 
             IdentityTracker.observe("2.tag-2");
-            bundleArrives("restored-2");
+            await restoredBundleArrives("restored-2");
 
             sinon.assert.calledOnce(fetchPageStub);
 
@@ -7524,7 +7551,7 @@ describe("Hologram", () => {
             await restore("history-snapshot-4", "restored-4", [0, 640]);
 
             IdentityTracker.observe("2.tag-2");
-            bundleArrives("restored-4");
+            await restoredBundleArrives("restored-4");
 
             await fetchPageStub.firstCall.args[1]({
               ...payloadFor("restored-answer-4"),
@@ -7564,7 +7591,7 @@ describe("Hologram", () => {
             await restore("history-snapshot-3", "restored-3");
 
             IdentityTracker.observe("2.tag-2");
-            bundleArrives("restored-3");
+            await restoredBundleArrives("restored-3");
 
             const freshRows = {
               put_entity: {"App.Task": [{id: "t2", title: "Bob's task"}]},
