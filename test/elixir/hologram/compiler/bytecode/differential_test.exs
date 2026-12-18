@@ -125,34 +125,25 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  @tag :skip_on_windows
   test ":os", %{tmp_dir: tmp_dir} do
-    # The run calls each function that compiles on the BEAM too. cmd/1 and cmd/2 would run drawn strings
-    # in a shell once os:do_cmd/2 compiles, and internal_init_cmd_shell/0 sets the shell they use for
-    # the whole VM.
-    with_side_effects = [cmd: 1, cmd: 2, internal_init_cmd_shell: 0]
-    only = :os.module_info(:exports) -- ([module_info: 0, module_info: 1] ++ with_side_effects)
+    assert_os_runs_like_beam(tmp_dir)
+  end
 
-    assert_module_runs_like_beam(:os, tmp_dir,
-      only: only,
-      known: %{
-        # reads the environment of the BEAM's OS process
-        {:getenv, 0} => "by design",
-        # reads the BEAM's clock, which starts from another origin
-        {:perf_counter, 1} => "by design",
-        # reads the OS the BEAM runs on
-        {:type, 0} => "by design",
-        # reads the version of the OS the BEAM runs on
-        {:version, 0} => "by design"
-      },
-      skipped: [
-        # every call reaches filename:pathtype/1, which this test's runtime doesn't load, and then
-        # file:read_file_info/1, which the client lacks (#1532)
-        find_executable: 1,
-        # every call reaches filename:pathtype/1, which this test's runtime doesn't load, and then
-        # file:read_file_info/1, which the client lacks (#1532)
-        find_executable: 2
-      ]
-    )
+  @tag :skip_on_unix
+  test ":os on Windows", %{tmp_dir: tmp_dir} do
+    # The client answers like a Unix BEAM, which takes any character in a variable's name. A Windows
+    # BEAM raises on one above 0xFFFF.
+    run = assert_os_runs_like_beam(tmp_dir, %{{:getenv, 2} => "by design"})
+
+    assert Enum.all?(run.known, fn
+             {{:getenv, [name, default]}, beam_result, js_result} ->
+               Enum.any?(name, &(&1 > 0xFFFF)) and beam_result == {:error, :error, :badarg} and
+                 js_result == {:ok, default}
+
+             _other_known ->
+               true
+           end)
   end
 
   # filename picks its path rules by os:type/0, which is win32 on a Windows BEAM and {:unix, :web} on
@@ -337,6 +328,40 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         other_modules: [:unicode_util]
       )
     end
+  end
+
+  defp assert_os_runs_like_beam(tmp_dir, platform_known \\ %{}) do
+    # The run calls each function that compiles on the BEAM too. cmd/1 and cmd/2 would run drawn strings
+    # in a shell once os:do_cmd/2 compiles, and internal_init_cmd_shell/0 sets the shell they use for
+    # the whole VM.
+    with_side_effects = [cmd: 1, cmd: 2, internal_init_cmd_shell: 0]
+    only = :os.module_info(:exports) -- ([module_info: 0, module_info: 1] ++ with_side_effects)
+
+    assert_module_runs_like_beam(:os, tmp_dir,
+      only: only,
+      known:
+        Map.merge(
+          %{
+            # reads the environment of the BEAM's OS process
+            {:getenv, 0} => "by design",
+            # reads the BEAM's clock, which starts from another origin
+            {:perf_counter, 1} => "by design",
+            # reads the OS the BEAM runs on
+            {:type, 0} => "by design",
+            # reads the version of the OS the BEAM runs on
+            {:version, 0} => "by design"
+          },
+          platform_known
+        ),
+      skipped: [
+        # every call reaches filename:pathtype/1, which this test's runtime doesn't load, and then
+        # file:read_file_info/1, which the client lacks (#1532)
+        find_executable: 1,
+        # every call reaches filename:pathtype/1, which this test's runtime doesn't load, and then
+        # file:read_file_info/1, which the client lacks (#1532)
+        find_executable: 2
+      ]
+    )
   end
 
   # Generated args are never a list of atoms and binaries, so no generated call returns a value.
