@@ -472,6 +472,7 @@ describe("Type", () => {
       context: {module: module, stacktrace: null, vars: {}},
       name: "-my_fun/1-fun-0-",
       uniq: 1,
+      asyncLambda: null,
       env: env,
       index: 2,
       lambda: lambda,
@@ -479,6 +480,25 @@ describe("Type", () => {
     };
 
     assert.deepStrictEqual(result, expected);
+  });
+
+  it("compiledFunction() with an async lambda", () => {
+    const lambda = (x) => x;
+    const asyncLambda = async (x) => x;
+
+    const result = Type.compiledFunction(
+      Type.atom("my_module"),
+      "-my_fun/1-fun-0-",
+      1,
+      2,
+      12345,
+      [],
+      lambda,
+      asyncLambda,
+    );
+
+    assert.strictEqual(result.asyncLambda, asyncLambda);
+    assert.strictEqual(result.lambda, lambda);
   });
 
   describe("componentMetadataStruct()", () => {

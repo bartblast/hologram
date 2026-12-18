@@ -244,10 +244,21 @@ export default class Type {
   // A fun made by bytecode-compiled code (the BEAM's make_fun3). module is the module atom, name
   // the name of the function the fun runs (the lambda), arity the fun's arity, index and oldUniq
   // the BEAM's identity of the fun within its module, env the captured values and lambda the JS
-  // function, called with the fun's args followed by env. env is never mutated.
+  // function, called with the fun's args followed by env. env is never mutated. asyncLambda is
+  // the lambda's waiting copy, called the same way by waiting code, or null when the fun was made
+  // outside waiting code or its function has no waiting copy.
   // The context is built directly, since Interpreter.buildContext() turns any module into an
   // Elixir alias.
-  static compiledFunction(module, name, arity, index, oldUniq, env, lambda) {
+  static compiledFunction(
+    module,
+    name,
+    arity,
+    index,
+    oldUniq,
+    env,
+    lambda,
+    asyncLambda = null,
+  ) {
     return {
       type: "anonymous_function",
       arity: arity,
@@ -259,6 +270,7 @@ export default class Type {
       name: name,
       // Kept so code that doesn't know compiled funs yet keeps working.
       uniq: ERTS.funSequence.next(),
+      asyncLambda: asyncLambda,
       env: env,
       index: index,
       lambda: lambda,

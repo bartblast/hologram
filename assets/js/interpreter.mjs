@@ -402,9 +402,10 @@ export default class Interpreter {
       Interpreter.raiseFunCallError(fun, argsArray);
     }
 
-    // A compiled fun has no waiting version, so its lambda runs here too.
+    // A compiled fun made in waiting code runs its lambda's waiting copy, one made elsewhere its
+    // only lambda.
     if (fun.lambda !== null) {
-      return Interpreter.#callCompiledFun(fun, argsArray);
+      return Interpreter.#callCompiledFun(fun, argsArray, true);
     }
 
     // A capture of a function the client doesn't have, like a server-only one, runs its own body,
@@ -452,14 +453,17 @@ export default class Interpreter {
     return result;
   }
 
-  // Calls the lambda of a compiled fun that canCallFun() accepted. One still pending has no code on
-  // the page, which the BEAM finds out only once the fun is called.
-  static #callCompiledFun(fun, argsArray) {
+  // Calls the lambda of a compiled fun that canCallFun() accepted, or its waiting copy when waiting
+  // is true and the fun has one. One still pending has no code on the page, which the BEAM finds
+  // out only once the fun is called.
+  static #callCompiledFun(fun, argsArray, waiting = false) {
     if (fun.lambda === Interpreter.PENDING_LAMBDA) {
       Interpreter.#raiseUndefinedFunError(fun, argsArray);
     }
 
-    return fun.lambda(...argsArray, ...fun.env);
+    const lambda = waiting ? (fun.asyncLambda ?? fun.lambda) : fun.lambda;
+
+    return lambda(...argsArray, ...fun.env);
   }
 
   // Runs the first of the given clauses of the anonymous function that matches the args, which
@@ -567,6 +571,18 @@ export default class Interpreter {
     Interpreter.markTailCall();
 
     return Interpreter.callAnonymousFunctionSync(fun, argsArray);
+  }
+
+  // The callFunLast() waiting code makes: the fun runs its waiting version, as in
+  // asyncCallAnonymousFunction(), and the caller awaits the result.
+  static asyncCallFunLast(fun, argsArray) {
+    if (!Interpreter.canCallFun(fun, argsArray)) {
+      Interpreter.raiseFunCallError(fun, argsArray);
+    }
+
+    Interpreter.markTailCall();
+
+    return Interpreter.asyncCallAnonymousFunction(fun, argsArray);
   }
 
   // Whether the call of fun with the args (a JS array of terms) gets as far as running the fun. When

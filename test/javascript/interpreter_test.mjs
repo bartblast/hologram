@@ -51,6 +51,21 @@ function compiledFunFixture(env = [Type.atom("a"), Type.atom("b")]) {
   );
 }
 
+// A compiled fun of arity 1 whose lambda returns :plain, its arg and env values in a tuple, and
+// whose waiting copy returns :copy and the same values.
+function compiledFunWithAsyncLambdaFixture() {
+  return Type.compiledFunction(
+    Type.atom("my_module"),
+    "-my_fun/0-fun-0-",
+    1,
+    0,
+    12345,
+    [Type.atom("a")],
+    (...args) => Type.tuple([Type.atom("plain"), ...args]),
+    async (...args) => Type.tuple([Type.atom("copy"), ...args]),
+  );
+}
+
 // A compiled fun of arity 1 restored before its code was there.
 function pendingFunFixture(module) {
   return Type.compiledFunction(
@@ -459,6 +474,19 @@ describe("Interpreter", () => {
       );
     });
 
+    it("calls a compiled fun's waiting lambda with the args followed by the env", async () => {
+      const fun = compiledFunWithAsyncLambdaFixture();
+
+      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("copy"), Type.integer(1), Type.atom("a")]),
+      );
+    });
+
     it("raises BadArityError when a compiled fun gets the wrong number of args", () => {
       const fun = compiledFunFixture();
       const args = [Type.integer(1), Type.integer(2)];
@@ -595,6 +623,95 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(CallStack.snapshot(), []);
       });
     });
+  });
+
+  describe("asyncCallFunLast()", () => {
+    const buildFrame = (functionName) => ({
+      module: "my_module",
+      moduleIsAtom: true,
+      function: functionName,
+      arityOrArgs: 1,
+      file: "my_module.erl",
+      line: 7,
+      errorInfo: null,
+      hidden: false,
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("resolves to the result of the fun's waiting lambda", async () => {
+      const result = await Interpreter.asyncCallFunLast(
+        compiledFunWithAsyncLambdaFixture(),
+        [Type.integer(1)],
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("copy"), Type.integer(1), Type.atom("a")]),
+      );
+    });
+
+    it("calls the lambda of a fun with no waiting lambda", async () => {
+      const result = await Interpreter.asyncCallFunLast(compiledFunFixture(), [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+
+    it("hides the caller's frame while the fun runs", async () => {
+      let framesDuringCall;
+
+      const fun = Type.compiledFunction(
+        Type.atom("my_module"),
+        "-my_fun/0-fun-0-",
+        1,
+        0,
+        12345,
+        [],
+        (x) => x,
+        async (x) => {
+          framesDuringCall = CallStack.snapshot();
+          return x;
+        },
+      );
+
+      const outerFrame = buildFrame("my_outer_fun");
+      CallStack.push(outerFrame);
+      CallStack.push(buildFrame("my_fun"));
+
+      await Interpreter.asyncCallFunLast(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(framesDuringCall, [outerFrame]);
+    });
+
+    it("raises BadFunctionError for a term that isn't a fun", () => {
+      const term = Type.integer(1);
+
+      assertBoxedError(
+        () => Interpreter.asyncCallFunLast(term, [Type.integer(1)]),
+        "BadFunctionError",
+        buildBadFunctionErrorMsg(term),
+      );
+    });
+
+    it("raises BadArityError when the fun gets the wrong number of args", () => {
+      const fun = compiledFunWithAsyncLambdaFixture();
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.asyncCallFunLast(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+
+    testPendingLambda(Interpreter.asyncCallFunLast, {tailCall: true});
   });
 
   describe("asyncCallNamedFunction()", () => {
@@ -2086,6 +2203,17 @@ describe("Interpreter", () => {
       const result = Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
 
       assert.deepStrictEqual(result, Type.tuple([Type.integer(1)]));
+    });
+
+    it("calls a compiled fun's lambda, not its waiting lambda", () => {
+      const fun = compiledFunWithAsyncLambdaFixture();
+
+      const result = Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("plain"), Type.integer(1), Type.atom("a")]),
+      );
     });
 
     it("raises the raw function_clause reason when no clause matches", () => {
