@@ -1,6 +1,6 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert, defineRuntimeGlobals, sinon} from "../support/helpers.mjs";
 
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
@@ -13,6 +13,16 @@ const x = state.x;
 // Returns its argument.
 function identity() {
   return state.stack.pop();
+}
+
+// Lets the scheduled microtasks run.
+function nextMacrotask() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+// Pauses, then returns the value it's resumed with.
+function pauser() {
+  return Scheduler.pause(identity);
 }
 
 describe("Scheduler", () => {
@@ -110,7 +120,7 @@ describe("Scheduler", () => {
     assert.strictEqual(process2.result, 2);
   });
 
-  it("fails a process whose block returns null without ending it", () => {
+  it("fails a process whose block returns null without pausing or ending it", () => {
     const process = Scheduler.spawn(() => null, []);
 
     Scheduler.run();
@@ -120,13 +130,13 @@ describe("Scheduler", () => {
 
     assert.strictEqual(
       process.error.message,
-      "a block returned null without ending its process",
+      "a block returned null without pausing or ending its process",
     );
 
     assert.isNull(process.stack);
   });
 
-  it("fails a process whose block returns undefined without ending it", () => {
+  it("fails a process whose block returns undefined without pausing or ending it", () => {
     const process = Scheduler.spawn(() => {}, []);
 
     Scheduler.run();
@@ -136,7 +146,7 @@ describe("Scheduler", () => {
 
     assert.strictEqual(
       process.error.message,
-      "a block returned undefined without ending its process",
+      "a block returned undefined without pausing or ending its process",
     );
 
     assert.isNull(process.stack);
@@ -256,12 +266,242 @@ describe("Scheduler", () => {
     assert.strictEqual(x.length, 0);
   });
 
+  describe("pause() and resume()", () => {
+    it("pauses a process and continues it at the given block with the resume values", () => {
+      const process = Scheduler.spawn(pauser, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "waiting");
+      assert.strictEqual(process.next, identity);
+      assert.isNotNull(process.stack);
+      assert.isNull(process.result);
+
+      Scheduler.resume(process, ["my value"]);
+
+      assert.strictEqual(process.status, "runnable");
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, "my value");
+      assert.isNull(process.stack);
+      assert.isNull(process.next);
+    });
+
+    it("runs processes that pause in turn interleaved, in FIFO order", () => {
+      const log = [];
+
+      // Logs its name, then pauses twice, logging its name and the resume value each time.
+      function logger() {
+        log.push(x[0]);
+        state.stack.push(x[0], loggerContinuation1);
+        return Scheduler.pause(state.stack.pop());
+      }
+
+      function loggerContinuation1() {
+        const name = state.stack.pop();
+        log.push(`${name}:${x[0]}`);
+        state.stack.push(name, loggerContinuation2);
+        return Scheduler.pause(state.stack.pop());
+      }
+
+      function loggerContinuation2() {
+        const name = state.stack.pop();
+        log.push(`${name}:${x[0]}`);
+        x[0] = name;
+        return state.stack.pop();
+      }
+
+      const process1 = Scheduler.spawn(logger, ["a"]);
+      const process2 = Scheduler.spawn(logger, ["b"]);
+
+      Scheduler.run();
+
+      Scheduler.resume(process2, [1]);
+      Scheduler.resume(process1, [2]);
+      Scheduler.run();
+
+      Scheduler.resume(process1, [3]);
+      Scheduler.resume(process2, [4]);
+      Scheduler.run();
+
+      assert.deepStrictEqual(log, ["a", "b", "b:1", "a:2", "a:3", "b:4"]);
+      assert.strictEqual(process1.status, "done");
+      assert.strictEqual(process1.result, "a");
+      assert.strictEqual(process2.status, "done");
+      assert.strictEqual(process2.result, "b");
+    });
+
+    it("resumes with no values by default", () => {
+      const process = Scheduler.spawn(pauser, []);
+
+      Scheduler.run();
+      Scheduler.resume(process);
+
+      assert.deepStrictEqual(process.x, []);
+    });
+
+    it("loads a copy of the resume values", () => {
+      const process = Scheduler.spawn(pauser, []);
+
+      Scheduler.run();
+
+      const values = [1];
+      Scheduler.resume(process, values);
+      values[0] = 2;
+
+      Scheduler.run();
+
+      assert.strictEqual(process.result, 1);
+    });
+
+    it("fails a process whose block throws after pausing", () => {
+      const error = new Error("my error");
+
+      function pausingThrower() {
+        Scheduler.pause(identity);
+        throw error;
+      }
+
+      const process = Scheduler.spawn(pausingThrower, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      assert.strictEqual(process.error, error);
+      assert.isNull(process.next);
+      assert.isNull(process.stack);
+    });
+
+    it("throws when resuming a runnable process", () => {
+      const process = Scheduler.spawn(identity, []);
+
+      assert.throw(
+        () => Scheduler.resume(process, []),
+        HologramInterpreterError,
+        "can't resume a process that is runnable, not waiting",
+      );
+    });
+
+    it("throws when resuming a done process", () => {
+      const process = Scheduler.spawn(identity, []);
+
+      Scheduler.run();
+
+      assert.throw(
+        () => Scheduler.resume(process, []),
+        HologramInterpreterError,
+        "can't resume a process that is done, not waiting",
+      );
+    });
+
+    it("throws when resuming a failed process", () => {
+      const process = Scheduler.spawn(() => null, []);
+
+      Scheduler.run();
+
+      assert.throw(
+        () => Scheduler.resume(process, []),
+        HologramInterpreterError,
+        "can't resume a process that is failed, not waiting",
+      );
+    });
+  });
+
+  describe("drains", () => {
+    afterEach(() => {
+      sinon.restore();
+    });
+
+    it("runs a spawned process on a microtask", async () => {
+      const process = Scheduler.spawn(identity, [123]);
+
+      assert.strictEqual(process.status, "runnable");
+
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, 123);
+    });
+
+    it("runs a resumed process on a microtask", async () => {
+      const process = Scheduler.spawn(pauser, []);
+
+      Scheduler.run();
+      Scheduler.resume(process, [123]);
+
+      assert.strictEqual(process.status, "runnable");
+
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, 123);
+    });
+
+    it("schedules one drain for spawns in the same tick", async () => {
+      const queueMicrotaskSpy = sinon.spy(globalThis, "queueMicrotask");
+
+      const process1 = Scheduler.spawn(identity, [1]);
+      const process2 = Scheduler.spawn(identity, [2]);
+
+      assert.strictEqual(queueMicrotaskSpy.callCount, 1);
+
+      await nextMacrotask();
+
+      assert.strictEqual(process1.status, "done");
+      assert.strictEqual(process2.status, "done");
+    });
+
+    it("only queues processes spawned or resumed inside a running loop", async () => {
+      const log = [];
+
+      function logArg() {
+        log.push(x[0]);
+        return state.stack.pop();
+      }
+
+      const waiting = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+
+      function spawnerResumer() {
+        Scheduler.spawn(logArg, ["spawned"]);
+        Scheduler.resume(waiting, ["resumed"]);
+        return state.stack.pop();
+      }
+
+      Scheduler.spawn(spawnerResumer, []);
+
+      const queueMicrotaskSpy = sinon.spy(globalThis, "queueMicrotask");
+
+      Scheduler.run();
+
+      assert.strictEqual(queueMicrotaskSpy.callCount, 0);
+      assert.deepStrictEqual(log, ["spawned"]);
+      assert.strictEqual(waiting.status, "done");
+      assert.strictEqual(waiting.result, "resumed");
+
+      await nextMacrotask();
+
+      assert.deepStrictEqual(log, ["spawned"]);
+    });
+  });
+
   describe("reset()", () => {
     it("empties the run queue", () => {
       const process = Scheduler.spawn(identity, [1]);
 
       Scheduler.reset();
       Scheduler.run();
+
+      assert.strictEqual(process.status, "runnable");
+    });
+
+    it("cancels a scheduled drain", async () => {
+      const process = Scheduler.spawn(identity, [1]);
+
+      Scheduler.reset();
+      await nextMacrotask();
 
       assert.strictEqual(process.status, "runnable");
     });

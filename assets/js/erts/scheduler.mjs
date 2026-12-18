@@ -20,11 +20,19 @@ import Process from "./process.mjs";
 //    any continuation.
 // 4. When a process's first function returns, the exit block records x[0] as the process's result,
 //    marks it done and returns null, which ends the loop for that process.
-// 5. Registers aren't kept when a process is switched out. A process is switched out only when it
-//    ends, so the loop never saves them, and they are cleared when the loop ends.
+// 5. A block that has to wait returns Scheduler.pause(next): the process waits, and next is the
+//    block it runs when Scheduler.resume(process, values) wakes it.
+// 6. Registers aren't kept across a pause. A block that pauses keeps on the stack what it needs, and
+//    resume's values are loaded into x[0..] when the process runs again. A process is switched out
+//    only when it pauses or ends, so the loop never saves registers, and they are cleared when the
+//    loop ends.
 //
 // A block that throws fails its process, with the thrown value as its error. A block that returns
-// null or undefined without ending its process is a runtime bug, which fails the process too.
+// null or undefined without pausing or ending its process is a runtime bug, which fails the process
+// too.
+//
+// spawn() and resume() called outside a running loop schedule one run() on a microtask. Inside a
+// running loop they only queue, and the running loop takes the process.
 //
 // Hot state lives in module-level constants and lets rather than static private fields, which
 // esbuild's target turns into WeakMap lookups.
@@ -37,6 +45,25 @@ const queue = [];
 let queueHead = 0;
 
 let running = false;
+
+// A run() is scheduled on a microtask and hasn't started yet.
+let drainScheduled = false;
+
+function drain() {
+  // reset() or a direct run() since the microtask was queued leaves nothing for it to do.
+  if (drainScheduled) {
+    Scheduler.run();
+  }
+}
+
+function enqueue(process) {
+  queue.push(process);
+
+  if (!running && !drainScheduled) {
+    drainScheduled = true;
+    queueMicrotask(drain);
+  }
+}
 
 function exitBlock() {
   const process = state.process;
@@ -75,9 +102,33 @@ export default class Scheduler {
     queue.length = 0;
     queueHead = 0;
     running = false;
+    drainScheduled = false;
     state.process = null;
     state.stack = null;
     state.x.length = 0;
+  }
+
+  // For blocks: makes the running process wait, with next as the block to run when it's resumed.
+  // The block returns what this returns.
+  static pause(next) {
+    const process = state.process;
+    process.status = "waiting";
+    process.next = next;
+
+    return null;
+  }
+
+  // Makes a waiting process runnable again, with values to load into x[0..] when it runs.
+  static resume(process, values = []) {
+    if (process.status !== "waiting") {
+      throw new HologramInterpreterError(
+        `can't resume a process that is ${process.status}, not waiting`,
+      );
+    }
+
+    process.status = "runnable";
+    process.x = values.slice();
+    enqueue(process);
   }
 
   // Runs the queued processes until none is left. A call made while the loop already runs, from JS
@@ -88,6 +139,7 @@ export default class Scheduler {
     }
 
     running = true;
+    drainScheduled = false;
 
     try {
       while (queueHead < queue.length) {
@@ -123,7 +175,7 @@ export default class Scheduler {
             failProcess(
               process,
               new HologramInterpreterError(
-                `a block returned ${block} without ending its process`,
+                `a block returned ${block} without pausing or ending its process`,
               ),
             );
           }
@@ -151,7 +203,7 @@ export default class Scheduler {
   static spawn(entry, args) {
     const process = new Process(entry, args);
     process.stack.push(exitBlock);
-    queue.push(process);
+    enqueue(process);
 
     return process;
   }
