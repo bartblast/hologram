@@ -7,6 +7,7 @@ import {
   nativeRecordFixture,
 } from "./support/helpers.mjs";
 
+import Bitstring from "../../assets/js/bitstring.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
@@ -1046,6 +1047,7 @@ describe("Type", () => {
         oldUniq = 12345,
         arity = 1,
         env = [Type.integer(1)],
+        newUniq = null,
       } = {}) =>
         Type.compiledFunction(
           Type.atom(module),
@@ -1055,6 +1057,7 @@ describe("Type", () => {
           oldUniq,
           env,
           () => null,
+          newUniq,
         );
 
       const buildCapture = (module, fun) =>
@@ -1062,10 +1065,30 @@ describe("Type", () => {
           module: Type.alias("MyModule"),
         });
 
-      it("encodes a compiled fun by its module, index, oldUniq, arity and env", () => {
+      it("encodes a compiled fun by its module, index, oldUniq, arity, newUniq and env", () => {
         assert.equal(
           Type.encodeMapKey(buildCompiledFun()),
-          'compiled_function(["my_module",0,12345,1],integer(1))',
+          'compiled_function(["my_module",0,12345,1,null],integer(1))',
+        );
+      });
+
+      it("encodes a compiled fun's newUniq by its bitstring key", () => {
+        const newUniq = Type.bitstring("map_key_test_nu1");
+
+        assert.equal(
+          Type.encodeMapKey(buildCompiledFun({newUniq})),
+          `compiled_function(["my_module",0,12345,1,"${Bitstring.encodeMapKey(newUniq)}"],integer(1))`,
+        );
+      });
+
+      it("encodes compiled funs with a different newUniq differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(
+            buildCompiledFun({newUniq: Type.bitstring("map_key_test_nu1")}),
+          ),
+          Type.encodeMapKey(
+            buildCompiledFun({newUniq: Type.bitstring("map_key_test_nu2")}),
+          ),
         );
       });
 

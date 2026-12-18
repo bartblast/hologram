@@ -25,8 +25,9 @@ export default class Deserializer {
   // get larger numbers. Copies of one fun within the serialized value come back as one fun.
   //
   // A fun of a compiled Erlang module is written by name, and its lambda is the one its module's code
-  // registered. Saved state is read before the page's own code is defined, so when the lambda isn't
-  // registered yet the fun gets Interpreter.PENDING_LAMBDA, which a call looks up again. A fun whose
+  // registered (see Interpreter.resolveCompiledFun()). Saved state is read before the page's own code
+  // is defined, so when the lambda isn't registered yet the fun keeps Interpreter.PENDING_LAMBDA,
+  // which a call looks up again. A fun whose
   // code never comes raises on a call, as on the BEAM (see Interpreter.canCallFun()).
   static deserialize(serialized) {
     const [version, data] =
@@ -107,25 +108,19 @@ export default class Deserializer {
       return restored;
     }
 
-    const module = $.#deserializeValue(obj.m, version, state);
-    const entry = Interpreter.compiledLambda(
-      Type.atomToString(module),
-      obj.i,
-      obj.o,
-    );
-
     const fun = Type.compiledFunction(
-      module,
+      $.#deserializeValue(obj.m, version, state),
       $.#deserializeValue(obj.n, version, state),
       obj.a - env.length,
       obj.i,
       obj.o,
       env,
-      entry === null ? Interpreter.PENDING_LAMBDA : entry.lambda,
+      Interpreter.PENDING_LAMBDA,
       // A payload written before the new uniq was added has none.
       obj.q === undefined ? null : $.#deserializeValue(obj.q, version, state),
     );
 
+    Interpreter.resolveCompiledFun(fun);
     fun.uniq = obj.u;
 
     return $.#restoreFunction(fun, state);

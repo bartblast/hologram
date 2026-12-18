@@ -10,6 +10,7 @@ import {
 import Deserializer from "../../assets/js/deserializer.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
+import Interpreter from "../../assets/js/interpreter.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -242,6 +243,25 @@ describe("Serializer", () => {
 
             const expected =
               '[4,{"t":"cf","m":"amy_module","n":"j-my_fun/0-fun-0-","a":1,"i":0,"o":12345,"q":"s0123456789abcdef","u":1,"e":[]}]';
+
+            assert.equal(serialize(fun, "client"), expected);
+          });
+
+          it("client destination, whose code the page doesn't hold", () => {
+            ERTS.funSequence.reset();
+
+            const fun = Type.compiledFunction(
+              Type.atom("my_module"),
+              null,
+              1,
+              0,
+              12345,
+              [],
+              Interpreter.PENDING_LAMBDA,
+            );
+
+            const expected =
+              '[4,{"t":"cf","m":"amy_module","n":null,"a":1,"i":0,"o":12345,"q":null,"u":1,"e":[]}]';
 
             assert.equal(serialize(fun, "client"), expected);
           });

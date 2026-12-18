@@ -44,7 +44,7 @@ function capture(module, fun, arity) {
   return Type.functionCapture(module, fun, arity, [], context);
 }
 
-function compiled(module, index, oldUniq, env, arity = 1) {
+function compiled(module, index, oldUniq, env, arity = 1, newUniq = null) {
   return Type.compiledFunction(
     Type.atom(module),
     "-f/1-fun-0-",
@@ -53,6 +53,7 @@ function compiled(module, index, oldUniq, env, arity = 1) {
     oldUniq,
     env,
     () => null,
+    newUniq,
   );
 }
 
@@ -342,6 +343,26 @@ describe("KeyOrder", () => {
       ];
 
       assertInOrder(funs.reverse());
+    });
+
+    it("orders compiled funs by newUniq after arity, one without it first", () => {
+      const funs = [
+        compiled("Elixir.B", 1, 1, [], 1, Type.bitstring("b")),
+        compiled("Elixir.B", 1, 1, [integer(9)], 1, Type.bitstring("a")),
+        compiled("Elixir.B", 1, 1, [integer(9)], 1),
+      ];
+
+      assertInOrder(funs.reverse());
+    });
+
+    it("compares compiled funs with equal newUniqs as the same key", () => {
+      assert.equal(
+        KeyOrder.compare(
+          compiled("Elixir.B", 1, 1, [], 1, Type.bitstring("a")),
+          compiled("Elixir.B", 1, 1, [], 1, Type.bitstring("a")),
+        ),
+        0,
+      );
     });
 
     it("orders atoms in a compiled fun's env by name", () => {

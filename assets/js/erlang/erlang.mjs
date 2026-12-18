@@ -3863,11 +3863,23 @@ const Erlang = {
       ]);
     }
 
+    // A compiled fun made before its code was known gets its name once the code is there.
+    Interpreter.resolveCompiledFun(fun);
+
     const identity = Erlang["_fun_identity/1"](fun);
     const index = Type.integer(identity.index);
 
-    // A fun defined outside of any function definition carries no name.
-    const name = Type.atom(fun.name ?? "");
+    let name;
+
+    if (fun.name !== null) {
+      name = Type.atom(fun.name);
+    } else if (fun.lambda !== null) {
+      // A compiled fun whose code the page doesn't hold, as on the BEAM with its module unloaded.
+      name = Type.list();
+    } else {
+      // A fun defined outside of any function definition carries no name.
+      name = Type.atom("");
+    }
 
     return Type.list([
       Type.tuple([Type.atom("pid"), ERTS.INIT_PID]),

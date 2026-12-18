@@ -13199,6 +13199,47 @@ describe("Erlang", () => {
       assertBoxedStrictEqual(result, newUniq);
     });
 
+    it("compiled fun whose code the page doesn't hold", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("fun_info_test_no_code"),
+        null,
+        1,
+        0,
+        123,
+        [],
+        Interpreter.PENDING_LAMBDA,
+      );
+
+      const name = Type.tupleGet(Type.listToArray(fun_info(fun))[6], 1);
+
+      assert.deepStrictEqual(name, Type.list());
+    });
+
+    it("compiled fun made before its code was known, once the code is there", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("fun_info_test_late_code"),
+        null,
+        1,
+        0,
+        123,
+        [],
+        Interpreter.PENDING_LAMBDA,
+      );
+
+      Interpreter.defineCompiledLambda(
+        "fun_info_test_late_code",
+        "-a/1-fun-0-",
+        1,
+        0,
+        123,
+        (x) => x,
+      );
+
+      const name = Type.tupleGet(Type.listToArray(fun_info(fun))[6], 1);
+
+      assert.deepStrictEqual(name, Type.atom("-a/1-fun-0-"));
+    });
+
     // Client only, the BEAM has no such funs.
     it("local function defined outside of any module", () => {
       const fun = Type.anonymousFunction(0, [], Interpreter.buildContext());
@@ -13332,6 +13373,23 @@ describe("Erlang", () => {
       const expected = Type.tuple([Type.atom("new_uniq"), newUniq]);
 
       assertBoxedStrictEqual(result, expected);
+    });
+
+    it("compiled fun whose code the page doesn't hold, name item", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("fun_info_test_no_code"),
+        null,
+        1,
+        0,
+        123,
+        [],
+        Interpreter.PENDING_LAMBDA,
+      );
+
+      const result = fun_info(fun, Type.atom("name"));
+      const expected = Type.tuple([Type.atom("name"), Type.list()]);
+
+      assert.deepStrictEqual(result, expected);
     });
 
     it("raises ArgumentError if the first arg is not a fun", () => {

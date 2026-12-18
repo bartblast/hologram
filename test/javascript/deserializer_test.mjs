@@ -686,6 +686,69 @@ describe("Deserializer", () => {
           );
         });
 
+        it("keeps a null name while its lambda is pending, and gets the name once it is registered", () => {
+          const module = uniqueModule();
+
+          const pending = Type.compiledFunction(
+            Type.atom(module),
+            null,
+            1,
+            0,
+            12345,
+            [Type.integer(2), Type.integer(3)],
+            Interpreter.PENDING_LAMBDA,
+          );
+
+          const restored = restore(pending);
+
+          assert.isNull(restored.name);
+          assert.strictEqual(restored.lambda, Interpreter.PENDING_LAMBDA);
+
+          defineLambda(module);
+
+          assert.deepStrictEqual(
+            Interpreter.callAnonymousFunction(restored, [Type.atom("x")]),
+            Type.tuple([Type.atom("x"), Type.integer(2), Type.integer(3)]),
+          );
+
+          assert.equal(restored.name, "-my_fun/0-fun-0-");
+        });
+
+        it("finds its lambda by its new uniq", () => {
+          const module = uniqueModule();
+          const newUniq = Bitstring.fromHex(
+            "6f782c8f0bc1a9fed353938ef31ddc31",
+            0,
+          );
+          const lambda = (...args) => Type.tuple(args);
+
+          Interpreter.defineCompiledLambda(
+            module,
+            "-my_fun/0-fun-0-",
+            3,
+            0,
+            12345,
+            lambda,
+            newUniq,
+          );
+
+          const pending = Type.compiledFunction(
+            Type.atom(module),
+            null,
+            1,
+            0,
+            12345,
+            [Type.integer(2), Type.integer(3)],
+            Interpreter.PENDING_LAMBDA,
+            newUniq,
+          );
+
+          const restored = restore(pending);
+
+          assert.strictEqual(restored.lambda, lambda);
+          assert.equal(restored.name, "-my_fun/0-fun-0-");
+        });
+
         it("can be saved again while its lambda is pending", () => {
           const module = uniqueModule();
 

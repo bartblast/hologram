@@ -36,7 +36,7 @@ function capture(module, fun, arity) {
   return Type.functionCapture(module, fun, arity, [], context);
 }
 
-function compiled(module, index, oldUniq, env, arity = 1) {
+function compiled(module, index, oldUniq, env, arity = 1, newUniq = null) {
   return Type.compiledFunction(
     Type.atom(module),
     "-f/1-fun-0-",
@@ -45,6 +45,7 @@ function compiled(module, index, oldUniq, env, arity = 1) {
     oldUniq,
     env,
     () => null,
+    newUniq,
   );
 }
 
@@ -230,6 +231,13 @@ describe("KeyHash", () => {
         );
       });
 
+      it("compiled funs with equal newUniqs", () => {
+        assertSame(
+          compiled("Elixir.MyModule", 0, 123, [], 1, Type.bitstring("a")),
+          compiled("Elixir.MyModule", 0, 123, [], 1, Type.bitstring("a")),
+        );
+      });
+
       it("the same non-capture fun", () => {
         const fun = Type.anonymousFunction(0, [], context);
 
@@ -327,6 +335,20 @@ describe("KeyHash", () => {
         assertDifferent(
           compiled("Elixir.MyModule", 0, 123, [integer(1)]),
           compiled("Elixir.MyModule", 0, 123, [integer(2)]),
+        );
+      });
+
+      it("compiled funs with different newUniqs", () => {
+        assertDifferent(
+          compiled("Elixir.MyModule", 0, 123, [], 1, Type.bitstring("a")),
+          compiled("Elixir.MyModule", 0, 123, [], 1, Type.bitstring("b")),
+        );
+      });
+
+      it("compiled funs with and without a newUniq", () => {
+        assertDifferent(
+          compiled("Elixir.MyModule", 0, 123, [], 1, Type.bitstring("")),
+          compiled("Elixir.MyModule", 0, 123, []),
         );
       });
 

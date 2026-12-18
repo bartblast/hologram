@@ -1288,9 +1288,9 @@ export default class Type {
     return {type: "variable_pattern", name: name};
   }
 
-  // A fun's key follows its identity: a compiled fun's is its module, index, oldUniq, arity and env, a
-  // capture's what it captures, and any other fun's is its own. The JSON parts keep whatever
-  // characters the names hold from shifting one part into another.
+  // A fun's key follows its identity: a compiled fun's is its module, index, oldUniq, arity, newUniq
+  // and env, a capture's what it captures, and any other fun's is its own. The JSON parts keep
+  // whatever characters the names hold from shifting one part into another.
   static #encodeAnonymousFunctionTypeMapKey(anonymousFunction) {
     if (anonymousFunction.lambda !== null) {
       const definitionStr = JSON.stringify([
@@ -1298,6 +1298,9 @@ export default class Type {
         anonymousFunction.index,
         anonymousFunction.oldUniq,
         anonymousFunction.arity,
+        anonymousFunction.newUniq === null
+          ? null
+          : Bitstring.encodeMapKey(anonymousFunction.newUniq),
       ]);
 
       const envStr = anonymousFunction.env
