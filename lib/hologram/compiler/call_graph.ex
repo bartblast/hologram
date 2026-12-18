@@ -3911,12 +3911,16 @@ defmodule Hologram.Compiler.CallGraph do
   defp templatable_entries(module), do: [module | server_entries(module)]
 
   # Whether the graph can be grown by the module and was not yet: an Elixir module the graph holds no
-  # definition of and the module info PLT knows (one it does not know has no beam), or, when there is
-  # an Erlang info PLT, an Erlang module with no entry in it. An Erlang module with no beam gets an
-  # entry too, so it is asked for once.
+  # definition of, the module info PLT knows (one it does not know has no beam) and the Erlang info
+  # PLT has no entry for, or, when there is an Erlang info PLT, an Erlang module with no entry in it.
+  # A module built from its BEAM file gets an entry even with no beam, so it is asked for once. Only a
+  # BEAM-built Elixir module (see start/1) can have an entry and no definition in the graph: one whose
+  # BEAM file is gone. Its entry's digest changes once the file is back (see
+  # Hologram.Compiler.list_changed_erlang_modules/1), which builds it again.
   defp unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt) do
     if Reflection.alias?(module) do
-      not MapSet.member?(graph_modules, module) and PLT.member?(module_info_plt, module)
+      not MapSet.member?(graph_modules, module) and PLT.member?(module_info_plt, module) and
+        not (erlang_info_plt != nil and PLT.member?(erlang_info_plt, module))
     else
       erlang_info_plt != nil and not PLT.member?(erlang_info_plt, module)
     end

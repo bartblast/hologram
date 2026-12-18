@@ -2549,6 +2549,63 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert records_vertex(:rec_module) in reached_vertices
     end
 
+    test "asks once for a BEAM-built Elixir module whose BEAM file is gone" do
+      modules = %{
+        ReachTest.Page =>
+          {%{page?: true, layout_module: ReachTest.Layout},
+           [{:template, 0, [{ReachTest.Gone, :run, 0}]}]},
+        ReachTest.Layout => {%{component?: true}, [{:template, 0, []}]},
+        ReachTest.Gone => {%{}, [{:run, 0, []}]}
+      }
+
+      call_graph =
+        start(
+          beam_elixir_modules: MapSet.new([ReachTest.Gone]),
+          erlang_info_plt: PLT.start(),
+          module_info_plt: reach_module_info_plt(modules)
+        )
+
+      reach_build(call_graph, modules, [ReachTest.Page])
+
+      {:ok, asked_modules} = Agent.start_link(fn -> [] end)
+
+      build = fn modules_to_build ->
+        Agent.update(asked_modules, &(&1 ++ modules_to_build))
+
+        if length(Agent.get(asked_modules, & &1)) > 1_000 do
+          raise "the walk keeps asking for #{inspect(modules_to_build)}"
+        end
+
+        {beam_modules, ir_modules} =
+          Enum.split_with(
+            modules_to_build,
+            &(not Reflection.alias?(&1) or &1 == ReachTest.Gone)
+          )
+
+        reach_build(call_graph, modules, ir_modules)
+
+        for module <- beam_modules do
+          info =
+            if module == ReachTest.Gone,
+              do: %{erlang_info(%{}) | digest: :missing},
+              else: erlang_info(%{})
+
+          build_beam_module(call_graph, module, info, nil)
+          PLT.put(call_graph.erlang_info_plt, module, info)
+        end
+      end
+
+      build_reach(call_graph, narrow_diff_fixture([ReachTest.Page], [], []), build)
+
+      asked_gone_modules =
+        asked_modules
+        |> Agent.get(& &1)
+        |> Enum.filter(&(&1 == ReachTest.Gone))
+
+      assert asked_gone_modules == [ReachTest.Gone]
+      refute ReachTest.Gone in modules(call_graph)
+    end
+
     test "asks for no Erlang module with no Erlang info PLT" do
       modules =
         Map.put(
