@@ -6,10 +6,13 @@
 #   {:click, selector} - clicks the element the CSS selector finds
 #   {:wait, action, total} - waits until the page has recorded total entries of the action, named
 #     without its colon, since it loaded. A total rather than a count since the step before, since
-#     a click runs its action before it returns, and a burst's chained ones right after.
+#     a click runs its action before it returns, and a burst's chained ones right after, or one by
+#     one after their delay.
+#   {:key, key} - presses and releases the key, named as in KeyboardEvent.key, on the focused
+#     element. A one-character key types the character.
 #
 # A scaled action is clicked a few times per load, and its per-load mean is what the report
-# takes. A burst is one click that chains its 100 actions.
+# takes. A burst is one click that chains its 100 actions, like the animation page's ticks.
 #
 # The nav links point at the next page, so a page's navigation timing is the render of the page
 # after it.
@@ -20,6 +23,18 @@ clicks = fn selector, action, done, times ->
   Enum.flat_map((done + 1)..(done + times)//1, fn total ->
     [{:click, selector}, {:wait, action, total}]
   end)
+end
+
+# Clicks the input, which focuses it, then types the text one key at a time, each keystroke's
+# action waited on. Done is as in clicks.
+type = fn selector, action, done, text ->
+  keys =
+    text
+    |> String.graphemes()
+    |> Enum.with_index(done + 1)
+    |> Enum.flat_map(fn {key, total} -> [{:key, key}, {:wait, action, total}] end)
+
+  [{:click, selector} | keys]
 end
 
 nav_link = fn path -> "nav a[href=\"#{path}\"]" end
@@ -73,6 +88,26 @@ nav_link = fn path -> "nav a[href=\"#{path}\"]" end
     %{
       path: "/tree-walk",
       steps: clicks.("#evaluate", "evaluate", 0, 4) ++ clicks.("#simplify", "simplify", 0, 4),
+      nav_link: nav_link.("/math")
+    },
+    %{
+      path: "/math",
+      steps: clicks.("#recompute", "recompute", 0, 4) ++ clicks.("#rebucket", "rebucket", 0, 4),
+      nav_link: nav_link.("/animation")
+    },
+    %{
+      path: "/animation",
+      steps: [{:click, "#start"}, {:wait, "tick", 100}],
+      nav_link: nav_link.("/form")
+    },
+    %{
+      path: "/form",
+      steps:
+        type.("#username", "validate", 0, "bodiel7") ++
+          type.("#email", "validate", 7, "eve@example.org") ++
+          type.("#age", "validate", 22, "42") ++
+          type.("#birthday", "validate", 24, "1984-02-29") ++
+          type.("#website", "validate", 34, "https://example.org/eve"),
       nav_link: nav_link.("/big-list")
     }
   ]

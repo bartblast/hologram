@@ -3,11 +3,14 @@ defmodule HologramPagesBenchmark.Components.Layout do
 
   alias Hologram.UI.Link
   alias Hologram.UI.Runtime
+  alias HologramPagesBenchmark.AnimationPage
   alias HologramPagesBenchmark.BigListPage
   alias HologramPagesBenchmark.BigStatePage
   alias HologramPagesBenchmark.DeepTreePage
+  alias HologramPagesBenchmark.FormPage
   alias HologramPagesBenchmark.HomePage
   alias HologramPagesBenchmark.ManyComponentsPage
+  alias HologramPagesBenchmark.MathPage
   alias HologramPagesBenchmark.SortedListPage
   alias HologramPagesBenchmark.StringsPage
   alias HologramPagesBenchmark.TreeWalkPage
@@ -45,6 +48,9 @@ defmodule HologramPagesBenchmark.Components.Layout do
           <Link to={StringsPage}>Strings</Link>
           <Link to={BigStatePage}>Big state</Link>
           <Link to={TreeWalkPage}>Tree walk</Link>
+          <Link to={MathPage}>Math</Link>
+          <Link to={AnimationPage}>Animation</Link>
+          <Link to={FormPage}>Form</Link>
         </nav>
         <main>
           <slot />
