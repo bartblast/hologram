@@ -1296,6 +1296,23 @@ describe("Serializer", () => {
         assert.equal(serialize(term), expected);
       });
 
+      it("JS array with its own iterator, shallow and past the 100th level", () => {
+        const array = [1];
+
+        array[Symbol.iterator] = function* () {
+          yield 2;
+        };
+
+        let deep = array;
+        for (let i = 0; i < 150; ++i) deep = {a: deep};
+
+        // The same value without the iterator
+        const plain = (term) => JSON.parse(JSON.stringify(term));
+
+        assert.equal(serialize({toJSON: () => array}), serialize([1]));
+        assert.equal(serialize(deep), serialize(plain(deep)));
+      });
+
       // The object is at the 100th level, so the first run cuts it before its getter runs.
       it("getter that changes its object's keys, at the 100th level", () => {
         const wrap = (leaf) => {

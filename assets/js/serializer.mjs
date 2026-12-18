@@ -242,7 +242,11 @@ export default class Serializer {
 
     if (values === undefined) {
       if (Array.isArray(holder)) {
-        values = Array.from(holder);
+        // By index, not through the array's iterator, as JSON.stringify() reads an array
+        values = [];
+        const length = holder.length;
+
+        for (let i = 0; i < length; ++i) values.push(holder[i]);
       } else {
         const keys = Object.keys(holder);
 
@@ -311,32 +315,40 @@ export default class Serializer {
   static #writeItems(tag, term, depth, results, walk) {
     if (depth === MAX_DEPTH) return DeepWalk.cut(term, results);
 
-    let items;
-
-    if (tag !== "t") {
-      items = Type.listItems(term);
-    } else {
-      items =
-        results === null
-          ? Type.tupleToArray(term)
-          : $.#nestedValues(term, walk);
-    }
-
     let text = `{"t":"${tag}","d":[`;
-    let index = 0;
 
-    for (const item of items) {
-      if (index > 0) text += ",";
+    if (tag === "t") {
+      // By index, not through the array's iterator, as JSON.stringify() reads an array
+      const items = results === null ? term : $.#nestedValues(term, walk);
+      const length = items.length;
 
-      text += $._write(
-        $._jsonForm(item, index, walk),
-        index,
-        depth + 1,
-        results,
-        walk,
-      );
+      for (let index = 0; index < length; ++index) {
+        if (index > 0) text += ",";
 
-      ++index;
+        text += $._write(
+          $._jsonForm(items[index], index, walk),
+          index,
+          depth + 1,
+          results,
+          walk,
+        );
+      }
+    } else {
+      let index = 0;
+
+      for (const item of Type.listItems(term)) {
+        if (index > 0) text += ",";
+
+        text += $._write(
+          $._jsonForm(item, index, walk),
+          index,
+          depth + 1,
+          results,
+          walk,
+        );
+
+        ++index;
+      }
     }
 
     return text + "]}";
