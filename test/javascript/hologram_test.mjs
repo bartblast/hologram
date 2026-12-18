@@ -16402,6 +16402,45 @@ describe("Hologram", () => {
 
       assert.deepStrictEqual(ERTS.ets, {});
     });
+
+    // The fun's code is in a page bundle that isn't loaded yet.
+    it("keeps every table when one holds a compiled fun whose lambda isn't registered yet", async () => {
+      const module = "hologram_test_restore_ets_module";
+
+      const fun = Type.compiledFunction(
+        Type.atom(module),
+        "-my_fun/0-fun-0-",
+        1,
+        0,
+        12345,
+        [Type.integer(2)],
+        Interpreter.PENDING_LAMBDA,
+      );
+
+      store({
+        identityTag: "1.tag-1",
+        tables: {fun_table: fun, my_table: Type.atom("my_value")},
+      });
+
+      await Hologram.restoreEts();
+
+      assert.deepStrictEqual(Object.keys(ERTS.ets), ["fun_table", "my_table"]);
+      assert.deepStrictEqual(ERTS.ets.my_table, Type.atom("my_value"));
+
+      Interpreter.defineCompiledLambda(
+        module,
+        "-my_fun/0-fun-0-",
+        2,
+        0,
+        12345,
+        (...args) => Type.tuple(args),
+      );
+
+      assert.deepStrictEqual(
+        Interpreter.callAnonymousFunction(ERTS.ets.fun_table, [Type.atom("x")]),
+        Type.tuple([Type.atom("x"), Type.integer(2)]),
+      );
+    });
   });
 
   describe("run()", () => {

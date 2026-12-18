@@ -20,11 +20,10 @@ defmodule Hologram.DB.Listener do
   # vanished within about a minute rather than hours. Best effort, like the pool's: a server that
   # refuses them is warned about, and the session listens all the same.
   #
-  # Its own module rather than Postgrex.Notifications started to reconnect. That one sends UNLISTEN
-  # when the last process listening on a channel exits, without checking for a session - and with
-  # none it crashes, taking down this connection whenever its listener dies while the database is
-  # away. Nothing is ever unlistened here: a channel nobody listens on any more costs a notification
-  # dropped on arrival, and the processes listening come back to the same channels.
+  # Its own module rather than Postgrex.Notifications started to reconnect. That one waits for the
+  # answer to a statement with no bound, sets no server keepalives, and reconnects a session it lost
+  # in place. Nothing is ever unlistened here: a channel nobody listens on any more costs a
+  # notification dropped on arrival, and the processes listening come back to the same channels.
   #
   # It speaks the call Postgrex.Notifications.listen/2 makes, so a process may listen through
   # either function.
@@ -139,13 +138,8 @@ defmodule Hologram.DB.Listener do
     end
   end
 
-  # SimpleConnection keeps the idle ping off after a connect (it drops what handle_connect/1
-  # returns), so without the message below a session nobody calls would never be pinged, and a link
-  # that went silent would never be noticed.
   @impl SimpleConnection
   def handle_connect(state) do
-    send(self(), :arm_ping)
-
     state = %{state | connected: true, setting_keepalives: true}
 
     query(Config.keepalive_statement(), state.setup_timeout_ms, state)
@@ -185,7 +179,7 @@ defmodule Hologram.DB.Listener do
     query(listen_statement(channels), @query_timeout_ms, state)
   end
 
-  # :arm_ping, and anything else - the connection traps exits.
+  # Anything else is dropped - the connection traps exits.
   def handle_info(_message, state), do: {:noreply, state}
 
   @impl SimpleConnection

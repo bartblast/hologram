@@ -28,10 +28,6 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
   # - unique: non-unique items are removed if 'uniq' option is set to true
   # - mapper: can access variables from comprehension outer scope
   # - mapper: uses Enum.into/2 to insert the comprehension result into a collectable
-  #
-  # The bitstring generator skip tests have no reducer, uniq or into mirrors: Elixir before 1.20.2
-  # stops at a non-matching element there instead of skipping it, so they live only in the
-  # JavaScript tests until CI runs a newer Elixir.
 
   describe "enumerable generator" do
     test "can use variables bound by an earlier generator" do
@@ -145,6 +141,36 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
       result = for <<x::binary-size(^s), (0 <- <<?a, 0, ?b, 1, ?c, 0>>)>>, do: x
 
       assert result == ["a", "c"]
+    end
+
+    test "skips an element that doesn't match its pattern when the unique flag is set" do
+      result = for <<1::8, (y::8 <- <<1, 5, 2, 6, 1, 7, 1, 5>>)>>, uniq: true, do: y
+
+      assert result == [5, 7]
+    end
+
+    test "skips an element whose pinned size doesn't fit when the unique flag is set" do
+      s = 1
+
+      result =
+        for <<x::binary-size(^s), (0 <- <<?a, 0, ?b, 1, ?c, 0, ?a, 0>>)>>, uniq: true, do: x
+
+      assert result == ["a", "c"]
+    end
+
+    test "skips an element that doesn't match its pattern when collecting into a map" do
+      result = for <<1::8, (y::8 <- <<1, 5, 2, 6, 1, 7>>)>>, into: %{}, do: {y, true}
+
+      assert result == %{5 => true, 7 => true}
+    end
+
+    test "skips an element whose pinned size doesn't fit when collecting into a map" do
+      s = 1
+
+      result =
+        for <<x::binary-size(^s), (0 <- <<?a, 0, ?b, 1, ?c, 0>>)>>, into: %{}, do: {x, true}
+
+      assert result == %{"a" => true, "c" => true}
     end
 
     test "stops when the bits left are too few to skip" do
@@ -262,6 +288,26 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
         end
 
       assert result == 90
+    end
+
+    test "skips an element that doesn't match its pattern" do
+      result =
+        for <<1::8, (y::8 <- <<1, 5, 2, 6, 1, 7>>)>>, reduce: [] do
+          acc -> [y | acc]
+        end
+
+      assert result == [7, 5]
+    end
+
+    test "skips an element whose pinned size doesn't fit" do
+      s = 1
+
+      result =
+        for <<x::binary-size(^s), (0 <- <<?a, 0, ?b, 1, ?c, 0>>)>>, reduce: [] do
+          acc -> [x | acc]
+        end
+
+      assert result == ["c", "a"]
     end
 
     test "returns the initial value when the enumerable generator is empty" do

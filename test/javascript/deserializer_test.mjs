@@ -475,6 +475,198 @@ describe("Deserializer", () => {
         });
       });
 
+      describe("compiled function", () => {
+        beforeEach(() => {
+          ERTS.funSequence.reset();
+        });
+
+        // The lambda registry can't be emptied, so each test uses a module of its own.
+        let moduleCounter = 0;
+
+        const uniqueModule = () =>
+          `deserializer_test_module_${++moduleCounter}`;
+
+        // Registers a lambda of the module that returns its arg and env values in a tuple.
+        const defineLambda = (module, index = 0) =>
+          Interpreter.defineCompiledLambda(
+            module,
+            `-my_fun/0-fun-${index}-`,
+            3,
+            index,
+            12345,
+            (...args) => Type.tuple(args),
+          );
+
+        // A compiled fun of arity 1 of a registered lambda, made the way make_fun3 makes one.
+        const buildFun = (
+          module,
+          env = [
+            Type.tuple([Type.atom("a"), Type.integer(1)]),
+            Type.integer(2),
+          ],
+          index = 0,
+        ) =>
+          Type.compiledFunction(
+            Type.atom(module),
+            `-my_fun/0-fun-${index}-`,
+            1,
+            index,
+            12345,
+            env,
+            Interpreter.compiledLambda(module, index, 12345).lambda,
+          );
+
+        const expectedCallResult = Type.tuple([
+          Type.atom("x"),
+          Type.tuple([Type.atom("a"), Type.integer(1)]),
+          Type.integer(2),
+        ]);
+
+        // Starts the fun sequence over, as a page load does, and reads the saved term.
+        const restore = (term) => {
+          const serialized = serialize(term, "client");
+          ERTS.funSequence.reset();
+
+          return deserialize(serialized);
+        };
+
+        it("is called with its env after a restore", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const restored = restore(buildFun(module));
+
+          assert.deepStrictEqual(
+            Interpreter.callAnonymousFunction(restored, [Type.atom("x")]),
+            expectedCallResult,
+          );
+        });
+
+        it("keeps its module, name, arity, index, old uniq, env and lambda", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const fun = buildFun(module);
+          const restored = restore(fun);
+
+          assert.deepStrictEqual(restored, {...fun, uniq: restored.uniq});
+          assert.strictEqual(restored.context.module, fun.context.module);
+          assert.strictEqual(restored.lambda, fun.lambda);
+        });
+
+        it("is equal to the fun before the save and found as its map key", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const fun = buildFun(module);
+          const restored = restore(fun);
+
+          assert.isTrue(Interpreter.isStrictlyEqual(restored, fun));
+          assert.equal(Interpreter.compareTerms(restored, fun), 0);
+
+          const map = Type.map([[fun, Type.atom("value")]]);
+
+          assert.deepStrictEqual(
+            Type.mapGet(map, restored),
+            Type.atom("value"),
+          );
+        });
+
+        it("gets the saved uniq added to the sequence's current value", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const fun = buildFun(module);
+          const serialized = serialize(fun, "client");
+
+          ERTS.funSequence.advanceTo(100);
+
+          const restored = deserialize(serialized);
+
+          assert.equal(restored.uniq, 100 + fun.uniq);
+          assert.equal(ERTS.funSequence.current(), 100 + fun.uniq);
+        });
+
+        it("orders a fun made after the restore after the restored one", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const restored = restore(buildFun(module));
+          const made = buildFun(module);
+
+          assert.isTrue(made.uniq > restored.uniq);
+        });
+
+        it("restores copies of one fun as one fun", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const fun = buildFun(module);
+          const [restored1, restored2] = restore([fun, fun]);
+
+          assert.strictEqual(restored1, restored2);
+        });
+
+        it("restores a copy inside another fun's env as that fun", () => {
+          const module = uniqueModule();
+          defineLambda(module, 0);
+          defineLambda(module, 1);
+
+          const inner = buildFun(module, [], 1);
+          const outer = buildFun(module, [inner, Type.integer(2)], 0);
+          const [restoredInner, restoredOuter] = restore([inner, outer]);
+
+          assert.strictEqual(restoredOuter.env[0], restoredInner);
+        });
+
+        it("gets a pending lambda when its lambda isn't registered, and runs once it is", () => {
+          const module = uniqueModule();
+
+          const pending = Type.compiledFunction(
+            Type.atom(module),
+            "-my_fun/0-fun-0-",
+            1,
+            0,
+            12345,
+            [Type.tuple([Type.atom("a"), Type.integer(1)]), Type.integer(2)],
+            Interpreter.PENDING_LAMBDA,
+          );
+
+          const restored = restore(pending);
+
+          assert.strictEqual(restored.lambda, Interpreter.PENDING_LAMBDA);
+          assert.isFalse(Object.isFrozen(restored));
+
+          defineLambda(module);
+
+          assert.deepStrictEqual(
+            Interpreter.callAnonymousFunction(restored, [Type.atom("x")]),
+            expectedCallResult,
+          );
+        });
+
+        it("can be saved again while its lambda is pending", () => {
+          const module = uniqueModule();
+
+          const pending = Type.compiledFunction(
+            Type.atom(module),
+            "-my_fun/0-fun-0-",
+            1,
+            0,
+            12345,
+            [Type.integer(2)],
+            Interpreter.PENDING_LAMBDA,
+          );
+
+          const restored = restore(restore(pending));
+
+          assert.strictEqual(restored.lambda, Interpreter.PENDING_LAMBDA);
+          assert.isTrue(Interpreter.isStrictlyEqual(restored, pending));
+          assert.equal(restored.arity, 1);
+          assert.deepStrictEqual(restored.env, [Type.integer(2)]);
+        });
+      });
+
       describe("integer", () => {
         const term = Type.integer(90071992547409919007199254740991n);
 

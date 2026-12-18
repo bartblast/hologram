@@ -223,6 +223,13 @@ describe("JsInterop", () => {
 
         assert.deepStrictEqual(result, expected);
       });
+
+      it("lone surrogate in a key -> U+FFFD", () => {
+        const result = JsInterop.boxActionParam({"a\uD83D": 1});
+        const expected = Type.map([[Type.atom("a\uFFFD"), Type.integer(1)]]);
+
+        assert.deepStrictEqual(result, expected);
+      });
     });
 
     describe("arrays recurse through boxActionParam", () => {

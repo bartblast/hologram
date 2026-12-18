@@ -785,18 +785,7 @@ const Erlang_Unicode_Util = {
 
     const prependCodepointToRest = (codepoint, rest) => {
       if (Type.isBitstring(rest)) {
-        const restText = Bitstring.toText(rest);
-
-        // Handle invalid UTF-8: when restText is false, treat as boundary
-        if (restText === false) {
-          // Return a list [codepointBinary, invalidBinary] to preserve the boundary
-          const codepointBinary = Type.bitstring(
-            String.fromCodePoint(codepoint),
-          );
-
-          return Type.list([codepointBinary, rest]);
-        }
-        return Type.bitstring(String.fromCodePoint(codepoint) + restText);
+        return Type.improperList([Type.integer(codepoint), rest]);
       }
 
       if (!Type.isList(rest)) return rest;
@@ -806,6 +795,22 @@ const Erlang_Unicode_Util = {
       return Type.isImproperList(rest)
         ? Type.improperList(data)
         : Type.list(data);
+    };
+
+    // Whether the first item of the chardata that isn't an empty list is a binary.
+    const startsWithBinary = (chardata) => {
+      const pending = [chardata];
+
+      while (pending.length > 0) {
+        const item = pending.pop();
+
+        if (!Type.isList(item)) return Type.isBinary(item);
+
+        if (!Type.isEmptyList(item))
+          pending.push(Type.listTail(item), Type.listHead(item));
+      }
+
+      return false;
     };
 
     const extractHead = (input) => {
@@ -940,13 +945,15 @@ const Erlang_Unicode_Util = {
         const clusterLength = segmentLength;
         const extraCount = consumedLength - clusterLength;
 
-        const adjustedTail =
-          extraCount > 0
-            ? prependCodepointToRest(
-                newCollectedCodepoints[newCollectedCodepoints.length - 1],
-                tail,
-              )
-            : tail;
+        let adjustedTail = tail;
+
+        if (extraCount > 0) {
+          // A code point read from a binary stays in that binary. One read from a list
+          // goes back as an integer, so that a surrogate is kept.
+          adjustedTail = startsWithBinary(remaining)
+            ? remaining
+            : prependCodepointToRest(codepoint, tail);
+        }
 
         const clusterCodepoints = newCollectedCodepoints.slice(
           0,

@@ -564,6 +564,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang is_function/2: non-integer arity" do
+      stacktrace = [{:erlang, :is_function, [:f, :x], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not an integer"}
+    end
+
+    test "erlang is_function/2: negative arity" do
+      stacktrace = [{:erlang, :is_function, [:f, -1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
+    end
+
     test "erlang is_map_key: not a map" do
       stacktrace = [{:erlang, :is_map_key, [:k, :x], @error_info}]
 
@@ -816,6 +828,66 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       stacktrace = [{:erlang, :monotonic_time, [:bad], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid time unit"}
+    end
+
+    test "erlang phash: arity instead of args" do
+      stacktrace = [{:erlang, :phash, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang phash: range not an integer" do
+      stacktrace = [{:erlang, :phash, [:a, 1.0], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not an integer"}
+    end
+
+    test "erlang phash: range below 1" do
+      stacktrace = [{:erlang, :phash, [:a, 0], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
+    end
+
+    test "erlang phash: range over 2^32" do
+      stacktrace = [{:erlang, :phash, [:a, 4_294_967_297], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang phash: wrong arg count" do
+      stacktrace = [{:erlang, :phash, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang phash2: arity instead of args" do
+      stacktrace = [{:erlang, :phash2, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang phash2: range not an integer" do
+      stacktrace = [{:erlang, :phash2, [:a, 1.0], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not an integer"}
+    end
+
+    test "erlang phash2: range below 1" do
+      stacktrace = [{:erlang, :phash2, [:a, 0], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
+    end
+
+    test "erlang phash2: range over 2^32" do
+      stacktrace = [{:erlang, :phash2, [:a, 4_294_967_297], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang phash2: wrong arg count" do
+      stacktrace = [{:erlang, :phash2, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
     end
 
     test "erlang pid_to_list: not a pid" do

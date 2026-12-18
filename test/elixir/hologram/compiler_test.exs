@@ -657,6 +657,8 @@ defmodule Hologram.CompilerTest do
 
   setup_all do
     ir_plt = build_ir_plt()
+
+    # The build_call_graph/1 tests check this graph, so it has to be built with that arity.
     call_graph = build_call_graph(ir_plt)
 
     [
@@ -4557,15 +4559,12 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "build_call_graph/1" do
-    test "builds call graph from IR PLT", %{ir_plt: ir_plt} do
-      assert %CallGraph{} = call_graph = build_call_graph(ir_plt)
-
+    test "builds call graph from IR PLT", %{call_graph: call_graph} do
+      assert %CallGraph{} = call_graph
       assert CallGraph.has_vertex?(call_graph, {Compiler, :build_call_graph, 1})
     end
 
-    test "adds non-discoverable edges", %{ir_plt: ir_plt} do
-      call_graph = build_call_graph(ir_plt)
-
+    test "adds non-discoverable edges", %{call_graph: call_graph} do
       assert CallGraph.has_edge?(call_graph, {:binary, :match, 2}, {:binary, :match, 3})
       assert CallGraph.has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
     end

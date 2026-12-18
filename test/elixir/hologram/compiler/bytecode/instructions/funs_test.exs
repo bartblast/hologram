@@ -29,6 +29,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
     |> Bytecode.compile(@families)
   end
 
+  # The lines of the JS that register a lambda.
+  defp registrations(js) do
+    js
+    |> String.split("\n")
+    |> Enum.filter(&String.starts_with?(&1, "Interpreter.defineCompiledLambda("))
+  end
+
   defp assert_keys(binary, keys) do
     used = instruction_keys(binary)
     assert Enum.all?(keys, &(&1 in used)), "#{inspect(keys)} not all in #{inspect(used)}"
@@ -86,6 +93,37 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       assert js =~
                ~s/\nx0 = Type.compiledFunction(c0, "copy_shared", 2, 0, 7, [], / <>
                  ~s/(...args) => Erlang_Erts_Debug["copy_shared\/2"](...args));\n/
+
+      assert registrations(js) == [
+               ~s/Interpreter.defineCompiledLambda("erts_debug", "copy_shared", 2, 0, 7, / <>
+                 ~s/(...args) => Erlang_Erts_Debug["copy_shared\/2"](...args));/
+             ]
+    end
+
+    test "make_fun3 registers its lambda, with the env counted in the arity" do
+      body = [{:make_fun3, {:m, :g, 3}, 2, 456, {:x, 0}, {:list, [{:x, 0}]}}, :return]
+      js = compile(body)
+
+      assert registrations(js) == [
+               ~s/Interpreter.defineCompiledLambda("m", "g", 3, 2, 456, f1);/
+             ]
+    end
+
+    test "make_fun3 of one lambda in two functions registers it once" do
+      make_fun = {:make_fun3, {:m, :g, 3}, 0, 123, {:x, 0}, {:list, []}}
+
+      js =
+        :m
+        |> beam_file([
+          function(:f, 0, 2, [make_fun, make_fun, :return]),
+          function(:h, 0, 4, [make_fun, :return]),
+          function(:g, 3, 6, [:return])
+        ])
+        |> Bytecode.compile(@families)
+
+      assert registrations(js) == [
+               ~s/Interpreter.defineCompiledLambda("m", "g", 3, 0, 123, f2);/
+             ]
     end
 
     test "call_fun takes the fun from the register after the args" do
