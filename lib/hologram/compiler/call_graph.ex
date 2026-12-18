@@ -2568,7 +2568,7 @@ defmodule Hologram.Compiler.CallGraph do
     for %IR.FunctionDefinition{name: name, arity: arity, clause: clause} <- function_defs,
         {reflection_function, reflection_arity, kind} <- DynamicCallSites.list(clause),
         {host_function, host_arity} <-
-          beam_dynamic_call_hosts({name, arity}, info, ir_callers, []),
+          beam_dynamic_call_hosts({name, arity}, info, ir_callers),
         uniq: true do
       {{module, host_function, host_arity},
        {:dynamic_call, {module, name, arity}, reflection_function, reflection_arity, kind}}
@@ -2578,22 +2578,29 @@ defmodule Hologram.Compiler.CallGraph do
   # The functions of the module's BEAM file that run the dynamic calls of the given IR function: the
   # function itself when the BEAM file has it, and every caller erlc inlined it into, found through
   # the IR's local calls: a caller whose compiled code has no local call of it. A caller that erlc
-  # inlined away too is followed to its own callers. visited lists the IR functions already
-  # followed, so that recursion ends. A caller that calls it only from a closure, or that is
-  # skipped, is taken too: that adds nothing to a reach, since the closure's edge leads to the
-  # function anyway and a skipped function has no edges.
-  defp beam_dynamic_call_hosts(function, info, ir_callers, visited) do
-    own_hosts = if beam_function?(info, function), do: [function], else: []
-    visited = [function | visited]
+  # inlined away too is followed to its own callers. Each IR function is followed once per search,
+  # so that the search ends and callers shared by several branches aren't walked again. A caller
+  # that calls it only from a closure, or that is skipped, is taken too: that adds nothing to a
+  # reach, since the closure's edge leads to the function anyway and a skipped function has no
+  # edges.
+  defp beam_dynamic_call_hosts(function, info, ir_callers) do
+    beam_dynamic_call_hosts([function], info, ir_callers, MapSet.new([function]), [])
+  end
 
-    caller_hosts =
+  defp beam_dynamic_call_hosts([], _info, _ir_callers, _visited, hosts), do: hosts
+
+  defp beam_dynamic_call_hosts([function | functions], info, ir_callers, visited, hosts) do
+    hosts = if beam_function?(info, function), do: [function | hosts], else: hosts
+
+    callers =
       ir_callers
       |> Map.get(function, [])
       |> Enum.uniq()
-      |> Enum.reject(&(&1 in visited or beam_local_call?(info, &1, function)))
-      |> Enum.flat_map(&beam_dynamic_call_hosts(&1, info, ir_callers, visited))
+      |> Enum.reject(&(MapSet.member?(visited, &1) or beam_local_call?(info, &1, function)))
 
-    own_hosts ++ caller_hosts
+    visited = Enum.into(callers, visited)
+
+    beam_dynamic_call_hosts(callers ++ functions, info, ir_callers, visited, hosts)
   end
 
   # Whether the module's BEAM file defines the function, compiled or not.
