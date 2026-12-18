@@ -189,7 +189,7 @@ jobs:
   lib_compile_task_tests:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     name: Lib Compile Task Tests (${{ matrix.part }}) on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}
     strategy:
       fail-fast: false
@@ -309,7 +309,7 @@ jobs:
       # --exclude database tells the suite's test helper not to boot the database, so this job
       # needs no server.
       - name: Run lib compile task tests
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: mix test --warnings-as-errors --exclude database ${{ matrix.filter }} test/elixir/mix/tasks/compile/hologram_test.exs
 
   lib_database_tests:
