@@ -156,31 +156,12 @@ defmodule Hologram.FrameworkTest do
 
     test "returns correct structure with status, progress, dependencies, and dependencies_count",
          %{opts: opts, stdlib_deps: stdlib_deps} do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_funs_info_2",
-          "basic_structure"
-        ])
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :hd, 1} => :available
+        })
 
-      clean_dir(test_dir)
-
-      erlang_content = """
-      const Erlang = {
-        // Start hd/1
-        "hd/1": (list) => list[0],
-        // End hd/1
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
-
-      result = elixir_funs_info(test_dir, stdlib_deps, opts)
+      result = elixir_funs_info(availability, stdlib_deps, opts)
 
       assert is_map(result)
       refute Enum.empty?(result)
@@ -215,58 +196,36 @@ defmodule Hologram.FrameworkTest do
       end)
     end
 
-    test "calculates status with precedence: done > deferred > in_progress > todo",
+    test "calculates status with precedence: deferred > done > in_progress > todo",
          %{stdlib_deps: stdlib_deps} do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_funs_info_2",
-          "status_calculation"
-        ])
-
-      clean_dir(test_dir)
-
-      erlang_content = """
-      const Erlang = {
-        // Start hd/1
-        "hd/1": (list) => list[0],
-        // End hd/1
-        // Deps: []
-
-        // Start +/2
-        "+/2": (a, b) => a + b,
-        // End +/2
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :hd, 1} => :available,
+          {:erlang, :tl, 1} => :available,
+          {:erlang, :+, 2} => :available
+        })
 
       # Test all precedence scenarios:
-      # - Kernel.hd/1: all deps done + deferred + in_progress -> should be :done (highest priority)
-      # - Kernel.tl/1: unported + deferred + in_progress -> should be :deferred (2nd priority)
+      # - Kernel.hd/1: all deps done + deferred -> should be :deferred (highest priority)
+      # - Kernel.tl/1: all deps done -> should be :done (2nd priority)
       # - Kernel.length/1: unported + in_progress -> should be :in_progress (3rd priority)
       # - Kernel.elem/2: some deps done (+/2) but not all (element/2) -> should be :in_progress
       # - Kernel.abs/1: unported -> should be :todo (lowest priority)
       opts = [
-        deferred_elixir_funs: [{Kernel, :hd, 1}, {Kernel, :tl, 1}],
-        in_progress_erlang_funs: [{:erlang, :hd, 1}, {:erlang, :tl, 1}, {:erlang, :length, 1}],
+        deferred_elixir_funs: [{Kernel, :hd, 1}],
+        in_progress_erlang_funs: [{:erlang, :length, 1}],
         deferred_erlang_funs: [],
         overrides: %{}
       ]
 
-      result = elixir_funs_info(test_dir, stdlib_deps, opts)
+      result = elixir_funs_info(availability, stdlib_deps, opts)
 
-      # :done takes precedence over everything (and progress should be 100%)
-      assert result[{Kernel, :hd, 1}].status == :done
-      assert result[{Kernel, :hd, 1}].progress == 100
+      # :deferred takes precedence over everything
+      assert result[{Kernel, :hd, 1}].status == :deferred
 
-      # :deferred takes precedence over :in_progress and :todo
-      assert result[{Kernel, :tl, 1}].status == :deferred
+      # :done when all deps are :done (and progress should be 100%)
+      assert result[{Kernel, :tl, 1}].status == :done
+      assert result[{Kernel, :tl, 1}].progress == 100
 
       # :in_progress when any dep is :in_progress (none :done)
       assert result[{Kernel, :length, 1}].status == :in_progress
@@ -286,22 +245,9 @@ defmodule Hologram.FrameworkTest do
     } do
       assert stdlib_deps[Kernel][{:elem, 2}] == [{:erlang, :+, 2}, {:erlang, :element, 2}]
 
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_funs_info_2",
-          "progress_0"
-        ])
+      availability = build_availability(stdlib_deps)
 
-      clean_dir(test_dir)
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!("const Erlang = {};")
-
-      result = elixir_funs_info(test_dir, stdlib_deps, opts)
+      result = elixir_funs_info(availability, stdlib_deps, opts)
 
       kernel_elem = result[{Kernel, :elem, 2}]
       assert kernel_elem.progress == 0
@@ -314,31 +260,12 @@ defmodule Hologram.FrameworkTest do
     } do
       assert stdlib_deps[Kernel][{:elem, 2}] == [{:erlang, :+, 2}, {:erlang, :element, 2}]
 
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_funs_info_2",
-          "progress_50"
-        ])
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :+, 2} => :available
+        })
 
-      clean_dir(test_dir)
-
-      erlang_content = """
-      const Erlang = {
-        // Start +/2
-        "+/2": (a, b) => a + b,
-        // End +/2
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
-
-      result = elixir_funs_info(test_dir, stdlib_deps, opts)
+      result = elixir_funs_info(availability, stdlib_deps, opts)
 
       kernel_elem = result[{Kernel, :elem, 2}]
       assert kernel_elem.progress == 50
@@ -349,36 +276,13 @@ defmodule Hologram.FrameworkTest do
          %{opts: opts, stdlib_deps: stdlib_deps} do
       assert stdlib_deps[Kernel][{:elem, 2}] == [{:erlang, :+, 2}, {:erlang, :element, 2}]
 
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_funs_info_2",
-          "progress_100"
-        ])
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :+, 2} => :available,
+          {:erlang, :element, 2} => :available
+        })
 
-      clean_dir(test_dir)
-
-      erlang_content = """
-      const Erlang = {
-        // Start +/2
-        "+/2": (a, b) => a + b,
-        // End +/2
-        // Deps: []
-
-        // Start element/2
-        "element/2": (n, tuple) => tuple[n - 1],
-        // End element/2
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
-
-      result = elixir_funs_info(test_dir, stdlib_deps, opts)
+      result = elixir_funs_info(availability, stdlib_deps, opts)
 
       kernel_elem = result[{Kernel, :elem, 2}]
       assert kernel_elem.progress == 100
@@ -389,22 +293,9 @@ defmodule Hologram.FrameworkTest do
       opts: opts,
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_funs_info_2",
-          "all_functions"
-        ])
+      availability = build_availability(stdlib_deps)
 
-      clean_dir(test_dir)
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!("const Erlang = {};")
-
-      result = elixir_funs_info(test_dir, stdlib_deps, opts)
+      result = elixir_funs_info(availability, stdlib_deps, opts)
 
       # Verify some known functions are present
       assert Map.has_key?(result, {Kernel, :hd, 1})
@@ -423,22 +314,9 @@ defmodule Hologram.FrameworkTest do
       opts: opts,
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_funs_info_2",
-          "method_identification"
-        ])
+      availability = build_availability(stdlib_deps)
 
-      clean_dir(test_dir)
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!("const Erlang = {};")
-
-      result = elixir_funs_info(test_dir, stdlib_deps, opts)
+      result = elixir_funs_info(availability, stdlib_deps, opts)
 
       # Kernel.+/2 is auto-transpiled
       assert result[{Kernel, :+, 2}].method == :auto
@@ -451,33 +329,14 @@ defmodule Hologram.FrameworkTest do
       opts: opts,
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_funs_info_2",
-          "overrides"
-        ])
-
-      clean_dir(test_dir)
-
-      erlang_content = """
-      const Erlang = {
-        // Start hd/1
-        "hd/1": (list) => list[0],
-        // End hd/1
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :hd, 1} => :available
+        })
 
       # Without overrides, Kernel.hd/1 should be :done (all deps ported)
       # and Kernel.tl/1 should be :todo (no deps ported)
-      result_without_overrides = elixir_funs_info(test_dir, stdlib_deps, opts)
+      result_without_overrides = elixir_funs_info(availability, stdlib_deps, opts)
       assert result_without_overrides[{Kernel, :hd, 1}].status == :done
       assert result_without_overrides[{Kernel, :hd, 1}].progress == 100
       assert result_without_overrides[{Kernel, :tl, 1}].status == :todo
@@ -490,7 +349,7 @@ defmodule Hologram.FrameworkTest do
           {Kernel, :tl, 1} => {:done, 100}
         })
 
-      result_with_overrides = elixir_funs_info(test_dir, stdlib_deps, opts_with_overrides)
+      result_with_overrides = elixir_funs_info(availability, stdlib_deps, opts_with_overrides)
       assert result_with_overrides[{Kernel, :hd, 1}].status == :in_progress
       assert result_with_overrides[{Kernel, :hd, 1}].progress == 75
       assert result_with_overrides[{Kernel, :tl, 1}].status == :done
@@ -501,33 +360,20 @@ defmodule Hologram.FrameworkTest do
       opts: opts,
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_funs_info_2",
-          "overrides_precedence"
-        ])
-
-      clean_dir(test_dir)
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!("const Erlang = {};")
+      availability = build_availability(stdlib_deps)
 
       # Mark Kernel.hd/1 as deferred
       opts_with_deferred = Keyword.put(opts, :deferred_elixir_funs, [{Kernel, :hd, 1}])
 
       # Without override, it should be :deferred
-      result_without_override = elixir_funs_info(test_dir, stdlib_deps, opts_with_deferred)
+      result_without_override = elixir_funs_info(availability, stdlib_deps, opts_with_deferred)
       assert result_without_override[{Kernel, :hd, 1}].status == :deferred
 
       # With override, it should use the override status and progress
       opts_with_override =
         Keyword.put(opts_with_deferred, :overrides, %{{Kernel, :hd, 1} => {:done, 100}})
 
-      result_with_override = elixir_funs_info(test_dir, stdlib_deps, opts_with_override)
+      result_with_override = elixir_funs_info(availability, stdlib_deps, opts_with_override)
       assert result_with_override[{Kernel, :hd, 1}].status == :done
       assert result_with_override[{Kernel, :hd, 1}].progress == 100
     end
@@ -536,34 +382,11 @@ defmodule Hologram.FrameworkTest do
       opts: opts,
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_funs_info_2",
-          "overrides_selective"
-        ])
-
-      clean_dir(test_dir)
-
-      erlang_content = """
-      const Erlang = {
-        // Start hd/1
-        "hd/1": (list) => list[0],
-        // End hd/1
-        // Deps: []
-
-        // Start +/2
-        "+/2": (a, b) => a + b,
-        // End +/2
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :hd, 1} => :available,
+          {:erlang, :+, 2} => :available
+        })
 
       # Override only Kernel.hd/1
       opts_with_overrides =
@@ -571,7 +394,7 @@ defmodule Hologram.FrameworkTest do
           {Kernel, :hd, 1} => {:in_progress, 50}
         })
 
-      result = elixir_funs_info(test_dir, stdlib_deps, opts_with_overrides)
+      result = elixir_funs_info(availability, stdlib_deps, opts_with_overrides)
 
       # Kernel.hd/1 should have the override status and progress
       assert result[{Kernel, :hd, 1}].status == :in_progress
@@ -583,32 +406,13 @@ defmodule Hologram.FrameworkTest do
     end
 
     test "overrides works with empty map", %{opts: opts, stdlib_deps: stdlib_deps} do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_funs_info_2",
-          "overrides_empty"
-        ])
-
-      clean_dir(test_dir)
-
-      erlang_content = """
-      const Erlang = {
-        // Start hd/1
-        "hd/1": (list) => list[0],
-        // End hd/1
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :hd, 1} => :available
+        })
 
       # With empty override map, should behave like no overrides
-      result = elixir_funs_info(test_dir, stdlib_deps, opts)
+      result = elixir_funs_info(availability, stdlib_deps, opts)
 
       # All functions should have their calculated status and progress
       assert result[{Kernel, :hd, 1}].status == :done
@@ -633,31 +437,12 @@ defmodule Hologram.FrameworkTest do
 
     test "returns correct structure with group, status, progress, functions, all_fun_count, and status counts",
          %{opts: opts, stdlib_deps: stdlib_deps} do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_modules_info_2",
-          "basic_structure"
-        ])
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :hd, 1} => :available
+        })
 
-      clean_dir(test_dir)
-
-      erlang_content = """
-      const Erlang = {
-        // Start hd/1
-        "hd/1": (list) => list[0],
-        // End hd/1
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
-
-      result = elixir_modules_info(test_dir, stdlib_deps, opts)
+      result = elixir_modules_info(availability, stdlib_deps, opts)
 
       assert is_map(result)
       refute Enum.empty?(result)
@@ -720,22 +505,9 @@ defmodule Hologram.FrameworkTest do
       opts: opts,
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_modules_info_2",
-          "module_groups"
-        ])
+      availability = build_availability(stdlib_deps)
 
-      clean_dir(test_dir)
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!("const Erlang = {};")
-
-      result = elixir_modules_info(test_dir, stdlib_deps, opts)
+      result = elixir_modules_info(availability, stdlib_deps, opts)
 
       # Verify specific modules are assigned to their correct groups
       assert result[Kernel].group == "Core"
@@ -751,68 +523,47 @@ defmodule Hologram.FrameworkTest do
       assert result[ArgumentError].group == "Exceptions"
     end
 
-    test "calculates status with precedence: done > deferred > in_progress > todo",
+    test "calculates status with precedence: deferred > done > in_progress > todo",
          %{stdlib_deps: stdlib_deps} do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_modules_info_2",
-          "status_calculation"
-        ])
-
-      clean_dir(test_dir)
-
-      erlang_content = """
-      const Erlang = {
-        // Start atom_to_list/1
-        "atom_to_list/1": (atom) => atom.toString().split(''),
-        // End atom_to_list/1
-        // Deps: []
-
-        // Start atom_to_binary/1
-        "atom_to_binary/1": (atom) => atom.toString(),
-        // End atom_to_binary/1
-        // Deps: []
-
-        // Start atom_to_binary/2
-        "atom_to_binary/2": (atom, _encoding) => atom.toString(),
-        // End atom_to_binary/2
-        // Deps: []
-
-        // Start hd/1
-        "hd/1": (list) => list[0],
-        // End hd/1
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :atom_to_list, 1} => :available,
+          {:erlang, :atom_to_binary, 1} => :available,
+          {:erlang, :atom_to_binary, 2} => :available,
+          {:erlang, :hd, 1} => :available
+        })
 
       # Test precedence:
-      # - Atom: all functions done (all deps ported) -> should be :done (highest priority, even if deferred)
-      # - Bitwise: explicitly deferred module -> should be :deferred (2nd priority)
+      # - Bitwise: explicitly deferred module -> should be :deferred (highest priority)
+      # - Atom: all functions done (all deps available) -> should be :done (2nd priority)
       # - Base: any function in_progress -> should be :in_progress (Base depends on {:erlang, :==, 2})
       # - Kernel: any function done (but not all) -> should be :in_progress (Kernel.hd/1 deps are ported)
       # - Port: default case -> should be :todo
       opts = [
-        deferred_elixir_modules: [Atom, Bitwise],
+        deferred_elixir_modules: [Bitwise],
         deferred_elixir_funs: [],
         in_progress_erlang_funs: [{:erlang, :==, 2}],
         deferred_erlang_funs: [],
         overrides: %{}
       ]
 
-      result = elixir_modules_info(test_dir, stdlib_deps, opts)
+      result = elixir_modules_info(availability, stdlib_deps, opts)
 
-      # All functions done takes precedence over deferred (Atom has only 2 simple deps, both ported)
+      # Module explicitly deferred
+      assert result[Bitwise].status == :deferred
+
+      # All functions done (Atom has only simple deps, all available)
       assert result[Atom].status == :done
 
-      # Module explicitly deferred (and not all functions done)
-      assert result[Bitwise].status == :deferred
+      # Deferred takes precedence over all functions done
+      result_with_deferred_atom =
+        elixir_modules_info(
+          availability,
+          stdlib_deps,
+          Keyword.put(opts, :deferred_elixir_modules, [Atom, Bitwise])
+        )
+
+      assert result_with_deferred_atom[Atom].status == :deferred
 
       # Any function in progress (Base depends on {:erlang, :==, 2})
       assert result[Base].status == :in_progress
@@ -829,31 +580,12 @@ defmodule Hologram.FrameworkTest do
       opts: opts,
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_modules_info_2",
-          "progress_calculation"
-        ])
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :hd, 1} => :available
+        })
 
-      clean_dir(test_dir)
-
-      erlang_content = """
-      const Erlang = {
-        // Start hd/1
-        "hd/1": (list) => list[0],
-        // End hd/1
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
-
-      result = elixir_modules_info(test_dir, stdlib_deps, opts)
+      result = elixir_modules_info(availability, stdlib_deps, opts)
 
       Enum.each(result, fn {_module, info} ->
         assert info.progress >= 0 and info.progress <= 100
@@ -864,22 +596,9 @@ defmodule Hologram.FrameworkTest do
       opts: opts,
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_modules_info_2",
-          "all_modules"
-        ])
+      availability = build_availability(stdlib_deps)
 
-      clean_dir(test_dir)
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!("const Erlang = {};")
-
-      result = elixir_modules_info(test_dir, stdlib_deps, opts)
+      result = elixir_modules_info(availability, stdlib_deps, opts)
 
       # Verify a few key modules are present
       assert Map.has_key?(result, Kernel)
@@ -890,22 +609,9 @@ defmodule Hologram.FrameworkTest do
 
     test "functions list matches module.__info__(:functions) ++ module.__info__(:macros) with internal functions filtered out",
          %{opts: opts, stdlib_deps: stdlib_deps} do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_modules_info_2",
-          "functions_match"
-        ])
+      availability = build_availability(stdlib_deps)
 
-      clean_dir(test_dir)
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!("const Erlang = {};")
-
-      result = elixir_modules_info(test_dir, stdlib_deps, opts)
+      result = elixir_modules_info(availability, stdlib_deps, opts)
 
       modules_to_check = [Kernel, Atom, Base, String]
 
@@ -931,22 +637,9 @@ defmodule Hologram.FrameworkTest do
     end
 
     test "functions list is sorted", %{opts: opts, stdlib_deps: stdlib_deps} do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_modules_info_2",
-          "functions_sorted"
-        ])
+      availability = build_availability(stdlib_deps)
 
-      clean_dir(test_dir)
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!("const Erlang = {};")
-
-      result = elixir_modules_info(test_dir, stdlib_deps, opts)
+      result = elixir_modules_info(availability, stdlib_deps, opts)
 
       for {module, info} <- result do
         assert info.functions == Enum.sort(info.functions),
@@ -958,22 +651,9 @@ defmodule Hologram.FrameworkTest do
       opts: opts,
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_modules_info_2",
-          "filter_internal"
-        ])
+      availability = build_availability(stdlib_deps)
 
-      clean_dir(test_dir)
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!("const Erlang = {};")
-
-      result = elixir_modules_info(test_dir, stdlib_deps, opts)
+      result = elixir_modules_info(availability, stdlib_deps, opts)
 
       # Verify that Agent.__using__/1 is filtered out from the functions list
       refute {:__using__, 1} in result[Agent].functions,
@@ -1000,42 +680,15 @@ defmodule Hologram.FrameworkTest do
       opts: opts,
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_modules_info_2",
-          "overrides_integration"
-        ])
-
-      clean_dir(test_dir)
-
-      erlang_content = """
-      const Erlang = {
-        // Start atom_to_list/1
-        "atom_to_list/1": (atom) => atom.toString().split(''),
-        // End atom_to_list/1
-        // Deps: []
-
-        // Start atom_to_binary/1
-        "atom_to_binary/1": (atom) => atom.toString(),
-        // End atom_to_binary/1
-        // Deps: []
-
-        // Start atom_to_binary/2
-        "atom_to_binary/2": (atom, _encoding) => atom.toString(),
-        // End atom_to_binary/2
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :atom_to_list, 1} => :available,
+          {:erlang, :atom_to_binary, 1} => :available,
+          {:erlang, :atom_to_binary, 2} => :available
+        })
 
       # Without overrides, Atom module should be :done (all deps ported)
-      result_without_overrides = elixir_modules_info(test_dir, stdlib_deps, opts)
+      result_without_overrides = elixir_modules_info(availability, stdlib_deps, opts)
       assert result_without_overrides[Atom].status == :done
       assert result_without_overrides[Atom].progress == 100
 
@@ -1050,7 +703,7 @@ defmodule Hologram.FrameworkTest do
         })
 
       # Module status should change to :in_progress
-      result_with_overrides = elixir_modules_info(test_dir, stdlib_deps, opts_with_overrides)
+      result_with_overrides = elixir_modules_info(availability, stdlib_deps, opts_with_overrides)
       assert result_with_overrides[Atom].status == :in_progress
 
       # Module progress should be recalculated based on new function progress values
@@ -1079,36 +732,13 @@ defmodule Hologram.FrameworkTest do
       opts: opts,
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_overview_stats_2",
-          "basic_structure"
-        ])
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :atom_to_list, 1} => :available,
+          {:erlang, :atom_to_binary, 1} => :available
+        })
 
-      clean_dir(test_dir)
-
-      erlang_content = """
-      const Erlang = {
-        // Start atom_to_list/1
-        "atom_to_list/1": (atom) => atom.toString().split(''),
-        // End atom_to_list/1
-        // Deps: []
-
-        // Start atom_to_binary/1
-        "atom_to_binary/1": (atom) => atom.toString(),
-        // End atom_to_binary/1
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
-
-      result = elixir_overview_stats(test_dir, stdlib_deps, opts)
+      result = elixir_overview_stats(availability, stdlib_deps, opts)
 
       # Verify result structure
       assert is_map(result)
@@ -1147,34 +777,11 @@ defmodule Hologram.FrameworkTest do
 
     test "aggregates counts correctly and calculates progress from average of non-deferred function progresses",
          %{stdlib_deps: stdlib_deps} do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_overview_stats_2",
-          "aggregation_and_progress"
-        ])
-
-      clean_dir(test_dir)
-
-      erlang_content = """
-      const Erlang = {
-        // Start atom_to_list/1
-        "atom_to_list/1": (atom) => atom.toString().split(''),
-        // End atom_to_list/1
-        // Deps: []
-
-        // Start atom_to_binary/1
-        "atom_to_binary/1": (atom) => atom.toString(),
-        // End atom_to_binary/1
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :atom_to_list, 1} => :available,
+          {:erlang, :atom_to_binary, 1} => :available
+        })
 
       opts = [
         deferred_elixir_modules: [Bitwise],
@@ -1184,7 +791,7 @@ defmodule Hologram.FrameworkTest do
         overrides: %{}
       ]
 
-      result = elixir_overview_stats(test_dir, stdlib_deps, opts)
+      result = elixir_overview_stats(availability, stdlib_deps, opts)
 
       # Verify function counts are accurate
       assert result.done_fun_count > 0, "Expected at least one done function"
@@ -1198,8 +805,8 @@ defmodule Hologram.FrameworkTest do
       assert result.todo_module_count >= 0, "Expected zero or more todo modules"
       assert result.deferred_module_count == 1, "Expected exactly one deferred module (Bitwise)"
 
-      elixir_funs_info = elixir_funs_info(test_dir, stdlib_deps, opts)
-      elixir_modules_info = elixir_modules_info(test_dir, stdlib_deps, opts)
+      elixir_funs_info = elixir_funs_info(availability, stdlib_deps, opts)
+      elixir_modules_info = elixir_modules_info(availability, stdlib_deps, opts)
 
       elixir_fun_count = map_size(elixir_funs_info)
       elixir_module_count = map_size(elixir_modules_info)
@@ -1233,25 +840,12 @@ defmodule Hologram.FrameworkTest do
     test "calculates progress using only non-deferred functions", %{
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "elixir_overview_stats_2",
-          "deferred_exclusion_test"
-        ])
-
-      clean_dir(test_dir)
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!("const Erlang = {};")
+      availability = build_availability(stdlib_deps)
 
       # Use overrides to set all functions to specific progress values
       # Get the list of all functions first
       tmp_info =
-        elixir_funs_info(test_dir, stdlib_deps,
+        elixir_funs_info(availability, stdlib_deps,
           deferred_elixir_funs: [],
           in_progress_erlang_funs: [],
           deferred_erlang_funs: [],
@@ -1280,7 +874,7 @@ defmodule Hologram.FrameworkTest do
         overrides: overrides
       ]
 
-      result = elixir_overview_stats(test_dir, stdlib_deps, opts)
+      result = elixir_overview_stats(availability, stdlib_deps, opts)
 
       # Verify deferred count
       assert result.deferred_fun_count == length(rest)
@@ -1566,59 +1160,20 @@ defmodule Hologram.FrameworkTest do
     test "returns correct structure with status, dependents, and dependents_count", %{
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "erlang_funs_info_2",
-          "basic_structure"
-        ])
-
-      clean_dir(test_dir)
-
-      erlang_content = """
-      const Erlang = {
-        // Start hd/1
-        "hd/1": (list) => list[0],
-        // End hd/1
-        // Deps: []
-        
-        // Start +/2
-        "+/2": (a, b) => a + b,
-        // End +/2
-        // Deps: []
-        
-        // Start */2
-        "*/2": (a, b) => a * b,
-        // End */2
-        // Deps: []
-      };
-      """
-
-      lists_content = """
-      const Erlang_Lists = {
-        // Start reverse/1
-        "reverse/1": (list) => list.reverse(),
-        // End reverse/1
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
-
-      test_dir
-      |> Path.join("lists.mjs")
-      |> File.write!(lists_content)
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :hd, 1} => :available,
+          {:erlang, :+, 2} => :available,
+          {:erlang, :*, 2} => :available,
+          {:lists, :reverse, 1} => :available
+        })
 
       opts = [
         in_progress_erlang_funs: [{:erlang, :-, 2}, {:erlang, :/, 2}],
         deferred_erlang_funs: [{:erlang, :div, 2}]
       ]
 
-      result = erlang_funs_info(test_dir, stdlib_deps, opts)
+      result = erlang_funs_info(availability, stdlib_deps, opts)
 
       assert is_map(result)
       refute Enum.empty?(result)
@@ -1661,23 +1216,10 @@ defmodule Hologram.FrameworkTest do
       end)
     end
 
-    test "marks unported functions as :todo", %{opts: opts, stdlib_deps: stdlib_deps} do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "erlang_funs_info_2",
-          "todo_functions"
-        ])
+    test "marks partial and missing functions as :todo", %{opts: opts, stdlib_deps: stdlib_deps} do
+      availability = build_availability(stdlib_deps, %{{:erlang, :+, 2} => :partial})
 
-      clean_dir(test_dir)
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!("const Erlang = {};")
-
-      result = erlang_funs_info(test_dir, stdlib_deps, opts)
+      result = erlang_funs_info(availability, stdlib_deps, opts)
 
       assert result[{:erlang, :+, 2}].status == :todo
       assert result[{:erlang, :hd, 1}].status == :todo
@@ -1686,90 +1228,41 @@ defmodule Hologram.FrameworkTest do
     test "marks functions in in_progress list as :in_progress", %{
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "erlang_funs_info_2",
-          "in_progress_functions"
-        ])
-
-      clean_dir(test_dir)
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!("const Erlang = {};")
+      availability = build_availability(stdlib_deps)
 
       opts = [
         in_progress_erlang_funs: [{:erlang, :+, 2}, {:erlang, :hd, 1}],
         deferred_erlang_funs: []
       ]
 
-      result = erlang_funs_info(test_dir, stdlib_deps, opts)
+      result = erlang_funs_info(availability, stdlib_deps, opts)
 
       assert result[{:erlang, :+, 2}].status == :in_progress
       assert result[{:erlang, :hd, 1}].status == :in_progress
     end
 
     test "marks functions in deferred list as :deferred", %{stdlib_deps: stdlib_deps} do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "erlang_funs_info_2",
-          "deferred_functions"
-        ])
-
-      clean_dir(test_dir)
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!("const Erlang = {};")
+      availability = build_availability(stdlib_deps)
 
       opts = [
         in_progress_erlang_funs: [],
         deferred_erlang_funs: [{:erlang, :+, 2}, {:erlang, :hd, 1}]
       ]
 
-      result = erlang_funs_info(test_dir, stdlib_deps, opts)
+      result = erlang_funs_info(availability, stdlib_deps, opts)
 
       assert result[{:erlang, :+, 2}].status == :deferred
       assert result[{:erlang, :hd, 1}].status == :deferred
     end
 
-    test "marks ported functions as :done", %{opts: opts, stdlib_deps: stdlib_deps} do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "erlang_funs_info_2",
-          "done_functions"
-        ])
+    test "marks available functions as :done", %{opts: opts, stdlib_deps: stdlib_deps} do
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :+, 2} => :available,
+          {:erlang, :hd, 1} => :available
+        })
 
-      clean_dir(test_dir)
-
-      erlang_content = """
-      const Erlang = {
-        // Start +/2
-        "+/2": (a, b) => a + b,
-        // End +/2
-        // Deps: []
-                
-        // Start hd/1
-        "hd/1": (list) => list[0],
-        // End hd/1
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
-
-      result = erlang_funs_info(test_dir, stdlib_deps, opts)
+      result = erlang_funs_info(availability, stdlib_deps, opts)
 
       assert result[{:erlang, :+, 2}].status == :done
       assert result[{:erlang, :hd, 1}].status == :done
@@ -1779,22 +1272,9 @@ defmodule Hologram.FrameworkTest do
       opts: opts,
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "erlang_funs_info_2",
-          "dependents_aggregation"
-        ])
+      availability = build_availability(stdlib_deps)
 
-      clean_dir(test_dir)
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!("const Erlang = {};")
-
-      result = erlang_funs_info(test_dir, stdlib_deps, opts)
+      result = erlang_funs_info(availability, stdlib_deps, opts)
 
       Enum.each(result, fn {_erlang_mfa, info} ->
         # dependents_count should match the length of unique dependents
@@ -1817,54 +1297,61 @@ defmodule Hologram.FrameworkTest do
       end)
     end
 
-    test "prioritizes status in correct order: done > in_progress > deferred > todo", %{
+    test "prioritizes status in correct order: in_progress > deferred > done > todo", %{
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "erlang_funs_info_2",
-          "status_priority"
-        ])
-
-      clean_dir(test_dir)
-
-      # Port hd/1 to test that :done has highest priority
-      erlang_content = """
-      const Erlang = {
-        // Start hd/1
-        "hd/1": (list) => list[0],
-        // End hd/1
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :hd, 1} => :available,
+          {:erlang, :+, 2} => :available,
+          {:erlang, :/, 2} => :available,
+          {:erlang, :*, 2} => :partial
+        })
 
       # Test all precedence levels:
-      # - hd/1 is ported AND in both in_progress and deferred -> should be :done
-      # - +/2 is in both in_progress and deferred -> should be :in_progress
-      # - -/2 is only in deferred -> should be :deferred
-      # - //2 is in none of the lists -> should be :todo
+      # - hd/1 is available AND in both in_progress and deferred -> should be :in_progress
+      # - +/2 is available AND in deferred -> should be :deferred
+      # - -/2 is missing AND in deferred -> should be :deferred
+      # - //2 is available and in none of the lists -> should be :done
+      # - */2 is partial and in none of the lists -> should be :todo
       opts = [
-        in_progress_erlang_funs: [{:erlang, :hd, 1}, {:erlang, :+, 2}],
+        in_progress_erlang_funs: [{:erlang, :hd, 1}],
         deferred_erlang_funs: [{:erlang, :hd, 1}, {:erlang, :+, 2}, {:erlang, :-, 2}]
       ]
 
-      result = erlang_funs_info(test_dir, stdlib_deps, opts)
+      result = erlang_funs_info(availability, stdlib_deps, opts)
 
-      # :done takes precedence over in_progress and deferred
-      assert result[{:erlang, :hd, 1}].status == :done
-      # :in_progress takes precedence over deferred
-      assert result[{:erlang, :+, 2}].status == :in_progress
-      # :deferred when not ported or in_progress
+      # :in_progress takes precedence over deferred and available
+      assert result[{:erlang, :hd, 1}].status == :in_progress
+      # :deferred takes precedence over available
+      assert result[{:erlang, :+, 2}].status == :deferred
       assert result[{:erlang, :-, 2}].status == :deferred
-      # :todo when not in any special category
-      assert result[{:erlang, :/, 2}].status == :todo
+      # :done when available and not in any list
+      assert result[{:erlang, :/, 2}].status == :done
+      # :todo when not available and not in any list
+      assert result[{:erlang, :*, 2}].status == :todo
+    end
+
+    test "works with the availability of the running Elixir and OTP", %{
+      erlang_funs_availability: availability,
+      opts: opts,
+      stdlib_deps_without_macro_deps: stdlib_deps
+    } do
+      result = erlang_funs_info(availability, stdlib_deps, opts)
+
+      assert result[{:erlang, :+, 2}].status == :done
+    end
+
+    test "raises when the availability lacks an Erlang function of the stdlib deps", %{
+      opts: opts,
+      stdlib_deps: stdlib_deps
+    } do
+      availability =
+        stdlib_deps
+        |> build_availability()
+        |> Map.delete({:erlang, :hd, 1})
+
+      assert_raise KeyError, fn -> erlang_funs_info(availability, stdlib_deps, opts) end
     end
   end
 
@@ -1882,31 +1369,12 @@ defmodule Hologram.FrameworkTest do
       opts: opts,
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "erlang_overview_stats_2",
-          "basic_structure"
-        ])
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :hd, 1} => :available
+        })
 
-      clean_dir(test_dir)
-
-      erlang_content = """
-      const Erlang = {
-        // Start hd/1
-        "hd/1": (list) => list[0],
-        // End hd/1
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
-
-      result = erlang_overview_stats(test_dir, stdlib_deps, opts)
+      result = erlang_overview_stats(availability, stdlib_deps, opts)
 
       # Verify result structure
       assert is_map(result)
@@ -1933,36 +1401,17 @@ defmodule Hologram.FrameworkTest do
     test "aggregates counts correctly and excludes deferred from progress calculation", %{
       stdlib_deps: stdlib_deps
     } do
-      test_dir =
-        Path.join([
-          @tmp_dir,
-          "tests",
-          "framework",
-          "erlang_overview_stats_2",
-          "aggregation_and_progress"
-        ])
-
-      clean_dir(test_dir)
-
-      erlang_content = """
-      const Erlang = {
-        // Start hd/1
-        "hd/1": (list) => list[0],
-        // End hd/1
-        // Deps: []
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(erlang_content)
+      availability =
+        build_availability(stdlib_deps, %{
+          {:erlang, :hd, 1} => :available
+        })
 
       opts = [
         in_progress_erlang_funs: [{:erlang, :+, 2}],
         deferred_erlang_funs: [{:erlang, :div, 2}]
       ]
 
-      result = erlang_overview_stats(test_dir, stdlib_deps, opts)
+      result = erlang_overview_stats(availability, stdlib_deps, opts)
 
       # Verify counts are accurate
       assert result.done_fun_count > 0, "Expected at least one done function"
@@ -1972,7 +1421,7 @@ defmodule Hologram.FrameworkTest do
 
       # Total should match the number of unique Erlang functions
       erlang_fun_count =
-        test_dir
+        availability
         |> erlang_funs_info(stdlib_deps, opts)
         |> Map.keys()
         |> length()
@@ -2161,6 +1610,16 @@ defmodule Hologram.FrameworkTest do
       result = list_ported_erlang_funs(test_dir)
 
       assert result == []
+    end
+  end
+
+  # An availability map with every Erlang function of the given stdlib deps, missing unless given.
+  defp build_availability(stdlib_deps, given_availability \\ %{}) do
+    for {_module, funs} <- stdlib_deps,
+        {_fun_arity, erlang_mfas} <- funs,
+        erlang_mfa <- erlang_mfas,
+        into: %{} do
+      {erlang_mfa, Map.get(given_availability, erlang_mfa, :missing)}
     end
   end
 

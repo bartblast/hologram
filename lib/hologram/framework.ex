@@ -8,6 +8,8 @@ defmodule Hologram.Framework do
   alias Hologram.Compiler.Digraph
   alias Hologram.Reflection
 
+  @type erlang_funs_availability :: %{mfa => :available | :partial | :missing}
+
   @elixir_stdlib_module_groups [
     {"Core",
      [
@@ -181,7 +183,7 @@ defmodule Hologram.Framework do
 
   ## Parameters
 
-  - `erlang_js_dir` - Path to the directory containing manually ported Erlang functions
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/2`
   - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/1`
   - `opts` - Keyword list with required keys:
     - `:deferred_elixir_funs` - List of Elixir MFA tuples that are deferred
@@ -190,8 +192,20 @@ defmodule Hologram.Framework do
     - `:overrides` - Map of Elixir MFA tuples to `{status, progress}` tuples where
       status is one of `:done`, `:in_progress`, `:todo`, or `:deferred` and progress is 
       an integer between 0 and 100. Both values override the calculated status and progress.
+
+  The status of a function is, in this order of precedence:
+
+  - its status in `:overrides`,
+  - `:deferred` - when it is in `:deferred_elixir_funs`,
+  - `:done` - when all its Erlang dependencies are done (see `erlang_funs_info/3`),
+  - `:in_progress` - when some of its Erlang dependencies are done or in progress,
+  - `:todo` - otherwise.
   """
-  @spec elixir_funs_info(Path.t(), %{module => %{{fun, arity} => [mfa]}}, keyword()) :: %{
+  @spec elixir_funs_info(
+          erlang_funs_availability(),
+          %{module => %{{fun, arity} => [mfa]}},
+          keyword()
+        ) :: %{
           mfa => %{
             status: :done | :in_progress | :todo | :deferred,
             progress: non_neg_integer(),
@@ -200,7 +214,7 @@ defmodule Hologram.Framework do
             dependencies_count: non_neg_integer()
           }
         }
-  def elixir_funs_info(erlang_js_dir, stdlib_deps, opts) do
+  def elixir_funs_info(availability, stdlib_deps, opts) do
     deferred_elixir_funs = Keyword.fetch!(opts, :deferred_elixir_funs)
     in_progress_erlang_funs = Keyword.fetch!(opts, :in_progress_erlang_funs)
     deferred_erlang_funs = Keyword.fetch!(opts, :deferred_erlang_funs)
@@ -209,7 +223,7 @@ defmodule Hologram.Framework do
     deferred_elixir_funs_set = MapSet.new(deferred_elixir_funs)
 
     erlang_funs_info =
-      erlang_funs_info(erlang_js_dir, stdlib_deps,
+      erlang_funs_info(availability, stdlib_deps,
         in_progress_erlang_funs: in_progress_erlang_funs,
         deferred_erlang_funs: deferred_erlang_funs
       )
@@ -244,7 +258,7 @@ defmodule Hologram.Framework do
 
   ## Parameters
 
-  - `erlang_js_dir` - Path to the directory containing manually ported Erlang functions
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/2`
   - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/1`
   - `opts` - Keyword list with required keys:
     - `:deferred_elixir_modules` - List of Elixir modules that are deferred
@@ -254,8 +268,19 @@ defmodule Hologram.Framework do
     - `:overrides` - Map of Elixir MFA tuples to `{status, progress}` tuples where
       status is one of `:done`, `:in_progress`, `:todo`, or `:deferred` and progress is 
       an integer between 0 and 100. Both values override the calculated status and progress.
+
+  The status of a module is, in this order of precedence:
+
+  - `:deferred` - when it is in `:deferred_elixir_modules`,
+  - `:done` - when all its functions are done (see `elixir_funs_info/3`),
+  - `:in_progress` - when some of its functions are done or in progress,
+  - `:todo` - otherwise.
   """
-  @spec elixir_modules_info(Path.t(), %{module => %{{fun, arity} => [mfa]}}, keyword()) :: %{
+  @spec elixir_modules_info(
+          erlang_funs_availability(),
+          %{module => %{{fun, arity} => [mfa]}},
+          keyword()
+        ) :: %{
           module => %{
             group: String.t(),
             status: :done | :in_progress | :todo | :deferred,
@@ -268,7 +293,7 @@ defmodule Hologram.Framework do
             deferred_fun_count: non_neg_integer()
           }
         }
-  def elixir_modules_info(erlang_js_dir, stdlib_deps, opts) do
+  def elixir_modules_info(availability, stdlib_deps, opts) do
     deferred_elixir_modules = Keyword.fetch!(opts, :deferred_elixir_modules)
     deferred_elixir_funs = Keyword.fetch!(opts, :deferred_elixir_funs)
     in_progress_erlang_funs = Keyword.fetch!(opts, :in_progress_erlang_funs)
@@ -278,7 +303,7 @@ defmodule Hologram.Framework do
     deferred_elixir_modules_set = MapSet.new(deferred_elixir_modules)
 
     elixir_funs_info =
-      elixir_funs_info(erlang_js_dir, stdlib_deps,
+      elixir_funs_info(availability, stdlib_deps,
         deferred_elixir_funs: deferred_elixir_funs,
         in_progress_erlang_funs: in_progress_erlang_funs,
         deferred_erlang_funs: deferred_erlang_funs,
@@ -330,7 +355,7 @@ defmodule Hologram.Framework do
 
   ## Parameters
 
-  - `erlang_js_dir` - Path to the directory containing manually ported Erlang functions
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/2`
   - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/1`
   - `opts` - Keyword list with required keys:
     - `:deferred_elixir_modules` - List of Elixir modules that are deferred
@@ -341,7 +366,11 @@ defmodule Hologram.Framework do
       status is one of `:done`, `:in_progress`, `:todo`, or `:deferred` and progress is 
       an integer between 0 and 100. Both values override the calculated status and progress.
   """
-  @spec elixir_overview_stats(Path.t(), %{module => %{{fun, arity} => [mfa]}}, keyword()) :: %{
+  @spec elixir_overview_stats(
+          erlang_funs_availability(),
+          %{module => %{{fun, arity} => [mfa]}},
+          keyword()
+        ) :: %{
           done_fun_count: non_neg_integer(),
           in_progress_fun_count: non_neg_integer(),
           todo_fun_count: non_neg_integer(),
@@ -352,12 +381,12 @@ defmodule Hologram.Framework do
           deferred_module_count: non_neg_integer(),
           progress: non_neg_integer()
         }
-  def elixir_overview_stats(erlang_js_dir, stdlib_deps, opts) do
-    elixir_funs_info = elixir_funs_info(erlang_js_dir, stdlib_deps, opts)
+  def elixir_overview_stats(availability, stdlib_deps, opts) do
+    elixir_funs_info = elixir_funs_info(availability, stdlib_deps, opts)
     fun_status_fetcher = fn {_elixir_mfa, %{status: status}} -> status end
     fun_stats = aggregate_counts_by_status(elixir_funs_info, "fun", fun_status_fetcher)
 
-    elixir_modules_info = elixir_modules_info(erlang_js_dir, stdlib_deps, opts)
+    elixir_modules_info = elixir_modules_info(availability, stdlib_deps, opts)
     module_status_fetcher = fn {_module, %{status: status}} -> status end
 
     module_stats =
@@ -467,9 +496,7 @@ defmodule Hologram.Framework do
       iex> availability[{:erlang, :+, 2}]
       :available
   """
-  @spec erlang_funs_availability(Path.t(), %{mfa => [mfa]}) :: %{
-          mfa => :available | :partial | :missing
-        }
+  @spec erlang_funs_availability(Path.t(), %{mfa => [mfa]}) :: erlang_funs_availability()
   def erlang_funs_availability(erlang_js_dir, macro_deps) do
     call_graph = start_stdlib_call_graph(macro_deps)
     built_modules = grow_erlang_modules(call_graph, erlang_js_dir, %{})
@@ -509,27 +536,33 @@ defmodule Hologram.Framework do
 
   ## Parameters
 
-  - `erlang_js_dir` - Path to the directory containing manually ported Erlang functions
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/2`
   - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/1`
   - `opts` - Keyword list with required keys:
     - `:in_progress_erlang_funs` - List of MFA tuples currently being ported
     - `:deferred_erlang_funs` - List of MFA tuples that are deferred
-    
-    Note: `:in_progress` takes precedence over `:deferred` when determining status.
+
+  The status of a function is, in this order of precedence:
+
+  - `:in_progress` - when it is in `:in_progress_erlang_funs`,
+  - `:deferred` - when it is in `:deferred_erlang_funs`,
+  - `:done` - when it is `:available`,
+  - `:todo` - otherwise, when it is `:partial` or `:missing`.
+
+  Raises when the availability map lacks an Erlang function of `stdlib_deps`.
   """
-  @spec erlang_funs_info(Path.t(), %{module => %{{fun, arity} => [mfa]}}, keyword()) :: %{
+  @spec erlang_funs_info(
+          erlang_funs_availability(),
+          %{module => %{{fun, arity} => [mfa]}},
+          keyword()
+        ) :: %{
           mfa => %{
             status: :done | :in_progress | :todo | :deferred,
             dependents: [mfa],
             dependents_count: non_neg_integer()
           }
         }
-  def erlang_funs_info(erlang_js_dir, stdlib_deps, opts) do
-    done_erlang_funs_set =
-      erlang_js_dir
-      |> list_ported_erlang_funs()
-      |> MapSet.new()
-
+  def erlang_funs_info(availability, stdlib_deps, opts) do
     in_progress_erlang_funs_set =
       opts
       |> Keyword.fetch!(:in_progress_erlang_funs)
@@ -548,7 +581,7 @@ defmodule Hologram.Framework do
       status =
         calculate_erlang_fun_status(
           erlang_mfa,
-          done_erlang_funs_set,
+          Map.fetch!(availability, erlang_mfa),
           in_progress_erlang_funs_set,
           deferred_erlang_funs_set
         )
@@ -568,21 +601,25 @@ defmodule Hologram.Framework do
 
   ## Parameters
 
-  - `erlang_js_dir` - Path to the directory containing manually ported Erlang functions
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/2`
   - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/1`
   - `opts` - Keyword list with required keys:
     - `:in_progress_erlang_funs` - List of Erlang MFA tuples currently being ported
     - `:deferred_erlang_funs` - List of Erlang MFA tuples that are deferred
   """
-  @spec erlang_overview_stats(Path.t(), %{module => %{{fun, arity} => [mfa]}}, keyword()) :: %{
+  @spec erlang_overview_stats(
+          erlang_funs_availability(),
+          %{module => %{{fun, arity} => [mfa]}},
+          keyword()
+        ) :: %{
           done_count: non_neg_integer(),
           in_progress_count: non_neg_integer(),
           todo_count: non_neg_integer(),
           deferred_count: non_neg_integer(),
           progress: non_neg_integer()
         }
-  def erlang_overview_stats(erlang_js_dir, stdlib_deps, opts) do
-    erlang_funs_info = erlang_funs_info(erlang_js_dir, stdlib_deps, opts)
+  def erlang_overview_stats(availability, stdlib_deps, opts) do
+    erlang_funs_info = erlang_funs_info(availability, stdlib_deps, opts)
 
     status_fetcher = fn {_mfa, %{status: status}} -> status end
     stats = aggregate_counts_by_status(erlang_funs_info, "fun", status_fetcher)
@@ -675,11 +712,11 @@ defmodule Hologram.Framework do
          deferred_elixir_funs_set
        ) do
     cond do
-      Enum.all?(erlang_deps, &(erlang_funs_info[&1].status == :done)) ->
-        :done
-
       MapSet.member?(deferred_elixir_funs_set, elixir_mfa) ->
         :deferred
+
+      Enum.all?(erlang_deps, &(erlang_funs_info[&1].status == :done)) ->
+        :done
 
       Enum.any?(erlang_deps, &(erlang_funs_info[&1].status in [:done, :in_progress])) ->
         :in_progress
@@ -700,11 +737,11 @@ defmodule Hologram.Framework do
 
   defp calculate_elixir_module_status(module, elixir_funs_info, deferred_elixir_modules_set) do
     cond do
-      Enum.all?(elixir_funs_info, &(&1.status == :done)) ->
-        :done
-
       MapSet.member?(deferred_elixir_modules_set, module) ->
         :deferred
+
+      Enum.all?(elixir_funs_info, &(&1.status == :done)) ->
+        :done
 
       Enum.any?(elixir_funs_info, &(&1.status in [:done, :in_progress])) ->
         :in_progress
@@ -735,14 +772,14 @@ defmodule Hologram.Framework do
 
   defp calculate_erlang_fun_status(
          erlang_mfa,
-         done_erlang_funs_set,
+         availability,
          in_progress_erlang_funs_set,
          deferred_erlang_funs_set
        ) do
     cond do
-      MapSet.member?(done_erlang_funs_set, erlang_mfa) -> :done
       MapSet.member?(in_progress_erlang_funs_set, erlang_mfa) -> :in_progress
       MapSet.member?(deferred_erlang_funs_set, erlang_mfa) -> :deferred
+      availability == :available -> :done
       true -> :todo
     end
   end
