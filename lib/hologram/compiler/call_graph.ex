@@ -909,7 +909,8 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # :erlang.apply/3 is not added to the call graph because the encoder
-  # translates it to Interpreter.callNamedFunction() instead of Erlang["apply/3"]().
+  # translates it to Interpreter.callNamedFunctionSync() (asyncCallNamedFunction() in waiting
+  # code) instead of Erlang["apply/3"]().
   def build(
         call_graph,
         %IR.RemoteFunctionCall{
@@ -930,7 +931,8 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # :erlang.apply/3 is not added to the call graph because the encoder
-  # translates it to Interpreter.callNamedFunction() instead of Erlang["apply/3"]().
+  # translates it to Interpreter.callNamedFunctionSync() (asyncCallNamedFunction() in waiting
+  # code) instead of Erlang["apply/3"]().
   def build(
         call_graph,
         %IR.RemoteFunctionCall{
@@ -1286,10 +1288,13 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Returns a MapSet of Elixir MFAs that transitively call `Task.await/1`.
+  Returns a MapSet of the MFAs that transitively call `Task.await/1`: Elixir functions and the
+  Erlang functions compiled from a BEAM file (by the call graph's Erlang info PLT, see
+  `CompiledErlang.compiled?/2`).
 
-  An Erlang function awaits nothing on the client, hand-ported or compiled, so it's never in the
-  set, and neither is a function that reaches `Task.await/1` only through one.
+  A hand-ported Erlang function awaits nothing on the client, so it's never in the set, and neither
+  is a function that reaches `Task.await/1` only through one. Without an Erlang info PLT no Erlang
+  function is compiled, so none is in the set.
 
   Must be called on the original call graph before `remove_manually_ported_mfas/1`
   strips the `Task.await/1` vertex.
@@ -1299,7 +1304,9 @@ defmodule Hologram.Compiler.CallGraph do
   """
   @spec list_async_mfas(t) :: MapSet.t(mfa)
   def list_async_mfas(call_graph) do
-    read_graph(call_graph.pid, &list_async_mfas_in_graph/1)
+    compiled_erlang_mfas = list_compiled_erlang_mfas(call_graph.erlang_info_plt)
+
+    read_graph(call_graph.pid, &list_async_mfas_in_graph(&1, compiled_erlang_mfas))
   end
 
   @doc """
@@ -3171,22 +3178,39 @@ defmodule Hologram.Compiler.CallGraph do
     flag?(module_info_plt, module, :exception?)
   end
 
-  # An Erlang function runs as plain synchronous JavaScript, so one that reaches Task.await/1 through
-  # an Elixir function doesn't await it, and its own callers have nothing to await.
-  # TODO: let compiled Erlang functions await (#2519).
-  defp list_async_mfas_in_graph(graph) do
-    no_await_vertex? = fn vertex ->
-      module = vertex_module(vertex)
-      is_atom(vertex) or not Reflection.alias?(module)
+  # A hand-ported Erlang function runs as plain synchronous JavaScript, so one that reaches
+  # Task.await/1 through an Elixir function doesn't await it, and its own callers have nothing to
+  # await. A compiled Erlang function is compiled in waiting mode when it's in the set, so it awaits
+  # like an Elixir function does.
+  defp list_async_mfas_in_graph(graph, compiled_erlang_mfas) do
+    no_await_vertex? = fn
+      {module, _function, _arity} = mfa ->
+        not Reflection.alias?(module) and not MapSet.member?(compiled_erlang_mfas, mfa)
+
+      vertex ->
+        is_atom(vertex)
     end
 
     graph
     |> Digraph.reaching([{Task, :await, 1}], opaque_vertex?: no_await_vertex?)
-    # Excludes bare module atom vertices and Erlang MFAs, which the walk returns but stops at.
+    # Excludes bare module atom vertices and hand-ported Erlang MFAs, which the walk returns but
+    # stops at.
     # No Reflection.module?/1 guard needed in the filter (unlike reachable_mfas/2) because
     # the result is only used for MapSet.member? lookups against already-included MFAs.
     |> Enum.reject(no_await_vertex?)
     |> MapSet.new()
+  end
+
+  # The Erlang MFAs compiled from a BEAM file, by the given Erlang info PLT (see
+  # CompiledErlang.compiled?/2), read once before a walk rather than per visited vertex, which would
+  # copy the module's whole info out of the PLT each time.
+  defp list_compiled_erlang_mfas(nil), do: MapSet.new()
+
+  defp list_compiled_erlang_mfas(erlang_info_plt) do
+    for {module, info} <- PLT.get_all(erlang_info_plt),
+        {function, arity} <- Map.keys(info.compiled),
+        into: MapSet.new(),
+        do: {module, function, arity}
   end
 
   defp list_caller_modules(call_graph, vertices) do

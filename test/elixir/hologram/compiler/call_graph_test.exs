@@ -1481,7 +1481,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     # :erlang.apply/3 is not added to the call graph because the encoder
-    # translates it to Interpreter.callNamedFunction() instead of Erlang["apply/3"]().
+    # translates it to Interpreter.callNamedFunctionSync() (asyncCallNamedFunction() in waiting
+    # code) instead of Erlang["apply/3"]().
     test "remote function call using Kernel.apply/3, module and function fields are both atoms",
          %{
            empty_call_graph: call_graph
@@ -1515,7 +1516,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     # :erlang.apply/3 is not added to the call graph because the encoder
-    # translates it to Interpreter.callNamedFunction() instead of Erlang["apply/3"]().
+    # translates it to Interpreter.callNamedFunctionSync() (asyncCallNamedFunction() in waiting
+    # code) instead of Erlang["apply/3"]().
     test "remote function call using Kernel.apply/3, module field is an atom, function field is not an atom",
          %{
            empty_call_graph: call_graph
@@ -1549,7 +1551,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     # :erlang.apply/3 is not added to the call graph because the encoder
-    # translates it to Interpreter.callNamedFunction() instead of Erlang["apply/3"]().
+    # translates it to Interpreter.callNamedFunctionSync() (asyncCallNamedFunction() in waiting
+    # code) instead of Erlang["apply/3"]().
     test "remote function call using Kernel.apply/3, module field is not an atom, function field is an atom",
          %{
            empty_call_graph: call_graph
@@ -1581,7 +1584,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     # :erlang.apply/3 is not added to the call graph because the encoder
-    # translates it to Interpreter.callNamedFunction() instead of Erlang["apply/3"]().
+    # translates it to Interpreter.callNamedFunctionSync() (asyncCallNamedFunction() in waiting
+    # code) instead of Erlang["apply/3"]().
     test "remote function call using Kernel.apply/3, neither module nor function field is an atom",
          %{
            empty_call_graph: call_graph
@@ -3358,14 +3362,51 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result == MapSet.new([{OtherModule, :fetch_data, 1}, {Task, :await, 1}])
     end
 
-    # TODO: let compiled Erlang functions await (#2519).
-    test "excludes Erlang functions and what reaches Task.await/1 only through one" do
+    test "excludes Erlang functions and what reaches Task.await/1 only through one without an Erlang info PLT" do
       result =
         start()
         |> add_edge({:my_module, :direct, 0}, {Task, :await, 1})
         |> add_edge({:my_module, :indirect, 0}, {MyModule, :fetch_data, 1})
         |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
         |> add_edge({OtherModule, :action, 3}, {:my_module, :indirect, 0})
+        |> list_async_mfas()
+
+      assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
+    end
+
+    test "includes compiled Erlang functions and what reaches Task.await/1 through one" do
+      erlang_info_plt =
+        PLT.put(PLT.start(), :my_module, erlang_info(%{{:direct, 0} => [], {:indirect, 0} => []}))
+
+      result =
+        [erlang_info_plt: erlang_info_plt]
+        |> start()
+        |> add_edge({:my_module, :direct, 0}, {Task, :await, 1})
+        |> add_edge({:my_module, :indirect, 0}, {MyModule, :fetch_data, 1})
+        |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
+        |> add_edge({OtherModule, :action, 3}, {:my_module, :indirect, 0})
+        |> list_async_mfas()
+
+      assert result ==
+               MapSet.new([
+                 {:my_module, :direct, 0},
+                 {:my_module, :indirect, 0},
+                 {MyModule, :fetch_data, 1},
+                 {OtherModule, :action, 3},
+                 {Task, :await, 1}
+               ])
+    end
+
+    test "excludes hand-ported Erlang functions and what reaches Task.await/1 only through one" do
+      erlang_info_plt =
+        PLT.put(PLT.start(), :my_module, erlang_info(%{{:compiled, 0} => []}))
+
+      result =
+        [erlang_info_plt: erlang_info_plt]
+        |> start()
+        |> add_edge({:my_module, :hand_ported, 0}, {MyModule, :fetch_data, 1})
+        |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
+        |> add_edge({OtherModule, :action, 3}, {:my_module, :hand_ported, 0})
         |> list_async_mfas()
 
       assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
