@@ -38,17 +38,13 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # The calls that reach the comprehension over a version 2 set in filter/2 or map/2 are skipped: it
+  # calls erts_internal:mc_iterator/1, which this test's runtime doesn't load and a real bundle
+  # compiles.
   test ":sets", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:sets, tmp_dir,
       args: sets_args(),
-      skipped: [
-        # every call that doesn't raise reaches a function the client lacks: lists:filtermap/2 for a
-        # version 2 set, proplists:get_value/3 for a version 1 set
-        filtermap: 2,
-        # every call that doesn't raise reaches a function the client lacks:
-        # erts_internal:mc_iterator/1 for a version 2 set, proplists:get_value/3 for a version 1 set
-        map: 2
-      ]
+      other_modules: [:lists, :proplists]
     )
   end
 
@@ -252,8 +248,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   # The specs can't build valid version 1 sets, so these are built on the BEAM. The largest one has
-  # more than the 16 buckets a set starts with. Skipped functions keep their args for when they
-  # compile.
+  # more than the 16 buckets a set starts with.
   defp sets_args do
     sets =
       for list <- [[], [1, :a, "x"], Enum.to_list(1..100)], do: :sets.from_list(list, version: 1)
@@ -266,8 +261,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   # A version 1 set keeps an element in the bucket its erlang:phash/2 picks, so a wrong hash on the
   # client changes the set or misses the element. The 100 integers give the sets enough buckets that
-  # two hashes rarely pick the same one. Deleting an element a set holds reaches lists:delete/2, which
-  # the client lacks, so those calls are skipped until it's ported.
+  # two hashes rarely pick the same one.
   defp element_set_args do
     elements = set_elements()
     integers = Enum.to_list(1..100)

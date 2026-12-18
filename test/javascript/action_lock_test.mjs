@@ -399,10 +399,10 @@ describe("ActionLock", () => {
       [Type.atom("b"), two],
     ]);
 
-    const set = Erlang_Sets["from_list/2"](
-      list,
-      Type.keywordList([[Type.atom("version"), two]]),
-    );
+    const set = Type.map([
+      [one, Type.list()],
+      [two, Type.list()],
+    ]);
 
     // A callback whose body waits, as a closure in waiting code does, and answers at once.
     const callback = (paramNames, body) =>
@@ -471,7 +471,6 @@ describe("ActionLock", () => {
       },
       Erlang_Sets: {
         "filter@async/2": () => [truthy(["x"]), set],
-        "fold@async/3": () => [last(["x", "acc"]), one, set],
       },
     };
 
