@@ -1,7 +1,6 @@
 defmodule Hologram.Framework do
   @moduledoc false
 
-  alias Hologram.Commons.PLT
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
@@ -601,25 +600,15 @@ defmodule Hologram.Framework do
   end
 
   defp build_stdlib_ir_plt do
-    # Build IR PLT for all modules, then filter to only :elixir OTP app modules
-    # This includes both documented stdlib modules AND internal implementation modules
-    # that are part of the Elixir stdlib (e.g., String.Break, Enum.EmptyError)
-    ir_plt = Compiler.build_ir_plt()
-
-    stdlib_ir_items =
-      ir_plt
-      |> PLT.get_all()
-      |> Enum.filter(fn {module, _ir} ->
-        case :application.get_application(module) do
-          {:ok, :elixir} -> true
-          _other -> false
-        end
+    # Build the IR of the :elixir OTP app modules only, which keeps edges from non-stdlib modules out
+    # of the call graph. This includes both documented stdlib modules AND internal implementation
+    # modules that are part of the Elixir stdlib (e.g., String.Break, Enum.EmptyError).
+    stdlib_modules =
+      Enum.filter(Reflection.list_elixir_modules(), fn module ->
+        :application.get_application(module) == {:ok, :elixir}
       end)
 
-    # Build call graph only from :elixir app modules
-    # This ensures we only include edges within stdlib (including internal modules)
-    # and to Erlang modules, without edges from non-stdlib modules
-    PLT.start(items: stdlib_ir_items)
+    Compiler.build_ir_plt(modules: stdlib_modules)
   end
 
   defp calculate_elixir_fun_progress([], _erlang_funs_info), do: 100
