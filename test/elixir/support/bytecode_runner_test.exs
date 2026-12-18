@@ -238,6 +238,23 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     end
   end
 
+  # Loading jsdom would make every run of compiled code several times slower. An import of jsdom
+  # alone defines no document, so the loaded modules are checked too.
+  test "runs without jsdom", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    import {createRequire} from "node:module";
+
+    const loadedPaths = Object.keys(createRequire(import.meta.url).cache);
+    const isJsdomLoaded = loadedPaths.some((path) => /[\\\\/]jsdom[\\\\/]/.test(path));
+    """
+
+    result_js = "Type.tuple([Type.bitstring(typeof document), Type.boolean(isJsdomLoaded)])"
+
+    assert run_js(compile_erlang(@identity_source), [{:id, [{:js, result_js}]}], tmp_dir,
+             setup_js: setup_js
+           ) == [{:ok, {"undefined", false}}]
+  end
+
   test "setup JS runs after the module's JS and before the calls", %{tmp_dir: tmp_dir} do
     setup_js = """
     Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => Type.atom("replaced"));

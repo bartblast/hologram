@@ -406,12 +406,7 @@ defmodule Hologram.Test.BytecodeRunner do
         :exit_status,
         :stderr_to_stdout,
         :hide,
-        args: [
-          "--no-warnings",
-          "--require",
-          Path.join(@root, "assets/node_modules/jsdom-global/register.js"),
-          script_path
-        ],
+        args: ["--no-warnings", script_path],
         cd: tmp_dir
       ])
 
@@ -516,6 +511,8 @@ defmodule Hologram.Test.BytecodeRunner do
     System.find_executable("node") || raise "node is not on the PATH"
   end
 
+  # The minimal window comes first, since imports run in order and the runtime reads window when it
+  # loads.
   defp script_js(
          module,
          module_js,
@@ -537,12 +534,13 @@ defmodule Hologram.Test.BytecodeRunner do
       end)
 
     """
+    import "#{import_url("test/javascript/support/minimal_window.mjs")}";
     import Bitstring from "#{import_url("assets/js/bitstring.mjs")}";
     import ERTS from "#{import_url("assets/js/erts.mjs")}";
     import HologramBoxedError from "#{import_url("assets/js/errors/boxed_error.mjs")}";
     import Interpreter from "#{import_url("assets/js/interpreter.mjs")}";
     import Type from "#{import_url("assets/js/type.mjs")}";
-    import {defineRuntimeGlobals} from "#{import_url("test/javascript/support/helpers.mjs")}";
+    import {defineRuntimeGlobals} from "#{import_url("test/javascript/support/runtime_globals.mjs")}";
     import {installMissingImportStubs, runCalls} from "#{import_url("test/javascript/support/bytecode_runner.mjs")}";
 
     defineRuntimeGlobals();
