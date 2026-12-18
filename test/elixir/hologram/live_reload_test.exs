@@ -748,20 +748,23 @@ defmodule Hologram.LiveReloadTest do
       module = random_atom()
       project_dir = create_project_dir()
 
-      create_dir(project_dir, "include")
       create_dir(project_dir, "src")
 
+      # Protocols aren't consolidated, since the test's VM would go on running the project's
+      # consolidated protocols, from a dir removed when the test ends.
       project_dir
       |> Path.join("mix.exs")
       |> File.write!("""
       defmodule #{inspect(random_module())} do
         use Mix.Project
 
-        def project, do: [app: :#{app}, version: "0.0.0"]
+        def project, do: [app: :#{app}, consolidate_protocols: false, version: "0.0.0"]
       end
       """)
 
-      header_path = Path.join(project_dir, "include/my_header.hrl")
+      # The header is in the source dir, not an include dir, which Mix links into the build dir and
+      # can't link again on Windows.
+      header_path = Path.join(project_dir, "src/my_header.hrl")
       write_source(header_path, "-define(HEADER_VALUE, header_1).\n", -60)
 
       source = fn value ->
