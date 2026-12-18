@@ -8,6 +8,10 @@ defmodule HologramPagesBenchmark.Browser do
   alias HologramPagesBenchmark.Scenario
   alias HologramPagesBenchmark.Shell
 
+  # Chrome's throwaway profile, in the bench folder. The browser part removes it when it ends, and
+  # the next run when this one is interrupted.
+  @profile "chrome-profile"
+
   @doc """
   Measures the given scenario pages on each side's server, given as the side and the server's URL:
   every page's bundle sizes, then the timed pages' timings, the given warm-up loads per side, then
@@ -43,6 +47,7 @@ defmodule HologramPagesBenchmark.Browser do
     spec = %{
       output: output_path,
       pages: Enum.map(pages, & &1.path),
+      profile: Path.join(bench_path, @profile),
       runs: Keyword.fetch!(opts, :runs),
       sides: Enum.map(sides, fn {name, url} -> %{name: name, url: url} end),
       timed: timed,
@@ -58,5 +63,17 @@ defmodule HologramPagesBenchmark.Browser do
     output_path
     |> File.read!()
     |> Jason.decode!()
+  end
+
+  @doc """
+  Removes the Chrome profile an interrupted run left in the given bench folder, and returns :ok.
+  """
+  @spec remove_profile!(String.t()) :: :ok
+  def remove_profile!(bench_path) do
+    bench_path
+    |> Path.join(@profile)
+    |> File.rm_rf!()
+
+    :ok
   end
 end

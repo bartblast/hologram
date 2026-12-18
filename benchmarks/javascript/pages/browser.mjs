@@ -7,8 +7,9 @@
 // what it measured as JSON to the path the spec names.
 //
 // The spec: {sides: [{name, url}], pages: [path], timed: [{path, steps, navLink, oneRun}], runs,
-// warmup, output: path}. Each load is in a browser context of its own, so the sides share no cookies or
-// storage, and in a window 800 by 600 pixels.
+// warmup, output: path, profile: path}. Chrome's profile goes in the folder profile names, which is
+// removed at the end. Each load is in a browser context of its own, so the sides share no cookies
+// or storage, and in a window 800 by 600 pixels.
 //
 // Sizes: each page loads once per side, and the Hologram bundles it loaded are fetched to measure
 // their raw, gzip and Brotli sizes.
@@ -27,9 +28,7 @@
 // bundle would make every number meaningless.
 
 import {spawn} from "node:child_process";
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
-import {tmpdir} from "node:os";
-import path from "node:path";
+import {readFileSync, rmSync, writeFileSync} from "node:fs";
 import zlib from "node:zlib";
 
 const DEFAULT_CHROME_PATH =
@@ -47,6 +46,15 @@ const QUIET_MS = 500;
 
 // How long Chrome may take to print its DevTools address.
 const LAUNCH_TIMEOUT_MS = 30_000;
+
+// How long Chrome may take to answer a command. A page whose main thread never yields answers none,
+// and its own time limits never fire. Far longer than the longest command that does end: a repeat
+// step takes a few seconds, and a wait for sync gives up after a minute.
+const COMMAND_TIMEOUT_MS = 300_000;
+
+// How long Chrome may take to answer the commands that close a page or Chrome itself, which a stuck
+// page could hold up.
+const CLOSE_TIMEOUT_MS = 10_000;
 
 // The window each load gets. Narrower than a desktop layout's breakpoint, so a page's drawer
 // menu and its actions are there to measure.
@@ -449,6 +457,9 @@ const RECORDER_SCRIPT = `(() => {
   };
 })();`;
 
+// Chrome didn't answer a command in time.
+class CommandTimeoutError extends Error {}
+
 class Cdp {
   #listeners = new Set();
   #nextId = 1;
@@ -479,7 +490,8 @@ class Cdp {
     );
 
     ws.addEventListener("close", () => {
-      for (const {method, reject} of this.#pending.values()) {
+      for (const {method, reject, timer} of this.#pending.values()) {
+        clearTimeout(timer);
         reject(new Error(`${method}: the connection to Chrome closed`));
       }
 
@@ -498,7 +510,13 @@ class Cdp {
     return () => this.#listeners.delete(listener);
   }
 
-  send(method, params = {}, sessionId = undefined) {
+  // Sends the command and returns its result. Rejects when Chrome doesn't answer it in time.
+  send(
+    method,
+    params = {},
+    sessionId = undefined,
+    timeoutMs = COMMAND_TIMEOUT_MS,
+  ) {
     // Nothing would ever answer it.
     if (this.#ws.readyState !== WebSocket.OPEN) {
       return Promise.reject(
@@ -509,7 +527,17 @@ class Cdp {
     const id = this.#nextId++;
 
     return new Promise((resolve, reject) => {
-      this.#pending.set(id, {method, resolve, reject});
+      const timer = setTimeout(() => {
+        this.#pending.delete(id);
+
+        reject(
+          new CommandTimeoutError(
+            `${method}: no answer within ${timeoutMs} ms`,
+          ),
+        );
+      }, timeoutMs);
+
+      this.#pending.set(id, {method, resolve, reject, timer});
       this.#ws.send(JSON.stringify({id, method, params, sessionId}));
     });
   }
@@ -530,6 +558,7 @@ class Cdp {
     }
 
     this.#pending.delete(message.id);
+    clearTimeout(call.timer);
 
     if (message.error) {
       call.reject(new Error(`${call.method}: ${message.error.message}`));
@@ -539,11 +568,10 @@ class Cdp {
   }
 }
 
-// Starts headless Chrome on a free port with a throwaway profile, and returns it with its
-// DevTools address once it prints it.
-async function launchChrome() {
+// Starts headless Chrome on a free port with a throwaway profile in the given folder, and returns
+// it with its DevTools address once it prints it.
+async function launchChrome(userDataDir) {
   const chromePath = process.env.CHROME_PATH || DEFAULT_CHROME_PATH;
-  const userDataDir = mkdtempSync(path.join(tmpdir(), "hologram-pages-"));
 
   const args = [
     "--headless=new",
@@ -600,7 +628,9 @@ async function launchChrome() {
   }
 
   const close = async () => {
-    await cdp.send("Browser.close").catch(() => {});
+    await cdp
+      .send("Browser.close", {}, undefined, CLOSE_TIMEOUT_MS)
+      .catch(() => {});
     cdp.close();
 
     if (chrome.exitCode === null && chrome.signalCode === null) {
@@ -624,12 +654,12 @@ async function launchChrome() {
 }
 
 // Removes Chrome's throwaway profile. Chrome may still be writing to it while it dies, so a
-// failed removal only leaves a folder in the system's temp folder, never hides the run's error.
+// failed removal only leaves the folder for the next run to remove, never hides the run's error.
 function removeProfile(userDataDir) {
   try {
     rmSync(userDataDir, {force: true, maxRetries: 3, recursive: true});
   } catch {
-    // Left for the system to clean up.
+    // Left for the next run.
   }
 }
 
@@ -653,6 +683,7 @@ async function loadPage(cdp, url, initScript = null) {
     loaded: false,
     requests: new Map(),
     sessionId: null,
+    step: "its load",
     stop: () => {},
     url,
   };
@@ -719,7 +750,7 @@ async function loadPage(cdp, url, initScript = null) {
   } catch (error) {
     // The load's own error is the one worth reporting.
     await closePage(cdp, page).catch(() => {});
-    throw withPageErrors(page, error);
+    throw withPageDetails(page, error);
   }
 }
 
@@ -762,8 +793,13 @@ function checkErrors(page) {
   }
 }
 
-// Adds to the error's message what the page itself threw or logged, likely why its load failed.
-function withPageErrors(page, error) {
+// Adds to the error's message what the page itself threw or logged, likely why its load failed,
+// and, when the page stopped answering, which page it was and at which step.
+function withPageDetails(page, error) {
+  if (error instanceof CommandTimeoutError) {
+    error.message = `${page.url} stopped answering at ${page.step}, its main thread likely never yields: ${error.message}`;
+  }
+
   if (page.errors.length > 0 && !error.message.includes(page.errors[0])) {
     error.message += `\n\nThe page reported:\n\n${page.errors.join("\n")}`;
   }
@@ -916,9 +952,12 @@ function receivePageEvent(page, method, params) {
 async function closePage(cdp, page) {
   page.stop();
 
-  await cdp.send("Target.disposeBrowserContext", {
-    browserContextId: page.browserContextId,
-  });
+  await cdp.send(
+    "Target.disposeBrowserContext",
+    {browserContextId: page.browserContextId},
+    undefined,
+    CLOSE_TIMEOUT_MS,
+  );
 }
 
 function describeValue(value) {
@@ -1245,6 +1284,8 @@ async function timedLoad(cdp, side, timedPage) {
   const page = await loadPage(cdp, url, RECORDER_SCRIPT);
 
   try {
+    page.step = "its boot render";
+
     const samples = new Map();
     const boot = await waitForBootRender(cdp, page, WAIT_TIMEOUT_MS);
 
@@ -1257,7 +1298,10 @@ async function timedLoad(cdp, side, timedPage) {
     let mouse = {x: 0, y: 0};
     let repeatMs = 0;
 
-    for (const [name, ...args] of timedPage.steps) {
+    for (const step of timedPage.steps) {
+      const [name, ...args] = step;
+      page.step = `the step ${JSON.stringify(step)}`;
+
       switch (name) {
         case "click":
           await click(cdp, page, args[0]);
@@ -1400,9 +1444,12 @@ async function timedLoad(cdp, side, timedPage) {
       }
     }
 
+    page.step = "the end of its steps";
     await waitRequestsEnd(cdp, page);
 
     if (timedPage.navLink) {
+      page.step = `the click on its nav link ${timedPage.navLink}`;
+
       await evaluate(
         cdp,
         page,
@@ -1470,7 +1517,7 @@ async function timedLoad(cdp, side, timedPage) {
 
     return {repeatMs, samples: [...samples]};
   } catch (error) {
-    throw withPageErrors(page, error);
+    throw withPageDetails(page, error);
   } finally {
     // The load's own error is the one worth reporting.
     await closePage(cdp, page).catch(() => {});
@@ -1484,6 +1531,7 @@ async function recordsTimings(cdp, side, timedPage) {
   const page = await loadPage(cdp, url, RECORDER_SCRIPT);
 
   try {
+    page.step = "its boot render";
     await waitForBootRender(cdp, page, 5_000);
     return true;
   } catch (error) {
@@ -1491,7 +1539,7 @@ async function recordsTimings(cdp, side, timedPage) {
       return false;
     }
 
-    throw withPageErrors(page, error);
+    throw withPageDetails(page, error);
   } finally {
     await closePage(cdp, page).catch(() => {});
   }
@@ -1563,7 +1611,7 @@ function sleep(ms) {
 
 async function main() {
   const spec = JSON.parse(readFileSync(process.argv[2], "utf8"));
-  const chrome = await launchChrome();
+  const chrome = await launchChrome(spec.profile);
 
   try {
     const {product} = await chrome.cdp.send("Browser.getVersion");

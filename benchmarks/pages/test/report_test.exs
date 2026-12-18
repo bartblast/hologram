@@ -106,8 +106,38 @@ defmodule HologramPagesBenchmark.ReportTest do
     warmup: 1
   }
 
-  test "file_name/2 names the report by the date and both sides' short shas" do
-    assert Report.file_name(~D[2026-12-18], @sides) == "2026-12-18-1234567-fedcba0.md"
+  describe "file_name/3" do
+    test "names the report by the date, the scenario and both sides' short shas" do
+      assert Report.file_name(~D[2026-12-18], "hologram_website", @sides) ==
+               "2026-12-18-hologram_website-1234567-fedcba0.md"
+    end
+
+    test "puts a dash for what a file name can't hold in the scenario's name" do
+      assert Report.file_name(~D[2026-12-18], "apps/my shop", @sides) ==
+               "2026-12-18-apps-my-shop-1234567-fedcba0.md"
+    end
+  end
+
+  describe "save!/3" do
+    @describetag :tmp_dir
+
+    test "writes the report, creating the folder, and returns its path", %{tmp_dir: tmp_dir} do
+      dir = Path.join(tmp_dir, "results")
+
+      assert Report.save!("first", dir, "run.md") == Path.join(dir, "run.md")
+
+      report_path = Path.join(dir, "run.md")
+      assert File.read!(report_path) == "first"
+    end
+
+    test "gives a name that's taken a counter and leaves the earlier reports alone", %{
+      tmp_dir: tmp_dir
+    } do
+      paths = Enum.map(["first", "second", "third"], &Report.save!(&1, tmp_dir, "run.md"))
+
+      assert Enum.map(paths, &Path.basename/1) == ["run.md", "run-2.md", "run-3.md"]
+      assert Enum.map(paths, &File.read!/1) == ["first", "second", "third"]
+    end
   end
 
   test "size_rows/2 sums each side's Brotli sizes per page and divides b's sum by a's" do
@@ -191,6 +221,18 @@ defmodule HologramPagesBenchmark.ReportTest do
       assert report =~ "Largest ratio: 2.50, on /strings."
     end
 
+    test "lists the pages over the size limit", %{report: report} do
+      assert report =~
+               """
+               More than 2 times side a's sum on side b, by the exact bytes:
+
+               1. /strings: 1,000 bytes over 400, 200 past the limit
+
+               """
+
+      refute report =~ "1. /big-list: 225,000 bytes"
+    end
+
     test "lists each page's files per side with their sizes", %{report: report} do
       assert report =~
                """
@@ -257,6 +299,22 @@ defmodule HologramPagesBenchmark.ReportTest do
     end
   end
 
+  test "render/1 lists a page over the size limit by less than the ratio shows" do
+    run = with_brotli_sizes(1_000, 2_004)
+    report = Report.render(run)
+
+    assert report =~ "| /strings | 1,000 | 2,004 | 2.00 |"
+    assert report =~ "1. /strings: 2,004 bytes over 1,000, 4 past the limit"
+  end
+
+  test "render/1 says that no page is over the size limit when one is right at it" do
+    run = with_brotli_sizes(1_000, 2_000)
+    report = Report.render(run)
+
+    assert report =~ "No page's sum on side b is more than 2 times side a's."
+    refute report =~ "past the limit"
+  end
+
   test "render/1 shows the times of a measurement that runs once per load and leaves it uncounted" do
     run = put_in(@run.browser["timings"], %{"pages" => one_run_pages()})
     report = Report.render(run)
@@ -284,6 +342,18 @@ defmodule HologramPagesBenchmark.ReportTest do
     run = put_in(@run.browser["timings"], %{"skipped" => "side b has no recorder"})
 
     assert Report.render(run) =~ "## Timings\n\nSkipped: side b has no recorder.\n"
+  end
+
+  # The run with one page, whose only bundle has the given Brotli sizes on side a and side b.
+  defp with_brotli_sizes(a, b) do
+    file = %{"path" => "/hologram/s.js", "raw" => 9_000, "gzip" => 3_000}
+
+    sizes = %{
+      "a" => [Map.put(file, "brotli", a)],
+      "b" => [Map.put(file, "brotli", b)]
+    }
+
+    put_in(@run.browser["sizes"], [%{"path" => "/strings", "sizes" => sizes}])
   end
 
   # The timings with the scenario saying change_row runs once per load.

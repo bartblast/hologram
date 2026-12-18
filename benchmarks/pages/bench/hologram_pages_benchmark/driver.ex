@@ -9,16 +9,25 @@ defmodule HologramPagesBenchmark.Driver do
   alias Hologram.DB.Mapper
   alias HologramPagesBenchmark.Browser
   alias HologramPagesBenchmark.Report
+  alias HologramPagesBenchmark.RunLock
   alias HologramPagesBenchmark.Scenario
   alias HologramPagesBenchmark.Server
+  alias HologramPagesBenchmark.Shell
   alias HologramPagesBenchmark.Side
+  alias HologramPagesBenchmark.Verdict
 
   # The options and their defaults: the counted loads per side in each of the two passes, and the
   # warm-up loads per side before them.
   @defaults [dry_run: false, runs: 30, warmup: 5]
 
-  # Side a's port, side b's is the next one.
-  @first_port 4100
+  # Every module a run calls.
+  @run_modules [Browser, Report, RunLock, Scenario, Server, Shell, Side, Verdict]
+
+  # The port a run holds so that no other can start, see RunLock.
+  @lock_port 4099
+
+  # Side a's port, then side b's.
+  @server_ports [4100, 4101]
 
   @switches [app: :string, dry_run: :boolean, runs: :integer, scenario: :string, warmup: :integer]
 
@@ -35,6 +44,10 @@ defmodule HologramPagesBenchmark.Driver do
 
     {:ok, _apps} = Application.ensure_all_started([:crypto, :inets, :postgrex])
 
+    # Modules load when first called, so the report's would otherwise load after hours of measuring,
+    # from whatever a compile in this folder left meanwhile.
+    Code.ensure_all_loaded!(@run_modules)
+
     {refs, opts} = parse_options!(argv)
 
     repo_path = repo_path!()
@@ -49,9 +62,12 @@ defmodule HologramPagesBenchmark.Driver do
       |> Enum.zip([:a, :b])
       |> Enum.map(fn {ref, name} -> Side.new(name, ref, repo_path, bench_path) end)
 
-    # Dropped before anything else, so a load a run before left half done never carries over, and
+    # Cleared before anything else, so a load a run before left half done never carries over, and
     # a database that can't be reached fails the run before its builds.
-    if scenario.database, do: drop_databases!(scenario.database, new_sides)
+    RunLock.claim!(@lock_port, @server_ports, &Shell.await_keepers!/0, fn ->
+      if scenario.database, do: drop_databases!(scenario.database, new_sides)
+      Browser.remove_profile!(bench_path)
+    end)
 
     sides =
       Enum.map(new_sides, fn side ->
@@ -183,7 +199,7 @@ defmodule HologramPagesBenchmark.Driver do
   # Starts both sides' servers, stopping the first when the second fails to start.
   defp serve!(sides, scenario) do
     sides
-    |> Enum.with_index(@first_port)
+    |> Enum.zip(@server_ports)
     |> Enum.reduce([], fn {side, port}, started ->
       env =
         if scenario.database,
@@ -228,9 +244,8 @@ defmodule HologramPagesBenchmark.Driver do
       |> Map.merge(%{browser: browser, load_average: load_average, machine: machine()})
       |> Report.render()
 
-    File.mkdir_p!("results")
-    report_path = Path.join("results", Report.file_name(run.date, run.sides))
-    File.write!(report_path, report)
+    file_name = Report.file_name(run.date, run.scenario, run.sides)
+    report_path = Report.save!(report, "results", file_name)
 
     IO.puts("Report: #{Path.expand(report_path)}")
   end

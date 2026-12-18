@@ -25,8 +25,10 @@ defmodule HologramPagesBenchmark.Shell do
   ]
 
   # SIGCHLD is blocked until the handler is set, so a command that exits at once isn't missed, and
-  # unblocked in the child before its exec, which keeps the mask.
+  # unblocked in the child before its exec, which keeps the mask. await_keepers!/0 finds keepers by
+  # the first line.
   @keeper """
+  # hologram_pages_keeper
   use POSIX qw(:sys_wait_h :signal_h);
   my ($log, @command) = @ARGV;
   my $chld = POSIX::SigSet->new(SIGCHLD);
@@ -65,15 +67,30 @@ defmodule HologramPagesBenchmark.Shell do
   waitpid($pid, 0);
   """
 
+  # How long await_keepers!/0 waits, past the keeper's own 10 seconds for its command.
+  @keepers_timeout_ms 15_000
+
+  @doc """
+  Waits until no keeper runs on this machine and returns :ok. Called by a run that holds the lock
+  and has started nothing yet, so any keeper belongs to a run that was killed and is still stopping
+  what that run started. Raises when one is still there after 15 seconds.
+  """
+  @spec await_keepers! :: :ok
+  def await_keepers! do
+    await_keepers!(System.monotonic_time(:millisecond) + @keepers_timeout_ms)
+  end
+
   @doc """
   Returns the environment changes every command gets, followed by the given ones: PATH without the
-  driver's own Erlang and Elixir install folders, and asdf's version pins unset.
+  driver's own Erlang and Elixir install folders, and asdf's version pins and HOLOGRAM_ENV unset.
   """
   @spec env([{String.t(), String.t()}]) :: [{String.t(), String.t() | nil}]
   def env(extra \\ []) do
     pins = if System.get_env("ASDF_DATA_DIR"), do: Enum.map(@asdf_pins, &{&1, nil}), else: []
 
-    [{"PATH", path()} | pins] ++ extra
+    # Hologram takes HOLOGRAM_ENV over MIX_ENV, so one set in the driver's shell would have the
+    # sides built and served in another environment than prod.
+    [{"PATH", path()}, {"HOLOGRAM_ENV", nil} | pins] ++ extra
   end
 
   @doc """
@@ -151,6 +168,31 @@ defmodule HologramPagesBenchmark.Shell do
       |> Enum.join("\n")
     else
       "(no #{path})"
+    end
+  end
+
+  # Matched from the start of the command line, so a process that only mentions the keeper, like an
+  # editor or a search, doesn't count.
+  defp await_keepers!(deadline) do
+    case System.cmd("pgrep", ["-f", "^[^ ]*perl -e # hologram_pages_keeper"]) do
+      {_output, 1} ->
+        :ok
+
+      {output, 0} ->
+        if System.monotonic_time(:millisecond) > deadline do
+          pids =
+            output
+            |> String.trim()
+            |> String.replace("\n", ", ")
+
+          raise "an earlier run's processes are still running, stop them by hand: #{pids}"
+        end
+
+        Process.sleep(100)
+        await_keepers!(deadline)
+
+      {_output, status} ->
+        raise "looking for an earlier run's processes failed: pgrep exited with #{status}"
     end
   end
 

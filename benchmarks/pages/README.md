@@ -27,8 +27,10 @@ It needs:
 
 1. Postgres on localhost with the `postgres`/`postgres` user, for this folder's app. Each side's server gets a database of its own, `hologram_pages_benchmark_a` and `hologram_pages_benchmark_b`, which a run drops at its start and the server creates and seeds when it boots.
 2. Network access, since every build is from scratch and downloads its deps and tools.
-3. Ports 4100 and 4101 free, for side a's and side b's servers.
+3. Ports 4100 and 4101 free, for side a's and side b's servers, and port 4099, which a run holds so that no other can start.
 4. Google Chrome, at `/Applications/Google Chrome.app` or the path in `CHROME_PATH`.
+
+Only one run at a time can go on a machine, dry runs and other clones of the repo included, since runs share the ports and the databases. A second one stops with an error before it changes anything. Port 4099 frees itself when a run ends, however it ends. A run started right after another was killed first waits for what that one started to stop.
 
 ## How it runs
 
@@ -37,13 +39,13 @@ It needs:
 3. Each copy fetches its deps and runs the scenario's build steps in prod. The copy keeps the app's own `.tool-versions`, so it builds with the Elixir and OTP the app pins, which the run prints. `mix deps.get` may move other deps to newer patch versions than the app's lock has.
 4. Both sides start in prod at once, side a on port 4100 and side b on 4101, each as an OS process of its own with a throwaway secret. Each server is up once its home page answers, and both are stopped with everything they started when the run ends, fails or is interrupted.
 
-5. Headless Chrome measures both sides' pages, driven by `benchmarks/javascript/pages/browser.mjs` over the DevTools protocol, and the run writes its report to `results/<date>-<sha_a>-<sha_b>.md`.
+5. Headless Chrome measures both sides' pages, driven by `benchmarks/javascript/pages/browser.mjs` over the DevTools protocol, and the run writes its report to `results/<date>-<scenario>-<sha_a>-<sha_b>.md`. A report is never overwritten: when the name is taken, the new one gets a counter, like `-2`.
 
-Logs land in `tmp/bench`: `a-build.log` and `b-build.log` for the builds, `a-server.log` and `b-server.log` for the servers, `browser.log` for the browser part.
+Logs land in `tmp/bench`: `a-build.log` and `b-build.log` for the builds, `a-server.log` and `b-server.log` for the servers, `browser.log` for the browser part. Chrome's profile is in `tmp/bench/chrome-profile` during a run, and the next run removes the one an interrupted run left.
 
 ## What it measures
 
-Each page of the scenario loads once per side, each load in a browser context of its own, so the sides share no cookies or storage. Pages reach only their own server: other origins and `/assets/analytics.js` are blocked, so third-party scripts neither count nor run. A timed load ends only once the server has answered every request of the page, so what its steps wrote is saved before the next load. A load that throws, logs a console error or answers with an error status fails the run, since a broken bundle would make every number meaningless.
+Each page of the scenario loads once per side, each load in a browser context of its own, so the sides share no cookies or storage. Pages reach only their own server: other origins and `/assets/analytics.js` are blocked, so third-party scripts neither count nor run. A timed load ends only once the server has answered every request of the page, so what its steps wrote is saved before the next load. A load that throws, logs a console error or answers with an error status fails the run, since a broken bundle would make every number meaningless. So does a page that stops answering for 5 minutes, like one stuck in an endless loop, and the error names the page and the step.
 
 Each load gets a window 800 by 600 pixels, narrow enough that a page's drawer menu is there to use.
 
@@ -66,7 +68,7 @@ A full run of this folder's app takes a little over two hours: with the defaults
 
 The setup table names each side's ref, commit, Elixir and OTP, and how long its build took. Under it are the machine, its load average before measuring, and the Chrome and Node versions.
 
-The sizes table gives per page the sum of the Brotli sizes (quality 11) of its bundles on each side, in bytes, and side b's sum over side a's. A ratio above 1 means side b ships more. The line under it names the page with the largest ratio. The files list after it gives each bundle a page loads per side, as served, gzipped (level 9) and Brotli compressed. File names carry a digest of their content, so they differ between the sides when the content does.
+The sizes table gives per page the sum of the Brotli sizes (quality 11) of its bundles on each side, in bytes, and side b's sum over side a's. A ratio above 1 means side b ships more. The line under it names the page with the largest ratio, and the next ones list the pages where side b's sum is more than 2 times side a's, by the exact bytes, since a ratio just over 2 shows as 2.00. The files list after it gives each bundle a page loads per side, as served, gzipped (level 9) and Brotli compressed. File names carry a digest of their content, so they differ between the sides when the content does.
 
 The timings give per timed page and measurement each side's median, in milliseconds, of the per-load means over both passes, with the 25th and 75th percentiles, side b's median over side a's, each side's noise gap and the verdict. A side's noise gap is how far apart the medians of its two passes are, over its median. Side b is slower when its median is above side a's by more than the larger of the two gaps, and by more than 3%. The line above the tables counts the measurements that pass and lists the slower ones, and any measurement a side lacks in some of its loads, which gets no verdict.
 

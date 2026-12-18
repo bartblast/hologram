@@ -8,6 +8,9 @@ defmodule HologramPagesBenchmark.Report do
   alias HologramPagesBenchmark.Side
   alias HologramPagesBenchmark.Verdict
 
+  # How many times side a's sum side b's may be before the report lists the page.
+  @size_limit 2
+
   @type run :: %{
           app: String.t(),
           browser: map,
@@ -36,11 +39,14 @@ defmodule HologramPagesBenchmark.Report do
         }
 
   @doc """
-  Returns the report's file name, given the run's date and both sides.
+  Returns the report's file name, given the run's date, its scenario's name and both sides. What a
+  file name can't hold in the scenario's name, like the slash of one in a subfolder, becomes a dash.
   """
-  @spec file_name(Date.t(), [Side.t()]) :: String.t()
-  def file_name(date, [side_a, side_b]) do
-    "#{Date.to_iso8601(date)}-#{short(side_a.sha)}-#{short(side_b.sha)}.md"
+  @spec file_name(Date.t(), String.t(), [Side.t()]) :: String.t()
+  def file_name(date, scenario, [side_a, side_b]) do
+    scenario_part = String.replace(scenario, ~r/[^\w.]+/u, "-")
+
+    "#{Date.to_iso8601(date)}-#{scenario_part}-#{short(side_a.sha)}-#{short(side_b.sha)}.md"
   end
 
   @doc """
@@ -61,6 +67,17 @@ defmodule HologramPagesBenchmark.Report do
       ],
       "\n"
     )
+  end
+
+  @doc """
+  Writes the report to the given folder, created when missing, under the given file name, and
+  returns its path. A name that's taken gets a counter, like `name-2.md`, so no report is ever
+  overwritten.
+  """
+  @spec save!(String.t(), String.t(), String.t()) :: String.t()
+  def save!(report, dir, file_name) do
+    File.mkdir_p!(dir)
+    save!(report, dir, file_name, 1)
   end
 
   @doc """
@@ -224,6 +241,26 @@ defmodule HologramPagesBenchmark.Report do
     ) <> "\n"
   end
 
+  # Decided on the bytes, since a ratio just over the limit rounds to the limit itself.
+  defp render_over_limit(rows) do
+    over =
+      for %{a: a, b: b} = row <- rows, b > @size_limit * a do
+        "#{row.path}: #{format_bytes(b)} bytes over #{format_bytes(a)}, " <>
+          "#{format_bytes(b - @size_limit * a)} past the limit"
+      end
+
+    case over do
+      [] ->
+        "No page's sum on side b is more than #{@size_limit} times side a's."
+
+      pages ->
+        "More than #{@size_limit} times side a's sum on side b, by the exact bytes:"
+        |> numbered(pages)
+        |> Enum.join("\n")
+        |> String.trim_trailing()
+    end
+  end
+
   defp render_sizes(sizes, sides) do
     rows = size_rows(sizes, sides)
 
@@ -252,6 +289,8 @@ defmodule HologramPagesBenchmark.Report do
         [
           "",
           largest,
+          "",
+          render_over_limit(rows),
           "",
           "### Files\n",
           "Each bundle a page loads, in bytes: as served, then compressed with gzip (level 9) " <>
@@ -389,6 +428,19 @@ defmodule HologramPagesBenchmark.Report do
   defp format_verdict(nil), do: "one run per load, too small to judge"
   defp format_verdict(true), do: "slower"
   defp format_verdict(false), do: "pass"
+
+  # Opened as a file that mustn't exist yet, so nothing can take the name between a check and the
+  # write.
+  defp save!(report, dir, file_name, count) do
+    suffix = if count == 1, do: "", else: "-#{count}"
+    path = Path.join(dir, Path.rootname(file_name) <> suffix <> Path.extname(file_name))
+
+    case File.write(path, report, [:exclusive]) do
+      :ok -> path
+      {:error, :eexist} -> save!(report, dir, file_name, count + 1)
+      {:error, reason} -> raise File.Error, action: "write to file", path: path, reason: reason
+    end
+  end
 
   defp short(sha), do: String.slice(sha, 0, 7)
 end

@@ -27,6 +27,23 @@ defmodule HologramPagesBenchmark.Server do
   @stop_timeout_ms 15_000
 
   @doc """
+  Returns :ok when nothing listens on the given local port, and raises otherwise.
+  """
+  @spec ensure_port_free!(:inet.port_number()) :: :ok
+  def ensure_port_free!(port_number) do
+    case :gen_tcp.connect(~c"127.0.0.1", port_number, [], 500) do
+      {:ok, socket} ->
+        :gen_tcp.close(socket)
+
+        raise "port #{port_number} is taken, stop what listens on it first: " <>
+                "`lsof -nP -iTCP:#{port_number} -sTCP:LISTEN` shows it"
+
+      {:error, _reason} ->
+        :ok
+    end
+  end
+
+  @doc """
   Starts the app at the given path with mix phx.server in prod on the given port, logging to the
   given file, with the given environment additions. Returns the server once its home page answers.
   Raises when the port is taken, the server exits or it doesn't answer within 60 seconds.
@@ -36,14 +53,7 @@ defmodule HologramPagesBenchmark.Server do
     url = "http://127.0.0.1:#{port_number}"
 
     # A server left from an earlier run would answer the readiness poll for this one.
-    case :gen_tcp.connect(~c"127.0.0.1", port_number, [], 500) do
-      {:ok, socket} ->
-        :gen_tcp.close(socket)
-        raise "port #{port_number} is taken, stop what listens on it first"
-
-      {:error, _reason} ->
-        :ok
-    end
+    ensure_port_free!(port_number)
 
     File.rm_rf!(log)
 
