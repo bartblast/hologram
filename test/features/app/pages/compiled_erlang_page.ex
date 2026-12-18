@@ -19,6 +19,8 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     <p>
       <button $click="run_app_module"> Run app module </button>
       <button $click="run_otp_module"> Run OTP module </button>
+      <button $click="run_elixir_aliases"> Run elixir_aliases </button>
+      <button $click="run_elixir_config"> Run elixir_config </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -35,5 +37,18 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     queue = :queue.in(3, :queue.in(2, :queue.in(1, :queue.new())))
 
     put_state(component, :result, :queue.to_list(queue))
+  end
+
+  # Module.concat/1 and Module.safe_concat/1 call :elixir_aliases, which has no hand-written port.
+  def action(:run_elixir_aliases, _params, component) do
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+    result = {Module.concat([Foo, "Bar"]), Module.safe_concat([String, "Tokenizer"])}
+
+    put_state(component, :result, result)
+  end
+
+  # Macro.classify_atom/1 calls :elixir_config.identifier_tokenizer/0, which has no hand-written port.
+  def action(:run_elixir_config, _params, component) do
+    put_state(component, :result, Macro.classify_atom(:foo))
   end
 end
