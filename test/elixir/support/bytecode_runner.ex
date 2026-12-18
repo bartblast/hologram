@@ -117,8 +117,8 @@ defmodule Hologram.Test.BytecodeRunner do
       `{:"f@async", [1]}`, calls the waiting copy of f. The result of a call to a function of the
       async set or to a copy is awaited, so it gives the value the function waits for. Any other
       function returning a promise crashes its call
-    * `:other_modules` - BEAM binaries of modules the main module calls, compiled with the same
-      families and put before the main module's JS (default: none)
+    * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
+      compiled with the same families and put before the main module's JS (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:js_args` - whether a `{:js, expression}` arg is JS, or a plain tuple like any other term
       (default: `true`)

@@ -17,8 +17,6 @@ import Erlang_Erl_Kernel_Errors from "../../../assets/js/erlang/erl_kernel_error
 import Erlang_Erl_Stdlib_Errors from "../../../assets/js/erlang/erl_stdlib_errors.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_File from "../../../assets/js/erlang/file.mjs";
-import Erlang_Filelib from "../../../assets/js/erlang/filelib.mjs";
-import Erlang_Filename from "../../../assets/js/erlang/filename.mjs";
 import Erlang_Init from "../../../assets/js/erlang/init.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
@@ -29,7 +27,6 @@ import Erlang_Rand from "../../../assets/js/erlang/rand.mjs";
 import Erlang_Re from "../../../assets/js/erlang/re.mjs";
 import Erlang_Sets from "../../../assets/js/erlang/sets.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
-import Erlang_Uri_String from "../../../assets/js/erlang/uri_string.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -653,8 +650,6 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Erl_Stdlib_Errors", Erlang_Erl_Stdlib_Errors);
   defineGlobalModule("Erlang_Erts_Internal", Erlang_Erts_Internal);
   defineGlobalModule("Erlang_File", Erlang_File);
-  defineGlobalModule("Erlang_Filelib", Erlang_Filelib);
-  defineGlobalModule("Erlang_Filename", Erlang_Filename);
   defineGlobalModule("Erlang_Init", Erlang_Init);
   defineGlobalModule("Erlang_Lists", Erlang_Lists);
   defineGlobalModule("Erlang_Maps", Erlang_Maps);
@@ -665,7 +660,6 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Re", Erlang_Re);
   defineGlobalModule("Erlang_Sets", Erlang_Sets);
   defineGlobalModule("Erlang_Unicode", Erlang_Unicode);
-  defineGlobalModule("Erlang_Uri_String", Erlang_Uri_String);
   defineGlobalModule("Erlang_Zlib", Erlang_Zlib);
 
   defineGlobalModule(

@@ -5832,6 +5832,19 @@ const Erlang = {
         case "endian":
           return Type.atom("little");
 
+        // The runtime is sandboxed from the underlying OS. Web conventions are closest to :unix
+        // (paths, etc.), and :web identifies the browser or webview.
+        case "os_type":
+          return Type.tuple([Type.atom("unix"), Type.atom("web")]);
+
+        // The runtime is sandboxed from the underlying OS, so its version isn't known
+        case "os_version":
+          return Type.tuple([
+            Type.integer(0),
+            Type.integer(0),
+            Type.integer(0),
+          ]);
+
         // The newest Erlang/OTP release the client runtime emulates
         case "otp_release":
           return Type.charlist("29");

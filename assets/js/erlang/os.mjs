@@ -134,15 +134,6 @@ const Erlang_Os = {
   // End timestamp/0
   // Deps: [:os.system_time/0]
 
-  // Start type/0
-  // Hardcoded {:unix, :web} - unlike Erlang, Hologram runtime is sandboxed from the underlying OS.
-  // Web conventions are closest to :unix (paths, etc.); :web identifies browser/webview runtime.
-  "type/0": () => {
-    return Type.tuple([Type.atom("unix"), Type.atom("web")]);
-  },
-  // End type/0
-  // Deps: []
-
   // Start unsetenv/1
   "unsetenv/1": (name) => {
     const nameCheck = ERTS.osEnv.checkChars(name, true);
