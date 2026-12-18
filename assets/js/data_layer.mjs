@@ -1531,8 +1531,8 @@ export default class DataLayer {
       SyncStream.placeIsWhole = resumed.placeIsWhole;
     }
 
-    // What a Back before the first mount brought with it, now that the place is known. Only then:
-    // filing trims the counts to the cap, and a page's own counts may go past it.
+    // What a snapshot restored before the first mount brought with it, now that the place is known.
+    // Only then: filing trims the counts to the cap, and a page's own counts may go past it.
     if ($.#unfiledCounts.length > 0) {
       $.#fileCounts($.#unfiledCounts);
       $.#unfiledCounts = [];
