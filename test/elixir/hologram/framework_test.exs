@@ -1491,6 +1491,19 @@ defmodule Hologram.FrameworkTest do
     test "maps a macro to what its expansion calls" do
       assert %{{Kernel, :is_nil, 1} => [{Kernel, :==, 2}]} = stdlib_macro_deps()
     end
+
+    test "names only functions and macros that exist on the running Elixir and OTP" do
+      missing_mfas =
+        stdlib_macro_deps()
+        |> Enum.flat_map(fn {macro, deps} -> [macro | deps] end)
+        |> Enum.uniq()
+        |> Enum.reject(fn {module, fun, arity} ->
+          Code.ensure_loaded?(module) and
+            (function_exported?(module, fun, arity) or macro_exported?(module, fun, arity))
+        end)
+
+      assert missing_mfas == []
+    end
   end
 
   # An availability map with every Erlang function of the given stdlib deps, missing unless given.

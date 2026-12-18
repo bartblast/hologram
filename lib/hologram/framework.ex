@@ -173,11 +173,11 @@ defmodule Hologram.Framework do
       {Kernel, :==, 2},
       {Kernel, :and, 2},
       {Kernel, :elem, 2},
-      {Kernel, :in, 2},
       {Kernel, :is_binary, 1},
       {Kernel, :is_list, 1},
       {Kernel, :is_tuple, 1},
-      {Kernel, :or, 2}
+      {Kernel, :or, 2},
+      {:erlang, :"=:=", 2}
     ],
     {Integer, :is_even, 1} => [
       {Bitwise, :&&&, 2},
@@ -191,8 +191,8 @@ defmodule Hologram.Framework do
       {Kernel, :and, 2},
       {Kernel, :is_integer, 1}
     ],
-    {Kernel, :!, 1} => [{Kernel, :in, 2}],
-    {Kernel, :&&, 2} => [{Kernel, :in, 2}, {Kernel.SpecialForms, :case, 2}],
+    {Kernel, :!, 1} => [{:erlang, :"=:=", 2}],
+    {Kernel, :&&, 2} => [{Kernel.SpecialForms, :case, 2}, {:erlang, :"=:=", 2}],
     {Kernel, :.., 0} => [
       {Kernel.SpecialForms, :%, 2},
       {Kernel.SpecialForms, :%{}, 1},
@@ -248,9 +248,9 @@ defmodule Hologram.Framework do
       {Kernel.SpecialForms, :case, 2},
       {:erlang, :error, 1}
     ],
-    {Kernel, :if, 2} => [{Kernel, :in, 2}, {Kernel.SpecialForms, :case, 2}],
+    {Kernel, :if, 2} => [{Kernel.SpecialForms, :case, 2}, {:erlang, :"=:=", 2}],
     {Kernel, :in, 2} => [
-      {Enum, :member, 2},
+      {Enum, :member?, 2},
       {Kernel, :-, 2},
       {Kernel.SpecialForms, :=, 2},
       {:erlang, :<, 2},
@@ -394,13 +394,13 @@ defmodule Hologram.Framework do
     {Kernel, :use, 1} => [{Kernel, :use, 2}],
     {Kernel, :use, 2} => [
       {Kernel.SpecialForms, :., 2},
-      {Kernel.SpecialForms, :require, 1},
+      {Kernel.SpecialForms, :require, 2},
       {Kernel.SpecialForms, :unquote_splicing, 1}
     ],
     {Kernel, :var!, 1} => [{Kernel, :var!, 2}],
     {Kernel, :var!, 2} => [],
     {Kernel, :|>, 2} => [],
-    {Kernel, :||, 2} => [{Kernel, :in, 2}, {Kernel.SpecialForms, :case, 2}],
+    {Kernel, :||, 2} => [{Kernel.SpecialForms, :case, 2}, {:erlang, :"=:=", 2}],
     {Protocol, :def, 1} => [],
     {Protocol, :derive, 2} => [{Protocol, :derive, 3}],
     {Protocol, :derive, 3} => [],
