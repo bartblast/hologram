@@ -102,8 +102,18 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
     |> BeamFile.read()
     |> Map.fetch!(:functions)
     |> Enum.reject(&(&1.name in [:__info__, :module_info]))
+    |> spells_any_text?([text])
+  end
+
+  # Whether the given term, printed in full, has any of the given texts in it. A text has to be a
+  # whole word, since the random module names and the hashes in make_fun3 instructions can hold the
+  # digits of one.
+  defp spells_any_text?(term, texts) do
+    pattern = Enum.map_join(texts, "|", &Regex.escape/1)
+
+    term
     |> inspect(limit: :infinity, printable_limit: :infinity)
-    |> String.contains?(text)
+    |> String.match?(~r/\b(?:#{pattern})\b/)
   end
 
   # A module with the given last segment, under a random one, or the given one so that names sort by
@@ -231,11 +241,6 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
   # The names and arities of the functions of the given module that spell any of the given texts:
   # those of the hidden beam, and those of the IR compiler's definition with the defaults hidden.
   defp spelling_functions(module, beam, texts) do
-    spells_any? = fn term ->
-      text = inspect(term, limit: :infinity, printable_limit: :infinity)
-      Enum.any?(texts, &String.contains?(text, &1))
-    end
-
     hidden_beam_file =
       beam
       |> hide()
@@ -244,7 +249,7 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
     bytecode =
       for function <- hidden_beam_file.functions,
           function.name not in [:__info__, :module_info],
-          spells_any?.(function.body),
+          spells_any_text?(function.body, texts),
           uniq: true,
           do: {function.name, function.arity}
 
@@ -256,7 +261,7 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
     ir =
       for %IR.FunctionDefinition{name: name, arity: arity} = definition <-
             ir_definition.body.expressions,
-          spells_any?.(definition),
+          spells_any_text?(definition, texts),
           uniq: true,
           do: {name, arity}
 
