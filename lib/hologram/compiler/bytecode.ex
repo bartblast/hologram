@@ -12,7 +12,9 @@ defmodule Hologram.Compiler.Bytecode do
   Registers hold terms, and also binary match contexts and match positions, which aren't terms and
   never reach user code. A function without labels, jumps or a catch block is straight code. Any
   other function runs a labeled loop around a switch on `label`, one case per label, consecutive
-  cases falling through like BEAM code, wrapped in `try` when it has a catch block.
+  cases falling through like BEAM code, wrapped in `try` when it has a catch block. The table
+  lookups of `:unicode_util` are the exception: each one searches a table built from the module
+  instead (see `Hologram.Compiler.Bytecode.UnicodeTables`).
 
   The layout handles labels and line instructions itself, and first turns each tail fun call
   (call_fun or call_fun2 followed by deallocate and return) into the pseudo-instruction
@@ -50,6 +52,7 @@ defmodule Hologram.Compiler.Bytecode do
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
 
@@ -90,7 +93,7 @@ defmodule Hologram.Compiler.Bytecode do
 
     module_context =
       beam_file
-      |> Context.new()
+      |> new_context()
       |> skip_functions(opts[:skip])
       |> keep_needed_functions(opts[:functions], beam_file, table)
 
@@ -127,7 +130,7 @@ defmodule Hologram.Compiler.Bytecode do
         }
   def list_calls(%BeamFile{} = beam_file, families \\ @families) do
     table = build_table(families)
-    module_context = Context.new(beam_file)
+    module_context = new_context(beam_file)
 
     {calls, _context} =
       beam_file
@@ -151,6 +154,10 @@ defmodule Hologram.Compiler.Bytecode do
       _no_family ->
         Map.put(table, key, family)
     end
+  end
+
+  defp new_context(beam_file) do
+    %{Context.new(beam_file) | tables: UnicodeTables.literals(beam_file)}
   end
 
   defp skip_functions(module_context, nil), do: module_context
@@ -218,22 +225,31 @@ defmodule Hologram.Compiler.Bytecode do
     UnsupportedError -> {{{function.name, function.arity}, :unsupported}, module_context}
   end
 
+  # The table lookups of :unicode_util search a table instead of running their instructions, so
+  # they call nothing.
   defp compile_function(function, module_context, exports, table) do
     function_context = Context.for_function(module_context, function)
-    body = fold_fun_tail_calls(function.body)
+    key = {function.name, function.arity}
+    js_name = Map.fetch!(function_context.functions, key)
 
-    {body_js, context} =
-      Enum.map_reduce(body, function_context, &compile_instruction(&1, &2, table))
+    {prefix_js, body_js, context} =
+      case Map.fetch(function_context.tables, key) do
+        {:ok, literal} ->
+          {table_js, body_js} = UnicodeTables.function_js(key, literal, js_name)
+          {table_js, body_js, function_context}
 
-    loop? =
-      context.jumps? or context.catch != nil or Enum.any?(body, &match?({:label, _label}, &1))
+        :error ->
+          {body_js, context} = compile_body(function, function_context, table)
+          {[], body_js, context}
+      end
 
     params = Enum.map_join(0..(function.arity - 1)//1, ", ", &"x#{&1}")
-    exported? = MapSet.member?(exports, {function.name, function.arity})
+    exported? = MapSet.member?(exports, key)
 
     js = [
+      prefix_js,
       "const ",
-      Map.fetch!(context.functions, {function.name, function.arity}),
+      js_name,
       " = Interpreter.defineErlangFunction(",
       encode_atom(context.module),
       ", ",
@@ -243,12 +259,23 @@ defmodule Hologram.Compiler.Bytecode do
       ", (",
       params,
       ") => {\n",
-      declarations_js(context),
-      if(loop?, do: loop_js(context, body_js), else: body_js),
+      body_js,
       if(exported?, do: "});\n", else: "}, false);\n")
     ]
 
     {js, context}
+  end
+
+  defp compile_body(function, function_context, table) do
+    body = fold_fun_tail_calls(function.body)
+
+    {body_js, context} =
+      Enum.map_reduce(body, function_context, &compile_instruction(&1, &2, table))
+
+    loop? =
+      context.jumps? or context.catch != nil or Enum.any?(body, &match?({:label, _label}, &1))
+
+    {[declarations_js(context), if(loop?, do: loop_js(context, body_js), else: body_js)], context}
   end
 
   # erlc gives a fun call no tail form: it always allocates a frame around it, and follows a tail

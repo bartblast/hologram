@@ -5,6 +5,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   require Hologram.NativeRecord
 
   alias Hologram.NativeRecord
+  alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.MadeFun
 
   @moduletag :tmp_dir
@@ -108,6 +109,118 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         filtermap: 2
       ]
     )
+  end
+
+  test ":unicode_util", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:unicode_util, tmp_dir)
+  end
+
+  test ":unicode", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:unicode, tmp_dir, other_modules: [:unicode_util])
+  end
+
+  test ":string", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:string, tmp_dir,
+      other_modules: [:lists, :unicode, :unicode_util]
+    )
+  end
+
+  # Character data nested deeper than JS recursion goes, which the BEAM reads. The module builds the
+  # data itself, since node can't parse a literal this deep, and walks the result with the same
+  # function, since a result this deep can't come back from node.
+  test "deeply nested character data", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(deep_char_data).
+    -export([walk/3, string_length/1, titlecase/1]).
+
+    walk(Function, Kind, Depth) -> units(Function, unicode_util:Function(input(Kind, Depth)), []).
+
+    string_length(Depth) -> string:length(nest([16#D800], fun(T) -> [T, <<"b">>] end, Depth)).
+
+    titlecase(String) -> string:titlecase(String).
+
+    input(list, Depth) -> nest([97], fun(T) -> [T] end, Depth);
+    input(around, Depth) -> [nest(97, fun(T) -> [1, T, 2] end, Depth), 98];
+    input(binary_after, Depth) -> nest(<<"a">>, fun(T) -> [T, <<"b">>] end, Depth);
+    input(improper, Depth) -> nest([97], fun(T) -> [T | <<"b">>] end, Depth);
+    input(invalid, Depth) -> nest(<<255>>, fun(T) -> [T] end, Depth);
+    input(atom, Depth) -> nest(abc, fun(T) -> [T] end, Depth).
+
+    nest(Leaf, _Wrap, 0) -> Leaf;
+    nest(Leaf, Wrap, Depth) -> nest(Wrap(Leaf), Wrap, Depth - 1).
+
+    units(Function, [Unit | Rest], Acc) -> units(Function, unicode_util:Function(Rest), [Unit | Acc]);
+    units(_Function, [], Acc) -> lists:reverse(Acc);
+    units(_Function, Other, Acc) -> {Other, lists:reverse(Acc)}.
+    """
+
+    depth = 50_000
+
+    calls =
+      for(
+        function <- [:cp, :gc],
+        kind <- [:list, :around, :binary_after, :improper, :invalid, :atom],
+        do: {:walk, [function, kind, depth]}
+      ) ++
+        [{:string_length, [depth]}, {:titlecase, [<<97, 255>>]}]
+
+    other_modules =
+      Enum.map([:lists, :unicode, :unicode_util, :string], fn module ->
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
+      end)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: other_modules,
+      timeout: 300_000
+    )
+  end
+
+  test ":elixir_aliases", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:elixir_aliases, tmp_dir,
+      args: elixir_aliases_args(),
+      skipped: [
+        # every call that doesn't raise reaches erlang:get/1, which the client lacks
+        ensure_loaded: 3,
+        # every call that doesn't raise reaches elixir_config:is_bootstrap/0, which this test's
+        # runtime doesn't load, since it loads only the module under test
+        inspect: 1
+      ]
+    )
+  end
+
+  # Its other exports write to the running compiler's config server.
+  test ":elixir_config", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:elixir_config, tmp_dir, only: [identifier_tokenizer: 0])
+  end
+
+  # Elixir 1.20 dropped jaro_similarity/2.
+  if Version.match?(System.version(), "< 1.20.0") do
+    test ":elixir_utils", %{tmp_dir: tmp_dir} do
+      assert_module_runs_like_beam(:elixir_utils, tmp_dir,
+        only: [jaro_similarity: 2],
+        args: %{
+          {:jaro_similarity, 2} => [
+            ["", ""],
+            ["", "abc"],
+            ["martha", "martha"],
+            ["martha", "marhta"],
+            ["dwayne", "duane"],
+            ["e\u0301clair", "eclair"]
+          ]
+        },
+        other_modules: [:unicode_util]
+      )
+    end
+  end
+
+  # Generated args are never a list of atoms and binaries, so no generated call returns a value.
+  # The client's binary_to_existing_atom/2 makes a missing atom instead of raising, so no part list
+  # here makes a new one.
+  defp elixir_aliases_args do
+    parts = [[Foo, "Bar"], [nil, Foo], ["Elixir.Foo", :bar], [], [String, "Tokenizer"]]
+
+    args_of([concat: 1, safe_concat: 1], Enum.map(parts, &[&1]))
   end
 
   # Drawn tuples rarely all have the key position, and drawn lists are rarely of equal length, which

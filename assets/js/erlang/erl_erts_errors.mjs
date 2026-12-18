@@ -32,6 +32,7 @@ const Erlang_Erl_Erts_Errors = {
       bad_universaltime: "not a valid universal time",
       bad_encode_option: "not one of the atoms: latin1, utf8, or unicode",
       bad_ext_term: "invalid external representation of a term",
+      bad_option: "invalid option in list",
       bad_unicode: "invalid UTF8 encoding",
       non_existing_atom: "not an already existing atom",
       not_atom: "not an atom",
@@ -81,6 +82,8 @@ const Erlang_Erl_Erts_Errors = {
 
       return Type.isProperList(term) ? error : "not_proper_list";
     };
+
+    const mustBeOptionList = (term) => mustBeList(term, "bad_option");
 
     const mustBeBase = (term) => {
       if (!Type.isInteger(term)) {
@@ -441,7 +444,7 @@ const Erlang_Erl_Erts_Errors = {
         return [
           floatError,
           floatError === "" && optionsError === ""
-            ? "invalid option in list"
+            ? "bad_option"
             : optionsError,
         ];
       }
@@ -668,6 +671,14 @@ const Erlang_Erl_Erts_Errors = {
           checkMd5Context(args[0]),
           Erlang_Erl_Stdlib_Errors["_is_iodata/1"](args[1]) ? "" : "not_iodata",
         ];
+      }
+
+      case "term_to_binary": {
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        return ["", mustBeOptionList(args[1])];
       }
 
       case "tuple_size":

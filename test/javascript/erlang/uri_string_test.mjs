@@ -9,7 +9,9 @@ import {
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Uri_String from "../../../assets/js/erlang/uri_string.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -17,6 +19,18 @@ defineRuntimeGlobals();
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/uri_string_test.exs
 // Always update both together.
+
+// unicode:characters_to_binary/1 compiles from bytecode, which these tests
+// don't load, so the list input cases stub it with what the BEAM answers.
+function withCharactersToBinary(stub, callback) {
+  Erlang_Unicode["characters_to_binary/1"] = stub;
+
+  try {
+    callback();
+  } finally {
+    delete Erlang_Unicode["characters_to_binary/1"];
+  }
+}
 
 describe("Erlang_Uri_String", () => {
   describe("parse/1", () => {
@@ -43,67 +57,93 @@ describe("Erlang_Uri_String", () => {
     });
 
     it("full URI with all components (list)", () => {
-      const uri = Type.charlist(
-        "foo://user@example.com:8042/over/there?name=ferret#nose",
+      withCharactersToBinary(
+        () =>
+          Type.bitstring(
+            "foo://user@example.com:8042/over/there?name=ferret#nose",
+          ),
+        () => {
+          const uri = Type.charlist(
+            "foo://user@example.com:8042/over/there?name=ferret#nose",
+          );
+
+          const result = parse(uri);
+
+          const expected = Type.map([
+            [Type.atom("fragment"), Type.charlist("nose")],
+            [Type.atom("host"), Type.charlist("example.com")],
+            [Type.atom("path"), Type.charlist("/over/there")],
+            [Type.atom("port"), Type.integer(8042)],
+            [Type.atom("query"), Type.charlist("name=ferret")],
+            [Type.atom("scheme"), Type.charlist("foo")],
+            [Type.atom("userinfo"), Type.charlist("user")],
+          ]);
+
+          assert.deepStrictEqual(result, expected);
+        },
       );
-
-      const result = parse(uri);
-
-      const expected = Type.map([
-        [Type.atom("fragment"), Type.charlist("nose")],
-        [Type.atom("host"), Type.charlist("example.com")],
-        [Type.atom("path"), Type.charlist("/over/there")],
-        [Type.atom("port"), Type.integer(8042)],
-        [Type.atom("query"), Type.charlist("name=ferret")],
-        [Type.atom("scheme"), Type.charlist("foo")],
-        [Type.atom("userinfo"), Type.charlist("user")],
-      ]);
-
-      assert.deepStrictEqual(result, expected);
     });
 
     it("full URI with all components (empty list)", () => {
-      const uri = Type.list([]);
-      const result = parse(uri);
-      const expected = Type.map([[Type.atom("path"), Type.list([])]]);
+      withCharactersToBinary(
+        () => Type.bitstring(""),
+        () => {
+          const uri = Type.list([]);
+          const result = parse(uri);
+          const expected = Type.map([[Type.atom("path"), Type.list([])]]);
 
-      assert.deepStrictEqual(result, expected);
+          assert.deepStrictEqual(result, expected);
+        },
+      );
     });
 
     it("full URI with all components (nested chardata)", () => {
-      const uri = Type.list([
-        Type.bitstring("foo://user@ex"),
-        Type.charlist("ample.com:8042"),
-        Type.list([Type.charlist("/over/there?name=ferret")]),
-        Type.bitstring("#nose"),
-      ]);
+      withCharactersToBinary(
+        () =>
+          Type.bitstring(
+            "foo://user@example.com:8042/over/there?name=ferret#nose",
+          ),
+        () => {
+          const uri = Type.list([
+            Type.bitstring("foo://user@ex"),
+            Type.charlist("ample.com:8042"),
+            Type.list([Type.charlist("/over/there?name=ferret")]),
+            Type.bitstring("#nose"),
+          ]);
 
-      const result = parse(uri);
+          const result = parse(uri);
 
-      const expected = Type.map([
-        [Type.atom("fragment"), Type.charlist("nose")],
-        [Type.atom("host"), Type.charlist("example.com")],
-        [Type.atom("path"), Type.charlist("/over/there")],
-        [Type.atom("port"), Type.integer(8042)],
-        [Type.atom("query"), Type.charlist("name=ferret")],
-        [Type.atom("scheme"), Type.charlist("foo")],
-        [Type.atom("userinfo"), Type.charlist("user")],
-      ]);
+          const expected = Type.map([
+            [Type.atom("fragment"), Type.charlist("nose")],
+            [Type.atom("host"), Type.charlist("example.com")],
+            [Type.atom("path"), Type.charlist("/over/there")],
+            [Type.atom("port"), Type.integer(8042)],
+            [Type.atom("query"), Type.charlist("name=ferret")],
+            [Type.atom("scheme"), Type.charlist("foo")],
+            [Type.atom("userinfo"), Type.charlist("user")],
+          ]);
 
-      assert.deepStrictEqual(result, expected);
+          assert.deepStrictEqual(result, expected);
+        },
+      );
     });
 
     it("invalid URI with list input returns error tuple", () => {
-      const uri = Type.charlist("http://[::1");
-      const result = parse(uri);
+      withCharactersToBinary(
+        () => Type.bitstring("http://[::1"),
+        () => {
+          const uri = Type.charlist("http://[::1");
+          const result = parse(uri);
 
-      const expected = Type.tuple([
-        Type.atom("error"),
-        Type.atom("invalid_uri"),
-        Type.bitstring(""),
-      ]);
+          const expected = Type.tuple([
+            Type.atom("error"),
+            Type.atom("invalid_uri"),
+            Type.bitstring(""),
+          ]);
 
-      assert.deepStrictEqual(result, expected);
+          assert.deepStrictEqual(result, expected);
+        },
+      );
     });
 
     it("URI without userinfo", () => {
@@ -726,16 +766,21 @@ describe("Erlang_Uri_String", () => {
     });
 
     it("port longer than 5 digits with list input returns invalid_uri with binary payload", () => {
-      const uri = Type.charlist("//h:123456");
-      const result = parse(uri);
+      withCharactersToBinary(
+        () => Type.bitstring("//h:123456"),
+        () => {
+          const uri = Type.charlist("//h:123456");
+          const result = parse(uri);
 
-      const expected = Type.tuple([
-        Type.atom("error"),
-        Type.atom("invalid_uri"),
-        Type.bitstring("123456"),
-      ]);
+          const expected = Type.tuple([
+            Type.atom("error"),
+            Type.atom("invalid_uri"),
+            Type.bitstring("123456"),
+          ]);
 
-      assert.deepStrictEqual(result, expected);
+          assert.deepStrictEqual(result, expected);
+        },
+      );
     });
 
     it("raises FunctionClauseError if the argument is not a bitstring or list", () => {
@@ -772,72 +817,126 @@ describe("Erlang_Uri_String", () => {
     });
 
     it("raises ArgumentError if the argument is a list containing a non-integer", () => {
-      const arg = Type.list([Type.atom("a")]);
+      withCharactersToBinary(
+        (arg) =>
+          Interpreter.raiseBifError(
+            "badarg",
+            "unicode",
+            "characters_to_binary",
+            [arg],
+          ),
+        () => {
+          const arg = Type.list([Type.atom("a")]);
 
-      assertBoxedError(
-        () => parse(arg),
-        "ArgumentError",
-        buildArgumentErrorMsg(1, "not valid character data (an iodata term)"),
+          assertBoxedError(
+            () => parse(arg),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "not valid character data (an iodata term)",
+            ),
+          );
+        },
       );
     });
 
     it("raises FunctionClauseError if the argument is a list containing a negative integer", () => {
-      const arg = Type.list([Type.integer(-1)]);
+      withCharactersToBinary(
+        () =>
+          Type.tuple([
+            Type.atom("error"),
+            Type.bitstring(""),
+            Type.list([Type.integer(-1)]),
+          ]),
+        () => {
+          const arg = Type.list([Type.integer(-1)]);
 
-      assertBoxedError(
-        () => parse(arg),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg(":uri_string.parse_scheme_start/2", [
-          Type.tuple([Type.atom("error"), Type.bitstring(""), arg]),
-          Type.map(),
-        ]),
+          assertBoxedError(
+            () => parse(arg),
+            "FunctionClauseError",
+            buildFunctionClauseErrorMsg(":uri_string.parse_scheme_start/2", [
+              Type.tuple([Type.atom("error"), Type.bitstring(""), arg]),
+              Type.map(),
+            ]),
+          );
+        },
       );
     });
 
     it("raises FunctionClauseError if the argument is a list containing an out-of-range integer", () => {
-      const arg = Type.list([Type.integer(1_200_000)]);
+      withCharactersToBinary(
+        () =>
+          Type.tuple([
+            Type.atom("error"),
+            Type.bitstring(""),
+            Type.list([Type.integer(1_200_000)]),
+          ]),
+        () => {
+          const arg = Type.list([Type.integer(1_200_000)]);
 
-      assertBoxedError(
-        () => parse(arg),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg(":uri_string.parse_scheme_start/2", [
-          Type.tuple([Type.atom("error"), Type.bitstring(""), arg]),
-          Type.map(),
-        ]),
+          assertBoxedError(
+            () => parse(arg),
+            "FunctionClauseError",
+            buildFunctionClauseErrorMsg(":uri_string.parse_scheme_start/2", [
+              Type.tuple([Type.atom("error"), Type.bitstring(""), arg]),
+              Type.map(),
+            ]),
+          );
+        },
       );
     });
 
     it("raises FunctionClauseError if the argument is a list containing a surrogate code point", () => {
-      const arg = Type.list([Type.integer(0xd800)]);
+      withCharactersToBinary(
+        () =>
+          Type.tuple([
+            Type.atom("error"),
+            Type.bitstring(""),
+            Type.list([Type.integer(0xd800)]),
+          ]),
+        () => {
+          const arg = Type.list([Type.integer(0xd800)]);
 
-      assertBoxedError(
-        () => parse(arg),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg(":uri_string.parse_scheme_start/2", [
-          Type.tuple([Type.atom("error"), Type.bitstring(""), arg]),
-          Type.map(),
-        ]),
+          assertBoxedError(
+            () => parse(arg),
+            "FunctionClauseError",
+            buildFunctionClauseErrorMsg(":uri_string.parse_scheme_start/2", [
+              Type.tuple([Type.atom("error"), Type.bitstring(""), arg]),
+              Type.map(),
+            ]),
+          );
+        },
       );
     });
 
     it("raises FunctionClauseError if the argument is a list with an invalid code point after valid characters", () => {
-      const arg = Type.list([
-        Type.integer(97),
-        Type.integer(0xd800),
-        Type.integer(98),
-      ]);
-
-      assertBoxedError(
-        () => parse(arg),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg(":uri_string.parse_scheme_start/2", [
+      withCharactersToBinary(
+        () =>
           Type.tuple([
             Type.atom("error"),
             Type.bitstring("a"),
             Type.list([Type.integer(0xd800), Type.integer(98)]),
           ]),
-          Type.map(),
-        ]),
+        () => {
+          const arg = Type.list([
+            Type.integer(97),
+            Type.integer(0xd800),
+            Type.integer(98),
+          ]);
+
+          assertBoxedError(
+            () => parse(arg),
+            "FunctionClauseError",
+            buildFunctionClauseErrorMsg(":uri_string.parse_scheme_start/2", [
+              Type.tuple([
+                Type.atom("error"),
+                Type.bitstring("a"),
+                Type.list([Type.integer(0xd800), Type.integer(98)]),
+              ]),
+              Type.map(),
+            ]),
+          );
+        },
       );
     });
 
@@ -886,26 +985,37 @@ describe("Erlang_Uri_String", () => {
     });
 
     it("error frame carries args and error_info for a non-integer list element", () => {
-      let caught;
+      withCharactersToBinary(
+        (arg) =>
+          Interpreter.raiseBifError(
+            "badarg",
+            "unicode",
+            "characters_to_binary",
+            [arg],
+          ),
+        () => {
+          let caught;
 
-      try {
-        Erlang_Uri_String["parse/1"](Type.list([Type.atom("a")]));
-      } catch (e) {
-        caught = e;
-      }
+          try {
+            Erlang_Uri_String["parse/1"](Type.list([Type.atom("a")]));
+          } catch (e) {
+            caught = e;
+          }
 
-      assert.deepStrictEqual(caught.stacktrace, [
-        {
-          module: "unicode",
-          function: "characters_to_binary",
-          arityOrArgs: Type.list([Type.list([Type.atom("a")])]),
-          file: null,
-          line: null,
-          errorInfo: Type.map([
-            [Type.atom("module"), Type.atom("erl_stdlib_errors")],
-          ]),
+          assert.deepStrictEqual(caught.stacktrace, [
+            {
+              module: "unicode",
+              function: "characters_to_binary",
+              arityOrArgs: Type.list([Type.list([Type.atom("a")])]),
+              file: null,
+              line: null,
+              errorInfo: Type.map([
+                [Type.atom("module"), Type.atom("erl_stdlib_errors")],
+              ]),
+            },
+          ]);
         },
-      ]);
+      );
     });
   });
 });

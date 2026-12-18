@@ -130,7 +130,7 @@ export default class MemorySize {
 
     let size = NATIVE_RECORD_COST + fieldCount * NATIVE_RECORD_FIELD_COST;
 
-    // Records built in the browser share their definition, deserialized ones each have their own.
+    // Records of one type share a definition, so it counts once.
     if (!visited.has(definition)) {
       visited.add(definition);
 

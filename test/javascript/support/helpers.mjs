@@ -16,8 +16,6 @@ import Elixir_Kernel from "../../../assets/js/elixir/kernel.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Erlang_Code from "../../../assets/js/erlang/code.mjs";
-import Erlang_Elixir_Aliases from "../../../assets/js/erlang/elixir_aliases.mjs";
-import Erlang_Elixir_Locals from "../../../assets/js/erlang/elixir_locals.mjs";
 import Erlang_Erl_Erts_Errors from "../../../assets/js/erlang/erl_erts_errors.mjs";
 import Erlang_Erl_Kernel_Errors from "../../../assets/js/erlang/erl_kernel_errors.mjs";
 import Erlang_Erl_Stdlib_Errors from "../../../assets/js/erlang/erl_stdlib_errors.mjs";
@@ -36,6 +34,7 @@ import Erlang_Re from "../../../assets/js/erlang/re.mjs";
 import Erlang_Sets from "../../../assets/js/erlang/sets.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Uri_String from "../../../assets/js/erlang/uri_string.mjs";
+import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Hologram from "../../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
@@ -60,6 +59,32 @@ export {h as vnode} from "../../../assets/js/vendor/snabbdom/build/index.js";
 
 export const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+// The depth the tests of deeply nested terms use. Plain recursion overflows the stack well before it.
+export const DEEP_NESTING = 50_000;
+
+// How deepTermFixture() can wrap a term, once for each level.
+const DEEP_TERM_WRAPPERS = {
+  compiledFun: (term) =>
+    Type.compiledFunction(
+      Type.atom("my_module"),
+      "-f/1-fun-0-",
+      1,
+      0,
+      123,
+      [term],
+      () => null,
+    ),
+  improperList: (term) => Type.improperList([term, Type.integer(1)]),
+  list: (term) => Type.list([term]),
+  mapKey: (term) => Type.map([[term, Type.integer(1)]]),
+  mapValue: (term) => Type.map([[Type.atom("a"), term]]),
+  nativeRecord: (term) => nativeRecordFixture([term, Type.integer(1)]),
+  tuple: (term) => Type.tuple([term]),
+};
+
+// "mix" goes through all the other shapes in turn.
+export const DEEP_TERM_SHAPES = [...Object.keys(DEEP_TERM_WRAPPERS), "mix"];
 
 // What a boxed error names itself: the exception module and what it says about
 // itself. Its message carries the whole report a browser prints for an error
@@ -476,6 +501,66 @@ export function contextFixture(data = {}) {
     stacktrace: stacktrace,
     vars: vars,
   });
+}
+
+// Builds the leaf nested the given number of levels deep in containers of the given shape, one of
+// DEEP_TERM_SHAPES.
+export function deepTermFixture(
+  shape,
+  {depth = DEEP_NESTING, leaf = Type.integer(1)} = {},
+) {
+  const wrappers =
+    shape === "mix"
+      ? Object.values(DEEP_TERM_WRAPPERS)
+      : [DEEP_TERM_WRAPPERS[shape]];
+
+  let term = leaf;
+
+  for (let i = 0; i < depth; ++i) {
+    term = wrappers[i % wrappers.length](term);
+  }
+
+  return term;
+}
+
+// Builds nested proper lists with the leaf the given number of levels deep, which flatten to an
+// integer 1 for each level, the leaf, then an integer 2 for each level.
+export function deepCharDataFixture({
+  depth = DEEP_NESTING,
+  leaf = Type.list(),
+} = {}) {
+  const integer1 = Type.integer(1);
+  const integer2 = Type.integer(2);
+
+  let charData = leaf;
+
+  for (let i = 0; i < depth; ++i) {
+    charData = Type.list([integer1, charData, integer2]);
+  }
+
+  return charData;
+}
+
+// Builds an iolist with the leaf nested the given number of levels deep, which gives a byte 1 for
+// each level, the leaf's bytes, then a byte 2 for each level. Every other level is an improper list.
+export function deepIolistFixture({
+  depth = DEEP_NESTING,
+  leaf = Type.list(),
+} = {}) {
+  const byte1 = Type.integer(1);
+  const byte2 = Type.integer(2);
+  const binary2 = Bitstring.fromBytes([2]);
+
+  let iolist = leaf;
+
+  for (let i = 0; i < depth; ++i) {
+    iolist =
+      i % 2 === 0
+        ? Type.list([byte1, iolist, byte2])
+        : Type.improperList([byte1, iolist, binary2]);
+  }
+
+  return iolist;
 }
 
 // Runs the function and returns how many times it called the UTF-8 decoder.
@@ -1064,8 +1149,6 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Binary", Erlang_Binary);
   defineGlobalModule("Erlang_Code", Erlang_Code);
-  defineGlobalModule("Erlang_Elixir_Aliases", Erlang_Elixir_Aliases);
-  defineGlobalModule("Erlang_Elixir_Locals", Erlang_Elixir_Locals);
   defineGlobalModule("Erlang_Erl_Erts_Errors", Erlang_Erl_Erts_Errors);
   defineGlobalModule("Erlang_Erl_Kernel_Errors", Erlang_Erl_Kernel_Errors);
   defineGlobalModule("Erlang_Erl_Stdlib_Errors", Erlang_Erl_Stdlib_Errors);
@@ -1084,6 +1167,7 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Sets", Erlang_Sets);
   defineGlobalModule("Erlang_Unicode", Erlang_Unicode);
   defineGlobalModule("Erlang_Uri_String", Erlang_Uri_String);
+  defineGlobalModule("Erlang_Zlib", Erlang_Zlib);
 
   defineGlobalModule(
     "Elixir_ArithmeticError",

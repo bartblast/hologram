@@ -209,9 +209,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:binary, :split, 3}, {:binary, :_parse_search_opts, 1}},
     {{:binary, :split, 3}, {:binary, :compile_pattern, 1}},
     {{:binary, :split, 3}, {:binary, :match, 3}},
-    {{:elixir_aliases, :safe_concat, 1}, {:elixir_aliases, :concat, 1}},
-    {{:elixir_locals, :yank, 2}, {:maps, :remove, 2}},
-    {{:elixir_utils, :jaro_similarity, 2}, {:unicode_util, :cp, 1}},
     {{:erl_erts_errors, :_format_erlang_error, 3}, {:erl_stdlib_errors, :_is_iodata, 1}},
     {{:erl_erts_errors, :_format_erlang_error, 3}, {:erlang, :_is_valid_time_unit, 1}},
     {{:erl_erts_errors, :_format_erlang_error, 3}, {:erlang, :_parse_datetime, 2}},
@@ -261,6 +258,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_math_error, 2}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_re_error, 3}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_unicode_error, 2}},
+    {{:erlang, :_encode_external_term, 2}, {:erlang, :_fun_identity, 1}},
+    {{:erlang, :_encode_external_term, 2}, {:erlang, :_local_term_hash, 1}},
+    {{:erlang, :_encode_external_term, 2}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :_make_hash, 1}, {:erlang, :_atom_hash, 1}},
     {{:erlang, :_make_hash, 1}, {:erlang, :_make_hash2, 1}},
     {{:erlang, :_make_hash2, 1}, {:erlang, :_atom_hash, 1}},
@@ -270,6 +270,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :binary_to_existing_atom, 2}, {:erlang, :binary_to_atom, 2}},
     {{:erlang, :binary_to_integer, 1}, {:erlang, :binary_to_integer, 2}},
     {{:erlang, :binary_to_integer, 2}, {:erts_internal, :binary_to_integer, 2}},
+    {{:erlang, :binary_to_term, 1}, {:erlang, :_local_term_hash, 1}},
+    {{:erlang, :binary_to_term, 1}, {:zlib, :_inflate, 2}},
     {{:erlang, :convert_time_unit, 3}, {:erlang, :_is_valid_time_unit, 1}},
     {{:erlang, :date, 0}, {:erlang, :localtime, 0}},
     {{:erlang, :error, 1}, {:erlang, :error, 3}},
@@ -277,6 +279,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :float_to_binary, 1}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :float_to_list, 1}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :float_to_list, 2}, {:erlang, :float_to_binary, 2}},
+    {{:erlang, :fun_info, 1}, {:erlang, :_fun_identity, 1}},
     {{:erlang, :fun_info, 2}, {:erlang, :fun_info, 1}},
     {{:erlang, :integer_to_binary, 1}, {:erlang, :integer_to_binary, 2}},
     {{:erlang, :integer_to_list, 1}, {:erlang, :integer_to_list, 2}},
@@ -306,6 +309,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :split_binary, 2}, {:erlang, :byte_size, 1}},
     {{:erlang, :system_time, 0}, {:os, :system_time, 0}},
     {{:erlang, :system_time, 1}, {:os, :system_time, 1}},
+    {{:erlang, :term_to_binary, 1}, {:erlang, :_encode_external_term, 2}},
+    {{:erlang, :term_to_binary, 2}, {:erlang, :_encode_external_term, 2}},
+    {{:erlang, :term_to_binary, 2}, {:zlib, :_deflate, 2}},
     {{:erlang, :time, 0}, {:erlang, :localtime, 0}},
     {{:erlang, :time_offset, 0}, {:erlang, :monotonic_time, 0}},
     {{:erlang, :time_offset, 0}, {:os, :system_time, 0}},
@@ -379,31 +385,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{:sets, :new, 1}, {:sets, :_validate_opts, 1}},
     {{:sets, :size, 1}, {:erlang, :map_size, 1}},
     {{:sets, :to_list, 1}, {:maps, :keys, 1}},
-    {{:string, :find, 2}, {:string, :find, 3}},
-    {{:string, :find, 3}, {:unicode, :characters_to_binary, 1}},
-    {{:string, :jaro_similarity, 2}, {:string, :to_graphemes, 1}},
-    {{:string, :join, 2}, {:erlang, :error, 1}},
-    {{:string, :length, 1}, {:erlang, :error, 1}},
-    {{:string, :length, 1}, {:unicode, :characters_to_binary, 1}},
-    {{:string, :length, 1}, {:unicode_util, :gc, 1}},
-    {{:string, :replace, 3}, {:string, :replace, 4}},
-    {{:string, :replace, 4}, {:unicode, :characters_to_binary, 1}},
-    {{:string, :split, 2}, {:string, :split, 3}},
-    {{:string, :split, 3}, {:unicode, :characters_to_binary, 1}},
-    {{:string, :titlecase, 1}, {:erlang, :error, 1}},
-    {{:string, :titlecase, 1}, {:unicode_util, :cp, 1}},
-    {{:string, :to_graphemes, 1}, {:erlang, :error, 1}},
-    {{:string, :to_graphemes, 1}, {:unicode_util, :gc, 1}},
     {{:unicode, :_chardata_to_utf8_binary, 1}, {:unicode, :_flatten_chardata, 1}},
     {{:unicode, :_normalize_to_binary, 3}, {:unicode, :_read_normalization_input, 1}},
-    {{:unicode, :characters_to_binary, 1}, {:unicode, :_chardata_to_utf8_binary, 1}},
-    {{:unicode, :characters_to_binary, 1}, {:unicode, :characters_to_list, 1}},
     {{:unicode, :characters_to_binary, 2}, {:unicode, :_build_utf8, 2}},
     {{:unicode, :characters_to_binary, 2}, {:unicode, :_utf8_need, 1}},
     {{:unicode, :characters_to_binary, 2}, {:unicode, :characters_to_binary_int, 2}},
-    {{:unicode, :characters_to_binary, 3}, {:unicode, :_chardata_to_utf8_binary, 1}},
-    {{:unicode, :characters_to_binary, 3}, {:unicode, :characters_to_list, 1}},
-    {{:unicode, :characters_to_list, 1}, {:unicode, :_flatten_chardata, 1}},
     {{:unicode, :characters_to_list, 2}, {:unicode, :_build_utf8, 2}},
     {{:unicode, :characters_to_list, 2}, {:unicode, :_utf8_need, 1}},
     {{:unicode, :characters_to_list, 2}, {:unicode, :characters_to_list_int, 2}},
@@ -412,31 +398,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{:unicode, :characters_to_nfd_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
     {{:unicode, :characters_to_nfkc_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
     {{:unicode, :characters_to_nfkd_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
-    {{:unicode_util, :_cpl, 2}, {:unicode_util, :_cpl_1_cont, 1}},
-    {{:unicode_util, :_cpl, 2}, {:unicode_util, :_cpl_cont, 2}},
-    {{:unicode_util, :_cpl, 2}, {:unicode_util, :_is_cp, 1}},
-    {{:unicode_util, :_cpl, 2}, {:unicode_util, :_merge_lcr, 2}},
-    {{:unicode_util, :_cpl, 2}, {:unicode_util, :cp, 1}},
-    {{:unicode_util, :_cpl_1_cont, 1}, {:unicode_util, :_cpl_1_cont2, 1}},
-    {{:unicode_util, :_cpl_1_cont, 1}, {:unicode_util, :_cpl_cont, 2}},
-    {{:unicode_util, :_cpl_1_cont, 1}, {:unicode_util, :_is_cp, 1}},
-    {{:unicode_util, :_cpl_1_cont2, 1}, {:unicode_util, :_cpl_1_cont3, 1}},
-    {{:unicode_util, :_cpl_1_cont2, 1}, {:unicode_util, :_cpl_cont2, 2}},
-    {{:unicode_util, :_cpl_1_cont2, 1}, {:unicode_util, :_is_cp, 1}},
-    {{:unicode_util, :_cpl_1_cont3, 1}, {:unicode_util, :_cpl_cont3, 2}},
-    {{:unicode_util, :_cpl_1_cont3, 1}, {:unicode_util, :_is_cp, 1}},
-    {{:unicode_util, :_cpl_cont, 2}, {:unicode_util, :_cpl, 2}},
-    {{:unicode_util, :_cpl_cont, 2}, {:unicode_util, :_is_cp, 1}},
-    {{:unicode_util, :_cpl_cont, 2}, {:unicode_util, :_merge_lcr, 2}},
-    {{:unicode_util, :_cpl_cont, 2}, {:unicode_util, :cp, 1}},
-    {{:unicode_util, :_cpl_cont2, 2}, {:unicode_util, :_cpl_1_cont2, 1}},
-    {{:unicode_util, :_cpl_cont2, 2}, {:unicode_util, :_is_cp, 1}},
-    {{:unicode_util, :_cpl_cont3, 2}, {:unicode_util, :_cpl_1_cont3, 1}},
-    {{:unicode_util, :_cpl_cont3, 2}, {:unicode_util, :_is_cp, 1}},
-    {{:unicode_util, :cp, 1}, {:unicode_util, :_cpl, 2}},
-    {{:unicode_util, :cp, 1}, {:unicode_util, :_is_cp, 1}},
-    {{:unicode_util, :gc, 1}, {:unicode_util, :cp, 1}},
-    {{:uri_string, :parse, 1}, {:unicode, :characters_to_binary, 1}}
+    {{:uri_string, :parse, 1}, {:unicode, :characters_to_binary, 1}},
+    {{:zlib, :_deflate, 2}, {:zlib, :_adler32, 1}},
+    {{:zlib, :_deflate, 2}, {:zlib, :_deflate_writer, 0}},
+    {{:zlib, :_deflate_writer, 0}, {:zlib, :_huffman_code_lengths, 2}},
+    {{:zlib, :_inflate, 2}, {:zlib, :_adler32, 1}}
   ]
 
   # Ported Erlang functions that call callbacks. Each has an async version in its JS file, between
@@ -627,6 +593,9 @@ defmodule Hologram.Compiler.CallGraph do
       {:maps, :get, 3},
       {:maps, :is_key, 2}
     ],
+    erlang_term_printer_class: [
+      {:erlang, :float_to_binary, 2}
+    ],
     hologram_class: [
       {:maps, :get, 2},
       {:maps, :get, 3},
@@ -661,10 +630,12 @@ defmodule Hologram.Compiler.CallGraph do
     manually_ported_code_module: [
       {:code, :ensure_loaded, 1}
     ],
-    # Raised by name by the DB and Job ports, for the reason given at manually_ported_auth_module.
+    # The errors are raised by name by the DB and Job ports, for the reason given at
+    # manually_ported_auth_module.
     manually_ported_db_module: [
       {Hologram.WriteBatchTooLargeError, :message, 1},
-      {Hologram.WriteError, :message, 1}
+      {Hologram.WriteError, :message, 1},
+      {:erlang, :error, 1}
     ],
     # The entity port matches a declared format against a value by running the pattern the model
     # compiled. It reaches the engine through a module proxy, so no :re atom appears in
@@ -708,6 +679,7 @@ defmodule Hologram.Compiler.CallGraph do
       {:lists, :flatten, 1},
       {:lists, :keyfind, 3},
       {:lists, :keymember, 3},
+      {:lists, :member, 2},
       {:maps, :from_list, 1},
       {:maps, :get, 2},
       {:maps, :get, 3},
