@@ -16,6 +16,12 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
 
   @lvt_corners [{0xAC00, 0x11A8}, {0xAC00, 0x11C2}, {0xD788, 0x11A8}, {0xD788, 0x11C2}]
 
+  @unicode_util_source :unicode_util
+                       |> CompiledErlang.beam_path()
+                       |> Path.dirname()
+                       |> Path.dirname()
+                       |> Path.join("src/unicode_util.erl")
+
   setup_all do
     binary =
       :unicode_util
@@ -30,7 +36,7 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
       :code.purge(@copy_module)
     end)
 
-    [beam_path: CompiledErlang.beam_path(:unicode_util), binary: binary, tables: tables()]
+    [binary: binary, tables: tables()]
   end
 
   defp call(module, name, args), do: apply(module, name, args)
@@ -324,17 +330,11 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
       end
     end
 
-    # The candidates are the build's own, so the source's clauses check that none is missed.
-    test "compose_pair/2's table pairs are the literal clauses of its source", %{
-      beam_path: beam_path,
-      tables: tables
-    } do
-      source =
-        beam_path
-        |> Path.dirname()
-        |> Path.dirname()
-        |> Path.join("src/unicode_util.erl")
-        |> File.read!()
+    # The candidates are the build's own, so the source's clauses check that none is missed. Some
+    # OTP installs ship without the sources, like Debian's without its erlang-src package.
+    @tag skip: !File.exists?(@unicode_util_source) && "OTP is installed without its sources"
+    test "compose_pair/2's table pairs are the literal clauses of its source", %{tables: tables} do
+      source = File.read!(@unicode_util_source)
 
       clauses =
         ~r/^compose_pair\((\d+),(\d+)\) -> (\d+);\r?$/m
