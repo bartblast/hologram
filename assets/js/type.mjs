@@ -1191,7 +1191,7 @@ export default class Type {
       node = child;
     }
 
-    let definition = node.get(null);
+    let definition = node.get(DEFINITION_KEY);
 
     if (definition === undefined) {
       definition = Type.nativeRecordDefinition(
@@ -1201,7 +1201,7 @@ export default class Type {
         fieldNames,
       );
 
-      node.set(null, definition);
+      node.set(DEFINITION_KEY, definition);
     }
 
     return definition;
@@ -1436,8 +1436,12 @@ const NIL_ATOM = Type.atom("nil");
 
 // Every definition sharedNativeRecordDefinition() has built, as a tree of Maps. The path to a
 // definition is the module atom, the name atom, whether the record is exported as a JS boolean,
-// then each field name atom in declaration order. The definition is under the null key of the
+// then each field name atom in declaration order. The definition is under DEFINITION_KEY in the
 // path's last node, so one record's fields can be the start of another's. Atoms work as keys since
 // Type.atom() interns them. The table never shrinks, like the atom table, and it grows with
 // distinct record types, not with records.
 const SHARED_NATIVE_RECORD_DEFINITIONS = new Map();
+
+// A key no part can be, so a part that isn't an atom, like null from a broken snapshot, can't put a
+// path's node where a definition belongs.
+const DEFINITION_KEY = Symbol("definition");

@@ -4048,6 +4048,20 @@ describe("Type", () => {
 
       assert.equal(new Set(definitions).size, definitions.length);
     });
+
+    it("returns a definition, not a field name's node, after a failed build", () => {
+      const module = Type.atom("my_mod");
+      const name = Type.atom("my_failed_rec");
+
+      assert.throws(() =>
+        Type.sharedNativeRecordDefinition(module, name, true, [null]),
+      );
+
+      assert.deepStrictEqual(
+        Type.sharedNativeRecordDefinition(module, name, true, []),
+        Type.nativeRecordDefinition(module, name, true, []),
+      );
+    });
   });
 
   it("string()", () => {
