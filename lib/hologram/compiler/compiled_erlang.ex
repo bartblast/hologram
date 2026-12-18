@@ -8,9 +8,10 @@ defmodule Hologram.Compiler.CompiledErlang do
     1. it has a hand port in the module's file in the Erlang JS dir, which is used instead,
     2. it's implemented in C, or there is no BEAM code for it: the module has no BEAM file or
        doesn't define the function,
-    3. it's one of the table lookups of `:unicode_util`, which are big and meant to be
-       hand-written,
-    4. the bytecode compiler can't compile it yet.
+    3. the bytecode compiler can't compile it yet.
+
+  The table lookups of `:unicode_util` are compiled as searches of tables built from the module
+  (see `Hologram.Compiler.Bytecode.UnicodeTables`).
 
   A function that is neither compiled nor hand-ported raises on the client when it's called.
 
@@ -39,23 +40,9 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Moves,
     Bytecode.Instructions.Records,
     Bytecode.ServerOnlyDefaults,
+    Bytecode.UnicodeTables,
     Bytecode.UnsupportedError,
     NativeRecord
-  ]
-
-  # gc_h_lv_lvt/3 is big too, but it's a step of the grapheme algorithm, not a lookup.
-  @table_functions [
-    case_table: 1,
-    compose_pair: 2,
-    is_control: 1,
-    is_ext_pict: 1,
-    is_extend: 1,
-    is_indic_consonant: 1,
-    is_spacing_mark: 1,
-    is_wide_cp: 1,
-    lookup_category: 1,
-    subcat_letter: 1,
-    unicode_table: 1
   ]
 
   # compiled maps each compiled function to what it calls, skipped holds every other function the
@@ -211,8 +198,7 @@ defmodule Hologram.Compiler.CompiledErlang do
           beam_file
           |> Bytecode.list_calls()
           |> Map.reject(fn {function, calls} ->
-            calls == :unsupported or MapSet.member?(hand_ported, function) or
-              table_function?(module, function)
+            calls == :unsupported or MapSet.member?(hand_ported, function)
           end)
 
         skipped =
@@ -341,7 +327,4 @@ defmodule Hologram.Compiler.CompiledErlang do
       _no_beam -> nil
     end
   end
-
-  defp table_function?(module, function),
-    do: module == :unicode_util and function in @table_functions
 end

@@ -34,6 +34,11 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     [context: for_function(new(@beam_file), @function)]
   end
 
+  test "new/1 makes the alias atoms an Elixir-named module names calls" do
+    assert new(%{@beam_file | module: MyModule}).names_modules?
+    refute new(@beam_file).names_modules?
+  end
+
   test "new/1 names no BIF stub" do
     beam_file = %{@beam_file | module: :erlang, functions: [%{@function | name: :abs, arity: 1}]}
 
@@ -87,6 +92,28 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
 
     assert with_calls.calls == MapSet.new([:callback, {:local, {:g, 0}}])
     assert for_function(with_calls, @other_function).calls == MapSet.new()
+  end
+
+  describe "put_alias/2" do
+    setup %{context: context} do
+      [elixir_context: %{context | module: MyModule, names_modules?: true}]
+    end
+
+    test "records an Elixir alias as a named module", %{elixir_context: context} do
+      assert put_alias(context, MyOtherModule).calls == MapSet.new([{:module, MyOtherModule}])
+    end
+
+    test "records no other atom", %{elixir_context: context} do
+      assert put_alias(context, :ok).calls == MapSet.new()
+    end
+
+    test "records the module's own alias", %{elixir_context: context} do
+      assert put_alias(context, MyModule).calls == MapSet.new([{:module, MyModule}])
+    end
+
+    test "records nothing in an Erlang module", %{context: context} do
+      assert put_alias(context, MyOtherModule).calls == MapSet.new()
+    end
   end
 
   test "put_lambda/3 records each lambda once, for the whole module", %{context: context} do
@@ -165,6 +192,15 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
 
       assert next.calls == MapSet.new()
       assert after_second.calls == calls
+    end
+
+    test "records the alias atoms of a term", %{context: context} do
+      elixir_context = %{context | module: MyModule, names_modules?: true}
+      term = %{__struct__: MyStruct, value: {:ok, [MyOtherModule]}}
+
+      {_name, new_context} = constant(elixir_context, term)
+
+      assert new_context.calls == MapSet.new([{:module, MyStruct}, {:module, MyOtherModule}])
     end
 
     test "raises UnsupportedError naming the literal and the function", %{context: context} do

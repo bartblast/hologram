@@ -5,15 +5,16 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
   alias Hologram.Compiler.Bytecode.BeamFile
 
-  defstruct module: nil, exports: nil, imports: [], functions: [], records: [], md5: nil
+  defstruct module: nil, md5: nil, exports: nil, imports: [], functions: [], records: []
 
+  # md5 is the module's MD5 (see read/1), nil for a BeamFile built by hand.
   @type t :: %BeamFile{
           module: module,
+          md5: binary | nil,
           exports: MapSet.t({atom, arity}),
           imports: [mfa],
           functions: [function_info],
-          records: [record_def],
-          md5: binary | nil
+          records: [record_def]
         }
 
   # A function in BEAM order: entry is the label calls jump to, fail the func_info label (the
@@ -54,8 +55,8 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   @record_def_marker 5
 
   @doc """
-  Reads a module's BEAM binary: its name, exports, imports, functions, native record
-  definitions and MD5.
+  Reads a module's BEAM binary: its name, MD5, exports, imports, functions and native record
+  definitions.
 
   Atoms and literals come resolved inside the instructions. Every line instruction comes in
   OTP 29's form, `{:line, [{:location, file, line}]}` or `{:line, []}`, on every OTP version.
@@ -83,11 +84,11 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
         %BeamFile{
           module: module,
+          md5: md5,
           exports: MapSet.new(labeled_exports, fn {name, arity, _label} -> {name, arity} end),
           imports: imports,
           functions: Enum.map(code, &build_function(&1, line_table)),
-          records: read_records(binary, module, recs_chunk),
-          md5: md5
+          records: read_records(binary, module, recs_chunk)
         }
 
       {:error, source, reason} when source in [:beam_lib, :beam_disasm] ->

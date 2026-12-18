@@ -3,6 +3,8 @@
 import {
   assert,
   contextFixture,
+  DEEP_NESTING,
+  deepTermFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
 } from "./support/helpers.mjs";
@@ -280,6 +282,237 @@ describe("ErlangTermPrinter", () => {
         );
       });
 
+      describe("nested terms that just don't fit on their line", () => {
+        const int = Type.integer;
+        const longAtom = Type.atom("a_rather_long_atom_name_for_a_tag");
+
+        const printAsX = (term) => print([term, int(0)], {name: "p"});
+
+        it("record in a map value", () => {
+          const map = Type.map([
+            [
+              int(530),
+              nativeRecordFixture([
+                nativeRecordFixture([text("k", 16), int(103)]),
+                Type.map([[int(230), int(102)]]),
+              ]),
+            ],
+          ]);
+
+          assert.equal(
+            print([map, int(0)]),
+            "#nr:point{\n" +
+              "    x = #{530 =>\n" +
+              "              #nr:point{\n" +
+              '                  x = #nr:point{x = <<"kkkkkkkkkkkkkkkk">>,y = 103},\n' +
+              "                  y = #{230 => 102}}},\n" +
+              "    y = 0}",
+          );
+        });
+
+        it("record in a map key", () => {
+          const map = Type.map([
+            [nativeRecordFixture([text("k", 26), int(165)]), int(402)],
+          ]);
+
+          assert.equal(
+            print([Type.list([Type.tuple([Type.atom("tag"), map])]), int(0)]),
+            '#nr:point{x = [{tag,#{#nr:point{x = <<"kkkkkkkkkkkkkkkkkkkkkkkkkk">>,\n' +
+              "                                y = 165} =>\n" +
+              "                          402}}],\n" +
+              "          y = 0}",
+          );
+        });
+
+        it("closing brackets after a map value", () => {
+          const map = Type.map([
+            [
+              int(83),
+              nativeRecordFixture([
+                int(908),
+                nativeRecordFixture([int(34), text("k", 7)]),
+              ]),
+            ],
+          ]);
+
+          assert.equal(
+            print([map, int(0)]),
+            "#nr:point{x = #{83 =>\n" +
+              "                    #nr:point{x = 908,\n" +
+              '                              y = #nr:point{x = 34,y = <<"kkkkkkk">>}}},\n' +
+              "          y = 0}",
+          );
+        });
+
+        it("closing brackets after a field value", () => {
+          const record = nativeRecordFixture([
+            int(20),
+            nativeRecordFixture([text("k", 33), int(599)]),
+          ]);
+
+          assert.equal(
+            print([record, int(0)]),
+            "#nr:point{\n" +
+              "    x = #nr:point{\n" +
+              "            x = 20,\n" +
+              "            y = #nr:point{\n" +
+              '                    x = <<"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk">>,y = 599}},\n' +
+              "    y = 0}",
+          );
+        });
+
+        it("closing brackets after an improper list's tail", () => {
+          const list = Type.improperList([
+            int(608),
+            Type.tuple([nativeRecordFixture([int(633), text("k", 32)])]),
+          ]);
+
+          assert.equal(
+            print([list, int(0)]),
+            "#nr:point{x = [608|\n" +
+              "               {#nr:point{x = 633,\n" +
+              '                          y = <<"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk">>}}],\n' +
+              "          y = 0}",
+          );
+        });
+
+        it("tuple in a tuple in a map key", () => {
+          const term = Type.list([
+            Type.map([
+              [
+                Type.tuple([
+                  Type.atom("b"),
+                  Type.tuple([Type.atom("tag")]),
+                  Type.tuple([longAtom, Type.atom("tag"), text("k", 15)]),
+                ]),
+                int(440),
+              ],
+            ]),
+          ]);
+
+          assert.equal(
+            printAsX(term),
+            "#nr:p{\n" +
+              "    x = [#{{b,{tag},\n" +
+              '              {a_rather_long_atom_name_for_a_tag,tag,<<"kkkkkkkkkkkkkkk">>}} =>\n' +
+              "               440}],\n" +
+              "    y = 0}",
+          );
+        });
+
+        it("tuple in a map value, after a key that fits", () => {
+          const term = Type.list([
+            Type.map([
+              [
+                Type.tuple([Type.atom("b"), text("k", 9), Type.atom("tag")]),
+                Type.tuple([longAtom, text("k", 1), text("k", 11)]),
+              ],
+            ]),
+          ]);
+
+          assert.equal(
+            printAsX(term),
+            "#nr:p{\n" +
+              '    x = [#{{b,<<"kkkkkkkkk">>,tag} =>\n' +
+              '               {a_rather_long_atom_name_for_a_tag,<<"k">>,<<"kkkkkkkkkkk">>}}],\n' +
+              "    y = 0}",
+          );
+        });
+
+        it("closing brackets after a tuple in a field value", () => {
+          const term = Type.tuple([
+            Type.atom("a"),
+            nativeRecordFixture(
+              [
+                Type.tuple([
+                  Type.atom("a_long_atom_name"),
+                  Type.list([Type.list([text("k", 13), Type.atom("tag")])]),
+                  nativeRecordFixture([], {name: "p", fieldNames: []}),
+                ]),
+              ],
+              {name: "p", fieldNames: ["x"]},
+            ),
+          ]);
+
+          assert.equal(
+            printAsX(term),
+            "#nr:p{\n" +
+              '    x = {a,#nr:p{x = {a_long_atom_name,[[<<"kkkkkkkkkkkkk">>,tag]],#nr:p{}}}},\n' +
+              "    y = 0}",
+          );
+        });
+
+        it("closing brackets after a tuple in a tuple", () => {
+          const term = Type.tuple([
+            Type.atom("é"),
+            Type.tuple([longAtom, Type.tuple([Type.tuple([text("k", 19)])])]),
+          ]);
+
+          assert.equal(
+            printAsX(term),
+            "#nr:p{\n" +
+              '    x = {é,{a_rather_long_atom_name_for_a_tag,{{<<"kkkkkkkkkkkkkkkkkkk">>}}}},\n' +
+              "    y = 0}",
+          );
+        });
+
+        it("closing brackets after a tuple in an improper list's tail", () => {
+          const term = Type.improperList([
+            nativeRecordFixture([], {name: "q r", fieldNames: []}),
+            text("k", 3),
+            Type.tuple([
+              Type.tuple([
+                Type.atom("Elixir.Foo.Bar"),
+                text("k", 2),
+                text("k", 22),
+              ]),
+            ]),
+          ]);
+
+          assert.equal(
+            printAsX(term),
+            "#nr:p{\n" +
+              "    x = [#nr:'q r'{},\n" +
+              '         <<"kkk">>|\n' +
+              '         {{\'Elixir.Foo.Bar\',<<"kk">>,<<"kkkkkkkkkkkkkkkkkkkkkk">>}}],\n' +
+              "    y = 0}",
+          );
+        });
+
+        it("improper list's tail after items on one line", () => {
+          const term = Type.improperList([
+            Type.tuple([int(299)]),
+            Type.tuple([text("k", 27)]),
+            Type.tuple([Type.tuple([Type.atom("my atom"), text("k", 8)])]),
+          ]);
+
+          assert.equal(
+            printAsX(term),
+            "#nr:p{\n" +
+              ' x = [{299},{<<"kkkkkkkkkkkkkkkkkkkkkkkkkkk">>}|{{\'my atom\',<<"kkkkkkkk">>}}],\n' +
+              " y = 0}",
+          );
+        });
+
+        it("improper list's tail after items on their own lines", () => {
+          const term = Type.improperList([
+            Type.tuple([text("k", 8)]),
+            Type.list([text("k", 6), int(19)]),
+            Type.tuple([Type.tuple([longAtom, int(551)])]),
+          ]);
+
+          assert.equal(
+            printAsX(term),
+            "#nr:p{\n" +
+              " x =\n" +
+              '  [{<<"kkkkkkkk">>},\n' +
+              '   [<<"kkkkkk">>,19]|\n' +
+              "   {{a_rather_long_atom_name_for_a_tag,551}}],\n" +
+              " y = 0}",
+          );
+        });
+      });
+
       describe("100,000 items, without running out of stack", () => {
         // The first two and last two lines, and the line count.
         const assertLines = (result, first, last, count) => {
@@ -409,6 +642,207 @@ describe("ErlangTermPrinter", () => {
           assert.equal(printValue(value), expected);
         });
       }
+    });
+
+    // Each text was checked against the BEAM's at 100, 101, 250 and 1,000 levels.
+    describe("deeply nested terms", () => {
+      const one = Type.integer(1);
+      const spaces = (count) => " ".repeat(count);
+
+      // Each shape wraps a term and gives the text before and after the term's own, for a wrapper
+      // that starts at the given indent, and how much further in the nested term starts. A map value
+      // on a new line is indented by mapValueIndent.
+      const shapes = {
+        improperList: {
+          wrap: (term) => Type.improperList([term, one]),
+          layOut: (indent) => ["[", `|\n${spaces(indent + 1)}1]`, 1],
+        },
+        improperListTail: {
+          wrap: (term) => Type.improperList([one, Type.tuple([term])]),
+          layOut: (indent) => [`[1|\n${spaces(indent + 1)}{`, "}]", 2],
+        },
+        list: {
+          wrap: (term) => Type.list([term]),
+          layOut: () => ["[", "]", 1],
+        },
+        mapKey: {
+          wrap: (term) => Type.map([[term, one]]),
+          layOut: (indent, mapValueIndent) => [
+            "#{",
+            ` =>\n${spaces(indent + 2 + mapValueIndent)}1}`,
+            2,
+          ],
+        },
+        mapValue: {
+          wrap: (term) => Type.map([[Type.atom("a"), term]]),
+          layOut: (indent, mapValueIndent) => [
+            `#{a =>\n${spaces(indent + 2 + mapValueIndent)}`,
+            "}",
+            2 + mapValueIndent,
+          ],
+        },
+        nativeRecord: {
+          wrap: (term) => nativeRecordFixture([term], {fieldNames: ["x"]}),
+          layOut: (indent) => [
+            `#nr:point{\n${spaces(indent + 1)}x =\n${spaces(indent + 2)}`,
+            "}",
+            2,
+          ],
+        },
+        taggedTuple: {
+          wrap: (term) => Type.tuple([Type.atom("a"), term]),
+          layOut: (indent) => [`{a,\n${spaces(indent + 1)}`, "}", 1],
+        },
+        tuple: {
+          wrap: (term) => Type.tuple([term]),
+          layOut: () => ["{", "}", 1],
+        },
+      };
+
+      // The name, the wrappers, and whether the tag indent falls back to 1, as it does for records
+      // and tagged tuples nested this deep.
+      const cases = [
+        ...Object.entries(shapes).map(([name, shape]) => [
+          name,
+          [shape],
+          name === "nativeRecord" || name === "taggedTuple",
+        ]),
+        ["mix", Object.values(shapes), true],
+      ];
+
+      // Asserts what a record prints with the leaf nested depth levels deep in its first field.
+      const assertPrinted = (
+        wrappers,
+        isTagIndentOne,
+        depth,
+        leaf = one,
+        leafText = "1",
+      ) => {
+        let term = leaf;
+
+        for (let i = depth - 1; i >= 0; --i) {
+          term = wrappers[i % wrappers.length].wrap(term);
+        }
+
+        const before = [
+          isTagIndentOne ? "#nr:point{\n x =\n  " : "#nr:point{x = ",
+        ];
+        const after = [
+          isTagIndentOne ? ",\n y = 0}" : `,\n${spaces(10)}y = 0}`,
+        ];
+        let indent = isTagIndentOne ? 2 : 14;
+
+        for (let i = 0; i < depth; ++i) {
+          const [textBefore, textAfter, nestedIndent] = wrappers[
+            i % wrappers.length
+          ].layOut(indent, isTagIndentOne ? 1 : 4);
+
+          before.push(textBefore);
+          after.push(textAfter);
+          indent += nestedIndent;
+        }
+
+        const expected = before.join("") + leafText + after.reverse().join("");
+
+        const result = ErlangTermPrinter.print(
+          nativeRecordFixture([term, Type.integer(0)]),
+        );
+
+        // Not assert.equal(), as a failure would print both texts
+        assert.isTrue(result === expected);
+      };
+
+      for (const [name, wrappers, isTagIndentOne] of cases) {
+        // The other texts grow with the square of the depth, and would be too long for a JS string
+        const depth = ["list", "tuple"].includes(name) ? DEEP_NESTING : 5_000;
+
+        it(`${name}, ${depth} levels`, () => {
+          assertPrinted(wrappers, isTagIndentOne, depth);
+        });
+
+        it(`${name}, around the 100th level`, () => {
+          for (const depth of [98, 99, 100, 101, 102, 200, 201]) {
+            assertPrinted(wrappers, isTagIndentOne, depth);
+          }
+        });
+      }
+
+      // Like printValue(), for a value too long to have the next field on its line.
+      const printBroken = (value) => {
+        const result = ErlangTermPrinter.print(
+          nativeRecordFixture([value, Type.integer(0)]),
+        );
+
+        const after = `,\n${spaces(10)}y = 0}`;
+
+        assert.isTrue(result.startsWith("#nr:point{x = "), result);
+        assert.isTrue(result.endsWith(after), result);
+
+        return result.slice("#nr:point{x = ".length, -after.length);
+      };
+
+      it("every kind of term around the 100th level", () => {
+        const leaves = [
+          [Type.list(), "[]"],
+          [Type.tuple([]), "{}"],
+          [Type.map(), "#{}"],
+          [Type.list([Type.integer(97)]), '"a"'],
+          [Type.atom("a"), "a"],
+          [Type.bitstring("a"), '<<"a">>'],
+          [Type.float(1.5), "1.5"],
+          [nativeRecordFixture([], {fieldNames: []}), "#nr:point{}"],
+        ];
+
+        for (const [leaf, leafText] of leaves) {
+          for (const depth of [98, 99, 100, 199]) {
+            assert.equal(
+              printBroken(deepTermFixture("tuple", {depth, leaf})),
+              "{".repeat(depth) + leafText + "}".repeat(depth),
+            );
+          }
+        }
+      });
+
+      it("the same nested term in several places", () => {
+        const term = deepTermFixture("tuple", {depth: 250});
+        const text = "{".repeat(250) + "1" + "}".repeat(250);
+
+        assert.equal(
+          printBroken(Type.tuple([term, term])),
+          `{${text},\n${spaces(15)}${text}}`,
+        );
+      });
+
+      it("a fun doesn't show its env", () => {
+        const leaf = deepTermFixture("compiledFun");
+
+        assert.equal(
+          printBroken(deepTermFixture("tuple", {depth: 250, leaf})),
+          "{".repeat(250) + "#Fun<my_module.0.123>" + "}".repeat(250),
+        );
+      });
+
+      // The millions of spaces around it must not be decoded one by one.
+      it("a char that isn't ASCII", () => {
+        assertPrinted(
+          [shapes.nativeRecord],
+          true,
+          5_000,
+          Type.bitstring("é"),
+          '<<"é">>',
+        );
+      });
+
+      it("a value that isn't a term", () => {
+        assert.throws(
+          () =>
+            ErlangTermPrinter.print(
+              deepTermFixture("tuple", {depth: 250, leaf: null}),
+            ),
+          HologramInterpreterError,
+          "can't print a value that isn't a term in Erlang syntax: null",
+        );
+      });
     });
 
     describe("float", () => {

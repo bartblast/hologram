@@ -2,6 +2,8 @@
 
 import AtomOrder from "./atom_order.mjs";
 import Bitstring from "../bitstring.mjs";
+import createTermComparer from "../term_comparer.mjs";
+import FlatMap from "./flat_map.mjs";
 import StringOrder from "../string_order.mjs";
 import Type from "../type.mjs";
 
@@ -43,6 +45,14 @@ export default class KeyOrder {
 
   // Compares terms that sit inside a key, where atoms compare by name.
   static compareNested(term1, term2) {
+    return comparer.compare(term1, term2);
+  }
+
+  // It isn't a # method, as it runs for every nested term and the es2021 bundle turns a call to a
+  // private static method into a checked one.
+  static _compareStep(term1, term2, depth) {
+    if (term1 === term2) return 0;
+
     const type1 = Type.typeOf(term1);
     const rank1 = KeyOrder.#TYPE_RANKS[type1];
     const rank2 = KeyOrder.#TYPE_RANKS[Type.typeOf(term2)];
@@ -51,13 +61,13 @@ export default class KeyOrder {
       return rank1 < rank2 ? -1 : 1;
     }
 
+    if (comparer.mustDefer(depth)) return comparer.defer(term1, term2);
+
     switch (type1) {
       case "anonymous_function":
-        return KeyOrder.#compareFuns(term1, term2);
+        return KeyOrder.#compareFuns(term1, term2, depth);
 
       case "atom":
-        if (term1 === term2) return 0;
-
         return StringOrder.compare(
           Type.atomToString(term1),
           Type.atomToString(term2),
@@ -79,13 +89,13 @@ export default class KeyOrder {
         );
 
       case "list":
-        return KeyOrder.#compareLists(term1, term2);
+        return KeyOrder.#compareLists(term1, term2, depth);
 
       case "map":
-        return KeyOrder.#compareMaps(term1, term2);
+        return KeyOrder.#compareMaps(term1, term2, depth);
 
       case "native_record":
-        return KeyOrder.#compareNativeRecords(term1, term2);
+        return KeyOrder.#compareNativeRecords(term1, term2, depth);
 
       case "pid":
       case "port":
@@ -95,7 +105,7 @@ export default class KeyOrder {
         return KeyOrder.#compareReferences(term1, term2);
 
       case "tuple":
-        return KeyOrder.#compareTuples(term1, term2);
+        return KeyOrder.#compareTuples(term1, term2, depth);
     }
   }
 
@@ -132,7 +142,7 @@ export default class KeyOrder {
   // arity, newUniq and env. Any other fun is the same key only as itself.
   // Captures come first, then compiled funs, then other funs. That isn't the
   // BEAM's order, it only has to agree with which funs are the same key.
-  static #compareFuns(fun1, fun2) {
+  static #compareFuns(fun1, fun2, depth) {
     const kindRank1 = KeyOrder.#funKindRank(fun1);
     const kindRank2 = KeyOrder.#funKindRank(fun2);
 
@@ -149,7 +159,7 @@ export default class KeyOrder {
         );
 
       case 1:
-        return KeyOrder.#compareCompiledFuns(fun1, fun2);
+        return KeyOrder.#compareCompiledFuns(fun1, fun2, depth);
 
       default:
         return KeyOrder.#compareValues(fun1.uniq, fun2.uniq);
@@ -159,7 +169,7 @@ export default class KeyOrder {
   // Compares by module name, index, oldUniq, arity, newUniq (null first), env
   // length, then the env items, as Interpreter compares compiled funs for
   // strict equality.
-  static #compareCompiledFuns(fun1, fun2) {
+  static #compareCompiledFuns(fun1, fun2, depth) {
     const order =
       StringOrder.compare(
         Type.atomToString(fun1.context.module),
@@ -175,7 +185,7 @@ export default class KeyOrder {
       return order;
     }
 
-    return KeyOrder.#compareTermArrays(fun1.env, fun2.env);
+    return KeyOrder.#compareTermArrays(fun1.env, fun2.env, depth);
   }
 
   // 0 for a capture, 1 for a compiled fun and 2 for any other fun.
@@ -190,7 +200,7 @@ export default class KeyOrder {
   // the tails decide: a proper list's tail is the empty list, an improper
   // list's tail is the last item listToArray gives, and elements remaining
   // in the longer list form a nonempty list tail.
-  static #compareLists(list1, list2) {
+  static #compareLists(list1, list2, depth) {
     const items1 = Type.listToArray(list1);
     const items2 = Type.listToArray(list2);
     const isProper1 = Type.isProperList(list1);
@@ -202,7 +212,7 @@ export default class KeyOrder {
     const sharedCount = Math.min(elementCount1, elementCount2);
 
     for (let i = 0; i < sharedCount; ++i) {
-      const itemOrder = KeyOrder.compareNested(items1[i], items2[i]);
+      const itemOrder = KeyOrder._compareStep(items1[i], items2[i], depth + 1);
 
       if (itemOrder !== 0) {
         return itemOrder;
@@ -219,7 +229,7 @@ export default class KeyOrder {
       if (isProper1) return -KeyOrder.#compareTailWithList(items2);
       if (isProper2) return KeyOrder.#compareTailWithList(items1);
 
-      return KeyOrder.compareNested(items1.at(-1), items2.at(-1));
+      return KeyOrder._compareStep(items1.at(-1), items2.at(-1), depth + 1);
     }
 
     if (exhausted1) {
@@ -238,7 +248,7 @@ export default class KeyOrder {
   // values in that key order. A map never holds two keys that key order calls
   // equal, as it is keyed by KeyOrder itself, so sorting by key alone gives one
   // order whatever the map's iteration order.
-  static #compareMaps(map1, map2) {
+  static #compareMaps(map1, map2, depth) {
     const entries1 = Type.mapEntries(map1);
     const entries2 = Type.mapEntries(map2);
 
@@ -246,12 +256,19 @@ export default class KeyOrder {
       return entries1.length < entries2.length ? -1 : 1;
     }
 
-    const byKey = ([key1], [key2]) => KeyOrder.compareNested(key1, key2);
-    const sorted1 = entries1.toSorted(byKey);
-    const sorted2 = entries2.toSorted(byKey);
+    if (entries1.length > FlatMap.MAX_SIZE && comparer.isTooDeepToSort(depth)) {
+      return comparer.deferMaps(map1, map2, depth);
+    }
+
+    const sorted1 = KeyOrder.#sortEntries(map1, entries1, depth);
+    const sorted2 = KeyOrder.#sortEntries(map2, entries2, depth);
 
     for (let i = 0; i < sorted1.length; ++i) {
-      const keyOrder = KeyOrder.compareNested(sorted1[i][0], sorted2[i][0]);
+      const keyOrder = KeyOrder._compareStep(
+        sorted1[i][0],
+        sorted2[i][0],
+        depth + 1,
+      );
 
       if (keyOrder !== 0) {
         return keyOrder;
@@ -259,7 +276,11 @@ export default class KeyOrder {
     }
 
     for (let i = 0; i < sorted1.length; ++i) {
-      const valueOrder = KeyOrder.compareNested(sorted1[i][1], sorted2[i][1]);
+      const valueOrder = KeyOrder._compareStep(
+        sorted1[i][1],
+        sorted2[i][1],
+        depth + 1,
+      );
 
       if (valueOrder !== 0) {
         return valueOrder;
@@ -283,18 +304,20 @@ export default class KeyOrder {
 
   // Native records compare by module, then name, then export (not exported first), then field
   // count, then field names and then values, both in declaration order, as in the BEAM's order.
-  static #compareNativeRecords(record1, record2) {
+  static #compareNativeRecords(record1, record2, depth) {
     const fieldNames1 = Type.nativeRecordFieldNames(record1);
     const fieldNames2 = Type.nativeRecordFieldNames(record2);
 
     const order =
-      KeyOrder.compareNested(
+      KeyOrder._compareStep(
         Type.nativeRecordModule(record1),
         Type.nativeRecordModule(record2),
+        depth + 1,
       ) ||
-      KeyOrder.compareNested(
+      KeyOrder._compareStep(
         Type.nativeRecordName(record1),
         Type.nativeRecordName(record2),
+        depth + 1,
       ) ||
       KeyOrder.#compareValues(
         Type.nativeRecordIsExported(record1),
@@ -307,10 +330,11 @@ export default class KeyOrder {
     }
 
     return (
-      KeyOrder.#compareTermArrays(fieldNames1, fieldNames2) ||
+      KeyOrder.#compareTermArrays(fieldNames1, fieldNames2, depth) ||
       KeyOrder.#compareTermArrays(
         Type.nativeRecordValues(record1),
         Type.nativeRecordValues(record2),
+        depth,
       )
     );
   }
@@ -331,9 +355,9 @@ export default class KeyOrder {
   }
 
   // Compares two arrays of terms of the same length item by item.
-  static #compareTermArrays(items1, items2) {
+  static #compareTermArrays(items1, items2, depth) {
     for (let i = 0; i < items1.length; ++i) {
-      const itemOrder = KeyOrder.compareNested(items1[i], items2[i]);
+      const itemOrder = KeyOrder._compareStep(items1[i], items2[i], depth + 1);
 
       if (itemOrder !== 0) {
         return itemOrder;
@@ -343,7 +367,7 @@ export default class KeyOrder {
     return 0;
   }
 
-  static #compareTuples(tuple1, tuple2) {
+  static #compareTuples(tuple1, tuple2, depth) {
     const items1 = Type.tupleToArray(tuple1);
     const items2 = Type.tupleToArray(tuple2);
 
@@ -351,13 +375,42 @@ export default class KeyOrder {
       return items1.length < items2.length ? -1 : 1;
     }
 
-    return KeyOrder.#compareTermArrays(items1, items2);
+    return KeyOrder.#compareTermArrays(items1, items2, depth);
   }
 
   static #compareValues(value1, value2) {
     if (value1 === value2) return 0;
 
     return value1 < value2 ? -1 : 1;
+  }
+
+  // Sorts a map's entries by key, with atom keys by name. A map of up to FlatMap.MAX_SIZE keys gives
+  // its entries in key order already, apart from its atom keys, which it keeps next to each other but
+  // sorted by their AtomOrder number.
+  static #sortEntries(map, entries, depth) {
+    if (entries.length > FlatMap.MAX_SIZE) {
+      return comparer.sortedEntries(map, entries, depth);
+    }
+
+    let start = 0;
+    while (start < entries.length && !Type.isAtom(entries[start][0])) ++start;
+
+    let end = start;
+    while (end < entries.length && Type.isAtom(entries[end][0])) ++end;
+
+    if (end - start < 2) return entries;
+
+    const atomEntries = entries
+      .slice(start, end)
+      .sort(([atom1], [atom2]) =>
+        StringOrder.compare(Type.atomToString(atom1), Type.atomToString(atom2)),
+      );
+
+    for (let i = start; i < end; ++i) {
+      entries[i] = atomEntries[i - start];
+    }
+
+    return entries;
   }
 
   // Compares an improper list's tail with any list, such as the empty tail of
@@ -371,3 +424,6 @@ export default class KeyOrder {
     return tailRank < KeyOrder.#TYPE_RANKS.list ? -1 : 1;
   }
 }
+
+// Private static fields are slow in the es2021 bundle, so it's kept outside the class.
+const comparer = createTermComparer(KeyOrder._compareStep);

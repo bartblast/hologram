@@ -2,6 +2,7 @@
 
 import AtomOrder from "./atom_order.mjs";
 import Bitstring from "../bitstring.mjs";
+import DeepWalk, {MAX_DEPTH} from "../deep_walk.mjs";
 import Type from "../type.mjs";
 
 // The 32-bit hash a persistent map's trie places its keys by. Keys that
@@ -10,7 +11,8 @@ import Type from "../type.mjs";
 // 1.0 hash differently, and a finalizer spreads the bits of the result. Atoms
 // hash by their AtomOrder number, the way the BEAM hashes atoms by their index
 // in its atom table, so hashing a key numbers the atoms in it that the client
-// hasn't seen yet.
+// hasn't seen yet. A container MAX_DEPTH levels down feeds in as its own hash,
+// so that a deeply nested key doesn't overflow the stack.
 export default class KeyHash {
   static #TYPE_TAGS = {
     anonymous_function: 1,
@@ -34,7 +36,55 @@ export default class KeyHash {
 
   // Returns an unsigned 32-bit integer.
   static hash(term) {
-    return KeyHash.#finalize(KeyHash.#feedTerm(0, term));
+    return DeepWalk.fold(term, KeyHash._hashStep);
+  }
+
+  // _feedTerm and _hashStep aren't # methods, as they run for every nested term and the es2021
+  // bundle turns a call to a private static method into a checked one.
+  static _feedTerm(state, term, depth, results) {
+    const type = Type.typeOf(term);
+
+    state = KeyHash.#mix(state, KeyHash.#TYPE_TAGS[type]);
+
+    switch (type) {
+      case "anonymous_function":
+        return KeyHash.#feedFun(state, term, depth, results);
+
+      case "atom":
+        return KeyHash.#mix(state, AtomOrder.number(Type.atomToString(term)));
+
+      case "bitstring":
+        return KeyHash.#feedBitstring(state, term);
+
+      case "float":
+        return KeyHash.#feedFloat(state, Type.floatToNumber(term));
+
+      case "integer":
+        return KeyHash.#feedInteger(state, Type.integerToBigInt(term));
+
+      case "list":
+        return KeyHash.#feedList(state, term, depth, results);
+
+      case "map":
+        return KeyHash.#feedMap(state, term, depth, results);
+
+      case "native_record":
+        return KeyHash.#feedNativeRecord(state, term, depth, results);
+
+      case "pid":
+      case "port":
+        return KeyHash.#feedPidOrPort(state, term);
+
+      case "reference":
+        return KeyHash.#feedReference(state, term);
+
+      case "tuple":
+        return KeyHash.#feedTuple(state, term, depth, results);
+    }
+  }
+
+  static _hashStep(term, depth, results) {
+    return KeyHash.#finalize(KeyHash._feedTerm(0, term, depth, results));
   }
 
   static #feedBitstring(state, bitstring) {
@@ -72,7 +122,7 @@ export default class KeyHash {
   // compiled fun as another compiled fun with the same module, index, oldUniq,
   // arity, newUniq and env. Any other fun is the same key only as itself. A tag
   // word tells the three kinds apart: 0 plain, 1 capture, 2 compiled.
-  static #feedFun(state, fun) {
+  static #feedFun(state, fun, depth, results) {
     if (fun.capturedModule !== null) {
       state = KeyHash.#mix(state, 1);
       state = KeyHash.#feedString(state, fun.capturedModule);
@@ -82,7 +132,11 @@ export default class KeyHash {
     }
 
     if (fun.lambda !== null) {
-      return KeyHash.#feedCompiledFun(state, fun);
+      if (depth === MAX_DEPTH) {
+        return KeyHash.#mix(state, DeepWalk.cut(fun, results));
+      }
+
+      return KeyHash.#feedCompiledFun(state, fun, depth, results);
     }
 
     state = KeyHash.#mix(state, 0);
@@ -90,7 +144,7 @@ export default class KeyHash {
     return KeyHash.#mix(state, fun.uniq | 0);
   }
 
-  static #feedCompiledFun(state, fun) {
+  static #feedCompiledFun(state, fun, depth, results) {
     state = KeyHash.#mix(state, 2);
     state = KeyHash.#feedString(state, Type.atomToString(fun.context.module));
     state = KeyHash.#mix(state, fun.index | 0);
@@ -107,7 +161,7 @@ export default class KeyHash {
     state = KeyHash.#mix(state, fun.env.length);
 
     for (let i = 0; i < fun.env.length; ++i) {
-      state = KeyHash.#feedTerm(state, fun.env[i]);
+      state = KeyHash._feedTerm(state, fun.env[i], depth + 1, results);
     }
 
     return state;
@@ -138,11 +192,15 @@ export default class KeyHash {
 
   // An improper list gives its heads, then its tail as the last item, so the
   // items and the flag together tell [1, 2] and [1 | 2] apart.
-  static #feedList(state, list) {
+  static #feedList(state, list, depth, results) {
+    if (depth === MAX_DEPTH && !Type.isEmptyList(list)) {
+      return KeyHash.#mix(state, DeepWalk.cut(list, results));
+    }
+
     let itemCount = 0;
 
     for (const item of Type.listItems(list)) {
-      state = KeyHash.#feedTerm(state, item);
+      state = KeyHash._feedTerm(state, item, depth + 1, results);
       ++itemCount;
     }
 
@@ -153,13 +211,19 @@ export default class KeyHash {
 
   // Entries hash on their own and are summed, so the order the entries sit in
   // doesn't change the hash.
-  static #feedMap(state, map) {
+  static #feedMap(state, map, depth, results) {
+    if (depth === MAX_DEPTH) {
+      return KeyHash.#mix(state, DeepWalk.cut(map, results));
+    }
+
     const entries = Type.mapEntries(map);
     let entriesHash = 0;
 
     for (let i = 0; i < entries.length; ++i) {
       const [key, value] = entries[i];
-      const entryHash = KeyHash.hash(key) ^ Math.imul(KeyHash.hash(value), 3);
+      const keyHash = KeyHash._hashStep(key, depth + 1, results);
+      const valueHash = KeyHash._hashStep(value, depth + 1, results);
+      const entryHash = keyHash ^ Math.imul(valueHash, 3);
 
       entriesHash = (entriesHash + KeyHash.#finalize(entryHash)) | 0;
     }
@@ -171,18 +235,22 @@ export default class KeyHash {
 
   // The definition feeds in before the values, so records that differ only in their module, name,
   // export or field names hash apart.
-  static #feedNativeRecord(state, record) {
+  static #feedNativeRecord(state, record, depth, results) {
+    if (depth === MAX_DEPTH) {
+      return KeyHash.#mix(state, DeepWalk.cut(record, results));
+    }
+
     const fieldNames = Type.nativeRecordFieldNames(record);
     const values = Type.nativeRecordValues(record);
 
-    state = KeyHash.#feedTerm(state, Type.nativeRecordModule(record));
-    state = KeyHash.#feedTerm(state, Type.nativeRecordName(record));
+    state = KeyHash._feedTerm(state, Type.nativeRecordModule(record));
+    state = KeyHash._feedTerm(state, Type.nativeRecordName(record));
     state = KeyHash.#mix(state, Type.nativeRecordIsExported(record) ? 1 : 0);
     state = KeyHash.#mix(state, fieldNames.length);
 
     for (let i = 0; i < fieldNames.length; ++i) {
-      state = KeyHash.#feedTerm(state, fieldNames[i]);
-      state = KeyHash.#feedTerm(state, values[i]);
+      state = KeyHash._feedTerm(state, fieldNames[i], depth + 1, results);
+      state = KeyHash._feedTerm(state, values[i], depth + 1, results);
     }
 
     return state;
@@ -209,55 +277,17 @@ export default class KeyHash {
     return KeyHash.#mix(state, string.length);
   }
 
-  static #feedTerm(state, term) {
-    const type = Type.typeOf(term);
-
-    state = KeyHash.#mix(state, KeyHash.#TYPE_TAGS[type]);
-
-    switch (type) {
-      case "anonymous_function":
-        return KeyHash.#feedFun(state, term);
-
-      case "atom":
-        return KeyHash.#mix(state, AtomOrder.number(Type.atomToString(term)));
-
-      case "bitstring":
-        return KeyHash.#feedBitstring(state, term);
-
-      case "float":
-        return KeyHash.#feedFloat(state, Type.floatToNumber(term));
-
-      case "integer":
-        return KeyHash.#feedInteger(state, Type.integerToBigInt(term));
-
-      case "list":
-        return KeyHash.#feedList(state, term);
-
-      case "map":
-        return KeyHash.#feedMap(state, term);
-
-      case "native_record":
-        return KeyHash.#feedNativeRecord(state, term);
-
-      case "pid":
-      case "port":
-        return KeyHash.#feedPidOrPort(state, term);
-
-      case "reference":
-        return KeyHash.#feedReference(state, term);
-
-      case "tuple":
-        return KeyHash.#feedTuple(state, term);
+  static #feedTuple(state, tuple, depth, results) {
+    if (depth === MAX_DEPTH) {
+      return KeyHash.#mix(state, DeepWalk.cut(tuple, results));
     }
-  }
 
-  static #feedTuple(state, tuple) {
     const items = Type.tupleToArray(tuple);
 
     state = KeyHash.#mix(state, items.length);
 
     for (let i = 0; i < items.length; ++i) {
-      state = KeyHash.#feedTerm(state, items[i]);
+      state = KeyHash._feedTerm(state, items[i], depth + 1, results);
     }
 
     return state;
