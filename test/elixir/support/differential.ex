@@ -325,8 +325,8 @@ defmodule Hologram.Test.Differential do
       `assert_module_runs_like_beam/3` and ignored here
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:other_modules` - modules, or BEAM binaries with debug info, that the module calls, compiled
-      whole and put before its JS, apart from their C functions, which stay hand-written
-      (default: none)
+      and put before its JS, apart from the functions `compilable/2` skips (default: none). Their C
+      functions stay hand-written, and a call that reaches another skipped one counts as missing
   """
   @spec run_module(module | binary, Path.t(), keyword) :: run
   def run_module(module_or_binary, tmp_dir, opts \\ []) do
@@ -379,9 +379,7 @@ defmodule Hologram.Test.Differential do
     {beam_calls, beam_results, limited_calls} = run_beam_limited(module, calls)
     # A kept function can still reach a removed export dynamically, which the BEAM runs and the
     # client lacks.
-    removed_exports =
-      for {name, arity} <- MapSet.difference(beam_file.exports, kept_beam_file.exports),
-          do: {module, name, arity}
+    removed_exports = removed_exports(beam_file, kept_beam_file)
 
     js_results = run_js_calls(kept_beam_file, beam_calls, tmp_dir, removed_exports, opts)
 
@@ -501,22 +499,37 @@ defmodule Hologram.Test.Differential do
     end
   end
 
+  defp removed_exports(beam_file, kept_beam_file) do
+    for {name, arity} <- MapSet.difference(beam_file.exports, kept_beam_file.exports),
+        do: {beam_file.module, name, arity}
+  end
+
   defp run_js_calls(_beam_file, [], _tmp_dir, _removed_exports, _opts), do: []
 
-  defp run_js_calls(beam_file, calls, tmp_dir, removed_exports, opts),
+  defp run_js_calls(beam_file, calls, tmp_dir, removed_exports, opts) do
+    {other_beam_files, other_removed_exports} =
+      opts[:other_modules]
+      |> Enum.map(fn binary ->
+        other_beam_file = BeamFile.read(binary)
+        {kept_beam_file, _skipped} = compilable(other_beam_file, opts[:families])
+
+        {kept_beam_file, removed_exports(other_beam_file, kept_beam_file)}
+      end)
+      |> Enum.unzip()
+
     # The args are terms the BEAM gets too, so a {:js, expression} tuple among them is a plain
     # tuple, not JS.
-    do:
-      BytecodeRunner.run_js_with_stacktrace(
-        beam_file,
-        calls,
-        tmp_dir,
-        [
-          js_args: false,
-          missing: removed_exports,
-          other_modules: opts[:other_modules]
-        ] ++ Keyword.take(opts, [:families, :setup_js])
-      )
+    BytecodeRunner.run_js_with_stacktrace(
+      beam_file,
+      calls,
+      tmp_dir,
+      [
+        js_args: false,
+        missing: removed_exports ++ Enum.concat(other_removed_exports),
+        other_modules: other_beam_files
+      ] ++ Keyword.take(opts, [:families, :setup_js])
+    )
+  end
 
   defp tally({call, _beam_result, _js_result, comparison}, run, known) do
     case comparison do

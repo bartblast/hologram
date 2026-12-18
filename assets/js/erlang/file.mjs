@@ -1,5 +1,6 @@
 "use strict";
 
+import Bitstring from "../bitstring.mjs";
 import Type from "../type.mjs";
 
 // IMPORTANT!
@@ -10,6 +11,62 @@ const Erlang_File = {
   // Start native_name_encoding/0
   "native_name_encoding/0": () => Type.atom("utf8"),
   // End native_name_encoding/0
+  // Deps: []
+
+  // Start read_link/1
+  // The browser has no file system yet, so no path exists.
+  // TODO: read the link from the client's file system, once it has one (#1532).
+  "read_link/1": (filename) => {
+    // A path is a binary, an atom, or a deep list of code points and atoms, without null characters.
+    const isPath = (term) => {
+      if (Type.isBinary(term)) {
+        return !Bitstring.toBytes(term).includes(0);
+      }
+
+      if (!Type.isAtom(term) && !Type.isList(term)) {
+        return false;
+      }
+
+      // The walk doesn't recurse, as a path can nest deeper than the JS stack allows.
+      const pending = [term];
+
+      while (pending.length > 0) {
+        const item = pending.pop();
+
+        if (Type.isList(item)) {
+          const items = Type.listToArray(item);
+
+          // The tail of an improper list can only be an atom.
+          if (!Type.isProperList(item) && !Type.isAtom(items.at(-1))) {
+            return false;
+          }
+
+          for (const nestedItem of items) {
+            pending.push(nestedItem);
+          }
+        } else if (Type.isAtom(item)) {
+          if (Type.atomToString(item).includes("\0")) {
+            return false;
+          }
+        } else if (Type.isInteger(item)) {
+          const codePoint = Type.integerToNumber(item);
+
+          if (codePoint === 0 || !Bitstring.isUnicodeScalarValue(codePoint)) {
+            return false;
+          }
+        } else {
+          return false;
+        }
+      }
+
+      return true;
+    };
+
+    const reason = isPath(filename) ? "enoent" : "badarg";
+
+    return Type.tuple([Type.atom("error"), Type.atom(reason)]);
+  },
+  // End read_link/1
   // Deps: []
 };
 

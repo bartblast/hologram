@@ -324,8 +324,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :universaltime, 0}, {:os, :system_time, 0}},
     {{:erlang, :universaltime_to_localtime, 1}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :universaltime_to_posixtime, 1}, {:erlang, :_parse_datetime, 2}},
-    {{:filelib, :safe_relative_path, 2}, {:filename, :join, 1}},
-    {{:filelib, :safe_relative_path, 2}, {:filename, :split, 1}},
     {{:filename, :_do_flatten, 2}, {:erlang, :atom_to_list, 1}},
     {{:filename, :basename, 1}, {:erlang, :iolist_to_binary, 1}},
     {{:filename, :basename, 1}, {:filename, :flatten, 1}},

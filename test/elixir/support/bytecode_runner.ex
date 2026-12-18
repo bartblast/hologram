@@ -113,8 +113,8 @@ defmodule Hologram.Test.BytecodeRunner do
     * `:families` - the instruction families to compile with (default: the real ones)
     * `:functions`, `:skip` - the options of `Hologram.Compiler.Bytecode.compile/3` for the main
       module (default: compile all functions, skip none)
-    * `:other_modules` - BEAM binaries of modules the main module calls, compiled with the same
-      families and put before the main module's JS (default: none)
+    * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
+      compiled with the same families and put before the main module's JS (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:js_args` - whether a `{:js, expression}` arg is JS, or a plain tuple like any other term
       (default: `true`)

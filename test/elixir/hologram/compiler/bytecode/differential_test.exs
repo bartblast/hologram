@@ -155,6 +155,52 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # filename picks its path rules by os:type/0, which is win32 on a Windows BEAM and {:unix, :web} on
+  # the client.
+  @tag :skip_on_windows
+  test ":filelib", %{tmp_dir: tmp_dir} do
+    # The run calls each function on the BEAM too, even a skipped one, and these create the directories
+    # they're given.
+    writing = [ensure_dir: 1, ensure_path: 1]
+    only = :filelib.module_info(:exports) -- ([module_info: 0, module_info: 1] ++ writing)
+
+    assert_module_runs_like_beam(:filelib, tmp_dir,
+      only: only,
+      args: filelib_args(),
+      other_modules: [:filename, :lists, :os, :sets, :unicode, :unicode_util],
+      skipped: [
+        # every call reaches file:read_file_info/1, which the client lacks (#1532)
+        file_size: 1,
+        # every call reaches application:get_env/2, which the client lacks, and then
+        # file:read_file_info/1, which the client lacks too (#1532)
+        find_file: 2,
+        # every call that doesn't raise reaches application:get_env/2, which the client lacks, and then
+        # file:read_file_info/1, which the client lacks too (#1532)
+        find_source: 1,
+        # every call reaches application:get_env/2, which the client lacks, and then
+        # file:read_file_info/1, which the client lacks too (#1532)
+        find_source: 2,
+        # every call that doesn't raise reaches file:list_dir/1 and then file:read_file_info/1, which
+        # the client lacks (#1532)
+        fold_files: 5,
+        # every call reaches file:read_file_info/1, which the client lacks (#1532)
+        is_dir: 1,
+        # every call reaches file:read_file_info/1, which the client lacks (#1532)
+        is_file: 1,
+        # every call reaches file:read_file_info/1, which the client lacks (#1532)
+        is_regular: 1,
+        # every call reaches file:read_file_info/1, which the client lacks (#1532)
+        last_modified: 1,
+        # every call that doesn't raise reaches file:list_dir/1, file:read_file_info/1 or
+        # file:read_link_info/1, which the client lacks (#1532)
+        wildcard: 1,
+        # every call that doesn't raise reaches file:list_dir/1, file:read_file_info/1 or
+        # file:read_link_info/1, which the client lacks (#1532)
+        wildcard: 2
+      ]
+    )
+  end
+
   # Character data nested deeper than JS recursion goes, which the BEAM reads. The module builds the
   # data itself, since node can't parse a literal this deep, and walks the result with the same
   # function, since a result this deep can't come back from node.
@@ -251,6 +297,34 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     parts = [[Foo, "Bar"], [nil, Foo], ["Elixir.Foo", :bar], [], [String, "Tokenizer"]]
 
     args_of([concat: 1, safe_concat: 1], Enum.map(parts, &[&1]))
+  end
+
+  # Drawn paths rarely have a "." or ".." segment. None of these segments exists under its cwd, so the
+  # BEAM finds no link either.
+  defp filelib_args do
+    paths = [
+      "",
+      ".",
+      "..",
+      "a",
+      "a/b/",
+      "a/..",
+      "a/../..",
+      "a/../b",
+      "./a/./b",
+      "a/b/c/../../..",
+      "/a/b",
+      <<255, 254>>
+    ]
+
+    charlists = [~c"", ~c"..", ~c"a/b", ~c"a/..", ~c"a/../..", ~c"a/../b", ~c"/a/b"]
+    cwds = ["/nonexistent_cwd", ~c"/nonexistent_cwd", :nonexistent_cwd]
+
+    %{
+      {:safe_relative_path, 2} =>
+        for(path <- paths ++ charlists ++ [:a, 123], cwd <- cwds, do: [path, cwd]) ++
+          [["nonexistent_path", ""], [~c"nonexistent_path", ~c""], ["a", 123]]
+    }
   end
 
   # Drawn tuples rarely all have the key position, and drawn lists are rarely of equal length, which
