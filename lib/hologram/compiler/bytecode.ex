@@ -389,8 +389,20 @@ defmodule Hologram.Compiler.Bytecode do
     ]
   end
 
-  # Sorted by index, then name, so the output is stable.
+  # Sorted by index, then name, so the output is stable. The module's MD5 is the lambdas' new_uniq:
+  # every lambda was put there by a make_fun3, which interned the MD5, so its constant is already
+  # in the constants block.
   defp lambdas_js(context) do
+    new_uniq_js =
+      case context.md5 do
+        nil ->
+          ""
+
+        md5 ->
+          {md5_js, _context} = Context.constant(context, md5)
+          ", #{md5_js}"
+      end
+
     context.lambdas
     |> Enum.sort_by(fn {{name, _arity, index, _old_uniq}, _js} -> {index, name} end)
     |> Enum.map(fn {{name, arity, index, old_uniq}, js} ->
@@ -401,6 +413,7 @@ defmodule Hologram.Compiler.Bytecode do
         encode_atom(name),
         ", #{arity}, #{index}, #{old_uniq}, ",
         js,
+        new_uniq_js,
         ");\n"
       ]
     end)

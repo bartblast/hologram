@@ -26,7 +26,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
         context
       ) do
     {module_js, module_context} = Context.constant(context, module)
-    {env_js, env_context} = Enum.map_reduce(env, module_context, &Context.operand(&2, &1))
+    {new_uniq_js, new_uniq_context} = new_uniq(module_context)
+    {env_js, env_context} = Enum.map_reduce(env, new_uniq_context, &Context.operand(&2, &1))
     {dst, dst_context} = Context.operand(env_context, dst)
     {lambda_js, lambda_context} = lambda(dst_context, mfa)
 
@@ -40,7 +41,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
 
     js =
       "#{dst} = Type.compiledFunction(#{module_js}, #{name_js}, #{total_arity - length(env)}, " <>
-        "#{index}, #{old_uniq}, [#{Enum.join(env_js, ", ")}], #{lambda_js});"
+        "#{index}, #{old_uniq}, [#{Enum.join(env_js, ", ")}], #{lambda_js}#{new_uniq_js});"
 
     {js, new_context}
   end
@@ -79,6 +80,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
 
     {"Interpreter.#{function}(#{fun}, [#{Enum.join(args, ", ")}])",
      Context.put_call(args_context, :callback)}
+  end
+
+  # The fun's new_uniq is the module's MD5, interned as a binary constant and passed as the last
+  # arg. A context without an MD5 (a BeamFile built by hand) passes none.
+  defp new_uniq(%Context{md5: nil} = context), do: {"", context}
+
+  defp new_uniq(%Context{md5: md5} = context) do
+    {md5_js, new_context} = Context.constant(context, md5)
+    {", #{md5_js}", new_context}
   end
 
   # A function left out of the output (implemented in C or skipped) has no JS name, so its proxy

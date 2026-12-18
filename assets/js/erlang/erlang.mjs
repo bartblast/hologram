@@ -400,7 +400,7 @@ const Erlang = {
     };
 
     const startLocalFun = (fun) => {
-      const {module, index, newUniq, oldUniq, env} =
+      const {module, index, oldIndex, newUniq, oldUniq, env} =
         Erlang["_fun_identity/1"](fun);
 
       writeUint8(NEW_FUN_EXT);
@@ -414,7 +414,7 @@ const Erlang = {
       encodeAtom(module);
 
       // The BEAM reads both only as 32-bit integers, and an interpreted fun's can be larger.
-      encodeInteger(Type.integer(index | 0));
+      encodeInteger(Type.integer(oldIndex | 0));
       encodeInteger(Type.integer(oldUniq | 0));
 
       encodePid(ERTS.INIT_PID);
@@ -559,9 +559,10 @@ const Erlang = {
   // End _encode_external_term/2
   // Deps: [:erlang._fun_identity/1, :erlang._local_term_hash/1, :erlang.float_to_binary/2]
 
-  // Returns what identifies a local fun besides its arity: the module as an atom term, index and
-  // oldUniq as numbers, newUniq as the 16 bytes of a Uint8Array, and env as an array of terms.
-  // The array may be the fun's own storage, so callers must not mutate it.
+  // Returns what identifies a local fun besides its arity: the module as an atom term, index,
+  // oldIndex and oldUniq as numbers, newUniq as the 16 bytes of a Uint8Array, and env as an array of
+  // terms. oldIndex is the index unless the fun was decoded with another old index.
+  // newUniq and env may be the fun's own storage, so callers must not mutate them.
   // Start _fun_identity/1
   "_fun_identity/1": (fun) => {
     const isCompiled = fun.lambda !== null;
@@ -572,18 +573,25 @@ const Erlang = {
     // TODO: When hot code reloading is implemented, index should be a per-module index, and
     // uniq should be based on compiled code hash.
     const index = isCompiled ? fun.index : fun.uniq;
+    const oldIndex = isCompiled ? (fun.oldIndex ?? fun.index) : fun.uniq;
     const oldUniq = isCompiled ? fun.oldUniq : fun.uniq;
 
-    // The BEAM's new_uniq is an MD5 of the module's code, which can't be matched here, so it's
-    // derived from the fun's identity instead.
-    const newUniq = new Uint8Array(16);
-    const dataView = new DataView(newUniq.buffer);
+    // The BEAM's new_uniq is the MD5 of the module, which a compiled fun carries. A fun without one
+    // (an interpreted fun or a compiled fun built by hand) gets one derived from its identity.
+    let newUniq;
 
-    if (isCompiled) {
-      dataView.setBigInt64(0, BigInt(index));
+    if (isCompiled && fun.newUniq !== null) {
+      newUniq = Bitstring.toBytes(fun.newUniq);
+    } else {
+      newUniq = new Uint8Array(16);
+      const dataView = new DataView(newUniq.buffer);
+
+      if (isCompiled) {
+        dataView.setBigInt64(0, BigInt(index));
+      }
+
+      dataView.setBigInt64(8, BigInt(oldUniq));
     }
-
-    dataView.setBigInt64(8, BigInt(oldUniq));
 
     let env = fun.env;
 
@@ -598,6 +606,7 @@ const Erlang = {
       // A fun defined outside of any module has none.
       module: fun.context.module ?? Type.nil(),
       index,
+      oldIndex,
       newUniq,
       oldUniq,
       env,
@@ -2227,6 +2236,7 @@ const Erlang = {
     const BINARY_EXT = 109;
     const SMALL_BIG_EXT = 110;
     const LARGE_BIG_EXT = 111;
+    const NEW_FUN_EXT = 112;
     const EXPORT_EXT = 113;
     const NEW_REFERENCE_EXT = 114;
     const SMALL_ATOM_EXT = 115;
@@ -2265,7 +2275,7 @@ const Erlang = {
 
           if (container.itemsLeft > 0) continue;
 
-          // An empty tuple, map or record
+          // An empty tuple, map, record or fun
 
           term = closeContainer(container, bytes, currentOffset);
           container = outerContainers.pop();
@@ -2299,6 +2309,8 @@ const Erlang = {
       map: kind === "map" ? Type.map() : null,
       // A record's definition, set by the record decoder
       definition: null,
+      // A fun's fields other than its free vars, set by the fun decoder
+      funFields: null,
       // A local form's hash and where it is, set by the local form decoder
       hash: null,
       hashOffset: null,
@@ -2326,9 +2338,12 @@ const Erlang = {
     };
 
     const closeContainer = (container, bytes, endOffset) => {
-      const {definition, items, kind, map} = container;
+      const {definition, funFields, items, kind, map} = container;
 
       switch (kind) {
+        case "fun":
+          return closeNewFun(funFields, items);
+
         case "list":
           // LIST_EXT with length=0 collapses to its tail. OTP accepts this and
           // returns the tail term as-is (e.g. <<131,108,0,0,0,0,97,1>> decodes
@@ -2359,14 +2374,7 @@ const Erlang = {
     // OTP only allows it at the top level (immediately after the version byte),
     // so a nested tag 80 falls to the default case and raises. Keeping this
     // function sync avoids a Promise allocation per term, which matters for
-    // deeply nested / large terms.
-    //
-    // TODO: NEW_FUN_EXT (tag 112, anonymous fun encoding) is not implemented
-    // and currently falls to the default case, raising. OTP accepts it; we
-    // diverge. Filling the gap requires a JS shape for "remote anon fun
-    // reference" plus a decision on how Hologram represents funs encoded by
-    // a foreign BEAM (the decoded fun cannot actually be invoked without
-    // the matching module + Uniq). FUN_EXT (tag 117) is intentionally
+    // deeply nested / large terms. FUN_EXT (tag 117) is intentionally
     // rejected forever - OTP itself stopped decoding it in OTP 23.
     const decodeLeafOrOpenContainer = (dataView, bytes, offset) => {
       if (offset >= bytes.length) raiseInvalid();
@@ -2468,6 +2476,9 @@ const Erlang = {
 
         case V4_PORT_EXT:
           return decodeV4Port(dataView, bytes, offset + 1);
+
+        case NEW_FUN_EXT:
+          return decodeNewFun(dataView, bytes, offset + 1);
 
         case EXPORT_EXT:
           return decodeExport(dataView, bytes, offset + 1);
@@ -3071,6 +3082,118 @@ const Erlang = {
         ),
         newOffset: currentOffset,
       };
+    };
+
+    // OTP reads the old index and the old uniq of a fun only as
+    // SMALL_INTEGER_EXT or INTEGER_EXT (OTP 28 also takes a big integer that
+    // fits, OTP 29 doesn't).
+    const decodeFunInteger = (dataView, bytes, offset) => {
+      const tag = bytes[offset];
+
+      if (tag !== SMALL_INTEGER_EXT && tag !== INTEGER_EXT) raiseInvalid();
+
+      const result = decodeTerm(dataView, bytes, offset);
+
+      return {
+        number: Type.integerToNumber(result.term),
+        newOffset: result.newOffset,
+      };
+    };
+
+    // Format: Size (uint32 BE) | Arity | NewUniq (16 bytes) | NewIndex (int32
+    // BE) | NumFree (uint32 BE) | Module | OldIndex | OldUniq | Pid | free
+    // vars. OTP ignores Size and decodes by structure, and keeps no pid. The
+    // fun is found by its module, new uniq and new index once the page holds
+    // its code, as on the BEAM with its module loaded. Without that code it
+    // still decodes, and a call raises.
+    const decodeNewFun = (dataView, bytes, offset) => {
+      const arity = dataView.getUint8(offset + 4);
+
+      if (offset + 21 > bytes.length) raiseInvalid();
+
+      const newUniq = Bitstring.fromBytes(bytes.slice(offset + 5, offset + 21));
+
+      const index = dataView.getInt32(offset + 21);
+      const numFree = dataView.getUint32(offset + 25);
+
+      if (numFree > 255) raiseInvalid();
+
+      const moduleResult = decodeAtomTerm(dataView, bytes, offset + 29);
+
+      const oldIndexResult = decodeFunInteger(
+        dataView,
+        bytes,
+        moduleResult.newOffset,
+      );
+
+      const oldUniqResult = decodeFunInteger(
+        dataView,
+        bytes,
+        oldIndexResult.newOffset,
+      );
+
+      let currentOffset = oldUniqResult.newOffset;
+
+      switch (bytes[currentOffset]) {
+        case PID_EXT:
+          currentOffset = decodePid(
+            dataView,
+            bytes,
+            currentOffset + 1,
+          ).newOffset;
+          break;
+
+        case NEW_PID_EXT:
+          currentOffset = decodeNewPid(
+            dataView,
+            bytes,
+            currentOffset + 1,
+          ).newOffset;
+          break;
+
+        default:
+          raiseInvalid();
+      }
+
+      // The free vars are the container's items, so they nest like a tuple's
+      const container = openContainer("fun", numFree, currentOffset);
+
+      container.funFields = {
+        arity,
+        index,
+        module: moduleResult.term,
+        newUniq,
+        oldIndex: oldIndexResult.number,
+        oldUniq: oldUniqResult.number,
+      };
+
+      return container;
+    };
+
+    const closeNewFun = (fields, env) => {
+      const fun = Type.compiledFunction(
+        fields.module,
+        null,
+        fields.arity,
+        fields.index,
+        fields.oldUniq,
+        env,
+        Interpreter.PENDING_LAMBDA,
+        fields.newUniq,
+        fields.oldIndex,
+      );
+
+      const entry = Interpreter.resolveCompiledFun(fun);
+
+      // When the page already holds the fun's code, the fun takes that code's old index and old
+      // uniq, as on the BEAM when the module was loaded before the decode. A fun resolved later
+      // keeps the ones it was decoded with, as on the BEAM when the decode came first.
+      if (entry !== null) {
+        fun.oldIndex = null;
+        fun.oldUniq = entry.oldUniq;
+      }
+
+      return fun;
     };
 
     // Format: FieldCount (uint32 BE) | IsExported | Module | Name | field names
@@ -3899,21 +4022,32 @@ const Erlang = {
       ]);
     }
 
-    const identity = Erlang["_fun_identity/1"](fun);
-    const index = Type.integer(identity.index);
+    // A compiled fun made before its code was known gets its name once the code is there.
+    Interpreter.resolveCompiledFun(fun);
 
-    // A fun defined outside of any function definition carries no name.
-    const name = Type.atom(fun.name ?? "");
+    const identity = Erlang["_fun_identity/1"](fun);
+
+    let name;
+
+    if (fun.name !== null) {
+      name = Type.atom(fun.name);
+    } else if (fun.lambda !== null) {
+      // A compiled fun whose code the page doesn't hold, as on the BEAM with its module unloaded.
+      name = Type.list();
+    } else {
+      // A fun defined outside of any function definition carries no name.
+      name = Type.atom("");
+    }
 
     return Type.list([
       Type.tuple([Type.atom("pid"), ERTS.INIT_PID]),
       Type.tuple([Type.atom("module"), identity.module]),
-      Type.tuple([Type.atom("new_index"), index]),
+      Type.tuple([Type.atom("new_index"), Type.integer(identity.index)]),
       Type.tuple([
         Type.atom("new_uniq"),
         Bitstring.fromBytes(identity.newUniq),
       ]),
-      Type.tuple([Type.atom("index"), index]),
+      Type.tuple([Type.atom("index"), Type.integer(identity.oldIndex)]),
       Type.tuple([Type.atom("uniq"), Type.integer(identity.oldUniq)]),
       Type.tuple([Type.atom("name"), name]),
       Type.tuple([Type.atom("arity"), arity]),

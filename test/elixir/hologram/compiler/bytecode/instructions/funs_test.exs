@@ -126,6 +126,32 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
              ]
     end
 
+    test "make_fun3 passes the module's MD5 as the new uniq, interned once" do
+      md5 = Base.decode16!("00112233445566778899AABBCCDDEEFF")
+
+      body = [
+        {:make_fun3, {:m, :g, 3}, 0, 123, {:x, 0}, {:list, [{:atom, :a}]}},
+        {:make_fun3, {:m, :g, 3}, 0, 123, {:x, 0}, {:list, [{:atom, :a}]}},
+        :return
+      ]
+
+      beam_file = beam_file(:m, [function(:f, 1, 2, body), function(:g, 3, 4, [:return])])
+      js = Bytecode.compile(%{beam_file | md5: md5}, @families)
+
+      assert js =~
+               ~s/const c0 = Type.atom("m"), / <>
+                 ~s/c1 = Bitstring.fromHex("00112233445566778899aabbccddeeff", 0), / <>
+                 ~s/c2 = Type.atom("a");\n/
+
+      assert js =~
+               ~s/\nx0 = Type.compiledFunction(c0, "g", 2, 0, 123, [c2], f1, c1);\n/ <>
+                 ~s/x0 = Type.compiledFunction(c0, "g", 2, 0, 123, [c2], f1, c1);\n/
+
+      assert registrations(js) == [
+               ~s/Interpreter.defineCompiledLambda("m", "g", 3, 0, 123, f1, c1);/
+             ]
+    end
+
     test "call_fun takes the fun from the register after the args" do
       assert compile([{:call_fun, 2}, :return]) =~
                ~s/(x0) => {\nlet x1, x2;\nx0 = Interpreter.callFun(x2, [x0, x1]);\nreturn x0;\n/
@@ -299,6 +325,88 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       assert {:call_ext, 3, {:extfunc, :erlang, :make_fun, 3}} in bodies.mf
 
       assert_runs_like_beam(source, [{:mf, [:funs_test_make_fun, :a]}], tmp_dir)
+    end
+
+    # encode/1 returns the bytes of the encoded fun from its arity through its old uniq, and the tag
+    # after them, which is the pid's: Size counts the pid, whose node differs on the client.
+    test "new_uniq of a compiled fun is the module's MD5", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_new_uniq).
+      -export([new_uniq/0, encode/1]).
+      new_uniq() -> {new_uniq, U} = erlang:fun_info(adder(1), new_uniq), U.
+      encode(N) ->
+          B = term_to_binary(adder(N)),
+          Len = 1 + 16 + 4 + 4 + 2 + byte_size(<<"funs_test_new_uniq">>) + 2 + 5,
+          {binary_part(B, 6, Len), binary:at(B, 6 + Len)}.
+      adder(N) -> fun(X) -> X + N end.
+      """
+
+      binary = compile_erlang(source)
+      {:ok, {:funs_test_new_uniq, md5}} = :beam_lib.md5(binary)
+
+      [{:ok, new_uniq}, {:ok, {bytes, pid_tag}}] =
+        run_beam(binary, [{:new_uniq, []}, {:encode, [1]}])
+
+      assert new_uniq == md5
+      assert binary_part(bytes, 1, 16) == md5
+      assert pid_tag == 88
+
+      assert_runs_like_beam(source, [{:new_uniq, []}, {:encode, [1]}], tmp_dir)
+    end
+
+    # call/2 gets a fun the BEAM made, so the client finds the lambda of a fun it didn't make.
+    # The bytes with another old index or old uniq still run the code, which the BEAM finds by the
+    # new uniq, and as the module is loaded before the decode, the fun takes the code's old index
+    # and old uniq.
+    test "a fun decoded by binary_to_term/1 runs its module's lambda", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_decoded).
+      -export([roundtrip/2, call/2, index/1, uniq/1, same/1, adder/1]).
+      roundtrip(N, X) -> F = erlang:binary_to_term(erlang:term_to_binary(adder(N))), F(X).
+      call(Bin, X) -> (erlang:binary_to_term(Bin))(X).
+      index(Bin) -> erlang:fun_info(erlang:binary_to_term(Bin), index).
+      uniq(Bin) -> erlang:fun_info(erlang:binary_to_term(Bin), uniq).
+      same(Bin) -> erlang:binary_to_term(Bin) =:= adder(10).
+      adder(N) -> fun(X) -> X + N end.
+      """
+
+      binary = compile_erlang(source)
+      module = load_beam(binary)
+      fun = module.adder(10)
+      fun_binary = :erlang.term_to_binary(fun)
+
+      # The bytes up to the old index: version, tag, size, arity, new uniq, index, free var count
+      # and the module atom.
+      prefix_size = 2 + 4 + 1 + 16 + 4 + 4 + 2 + byte_size("funs_test_decoded")
+
+      <<prefix::binary-size(^prefix_size), 97, 0, 98, old_uniq::32, rest::binary>> = fun_binary
+      other_old_index_binary = <<prefix::binary, 97, 9, 98, old_uniq::32, rest::binary>>
+      other_old_uniq_binary = <<prefix::binary, 97, 0, 98, old_uniq + 1::32, rest::binary>>
+
+      calls = [
+        {:roundtrip, [10, 1]},
+        {:call, [fun_binary, 1]},
+        {:call, [other_old_index_binary, 1]},
+        {:index, [other_old_index_binary]},
+        {:call, [other_old_uniq_binary, 1]},
+        {:uniq, [other_old_uniq_binary]},
+        {:same, [other_old_uniq_binary]},
+        {:same, [other_old_index_binary]}
+      ]
+
+      # Both sides raising badfun would pass assert_runs_like_beam/3.
+      assert run_js(binary, calls, tmp_dir) == [
+               {:ok, 11},
+               {:ok, 11},
+               {:ok, 11},
+               {:ok, {:index, 0}},
+               {:ok, 11},
+               {:ok, {:uniq, old_uniq}},
+               {:ok, true},
+               {:ok, true}
+             ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
     end
 
     test "equality of compiled funs and a compiled fun as a map key", %{tmp_dir: tmp_dir} do

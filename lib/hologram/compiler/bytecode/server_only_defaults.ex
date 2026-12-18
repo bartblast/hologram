@@ -30,7 +30,9 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
        names the entity type
 
   A value equals a default when it's a literal of the same term, compared with `===`, so `-0.0`
-  isn't `0.0`. The fun hashes of a rewritten module differ from the server's.
+  isn't `0.0`. The MD5 and fun hashes of a rewritten module differ from the server's:
+  `Hologram.Compiler.CompiledErlang.beam_file/1` puts the server's back. A fun the server makes in
+  code the rewrite drops, like a branch taken only for a default, has no code on the client.
 
   The grant type (`Hologram.Auth.RoleGrant`) is left out: it declares no server-only attribute, and
   listing its attributes reads the compiled data model.

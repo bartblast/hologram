@@ -11,6 +11,7 @@ import {
   nativeRecordFixture,
 } from "./support/helpers.mjs";
 
+import Bitstring from "../../assets/js/bitstring.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
 import AtomOrder from "../../assets/js/persistent_map/atom_order.mjs";
@@ -94,6 +95,8 @@ describe("Type", () => {
         env: null,
         index: null,
         lambda: null,
+        newUniq: null,
+        oldIndex: null,
         oldUniq: null,
       };
 
@@ -132,6 +135,8 @@ describe("Type", () => {
         env: null,
         index: null,
         lambda: null,
+        newUniq: null,
+        oldIndex: null,
         oldUniq: null,
       };
 
@@ -450,40 +455,77 @@ describe("Type", () => {
     });
   });
 
-  it("compiledFunction()", () => {
-    ERTS.funSequence.reset();
-
+  describe("compiledFunction()", () => {
     const module = Type.atom("my_module");
     const env = [Type.integer(1), Type.atom("a")];
     const lambda = (x, y, z) => Type.tuple([x, y, z]);
 
-    const result = Type.compiledFunction(
-      module,
-      "-my_fun/1-fun-0-",
-      1,
-      2,
-      12345,
-      env,
-      lambda,
-    );
+    it("without new uniq", () => {
+      ERTS.funSequence.reset();
 
-    const expected = {
-      type: "anonymous_function",
-      arity: 1,
-      asyncClauses: null,
-      capturedFunction: null,
-      capturedModule: null,
-      clauses: null,
-      context: {module: module, stacktrace: null, vars: {}},
-      name: "-my_fun/1-fun-0-",
-      uniq: 1,
-      env: env,
-      index: 2,
-      lambda: lambda,
-      oldUniq: 12345,
-    };
+      const result = Type.compiledFunction(
+        module,
+        "-my_fun/1-fun-0-",
+        1,
+        2,
+        12345,
+        env,
+        lambda,
+      );
 
-    assert.deepStrictEqual(result, expected);
+      const expected = {
+        type: "anonymous_function",
+        arity: 1,
+        asyncClauses: null,
+        capturedFunction: null,
+        capturedModule: null,
+        clauses: null,
+        context: {module: module, stacktrace: null, vars: {}},
+        name: "-my_fun/1-fun-0-",
+        uniq: 1,
+        env: env,
+        index: 2,
+        lambda: lambda,
+        newUniq: null,
+        oldIndex: null,
+        oldUniq: 12345,
+      };
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("with new uniq", () => {
+      const newUniq = Type.bitstring("0123456789abcdef");
+
+      const result = Type.compiledFunction(
+        module,
+        "-my_fun/1-fun-0-",
+        1,
+        2,
+        12345,
+        env,
+        lambda,
+        newUniq,
+      );
+
+      assert.strictEqual(result.newUniq, newUniq);
+    });
+
+    it("with old index", () => {
+      const result = Type.compiledFunction(
+        module,
+        "-my_fun/1-fun-0-",
+        1,
+        2,
+        12345,
+        env,
+        lambda,
+        null,
+        9,
+      );
+
+      assert.strictEqual(result.oldIndex, 9);
+    });
   });
 
   describe("componentMetadataStruct()", () => {
@@ -1064,7 +1106,7 @@ describe("Type", () => {
 
     describe("deeply nested terms", () => {
       const affixes = {
-        compiledFun: ['compiled_function(["my_module",0,123,1],', ")"],
+        compiledFun: ['compiled_function(["my_module",0,123,1,null],', ")"],
         improperList: ["improper_list(", ",integer(1))"],
         list: ["list(", ")"],
         mapKey: ["map(", ":integer(1))"],
@@ -1206,6 +1248,7 @@ describe("Type", () => {
         oldUniq = 12345,
         arity = 1,
         env = [Type.integer(1)],
+        newUniq = null,
       } = {}) =>
         Type.compiledFunction(
           Type.atom(module),
@@ -1215,6 +1258,7 @@ describe("Type", () => {
           oldUniq,
           env,
           () => null,
+          newUniq,
         );
 
       const buildCapture = (module, fun) =>
@@ -1222,10 +1266,30 @@ describe("Type", () => {
           module: Type.alias("MyModule"),
         });
 
-      it("encodes a compiled fun by its module, index, oldUniq, arity and env", () => {
+      it("encodes a compiled fun by its module, index, oldUniq, arity, newUniq and env", () => {
         assert.equal(
           Type.encodeMapKey(buildCompiledFun()),
-          'compiled_function(["my_module",0,12345,1],integer(1))',
+          'compiled_function(["my_module",0,12345,1,null],integer(1))',
+        );
+      });
+
+      it("encodes a compiled fun's newUniq by its bitstring key", () => {
+        const newUniq = Type.bitstring("map_key_test_nu1");
+
+        assert.equal(
+          Type.encodeMapKey(buildCompiledFun({newUniq})),
+          `compiled_function(["my_module",0,12345,1,"${Bitstring.encodeMapKey(newUniq)}"],integer(1))`,
+        );
+      });
+
+      it("encodes compiled funs with a different newUniq differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(
+            buildCompiledFun({newUniq: Type.bitstring("map_key_test_nu1")}),
+          ),
+          Type.encodeMapKey(
+            buildCompiledFun({newUniq: Type.bitstring("map_key_test_nu2")}),
+          ),
         );
       });
 
@@ -1394,6 +1458,8 @@ describe("Type", () => {
       env: null,
       index: null,
       lambda: null,
+      newUniq: null,
+      oldIndex: null,
       oldUniq: null,
     };
 

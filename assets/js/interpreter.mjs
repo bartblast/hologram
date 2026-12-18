@@ -98,8 +98,8 @@ export default class Interpreter {
   // ScriptRegistry.defineLoaded()). A waiting copy remembers the script it came from.
   static definingScriptDigest = null;
 
-  // The lambdas of compiled funs, as a Map of module atom text to a Map of "index/oldUniq" to entry
-  // (see defineCompiledLambda()).
+  // The lambdas of compiled funs, as a Map of module atom text to a Map of module version to a Map
+  // of index to entry (see defineCompiledLambda() and #lambdaVersion()).
   static #compiledLambdas = new Map();
 
   // Clause heads keyed by "Module.function/arity": those of manually ported functions, registered
@@ -589,27 +589,24 @@ export default class Interpreter {
 
   // Whether the call of fun with the args (a JS array of terms) gets as far as running the fun. When
   // it doesn't, raiseFunCallError() raises its error. A pending lambda whose code is there by now is
-  // set on the fun. When the page holds only other versions of the fun's module, the call fails
-  // here, as on the BEAM. When it holds no code for the fun at all, the call is let through and
-  // raises undef.
+  // set on the fun (see resolveCompiledFun()). When the page holds only other versions of the fun's
+  // module, or the fun's own lambda takes another number of args, the call fails here, as on the
+  // BEAM. When it holds no code for the fun at all, the call is let through and raises undef. That
+  // includes a fun of a registered version whose own lambda isn't there, which raises badfun on
+  // the BEAM: a bundle can hold some lambdas of a module version and not others, so the fun's code
+  // may just not be in this bundle.
   static canCallFun(fun, argsArray) {
     if (!Type.isAnonymousFunction(fun) || argsArray.length !== fun.arity) {
       return false;
     }
 
+    Interpreter.resolveCompiledFun(fun);
+
     if (fun.lambda !== Interpreter.PENDING_LAMBDA) {
       return true;
     }
 
-    const module = Type.atomToString(fun.context.module);
-    const entry = Interpreter.compiledLambda(module, fun.index, fun.oldUniq);
-
-    if (entry !== null) {
-      fun.lambda = entry.lambda;
-      return true;
-    }
-
-    return !Interpreter.#hasOnlyOtherVersions(module, fun.oldUniq);
+    return !Interpreter.#hasNoLambdaOfFun(fun);
   }
 
   // callNamedFunction() has no unit tests in interpreter_test.mjs, only:
@@ -714,11 +711,15 @@ export default class Interpreter {
   }
 
   // Returns the entry defineCompiledLambda() registered for the given module (atom text), index and
-  // oldUniq: {name, totalArity, lambda}, or null when there is none.
-  static compiledLambda(module, index, oldUniq) {
+  // version: {name, totalArity, lambda, newUniq, oldUniq}, or null when there is none. The version
+  // is the newUniq (the module's MD5 as a binary term), or the oldUniq when newUniq is null, which is
+  // how the BEAM finds a fun's code.
+  static compiledLambda(module, index, oldUniq, newUniq = null) {
     return (
-      Interpreter.#compiledLambdas.get(module)?.get(`${index}/${oldUniq}`) ??
-      null
+      Interpreter.#compiledLambdas
+        .get(module)
+        ?.get(Interpreter.#lambdaVersion(oldUniq, newUniq))
+        ?.get(index) ?? null
     );
   }
 
@@ -942,8 +943,9 @@ export default class Interpreter {
   // Registers the function a compiled module's funs are made of, so a fun restored from its saved
   // form finds its code. The module and name are atom texts (JS strings), and totalArity counts the
   // env values in. index and oldUniq identify a lambda in one version of a module, since erlc
-  // derives oldUniq from the module's code. Defining a lambda again replaces it, as every bundle
-  // holding the module registers its own copy.
+  // derives oldUniq from the module's code. newUniq is the module's MD5 as a binary term, or null
+  // when it isn't known: the lambda is then found by its oldUniq (see compiledLambda()). Defining a
+  // lambda again replaces it, as every bundle holding the module registers its own copy.
   static defineCompiledLambda(
     module,
     name,
@@ -951,17 +953,26 @@ export default class Interpreter {
     index,
     oldUniq,
     lambda,
+    newUniq = null,
   ) {
-    let moduleLambdas = Interpreter.#compiledLambdas.get(module);
+    let moduleVersions = Interpreter.#compiledLambdas.get(module);
 
-    if (moduleLambdas === undefined) {
-      moduleLambdas = new Map();
-      Interpreter.#compiledLambdas.set(module, moduleLambdas);
+    if (moduleVersions === undefined) {
+      moduleVersions = new Map();
+      Interpreter.#compiledLambdas.set(module, moduleVersions);
     }
 
-    moduleLambdas.set(
-      `${index}/${oldUniq}`,
-      Object.freeze({name, totalArity, lambda}),
+    const version = Interpreter.#lambdaVersion(oldUniq, newUniq);
+    let versionLambdas = moduleVersions.get(version);
+
+    if (versionLambdas === undefined) {
+      versionLambdas = new Map();
+      moduleVersions.set(version, versionLambdas);
+    }
+
+    versionLambdas.set(
+      index,
+      Object.freeze({name, totalArity, lambda, newUniq, oldUniq}),
     );
   }
 
@@ -2050,6 +2061,32 @@ export default class Interpreter {
     return Bitstring.toText(Elixir_Exception["message/1"](struct));
   }
 
+  // Sets the lambda and the name of a compiled fun made before its code was known, like a restored
+  // or decoded one, once the page holds its code: the lambda registered for its module, index and
+  // version (see compiledLambda()) that takes the fun's args and env values. Returns the entry
+  // found, or null when the fun is left as it is, like any fun that isn't pending.
+  static resolveCompiledFun(fun) {
+    if (fun.lambda !== Interpreter.PENDING_LAMBDA) {
+      return null;
+    }
+
+    const entry = Interpreter.compiledLambda(
+      Type.atomToString(fun.context.module),
+      fun.index,
+      fun.oldUniq,
+      fun.newUniq,
+    );
+
+    if (entry !== null && entry.totalArity === fun.arity + fun.env.length) {
+      fun.lambda = entry.lambda;
+      fun.name = entry.name;
+
+      return entry;
+    }
+
+    return null;
+  }
+
   // Records where execution has reached in the function currently running, so
   // its frame reports the line of the call being made rather than the line the
   // function started at - which is how the BEAM records it. The compiler emits
@@ -2689,8 +2726,9 @@ export default class Interpreter {
   }
 
   // A compiled fun is identified the way the BEAM identifies a local fun: by its module, index,
-  // oldUniq and arity, and its env, compared item by item with == or =:=. Any other fun that isn't
-  // a capture equals only itself.
+  // oldUniq and arity, and its env, compared item by item with == or =:=. =:= also compares the
+  // newUniqs, since == ignores the module's MD5 on the BEAM and =:= doesn't.
+  // Any other fun that isn't a capture equals only itself.
   static #areFunctionsEqual(function1, function2, depth, isStrict) {
     if (function1 === function2) return true;
 
@@ -2725,9 +2763,23 @@ export default class Interpreter {
       return false;
     }
 
+    if (isStrict && !$.#areNewUniqsEqual(function1, function2)) {
+      return false;
+    }
+
     return isStrict
       ? $.#areCollectionsItemsStrictlyEqual(function1.env, function2.env, depth)
       : $.#areCollectionsItemsEqual(function1.env, function2.env, depth);
+  }
+
+  // A fun without a newUniq (built by hand) only equals another one without it, as their map keys
+  // differ too.
+  static #areNewUniqsEqual(function1, function2) {
+    if (function1.newUniq === null || function2.newUniq === null) {
+      return function1.newUniq === function2.newUniq;
+    }
+
+    return $.#areBitstringsEqual(function1.newUniq, function2.newUniq);
   }
 
   static #areIdentifiersEqual(identifier1, identifier2) {
@@ -3625,6 +3677,11 @@ export default class Interpreter {
   static #compiledFunctionPlace(fun) {
     const moduleName = Interpreter.#inspectAtom(fun.context.module);
 
+    // A fun whose code the page doesn't hold has no name, as on the BEAM with its module unloaded.
+    if (fun.name === null) {
+      return moduleName;
+    }
+
     if (fun.name.startsWith("-")) {
       const segments = fun.name.slice(1).split("/");
       const trailingParts = segments.at(-1).split("-");
@@ -3884,17 +3941,27 @@ export default class Interpreter {
       .map((typeOrder) => groups.get(typeOrder));
   }
 
-  // Whether lambdas of the module (atom text) are registered, but none of its version with the given
-  // oldUniq.
-  static #hasOnlyOtherVersions(module, oldUniq) {
-    const moduleLambdas = Interpreter.#compiledLambdas.get(module);
-
-    return (
-      moduleLambdas !== undefined &&
-      !Array.from(moduleLambdas.keys()).some((key) =>
-        key.endsWith(`/${oldUniq}`),
-      )
+  // Whether a pending compiled fun has no lambda to run while lambdas of its module are registered:
+  // none of the fun's module version, or the fun's own one taking another number of args.
+  static #hasNoLambdaOfFun(fun) {
+    const moduleVersions = Interpreter.#compiledLambdas.get(
+      Type.atomToString(fun.context.module),
     );
+
+    if (moduleVersions === undefined) {
+      return false;
+    }
+
+    const versionLambdas = moduleVersions.get(
+      Interpreter.#lambdaVersion(fun.oldUniq, fun.newUniq),
+    );
+
+    if (versionLambdas === undefined) {
+      return true;
+    }
+
+    // The fun's lambda would have been resolved if it took the fun's args and env values.
+    return versionLambdas.has(fun.index);
   }
 
   static #inspectAnonymousFunction(term, _opts) {
@@ -3903,6 +3970,8 @@ export default class Interpreter {
     }
 
     if (term.lambda !== null) {
+      Interpreter.resolveCompiledFun(term);
+
       const place = Interpreter.#compiledFunctionPlace(term);
       return `#Function<${term.index}.${term.oldUniq}/${term.arity} in ${place}>`;
     }
@@ -4266,6 +4335,13 @@ export default class Interpreter {
   //   Console.printData(result);
   //   Console.endGroup(mfa);
   // }
+
+  // The key a module version's lambdas are registered under: the newUniq's, or the oldUniq's when
+  // newUniq is null (lambdas of funs built by hand). The two kinds can't clash, as a bitstring's
+  // map key never starts with "o".
+  static #lambdaVersion(oldUniq, newUniq) {
+    return newUniq === null ? `o${oldUniq}` : Bitstring.encodeMapKey(newUniq);
+  }
 
   static #matchBitstringPattern(right, left, context, raiseMatchError) {
     if (!Type.isBitstring(right)) {

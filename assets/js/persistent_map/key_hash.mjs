@@ -120,8 +120,8 @@ export default class KeyHash {
 
   // A capture is the same key as another capture of the same function, and a
   // compiled fun as another compiled fun with the same module, index, oldUniq,
-  // arity and env. Any other fun is the same key only as itself. A tag word
-  // tells the three kinds apart: 0 plain, 1 capture, 2 compiled.
+  // arity, newUniq and env. Any other fun is the same key only as itself. A tag
+  // word tells the three kinds apart: 0 plain, 1 capture, 2 compiled.
   static #feedFun(state, fun, depth, results) {
     if (fun.capturedModule !== null) {
       state = KeyHash.#mix(state, 1);
@@ -150,6 +150,14 @@ export default class KeyHash {
     state = KeyHash.#mix(state, fun.index | 0);
     state = KeyHash.#mix(state, fun.oldUniq | 0);
     state = KeyHash.#mix(state, fun.arity);
+
+    if (fun.newUniq === null) {
+      state = KeyHash.#mix(state, 0);
+    } else {
+      state = KeyHash.#mix(state, 1);
+      state = KeyHash.#feedBitstring(state, fun.newUniq);
+    }
+
     state = KeyHash.#mix(state, fun.env.length);
 
     for (let i = 0; i < fun.env.length; ++i) {

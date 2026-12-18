@@ -321,27 +321,37 @@ function defineDeepComparisonTests(compare) {
 }
 
 // A compiled fun of arity 1 restored before its code was there.
-function pendingFunFixture(module) {
+function pendingFunFixture(
+  module,
+  {name = "-my_fun/0-fun-0-", newUniq = null} = {},
+) {
   return Type.compiledFunction(
     Type.atom(module),
-    "-my_fun/0-fun-0-",
+    name,
     1,
     0,
     12345,
     [Type.atom("a"), Type.atom("b")],
     Interpreter.PENDING_LAMBDA,
+    newUniq,
   );
 }
 
 // Registers a lambda that returns its arg and env values in a tuple.
-function defineLambdaFixture(module, index, oldUniq) {
+function defineLambdaFixture(
+  module,
+  index,
+  oldUniq,
+  {newUniq = null, totalArity = 3} = {},
+) {
   Interpreter.defineCompiledLambda(
     module,
     `-my_fun/0-fun-${index}-`,
-    3,
+    totalArity,
     index,
     oldUniq,
     (...args) => Type.tuple(args),
+    newUniq,
   );
 }
 
@@ -3195,6 +3205,61 @@ describe("Interpreter", () => {
 
       assert.isTrue(Interpreter.canCallFun(fun, args));
     });
+
+    it("sets a pending lambda registered by now, found by the new uniq", () => {
+      const newUniq = Type.bitstring("can_call_fun_nu1");
+
+      const fun = pendingFunFixture("can_call_fun_test_new_uniq", {
+        name: null,
+        newUniq,
+      });
+
+      defineLambdaFixture("can_call_fun_test_new_uniq", 0, 12345, {newUniq});
+
+      assert.isTrue(Interpreter.canCallFun(fun, args));
+      assert.notStrictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
+      assert.equal(fun.name, "-my_fun/0-fun-0-");
+    });
+
+    it("rejects a fun of another version of a module, told by the new uniq", () => {
+      const fun = pendingFunFixture("can_call_fun_test_new_uniq_versions", {
+        newUniq: Type.bitstring("can_call_fun_nu2"),
+      });
+
+      // The same old uniq, but another new uniq.
+      defineLambdaFixture("can_call_fun_test_new_uniq_versions", 0, 12345, {
+        newUniq: Type.bitstring("can_call_fun_nu3"),
+      });
+
+      assert.isFalse(Interpreter.canCallFun(fun, args));
+      assert.strictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
+    });
+
+    it("rejects a fun whose lambda takes another number of args", () => {
+      const fun = pendingFunFixture("can_call_fun_test_total_arity");
+
+      defineLambdaFixture("can_call_fun_test_total_arity", 0, 12345, {
+        totalArity: 2,
+      });
+
+      assert.isFalse(Interpreter.canCallFun(fun, args));
+      assert.strictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
+    });
+
+    // A bundle can hold some lambdas of a module version and not others, so the call raises undef
+    // where the BEAM raises badfun.
+    it("accepts a fun of a registered version that has no lambda of its index", () => {
+      const fun = pendingFunFixture("can_call_fun_test_missing_index");
+      defineLambdaFixture("can_call_fun_test_missing_index", 1, 12345);
+
+      assert.isTrue(Interpreter.canCallFun(fun, args));
+      assert.strictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
+
+      assert.throw(
+        () => Interpreter.callAnonymousFunction(fun, args),
+        HologramBoxedError,
+      );
+    });
   });
 
   describe("catchError()", () => {
@@ -4977,6 +5042,8 @@ describe("Interpreter", () => {
         name: "-f/1-fun-0-",
         totalArity: 2,
         lambda: lambda,
+        newUniq: null,
+        oldUniq: 123,
       });
     });
 
@@ -4992,6 +5059,50 @@ describe("Interpreter", () => {
 
     it("unknown old uniq", () => {
       assert.isNull(Interpreter.compiledLambda("compiled_lambda_test", 3, 124));
+    });
+
+    describe("lambda with a new uniq", () => {
+      const newUniq = Type.bitstring("compiled_lambda1");
+
+      beforeEach(() => {
+        Interpreter.defineCompiledLambda(
+          "compiled_lambda_test_new_uniq",
+          "-f/1-fun-0-",
+          2,
+          3,
+          123,
+          lambda,
+          newUniq,
+        );
+      });
+
+      it("found by its new uniq, whatever the old uniq", () => {
+        const entry = Interpreter.compiledLambda(
+          "compiled_lambda_test_new_uniq",
+          3,
+          999,
+          Type.bitstring("compiled_lambda1"),
+        );
+
+        assert.strictEqual(entry.lambda, lambda);
+      });
+
+      it("not found by its old uniq alone", () => {
+        assert.isNull(
+          Interpreter.compiledLambda("compiled_lambda_test_new_uniq", 3, 123),
+        );
+      });
+
+      it("not found by another new uniq", () => {
+        assert.isNull(
+          Interpreter.compiledLambda(
+            "compiled_lambda_test_new_uniq",
+            3,
+            123,
+            Type.bitstring("compiled_lambda2"),
+          ),
+        );
+      });
     });
   });
 
@@ -7648,6 +7759,29 @@ describe("Interpreter", () => {
       assert.strictEqual(registered(2, 1), lambda2);
       assert.strictEqual(registered(1, 2), lambda3);
     });
+
+    it("stores the new uniq", () => {
+      const newUniq = Type.bitstring("0123456789abcdef");
+
+      Interpreter.defineCompiledLambda(
+        "define_compiled_lambda_test",
+        "-f/1-fun-0-",
+        1,
+        5,
+        1,
+        () => Type.atom("a"),
+        newUniq,
+      );
+
+      const entry = Interpreter.compiledLambda(
+        "define_compiled_lambda_test",
+        5,
+        1,
+        newUniq,
+      );
+
+      assert.strictEqual(entry.newUniq, newUniq);
+    });
   });
 
   describe("defineElixirFunction()", () => {
@@ -9635,6 +9769,49 @@ describe("Interpreter", () => {
             '#Function<3.111932525/1 in :u."-named/1-Fact/1-0-">',
           );
         });
+
+        it("whose code the page doesn't hold", () => {
+          const fun = Type.compiledFunction(
+            Type.atom("inspect_test_no_code"),
+            null,
+            1,
+            0,
+            123,
+            [],
+            Interpreter.PENDING_LAMBDA,
+          );
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            "#Function<0.123/1 in :inspect_test_no_code>",
+          );
+        });
+
+        it("made before its code was known, once the code is there", () => {
+          const fun = Type.compiledFunction(
+            Type.atom("inspect_test_late_code"),
+            null,
+            1,
+            0,
+            123,
+            [],
+            Interpreter.PENDING_LAMBDA,
+          );
+
+          Interpreter.defineCompiledLambda(
+            "inspect_test_late_code",
+            "-a/1-fun-0-",
+            1,
+            0,
+            123,
+            (x) => x,
+          );
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            "#Function<0.123/1 in :inspect_test_late_code.a/1>",
+          );
+        });
       });
 
       // Case not possible on the client - function captures are always encoded as remote function captures.
@@ -10679,6 +10856,16 @@ describe("Interpreter", () => {
           ),
         );
       });
+
+      it("equal when only the new uniqs differ", () => {
+        const fun1 = compiledFunFixture();
+        fun1.newUniq = Type.bitstring("is_equal_test_n1");
+
+        const fun2 = compiledFunFixture();
+        fun2.newUniq = Type.bitstring("is_equal_test_n2");
+
+        assert.isTrue(Interpreter.isEqual(fun1, fun2));
+      });
     });
 
     describe("deeply nested terms", () => {
@@ -11173,6 +11360,7 @@ describe("Interpreter", () => {
           index = 0,
           oldUniq = 12345,
           env = [Type.atom("a")],
+          newUniq = null,
         } = {}) =>
           Type.compiledFunction(
             Type.atom(module),
@@ -11182,10 +11370,20 @@ describe("Interpreter", () => {
             oldUniq,
             env,
             (...args) => Type.tuple(args),
+            newUniq,
           );
 
         it("equal when made from the same definition with the same env", () => {
           assert.isTrue(isStrictlyEqual(buildFun(), buildFun()));
+        });
+
+        it("equal when the new uniqs are equal", () => {
+          assert.isTrue(
+            isStrictlyEqual(
+              buildFun({newUniq: Type.bitstring("strict_equal_nu1")}),
+              buildFun({newUniq: Type.bitstring("strict_equal_nu1")}),
+            ),
+          );
         });
 
         it("equal to itself", () => {
@@ -11226,6 +11424,24 @@ describe("Interpreter", () => {
           it("same index with a different oldUniq", () => {
             assert.isFalse(
               isStrictlyEqual(buildFun(), buildFun({oldUniq: 54321})),
+            );
+          });
+
+          it("only one has a new uniq", () => {
+            assert.isFalse(
+              isStrictlyEqual(
+                buildFun({newUniq: Type.bitstring("strict_equal_nu1")}),
+                buildFun(),
+              ),
+            );
+          });
+
+          it("different new uniq", () => {
+            assert.isFalse(
+              isStrictlyEqual(
+                buildFun({newUniq: Type.bitstring("strict_equal_nu1")}),
+                buildFun({newUniq: Type.bitstring("strict_equal_nu2")}),
+              ),
             );
           });
 
@@ -19489,6 +19705,128 @@ describe("Interpreter", () => {
 
       // cleanup
       delete globalThis.Elixir_MyDerivedError;
+    });
+  });
+
+  describe("resolveCompiledFun()", () => {
+    const newUniq = Type.bitstring("resolve_test_nu1");
+
+    it("sets the lambda and the name of a fun whose lambda is registered", () => {
+      const fun = pendingFunFixture("resolve_compiled_fun_test_registered", {
+        name: null,
+        newUniq,
+      });
+
+      defineLambdaFixture("resolve_compiled_fun_test_registered", 0, 12345, {
+        newUniq,
+      });
+
+      Interpreter.resolveCompiledFun(fun);
+
+      const entry = Interpreter.compiledLambda(
+        "resolve_compiled_fun_test_registered",
+        0,
+        12345,
+        newUniq,
+      );
+
+      assert.strictEqual(fun.lambda, entry.lambda);
+      assert.equal(fun.name, "-my_fun/0-fun-0-");
+    });
+
+    it("returns the entry it found", () => {
+      const fun = pendingFunFixture("resolve_compiled_fun_test_returns_entry", {
+        name: null,
+        newUniq,
+      });
+
+      defineLambdaFixture("resolve_compiled_fun_test_returns_entry", 0, 12345, {
+        newUniq,
+      });
+
+      const result = Interpreter.resolveCompiledFun(fun);
+
+      assert.strictEqual(
+        result,
+        Interpreter.compiledLambda(
+          "resolve_compiled_fun_test_returns_entry",
+          0,
+          12345,
+          newUniq,
+        ),
+      );
+    });
+
+    it("keeps the old index and old uniq a fun had", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("resolve_compiled_fun_test_old_index"),
+        null,
+        1,
+        0,
+        12345,
+        [Type.atom("a"), Type.atom("b")],
+        Interpreter.PENDING_LAMBDA,
+        newUniq,
+        9,
+      );
+
+      defineLambdaFixture("resolve_compiled_fun_test_old_index", 0, 12345, {
+        newUniq,
+      });
+
+      Interpreter.resolveCompiledFun(fun);
+
+      assert.equal(fun.oldIndex, 9);
+      assert.equal(fun.oldUniq, 12345);
+    });
+
+    it("leaves a fun whose lambda isn't registered pending", () => {
+      const fun = pendingFunFixture("resolve_compiled_fun_test_unregistered", {
+        name: null,
+      });
+
+      const result = Interpreter.resolveCompiledFun(fun);
+
+      assert.isNull(result);
+      assert.strictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
+      assert.isNull(fun.name);
+    });
+
+    it("leaves a fun pending when its lambda takes another number of args", () => {
+      const fun = pendingFunFixture("resolve_compiled_fun_test_total_arity", {
+        name: null,
+      });
+
+      defineLambdaFixture("resolve_compiled_fun_test_total_arity", 0, 12345, {
+        totalArity: 4,
+      });
+
+      Interpreter.resolveCompiledFun(fun);
+
+      assert.strictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
+      assert.isNull(fun.name);
+    });
+
+    it("leaves a fun that isn't pending as it is", () => {
+      const lambda = (...args) => Type.tuple(args);
+
+      const fun = Type.compiledFunction(
+        Type.atom("resolve_compiled_fun_test_not_pending"),
+        "-my_fun/0-fun-0-",
+        1,
+        0,
+        12345,
+        [Type.atom("a"), Type.atom("b")],
+        lambda,
+      );
+
+      defineLambdaFixture("resolve_compiled_fun_test_not_pending", 0, 12345);
+
+      const result = Interpreter.resolveCompiledFun(fun);
+
+      assert.isNull(result);
+      assert.strictEqual(fun.lambda, lambda);
+      assert.equal(fun.name, "-my_fun/0-fun-0-");
     });
   });
 
