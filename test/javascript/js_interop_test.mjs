@@ -414,6 +414,23 @@ describe("JsInterop", () => {
           );
         });
 
+        // The items of an array are read once in the walk that starts over, so the containers it
+        // cuts are the ones it boxes.
+        it("index getter that makes new arrays each time it's read", () => {
+          const build = (depth) => (depth === 0 ? 1 : [build(depth - 1)]);
+          const value = [];
+
+          Object.defineProperty(value, 0, {
+            get: () => build(150),
+            enumerable: true,
+          });
+
+          assert.deepStrictEqual(
+            fun(value),
+            expectedTerm("array", 151, keyFun),
+          );
+        });
+
         // Every object a value like this gives is new, so no cycle is ever found.
         it("getter that makes new objects without end", function () {
           // It goes through a million objects before it raises

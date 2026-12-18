@@ -58,11 +58,14 @@ export default class JsInterop {
     if (Array.isArray(value)) {
       if (depth === MAX_DEPTH) return $.#cut(value, results, walk);
 
+      // The walk that starts over goes into the items #childrenOf() read
+      const source = results === null ? value : $._items(value, walk);
+
       // A for loop, not map() with a closure, as this runs for every array
       const items = [];
 
-      for (let i = 0; i < value.length; ++i) {
-        items.push($._boxStep(value[i], depth + 1, results, walk));
+      for (let i = 0; i < source.length; ++i) {
+        items.push($._boxStep(source[i], depth + 1, results, walk));
       }
 
       return Type.list(items);
@@ -140,6 +143,8 @@ export default class JsInterop {
       atomKeys: atomKeys,
       // The entries read from the plain objects, by the object, once the walk starts over.
       entries: null,
+      // The items read from the arrays, by the array, once the walk starts over.
+      items: null,
       // The plain objects the first, thrown away run of the step read, with their entries.
       readEntries: [],
       // The containers #cut() gave the result of.
@@ -166,7 +171,7 @@ export default class JsInterop {
   // Returns the values _boxStep() goes into from the given value, or null for one that holds none.
   static #childrenOf(value, walk) {
     if (Array.isArray(value)) {
-      return value;
+      return $._items(value, walk);
     }
 
     if ($._isPlainObject(value)) {
@@ -219,6 +224,27 @@ export default class JsInterop {
     }
 
     return entries;
+  }
+
+  // Gives an array's items in the walk that starts over, read by index once, so the walk finds the
+  // same values when it looks for the containers to cut and when it boxes them, even ones an index
+  // getter makes anew each time it's read.
+  static _items(array, walk) {
+    walk.items ??= new Map();
+
+    let items = walk.items.get(array);
+
+    if (items === undefined) {
+      items = [];
+
+      for (let i = 0; i < array.length; ++i) {
+        items.push(array[i]);
+      }
+
+      walk.items.set(array, items);
+    }
+
+    return items;
   }
 
   static _isPlainObject(value) {
