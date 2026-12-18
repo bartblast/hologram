@@ -74,9 +74,17 @@ const TEXT_ESCAPE_REGEX =
   /#\{|[\x07-\x0D\x1B"\\\x7F\u00A0\u034F\u061C\u2000-\u200F\u2028-\u202E\u205F-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFC]/g;
 
 export default class Interpreter {
+  // The lambda of a compiled fun restored before its code was there. Calling the fun looks the code
+  // up (see canCallFun()).
+  static PENDING_LAMBDA = Symbol("pending lambda");
+
   // The digest of the script whose functions are being defined, null outside one (see
   // ScriptRegistry.defineLoaded()). A waiting copy remembers the script it came from.
   static definingScriptDigest = null;
+
+  // The lambdas of compiled funs, as a Map of module atom text to a Map of "index/oldUniq" to entry
+  // (see defineCompiledLambda()).
+  static #compiledLambdas = new Map();
 
   // Clause heads keyed by "Module.function/arity": those of manually ported functions, registered
   // when they are defined, and those of transpiled functions, registered when one raises
@@ -369,13 +377,13 @@ export default class Interpreter {
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
   // each time Hologram.Compiler.Encoder's implementation changes.
   static callAnonymousFunction(fun, argsArray) {
-    if (!Interpreter.#canCallFun(fun, argsArray)) {
+    if (!Interpreter.canCallFun(fun, argsArray)) {
       Interpreter.raiseFunCallError(fun, argsArray);
     }
 
     // A compiled fun's lambda pushes its own frame.
     if (fun.lambda !== null) {
-      return fun.lambda(...argsArray, ...fun.env);
+      return Interpreter.#callCompiledFun(fun, argsArray);
     }
 
     return Interpreter.#callAnonymousFunctionClauses(
@@ -390,13 +398,13 @@ export default class Interpreter {
   // calls that function's waiting version, so it needs no waiting body of its own. The caller
   // awaits the result.
   static asyncCallAnonymousFunction(fun, argsArray) {
-    if (!Interpreter.#canCallFun(fun, argsArray)) {
+    if (!Interpreter.canCallFun(fun, argsArray)) {
       Interpreter.raiseFunCallError(fun, argsArray);
     }
 
     // A compiled fun has no waiting version, so its lambda runs here too.
     if (fun.lambda !== null) {
-      return fun.lambda(...argsArray, ...fun.env);
+      return Interpreter.#callCompiledFun(fun, argsArray);
     }
 
     // A capture of a function the client doesn't have, like a server-only one, runs its own body,
@@ -442,6 +450,16 @@ export default class Interpreter {
     }
 
     return result;
+  }
+
+  // Calls the lambda of a compiled fun that canCallFun() accepted. One still pending has no code on
+  // the page, which the BEAM finds out only once the fun is called.
+  static #callCompiledFun(fun, argsArray) {
+    if (fun.lambda === Interpreter.PENDING_LAMBDA) {
+      Interpreter.#raiseUndefinedFunError(fun, argsArray);
+    }
+
+    return fun.lambda(...argsArray, ...fun.env);
   }
 
   // Runs the first of the given clauses of the anonymous function that matches the args, which
@@ -542,13 +560,38 @@ export default class Interpreter {
   // at the call's line, and the BEAM's interpreter also keeps the frame below it, the one the
   // caller returns to. Hologram follows the interpreter, which the ARM JIT differs from here.
   static callFunLast(fun, argsArray) {
-    if (!Interpreter.#canCallFun(fun, argsArray)) {
+    if (!Interpreter.canCallFun(fun, argsArray)) {
       Interpreter.raiseFunCallError(fun, argsArray);
     }
 
     Interpreter.markTailCall();
 
     return Interpreter.callAnonymousFunctionSync(fun, argsArray);
+  }
+
+  // Whether the call of fun with the args (a JS array of terms) gets as far as running the fun. When
+  // it doesn't, raiseFunCallError() raises its error. A pending lambda whose code is there by now is
+  // set on the fun. When the page holds only other versions of the fun's module, the call fails
+  // here, as on the BEAM. When it holds no code for the fun at all, the call is let through and
+  // raises undef.
+  static canCallFun(fun, argsArray) {
+    if (!Type.isAnonymousFunction(fun) || argsArray.length !== fun.arity) {
+      return false;
+    }
+
+    if (fun.lambda !== Interpreter.PENDING_LAMBDA) {
+      return true;
+    }
+
+    const module = Type.atomToString(fun.context.module);
+    const entry = Interpreter.compiledLambda(module, fun.index, fun.oldUniq);
+
+    if (entry !== null) {
+      fun.lambda = entry.lambda;
+      return true;
+    }
+
+    return !Interpreter.#hasOnlyOtherVersions(module, fun.oldUniq);
   }
 
   // callNamedFunction() has no unit tests in interpreter_test.mjs, only:
@@ -642,6 +685,15 @@ export default class Interpreter {
   // (an integer comes first), like :erts_internal.cmp_term/2 and map key order.
   static compareTermsExactly(term1, term2) {
     return Interpreter.#compare(term1, term2, true);
+  }
+
+  // Returns the entry defineCompiledLambda() registered for the given module (atom text), index and
+  // oldUniq: {name, totalArity, lambda}, or null when there is none.
+  static compiledLambda(module, index, oldUniq) {
+    return (
+      Interpreter.#compiledLambdas.get(module)?.get(`${index}/${oldUniq}`) ??
+      null
+    );
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncComprehension().
@@ -859,6 +911,32 @@ export default class Interpreter {
         null,
         jsFunction,
       );
+  }
+
+  // Registers the function a compiled module's funs are made of, so a fun restored from its saved
+  // form finds its code. The module and name are atom texts (JS strings), and totalArity counts the
+  // env values in. index and oldUniq identify a lambda in one version of a module, since erlc
+  // derives oldUniq from the module's code. Defining a lambda again replaces it, as every bundle
+  // holding the module registers its own copy.
+  static defineCompiledLambda(
+    module,
+    name,
+    totalArity,
+    index,
+    oldUniq,
+    lambda,
+  ) {
+    let moduleLambdas = Interpreter.#compiledLambdas.get(module);
+
+    if (moduleLambdas === undefined) {
+      moduleLambdas = new Map();
+      Interpreter.#compiledLambdas.set(module, moduleLambdas);
+    }
+
+    moduleLambdas.set(
+      `${index}/${oldUniq}`,
+      Object.freeze({name, totalArity, lambda}),
+    );
   }
 
   static defineElixirFunction(
@@ -1880,10 +1958,11 @@ export default class Interpreter {
     throw error;
   }
 
-  // Raises badfun when fun isn't a fun, else badarity: the error of a call of fun with the args
-  // (a JS array of terms) that #canCallFun() rejects.
+  // Raises the error of a call of fun with the args (a JS array of terms) that canCallFun()
+  // rejects: badarity for a fun of another arity, else badfun, as fun isn't a fun or comes from
+  // another version of its module.
   static raiseFunCallError(fun, argsArray) {
-    if (Type.isAnonymousFunction(fun)) {
+    if (Type.isAnonymousFunction(fun) && argsArray.length !== fun.arity) {
       Interpreter.raiseBadArityError(fun, argsArray);
     } else {
       Interpreter.raiseBadFunctionError(fun);
@@ -2879,11 +2958,6 @@ export default class Interpreter {
     };
   }
 
-  // Whether fun is a fun that takes the given number of args.
-  static #canCallFun(fun, argsArray) {
-    return Type.isAnonymousFunction(fun) && argsArray.length === fun.arity;
-  }
-
   // The atom text of a capture's module as the encoder and the runtime store
   // it: an Erlang module with a leading colon, an Elixir one without its
   // "Elixir." prefix.
@@ -3573,6 +3647,19 @@ export default class Interpreter {
     return [...groups.keys()]
       .sort((typeOrder1, typeOrder2) => typeOrder1 - typeOrder2)
       .map((typeOrder) => groups.get(typeOrder));
+  }
+
+  // Whether lambdas of the module (atom text) are registered, but none of its version with the given
+  // oldUniq.
+  static #hasOnlyOtherVersions(module, oldUniq) {
+    const moduleLambdas = Interpreter.#compiledLambdas.get(module);
+
+    return (
+      moduleLambdas !== undefined &&
+      !Array.from(moduleLambdas.keys()).some((key) =>
+        key.endsWith(`/${oldUniq}`),
+      )
+    );
   }
 
   static #inspectAnonymousFunction(term, _opts) {
@@ -4364,6 +4451,32 @@ export default class Interpreter {
 
       throw error;
     }
+  }
+
+  // Raises undef for a call of a compiled fun with the args (a JS array of terms) whose code the
+  // page doesn't hold. As on the BEAM, the fun itself stands in the raising entry in place of a
+  // module and a function, in front of the caller's frame, and a caller that tail-called it stays
+  // hidden.
+  static #raiseUndefinedFunError(fun, argsArray) {
+    const error = new HologramBoxedError(Type.atom("undef"));
+
+    const raisingFrame = {
+      fun,
+      module: null,
+      function: null,
+      arityOrArgs: Type.list(argsArray),
+      file: null,
+      line: null,
+      errorInfo: null,
+    };
+
+    error.stacktrace = [raisingFrame, ...error.stacktrace];
+
+    // The UndefinedFunctionError the reason normalizes to is built from the
+    // raising frame, which the constructor didn't have yet.
+    error.rederive(Interpreter.boxStacktrace(error));
+
+    throw error;
   }
 
   // Registers the given function as the one waiting code calls for it, keyed

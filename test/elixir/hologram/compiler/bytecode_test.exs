@@ -294,6 +294,21 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert defined(js) == ["-e/1-fun-0-/3", "b/1", "e/1"]
     end
 
+    test "registers only the lambdas the compiled functions make a fun of" do
+      source = """
+      -module(compile_test).
+      -export([a/0, b/0]).
+      a() -> fun(X) -> {a, X} end.
+      b() -> fun(X) -> {b, X} end.
+      """
+
+      js = compile_source(source, functions: MapSet.new(b: 0))
+
+      assert Regex.scan(~r/defineCompiledLambda\("compile_test", "([^"]+)"/, js,
+               capture: :all_but_first
+             ) == [["-b/0-fun-0-"]]
+    end
+
     test "gives the same output as without options for all functions" do
       beam_file = read_source(@source)
       functions = MapSet.new(beam_file.functions, &{&1.name, &1.arity})
@@ -758,6 +773,33 @@ defmodule Hologram.Compiler.BytecodeTest do
                Interpreter.defineNativeRecord("m", "a b", true, [Type.atom("the \\"f\\"")], [Type.tuple([Type.integer(1n), Type.bitstring("s")])]);
                })();
                """)
+    end
+  end
+
+  describe "lambdas" do
+    test "registers each lambda after the functions, sorted by index" do
+      make_fun = fn index -> {:make_fun3, {:m, :g, 0}, index, 7, {:x, 0}, {:list, []}} end
+      f = %{@f | body: [make_fun.(10), make_fun.(2), make_fun.(1), :return]}
+
+      js = compile(%{@beam_file | functions: [f, %{@g | body: [:return]}]})
+
+      assert String.ends_with?(
+               js,
+               normalize_newlines("""
+               const f1 = Interpreter.defineErlangFunction("m", "g", 0, () => {
+               let x0;
+               return x0;
+               }, false);
+               Interpreter.defineCompiledLambda("m", "g", 0, 1, 7, f1);
+               Interpreter.defineCompiledLambda("m", "g", 0, 2, 7, f1);
+               Interpreter.defineCompiledLambda("m", "g", 0, 10, 7, f1);
+               })();
+               """)
+             )
+    end
+
+    test "registers no lambda for a module without funs" do
+      refute compile(@beam_file, @families) =~ "defineCompiledLambda"
     end
   end
 
