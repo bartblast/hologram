@@ -319,8 +319,9 @@ defmodule Hologram.Test.Differential do
     * `:args` - a map of `{name, arity}` to arg lists added to the generated ones, raising for a
       list of another length or a function the module doesn't export. A function the generator can't build args for runs only these
     * `:known` - a map of `{name, arity}` to the reason of a known difference: its issue, like
-      `"#1821"`, or `"by design"` for one that comes from the machine the BEAM runs on. The
-      function's differences are reported as known, except JS crashes, which stay different
+      `"#1821"`, or `"by design"` for one that comes from the machine the BEAM runs on or from the
+      order of a map's atom keys. The function's differences are reported as known, except JS
+      crashes, which stay different
     * `:skipped` - the `name: arity` functions the run may skip, checked by
       `assert_module_runs_like_beam/3` and ignored here
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)

@@ -221,6 +221,35 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  test ":uri_string", %{tmp_dir: tmp_dir} do
+    run =
+      assert_module_runs_like_beam(:uri_string, tmp_dir,
+        args: uri_string_args(),
+        # These report the first bad part of a map, and the BEAM and the client each number atom keys in
+        # the order they first see them, so with several bad parts each can report another one.
+        known: %{
+          {:normalize, 1} => "by design",
+          {:normalize, 2} => "by design",
+          {:percent_decode, 1} => "by design"
+        },
+        other_modules: [
+          :inet,
+          :inet_parse,
+          :lists,
+          :maps,
+          :proplists,
+          :string,
+          :unicode,
+          :unicode_util
+        ]
+      )
+
+    # Only the errors of a map with several parts are known to differ.
+    assert Enum.all?(run.known, fn {{_name, [uri | _opts]}, beam, js} ->
+             is_map(uri) and map_size(uri) > 1 and error_result?(beam) and error_result?(js)
+           end)
+  end
+
   # Character data nested deeper than JS recursion goes, which the BEAM reads. The module builds the
   # data itself, since node can't parse a literal this deep, and walks the result with the same
   # function, since a result this deep can't come back from node.
@@ -797,6 +826,163 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       &MadeFun.build(arity, &1)
     )
   end
+
+  # Drawn strings are rarely URIs with a scheme, an authority or a port, or have percent-encoded bytes.
+  defp uri_string_args do
+    uris = [
+      "",
+      "foo://user@example.com:8042/over/there?name=ferret#nose",
+      "http://www.example.com",
+      "http://example.com:/path",
+      "http://example.com:0/path",
+      "HTTP://EXAMPLE.com:80/a/./b/../%7euser?q=%c3%b6",
+      "http://192.168.0.1/path",
+      "http://[2001:db8::1]:8080/path",
+      "http://[::ffff:1.2.3.4]",
+      "http://user:password@example.com/path@with@at",
+      "http://h/p?x?y",
+      "http://example.com?",
+      "http://example.com#",
+      "/path?query=value#section",
+      "../g",
+      "?query=value",
+      "#fragment",
+      "//:80",
+      "foo:",
+      "mailto:john@example.com",
+      "file:///path/to/file.txt",
+      "http://[::1",
+      "http://[::1/path",
+      "http://[::1]a:80/p",
+      "http://[::1]ax",
+      "http://[::1]x/path",
+      "http://u@[::1]@x",
+      "http://u@h:abc",
+      "http://u@h/p#f#x",
+      "http://example.com:8080abc/path",
+      "http://h:é",
+      "http://h/é?é#é",
+      "http://h/p#f#x",
+      "http://h/%zz%F6",
+      "//a@b@c/path",
+      "//h:123456/p",
+      "//h:123456/p#a#b"
+    ]
+
+    charlists = Enum.map(uris, &String.to_charlist/1)
+    nested = ["foo://user@ex", ~c"ample.com:8042", [~c"/over/there?name=ferret"], "#nose"]
+    invalid = [<<255>>, "http://h/" <> <<255>>, 123, <<5::size(3)>>, [:a], [-1], [97, 0xD800, 98]]
+    strings = [nested | uris ++ charlists ++ invalid]
+
+    maps = for uri <- uris ++ charlists, map = :uri_string.parse(uri), is_map(map), do: map
+
+    invalid_maps = [
+      # Two bad parts that the BEAM and the client visit in another order, so the :known entries don't
+      # depend on the seed.
+      %{fragment: <<255>>, path: <<254>>},
+      %{},
+      %{path: "a", port: 80},
+      %{host: "h", path: "a"},
+      %{path: "//a"},
+      %{host: "h", path: "", port: -1, scheme: "http"},
+      %{host: "h", path: "", scheme: "1http"}
+    ]
+
+    uris_and_maps = strings ++ maps ++ invalid_maps
+
+    references = [
+      "",
+      "g",
+      "./g/",
+      "../../g",
+      "/g",
+      "//g",
+      "?y",
+      "#s",
+      "g:h",
+      ~c"../g;x?y#s",
+      %{path: "g"}
+    ]
+
+    bases = [
+      "http://a/b/c/d;p?q",
+      ~c"http://a/b/c/d;p?q",
+      "http://a",
+      "/b",
+      %{scheme: "http", host: "a", path: "/b"}
+    ]
+
+    resolve = for reference <- references, base <- bases, do: [reference, base]
+
+    queries = [
+      "foo+bar=1&city=%C3%B6rebro",
+      ~c"foo+bar=1&city=%C3%B6rebro",
+      "a&b=&c=1;d=2",
+      "city=%26%2326481%3B%26%2320140%3B",
+      "a=%zz",
+      "a=%F6",
+      "a=1=2"
+    ]
+
+    query_lists = [
+      [{"foo bar", "1"}, {"city", "örebro"}],
+      [{~c"foo bar", ~c"1"}, {~c"city", ~c"東京"}],
+      [{"key", true}, {~c"a&b", "=;"}],
+      [{"key", <<255>>}]
+    ]
+
+    data = [
+      "SomeId/04",
+      ~c"SomeId/04",
+      "örebro",
+      ~c"örebro",
+      "SomeId%2F04",
+      ~c"%C3%B6",
+      "%F6",
+      "%2"
+    ]
+
+    transcoded = [
+      "foo%C3%B6bar",
+      ~c"foo%C3%B6bar",
+      "foo%F6bar",
+      ~c"foo%F6bar",
+      "foo%00%00%00%F6bar"
+    ]
+
+    %{
+      {:parse, 1} => Enum.map(strings, &[&1]),
+      {:normalize, 1} => Enum.map(uris_and_maps, &[&1]),
+      {:normalize, 2} => Enum.map(uris_and_maps, &[&1, [:return_map]]),
+      {:recompose, 1} => Enum.map(maps ++ invalid_maps, &[&1]),
+      {:resolve, 2} => resolve,
+      {:resolve, 3} => for([reference, base] <- resolve, do: [reference, base, [:return_map]]),
+      {:percent_decode, 1} => Enum.map(uris_and_maps ++ data, &[&1]),
+      {:dissect_query, 1} => Enum.map(queries, &[&1]),
+      {:compose_query, 1} => Enum.map(query_lists, &[&1]),
+      {:compose_query, 2} =>
+        for(list <- query_lists, encoding <- [:utf8, :latin1], do: [list, [encoding: encoding]]),
+      {:quote, 1} => Enum.map(data, &[&1]),
+      {:quote, 2} => Enum.map(data, &[&1, ~c"/"]),
+      {:unquote, 1} => Enum.map(data, &[&1]),
+      {:transcode, 2} =>
+        for(
+          string <- transcoded,
+          in_encoding <- [:utf8, :latin1, :utf32],
+          out_encoding <- [:utf8, :latin1, :utf32],
+          do: [string, [in_encoding: in_encoding, out_encoding: out_encoding]]
+        )
+    }
+  end
+
+  # A raised error, or a returned error tuple.
+  defp error_result?({:error, _kind, _reason}), do: true
+
+  defp error_result?({:ok, {:error, _reason}}), do: true
+
+  defp error_result?({:ok, {:error, _reason, _details}}), do: true
+
+  defp error_result?(_result), do: false
 
   defp args_of(functions, args), do: Map.new(functions, &{&1, args})
 
