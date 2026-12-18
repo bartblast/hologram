@@ -168,6 +168,27 @@ describe("DeepWalk", () => {
       assert.equal(calls.filter((call) => call === shared).length, 1);
     });
 
+    // Searched once per path, the 16 doubling levels would take 65,536 searches of the leaf.
+    it("searches a nested term held through many paths once per depth", () => {
+      let shared = deepTermFixture("tuple", {depth: 50});
+
+      for (let i = 0; i < 16; ++i) shared = tuple([shared, shared]);
+
+      const term = deepTermFixture("tuple", {
+        depth: MAX_DEPTH - 16,
+        leaf: shared,
+      });
+      let searches = 0;
+
+      const childrenOf = (nested) => {
+        ++searches;
+        return DeepWalk.childrenOf(nested);
+      };
+
+      assert.equal(DeepWalk.fold(term, levelsStep(), childrenOf), 150);
+      assert.isBelow(searches, 1_000);
+    });
+
     it("a nested term held at different depths", () => {
       const shared = deepTermFixture("tuple", {depth: 250});
 
