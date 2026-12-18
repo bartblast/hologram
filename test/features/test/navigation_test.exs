@@ -12,6 +12,9 @@ defmodule HologramFeatureTests.NavigationTest do
   alias HologramFeatureTests.Navigation.Page9
   alias HologramFeatureTests.Routing.RouteWithPercentEncodedParamsPage
   alias HologramFeatureTests.Routing.RouteWithPrefixedParamNamesPage
+  alias Wallaby.Browser
+
+  @page_fetches_script "return globalThis.__pageFetches;"
 
   # Whether OPFS holds a snapshot of the history entry the browser is on.
   @stored_in_opfs_script """
@@ -25,6 +28,24 @@ defmodule HologramFeatureTests.NavigationTest do
     return false;
   })().catch(() => false);
   """
+
+  # Counts the pages this tab fetches, from here on. A fetch is counted when it is sent, so the count
+  # is right as soon as the press that sends it is over.
+  defp count_page_fetches(session) do
+    execute_script(session, """
+    const send = window.fetch;
+
+    globalThis.__pageFetches = 0;
+
+    window.fetch = (resource, ...rest) => {
+      if (String(resource).startsWith("/hologram/page/")) {
+        globalThis.__pageFetches += 1;
+      }
+
+      return send(resource, ...rest);
+    };
+    """)
+  end
 
   describe "link component" do
     feature "without params", %{session: session} do
@@ -102,6 +123,48 @@ defmodule HologramFeatureTests.NavigationTest do
       |> assert_text("Page 2 title")
       |> click(button("Put page 2 result A"))
       |> assert_text("Page 2 result A")
+    end
+
+    feature "pressed with the right button", %{session: session} do
+      session
+      |> visit(Page1)
+      |> count_page_fetches()
+      |> hover(link("Page 2 link"))
+      |> button_down(:right)
+      |> button_up(:right)
+      |> assert_script_result(@page_fetches_script, 0)
+      |> assert_page(Page1)
+      |> click(link("Page 2 link"))
+      |> assert_page(Page2)
+      |> assert_text("Page 2 title")
+      |> assert_script_result(@page_fetches_script, 1)
+    end
+
+    # Browser.send_keys/2 keeps the key held, unlike the send_keys/2 helper. The mouse leaves the
+    # link before the button is released, or the click would open a new window.
+    feature "pressed with a modifier key held", %{session: session} do
+      session
+      |> visit(Page1)
+      |> count_page_fetches()
+      |> hover(link("Page 2 link"))
+      |> Browser.send_keys([:shift])
+      |> button_down(:left)
+      |> assert_script_result(@page_fetches_script, 0)
+      |> hover(css("h1"))
+      |> button_up(:left)
+      |> Browser.send_keys([:shift])
+      |> assert_script_result(@page_fetches_script, 0)
+      |> assert_page(Page1)
+    end
+
+    feature "tapped", %{session: session} do
+      session
+      |> visit(Page1)
+      |> count_page_fetches()
+      |> tap(link("Page 2 link"))
+      |> assert_page(Page2)
+      |> assert_text("Page 2 title")
+      |> assert_script_result(@page_fetches_script, 1)
     end
   end
 
