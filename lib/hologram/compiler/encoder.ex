@@ -1450,12 +1450,11 @@ defmodule Hologram.Compiler.Encoder do
     function_js = encode_ir(function, context)
     args_js = encode_ir(args, context)
 
-    # In waiting code the function is called through its waiting version, elsewhere through a
-    # call that raises when the function returns a promise, which such code would carry on.
+    # In waiting code the function is called through its waiting version.
     if context.async? do
       "(await Interpreter.asyncCallNamedFunction(#{module_js}, #{function_js}, #{args_js}, context))"
     else
-      "Interpreter.callNamedFunctionSync(#{module_js}, #{function_js}, #{args_js}, context)"
+      "Interpreter.callNamedFunction(#{module_js}, #{function_js}, #{args_js}, context)"
     end
   end
 
@@ -1518,7 +1517,7 @@ defmodule Hologram.Compiler.Encoder do
     "{#{fields}}"
   end
 
-  # Encoded as Interpreter.callNamedFunctionSync() or asyncCallNamedFunction() instead of
+  # Encoded as Interpreter.callNamedFunction() or asyncCallNamedFunction() instead of
   # Erlang["apply/3"]() because we can't pass the runtime context to the ported function.
   # A call spelled out in full to a server-only function raises, like a direct call to it does.
   defp encode_named_function_call(

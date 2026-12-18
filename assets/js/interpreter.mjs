@@ -191,7 +191,21 @@ export default class Interpreter {
     const mark = ActionLock.mark();
     const result = Erlang["apply/3"](module, fun, args);
 
-    return Interpreter.#checkSyncCallResult(result, module, fun, args, mark);
+    if (result instanceof Promise) {
+      const functionName = Interpreter.inspectAtomAs(
+        "remote_call",
+        Type.atomToString(fun),
+      );
+
+      Interpreter.raiseCantWaitError(
+        result,
+        `${Interpreter.inspect(module)}.${functionName}/${Type.listLength(args)}`,
+        "it was called from code that can't wait for it",
+        mark,
+      );
+    }
+
+    return result;
   }
 
   // The :erlang.apply/3 that waiting code calls: the same checks and frames as the apply/3 port,
@@ -699,28 +713,6 @@ export default class Interpreter {
     );
 
     return moduleProxy[functionArityStr](...argsArray);
-  }
-
-  // The callNamedFunction() code outside waiting code makes. A function that awaits a task
-  // returns a promise, which such code would carry on as a value, so it raises an error that says
-  // so instead.
-  static callNamedFunctionSync(module, functionName, args, context) {
-    const mark = ActionLock.mark();
-
-    const result = Interpreter.callNamedFunction(
-      module,
-      functionName,
-      args,
-      context,
-    );
-
-    return Interpreter.#checkSyncCallResult(
-      result,
-      module,
-      functionName,
-      args,
-      mark,
-    );
   }
 
   // The callNamedFunction() waiting code makes: the same checks, then the function's waiting
@@ -3117,27 +3109,6 @@ export default class Interpreter {
     return capturedModule.startsWith(":")
       ? capturedModule.slice(1)
       : `Elixir.${capturedModule}`;
-  }
-
-  // Returns the result of a named function called from code that can't wait, or raises the
-  // can't-wait error when it is a promise. The mark is the ActionLock.mark() taken right before
-  // the call.
-  static #checkSyncCallResult(result, module, functionName, args, mark) {
-    if (result instanceof Promise) {
-      const functionNameStr = Interpreter.inspectAtomAs(
-        "remote_call",
-        Type.atomToString(functionName),
-      );
-
-      Interpreter.raiseCantWaitError(
-        result,
-        `${Interpreter.inspect(module)}.${functionNameStr}/${Type.listLength(args)}`,
-        "it was called from code that can't wait for it",
-        mark,
-      );
-    }
-
-    return result;
   }
 
   // With exact set, numbers compare in map key order: an integer precedes

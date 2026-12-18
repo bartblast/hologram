@@ -2353,7 +2353,7 @@ defmodule Hologram.Compiler.EncoderTest do
         |> encode_elixir_function(:count, 1, visibility, clauses, context)
         |> String.split("\nInterpreter.defineElixirFunctionCopy(")
 
-      assert function_js =~ "Interpreter.callNamedFunctionSync("
+      assert function_js =~ "Interpreter.callNamedFunction("
       assert copy_js =~ "(await Interpreter.asyncCallNamedFunction("
     end
 
@@ -4435,7 +4435,7 @@ defmodule Hologram.Compiler.EncoderTest do
       }
 
       assert encode_ir(ir) ==
-               ~s'Interpreter.callNamedFunctionSync(context.vars.x, Type.atom("my_fun!"), Type.list([Type.integer(1n), Type.integer(2n)]), context)'
+               ~s'Interpreter.callNamedFunction(context.vars.x, Type.atom("my_fun!"), Type.list([Type.integer(1n), Type.integer(2n)]), context)'
     end
 
     test "called on expression" do
@@ -4472,7 +4472,7 @@ defmodule Hologram.Compiler.EncoderTest do
 
       expected =
         normalize_newlines("""
-        Interpreter.callNamedFunctionSync(Interpreter.case(context.vars.my_var, [{match: Type.atom("a"), guards: [], body: (context) => {
+        Interpreter.callNamedFunction(Interpreter.case(context.vars.my_var, [{match: Type.atom("a"), guards: [], body: (context) => {
         return Type.atom("Elixir.MyModule1");
         }}, {match: Type.atom("b"), guards: [], body: (context) => {
         return Type.atom("Elixir.MyModule2");
@@ -4574,7 +4574,7 @@ defmodule Hologram.Compiler.EncoderTest do
       }
 
       assert encode_ir(ir) ==
-               ~s'Interpreter.callNamedFunctionSync(Type.atom("Elixir.MyModule"), Type.atom("my_fun"), Type.list([Type.integer(1n), Type.integer(2n)]), context)'
+               ~s'Interpreter.callNamedFunction(Type.atom("Elixir.MyModule"), Type.atom("my_fun"), Type.list([Type.integer(1n), Type.integer(2n)]), context)'
     end
 
     test ":erlang.apply/3 call with variable args" do
@@ -4590,7 +4590,7 @@ defmodule Hologram.Compiler.EncoderTest do
       }
 
       assert encode_ir(ir) ==
-               "Interpreter.callNamedFunctionSync(context.vars.module, context.vars.fun, context.vars.args, context)"
+               "Interpreter.callNamedFunction(context.vars.module, context.vars.fun, context.vars.args, context)"
     end
 
     test ":erlang.orelse/2 call" do
@@ -5138,7 +5138,7 @@ defmodule Hologram.Compiler.EncoderTest do
       }
 
       assert encode_ir(ir, context) ==
-               ~s'Interpreter.callNamedFunctionSync(Type.atom("Elixir.Hologram.DB"), Type.atom("sql"), context.vars.args, context)'
+               ~s'Interpreter.callNamedFunction(Type.atom("Elixir.Hologram.DB"), Type.atom("sql"), context.vars.args, context)'
     end
 
     test "function of another arity stays an ordinary call", %{context: context, ir: ir} do

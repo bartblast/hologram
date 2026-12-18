@@ -3199,61 +3199,6 @@ describe("Interpreter", () => {
     testPendingLambda(Interpreter.callFunLast, {tailCall: true});
   });
 
-  describe("callNamedFunctionSync()", () => {
-    afterEach(() => {
-      delete globalThis.Elixir_Aaa_Bbb;
-    });
-
-    it("returns what a function that doesn't wait returns", () => {
-      // def my_fun(x), do: {:plain, x}
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun", 1, "public", [
-        {
-          params: (_context) => [Type.variablePattern("x")],
-          guards: [],
-          body: (context) => Type.tuple([Type.atom("plain"), context.vars.x]),
-        },
-      ]);
-
-      const result = Interpreter.callNamedFunctionSync(
-        Type.alias("Aaa.Bbb"),
-        Type.atom("my_fun"),
-        Type.list([Type.integer(1)]),
-        contextFixture(),
-      );
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.atom("plain"), Type.integer(1)]),
-      );
-    });
-
-    it("raises for a function that waits, naming it", () => {
-      // def my_fun(x), do: Task.await(...)
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun", 1, "public", [
-        {
-          params: (_context) => [Type.variablePattern("x")],
-          guards: [],
-          body: async (context) => context.vars.x,
-        },
-      ]);
-
-      assertBoxedError(
-        () =>
-          Interpreter.callNamedFunctionSync(
-            Type.alias("Aaa.Bbb"),
-            Type.atom("my_fun"),
-            Type.list([Type.integer(1)]),
-            contextFixture(),
-          ),
-        "Hologram.MisuseError",
-        buildCantWaitErrorMsg(
-          "Aaa.Bbb.my_fun/1",
-          "it was called from code that can't wait for it",
-        ),
-      );
-    });
-  });
-
   describe("canCallFun()", () => {
     const args = [Type.integer(1)];
 

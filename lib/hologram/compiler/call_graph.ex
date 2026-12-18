@@ -909,8 +909,8 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # :erlang.apply/3 is not added to the call graph because the encoder
-  # translates it to Interpreter.callNamedFunctionSync() (asyncCallNamedFunction() in waiting
-  # code) instead of Erlang["apply/3"]().
+  # translates it to Interpreter.callNamedFunction() (asyncCallNamedFunction() in waiting code)
+  # instead of Erlang["apply/3"]().
   def build(
         call_graph,
         %IR.RemoteFunctionCall{
@@ -931,8 +931,8 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # :erlang.apply/3 is not added to the call graph because the encoder
-  # translates it to Interpreter.callNamedFunctionSync() (asyncCallNamedFunction() in waiting
-  # code) instead of Erlang["apply/3"]().
+  # translates it to Interpreter.callNamedFunction() (asyncCallNamedFunction() in waiting code)
+  # instead of Erlang["apply/3"]().
   def build(
         call_graph,
         %IR.RemoteFunctionCall{
@@ -3235,10 +3235,14 @@ defmodule Hologram.Compiler.CallGraph do
   # The Erlang MFAs compiled from a BEAM file, by the given Erlang info PLT (see
   # CompiledErlang.compiled?/2), read once before a walk rather than per visited vertex, which would
   # copy the module's whole info out of the PLT each time.
+  # The :erlang module is left out: Encoder.encode_waiting_remote_call/4 calls its functions the
+  # plain way (rule 4), so a compiled :erlang function in the async or copy set would be awaited or
+  # get a waiting copy that no caller reaches.
   defp list_compiled_erlang_mfas(nil), do: MapSet.new()
 
   defp list_compiled_erlang_mfas(erlang_info_plt) do
     for {module, info} <- PLT.get_all(erlang_info_plt),
+        module != :erlang,
         {function, arity} <- Map.keys(info.compiled),
         into: MapSet.new(),
         do: {module, function, arity}
