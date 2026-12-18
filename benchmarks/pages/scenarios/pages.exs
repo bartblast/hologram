@@ -1,4 +1,5 @@
-# The benchmark app's own scenario: the pages a run measures and the steps it takes on each.
+# The benchmark app's own scenario: how a run builds the app, the pages it measures and the steps
+# it takes on each. See bench/hologram_pages_benchmark/scenario.ex for the keys.
 #
 # Each page is loaded, which times its boot render, then its steps run in order, and then its nav
 # link is clicked, which times the navigation to the next page. Steps:
@@ -172,4 +173,9 @@ with_sync_wait = fn
   steps -> [:wait_synced | steps]
 end
 
-%{pages: Enum.map(pages, &%{&1 | steps: with_sync_wait.(&1.steps)})}
+%{
+  build: [["compile"]],
+  # Each side's server gets a database of its own, named after this one, see the driver.
+  database: "hologram_pages_benchmark",
+  pages: Enum.map(pages, &%{&1 | steps: with_sync_wait.(&1.steps)})
+}

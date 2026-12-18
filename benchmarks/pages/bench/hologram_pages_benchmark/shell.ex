@@ -1,0 +1,173 @@
+defmodule HologramPagesBenchmark.Shell do
+  @moduledoc false
+
+  # Runs the commands that export, build and serve the two sides, each in a folder of its own.
+  #
+  # Each command runs under a small Perl keeper, which starts it as the leader of a new process
+  # group, with no input and its output appended to a log, and waits on its own stdin, the port's
+  # pipe. When the port closes, or the driver's VM goes down, even killed, the pipe ends and the
+  # keeper stops the whole group: TERM, then KILL after 10 seconds. So no build or server outlives
+  # the run, nor a child in its group. A child that makes a group of its own, like a port of the
+  # server's VM, gets no signal, but loses the pipe to its parent when that one exits. When the
+  # command exits by itself, the keeper exits with its status, or 128 plus the signal that ended it.
+  #
+  # Each side's app builds with the Elixir and OTP its own .tool-versions names (the website pins
+  # its own), so its commands must reach the version manager's shims. asdf, which runs the driver,
+  # puts the driver's own Erlang and Elixir install folders ahead of the shims on PATH and pins
+  # their versions in the environment, so those are taken out of what the commands get.
+
+  @asdf_pins [
+    "ASDF_INSTALL_PATH",
+    "ASDF_INSTALL_TYPE",
+    "ASDF_INSTALL_VERSION",
+    "MIX_ARCHIVES",
+    "MIX_HOME"
+  ]
+
+  # SIGCHLD is blocked until the handler is set, so a command that exits at once isn't missed, and
+  # unblocked in the child before its exec, which keeps the mask.
+  @keeper """
+  use POSIX qw(:sys_wait_h :signal_h);
+  my ($log, @command) = @ARGV;
+  my $chld = POSIX::SigSet->new(SIGCHLD);
+  sigprocmask(SIG_BLOCK, $chld);
+  my $pid = fork() // die "fork: $!";
+  if ($pid == 0) {
+    sigprocmask(SIG_UNBLOCK, $chld);
+    setpgrp(0, 0);
+    open(STDIN, "<", "/dev/null");
+    open(STDOUT, ">>", $log) or die "$log: $!";
+    open(STDERR, ">&", \\*STDOUT);
+    exec(@command) or exit(127);
+  }
+  setpgrp($pid, $pid);
+  $SIG{CHLD} = sub {
+    if (waitpid($pid, WNOHANG) == $pid) {
+      my $status = $?;
+      kill("KILL", -$pid);
+      exit(WIFEXITED($status) ? WEXITSTATUS($status) : 128 + WTERMSIG($status));
+    }
+  };
+  sigprocmask(SIG_UNBLOCK, $chld);
+  while (1) {
+    my $read = sysread(STDIN, my $buffer, 4096);
+    last if defined($read) && $read == 0;
+    last if !defined($read) && !$!{EINTR};
+  }
+  $SIG{CHLD} = "DEFAULT";
+  kill("TERM", -$pid);
+  for (1 .. 100) {
+    waitpid($pid, WNOHANG);
+    last unless kill(0, -$pid);
+    select(undef, undef, undef, 0.1);
+  }
+  kill("KILL", -$pid);
+  waitpid($pid, 0);
+  """
+
+  @doc """
+  Returns the environment changes every command gets, followed by the given ones: PATH without the
+  driver's own Erlang and Elixir install folders, and asdf's version pins unset.
+  """
+  @spec env([{String.t(), String.t()}]) :: [{String.t(), String.t() | nil}]
+  def env(extra \\ []) do
+    pins = if System.get_env("ASDF_DATA_DIR"), do: Enum.map(@asdf_pins, &{&1, nil}), else: []
+
+    [{"PATH", path()} | pins] ++ extra
+  end
+
+  @doc """
+  Returns the full path of the given command, found on the PATH the commands get, so the version
+  manager's shim rather than the driver's own install. Raises when there's none.
+  """
+  @spec executable!(String.t()) :: String.t()
+  def executable!(name) do
+    charlist_path = String.to_charlist(path())
+    charlist_name = String.to_charlist(name)
+
+    case :os.find_executable(charlist_name, charlist_path) do
+      false -> raise "#{name} isn't on PATH"
+      found -> List.to_string(found)
+    end
+  end
+
+  @doc """
+  Starts the command in the given folder under the keeper, with the environment from env/1 and the
+  given additions, appending its output to the log. Returns the port, which sends its owner the
+  command's exit status when it exits. Closing the port stops the command and what it started.
+  """
+  @spec open!(String.t(), [String.t()], String.t(), String.t(), [{String.t(), String.t()}]) ::
+          port
+  def open!(command, args, dir, log, extra_env \\ []) do
+    log_dir = Path.dirname(log)
+    File.mkdir_p!(log_dir)
+    File.write!(log, "\n$ #{Enum.join([command | args], " ")}\n", [:append])
+
+    port_env =
+      extra_env
+      |> env()
+      |> Enum.map(fn
+        {key, nil} -> {String.to_charlist(key), false}
+        {key, value} -> {String.to_charlist(key), String.to_charlist(value)}
+      end)
+
+    Port.open({:spawn_executable, executable!("perl")}, [
+      :binary,
+      :exit_status,
+      args: ["-e", @keeper, log, executable!(command) | args],
+      cd: dir,
+      env: port_env
+    ])
+  end
+
+  @doc """
+  Runs the command as open!/5 does and returns :ok once it has exited. Raises with the log's end
+  when it fails.
+  """
+  @spec run!(String.t(), [String.t()], String.t(), String.t(), [{String.t(), String.t()}]) :: :ok
+  def run!(command, args, dir, log, extra_env \\ []) do
+    port = open!(command, args, dir, log, extra_env)
+
+    receive do
+      {^port, {:exit_status, 0}} ->
+        :ok
+
+      {^port, {:exit_status, status}} ->
+        raise "#{command} #{Enum.join(args, " ")} failed in #{dir} with status #{status}, " <>
+                "the end of #{log}:\n\n#{tail(log)}"
+    end
+  end
+
+  @doc """
+  Returns the last lines of the given file, or a note when it's missing.
+  """
+  @spec tail(String.t(), pos_integer) :: String.t()
+  def tail(path, count \\ 40) do
+    if File.exists?(path) do
+      path
+      |> File.read!()
+      |> String.split("\n")
+      |> Enum.take(-count)
+      |> Enum.join("\n")
+    else
+      "(no #{path})"
+    end
+  end
+
+  defp path do
+    own = [List.to_string(:code.root_dir()) | asdf_install_dirs()]
+
+    "PATH"
+    |> System.get_env("")
+    |> String.split(":")
+    |> Enum.reject(fn entry -> Enum.any?(own, &String.starts_with?(entry, &1)) end)
+    |> Enum.join(":")
+  end
+
+  defp asdf_install_dirs do
+    case System.get_env("ASDF_DATA_DIR") do
+      nil -> []
+      dir -> [Path.join(dir, "installs"), Path.join(dir, "plugins")]
+    end
+  end
+end

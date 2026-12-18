@@ -27,6 +27,11 @@ defmodule HologramPagesBenchmark.MixProject do
     ]
   end
 
+  # The driver's own modules in bench/ build only here, never in the copies of the app a run
+  # builds against each ref, so a ref they don't compile against never fails a build.
+  defp elixirc_paths(:prod), do: ["app", "lib"]
+  defp elixirc_paths(_env), do: ["app", "bench", "lib"]
+
   def project do
     [
       aliases: aliases(),
@@ -36,7 +41,7 @@ defmodule HologramPagesBenchmark.MixProject do
       deps: deps(),
       elixir: "~> 1.0",
       elixirc_options: [warnings_as_errors: true],
-      elixirc_paths: ["app", "lib"],
+      elixirc_paths: elixirc_paths(Mix.env()),
       dialyzer: [
         plt_core_path: "priv/plts/core.plt",
         plt_local_path: "priv/plts/project.plt"
