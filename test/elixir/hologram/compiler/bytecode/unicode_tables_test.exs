@@ -243,6 +243,21 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
       assert literals(%{beam_file | functions: functions}) == %{}
     end
 
+    test "none for a :unicode_util other than the one the tables are built from" do
+      binary =
+        compile_erlang("""
+        -module(unicode_util).
+        -export([is_control/1]).
+        is_control(_) -> true.
+        """)
+
+      assert literals(BeamFile.read(binary)) == %{}
+    end
+
+    test "none for a :unicode_util BeamFile built by hand", %{binary: binary} do
+      assert literals(%{BeamFile.read(binary) | md5: nil}) == %{}
+    end
+
     test "none for another module with a function named like a table lookup" do
       binary =
         compile_erlang("""

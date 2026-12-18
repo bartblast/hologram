@@ -5,10 +5,12 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
   alias Hologram.Compiler.Bytecode.BeamFile
 
-  defstruct module: nil, exports: nil, imports: [], functions: [], records: []
+  defstruct module: nil, md5: nil, exports: nil, imports: [], functions: [], records: []
 
+  # md5 is the digest of the BEAM file's bytes, nil for a BeamFile built by hand.
   @type t :: %BeamFile{
           module: module,
+          md5: binary | nil,
           exports: MapSet.t({atom, arity}),
           imports: [mfa],
           functions: [function_info],
@@ -53,8 +55,8 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   @record_def_marker 5
 
   @doc """
-  Reads a module's BEAM binary: its name, exports, imports, functions and native record
-  definitions.
+  Reads a module's BEAM binary: its name, the md5 of its bytes, exports, imports, functions and
+  native record definitions.
 
   Atoms and literals come resolved inside the instructions. Every line instruction comes in
   OTP 29's form, `{:line, [{:location, file, line}]}` or `{:line, []}`, on every OTP version.
@@ -79,6 +81,7 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
         %BeamFile{
           module: module,
+          md5: :erlang.md5(binary),
           exports: MapSet.new(labeled_exports, fn {name, arity, _label} -> {name, arity} end),
           imports: imports,
           functions: Enum.map(code, &build_function(&1, line_table)),

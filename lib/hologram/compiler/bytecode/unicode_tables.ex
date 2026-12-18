@@ -182,14 +182,17 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
 
   @doc """
   Returns the JS literal of each table (see `tables/0` and `literal/1`), by function, or an empty
-  map when the given module isn't `:unicode_util` or defines none of the table lookups.
+  map when the given module isn't `:unicode_util`, defines none of the table lookups, or isn't the
+  BEAM file the tables are built from. The functions of such a module then compile from their
+  bytecode.
 
   The literals are cached like the tables, since a function can be compiled more than once.
   """
   @spec literals(BeamFile.t()) :: %{{atom, arity} => String.t()}
-  def literals(%BeamFile{module: :unicode_util, functions: functions}) do
+  def literals(%BeamFile{module: :unicode_util, md5: md5, functions: functions})
+      when is_binary(md5) do
     if Enum.any?(functions, &Map.has_key?(@shapes, {&1.name, &1.arity})) do
-      cached_literals()
+      cached_literals(md5)
     else
       %{}
     end
@@ -291,8 +294,20 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
     %{runs: runs, out_of_range: out_of_range(shape, fun)}
   end
 
-  defp cached_literals do
-    {binary, md5} = read_beam!()
+  defp cached_literals(beam_md5) do
+    case CompiledErlang.beam_path(:unicode_util) do
+      nil ->
+        %{}
+
+      path ->
+        binary = File.read!(path)
+        md5 = :erlang.md5(binary)
+
+        if md5 == beam_md5, do: cached_literals(binary, md5), else: %{}
+    end
+  end
+
+  defp cached_literals(binary, md5) do
     key = {__MODULE__, :literals, md5, __MODULE__.module_info(:md5)}
 
     case :persistent_term.get(key, nil) do
