@@ -9,6 +9,7 @@ defmodule Hologram.Compiler.BytecodeTest do
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.NativeRecord
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Module1
 
   # Test-only families: a few made-up instructions that emit simple JS.
   defmodule Basic do
@@ -619,6 +620,43 @@ defmodule Hologram.Compiler.BytecodeTest do
              """) == %{{:f, 2} => [{:erlang, :error, 1}]}
     end
 
+    test "error_info formatter of a function raising with erlang:error/3" do
+      assert calls("""
+             -export([named/1, default/1, non_atom/1, runtime_map/1, no_error_call/0]).
+             named(X) -> erlang:error(badarg, [X], [{error_info, \#{module => m, function => fmt}}]).
+             default(X) -> erlang:error(badarg, [X], [{error_info, \#{}}]).
+             non_atom(X) -> erlang:error(badarg, [X], [{error_info, \#{module => "m"}}]).
+             runtime_map(X) -> erlang:error(badarg, [X], [{error_info, \#{cause => X}}]).
+             no_error_call() -> [{error_info, \#{}}].
+             """) == %{
+               {:named, 1} => [{:erlang, :error, 3}, {:m, :fmt, 2}],
+               {:default, 1} => [{:calls_test, :format_error, 2}, {:erlang, :error, 3}],
+               {:non_atom, 1} => [{:erlang, :error, 3}],
+               {:runtime_map, 1} => [{:erlang, :error, 3}],
+               {:no_error_call, 0} => []
+             }
+    end
+
+    test "error_info formatter of an Erlang module, by default the module's own" do
+      calls = stdlib_calls(:base64)[{:decode_binary, 6}]
+
+      assert MapSet.member?(calls, {:base64, :format_error, 2})
+    end
+
+    test "error_info formatter of an Erlang module, named by the error_info" do
+      calls = stdlib_calls(:lists)[{:seq, 3}]
+
+      assert MapSet.member?(calls, {:erl_stdlib_errors, :format_error, 2})
+    end
+
+    test "error_info formatter of an Elixir module" do
+      {_module, binary, _path} = :code.get_object_code(Module1)
+      calls = list_calls(BeamFile.read(binary))
+
+      assert MapSet.member?(calls[{:named_formatter, 1}], {:my_formatter_module, :fmt, 2})
+      assert MapSet.member?(calls[{:default_formatter, 1}], {Module1, :format_error, 2})
+    end
+
     test "function without calls" do
       assert calls("-export([f/1]).\nf(X) -> {X}.") == %{{:f, 1} => []}
     end
@@ -702,6 +740,11 @@ defmodule Hologram.Compiler.BytecodeTest do
 
         assert list_calls(beam_file) == %{{:g, 0} => calls, {:h, 0} => calls}
       end
+    end
+
+    defp stdlib_calls(module) do
+      {^module, binary, _path} = :code.get_object_code(module)
+      list_calls(BeamFile.read(binary))
     end
 
     # The calls of each function of the given module body, sorted, without module_info/0,1.

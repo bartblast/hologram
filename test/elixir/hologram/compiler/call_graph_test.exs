@@ -7,6 +7,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Commons.SerializationUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
+  alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Digraph
   alias Hologram.Compiler.IR
@@ -2269,6 +2270,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       build_erlang_module(call_graph, :my_module, info)
 
       assert edges(call_graph) == []
+    end
+
+    test "adds an edge to the error_info formatter of a function raising with erlang:error/3",
+         %{empty_call_graph: call_graph} do
+      build_erlang_module(call_graph, :base64, CompiledErlang.info(:base64, @erlang_js_dir))
+
+      assert has_edge?(call_graph, {:base64, :decode_binary, 6}, {:base64, :format_error, 2})
     end
   end
 

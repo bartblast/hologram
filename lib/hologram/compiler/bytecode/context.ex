@@ -18,8 +18,9 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # last line instruction, or nil, and head_location the line of the function head (its func_info),
   # or nil. registers holds the registers the function uses, locals the other function-local JS
   # variables, labels the labels a jump can target, jumps? whether the function jumps to one of
-  # them, catch the JS of the function's catch block, or nil, and calls what the function's code
-  # calls or refers to.
+  # them, catch the JS of the function's catch block, or nil, calls what the function's code
+  # calls or refers to, and error_info_formatters the formatters its literals name in an
+  # error_info option, which it calls when it raises through erlang:error/3.
   @type t :: %Context{
           arity: arity | nil,
           calls: MapSet.t(call),
@@ -27,6 +28,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           constant_order: [term],
           constants: %{term => {String.t(), String.t()}},
           entry: pos_integer | nil,
+          error_info_formatters: MapSet.t(mfa),
           fail: pos_integer | nil,
           function: atom | nil,
           functions: %{{atom, arity} => String.t()},
@@ -59,6 +61,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
             constant_order: [],
             constants: %{},
             entry: nil,
+            error_info_formatters: nil,
             fail: nil,
             function: nil,
             functions: %{},
@@ -87,6 +90,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
     %Context{
       calls: MapSet.new(),
+      error_info_formatters: MapSet.new(),
       functions: function_names,
       labels: MapSet.new(),
       locals: MapSet.new(),
@@ -111,6 +115,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
         calls: MapSet.new(),
         catch: nil,
         entry: function.entry,
+        error_info_formatters: MapSet.new(),
         fail: function.fail,
         function: function.name,
         head_location: function.location,
@@ -315,6 +320,17 @@ defmodule Hologram.Compiler.Bytecode.Context do
     put_call(context, {info[:module], info[:name], info[:arity]})
   end
 
+  # An error_info option of erlang:error/3, like the IR rule of Hologram.Compiler.CallGraph.
+  defp put_term_calls([{:error_info, %{} = error_info} = head | tail], context) do
+    new_context =
+      case error_info_formatter(error_info, context.module) do
+        nil -> context
+        mfa -> %{context | error_info_formatters: MapSet.put(context.error_info_formatters, mfa)}
+      end
+
+    put_term_calls(tail, put_term_calls(head, new_context))
+  end
+
   # A list may be improper.
   defp put_term_calls([head | tail], context),
     do: put_term_calls(tail, put_term_calls(head, context))
@@ -339,6 +355,13 @@ defmodule Hologram.Compiler.Bytecode.Context do
   end
 
   defp put_term_calls(_term, context), do: context
+
+  defp error_info_formatter(error_info, default_module) do
+    module = Map.get(error_info, :module, default_module)
+    function = Map.get(error_info, :function, :format_error)
+
+    if is_atom(module) and is_atom(function), do: {module, function, 2}
+  end
 
   defp function_label(%Context{module: module, function: function, arity: arity}) do
     Exception.format_mfa(module, function, arity)
