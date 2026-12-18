@@ -330,7 +330,8 @@ defmodule Hologram.Test.Differential do
   @spec run_module(module | binary, Path.t(), keyword) :: run
   def run_module(module_or_binary, tmp_dir, opts \\ []) do
     opts =
-      Keyword.validate!(opts,
+      opts
+      |> Keyword.validate!(
         calls: @default_calls,
         seed: @default_seed,
         families: BytecodeRunner.families(),
@@ -341,9 +342,12 @@ defmodule Hologram.Test.Differential do
         setup_js: "",
         other_modules: []
       )
+      |> Keyword.update!(:other_modules, &Enum.map(&1, fn other -> object_code!(other) end))
 
     binary = object_code!(module_or_binary)
     module = BytecodeRunner.load_beam(binary)
+    # The BEAM runs the calls too, so a module given as a binary has to be loaded for it as well.
+    Enum.each(opts[:other_modules], &BytecodeRunner.load_beam/1)
     beam_file = BeamFile.read(binary)
     validate_only!(opts[:only], beam_file)
     validate_args!(opts[:args], beam_file)
@@ -509,7 +513,7 @@ defmodule Hologram.Test.Differential do
         [
           js_args: false,
           missing: removed_exports,
-          other_modules: Enum.map(opts[:other_modules], &object_code!/1)
+          other_modules: opts[:other_modules]
         ] ++ Keyword.take(opts, [:families, :setup_js])
       )
 
