@@ -196,23 +196,22 @@ defmodule Hologram.FrameworkTest do
       end)
     end
 
-    test "calculates status with precedence: deferred > done > in_progress > todo",
+    test "calculates status with precedence: done > deferred > in_progress > todo",
          %{stdlib_deps: stdlib_deps} do
       availability =
         build_availability(stdlib_deps, %{
           {:erlang, :hd, 1} => :available,
-          {:erlang, :tl, 1} => :available,
           {:erlang, :+, 2} => :available
         })
 
       # Test all precedence scenarios:
-      # - Kernel.hd/1: all deps done + deferred -> should be :deferred (highest priority)
-      # - Kernel.tl/1: all deps done -> should be :done (2nd priority)
+      # - Kernel.hd/1: all deps done + deferred -> should be :done (highest priority)
+      # - Kernel.put_elem/3: some deps done (+/2) but not all + deferred -> should be :deferred (2nd priority)
       # - Kernel.length/1: unported + in_progress -> should be :in_progress (3rd priority)
       # - Kernel.elem/2: some deps done (+/2) but not all (element/2) -> should be :in_progress
       # - Kernel.abs/1: unported -> should be :todo (lowest priority)
       opts = [
-        deferred_elixir_funs: [{Kernel, :hd, 1}],
+        deferred_elixir_funs: [{Kernel, :hd, 1}, {Kernel, :put_elem, 3}],
         in_progress_erlang_funs: [{:erlang, :length, 1}],
         deferred_erlang_funs: [],
         overrides: %{}
@@ -220,12 +219,13 @@ defmodule Hologram.FrameworkTest do
 
       result = elixir_funs_info(availability, stdlib_deps, opts)
 
-      # :deferred takes precedence over everything
-      assert result[{Kernel, :hd, 1}].status == :deferred
+      # :done when all deps are :done, even when deferred (and progress should be 100%)
+      assert result[{Kernel, :hd, 1}].status == :done
+      assert result[{Kernel, :hd, 1}].progress == 100
 
-      # :done when all deps are :done (and progress should be 100%)
-      assert result[{Kernel, :tl, 1}].status == :done
-      assert result[{Kernel, :tl, 1}].progress == 100
+      # :deferred takes precedence over :in_progress
+      assert result[{Kernel, :put_elem, 3}].status == :deferred
+      assert result[{Kernel, :put_elem, 3}].progress == 50
 
       # :in_progress when any dep is :in_progress (none :done)
       assert result[{Kernel, :length, 1}].status == :in_progress
@@ -523,7 +523,7 @@ defmodule Hologram.FrameworkTest do
       assert result[ArgumentError].group == "Exceptions"
     end
 
-    test "calculates status with precedence: deferred > done > in_progress > todo",
+    test "calculates status with precedence: done > deferred > in_progress > todo",
          %{stdlib_deps: stdlib_deps} do
       availability =
         build_availability(stdlib_deps, %{
@@ -534,13 +534,13 @@ defmodule Hologram.FrameworkTest do
         })
 
       # Test precedence:
-      # - Bitwise: explicitly deferred module -> should be :deferred (highest priority)
-      # - Atom: all functions done (all deps available) -> should be :done (2nd priority)
+      # - Atom: all functions done (all deps available) + deferred -> should be :done (highest priority)
+      # - List: some functions done (but not all) + deferred -> should be :deferred (2nd priority)
       # - Base: any function in_progress -> should be :in_progress (Base depends on {:erlang, :==, 2})
       # - Kernel: any function done (but not all) -> should be :in_progress (Kernel.hd/1 deps are ported)
       # - Port: default case -> should be :todo
       opts = [
-        deferred_elixir_modules: [Bitwise],
+        deferred_elixir_modules: [Atom, List],
         deferred_elixir_funs: [],
         in_progress_erlang_funs: [{:erlang, :==, 2}],
         deferred_erlang_funs: [],
@@ -549,21 +549,12 @@ defmodule Hologram.FrameworkTest do
 
       result = elixir_modules_info(availability, stdlib_deps, opts)
 
-      # Module explicitly deferred
-      assert result[Bitwise].status == :deferred
-
-      # All functions done (Atom has only simple deps, all available)
+      # All functions done, even when deferred (Atom has only simple deps, all available)
       assert result[Atom].status == :done
 
-      # Deferred takes precedence over all functions done
-      result_with_deferred_atom =
-        elixir_modules_info(
-          availability,
-          stdlib_deps,
-          Keyword.put(opts, :deferred_elixir_modules, [Atom, Bitwise])
-        )
-
-      assert result_with_deferred_atom[Atom].status == :deferred
+      # Deferred takes precedence over any function done (List.first/1 has no deps)
+      assert result[List].done_fun_count > 0
+      assert result[List].status == :deferred
 
       # Any function in progress (Base depends on {:erlang, :==, 2})
       assert result[Base].status == :in_progress
@@ -1297,37 +1288,37 @@ defmodule Hologram.FrameworkTest do
       end)
     end
 
-    test "prioritizes status in correct order: in_progress > deferred > done > todo", %{
+    test "prioritizes status in correct order: done > in_progress > deferred > todo", %{
       stdlib_deps: stdlib_deps
     } do
       availability =
         build_availability(stdlib_deps, %{
           {:erlang, :hd, 1} => :available,
           {:erlang, :+, 2} => :available,
-          {:erlang, :/, 2} => :available,
+          {:erlang, :tl, 1} => :partial,
           {:erlang, :*, 2} => :partial
         })
 
       # Test all precedence levels:
-      # - hd/1 is available AND in both in_progress and deferred -> should be :in_progress
-      # - +/2 is available AND in deferred -> should be :deferred
+      # - hd/1 is available AND in in_progress -> should be :done
+      # - +/2 is available AND in deferred -> should be :done
+      # - tl/1 is partial AND in both in_progress and deferred -> should be :in_progress
       # - -/2 is missing AND in deferred -> should be :deferred
-      # - //2 is available and in none of the lists -> should be :done
       # - */2 is partial and in none of the lists -> should be :todo
       opts = [
-        in_progress_erlang_funs: [{:erlang, :hd, 1}],
-        deferred_erlang_funs: [{:erlang, :hd, 1}, {:erlang, :+, 2}, {:erlang, :-, 2}]
+        in_progress_erlang_funs: [{:erlang, :hd, 1}, {:erlang, :tl, 1}],
+        deferred_erlang_funs: [{:erlang, :+, 2}, {:erlang, :-, 2}, {:erlang, :tl, 1}]
       ]
 
       result = erlang_funs_info(availability, stdlib_deps, opts)
 
-      # :in_progress takes precedence over deferred and available
-      assert result[{:erlang, :hd, 1}].status == :in_progress
-      # :deferred takes precedence over available
-      assert result[{:erlang, :+, 2}].status == :deferred
+      # :done when available, whatever list it is in
+      assert result[{:erlang, :hd, 1}].status == :done
+      assert result[{:erlang, :+, 2}].status == :done
+      # :in_progress takes precedence over deferred when not available
+      assert result[{:erlang, :tl, 1}].status == :in_progress
+      # :deferred when not available and not in progress
       assert result[{:erlang, :-, 2}].status == :deferred
-      # :done when available and not in any list
-      assert result[{:erlang, :/, 2}].status == :done
       # :todo when not available and not in any list
       assert result[{:erlang, :*, 2}].status == :todo
     end

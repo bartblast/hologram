@@ -196,8 +196,8 @@ defmodule Hologram.Framework do
   The status of a function is, in this order of precedence:
 
   - its status in `:overrides`,
-  - `:deferred` - when it is in `:deferred_elixir_funs`,
   - `:done` - when all its Erlang dependencies are done (see `erlang_funs_info/3`),
+  - `:deferred` - when it is in `:deferred_elixir_funs`,
   - `:in_progress` - when some of its Erlang dependencies are done or in progress,
   - `:todo` - otherwise.
   """
@@ -271,8 +271,8 @@ defmodule Hologram.Framework do
 
   The status of a module is, in this order of precedence:
 
-  - `:deferred` - when it is in `:deferred_elixir_modules`,
   - `:done` - when all its functions are done (see `elixir_funs_info/3`),
+  - `:deferred` - when it is in `:deferred_elixir_modules`,
   - `:in_progress` - when some of its functions are done or in progress,
   - `:todo` - otherwise.
   """
@@ -544,9 +544,9 @@ defmodule Hologram.Framework do
 
   The status of a function is, in this order of precedence:
 
+  - `:done` - when it is `:available`,
   - `:in_progress` - when it is in `:in_progress_erlang_funs`,
   - `:deferred` - when it is in `:deferred_erlang_funs`,
-  - `:done` - when it is `:available`,
   - `:todo` - otherwise, when it is `:partial` or `:missing`.
 
   Raises when the availability map lacks an Erlang function of `stdlib_deps`.
@@ -712,11 +712,11 @@ defmodule Hologram.Framework do
          deferred_elixir_funs_set
        ) do
     cond do
-      MapSet.member?(deferred_elixir_funs_set, elixir_mfa) ->
-        :deferred
-
       Enum.all?(erlang_deps, &(erlang_funs_info[&1].status == :done)) ->
         :done
+
+      MapSet.member?(deferred_elixir_funs_set, elixir_mfa) ->
+        :deferred
 
       Enum.any?(erlang_deps, &(erlang_funs_info[&1].status in [:done, :in_progress])) ->
         :in_progress
@@ -737,11 +737,11 @@ defmodule Hologram.Framework do
 
   defp calculate_elixir_module_status(module, elixir_funs_info, deferred_elixir_modules_set) do
     cond do
-      MapSet.member?(deferred_elixir_modules_set, module) ->
-        :deferred
-
       Enum.all?(elixir_funs_info, &(&1.status == :done)) ->
         :done
+
+      MapSet.member?(deferred_elixir_modules_set, module) ->
+        :deferred
 
       Enum.any?(elixir_funs_info, &(&1.status in [:done, :in_progress])) ->
         :in_progress
@@ -777,9 +777,9 @@ defmodule Hologram.Framework do
          deferred_erlang_funs_set
        ) do
     cond do
+      availability == :available -> :done
       MapSet.member?(in_progress_erlang_funs_set, erlang_mfa) -> :in_progress
       MapSet.member?(deferred_erlang_funs_set, erlang_mfa) -> :deferred
-      availability == :available -> :done
       true -> :todo
     end
   end
