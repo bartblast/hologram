@@ -28,8 +28,9 @@ defmodule Hologram.Compiler.CallGraph.BytecodeParityTest do
     {String, :split, 2}
   ]
 
-  # The functions the bytecode reach holds and the IR reach doesn't, each a call the compiled code
-  # makes and the IR doesn't.
+  # The functions the bytecode reach may hold and the IR reach doesn't, each a call the compiled
+  # code makes and the IR doesn't. Collected on Elixir 1.20 / OTP 29; other compiler versions may
+  # emit fewer of these calls, so the test asserts only that nothing outside this list shows up.
   @bytecode_only_mfas [
     # map.field compiles to a call of :elixir_erl_pass.no_parens_remote/2 when the map isn't known
     # to be a map, as in Kernel.inspect/2 and Hologram.Component.put_state/3. Its lambda raises
@@ -117,13 +118,14 @@ defmodule Hologram.Compiler.CallGraph.BytecodeParityTest do
     bytecode_reach: bytecode_reach,
     ir_reach: ir_reach
   } do
-    bytecode_only_mfas =
+    unexpected_mfas =
       bytecode_reach
       |> named_mfas()
       |> MapSet.difference(named_mfas(ir_reach))
+      |> MapSet.difference(MapSet.new(@bytecode_only_mfas))
       |> Enum.sort()
 
-    assert bytecode_only_mfas == Enum.sort(@bytecode_only_mfas)
+    assert unexpected_mfas == []
   end
 
   test "the bytecode reach holds every module the IR reach holds", %{
