@@ -73,7 +73,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.IncrementalBuild
 
   # The module is most of the lib suite's serial phase, so CI runs it in a job of its own, split
-  # across two jobs on the slow tiers (see lib_compile_task_tests in .github/workflows/ci.yml).
+  # across two jobs on every tier (see lib_compile_task_tests in .github/workflows/ci.yml).
   @moduletag :compile_task
 
   @lib_js_dir Path.join([Reflection.root_dir(), "assets", "js"])
@@ -4153,7 +4153,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   describe "kept compile state" do
-    # On the slow tiers CI runs these tests in a job apart from the module's other tests (see
+    # CI runs these tests in a job apart from the module's other tests (see
     # lib_compile_task_tests in .github/workflows/ci.yml).
     @describetag :kept_compile_state
 
