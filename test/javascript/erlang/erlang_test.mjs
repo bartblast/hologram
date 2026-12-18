@@ -13180,6 +13180,25 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("compiled fun with a new uniq", () => {
+      const newUniq = Type.bitstring("0123456789abcdef");
+
+      const fun = Type.compiledFunction(
+        Type.atom("u"),
+        "-a/2-fun-0-",
+        1,
+        3,
+        111932525,
+        [Type.integer(1)],
+        (...args) => Type.tuple(args),
+        newUniq,
+      );
+
+      const result = Type.tupleGet(Type.listToArray(fun_info(fun))[3], 1);
+
+      assertBoxedStrictEqual(result, newUniq);
+    });
+
     // Client only, the BEAM has no such funs.
     it("local function defined outside of any module", () => {
       const fun = Type.anonymousFunction(0, [], Interpreter.buildContext());
@@ -13293,6 +13312,26 @@ describe("Erlang", () => {
       const expected = Type.tuple([Type.atom("uniq"), Type.integer(111932525)]);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("compiled fun with a new uniq, new_uniq item", () => {
+      const newUniq = Type.bitstring("0123456789abcdef");
+
+      const fun = Type.compiledFunction(
+        Type.atom("u"),
+        "-a/2-fun-0-",
+        1,
+        3,
+        111932525,
+        [Type.integer(1)],
+        (...args) => Type.tuple(args),
+        newUniq,
+      );
+
+      const result = fun_info(fun, Type.atom("new_uniq"));
+      const expected = Type.tuple([Type.atom("new_uniq"), newUniq]);
+
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("raises ArgumentError if the first arg is not a fun", () => {
@@ -21037,6 +21076,44 @@ describe("Erlang", () => {
         ...encodeNested(fetchInfo("index")),
         ...encodeNested(fetchInfo("uniq")),
         ...encodeNested(fetchInfo("pid")),
+        ...[97, 5],
+      ];
+
+      const expected = Bitstring.fromBytes([
+        ...[131, 112],
+        ...[0, 0, 0, rest.length + 4],
+        ...rest,
+      ]);
+
+      assertBoxedStrictEqual(term_to_binary(fun), expected);
+    });
+
+    it("compiled fun with a new uniq", () => {
+      // fun(X) -> {X, A} end in a(A) of the Erlang module u
+      const fun = Type.compiledFunction(
+        Type.atom("u"),
+        "-a/1-fun-0-",
+        1,
+        3,
+        111932525,
+        [integer5],
+        (...args) => Type.tuple(args),
+        Type.bitstring("0123456789abcdef"),
+      );
+
+      const pid = [
+        ...Bitstring.toBytes(term_to_binary(ERTS.INIT_PID)).slice(1),
+      ];
+
+      const rest = [
+        1,
+        ...new TextEncoder().encode("0123456789abcdef"),
+        ...[0, 0, 0, 3],
+        ...[0, 0, 0, 1],
+        ...[119, 1, 117],
+        ...[97, 3],
+        ...[98, 6, 171, 244, 109],
+        ...pid,
         ...[97, 5],
       ];
 

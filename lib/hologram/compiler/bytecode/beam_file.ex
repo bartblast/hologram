@@ -5,14 +5,15 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
   alias Hologram.Compiler.Bytecode.BeamFile
 
-  defstruct module: nil, exports: nil, imports: [], functions: [], records: []
+  defstruct module: nil, exports: nil, imports: [], functions: [], records: [], md5: nil
 
   @type t :: %BeamFile{
           module: module,
           exports: MapSet.t({atom, arity}),
           imports: [mfa],
           functions: [function_info],
-          records: [record_def]
+          records: [record_def],
+          md5: binary | nil
         }
 
   # A function in BEAM order: entry is the label calls jump to, fail the func_info label (the
@@ -53,14 +54,15 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   @record_def_marker 5
 
   @doc """
-  Reads a module's BEAM binary: its name, exports, imports, functions and native record
-  definitions.
+  Reads a module's BEAM binary: its name, exports, imports, functions, native record
+  definitions and MD5.
 
   Atoms and literals come resolved inside the instructions. Every line instruction comes in
   OTP 29's form, `{:line, [{:location, file, line}]}` or `{:line, []}`, on every OTP version.
   `executable_line` and `debug_line` instructions keep their line index on every OTP version.
   Records come from the Recs chunk in definition order, and are `[]` when the module has none,
-  as on OTP versions before 29.
+  as on OTP versions before 29. The MD5 is the binary's `:beam_lib.md5/1`, which a module loaded
+  from this binary gives as `module_info(:md5)` and as the new_uniq of the funs it makes.
 
   Raises `ArgumentError` when the binary isn't a BEAM file or beam_disasm reports an error.
   Other damage, like a corrupt Code chunk, can fail with a different error.
@@ -72,6 +74,8 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
         {:ok, {^module, [{:imports, imports}, {~c"Line", line_chunk}, {~c"Recs", recs_chunk}]}} =
           :beam_lib.chunks(binary, [:imports, ~c"Line", ~c"Recs"], [:allow_missing_chunks])
 
+        {:ok, {^module, md5}} = :beam_lib.md5(binary)
+
         line_table =
           if line_chunk == :missing_chunk,
             do: nil,
@@ -82,7 +86,8 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
           exports: MapSet.new(labeled_exports, fn {name, arity, _label} -> {name, arity} end),
           imports: imports,
           functions: Enum.map(code, &build_function(&1, line_table)),
-          records: read_records(binary, module, recs_chunk)
+          records: read_records(binary, module, recs_chunk),
+          md5: md5
         }
 
       {:error, source, reason} when source in [:beam_lib, :beam_disasm] ->

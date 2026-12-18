@@ -798,6 +798,27 @@ defmodule Hologram.Compiler.BytecodeTest do
              )
     end
 
+    test "passes the module's MD5 as the new uniq" do
+      make_fun = fn index -> {:make_fun3, {:m, :g, 0}, index, 7, {:x, 0}, {:list, []}} end
+      f = %{@f | body: [make_fun.(1), make_fun.(0), :return]}
+
+      js =
+        compile(%{
+          @beam_file
+          | functions: [f, %{@g | body: [:return]}],
+            md5: Base.decode16!("00112233445566778899AABBCCDDEEFF")
+        })
+
+      assert String.ends_with?(
+               js,
+               normalize_newlines("""
+               Interpreter.defineCompiledLambda("m", "g", 0, 0, 7, f1, c1);
+               Interpreter.defineCompiledLambda("m", "g", 0, 1, 7, f1, c1);
+               })();
+               """)
+             )
+    end
+
     test "registers no lambda for a module without funs" do
       refute compile(@beam_file, @families) =~ "defineCompiledLambda"
     end

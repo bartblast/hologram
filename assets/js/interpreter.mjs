@@ -690,7 +690,7 @@ export default class Interpreter {
   }
 
   // Returns the entry defineCompiledLambda() registered for the given module (atom text), index and
-  // oldUniq: {name, totalArity, lambda}, or null when there is none.
+  // oldUniq: {name, totalArity, lambda, newUniq}, or null when there is none.
   static compiledLambda(module, index, oldUniq) {
     return (
       Interpreter.#compiledLambdas.get(module)?.get(`${index}/${oldUniq}`) ??
@@ -918,8 +918,9 @@ export default class Interpreter {
   // Registers the function a compiled module's funs are made of, so a fun restored from its saved
   // form finds its code. The module and name are atom texts (JS strings), and totalArity counts the
   // env values in. index and oldUniq identify a lambda in one version of a module, since erlc
-  // derives oldUniq from the module's code. Defining a lambda again replaces it, as every bundle
-  // holding the module registers its own copy.
+  // derives oldUniq from the module's code. newUniq is the module's MD5 as a binary term, or null
+  // when it isn't known. Defining a lambda again replaces it, as every bundle holding the module
+  // registers its own copy.
   static defineCompiledLambda(
     module,
     name,
@@ -927,6 +928,7 @@ export default class Interpreter {
     index,
     oldUniq,
     lambda,
+    newUniq = null,
   ) {
     let moduleLambdas = Interpreter.#compiledLambdas.get(module);
 
@@ -937,7 +939,7 @@ export default class Interpreter {
 
     moduleLambdas.set(
       `${index}/${oldUniq}`,
-      Object.freeze({name, totalArity, lambda}),
+      Object.freeze({name, totalArity, lambda, newUniq}),
     );
   }
 

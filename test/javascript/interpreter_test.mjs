@@ -4608,6 +4608,7 @@ describe("Interpreter", () => {
         name: "-f/1-fun-0-",
         totalArity: 2,
         lambda: lambda,
+        newUniq: null,
       });
     });
 
@@ -7278,6 +7279,28 @@ describe("Interpreter", () => {
       assert.strictEqual(registered(1, 1), lambda1);
       assert.strictEqual(registered(2, 1), lambda2);
       assert.strictEqual(registered(1, 2), lambda3);
+    });
+
+    it("stores the new uniq", () => {
+      const newUniq = Type.bitstring("0123456789abcdef");
+
+      Interpreter.defineCompiledLambda(
+        "define_compiled_lambda_test",
+        "-f/1-fun-0-",
+        1,
+        5,
+        1,
+        () => Type.atom("a"),
+        newUniq,
+      );
+
+      const entry = Interpreter.compiledLambda(
+        "define_compiled_lambda_test",
+        5,
+        1,
+      );
+
+      assert.strictEqual(entry.newUniq, newUniq);
     });
   });
 

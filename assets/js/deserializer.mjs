@@ -122,6 +122,8 @@ export default class Deserializer {
       obj.o,
       env,
       entry === null ? Interpreter.PENDING_LAMBDA : entry.lambda,
+      // A payload written before the new uniq was added has none.
+      obj.q === undefined ? null : $.#deserializeValue(obj.q, version, state),
     );
 
     fun.uniq = obj.u;

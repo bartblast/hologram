@@ -148,6 +148,7 @@ export default class Type {
       env: null,
       index: null,
       lambda: null,
+      newUniq: null,
       oldUniq: null,
     };
   }
@@ -244,10 +245,20 @@ export default class Type {
   // A fun made by bytecode-compiled code (the BEAM's make_fun3). module is the module atom, name
   // the name of the function the fun runs (the lambda), arity the fun's arity, index and oldUniq
   // the BEAM's identity of the fun within its module, env the captured values and lambda the JS
-  // function, called with the fun's args followed by env. env is never mutated.
+  // function, called with the fun's args followed by env. env is never mutated. newUniq is the
+  // module's MD5 as a binary term, or null when it isn't known (a fun built by hand).
   // The context is built directly, since Interpreter.buildContext() turns any module into an
   // Elixir alias.
-  static compiledFunction(module, name, arity, index, oldUniq, env, lambda) {
+  static compiledFunction(
+    module,
+    name,
+    arity,
+    index,
+    oldUniq,
+    env,
+    lambda,
+    newUniq = null,
+  ) {
     return {
       type: "anonymous_function",
       arity: arity,
@@ -262,6 +273,7 @@ export default class Type {
       env: env,
       index: index,
       lambda: lambda,
+      newUniq: newUniq,
       oldUniq: oldUniq,
     };
   }
@@ -427,6 +439,7 @@ export default class Type {
       env: null,
       index: null,
       lambda: null,
+      newUniq: null,
       oldUniq: null,
     };
   }

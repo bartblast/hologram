@@ -561,7 +561,7 @@ const Erlang = {
 
   // Returns what identifies a local fun besides its arity: the module as an atom term, index and
   // oldUniq as numbers, newUniq as the 16 bytes of a Uint8Array, and env as an array of terms.
-  // The array may be the fun's own storage, so callers must not mutate it.
+  // newUniq and env may be the fun's own storage, so callers must not mutate them.
   // Start _fun_identity/1
   "_fun_identity/1": (fun) => {
     const isCompiled = fun.lambda !== null;
@@ -574,16 +574,22 @@ const Erlang = {
     const index = isCompiled ? fun.index : fun.uniq;
     const oldUniq = isCompiled ? fun.oldUniq : fun.uniq;
 
-    // The BEAM's new_uniq is an MD5 of the module's code, which can't be matched here, so it's
-    // derived from the fun's identity instead.
-    const newUniq = new Uint8Array(16);
-    const dataView = new DataView(newUniq.buffer);
+    // The BEAM's new_uniq is the MD5 of the module, which a compiled fun carries. A fun without one
+    // (an interpreted fun or a compiled fun built by hand) gets one derived from its identity.
+    let newUniq;
 
-    if (isCompiled) {
-      dataView.setBigInt64(0, BigInt(index));
+    if (isCompiled && fun.newUniq !== null) {
+      newUniq = Bitstring.toBytes(fun.newUniq);
+    } else {
+      newUniq = new Uint8Array(16);
+      const dataView = new DataView(newUniq.buffer);
+
+      if (isCompiled) {
+        dataView.setBigInt64(0, BigInt(index));
+      }
+
+      dataView.setBigInt64(8, BigInt(oldUniq));
     }
-
-    dataView.setBigInt64(8, BigInt(oldUniq));
 
     let env = fun.env;
 

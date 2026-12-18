@@ -89,6 +89,7 @@ describe("Type", () => {
         env: null,
         index: null,
         lambda: null,
+        newUniq: null,
         oldUniq: null,
       };
 
@@ -127,6 +128,7 @@ describe("Type", () => {
         env: null,
         index: null,
         lambda: null,
+        newUniq: null,
         oldUniq: null,
       };
 
@@ -445,40 +447,60 @@ describe("Type", () => {
     });
   });
 
-  it("compiledFunction()", () => {
-    ERTS.funSequence.reset();
-
+  describe("compiledFunction()", () => {
     const module = Type.atom("my_module");
     const env = [Type.integer(1), Type.atom("a")];
     const lambda = (x, y, z) => Type.tuple([x, y, z]);
 
-    const result = Type.compiledFunction(
-      module,
-      "-my_fun/1-fun-0-",
-      1,
-      2,
-      12345,
-      env,
-      lambda,
-    );
+    it("without new uniq", () => {
+      ERTS.funSequence.reset();
 
-    const expected = {
-      type: "anonymous_function",
-      arity: 1,
-      asyncClauses: null,
-      capturedFunction: null,
-      capturedModule: null,
-      clauses: null,
-      context: {module: module, stacktrace: null, vars: {}},
-      name: "-my_fun/1-fun-0-",
-      uniq: 1,
-      env: env,
-      index: 2,
-      lambda: lambda,
-      oldUniq: 12345,
-    };
+      const result = Type.compiledFunction(
+        module,
+        "-my_fun/1-fun-0-",
+        1,
+        2,
+        12345,
+        env,
+        lambda,
+      );
 
-    assert.deepStrictEqual(result, expected);
+      const expected = {
+        type: "anonymous_function",
+        arity: 1,
+        asyncClauses: null,
+        capturedFunction: null,
+        capturedModule: null,
+        clauses: null,
+        context: {module: module, stacktrace: null, vars: {}},
+        name: "-my_fun/1-fun-0-",
+        uniq: 1,
+        env: env,
+        index: 2,
+        lambda: lambda,
+        newUniq: null,
+        oldUniq: 12345,
+      };
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("with new uniq", () => {
+      const newUniq = Type.bitstring("0123456789abcdef");
+
+      const result = Type.compiledFunction(
+        module,
+        "-my_fun/1-fun-0-",
+        1,
+        2,
+        12345,
+        env,
+        lambda,
+        newUniq,
+      );
+
+      assert.strictEqual(result.newUniq, newUniq);
+    });
   });
 
   describe("componentMetadataStruct()", () => {
@@ -1212,6 +1234,7 @@ describe("Type", () => {
       env: null,
       index: null,
       lambda: null,
+      newUniq: null,
       oldUniq: null,
     };
 

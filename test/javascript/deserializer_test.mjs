@@ -7,6 +7,7 @@ import {
   nativeRecordFixture,
 } from "./support/helpers.mjs";
 
+import Bitstring from "../../assets/js/bitstring.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
 import Erlang_Re from "../../assets/js/erlang/re.mjs";
 import ERTS from "../../assets/js/erts.mjs";
@@ -552,6 +553,46 @@ describe("Deserializer", () => {
           assert.deepStrictEqual(restored, {...fun, uniq: restored.uniq});
           assert.strictEqual(restored.context.module, fun.context.module);
           assert.strictEqual(restored.lambda, fun.lambda);
+        });
+
+        it("keeps its new uniq", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const fun = Type.compiledFunction(
+            Type.atom(module),
+            "-my_fun/0-fun-0-",
+            1,
+            0,
+            12345,
+            [Type.integer(2), Type.integer(3)],
+            Interpreter.compiledLambda(module, 0, 12345).lambda,
+            // An MD5 isn't valid UTF-8 text.
+            Bitstring.fromHex("6f782c8f0bc1a9fed353938ef31ddc31", 0),
+          );
+
+          const restored = restore(fun);
+
+          assert.deepStrictEqual(
+            Bitstring.toBytes(restored.newUniq),
+            Bitstring.toBytes(fun.newUniq),
+          );
+        });
+
+        it("gets a null new uniq from a payload written without one", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const restored = deserialize(
+            `[4,{"t":"cf","m":"a${module}","n":"j-my_fun/0-fun-0-","a":3,"i":0,"o":12345,"u":1,"e":["i2","i3"]}]`,
+          );
+
+          assert.isNull(restored.newUniq);
+
+          assert.deepStrictEqual(
+            Interpreter.callAnonymousFunction(restored, [Type.atom("x")]),
+            Type.tuple([Type.atom("x"), Type.integer(2), Type.integer(3)]),
+          );
         });
 
         it("is equal to the fun before the save and found as its map key", () => {

@@ -11,12 +11,13 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.NativeRecord
 
   # The state the instruction families get while one function of a module is compiled.
-  # functions, the constants and lambdas are module-wide; the other fields belong to the current
-  # function. functions maps each compiled function to its JS name. constants maps each interned
-  # term to its JS name and encoding, and constant_order lists the terms newest first. lambdas maps
-  # each lambda the compiled functions make a fun of to its JS. location is the {file, line} of the
-  # last line instruction, or nil, and head_location the line of the function head (its func_info),
-  # or nil. registers holds the registers the function uses, locals the other function-local JS
+  # functions, md5, the constants and lambdas are module-wide; the other fields belong to the
+  # current function. functions maps each compiled function to its JS name. md5 is the module's
+  # MD5 (see BeamFile.read/1), or nil. constants maps each interned term to its JS name and
+  # encoding, and constant_order lists the terms newest first. lambdas maps each lambda the
+  # compiled functions make a fun of to its JS. location is the {file, line} of the last line
+  # instruction, or nil, and head_location the line of the function head (its func_info), or nil.
+  # registers holds the registers the function uses, locals the other function-local JS
   # variables, labels the labels a jump can target, jumps? whether the function jumps to one of
   # them, catch the JS of the function's catch block, or nil, and calls what the function's code
   # calls or refers to.
@@ -36,6 +37,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           lambdas: %{lambda => String.t()},
           locals: MapSet.t(String.t()),
           location: BeamFile.location() | nil,
+          md5: binary | nil,
           module: module,
           registers: MapSet.t(register)
         }
@@ -68,6 +70,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
             lambdas: %{},
             locals: nil,
             location: nil,
+            md5: nil,
             module: nil,
             registers: nil
 
@@ -78,7 +81,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
   hand-written.
   """
   @spec new(BeamFile.t()) :: t
-  def new(%BeamFile{module: module, functions: functions}) do
+  def new(%BeamFile{module: module, functions: functions, md5: md5}) do
     function_names =
       functions
       |> Enum.reject(&:erlang.is_builtin(module, &1.name, &1.arity))
@@ -90,6 +93,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
       functions: function_names,
       labels: MapSet.new(),
       locals: MapSet.new(),
+      md5: md5,
       module: module,
       registers: MapSet.new()
     }
