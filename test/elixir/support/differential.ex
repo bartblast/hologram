@@ -323,6 +323,9 @@ defmodule Hologram.Test.Differential do
     * `:skipped` - the `name: arity` functions the run may skip, checked by
       `assert_module_runs_like_beam/3` and ignored here
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
+    * `:other_modules` - modules, or BEAM binaries with debug info, that the module calls, compiled
+      whole and put before its JS, apart from their C functions, which stay hand-written
+      (default: none)
   """
   @spec run_module(module | binary, Path.t(), keyword) :: run
   def run_module(module_or_binary, tmp_dir, opts \\ []) do
@@ -335,7 +338,8 @@ defmodule Hologram.Test.Differential do
         args: %{},
         known: %{},
         skipped: [],
-        setup_js: ""
+        setup_js: "",
+        other_modules: []
       )
 
     binary = object_code!(module_or_binary)
@@ -502,7 +506,11 @@ defmodule Hologram.Test.Differential do
         beam_file,
         calls,
         tmp_dir,
-        [js_args: false, missing: removed_exports] ++ Keyword.take(opts, [:families, :setup_js])
+        [
+          js_args: false,
+          missing: removed_exports,
+          other_modules: Enum.map(opts[:other_modules], &object_code!/1)
+        ] ++ Keyword.take(opts, [:families, :setup_js])
       )
 
   defp tally({call, _beam_result, _js_result, comparison}, run, known) do

@@ -110,6 +110,26 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  test ":unicode_util", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:unicode_util, tmp_dir)
+  end
+
+  test ":unicode", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:unicode, tmp_dir, other_modules: [:unicode_util])
+  end
+
+  test ":string", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:string, tmp_dir,
+      other_modules: [:unicode, :unicode_util],
+      skipped: [
+        # every call that doesn't raise reaches lists:join/2, which the client lacks
+        replace: 3,
+        # every call that doesn't raise reaches lists:join/2, which the client lacks
+        replace: 4
+      ]
+    )
+  end
+
   # Drawn tuples rarely all have the key position, and drawn lists are rarely of equal length, which
   # zipwith/3 and zipwith3/4 need to return a value.
   defp lists_args do
