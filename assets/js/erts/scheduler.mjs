@@ -159,6 +159,8 @@ export default class Scheduler {
             x[i] = values[i];
           }
 
+          // Drops the higher registers an earlier process left behind.
+          x.length = values.length;
           process.x = null;
         }
 

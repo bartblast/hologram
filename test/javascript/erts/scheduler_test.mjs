@@ -257,6 +257,25 @@ describe("Scheduler", () => {
     );
   });
 
+  it("drops the registers an earlier process of the same run left behind", () => {
+    let seenLength = null;
+    let seenX1 = null;
+
+    function inspector() {
+      seenLength = x.length;
+      seenX1 = x[1];
+      return state.stack.pop();
+    }
+
+    Scheduler.spawn(identity, [1, 2, 3]);
+    Scheduler.spawn(inspector, [4]);
+
+    Scheduler.run();
+
+    assert.strictEqual(seenLength, 1);
+    assert.isUndefined(seenX1);
+  });
+
   it("clears the registers when the loop ends", () => {
     Scheduler.spawn(identity, [1, 2]);
 
