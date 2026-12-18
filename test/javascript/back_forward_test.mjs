@@ -288,6 +288,7 @@ describe("BackForward", () => {
       BackForward.historyId = originalHistoryId;
       globalThis.Hologram.config.liveReload = false;
       Hologram.bootState = "pending";
+      Hologram.deadEpochs.clear();
       Hologram.domEpoch = 0;
       Hologram.loadingPageModule = null;
       Hologram.registryEpoch = 0;
@@ -538,17 +539,15 @@ describe("BackForward", () => {
 
       const epoch = Hologram.registryEpoch;
 
+      assert.isFalse(Hologram.deadEpochs.has(epoch));
+
       const errors = errorsRaisedLater(() => pageBundleScripts()[0].onerror());
 
       await waitForEventLoop();
 
-      try {
-        assert.strictEqual(errors.length, 1);
-        assert.isTrue(Hologram.deadEpochs.has(epoch));
-        sinon.assert.notCalled(restorePageStateStub);
-      } finally {
-        Hologram.deadEpochs.delete(epoch);
-      }
+      assert.strictEqual(errors.length, 1);
+      assert.isTrue(Hologram.deadEpochs.has(epoch));
+      sinon.assert.notCalled(restorePageStateStub);
     });
   });
 
