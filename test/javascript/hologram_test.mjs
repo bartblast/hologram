@@ -1056,6 +1056,65 @@ describe("Hologram", () => {
       );
     });
 
+    // A benchmark puts the array there before the page script runs.
+    describe("with a timings array", () => {
+      afterEach(() => {
+        delete globalThis.Hologram.timings;
+      });
+
+      it("records the action's name and time", () => {
+        globalThis.Hologram.timings = [];
+
+        Hologram.executeAction(actionFor(registered(cid1)));
+
+        assert.strictEqual(globalThis.Hologram.timings.length, 1);
+
+        const entry = globalThis.Hologram.timings[0];
+
+        assert.strictEqual(entry.kind, "action");
+        assert.strictEqual(entry.name, "test_action");
+        assert.isAtLeast(entry.ms, 0);
+        assert.isAtLeast(entry.at, entry.ms);
+      });
+
+      // Profiling logs a line per call of an IR-encoded function only.
+      it("runs the action with profiling off", () => {
+        globalThis.Hologram.timings = [];
+
+        let isProfilingEnabled = null;
+
+        callNamedFunctionStub.callsFake((_module, _fun, _args, _context) => {
+          isProfilingEnabled = globalThis.Hologram.isProfilingEnabled;
+          return Type.componentStruct({state: Type.map()});
+        });
+
+        Hologram.executeAction(actionFor(registered(cid1)));
+
+        assert.isFalse(isProfilingEnabled);
+      });
+    });
+
+    describe("without a timings array", () => {
+      it("records nothing", () => {
+        Hologram.executeAction(actionFor(registered(cid1)));
+
+        assert.isUndefined(globalThis.Hologram.timings);
+      });
+
+      it("runs the action with profiling on", () => {
+        let isProfilingEnabled = null;
+
+        callNamedFunctionStub.callsFake((_module, _fun, _args, _context) => {
+          isProfilingEnabled = globalThis.Hologram.isProfilingEnabled;
+          return Type.componentStruct({state: Type.map()});
+        });
+
+        Hologram.executeAction(actionFor(registered(cid1)));
+
+        assert.isTrue(isProfilingEnabled);
+      });
+    });
+
     describe("after the tab moved to another user", () => {
       let refreshStub;
 
@@ -15202,6 +15261,48 @@ describe("Hologram", () => {
       assert.throws(() => Hologram.render(), "template raised");
 
       sinon.assert.notCalled(rendered);
+    });
+
+    // A benchmark puts the array there before the page script runs.
+    describe("with a timings array", () => {
+      afterEach(() => {
+        delete globalThis.Hologram.timings;
+      });
+
+      it("records the render's time", () => {
+        stubRender(() => null);
+        globalThis.Hologram.timings = [];
+
+        Hologram.render();
+
+        assert.strictEqual(globalThis.Hologram.timings.length, 1);
+
+        const entry = globalThis.Hologram.timings[0];
+
+        assert.strictEqual(entry.kind, "render");
+        assert.isAtLeast(entry.ms, 0);
+        assert.isAtLeast(entry.at, entry.ms);
+      });
+
+      it("records nothing when the render raised", () => {
+        stubRender(() => {
+          throw new Error("template raised");
+        });
+
+        globalThis.Hologram.timings = [];
+
+        assert.throws(() => Hologram.render(), "template raised");
+
+        assert.deepStrictEqual(globalThis.Hologram.timings, []);
+      });
+    });
+
+    it("records nothing without a timings array", () => {
+      stubRender(() => null);
+
+      Hologram.render();
+
+      assert.isUndefined(globalThis.Hologram.timings);
     });
 
     // A popstate before the first render waits for the start to settle (see
