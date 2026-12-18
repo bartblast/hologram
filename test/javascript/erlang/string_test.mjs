@@ -1749,6 +1749,13 @@ describe("Erlang_String", () => {
         assertBoxedStrictEqual(result, Type.bitstring("World"));
       });
 
+      it("keeps invalid UTF-8 bytes after the first character", () => {
+        const input = Bitstring.fromBytes([97, 255]);
+        const result = titlecase(input);
+
+        assertBoxedStrictEqual(result, Bitstring.fromBytes([65, 255]));
+      });
+
       it("raises ArgumentError for invalid UTF-8 binary", () => {
         const invalidBinary = Bitstring.fromBytes([255, 255]);
 

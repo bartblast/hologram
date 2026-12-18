@@ -954,6 +954,10 @@ defmodule Hologram.ExJsConsistency.Erlang.StringTest do
       assert :string.titlecase("world") == "World"
     end
 
+    test "keeps invalid UTF-8 bytes after the first character" do
+      assert :string.titlecase(<<97, 255>>) == <<65, 255>>
+    end
+
     test "raises ArgumentError for invalid UTF-8 binary" do
       invalid_binary = <<255, 255>>
 

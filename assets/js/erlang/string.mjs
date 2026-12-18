@@ -684,12 +684,12 @@ const Erlang_String = {
 
       const {codepointNum, rest} = extraction;
       const restBinary = rest[0]; // Tail of the improper list
-      const restText = Bitstring.toText(restBinary);
 
       const uppercasedCodepoints = uppercaseCodepoint(codepointNum);
       const uppercasedFirst = String.fromCodePoint(...uppercasedCodepoints);
 
-      return Type.bitstring(uppercasedFirst + restText);
+      // The tail can hold bytes that aren't valid UTF-8, so it's appended as bytes
+      return Bitstring.concat([Type.bitstring(uppercasedFirst), restBinary]);
     }
 
     // Handle lists (charlists/iolists)
