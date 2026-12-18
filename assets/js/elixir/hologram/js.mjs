@@ -53,7 +53,7 @@ function resolveBinding(term, callerModule) {
 // own join(), becomes text that way.
 function arrayKeyText(array) {
   const path = new Set([array]);
-  const frames = [{array: array, index: 0, length: array.length}];
+  const frames = [{array: array, index: 0, length: keyArrayLength(array)}];
   let text = "";
 
   while (frames.length > 0) {
@@ -72,7 +72,7 @@ function arrayKeyText(array) {
     if (isPlainKeyArray(item)) {
       if (!path.has(item)) {
         path.add(item);
-        frames.push({array: item, index: 0, length: item.length});
+        frames.push({array: item, index: 0, length: keyArrayLength(item)});
       }
     } else if (item !== null && item !== undefined) {
       // Not String(item), which gives a symbol's description where join() raises
@@ -81,6 +81,16 @@ function arrayKeyText(array) {
   }
 
   return text;
+}
+
+// An array's length the way join() reads it, which a proxy can give as any value: a number from 0
+// to the largest safe integer, cut to a whole number.
+function keyArrayLength(array) {
+  const length = Math.trunc(+array.length);
+
+  if (!(length > 0)) return 0;
+
+  return Math.min(length, Number.MAX_SAFE_INTEGER);
 }
 
 // Whether the value is an array that becomes text through the built-in join(), which

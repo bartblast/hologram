@@ -949,6 +949,41 @@ describe("unbox()", () => {
         assert.deepStrictEqual(unbox(term, callerModule), {"x,": 1});
       });
 
+      // join() turns the length into a whole number from 0 up. Reading on past it stops with an
+      // error.
+      it("with an imported array whose length isn't a number", () => {
+        const imported = (length) => {
+          const nativeValue = Type.nativeValueStruct(
+            "object",
+            ERTS.registerNativeObject(
+              new Proxy([7, 8], {
+                get(target, key, receiver) {
+                  if (key === "length") return length;
+
+                  if (typeof key === "string" && /^\d+$/.test(key) && key > 9) {
+                    throw new Error("read past the length");
+                  }
+
+                  return Reflect.get(target, key, receiver);
+                },
+              }),
+            ),
+          );
+
+          return Type.tuple([Type.bitstring("x"), nativeValue]);
+        };
+
+        const term = Type.map([
+          [imported(undefined), Type.integer(1)],
+          [imported("2.5"), Type.integer(2)],
+        ]);
+
+        assert.deepStrictEqual(unbox(term, callerModule), {
+          "x,": 1,
+          "x,7,8": 2,
+        });
+      });
+
       it("with an imported array that has its own join()", () => {
         const imported = [7];
         imported.join = () => "custom";
