@@ -12,12 +12,17 @@ defmodule HologramPagesBenchmark.AnimationPage do
   @tick_count 100
   @tick_delay 16
 
+  # The tick delay once the ticks have been stopped, past the end of any load.
+  @stopped_tick_delay 600_000
+
   @height 300
   @width 600
 
   state :frame, :integer, default: 0
   state :height, :integer
   state :particles, :list
+  state :shown?, :boolean, default: true
+  state :tick_delay, :integer, default: @tick_delay
   state :ticks_left, :integer, default: 0
   state :width, :integer
 
@@ -34,12 +39,15 @@ defmodule HologramPagesBenchmark.AnimationPage do
     ~HOLO"""
     <p>
       <button id="start" $click="start">Run the ticks</button>
+      <button id="stop" $click="stop">Stop the ticks</button>
       frame {@frame}
     </p>
     <svg width={@width} height={@height} style="border: 1px solid #ccc">
-      {%for particle <- @particles}
-        <circle cx={particle.x} cy={particle.y} r={particle.radius} fill={particle.color} />
-      {/for}
+      {%if @shown?}
+        {%for particle <- @particles}
+          <circle cx={particle.x} cy={particle.y} r={particle.radius} fill={particle.color} />
+        {/for}
+      {/if}
     </svg>
     """
   end
@@ -47,8 +55,18 @@ defmodule HologramPagesBenchmark.AnimationPage do
   def action(:start, _params, component) do
     component
     |> put_state(:ticks_left, @tick_count)
-    |> put_action(name: :tick, delay: @tick_delay)
+    |> put_action(name: :tick, delay: component.state.tick_delay)
   end
+
+  # Stops the ticks for the rest of the load: it also empties the box and puts off the ticks of
+  # later starts. So a load can stop and start many times over, which times the two tiny actions,
+  # with no tick between them and without rendering every particle each time.
+  def action(:stop, _params, component) do
+    put_state(component, shown?: false, tick_delay: @stopped_tick_delay, ticks_left: 0)
+  end
+
+  # The tick that was waiting when the ticks were stopped.
+  def action(:tick, _params, %{state: %{ticks_left: 0}} = component), do: component
 
   def action(:tick, _params, component) do
     ticks_left = component.state.ticks_left - 1
@@ -61,7 +79,7 @@ defmodule HologramPagesBenchmark.AnimationPage do
       )
 
     if ticks_left > 0 do
-      put_action(component, name: :tick, delay: @tick_delay)
+      put_action(component, name: :tick, delay: component.state.tick_delay)
     else
       component
     end

@@ -14,9 +14,14 @@ defmodule HologramPagesBenchmark.BigListPage do
   # The single-row changes a burst chains, each one an action and a render of its own.
   @burst_size 100
 
+  # The delay of a burst's first change once bursts have been stopped, past the end of any load.
+  @stopped_burst_delay 600_000
+
+  state :burst_delay, :integer, default: 0
   state :burst_left, :integer, default: 0
   state :changes, :integer, default: 0
   state :rows, :list
+  state :shown?, :boolean, default: true
 
   def init(_params, component, _server) do
     put_state(component, :rows, Rows.build(@row_count))
@@ -27,17 +32,20 @@ defmodule HologramPagesBenchmark.BigListPage do
     <p>
       <button id="change-row" $click="change_row">Change a row</button>
       <button id="start-burst" $click="start_burst">Change rows one by one</button>
+      <button id="stop-burst" $click="stop_burst">Stop changing rows</button>
       {@changes} changes
     </p>
     <table>
       <tbody>
-        {%for row <- @rows}
-          <tr>
-            <td>{row.id}</td>
-            <td>{row.label}</td>
-            <td>{row.value}</td>
-          </tr>
-        {/for}
+        {%if @shown?}
+          {%for row <- @rows}
+            <tr>
+              <td>{row.id}</td>
+              <td>{row.label}</td>
+              <td>{row.value}</td>
+            </tr>
+          {/for}
+        {/if}
       </tbody>
     </table>
     """
@@ -50,7 +58,14 @@ defmodule HologramPagesBenchmark.BigListPage do
   def action(:start_burst, _params, component) do
     component
     |> put_state(:burst_left, @burst_size)
-    |> put_action(:burst_row)
+    |> put_action(name: :burst_row, delay: component.state.burst_delay)
+  end
+
+  # Stops bursts for the rest of the load: it also empties the list and puts off the changes of
+  # later bursts. So a load can stop and start them many times over, which times the two tiny
+  # actions, with no change between them and without rendering every row each time.
+  def action(:stop_burst, _params, component) do
+    put_state(component, burst_delay: @stopped_burst_delay, burst_left: 0, shown?: false)
   end
 
   def action(:burst_row, _params, component) do

@@ -64,14 +64,46 @@ defmodule HologramPagesBenchmark.ReportTest do
     }
   ]
 
+  # Two loads per side and pass. On /big-list, b's change_row is 50% slower, its render the same,
+  # and the navigation was missed on side b in pass 2.
+  @timings %{
+    "pages" => [
+      %{
+        "path" => "/big-list",
+        "loads" =>
+          for pass <- [1, 2], side <- ["a", "b"], _load <- 1..2 do
+            factor = if side == "b", do: 1.5, else: 1.0
+
+            samples = [
+              ["first load", [100.0]],
+              ["change_row", [10.0 * factor, 20.0 * factor]],
+              ["change_row render", [5.0, 5.0]]
+            ]
+
+            navigation = if side == "b" and pass == 2, do: [], else: [["navigation", [30.0]]]
+
+            %{"pass" => pass, "samples" => samples ++ navigation, "side" => side}
+          end,
+        "oneRun" => []
+      }
+    ]
+  }
+
   @run %{
     app: "/apps/pages",
-    browser: %{"chrome" => "Chrome/159.0", "node" => "v24.13.0", "sizes" => @sizes},
+    browser: %{
+      "chrome" => "Chrome/159.0",
+      "node" => "v24.13.0",
+      "sizes" => @sizes,
+      "timings" => @timings
+    },
     date: ~D[2026-12-18],
     load_average: "1.50 1.20 1.00",
     machine: "Darwin 25.6.0 arm64",
+    runs: 2,
     scenario: "pages",
-    sides: @sides
+    sides: @sides,
+    warmup: 1
   }
 
   test "file_name/2 names the report by the date and both sides' short shas" do
@@ -83,6 +115,61 @@ defmodule HologramPagesBenchmark.ReportTest do
              %{path: "/big-list", a: 208_000, b: 225_000, ratio: 225_000 / 208_000},
              %{path: "/strings", a: 400, b: 1_000, ratio: 2.5}
            ]
+  end
+
+  test "timing_rows/2 judges each measurement of a page from its per-load means" do
+    assert [%{path: "/big-list", measurements: measurements}] =
+             Report.timing_rows(@timings["pages"], @sides)
+
+    assert Enum.map(measurements, & &1.name) == [
+             "first load",
+             "change_row",
+             "change_row render",
+             "navigation"
+           ]
+
+    change_row = Enum.find(measurements, &(&1.name == "change_row"))
+
+    assert change_row.missing == []
+    assert change_row.verdict.a.median == 15.0
+    assert change_row.verdict.b.median == 22.5
+    assert change_row.verdict.slower?
+  end
+
+  test "timing_rows/2 gives a measurement a side lacks in a pass no verdict" do
+    [%{measurements: measurements}] = Report.timing_rows(@timings["pages"], @sides)
+
+    assert %{missing: [:b], verdict: nil} = Enum.find(measurements, &(&1.name == "navigation"))
+  end
+
+  test "timing_rows/2 gives a measurement a side lacks in only one load no verdict" do
+    [page] = @timings["pages"]
+    [load | loads] = page["loads"]
+    samples = Enum.reject(load["samples"], fn [name, _samples] -> name == "first load" end)
+    pages = [%{page | "loads" => [%{load | "samples" => samples} | loads]}]
+
+    [%{measurements: measurements}] = Report.timing_rows(pages, @sides)
+
+    assert %{missing: [:a], verdict: nil} = Enum.find(measurements, &(&1.name == "first load"))
+  end
+
+  test "timing_rows/2 gives a measurement that runs once per load its figures but no verdict" do
+    [%{measurements: measurements}] = Report.timing_rows(one_run_pages(), @sides)
+
+    change_row = Enum.find(measurements, &(&1.name == "change_row"))
+
+    assert change_row.missing == []
+    assert change_row.verdict.a.median == 15.0
+    assert change_row.verdict.b.median == 22.5
+    assert change_row.verdict.slower? == nil
+  end
+
+  test "timing_rows/2 still judges the render of an action whose own time runs once per load" do
+    [%{measurements: measurements}] = Report.timing_rows(one_run_pages(), @sides)
+
+    render = Enum.find(measurements, &(&1.name == "change_row render"))
+
+    assert render.verdict.slower? == false
   end
 
   describe "render/1" do
@@ -139,5 +226,68 @@ defmodule HologramPagesBenchmark.ReportTest do
       assert report =~ "3. Chrome: Chrome/159.0"
       assert report =~ "4. Node: v24.13.0"
     end
+
+    test "the timing table has a row per measurement with both sides and the verdict", %{
+      report: report
+    } do
+      assert report =~
+               """
+               ### /big-list
+
+               | Measurement | a median | a p25 to p75 | b median | b p25 to p75 | b / a | a gap | b gap | Verdict |
+               | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+               | first load | 100.00 | 100.00 to 100.00 | 100.00 | 100.00 to 100.00 | 1.00 | 0.0% | 0.0% | pass |
+               | change_row | 15.00 | 15.00 to 15.00 | 22.50 | 22.50 to 22.50 | 1.50 | 0.0% | 0.0% | slower |
+               | change_row render | 5.00 | 5.00 to 5.00 | 5.00 | 5.00 to 5.00 | 1.00 | 0.0% | 0.0% | pass |
+               | navigation | | | | | | | | missing in some loads on b |
+               """
+    end
+
+    test "sums up the verdicts and lists the slower and missing measurements", %{report: report} do
+      assert report =~ "2 of 4 measurements pass"
+      assert report =~ "Slower on side b:\n\n1. /big-list change_row: 1.50, over a limit of 1.03"
+
+      assert report =~
+               "Missing in some loads:\n\n1. /big-list navigation: missing in some loads on b"
+    end
+
+    test "names the warm-up loads and the counted loads per pass", %{report: report} do
+      assert report =~
+               "loaded once per side to warm up, then 2 times per side in each of two passes"
+    end
+  end
+
+  test "render/1 shows the times of a measurement that runs once per load and leaves it uncounted" do
+    run = put_in(@run.browser["timings"], %{"pages" => one_run_pages()})
+    report = Report.render(run)
+
+    assert report =~
+             "| change_row | 15.00 | 15.00 to 15.00 | 22.50 | 22.50 to 22.50 | 1.50 | 0.0% | 0.0% | " <>
+               "one run per load, too small to judge |"
+
+    assert report =~ "2 of 3 measurements pass"
+    assert report =~ "Not counted there: 1 that can run only once per load, too small to judge."
+    refute report =~ "Slower on side b"
+  end
+
+  test "render/1 says nothing about measurements that run once per load when there are none" do
+    refute Report.render(@run) =~ "once per load"
+  end
+
+  test "render/1 leaves the warm-up out when there was none" do
+    report = Report.render(%{@run | runs: 1, warmup: 0})
+
+    assert report =~ "Each timed page loaded once per side in each of two passes"
+  end
+
+  test "render/1 says why the timings were skipped" do
+    run = put_in(@run.browser["timings"], %{"skipped" => "side b has no recorder"})
+
+    assert Report.render(run) =~ "## Timings\n\nSkipped: side b has no recorder.\n"
+  end
+
+  # The timings with the scenario saying change_row runs once per load.
+  defp one_run_pages do
+    Enum.map(@timings["pages"], &%{&1 | "oneRun" => ["change_row"]})
   end
 end

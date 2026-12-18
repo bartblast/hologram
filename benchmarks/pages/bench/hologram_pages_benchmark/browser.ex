@@ -5,15 +5,20 @@ defmodule HologramPagesBenchmark.Browser do
   # It runs under the shell's keeper like the builds, so Chrome, which it starts in its own process
   # group, never outlives the run. Its output goes to a log, and what it measured to a JSON file.
 
+  alias HologramPagesBenchmark.Scenario
   alias HologramPagesBenchmark.Shell
 
   @doc """
-  Measures the bundle sizes of the given pages on each side's server, given as the side and the
-  server's URL, and returns what the browser part wrote: Chrome's and Node's versions and, per
-  page, each side's bundle files with their sizes. Raises with the end of its log when it fails.
+  Measures the given scenario pages on each side's server, given as the side and the server's URL:
+  every page's bundle sizes, then the timed pages' timings, the given warm-up loads per side, then
+  two passes of the given runs per side. Returns what the browser part wrote: Chrome's and Node's
+  versions, per page each side's bundle files with their sizes, and the timings, per timed page
+  the measurements taken once per load and each counted load's side, pass and samples, or the
+  reason they were skipped. Raises with the end
+  of its log when it fails.
   """
-  @spec measure!([{atom, String.t()}], [String.t()], String.t(), String.t()) :: map
-  def measure!(sides, paths, repo_path, bench_path) do
+  @spec measure!([{atom, String.t()}], [map], keyword, String.t(), String.t()) :: map
+  def measure!(sides, pages, opts, repo_path, bench_path) do
     spec_path = Path.join(bench_path, "browser-spec.json")
     output_path = Path.join(bench_path, "browser-output.json")
     log = Path.join(bench_path, "browser.log")
@@ -21,10 +26,27 @@ defmodule HologramPagesBenchmark.Browser do
     File.rm_rf!(output_path)
     File.rm_rf!(log)
 
+    timed =
+      pages
+      |> Enum.filter(&Scenario.timed?/1)
+      |> Enum.map(fn page ->
+        steps = Map.get(page, :steps, [])
+
+        %{
+          navLink: Map.get(page, :nav_link),
+          oneRun: Map.get(page, :one_run, []),
+          path: page.path,
+          steps: Enum.map(steps, &Scenario.encode_step/1)
+        }
+      end)
+
     spec = %{
       output: output_path,
-      pages: paths,
-      sides: Enum.map(sides, fn {name, url} -> %{name: name, url: url} end)
+      pages: Enum.map(pages, & &1.path),
+      runs: Keyword.fetch!(opts, :runs),
+      sides: Enum.map(sides, fn {name, url} -> %{name: name, url: url} end),
+      timed: timed,
+      warmup: Keyword.fetch!(opts, :warmup)
     }
 
     File.write!(spec_path, Jason.encode!(spec))

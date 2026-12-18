@@ -6,10 +6,20 @@
 // `node browser.mjs <spec path>`. It drives headless Chrome over the DevTools protocol and writes
 // what it measured as JSON to the path the spec names.
 //
-// The spec: {sides: [{name, url}], pages: [path], output: path}. For each page it loads the page
-// once per side, each load in a browser context of its own so the sides share no cookies or
-// storage, lists the Hologram bundles the page loaded and fetches them to measure their raw, gzip
-// and Brotli sizes.
+// The spec: {sides: [{name, url}], pages: [path], timed: [{path, steps, navLink, oneRun}], runs,
+// warmup, output: path}. Each load is in a browser context of its own, so the sides share no cookies or
+// storage, and in a window 800 by 600 pixels.
+//
+// Sizes: each page loads once per side, and the Hologram bundles it loaded are fetched to measure
+// their raw, gzip and Brotli sizes.
+//
+// Timings: each timed page loads on both sides in turn, first the warm-up loads, then two passes
+// of counted loads, the pages one after another in each pass. A load records what the runtime's
+// timing recorder pushes to globalThis.Hologram.timings, runs the page's steps, see
+// benchmarks/pages/scenarios/pages.exs, then clicks its nav link, and turns the entries into the
+// load's samples: per measurement name, the times in milliseconds. oneRun names the measurements
+// the steps can take only once per load, and a load that has one any other number of times fails
+// the run. A side whose Hologram records nothing has no recorder, and then no timings are taken.
 //
 // Only the side's own origin is reached: every other origin and the site's own analytics script
 // are blocked, so third-party scripts neither count nor run. A load fails the run when the page
@@ -37,6 +47,407 @@ const QUIET_MS = 500;
 
 // How long Chrome may take to print its DevTools address.
 const LAUNCH_TIMEOUT_MS = 30_000;
+
+// The window each load gets. Narrower than a desktop layout's breakpoint, so a page's drawer
+// menu and its actions are there to measure.
+const VIEWPORT = {deviceScaleFactor: 1, height: 600, mobile: false, width: 800};
+
+// How long a step may wait for the page: for the entries it waits for, for the sync stream to say
+// the browser holds everything, and for a navigation to render the next page.
+const WAIT_TIMEOUT_MS = 20_000;
+const SYNC_TIMEOUT_MS = 30_000;
+const NAVIGATION_TIMEOUT_MS = 10_000;
+
+// What a wait for a document's boot render says when none came.
+const NO_RENDER = "no render was recorded";
+
+// How long a page whose navigation failed may take to tell its state, and to draw a frame for it.
+const STATE_TIMEOUT_MS = 5_000;
+const FRAME_TIMEOUT_MS = 1_000;
+
+// How long the page must make no requests and record nothing before its nav link is clicked, so
+// what it wrote is saved, and no late render of the page being left, like one confirming a write,
+// is taken for the next page's.
+const SETTLE_MS = 300;
+
+// How long the page must make no IndexedDB writes after the sync stream says it holds everything,
+// so the browser has saved what the stream sent.
+const STORAGE_QUIET_MS = 500;
+
+// Key codes of the named keys a step may press. A one-character key types its character.
+const KEY_CODES = {
+  ArrowDown: 40,
+  ArrowLeft: 37,
+  ArrowRight: 39,
+  ArrowUp: 38,
+  Backspace: 8,
+  Enter: 13,
+  Escape: 27,
+  Tab: 9,
+};
+
+// Runs in a timed load's every document before the page's own scripts. It gives the runtime the
+// array its timing recorder pushes to, and keeps what the steps wait on in
+// globalThis.__pagesBenchmark: when the sync stream first said the browser holds everything, the
+// IndexedDB writes in progress and when the last one ended, the last pointerdown, how many times
+// each action ran, and waiters the pushes and those events wake. For a navigation that fails it
+// also keeps the last pointer events and the file operations in progress, since the runtime saves
+// the page being left to a file before it shows the next one.
+const RECORDER_SCRIPT = `(() => {
+  const bench = {
+    counts: new Map(),
+    fileOperations: new Map(),
+    lastPointerDownAt: null,
+    lastPushAt: 0,
+    lastWriteAt: 0,
+    pathChangedAt: null,
+    pointerEvents: [],
+    syncedAt: null,
+    waiters: new Set(),
+    writes: 0,
+  };
+
+  const timings = [];
+
+  timings.push = function (...entries) {
+    const length = Array.prototype.push.apply(this, entries);
+
+    for (const entry of entries) {
+      if (entry.kind === "action") {
+        bench.counts.set(entry.name, bench.count(entry.name) + 1);
+      }
+    }
+
+    bench.lastPushAt = performance.now();
+    bench.notify();
+    return length;
+  };
+
+  bench.notify = () => {
+    for (const waiter of [...bench.waiters]) {
+      waiter();
+    }
+  };
+
+  // Resolves once the test passes, checked now, on every push or event, and every pollMs when
+  // given, for what nothing announces, like a URL change. Rejects after timeoutMs.
+  bench.until = (test, timeoutMs, what, pollMs = null) =>
+    new Promise((resolve, reject) => {
+      if (test()) {
+        resolve();
+        return;
+      }
+
+      const done = () => {
+        clearTimeout(timer);
+        clearInterval(poll);
+        bench.waiters.delete(waiter);
+      };
+
+      const waiter = () => {
+        if (test()) {
+          done();
+          resolve();
+        }
+      };
+
+      const timer = setTimeout(() => {
+        done();
+        reject(new Error(what + " within " + timeoutMs + " ms"));
+      }, timeoutMs);
+
+      const poll = pollMs === null ? null : setInterval(waiter, pollMs);
+
+      bench.waiters.add(waiter);
+    });
+
+  bench.count = (action) => bench.counts.get(action) ?? 0;
+
+  // The first element the selector finds that's shown, scrolled into view, with its middle in the
+  // window, or null when there's none.
+  bench.locate = (selector) => {
+    for (const element of document.querySelectorAll(selector)) {
+      if (!element.checkVisibility()) {
+        continue;
+      }
+
+      element.scrollIntoView({behavior: "instant", block: "center", inline: "center"});
+
+      const rect = element.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+
+      if (rect.width > 0 && rect.height > 0 && x >= 0 && y >= 0 && x < innerWidth && y < innerHeight) {
+        return {element, x, y};
+      }
+    }
+
+    return null;
+  };
+
+  // Runs the steps of a repeat step the given times, and returns how long that took. They run in
+  // the page, with events made here, since driving each from outside takes several round trips.
+  // The runtime times an action and its render itself, so how the event came doesn't count. The
+  // page gets a turn between runs, for what it has waiting. An element is located once, since
+  // that makes the browser lay out the page.
+  bench.repeat = async (times, steps, timeoutMs) => {
+    const startAt = performance.now();
+    const located = new Map();
+    const turn = new MessageChannel();
+    let mouse = null;
+
+    const locate = (selector) => {
+      if (!located.get(selector)?.element.isConnected) {
+        const location = bench.locate(selector);
+
+        if (location === null) {
+          throw new Error("nothing shown matches " + selector);
+        }
+
+        located.set(selector, location);
+      }
+
+      return located.get(selector);
+    };
+
+    const dispatch = ({element, x, y}, type, buttons) => {
+      const init = {bubbles: true, buttons, cancelable: true, clientX: x, clientY: y, composed: true, view: window};
+
+      element.dispatchEvent(
+        new PointerEvent("pointer" + type, {
+          ...init,
+          button: type === "move" ? -1 : 0,
+          isPrimary: true,
+          pointerId: 1,
+          pointerType: "mouse",
+        }),
+      );
+
+      element.dispatchEvent(new MouseEvent("mouse" + type, init));
+    };
+
+    for (let run = 0; run < times; run++) {
+      const before = new Map(bench.counts);
+
+      for (const [name, ...args] of steps) {
+        switch (name) {
+          case "click": {
+            const location = locate(args[0]);
+            dispatch(location, "down", 1);
+            dispatch(location, "up", 0);
+            location.element.click();
+            break;
+          }
+
+          case "wait": {
+            const [action, total] = args;
+            const target = (before.get(action) ?? 0) + total;
+
+            if (bench.count(action) < target) {
+              await bench.until(
+                () => bench.count(action) >= target,
+                timeoutMs,
+                "run " + (run + 1) + " of a repeat recorded no " + total + " " + action + " entries",
+              );
+            }
+            break;
+          }
+
+          case "mouse_down":
+            mouse = locate(args[0]);
+            dispatch(mouse, "down", 1);
+            break;
+
+          case "mouse_up":
+            dispatch(mouse, "up", 0);
+            break;
+
+          default:
+            throw new Error("a repeat can't take the step " + name);
+        }
+      }
+
+      await new Promise((resolve) => {
+        turn.port1.onmessage = resolve;
+        turn.port2.postMessage(null);
+      });
+    }
+
+    turn.port1.close();
+
+    return performance.now() - startAt;
+  };
+
+  // Resolves once the given time has passed since what lastAt returns, which may move meanwhile.
+  bench.quiet = async (lastAt, quietMs, timeoutMs, what) => {
+    const deadline = performance.now() + timeoutMs;
+
+    for (;;) {
+      const idle = performance.now() - lastAt();
+
+      if (idle >= quietMs) {
+        return;
+      }
+
+      if (performance.now() + quietMs - idle > deadline) {
+        throw new Error(what + " within " + timeoutMs + " ms");
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, quietMs - idle));
+    }
+  };
+
+  // The render that showed the page a click navigated to: the first that follows no action after
+  // the URL changed to the link's since the click. The page being left can still render after the
+  // click, until the runtime has the next page and changes the URL.
+  bench.navigationRender = (path, clickAt) =>
+    location.pathname === path && bench.pathChangedAt > clickAt
+      ? timings.find(
+          (entry, index) =>
+            entry.kind === "render" &&
+            entry.at > bench.pathChangedAt &&
+            timings[index - 1]?.kind !== "action",
+        )
+      : undefined;
+
+  // What tells why a navigation didn't end, with how many milliseconds ago each thing happened, so
+  // it reads the same when the click loaded another document, which holds nothing from before it:
+  // where the page is and whether it still draws frames, what the click hit, what its storage is
+  // doing, and the last entries.
+  bench.navigationState = async (frameTimeoutMs) => {
+    // Before the wait for a frame, so the times line up with those of the requests.
+    const now = performance.now();
+
+    const frame = await Promise.race([
+      new Promise((resolve) => requestAnimationFrame(() => resolve("drawn"))),
+      new Promise((resolve) =>
+        setTimeout(() => resolve("none within " + frameTimeoutMs + " ms"), frameTimeoutMs),
+      ),
+    ]);
+
+    const ago = (at) => (at === null ? null : Math.round(now - at));
+
+    return {
+      documentLoadedAgo: ago(0),
+      fileOperationsWaiting: [...bench.fileOperations.values()].map(({at, name}) => [name, ago(at)]),
+      frame,
+      indexedDbWritesWaiting: bench.writes,
+      lastEntries: timings.slice(-5).map(({at, kind, name}) => [kind, name, ago(at)]),
+      path: location.pathname,
+      pathChangedAgo: ago(bench.pathChangedAt),
+      pointerEvents: bench.pointerEvents.map(({at, target, type}) => [
+        type,
+        target.outerHTML?.slice(0, 120) ?? target.nodeName,
+        ago(at),
+      ]),
+      visibility: document.visibilityState,
+    };
+  };
+
+  for (const method of ["pushState", "replaceState"]) {
+    const native = history[method];
+
+    history[method] = function (...args) {
+      const pathBefore = location.pathname;
+      const result = native.apply(this, args);
+
+      if (location.pathname !== pathBefore) {
+        bench.pathChangedAt = performance.now();
+      }
+
+      return result;
+    };
+  }
+
+  (globalThis.Hologram ??= {}).timings = timings;
+  globalThis.__pagesBenchmark = bench;
+
+  addEventListener(
+    "pointerdown",
+    (event) => {
+      bench.lastPointerDownAt = event.timeStamp;
+    },
+    {capture: true},
+  );
+
+  for (const type of ["pointerdown", "pointerup", "click"]) {
+    addEventListener(
+      type,
+      (event) => {
+        bench.pointerEvents.push({at: event.timeStamp, target: event.target, type});
+
+        if (bench.pointerEvents.length > 3) {
+          bench.pointerEvents.shift();
+        }
+      },
+      {capture: true},
+    );
+  }
+
+  for (const [prototype, names] of [
+    [globalThis.StorageManager?.prototype, ["getDirectory"]],
+    [globalThis.FileSystemDirectoryHandle?.prototype, ["getFileHandle"]],
+    [globalThis.FileSystemFileHandle?.prototype, ["createWritable"]],
+    [globalThis.FileSystemWritableFileStream?.prototype, ["write"]],
+    [globalThis.WritableStream?.prototype, ["close"]],
+  ]) {
+    for (const name of names) {
+      const native = prototype?.[name];
+
+      if (!native) {
+        continue;
+      }
+
+      prototype[name] = function (...args) {
+        const operation = {};
+        const end = () => bench.fileOperations.delete(operation);
+        const result = native.apply(this, args);
+
+        bench.fileOperations.set(operation, {at: performance.now(), name});
+        result.then(end, end);
+
+        return result;
+      };
+    }
+  }
+
+  const NativeEventSource = globalThis.EventSource;
+
+  globalThis.EventSource = class extends NativeEventSource {
+    constructor(...args) {
+      super(...args);
+
+      this.addEventListener("synced", (event) => {
+        if (bench.syncedAt === null && JSON.parse(event.data).scope === "all") {
+          bench.syncedAt = performance.now();
+          bench.notify();
+        }
+      });
+    }
+  };
+
+  const transaction = IDBDatabase.prototype.transaction;
+
+  IDBDatabase.prototype.transaction = function (stores, mode, ...rest) {
+    const tx = transaction.call(this, stores, mode, ...rest);
+
+    if (mode === "readwrite") {
+      bench.writes++;
+      bench.lastWriteAt = performance.now();
+
+      const end = () => {
+        bench.writes--;
+        bench.lastWriteAt = performance.now();
+        bench.notify();
+      };
+
+      tx.addEventListener("complete", end);
+      tx.addEventListener("abort", end);
+    }
+
+    return tx;
+  };
+})();`;
 
 class Cdp {
   #listeners = new Set();
@@ -88,6 +499,13 @@ class Cdp {
   }
 
   send(method, params = {}, sessionId = undefined) {
+    // Nothing would ever answer it.
+    if (this.#ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(
+        new Error(`${method}: the connection to Chrome closed`),
+      );
+    }
+
     const id = this.#nextId++;
 
     return new Promise((resolve, reject) => {
@@ -185,7 +603,7 @@ async function launchChrome() {
     await cdp.send("Browser.close").catch(() => {});
     cdp.close();
 
-    if (chrome.exitCode === null) {
+    if (chrome.exitCode === null && chrome.signalCode === null) {
       await new Promise((resolve) => {
         const timer = setTimeout(() => chrome.kill("SIGKILL"), 5_000);
 
@@ -196,6 +614,9 @@ async function launchChrome() {
       });
     }
 
+    // Helpers Chrome starts, like its crash handler, can outlive it with its stderr still open,
+    // which would keep this process from ending.
+    chrome.stderr.destroy();
     removeProfile(userDataDir);
   };
 
@@ -213,9 +634,11 @@ function removeProfile(userDataDir) {
 }
 
 // Loads the URL in a new browser context, waits until it has loaded and gone quiet, and returns
-// the page with the requests it made. Throws when the load fails, the document answers with an
-// error status, or the page throws or logs a console error.
-async function loadPage(cdp, url) {
+// the page with the requests it made. The init script, when given, runs in each of the page's
+// documents before its own scripts. Throws when the load fails, the document answers with an
+// error status, or the page throws or logs a console error. The page keeps collecting errors
+// until it's closed, see checkErrors.
+async function loadPage(cdp, url, initScript = null) {
   const {host, origin} = new URL(url);
   const {browserContextId} = await cdp.send("Target.createBrowserContext", {
     disposeOnDetach: true,
@@ -223,9 +646,15 @@ async function loadPage(cdp, url) {
 
   const page = {
     browserContextId,
+    documentStatus: null,
     errors: [],
+    inFlight: new Set(),
+    lastActivity: performance.now(),
+    loaded: false,
     requests: new Map(),
     sessionId: null,
+    stop: () => {},
+    url,
   };
 
   try {
@@ -241,132 +670,252 @@ async function loadPage(cdp, url) {
 
     page.sessionId = sessionId;
 
-    const inFlight = new Set();
-    let lastActivity = performance.now();
-    let loaded = false;
-    let documentStatus = null;
-
-    const stop = cdp.on((message) => {
-      if (message.sessionId !== sessionId) {
-        return;
-      }
-
-      const params = message.params;
-
-      switch (message.method) {
-        case "Network.requestWillBeSent":
-          page.requests.set(params.requestId, {
-            type: params.type,
-            url: params.request.url,
-          });
-
-          // The page's event stream stays open for as long as the page does, so waiting for
-          // it to finish would never end.
-          if (params.type !== "EventSource") {
-            inFlight.add(params.requestId);
-          }
-
-          lastActivity = performance.now();
-          break;
-
-        case "Network.responseReceived":
-          if (params.type === "Document" && documentStatus === null) {
-            documentStatus = params.response.status;
-          }
-          break;
-
-        case "Network.loadingFinished":
-        case "Network.loadingFailed":
-          inFlight.delete(params.requestId);
-          lastActivity = performance.now();
-          break;
-
-        case "Page.loadEventFired":
-          loaded = true;
-          break;
-
-        case "Runtime.consoleAPICalled":
-          if (params.type === "error") {
-            page.errors.push(
-              `console error: ${params.args.map(describeValue).join(" ")}`,
-            );
-          }
-          break;
-
-        case "Runtime.exceptionThrown": {
-          const details = params.exceptionDetails;
-
-          page.errors.push(
-            `exception: ${details.exception?.description ?? details.text}`,
-          );
-          break;
-        }
+    page.stop = cdp.on((message) => {
+      if (message.sessionId === sessionId) {
+        receivePageEvent(page, message.method, message.params);
       }
     });
 
-    try {
-      await Promise.all([
-        cdp.send("Network.enable", {}, sessionId),
-        cdp.send("Page.enable", {}, sessionId),
-        cdp.send("Runtime.enable", {}, sessionId),
-      ]);
+    await Promise.all([
+      cdp.send("Network.enable", {}, sessionId),
+      cdp.send("Page.enable", {}, sessionId),
+      cdp.send("Runtime.enable", {}, sessionId),
+      cdp.send("Emulation.setDeviceMetricsOverride", VIEWPORT, sessionId),
+    ]);
 
-      // The first pattern that matches decides.
+    // The first pattern that matches decides.
+    await cdp.send(
+      "Network.setBlockedURLs",
+      {
+        urlPatterns: [
+          {block: true, urlPattern: `${origin}/assets/analytics.js`},
+          {block: false, urlPattern: `${origin}/*`},
+          {block: false, urlPattern: `ws://${host}/*`},
+          {block: true, urlPattern: "*://*:*/*"},
+        ],
+      },
+      sessionId,
+    );
+
+    if (initScript !== null) {
       await cdp.send(
-        "Network.setBlockedURLs",
-        {
-          urlPatterns: [
-            {block: true, urlPattern: `${origin}/assets/analytics.js`},
-            {block: false, urlPattern: `${origin}/*`},
-            {block: false, urlPattern: `ws://${host}/*`},
-            {block: true, urlPattern: "*://*:*/*"},
-          ],
-        },
+        "Page.addScriptToEvaluateOnNewDocument",
+        {source: initScript},
         sessionId,
       );
+    }
 
+    await cdp.send("Page.bringToFront", {}, sessionId);
+
+    await loadDocument(cdp, page, async () => {
       const {errorText} = await cdp.send("Page.navigate", {url}, sessionId);
 
       if (errorText) {
         throw new Error(`loading ${url} failed: ${errorText}`);
       }
-
-      const deadline = performance.now() + LOAD_TIMEOUT_MS;
-
-      while (
-        !loaded ||
-        inFlight.size > 0 ||
-        performance.now() - lastActivity < QUIET_MS
-      ) {
-        if (performance.now() > deadline) {
-          throw new Error(
-            `${url} didn't load and go quiet within ${LOAD_TIMEOUT_MS} ms`,
-          );
-        }
-
-        await sleep(50);
-      }
-    } finally {
-      stop();
-    }
-
-    if (documentStatus === null || documentStatus >= 400) {
-      throw new Error(`${url} answered with status ${documentStatus}`);
-    }
-
-    if (page.errors.length > 0) {
-      throw new Error(`${url} failed:\n\n${page.errors.join("\n")}`);
-    }
+    });
 
     return page;
   } catch (error) {
     // The load's own error is the one worth reporting.
     await closePage(cdp, page).catch(() => {});
-    throw error;
+    throw withPageErrors(page, error);
+  }
+}
+
+// Starts a document load with the given function, like a navigation or a reload, and waits until
+// it has loaded and gone quiet. Throws as loadPage does.
+async function loadDocument(cdp, page, start) {
+  page.documentStartedAt = performance.now();
+  page.documentStatus = null;
+  page.loaded = false;
+
+  await start();
+
+  const deadline = performance.now() + LOAD_TIMEOUT_MS;
+
+  while (
+    !page.loaded ||
+    page.inFlight.size > 0 ||
+    performance.now() - page.lastActivity < QUIET_MS
+  ) {
+    if (performance.now() > deadline) {
+      throw new Error(
+        `${page.url} didn't load and go quiet within ${LOAD_TIMEOUT_MS} ms`,
+      );
+    }
+
+    await sleep(50);
+  }
+
+  if (page.documentStatus === null || page.documentStatus >= 400) {
+    throw new Error(`${page.url} answered with status ${page.documentStatus}`);
+  }
+
+  checkErrors(page);
+}
+
+// Throws when the page has thrown or logged a console error since it loaded.
+function checkErrors(page) {
+  if (page.errors.length > 0) {
+    throw new Error(`${page.url} failed:\n\n${page.errors.join("\n")}`);
+  }
+}
+
+// Adds to the error's message what the page itself threw or logged, likely why its load failed.
+function withPageErrors(page, error) {
+  if (page.errors.length > 0 && !error.message.includes(page.errors[0])) {
+    error.message += `\n\nThe page reported:\n\n${page.errors.join("\n")}`;
+  }
+
+  return error;
+}
+
+// What tells why a navigation clicked at the given time didn't end: the requests made since, those
+// still waiting included, and the page's own state, see bench.navigationState.
+async function describeNavigation(cdp, page, clickedAt) {
+  const now = performance.now();
+
+  const requests = [...page.requests.values()]
+    .filter(
+      ({endedAt, startedAt}) =>
+        startedAt >= clickedAt || endedAt === null || endedAt >= clickedAt,
+    )
+    .map(
+      ({
+        endedAt,
+        failure,
+        isPageData,
+        method,
+        startedAt,
+        status,
+        type,
+        url,
+      }) => {
+        const started = `${method} ${url} (${type}), sent ${Math.round(now - startedAt)} ms ago`;
+        const pageData = isPageData ? " with page data" : "";
+        const answer =
+          status === null ? "no answer" : `status ${status}${pageData}`;
+
+        const end =
+          endedAt === null
+            ? "still waiting"
+            : `${failure ?? "finished"} after ${Math.round(endedAt - startedAt)} ms`;
+
+        return `${started}, ${answer}, ${end}`;
+      },
+    );
+
+  // A page that's stuck never answers.
+  const state = await Promise.race([
+    evaluate(
+      cdp,
+      page,
+      `__pagesBenchmark.navigationState(${FRAME_TIMEOUT_MS})`,
+    ).then(
+      (result) =>
+        Object.entries(result)
+          .map(([key, value]) => `${key}: ${JSON.stringify(value)}`)
+          .join("\n"),
+      (error) => `couldn't be read: ${error.message}`,
+    ),
+    sleep(STATE_TIMEOUT_MS).then(
+      () => `the page didn't answer within ${STATE_TIMEOUT_MS} ms`,
+    ),
+  ]);
+
+  return [
+    `\n\nThe nav link on ${page.url} was clicked ${Math.round(now - clickedAt)} ms ago. The requests since, and those open before:\n`,
+    requests.length > 0 ? requests.join("\n") : "none",
+    "\nThe page's state, in milliseconds ago:\n",
+    state,
+  ].join("\n");
+}
+
+function receivePageEvent(page, method, params) {
+  switch (method) {
+    case "Network.requestWillBeSent":
+      page.requests.set(params.requestId, {
+        endedAt: null,
+        failure: null,
+        isPageData: false,
+        method: params.request.method,
+        startedAt: performance.now(),
+        status: null,
+        type: params.type,
+        url: params.request.url,
+      });
+
+      // The page's event stream stays open for as long as the page does, so waiting for it to
+      // finish would never end. A video downloads as it plays, which takes as long as the video.
+      if (params.type !== "EventSource" && params.type !== "Media") {
+        page.inFlight.add(params.requestId);
+      }
+
+      page.lastActivity = performance.now();
+      break;
+
+    case "Network.responseReceived": {
+      const request = page.requests.get(params.requestId);
+
+      if (request) {
+        request.status = params.response.status;
+
+        request.isPageData = Object.keys(params.response.headers).some(
+          (name) => name.toLowerCase() === "hologram-page-data",
+        );
+      }
+
+      if (params.type === "Document" && page.documentStatus === null) {
+        page.documentStatus = params.response.status;
+      }
+      break;
+    }
+
+    case "Network.loadingFinished":
+    case "Network.loadingFailed": {
+      const request = page.requests.get(params.requestId);
+
+      if (request) {
+        request.endedAt = performance.now();
+        request.failure =
+          method === "Network.loadingFailed"
+            ? `failed (${params.errorText})`
+            : null;
+      }
+
+      if (page.inFlight.delete(params.requestId)) {
+        page.lastActivity = performance.now();
+      }
+      break;
+    }
+
+    case "Page.loadEventFired":
+      page.loaded = true;
+      break;
+
+    case "Runtime.consoleAPICalled":
+      if (params.type === "error") {
+        page.errors.push(
+          `console error: ${params.args.map(describeValue).join(" ")}`,
+        );
+      }
+      break;
+
+    case "Runtime.exceptionThrown": {
+      const details = params.exceptionDetails;
+
+      page.errors.push(
+        `exception: ${details.exception?.description ?? details.text}`,
+      );
+      break;
+    }
   }
 }
 
 async function closePage(cdp, page) {
+  page.stop();
+
   await cdp.send("Target.disposeBrowserContext", {
     browserContextId: page.browserContextId,
   });
@@ -450,6 +999,564 @@ async function measureSizes(cdp, sides, paths) {
   return results;
 }
 
+// Evaluates the expression in the page, awaiting it when it's a promise, and returns its value.
+async function evaluate(cdp, page, expression) {
+  const {exceptionDetails, result} = await cdp.send(
+    "Runtime.evaluate",
+    {awaitPromise: true, expression, returnByValue: true},
+    page.sessionId,
+  );
+
+  if (exceptionDetails) {
+    const reason =
+      exceptionDetails.exception?.description ?? exceptionDetails.text;
+
+    throw new Error(`${page.url}: ${reason}`);
+  }
+
+  return result.value;
+}
+
+// Where the first element the selector finds that's shown lies once scrolled into view: its
+// middle in the window, and its link's path for a link. Throws when no such element is there.
+async function locate(cdp, page, selector) {
+  const location = await evaluate(
+    cdp,
+    page,
+    `(() => {
+      const location = __pagesBenchmark.locate(${JSON.stringify(selector)});
+
+      if (location === null) {
+        return null;
+      }
+
+      const {element, x, y} = location;
+
+      return {path: element.href ? new URL(element.href).pathname : null, x, y};
+    })()`,
+  );
+
+  if (location === null) {
+    throw new Error(`${page.url}: nothing shown matches ${selector}`);
+  }
+
+  return location;
+}
+
+async function dispatchMouse(cdp, page, type, x, y, pressed) {
+  await cdp.send(
+    "Input.dispatchMouseEvent",
+    {
+      button: type === "mouseMoved" && !pressed ? "none" : "left",
+      buttons: pressed ? 1 : 0,
+      clickCount: type === "mouseMoved" ? 0 : 1,
+      type,
+      x,
+      y,
+    },
+    page.sessionId,
+  );
+}
+
+// Clicks with real pointer events, since a link prefetches on pointerdown, which a click() from a
+// script skips. Returns where it clicked.
+async function click(cdp, page, selector) {
+  const location = await locate(cdp, page, selector);
+  const {x, y} = location;
+
+  await dispatchMouse(cdp, page, "mouseMoved", x, y, false);
+  await dispatchMouse(cdp, page, "mousePressed", x, y, true);
+  await dispatchMouse(cdp, page, "mouseReleased", x, y, false);
+
+  return location;
+}
+
+async function pressKey(cdp, page, key) {
+  const text = [...key].length === 1 ? key : undefined;
+  const keyCode = KEY_CODES[key];
+
+  const params = {
+    code: text === undefined ? key : undefined,
+    key,
+    nativeVirtualKeyCode: keyCode,
+    windowsVirtualKeyCode: keyCode,
+  };
+
+  await cdp.send(
+    "Input.dispatchKeyEvent",
+    {...params, text, type: text === undefined ? "rawKeyDown" : "keyDown"},
+    page.sessionId,
+  );
+
+  await cdp.send(
+    "Input.dispatchKeyEvent",
+    {...params, type: "keyUp"},
+    page.sessionId,
+  );
+}
+
+async function readTimings(cdp, page) {
+  return evaluate(cdp, page, "globalThis.Hologram.timings");
+}
+
+// Waits for the document's boot render, the first render it records, and returns its entry.
+async function waitForBootRender(cdp, page, timeoutMs) {
+  return evaluate(
+    cdp,
+    page,
+    `__pagesBenchmark
+      .until(
+        () => Hologram.timings.some((entry) => entry.kind === "render"),
+        ${timeoutMs},
+        ${JSON.stringify(NO_RENDER)},
+      )
+      .then(() => Hologram.timings.find((entry) => entry.kind === "render"))`,
+  );
+}
+
+// Waits for the sync stream to say the browser holds everything, then for its IndexedDB writes to
+// end, and returns when the stream said it, since the navigation started.
+async function waitSynced(cdp, page) {
+  return evaluate(
+    cdp,
+    page,
+    `(async () => {
+      const bench = __pagesBenchmark;
+
+      await bench.until(
+        () => bench.syncedAt !== null,
+        ${SYNC_TIMEOUT_MS},
+        "the sync stream didn't say the browser holds everything",
+      );
+
+      // Counted from the synced event too, since the writes of its own frame start after it.
+      await bench.quiet(
+        () =>
+          bench.writes > 0
+            ? performance.now()
+            : Math.max(bench.lastWriteAt, bench.syncedAt),
+        ${STORAGE_QUIET_MS},
+        ${SYNC_TIMEOUT_MS},
+        "the IndexedDB writes didn't end",
+      );
+
+      return bench.syncedAt;
+    })()`,
+  );
+}
+
+// Waits until the server has answered every request of the page, so what the steps wrote is saved
+// before the page is left: a write sent late would be lost with the page, and one still being saved
+// would run under the next load. Writes go one after another, so none may have started for a while.
+//
+// Throws when one of the document's writes wasn't confirmed: the page only warns about it, and what
+// the write left undone would change what the next loads of the side do.
+async function waitRequestsEnd(cdp, page) {
+  const deadline = performance.now() + WAIT_TIMEOUT_MS;
+
+  while (
+    page.inFlight.size > 0 ||
+    performance.now() - page.lastActivity < SETTLE_MS
+  ) {
+    if (performance.now() > deadline) {
+      const waiting = [...page.inFlight].map((id) => page.requests.get(id).url);
+
+      throw new Error(
+        `${page.url}: the page's requests didn't end within ${WAIT_TIMEOUT_MS} ms, still waiting: ${waiting.join(", ") || "none"}`,
+      );
+    }
+
+    await sleep(50);
+  }
+
+  for (const [requestId, request] of page.requests) {
+    if (
+      request.startedAt < page.documentStartedAt ||
+      new URL(request.url).pathname !== "/hologram/write"
+    ) {
+      continue;
+    }
+
+    let answer = request.failure ?? `status ${request.status}`;
+
+    if (request.failure === null && request.status === 200) {
+      const {base64Encoded, body} = await cdp.send(
+        "Network.getResponseBody",
+        {requestId},
+        page.sessionId,
+      );
+
+      answer = base64Encoded ? Buffer.from(body, "base64").toString() : body;
+
+      if (JSON.parse(answer).status === "confirmed") {
+        continue;
+      }
+    }
+
+    throw new Error(`${page.url}: a write wasn't confirmed: ${answer}`);
+  }
+}
+
+function addSample(samples, name, ms) {
+  if (!samples.has(name)) {
+    samples.set(name, []);
+  }
+
+  samples.get(name).push(ms);
+}
+
+// Adds a document's action entries to the samples, and each action's render, the entry right after
+// it. Only the first entries of an action count, as many as the steps waited for, so a page that
+// keeps acting while later steps run, like a game that ticks on, counts as many on every load. All
+// entries of a oneRun action count, so one that runs again is noticed.
+function addDocumentSamples(samples, entries, waitedFor, oneRun) {
+  const counts = new Map();
+
+  entries.forEach((entry, index) => {
+    if (entry.kind !== "action") {
+      return;
+    }
+
+    const count = (counts.get(entry.name) ?? 0) + 1;
+    counts.set(entry.name, count);
+
+    if (
+      !oneRun.includes(entry.name) &&
+      count > (waitedFor.get(entry.name) ?? Infinity)
+    ) {
+      return;
+    }
+
+    addSample(samples, entry.name, entry.ms);
+
+    const next = entries[index + 1];
+
+    if (next?.kind === "render") {
+      addSample(samples, `${entry.name} render`, next.ms);
+    }
+  });
+}
+
+// Loads the page on the side with the timing recorder on, runs its steps, then clicks its nav
+// link, and returns the load's samples, as [name, times] pairs in the order they first came, and
+// how long its repeat steps took.
+async function timedLoad(cdp, side, timedPage) {
+  const url = new URL(timedPage.path, side.url).href;
+  const page = await loadPage(cdp, url, RECORDER_SCRIPT);
+
+  try {
+    const samples = new Map();
+    const boot = await waitForBootRender(cdp, page, WAIT_TIMEOUT_MS);
+
+    addSample(samples, "first load", boot.at);
+    addSample(samples, "boot render", boot.ms);
+
+    // Per action, how many entries the steps waited for in the current document.
+    let waitedFor = new Map();
+    let pressed = false;
+    let mouse = {x: 0, y: 0};
+    let repeatMs = 0;
+
+    for (const [name, ...args] of timedPage.steps) {
+      switch (name) {
+        case "click":
+          await click(cdp, page, args[0]);
+          break;
+
+        case "wait": {
+          const [action, total] = args;
+
+          waitedFor.set(action, Math.max(waitedFor.get(action) ?? 0, total));
+
+          await evaluate(
+            cdp,
+            page,
+            `__pagesBenchmark.until(
+              () => __pagesBenchmark.count(${JSON.stringify(action)}) >= ${total},
+              ${WAIT_TIMEOUT_MS},
+              ${JSON.stringify(`no ${total} ${action} entries were recorded`)},
+            )`,
+          );
+          break;
+        }
+
+        case "key":
+          await pressKey(cdp, page, args[0]);
+          break;
+
+        case "wait_synced": {
+          const syncedAt = await waitSynced(cdp, page);
+
+          if (args.length > 0) {
+            addSample(samples, args[0], syncedAt);
+          }
+          break;
+        }
+
+        case "reload": {
+          addDocumentSamples(
+            samples,
+            await readTimings(cdp, page),
+            waitedFor,
+            timedPage.oneRun,
+          );
+          waitedFor = new Map();
+
+          await loadDocument(cdp, page, () =>
+            cdp.send("Page.reload", {}, page.sessionId),
+          );
+
+          const reloadBoot = await waitForBootRender(
+            cdp,
+            page,
+            WAIT_TIMEOUT_MS,
+          );
+
+          addSample(samples, args[0], reloadBoot.at);
+          break;
+        }
+
+        case "pause":
+          await sleep(args[0]);
+          break;
+
+        case "repeat": {
+          const [times, steps] = args;
+
+          const [counts, ms] = await evaluate(
+            cdp,
+            page,
+            `(async () => {
+              const counts = Object.fromEntries(__pagesBenchmark.counts);
+              const ms = await __pagesBenchmark.repeat(
+                ${times},
+                ${JSON.stringify(steps)},
+                ${WAIT_TIMEOUT_MS},
+              );
+
+              return [counts, ms];
+            })()`,
+          );
+
+          // Every run's entries count, on top of those before the repeat.
+          for (const [step, action, total] of steps) {
+            if (step === "wait") {
+              waitedFor.set(
+                action,
+                Math.max(
+                  waitedFor.get(action) ?? 0,
+                  (counts[action] ?? 0) + times * total,
+                ),
+              );
+            }
+          }
+
+          repeatMs += ms;
+          break;
+        }
+
+        case "mouse_down": {
+          const {x, y} = await locate(cdp, page, args[0]);
+
+          // No move before the press, since a move over the element would run its move action
+          // without the button down.
+          await dispatchMouse(cdp, page, "mousePressed", x, y, true);
+          mouse = {x, y};
+          pressed = true;
+          break;
+        }
+
+        case "mouse_move": {
+          const [selector, dx, dy] = args;
+          const {x, y} = await locate(cdp, page, selector);
+
+          mouse = {x: x + dx, y: y + dy};
+          await dispatchMouse(
+            cdp,
+            page,
+            "mouseMoved",
+            mouse.x,
+            mouse.y,
+            pressed,
+          );
+          break;
+        }
+
+        case "mouse_up":
+          await dispatchMouse(
+            cdp,
+            page,
+            "mouseReleased",
+            mouse.x,
+            mouse.y,
+            false,
+          );
+
+          pressed = false;
+          break;
+
+        default:
+          throw new Error(`unknown step ${name} on ${timedPage.path}`);
+      }
+    }
+
+    await waitRequestsEnd(cdp, page);
+
+    if (timedPage.navLink) {
+      await evaluate(
+        cdp,
+        page,
+        `__pagesBenchmark.quiet(
+          () => __pagesBenchmark.lastPushAt,
+          ${SETTLE_MS},
+          ${WAIT_TIMEOUT_MS},
+          "the page didn't stop recording before its nav link was clicked",
+        )`,
+      );
+
+      addDocumentSamples(
+        samples,
+        await readTimings(cdp, page),
+        waitedFor,
+        timedPage.oneRun,
+      );
+
+      const clickedAt = performance.now();
+      const {path} = await click(cdp, page, timedPage.navLink);
+
+      const navigationMs = await evaluate(
+        cdp,
+        page,
+        `(async () => {
+          const bench = __pagesBenchmark;
+          const clickAt = bench.lastPointerDownAt;
+          const path = ${JSON.stringify(path)};
+
+          await bench.until(
+            () => bench.navigationRender(path, clickAt) !== undefined,
+            ${NAVIGATION_TIMEOUT_MS},
+            "the nav link didn't render " + path,
+            20,
+          );
+
+          return bench.navigationRender(path, clickAt).at - clickAt;
+        })()`,
+      ).catch(async (error) => {
+        error.message += await describeNavigation(cdp, page, clickedAt);
+        throw error;
+      });
+
+      addSample(samples, "navigation", navigationMs);
+    } else {
+      addDocumentSamples(
+        samples,
+        await readTimings(cdp, page),
+        waitedFor,
+        timedPage.oneRun,
+      );
+    }
+
+    checkErrors(page);
+
+    for (const name of timedPage.oneRun) {
+      const count = samples.get(name)?.length ?? 0;
+
+      if (count !== 1) {
+        throw new Error(
+          `${page.url}: the scenario says ${name} runs once per load, but it ran ${count} times`,
+        );
+      }
+    }
+
+    return {repeatMs, samples: [...samples]};
+  } catch (error) {
+    throw withPageErrors(page, error);
+  } finally {
+    // The load's own error is the one worth reporting.
+    await closePage(cdp, page).catch(() => {});
+  }
+}
+
+// Whether the side's Hologram records timings: whether its first timed page records its boot
+// render within 5 s, which a loaded page does long before. Throws when the check itself fails.
+async function recordsTimings(cdp, side, timedPage) {
+  const url = new URL(timedPage.path, side.url).href;
+  const page = await loadPage(cdp, url, RECORDER_SCRIPT);
+
+  try {
+    await waitForBootRender(cdp, page, 5_000);
+    return true;
+  } catch (error) {
+    if (error.message.includes(NO_RENDER)) {
+      return false;
+    }
+
+    throw withPageErrors(page, error);
+  } finally {
+    await closePage(cdp, page).catch(() => {});
+  }
+}
+
+// The warm-up loads, then two passes of counted loads. In each, every page in turn loads the given
+// times per side, the sides taking turns, which one goes first switching every load. Returns per
+// page the measurements taken once per load and its counted loads, each with its side, pass and
+// samples, or the reason no timings were taken.
+async function measureTimings(cdp, spec) {
+  if (spec.timed.length === 0) {
+    return {pages: []};
+  }
+
+  for (const side of spec.sides) {
+    if (!(await recordsTimings(cdp, side, spec.timed[0]))) {
+      return {
+        skipped: `side ${side.name}'s Hologram recorded no boot render on ${spec.timed[0].path} within 5 s, so it likely has no timing recorder`,
+      };
+    }
+  }
+
+  const pages = spec.timed.map((timedPage) => ({
+    loads: [],
+    oneRun: timedPage.oneRun,
+    path: timedPage.path,
+  }));
+
+  for (const pass of [0, 1, 2]) {
+    const times = pass === 0 ? spec.warmup : spec.runs;
+
+    for (const [index, timedPage] of spec.timed.entries()) {
+      let repeatMs = 0;
+
+      for (let load = 0; load < times; load++) {
+        const sides = load % 2 === 0 ? spec.sides : [...spec.sides].reverse();
+
+        for (const side of sides) {
+          const result = await timedLoad(cdp, side, timedPage);
+          repeatMs += result.repeatMs;
+
+          if (pass > 0) {
+            pages[index].loads.push({
+              pass,
+              samples: result.samples,
+              side: side.name,
+            });
+          }
+        }
+      }
+
+      const repeats =
+        repeatMs > 0
+          ? `, ${Math.round(repeatMs / times / spec.sides.length)} ms of repeats per load`
+          : "";
+
+      console.log(
+        `timings: ${pass === 0 ? "warm-up" : `pass ${pass}`}, ${timedPage.path}${repeats}`,
+      );
+    }
+  }
+
+  return {pages};
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -461,10 +1568,11 @@ async function main() {
   try {
     const {product} = await chrome.cdp.send("Browser.getVersion");
     const sizes = await measureSizes(chrome.cdp, spec.sides, spec.pages);
+    const timings = await measureTimings(chrome.cdp, spec);
 
-    const result = {chrome: product, node: process.version, sizes};
+    const result = {chrome: product, node: process.version, sizes, timings};
 
-    writeFileSync(spec.output, JSON.stringify(result, null, 2));
+    writeFileSync(spec.output, JSON.stringify(result));
   } finally {
     await chrome.close();
   }

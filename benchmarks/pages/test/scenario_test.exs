@@ -29,7 +29,60 @@ defmodule HologramPagesBenchmark.ScenarioTest do
     assert scenario.build == [["assets.setup"], ["assets.deploy"], ["compile"]]
     assert scenario.database == nil
     assert length(scenario.pages) == 87
-    assert hd(scenario.pages) == %{path: "/"}
+
+    assert hd(scenario.pages) == %{
+             path: "/",
+             steps: [],
+             nav_link: ~s|a[href="/docs/introduction"]|
+           }
+
+    timed = Enum.filter(scenario.pages, &Scenario.timed?/1)
+
+    assert Enum.map(timed, & &1.path) == [
+             "/",
+             "/demos/bouncing-ball",
+             "/demos/space-invaders",
+             "/demos/svg-drawing",
+             "/docs/actions",
+             "/showcase/pipe-racer",
+             "/ui"
+           ]
+  end
+
+  test "timed?/1 says a page with steps or a nav link is timed" do
+    assert Scenario.timed?(%{path: "/", steps: []})
+    assert Scenario.timed?(%{path: "/", nav_link: "a"})
+    refute Scenario.timed?(%{path: "/"})
+  end
+
+  test "encode_step/1 gives a step as its name and arguments" do
+    assert Scenario.encode_step({:click, "#save"}) == ["click", "#save"]
+    assert Scenario.encode_step({:wait, "save", 2}) == ["wait", "save", 2]
+    assert Scenario.encode_step({:mouse_move, "svg", -4, 7}) == ["mouse_move", "svg", -4, 7]
+    assert Scenario.encode_step(:wait_synced) == ["wait_synced"]
+    assert Scenario.encode_step(:mouse_up) == ["mouse_up"]
+  end
+
+  test "encode_step/1 encodes the steps of a repeat too" do
+    step = {:repeat, 1_000, [{:click, "#start"}, {:wait, "start", 1}, :mouse_up]}
+
+    assert Scenario.encode_step(step) == [
+             "repeat",
+             1_000,
+             [["click", "#start"], ["wait", "start", 1], ["mouse_up"]]
+           ]
+  end
+
+  test "takes every kind of step", %{tmp_dir: tmp_dir} do
+    steps =
+      ~s|[{:click, "#a"}, {:wait, "act", 1}, {:key, "x"}, :wait_synced, {:wait_synced, "fill"}, | <>
+        ~s|{:reload, "reload"}, {:pause, 400}, {:mouse_down, "svg"}, {:mouse_move, "svg", 1, -1}, | <>
+        ~s|:mouse_up, {:repeat, 2, [{:click, "#a"}, {:wait, "act", 1}, {:mouse_down, "svg"}, | <>
+        ~s|:mouse_up]}]|
+
+    path = write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/", steps: #{steps}, nav_link: "a"}]}|)
+
+    assert [%{steps: [_step | _rest]}] = Scenario.load(path).pages
   end
 
   test "the website's prepare turns off Sentry and the GitHub stars fetch in prod", %{
@@ -102,6 +155,108 @@ defmodule HologramPagesBenchmark.ScenarioTest do
 
     assert_raise ArgumentError,
                  "the scenario at #{path} needs each page as a map with its path",
+                 fn -> Scenario.load(path) end
+  end
+
+  test "raises on an unknown step", %{tmp_dir: tmp_dir} do
+    path = write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/a", steps: [{:wait, "act", 0}]}]}|)
+
+    assert_raise ArgumentError,
+                 "the scenario at #{path} needs the steps of page /a as a list of steps, " <>
+                   "see scenarios/pages.exs",
+                 fn -> Scenario.load(path) end
+  end
+
+  test "raises on a step with an empty selector", %{tmp_dir: tmp_dir} do
+    path = write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/a", steps: [{:click, ""}]}]}|)
+
+    assert_raise ArgumentError,
+                 "the scenario at #{path} needs the steps of page /a as a list of steps, " <>
+                   "see scenarios/pages.exs",
+                 fn -> Scenario.load(path) end
+  end
+
+  test "raises on a step that names its measurement like one of the browser part's own", %{
+    tmp_dir: tmp_dir
+  } do
+    for name <- ["boot render", "first load", "navigation", "fill render"] do
+      path =
+        write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/a", steps: [{:reload, "#{name}"}]}]}|)
+
+      assert_raise ArgumentError,
+                   "the scenario at #{path} needs the steps of page /a as a list of steps, " <>
+                     "see scenarios/pages.exs",
+                   fn -> Scenario.load(path) end
+    end
+  end
+
+  test "raises on a malformed repeat", %{tmp_dir: tmp_dir} do
+    for step <- [
+          ~s|{:repeat, 0, [{:click, "#a"}]}|,
+          ~s|{:repeat, 1.5, [{:click, "#a"}]}|,
+          ~s|{:repeat, 2, []}|,
+          ~s|{:repeat, 2, {:click, "#a"}}|,
+          ~s|{:repeat, 2, [{:click, ""}]}|,
+          ~s|{:repeat, 2, [{:pause, 10}]}|,
+          ~s|{:repeat, 2, [:mouse_up, {:mouse_down, "svg"}]}|,
+          ~s|{:repeat, 2, [{:repeat, 2, [{:click, "#a"}]}]}|
+        ] do
+      path = write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/a", steps: [#{step}]}]}|)
+
+      assert_raise ArgumentError,
+                   "the scenario at #{path} needs the steps of page /a as a list of steps, " <>
+                     "see scenarios/pages.exs",
+                   fn -> Scenario.load(path) end
+    end
+  end
+
+  test "takes the measurements a page runs once per load", %{tmp_dir: tmp_dir} do
+    path =
+      write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/a", steps: [], one_run: ["play_video"]}]}|)
+
+    assert [%{one_run: ["play_video"]}] = Scenario.load(path).pages
+  end
+
+  test "raises when one_run isn't a list of names", %{tmp_dir: tmp_dir} do
+    for one_run <- [~s|"play_video"|, "[:play_video]", ~s|[""]|] do
+      path =
+        write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/a", steps: [], one_run: #{one_run}}]}|)
+
+      assert_raise ArgumentError,
+                   "the scenario at #{path} needs one_run of page /a as a list of measurement names",
+                   fn -> Scenario.load(path) end
+    end
+  end
+
+  test "raises when a page that isn't timed has one_run", %{tmp_dir: tmp_dir} do
+    path = write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/a", one_run: ["play_video"]}]}|)
+
+    assert_raise ArgumentError,
+                 "the scenario at #{path} has one_run on page /a, which isn't timed",
+                 fn -> Scenario.load(path) end
+  end
+
+  test "raises on an unknown page key", %{tmp_dir: tmp_dir} do
+    path = write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/a", step: []}]}|)
+
+    assert_raise ArgumentError, "the scenario at #{path} has unknown keys on page /a", fn ->
+      Scenario.load(path)
+    end
+  end
+
+  test "raises when a nav link isn't a string", %{tmp_dir: tmp_dir} do
+    path = write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/a", nav_link: :a}]}|)
+
+    assert_raise ArgumentError,
+                 "the scenario at #{path} needs the nav link of page /a as a CSS selector",
+                 fn -> Scenario.load(path) end
+  end
+
+  test "raises when a nav link is empty", %{tmp_dir: tmp_dir} do
+    path = write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/a", nav_link: ""}]}|)
+
+    assert_raise ArgumentError,
+                 "the scenario at #{path} needs the nav link of page /a as a CSS selector",
                  fn -> Scenario.load(path) end
   end
 

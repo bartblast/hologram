@@ -43,9 +43,24 @@ Logs land in `tmp/bench`: `a-build.log` and `b-build.log` for the builds, `a-ser
 
 ## What it measures
 
-Each page of the scenario loads once per side, each load in a browser context of its own, so the sides share no cookies or storage. Pages reach only their own server: other origins and `/assets/analytics.js` are blocked, so third-party scripts neither count nor run. A load that throws, logs a console error or answers with an error status fails the run, since a broken bundle would make every number meaningless.
+Each page of the scenario loads once per side, each load in a browser context of its own, so the sides share no cookies or storage. Pages reach only their own server: other origins and `/assets/analytics.js` are blocked, so third-party scripts neither count nor run. A timed load ends only once the server has answered every request of the page, so what its steps wrote is saved before the next load. A load that throws, logs a console error or answers with an error status fails the run, since a broken bundle would make every number meaningless.
+
+Each load gets a window 800 by 600 pixels, narrow enough that a page's drawer menu is there to use.
 
 Sizes count the Hologram bundles a page loads, the files under `/hologram/`: the runtime, the page bundle and any chunk bundles. Other scripts and styles don't count.
+
+Timings are taken on the pages whose scenario entry has steps or a nav link. Before each such load, the browser puts an array at `globalThis.Hologram.timings`, where the runtime then records how long each action and render took. The runtime records nothing without that array, and it turns its per-function profiling off while it records, so the logging never counts. Each load runs the page's steps, then clicks its nav link when it has one. The measurements of a load:
+
+1. `first load`: from the start of the navigation to the end of the boot render.
+2. `boot render`: the boot render.
+3. An action's name, like `change_row`: each run of the action. When the steps wait for a number of its runs, only that many count, so a page that keeps acting, like a game that ticks on, counts as many runs on every load.
+4. The action's name followed by `render`, like `change_row render`: the render right after each counted run of the action.
+5. `navigation`: from pressing the nav link to the end of the next page's render.
+6. A name a step gives: a timed wait for sync, from the start of the navigation to the sync stream saying the browser holds everything, or a reload, from the start of the reload to the end of its boot render.
+
+Each timed page first loads `--warmup` times per side, then `--runs` times per side in each of two passes, the sides taking turns, which one goes first switching every load, and the pages one after the other in each pass. A side whose Hologram has no timing recorder, like a ref from before it, gets sizes only, and the report says why the timings were skipped.
+
+A full run of this folder's app takes a little over two hours: with the defaults, each of its 14 timed pages loads 65 times per side, and a load takes a few seconds, most of all on the pages that fill the browser's replica with the 10,000 products. The actions repeated 1,000 times per load on the animation and big list pages take about 10 minutes of it.
 
 ## Reading the report
 
@@ -53,6 +68,10 @@ The setup table names each side's ref, commit, Elixir and OTP, and how long its 
 
 The sizes table gives per page the sum of the Brotli sizes (quality 11) of its bundles on each side, in bytes, and side b's sum over side a's. A ratio above 1 means side b ships more. The line under it names the page with the largest ratio. The files list after it gives each bundle a page loads per side, as served, gzipped (level 9) and Brotli compressed. File names carry a digest of their content, so they differ between the sides when the content does.
 
+The timings give per timed page and measurement each side's median, in milliseconds, of the per-load means over both passes, with the 25th and 75th percentiles, side b's median over side a's, each side's noise gap and the verdict. A side's noise gap is how far apart the medians of its two passes are, over its median. Side b is slower when its median is above side a's by more than the larger of the two gaps, and by more than 3%. The line above the tables counts the measurements that pass and lists the slower ones, and any measurement a side lacks in some of its loads, which gets no verdict.
+
+The browser coarsens its timer to 0.1 ms, since the pages aren't cross-origin isolated. A per-load mean over many runs moves in finer steps than one run, so the scenarios run the tiny actions a page can cheaply repeat, like starting and stopping the animation, 1,000 times per load, with the `{:repeat, times, steps}` step. Small ones whose render is the costly part, like sorting the catalog, run 20 times. The other small actions run a few times per load, so read a "slower" on one of those with care. An action a page can run only once per load, and that is too small to judge by one run, is named in the page's `one_run`: its row keeps its times, says "one run per load, too small to judge" and counts neither as passing nor as slower. A load where it ran any other number of times fails the run. A ratio of medians under about a millisecond still says less than one of larger medians.
+
 ## Scenarios
 
-A scenario file says how to build and measure one app: its pages and the steps to take on each, its build steps, its `prepare` and its database. `bench/hologram_pages_benchmark/scenario.ex` lists the keys and `scenarios/pages.exs` the steps. This folder's app and the Hologram website ship theirs, `pages.exs` and `hologram_website.exs`. To measure another app, write a scenario for it.
+A scenario file says how to build and measure one app: its pages, the steps to take on each timed one and its nav link, its build steps, its `prepare` and its database. `bench/hologram_pages_benchmark/scenario.ex` lists the keys and `scenarios/pages.exs` the steps. This folder's app and the Hologram website ship theirs, `pages.exs` and `hologram_website.exs`. To measure another app, write a scenario for it.

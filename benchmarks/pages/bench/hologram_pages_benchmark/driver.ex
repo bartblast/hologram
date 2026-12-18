@@ -79,8 +79,10 @@ defmodule HologramPagesBenchmark.Driver do
         run = %{
           app: app_source,
           date: Date.utc_today(),
+          runs: opts[:runs],
           scenario: scenario_name,
-          sides: sides
+          sides: sides,
+          warmup: opts[:warmup]
         }
 
         measure!(run, servers, scenario, repo_path, bench_path)
@@ -154,7 +156,13 @@ defmodule HologramPagesBenchmark.Driver do
   defp parse_options!(argv) do
     case OptionParser.parse(argv, strict: @switches) do
       {opts, [ref_a, ref_b], []} ->
-        {[ref_a, ref_b], Keyword.merge(@defaults, opts)}
+        opts = Keyword.merge(@defaults, opts)
+
+        if opts[:runs] < 1 or opts[:warmup] < 0 do
+          raise ArgumentError, "--runs takes 1 or more, --warmup 0 or more"
+        end
+
+        {[ref_a, ref_b], opts}
 
       {_opts, _refs, []} ->
         raise ArgumentError,
@@ -198,12 +206,22 @@ defmodule HologramPagesBenchmark.Driver do
   # The load average is read before the browser starts, as a sign of how busy the machine was.
   defp measure!(run, servers, scenario, repo_path, bench_path) do
     load_average = load_average()
-    paths = Enum.map(scenario.pages, & &1.path)
     urls = Enum.map(servers, fn {side, server} -> {side.name, server.url} end)
+    timed = Enum.count(scenario.pages, &Scenario.timed?/1)
 
-    IO.puts("Measuring the sizes of #{length(paths)} pages, log #{bench_path}/browser.log")
+    IO.puts(
+      "Measuring the sizes of #{length(scenario.pages)} pages and the timings of #{timed}, " <>
+        "log #{bench_path}/browser.log"
+    )
 
-    browser = Browser.measure!(urls, paths, repo_path, bench_path)
+    browser =
+      Browser.measure!(
+        urls,
+        scenario.pages,
+        [runs: run.runs, warmup: run.warmup],
+        repo_path,
+        bench_path
+      )
 
     report =
       run

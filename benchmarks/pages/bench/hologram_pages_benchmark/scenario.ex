@@ -3,8 +3,13 @@ defmodule HologramPagesBenchmark.Scenario do
 
   # A scenario file says how to build and measure one app. It's a script returning a map:
   #
-  #   pages - the pages to measure, each a map with its path, and the steps to take on each, see
-  #     scenarios/pages.exs
+  #   pages - the pages to measure, each a map with its path. A page with steps or a nav link, a CSS
+  #     selector, is timed too: on each load its steps run, then its nav link is clicked when it
+  #     has one. See scenarios/pages.exs for the steps. A page's one_run optionally lists the
+  #     measurements its steps can take only once per load and that are too small to judge by one
+  #     run, like an action that a page runs once. They're reported without a verdict. A load that
+  #     takes one any other number of times fails the run, so no other measurement loses its
+  #     verdict by mistake
   #   build - the mix tasks that build the app after mix deps.get, in order, each as its arguments,
   #     run with MIX_ENV=prod. Optional, just compile by default
   #   prepare - a function given the path of a side's copy of the app, which adjusts the copy for a
@@ -13,6 +18,19 @@ defmodule HologramPagesBenchmark.Scenario do
   #     own, the name with the side appended, through BENCH_DATABASE, and a run drops both first
 
   @default_build [["compile"]]
+
+  @type step ::
+          {:click, String.t()}
+          | {:wait, String.t(), pos_integer}
+          | {:key, String.t()}
+          | :wait_synced
+          | {:wait_synced, String.t()}
+          | {:reload, String.t()}
+          | {:pause, pos_integer}
+          | {:mouse_down, String.t()}
+          | {:mouse_move, String.t(), integer, integer}
+          | :mouse_up
+          | {:repeat, pos_integer, [step]}
 
   @keys [:build, :database, :pages, :prepare]
 
@@ -62,6 +80,8 @@ defmodule HologramPagesBenchmark.Scenario do
       "needs each page as a map with its path"
     )
 
+    Enum.each(pages, &validate_page!(&1, path))
+
     build = Map.get(scenario, :build, @default_build)
 
     check!(
@@ -87,11 +107,115 @@ defmodule HologramPagesBenchmark.Scenario do
     raise ArgumentError, "the scenario at #{path} doesn't return a map"
   end
 
+  defp validate_page!(page, path) do
+    check!(
+      Map.keys(page) -- [:nav_link, :one_run, :path, :steps] == [],
+      path,
+      "has unknown keys on page #{page.path}"
+    )
+
+    steps = Map.get(page, :steps, [])
+
+    check!(
+      is_list(steps) and Enum.all?(steps, &valid_step?/1),
+      path,
+      "needs the steps of page #{page.path} as a list of steps, see scenarios/pages.exs"
+    )
+
+    check!(
+      text?(Map.get(page, :nav_link, "-")),
+      path,
+      "needs the nav link of page #{page.path} as a CSS selector"
+    )
+
+    one_run = Map.get(page, :one_run, [])
+
+    check!(
+      is_list(one_run) and Enum.all?(one_run, &text?/1),
+      path,
+      "needs one_run of page #{page.path} as a list of measurement names"
+    )
+
+    check!(
+      one_run == [] or timed?(page),
+      path,
+      "has one_run on page #{page.path}, which isn't timed"
+    )
+  end
+
+  @doc """
+  Returns whether the given page, as the scenario gives it, is timed.
+  """
+  @spec timed?(map) :: boolean
+  def timed?(page), do: Map.has_key?(page, :steps) or Map.has_key?(page, :nav_link)
+
+  @doc """
+  Returns the given step as the browser part takes it: a list of the step's name and its
+  arguments, the steps of a repeat encoded the same way.
+  """
+  @spec encode_step(step) :: list
+  def encode_step(step) when is_atom(step), do: [Atom.to_string(step)]
+
+  def encode_step({:repeat, times, steps}) do
+    ["repeat", times, Enum.map(steps, &encode_step/1)]
+  end
+
+  def encode_step(step) when is_tuple(step) do
+    [name | args] = Tuple.to_list(step)
+    [Atom.to_string(name) | args]
+  end
+
   defp check!(true, _path, _message), do: :ok
 
   defp check!(false, path, message) do
     raise ArgumentError, "the scenario at #{path} #{message}"
   end
+
+  defp valid_step?({:click, selector}), do: text?(selector)
+
+  defp valid_step?({:wait, action, total}),
+    do: text?(action) and is_integer(total) and total > 0
+
+  defp valid_step?({:key, key}), do: text?(key)
+  defp valid_step?(:wait_synced), do: true
+  defp valid_step?({:wait_synced, name}), do: measurement_name?(name)
+  defp valid_step?({:reload, name}), do: measurement_name?(name)
+  defp valid_step?({:pause, ms}), do: is_integer(ms) and ms > 0
+  defp valid_step?({:mouse_down, selector}), do: text?(selector)
+
+  defp valid_step?({:mouse_move, selector, dx, dy}),
+    do: text?(selector) and is_integer(dx) and is_integer(dy)
+
+  defp valid_step?(:mouse_up), do: true
+
+  defp valid_step?({:repeat, times, steps}) do
+    is_integer(times) and times > 0 and is_list(steps) and steps != [] and
+      Enum.all?(steps, &(repeatable_step?(&1) and valid_step?(&1))) and presses_first?(steps)
+  end
+
+  defp valid_step?(_step), do: false
+
+  # The steps the browser part can run inside the page.
+  defp repeatable_step?({:click, _selector}), do: true
+  defp repeatable_step?({:wait, _action, _total}), do: true
+  defp repeatable_step?({:mouse_down, _selector}), do: true
+  defp repeatable_step?(:mouse_up), do: true
+  defp repeatable_step?(_step), do: false
+
+  # A repeat releases the mouse where its own last press was.
+  defp presses_first?(steps) do
+    steps
+    |> Enum.take_while(&(not match?({:mouse_down, _selector}, &1)))
+    |> Enum.all?(&(&1 != :mouse_up))
+  end
+
+  # A name a step gives its measurement mustn't be one the browser part gives its own.
+  defp measurement_name?(name) do
+    text?(name) and name not in ["boot render", "first load", "navigation"] and
+      not String.ends_with?(name, " render")
+  end
+
+  defp text?(value), do: is_binary(value) and value != ""
 
   defp string_list?(list) do
     is_list(list) and list != [] and Enum.all?(list, &is_binary/1)

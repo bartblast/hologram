@@ -14,12 +14,27 @@
 #   :wait_synced - waits until the sync stream has said the browser holds every entity it may
 #     read: a synced event whose scope is all, the marker the feature tests' sync gate waits for.
 #   {:wait_synced, name} - waits as :wait_synced does, and times the load's navigation start to
-#     that synced event as the measurement name.
+#     that synced event as the measurement name, which can't be first load, boot render,
+#     navigation or end in render, the names the benchmark gives its own measurements.
 #   {:reload, name} - reloads the page in the same browser context, which keeps what the browser
 #     saved in IndexedDB, and times the new load's boot render as the measurement name. The waits
 #     after it count the new load's entries. The browser saves what sync sent after the synced
 #     event, so a reload after a wait for it measures reading the replica back only once the wait
 #     has also let the saving end (no IndexedDB writes for a while). Otherwise it fills again.
+#   {:pause, ms} - waits the given milliseconds, like for a CSS transition to end before a click.
+#   {:mouse_down, selector} - presses the left mouse button in the middle of the element the
+#     selector finds, with no move before it, so a move action runs only for the moves that
+#     follow.
+#   {:mouse_move, selector, dx, dy} - moves the mouse to the given offset in pixels from the
+#     middle of the element, the button still pressed after a :mouse_down.
+#   :mouse_up - releases the left button where the mouse is.
+#   {:repeat, times, steps} - runs the steps the given times, which may be :click, :wait,
+#     :mouse_down and :mouse_up. A wait's total counts from the start of each run. Every run it
+#     waits for counts toward the action's per-load mean. The steps run in the page, with events
+#     made by a script, so a run costs little more than its actions and their renders.
+#
+# A click or mouse step takes the first element the selector finds that's shown, scrolled into
+# view, so a selector can match links a hidden menu holds too.
 #
 # The app has entity types, so every load fills an empty replica with the 10,000 products and the
 # bundles in the background, whatever page it loads. Every page waits for that first, so no fill
@@ -27,7 +42,14 @@
 # steps start with a timed wait for it keeps that one.
 #
 # A scaled action is clicked a few times per load, and its per-load mean is what the report
-# takes. A burst is one click that chains its 100 actions, like the animation page's ticks.
+# takes. An action under half a millisecond whose render is the costly part, like the catalog's
+# sorting, is clicked 20 times, which keeps one 0.1 ms step of the browser's clock at 2 to 4% of
+# its mean. A burst is one click that chains its 100 actions, like the animation page's ticks.
+#
+# An action that takes a fraction of a millisecond and that a load would run once, like the one
+# that starts a burst, is repeated 1,000 times per load, since one run is hardly longer than a step
+# of the clock. The page is emptied first, see its stop action, so a run's renders
+# are small. What a render of the full page takes, the page's other actions measure.
 #
 # The nav links point at the next page, so a page's navigation timing is the render of the page
 # after it.
@@ -52,6 +74,24 @@ type = fn selector, action, done, text ->
   [{:click, selector} | keys]
 end
 
+# Runs each click, given as its selector and the action it runs, in turn, 1,000 times over.
+repeat = fn clicks ->
+  steps =
+    Enum.flat_map(clicks, fn {selector, action} ->
+      [{:click, selector}, {:wait, action, 1}]
+    end)
+
+  {:repeat, 1_000, steps}
+end
+
+# The catalog sorted 20 times, by another field each time, ending on the name it starts with.
+catalog_sorts =
+  ["#sort-stock", "#sort-name", "#sort-price"]
+  |> Stream.cycle()
+  |> Enum.take(20)
+  |> Enum.with_index()
+  |> Enum.flat_map(fn {selector, done} -> clicks.(selector, "sort_by", done, 1) end)
+
 nav_link = fn path -> "nav a[href=\"#{path}\"]" end
 
 pages = [
@@ -59,7 +99,11 @@ pages = [
     path: "/big-list",
     steps:
       clicks.("#change-row", "change_row", 0, 5) ++
-        [{:click, "#start-burst"}, {:wait, "burst_row", 100}],
+        [
+          {:click, "#start-burst"},
+          {:wait, "burst_row", 100},
+          repeat.([{"#stop-burst", "stop_burst"}, {"#start-burst", "start_burst"}])
+        ],
     nav_link: nav_link.("/sorted-list")
   },
   %{
@@ -74,7 +118,7 @@ pages = [
   %{
     path: "/deep-tree",
     steps:
-      clicks.("#bump-version", "bump_version", 0, 3) ++
+      clicks.("#bump-version", "bump_version", 0, 20) ++
         clicks.("#mark-leaf", "mark_leaf", 0, 3),
     nav_link: nav_link.("/many-components")
   },
@@ -83,7 +127,7 @@ pages = [
     steps:
       clicks.("#toggle-highlight", "toggle_highlight", 0, 4) ++
         clicks.("#bump-card", "bump_card", 0, 5) ++
-        clicks.("#counter-7", "increment", 0, 5),
+        clicks.("#counter-7", "increment", 0, 20),
     nav_link: nav_link.("/strings")
   },
   %{
@@ -111,7 +155,11 @@ pages = [
   },
   %{
     path: "/animation",
-    steps: [{:click, "#start"}, {:wait, "tick", 100}],
+    steps: [
+      {:click, "#start"},
+      {:wait, "tick", 100},
+      repeat.([{"#stop", "stop"}, {"#start", "start"}])
+    ],
     nav_link: nav_link.("/form")
   },
   %{
@@ -128,10 +176,8 @@ pages = [
     path: "/catalog",
     steps:
       clicks.("#next-filter", "next_filter", 0, 4) ++
-        clicks.("#sort-price", "sort_by", 0, 1) ++
-        clicks.("#sort-stock", "sort_by", 1, 1) ++
-        clicks.("#sort-name", "sort_by", 2, 1) ++
-        clicks.("#next-page", "next_page", 0, 4),
+        catalog_sorts ++
+        clicks.("#next-page", "next_page", 0, 20),
     nav_link: nav_link.("/featured")
   },
   %{
@@ -149,9 +195,9 @@ pages = [
   },
   %{
     path: "/bundles",
-    # Creates a bundle, edits it and deletes it, so a load leaves the database as it found it. The
-    # edit drops the lead, so the next pick leads, and changes the links. The name sorts before the
-    # seeded bundles' names, so the list shows it.
+    # Creates a bundle, edits it, creates 100 samples of it and deletes them all, so a load leaves
+    # the database as it found it. The edit drops the lead, so the next pick leads, and changes the
+    # links. The name sorts before the seeded bundles' names, so the list shows it.
     steps:
       type.("#name", "validate", 0, "Autumn picks 7") ++
         type.("#discount", "validate", 14, "25") ++
@@ -163,6 +209,7 @@ pages = [
         clicks.("#pick-3", "pick", 4, 1) ++
         clicks.("#pick-8", "pick", 5, 1) ++
         clicks.("#save", "save", 1, 1) ++
+        clicks.("#create-samples", "create_samples", 0, 1) ++
         clicks.("#delete", "delete", 0, 1),
     nav_link: nav_link.("/big-list")
   }

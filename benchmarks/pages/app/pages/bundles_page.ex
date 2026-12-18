@@ -9,7 +9,9 @@ defmodule HologramPagesBenchmark.BundlesPage do
 
   layout HologramPagesBenchmark.Components.Layout
 
-  # A form that creates a bundle of products, edits it and deletes it, all in the browser. Every
+  # A form that creates a bundle of products, edits it, copies it to a hundred samples and deletes
+  # them all, all in the browser. Deleting one takes a fraction of a millisecond, too little for the
+  # browser's clock, so the delete action deletes the samples along with the bundle. Every
   # keystroke validates the form against the bundle's declared rules, the first picked product is
   # the bundle's lead (a to-one) and the rest its products (a to-many). The page lists the bundles
   # with their lead and products included, which runs again after each write.
@@ -17,6 +19,9 @@ defmodule HologramPagesBenchmark.BundlesPage do
 
   # The products the form offers to pick from.
   @candidate_count 12
+
+  # The samples one action creates.
+  @sample_count 100
 
   # The category the candidates come from.
   @category :music
@@ -26,6 +31,7 @@ defmodule HologramPagesBenchmark.BundlesPage do
   state :errors, :map, default: %{}
   state :name, :string, default: ""
   state :picks, :list, default: []
+  state :sample_ids, :list, default: []
   state :saved_links, :list, default: []
 
   derived :bundle_count, :integer, fn -> count(Bundle) end
@@ -75,6 +81,7 @@ defmodule HologramPagesBenchmark.BundlesPage do
       </p>
       <p>
         <button id="save" type="button" $click="save">Save</button>
+        <button id="create-samples" type="button" $click="create_samples">Create samples of it</button>
         <button id="delete" type="button" $click="delete">Delete</button>
         {@bundle_count} bundles
       </p>
@@ -94,8 +101,24 @@ defmodule HologramPagesBenchmark.BundlesPage do
     """
   end
 
+  # In one action, and so in one batch.
+  def action(:create_samples, _params, component) do
+    fields = fields(component.state)
+    links = tl(component.state.picks)
+
+    sample_ids =
+      Enum.map(1..@sample_count//1, fn index ->
+        create(Keyword.update!(fields, :name, &"#{&1} #{index}"), links)
+      end)
+
+    put_state(component, :sample_ids, sample_ids)
+  end
+
+  # Deletes the bundle in the form and the samples made of it.
   def action(:delete, _params, component) do
-    :ok = DB.delete(Bundle, component.state.editing_id)
+    Enum.each([component.state.editing_id | component.state.sample_ids], fn id ->
+      :ok = DB.delete(Bundle, id)
+    end)
 
     put_state(component,
       discount: "",
@@ -103,6 +126,7 @@ defmodule HologramPagesBenchmark.BundlesPage do
       errors: %{},
       name: "",
       picks: [],
+      sample_ids: [],
       saved_links: []
     )
   end
@@ -134,16 +158,13 @@ defmodule HologramPagesBenchmark.BundlesPage do
     |> validate()
   end
 
-  # A new entity records no links, so a new bundle's are added by an update after its create, in
-  # the same action and so the same batch.
-  defp save(%{state: %{editing_id: nil}} = component) do
+  # Creates a bundle and returns its id. A new entity records no links, so they're added by an
+  # update after the create, in the same action and so the same batch.
+  defp create(fields, links) do
     {:ok, created} =
-      component.state
-      |> fields()
+      fields
       |> Bundle.new()
       |> DB.create()
-
-    links = tl(component.state.picks)
 
     # An update with nothing recorded raises, so a bundle of one product skips it.
     if links != [] do
@@ -153,7 +174,14 @@ defmodule HologramPagesBenchmark.BundlesPage do
         |> DB.update()
     end
 
-    put_state(component, editing_id: created.id, saved_links: links)
+    created.id
+  end
+
+  defp save(%{state: %{editing_id: nil}} = component) do
+    links = tl(component.state.picks)
+    id = create(fields(component.state), links)
+
+    put_state(component, editing_id: id, saved_links: links)
   end
 
   defp save(component) do
