@@ -270,7 +270,7 @@ export default class BackForward {
     // the restore below, which a popstate carrying no snapshot skips.
     Hologram.disarmLeftPage();
 
-    let isSnapshotUnusable, pageSnapshot;
+    let pageSnapshot, refusal;
 
     $.#popstatesDeciding += 1;
 
@@ -288,14 +288,11 @@ export default class BackForward {
           ? null
           : await PageSnapshots.get(historyEntryId, entryUrl);
 
-      // A snapshot is not restored when it was taken for another identity, where it can hold
-      // another user's state, or with code other than the page's current one. Asked before
-      // anything of the page being left is given up, and the identity first, since it needs no
-      // round trip: where live reload runs, the code is a round trip to the server.
-      isSnapshotUnusable =
-        pageSnapshot !== null &&
-        (!$.#isSnapshotOfCurrentIdentity(pageSnapshot) ||
-          (await $.#isSnapshotOutdated(pageSnapshot)));
+      // Asked before anything of the page being left is given up.
+      refusal =
+        pageSnapshot === null
+          ? null
+          : await $.#refusalOfFound(pageSnapshot, entryUrl);
 
       // The reads above can finish in any order, and the browser is on a later popstate's entry. Or
       // a navigation started while they ran, a Link clicked on the page still on screen, say, and
@@ -332,21 +329,11 @@ export default class BackForward {
       Math.max(Hologram.domEpoch, Hologram.registryEpoch) !== epoch ||
       isOvertaken();
 
-    // A snapshot that cannot be restored gives way to the entry's page, asked for the way a fresh
-    // visit asks for it: its middleware runs, so a page that requires a login redirects.
-    if (isSnapshotUnusable) {
-      // App code can have changed the entry's URL since the snapshot was found, and the page asked
-      // for would be the one of the old URL.
-      if ($.entryUrl() !== entryUrl) {
-        return Hologram.loadAfresh(navigation, null);
-      }
+    const giveWay = (refusal) =>
+      $.#giveWay(refusal, historyEntryId, pageSnapshot, epoch, navigation);
 
-      return $.loadHistoryEntryPage(
-        historyEntryId,
-        pageSnapshot,
-        epoch,
-        navigation,
-      );
+    if (refusal !== null) {
+      return giveWay(refusal);
     }
 
     // Every entry the tab has left with a known id has a snapshot, saved as it was left, in memory
@@ -388,27 +375,22 @@ export default class BackForward {
         return;
       }
 
-      // So can whether the server serves the tab (see the check before the snapshot was read).
+      // The server can have stopped serving the tab while they loaded (see the check before the
+      // snapshot was read).
       if (Hologram.isStopped()) {
         return Hologram.loadAfresh(navigation, null);
       }
 
-      // App code can have changed the entry's URL meanwhile. The snapshot is of the page under the
-      // URL the entry had, and shown now it would stand under another, so the entry is reloaded. An
-      // app whose own popstate listener rewrites the URL on every Back gets a fresh page each time.
-      if ($.entryUrl() !== entryUrl) {
-        return Hologram.loadAfresh(navigation, null);
-      }
+      // While the chunks loaded, app code can have changed the entry's URL, and a command's reply
+      // that was in flight can have changed the identity.
+      const refusal = $.#refusalOf(pageSnapshot, {
+        isDocumentLoad: false,
+        pageDigest: LiveReload.heldPageDigest(pageModule),
+        url: entryUrl,
+      });
 
-      // The identity can have changed while the chunks loaded: a command's reply that was in
-      // flight.
-      if (!loaded || !$.#isSnapshotOfCurrentIdentity(pageSnapshot)) {
-        return $.loadHistoryEntryPage(
-          historyEntryId,
-          pageSnapshot,
-          epoch,
-          navigation,
-        );
+      if (refusal !== null || !loaded) {
+        return giveWay(refusal ?? "chunks");
       }
 
       // The history id stays the page being left's until the registry holds the page of the entry
@@ -463,21 +445,24 @@ export default class BackForward {
             return null;
           }
 
-          // The snapshot was taken with another bundle of the page than the one the server serves
-          // it under now (see #isSnapshotOutdated), so it gives way to the entry's page, the way a
-          // snapshot that cannot be restored does in mount. The bundle is not asked for: the page
-          // the server renders brings its own.
-          if (pageDigest !== (pageSnapshot.pageDigest ?? null)) {
-            if (Hologram.isStopped() || $.entryUrl() !== entryUrl) {
-              return Hologram.loadAfresh(navigation, null);
-            }
+          // The server can have stopped serving the tab while it was asked (see the check before
+          // the snapshot was read).
+          if (Hologram.isStopped()) {
+            return Hologram.loadAfresh(navigation, null);
+          }
 
-            return $.loadHistoryEntryPage(
-              historyEntryId,
-              pageSnapshot,
-              epoch,
-              navigation,
-            );
+          // The snapshot can have been taken with another bundle of the page than the one the
+          // server serves it under now, and the URL and the identity can have changed while the
+          // server was asked. The bundle of a refused snapshot is not asked for: the page the
+          // server renders brings its own.
+          const refusal = $.#refusalOf(pageSnapshot, {
+            isDocumentLoad: false,
+            pageDigest: pageDigest,
+            url: entryUrl,
+          });
+
+          if (refusal !== null) {
+            return giveWay(refusal);
           }
 
           // Asked for before the bundle, so that both load together.
@@ -1136,6 +1121,31 @@ export default class BackForward {
     return null;
   }
 
+  // What a Back or Forward in a document shows in place of a snapshot that can't be restored. The
+  // refusal is an answer of #refusalOf, or "chunks" when one of the snapshot's chunks can't be had.
+  //
+  // The snapshot gives way to the entry's page, asked for the way a fresh visit asks for it: its
+  // middleware runs, so a page that requires a login redirects. But not when app code has changed
+  // the entry's URL, as the page asked for would be the one of the old URL. The entry is then
+  // loaded afresh, so an app whose own popstate listener rewrites the URL on every Back gets a
+  // fresh page each time.
+  static #giveWay(refusal, historyEntryId, pageSnapshot, epoch, navigation) {
+    if (refusal === "address") {
+      // A mount still waiting belongs to a navigation this one supersedes.
+      MountGate.cancel();
+      MountGate.require([]);
+
+      return Hologram.loadAfresh(navigation, null);
+    }
+
+    return $.loadHistoryEntryPage(
+      historyEntryId,
+      pageSnapshot,
+      epoch,
+      navigation,
+    );
+  }
+
   // What names the entry a document reloads into: its id and the URL it is under.
   static #historyReloadMarker() {
     return `${history.state} ${$.entryUrl()}`;
@@ -1292,65 +1302,6 @@ export default class BackForward {
     );
   }
 
-  // Whether a snapshot Back or Forward is about to restore was taken with code other than the
-  // code the page would run on now, or the tab holds the page's code in an older version: either
-  // way, the page is loaded afresh instead.
-  //
-  // In every build the snapshot's runtime, data model and chunks are compared with the document's,
-  // and its page bundle with the one the tab holds for the page, with no round trip. When the tab
-  // holds none, the page bundle is compared with the server's answer once the tab asks which
-  // bundle serves the page (see handlePopstateEvent), so it passes here.
-  //
-  // Where live reload runs, the server is asked which bundle serves the page now instead, since
-  // the page's code changes under a tab that holds it; if no answer comes, the snapshot is checked
-  // as in every build. An error page's snapshot is always outdated there. The page it stands in for
-  // decided to deny the request, and the snapshot doesn't hold which code of that page decided, so
-  // the requested page is asked for again, which also runs its middleware with its current code.
-  static async #isSnapshotOutdated(pageSnapshot) {
-    const isOutdatedLocally = () => {
-      const pageModule = pageSnapshot.pageModule;
-
-      const pageDigest = Hologram.isPageModuleRegistered(pageModule)
-        ? LiveReload.heldPageDigest(pageModule)
-        : (pageSnapshot.pageDigest ?? null);
-
-      return !LiveReload.snapshotMatches(
-        pageSnapshot,
-        pageDigest,
-        Hologram.runtimeDigest(),
-        Hologram.dataModelBundleDigest(),
-        Hologram.chunksDigest(),
-      );
-    };
-
-    if (!globalThis.Hologram.config.liveReload) {
-      return isOutdatedLocally();
-    }
-
-    if (pageSnapshot.requestedPage) {
-      return true;
-    }
-
-    let currentPageDigest;
-
-    try {
-      currentPageDigest = await Client.fetchPageDigest(pageSnapshot.pageModule);
-    } catch {
-      return isOutdatedLocally();
-    }
-
-    return (
-      !LiveReload.snapshotMatches(
-        pageSnapshot,
-        currentPageDigest,
-        Hologram.runtimeDigest(),
-        Hologram.dataModelBundleDigest(),
-        Hologram.chunksDigest(),
-      ) ||
-      LiveReload.holdsOldPageBundle(pageSnapshot.pageModule, currentPageDigest)
-    );
-  }
-
   // Fetches the chunks the given snapshot was taken with, unless the tab has them, and answers
   // whether they are all in. The state a snapshot holds can carry values of struct types, and
   // their modules, whose struct functions and protocol implementations only those chunks have, so
@@ -1470,6 +1421,55 @@ export default class BackForward {
     );
 
     return isErrorPageToAskForAgain || !isOfCurrentCode ? "code" : null;
+  }
+
+  // Why the snapshot a Back or Forward in a document found under the given URL can't be restored,
+  // or null when it can (see #refusalOf).
+  //
+  // Its page bundle is compared with the one the tab holds for the page, with no round trip. When
+  // the tab holds none, the page bundle passes here, and is compared with the server's answer once
+  // the tab asks which bundle serves the page (see handlePopstateEvent).
+  //
+  // Where live reload runs, the page's code changes under a tab that holds it, so the server is
+  // asked which bundle serves the page now, and the tab can hold the page's code in an older
+  // version. Asked only about a snapshot that passed without it, since the answer can't make one of
+  // another identity or other code fit. If no answer comes, the snapshot is checked as in every
+  // build once more: the URL and the identity can have changed during the wait, and the page can
+  // have mounted from a navigation before this one, under another bundle.
+  static async #refusalOfFound(pageSnapshot, url) {
+    const pageModule = pageSnapshot.pageModule;
+
+    const refusalUnder = (pageDigest) =>
+      $.#refusalOf(pageSnapshot, {isDocumentLoad: false, pageDigest, url});
+
+    const localPageDigest = () =>
+      Hologram.isPageModuleRegistered(pageModule)
+        ? LiveReload.heldPageDigest(pageModule)
+        : (pageSnapshot.pageDigest ?? null);
+
+    const refusal = refusalUnder(localPageDigest());
+
+    if (refusal !== null || !globalThis.Hologram.config.liveReload) {
+      return refusal;
+    }
+
+    let servedPageDigest;
+
+    try {
+      servedPageDigest = await Client.fetchPageDigest(pageModule);
+    } catch {
+      return refusalUnder(localPageDigest());
+    }
+
+    const refusalNow = refusalUnder(servedPageDigest);
+
+    if (refusalNow !== null) {
+      return refusalNow;
+    }
+
+    return LiveReload.holdsOldPageBundle(pageModule, servedPageDigest)
+      ? "code"
+      : null;
   }
 
   // Loads the document afresh in the history entry the tab is on, for a popstate the runtime
