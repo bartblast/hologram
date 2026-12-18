@@ -8,6 +8,7 @@ defmodule Hologram.Compiler.CallGraph.BytecodeParityTest do
   alias Hologram.Commons.PLT
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
+  alias Hologram.Compiler.Digraph
   alias Hologram.Reflection
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module47
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1, as: Page
@@ -29,8 +30,11 @@ defmodule Hologram.Compiler.CallGraph.BytecodeParityTest do
   ]
 
   # The functions the bytecode reach may hold and the IR reach doesn't, each a call the compiled
-  # code makes and the IR doesn't. Collected on Elixir 1.20 / OTP 29; other compiler versions may
-  # emit fewer of these calls, so the test asserts only that nothing outside this list shows up.
+  # code makes and the IR doesn't. The test also accepts what they call that the IR reach lacks,
+  # which differs between versions: on Elixir 1.19 the lambda of
+  # :elixir_erl_pass.no_parens_remote/2 formats its message with :io_lib.format/2. Collected on
+  # Elixir 1.20 / OTP 29; other compiler versions may emit fewer of these calls, so the test asserts
+  # only that nothing outside them shows up.
   @bytecode_only_mfas [
     # map.field compiles to a call of :elixir_erl_pass.no_parens_remote/2 when the map isn't known
     # to be a map, as in Kernel.inspect/2 and Hologram.Component.put_state/3. Its lambda raises
@@ -50,14 +54,21 @@ defmodule Hologram.Compiler.CallGraph.BytecodeParityTest do
   setup_all do
     module_info_plt = Compiler.build_module_info_plt!(PLT.start(), nil)
 
+    {bytecode_reach, bytecode_graph} = build_reach(@beam_modules, module_info_plt)
+    {ir_reach, _ir_graph} = build_reach([], module_info_plt)
+
     [
-      bytecode_reach: build_reach(@beam_modules, module_info_plt),
-      ir_reach: build_reach([], module_info_plt)
+      bytecode_only_reach:
+        bytecode_graph
+        |> Digraph.reachable(@bytecode_only_mfas, visited_vertices: ir_reach)
+        |> MapSet.new(),
+      bytecode_reach: bytecode_reach,
+      ir_reach: ir_reach
     ]
   end
 
   # The vertices the walk reaches from the runtime and a page whose template calls the callees, with
-  # the given Elixir modules built from their BEAM files.
+  # the given Elixir modules built from their BEAM files, and the call graph's graph.
   defp build_reach(beam_elixir_modules, module_info_plt) do
     call_graph =
       CallGraph.start(
@@ -74,7 +85,7 @@ defmodule Hologram.Compiler.CallGraph.BytecodeParityTest do
     diff = %{added_modules: [Page], edited_modules: [], removed_modules: []}
     Compiler.build_reach!(call_graph, ir_plt, diff)
 
-    Agent.get(call_graph.pid, & &1.reach.reached_vertices)
+    {Agent.get(call_graph.pid, & &1.reach.reached_vertices), CallGraph.get_graph(call_graph)}
   end
 
   # The functions in the reach that a module defines under its own name: no lambda (-f/a-fun-N-),
@@ -115,6 +126,7 @@ defmodule Hologram.Compiler.CallGraph.BytecodeParityTest do
   end
 
   test "the bytecode reach holds no function the IR reach lacks, other than the known calls", %{
+    bytecode_only_reach: bytecode_only_reach,
     bytecode_reach: bytecode_reach,
     ir_reach: ir_reach
   } do
@@ -122,7 +134,7 @@ defmodule Hologram.Compiler.CallGraph.BytecodeParityTest do
       bytecode_reach
       |> named_mfas()
       |> MapSet.difference(named_mfas(ir_reach))
-      |> MapSet.difference(MapSet.new(@bytecode_only_mfas))
+      |> MapSet.difference(bytecode_only_reach)
       |> Enum.sort()
 
     assert unexpected_mfas == []
