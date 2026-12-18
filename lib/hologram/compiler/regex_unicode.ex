@@ -149,8 +149,8 @@ defmodule Hologram.Compiler.RegexUnicode do
         }
 
   @doc """
-  Builds the Unicode data of the PCRE2 the running `:re` uses. It runs over a thousand scans of every code
-  point, which takes several seconds, and longer on a machine with few cores.
+  Builds the Unicode data of the PCRE2 the running `:re` uses. It runs over a thousand scans of
+  every code point, which takes several seconds, and longer on a machine with few cores.
   """
   @spec build() :: data
   def build do

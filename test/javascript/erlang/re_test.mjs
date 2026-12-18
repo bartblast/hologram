@@ -332,6 +332,19 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("returns a compile error tuple on too big VERSION condition number", () => {
+      const result = compileWithOpts(
+        Type.bitstring("(?(VERSION>=1001)a|b)"),
+        [],
+      );
+
+      assertCompileErrorTuple(
+        result,
+        "syntax error or number too big in (?(VERSION condition",
+        16,
+      );
+    });
+
     it("returns error position as byte offset in unicode mode", () => {
       const result = compileWithOpts(Type.bitstring("é("), [
         Type.atom("unicode"),
