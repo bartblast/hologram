@@ -1,6 +1,7 @@
 defmodule Hologram.Framework do
   @moduledoc false
 
+  alias Hologram.Commons.TaskUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
@@ -168,32 +169,11 @@ defmodule Hologram.Framework do
   """
   @spec build_stdlib_call_graph(%{mfa => [mfa]}) :: Digraph.t()
   def build_stdlib_call_graph(macro_deps) do
-    macro_edges =
-      for {from_mfa, to_mfas} <- macro_deps, to_mfa <- to_mfas do
-        {from_mfa, to_mfa}
-      end
+    call_graph = start_stdlib_call_graph(macro_deps)
+    graph = CallGraph.get_graph(call_graph)
+    CallGraph.stop(call_graph)
 
-    graph =
-      build_stdlib_ir_plt()
-      |> Compiler.build_call_graph()
-      |> CallGraph.remove_manually_ported_mfas()
-      |> CallGraph.add_edges(macro_edges)
-      |> CallGraph.get_graph()
-
-    # Remove non-stdlib Elixir modules (keep only :elixir app and Erlang modules)
-    non_stdlib_elixir_mfas =
-      graph.vertices
-      |> Map.keys()
-      |> Enum.filter(fn
-        {module, _fun, _arity} ->
-          Reflection.elixir_module?(module) &&
-            match?({:ok, app} when app != :elixir, :application.get_application(module))
-
-        _non_mfa ->
-          false
-      end)
-
-    Digraph.remove_vertices(graph, non_stdlib_elixir_mfas)
+    graph
   end
 
   @doc """
@@ -451,6 +431,76 @@ defmodule Hologram.Framework do
     Enum.map(@elixir_stdlib_module_groups, fn {group_name, modules} ->
       available_modules = Enum.filter(modules, &Code.ensure_loaded?/1)
       {group_name, available_modules}
+    end)
+  end
+
+  @doc """
+  Returns whether each Erlang function of the Elixir standard library's call graph runs on the
+  client, on the running Elixir and Erlang/OTP versions.
+
+  The call graph is the one `build_stdlib_call_graph/1` builds, grown with the calls of the
+  functions compiled from each Erlang module it reaches (see `Hologram.Compiler.CompiledErlang.info/2`)
+  until it reaches no new Erlang module. A function is:
+
+  - `:missing` - when it is neither ported by hand in the given Erlang JS dir nor compiled from its
+    BEAM file,
+  - `:partial` - when it is ported or compiled, but some function it calls, directly or not,
+    through Erlang or Elixir functions, is missing,
+  - `:available` - otherwise.
+
+  Dynamic calls the compiler can't resolve aren't followed. Elixir functions are never missing.
+
+  ## Parameters
+
+  - `erlang_js_dir` - Path to the directory containing manually ported Erlang functions JavaScript files in the Hologram library
+  - `macro_deps` - Map of macro dependencies where keys are MFA tuples and values are lists of MFA tuples they depend on.
+    Edges from the key to each value in the list will be injected into the call graph.
+
+  ## Returns
+
+  A map with an entry for every Erlang function in the grown call graph, which holds more than the
+  standard library's functions reach.
+
+  ## Example
+
+      iex> availability = erlang_funs_availability("assets/js/erlang", %{})
+      iex> availability[{:erlang, :+, 2}]
+      :available
+  """
+  @spec erlang_funs_availability(Path.t(), %{mfa => [mfa]}) :: %{
+          mfa => :available | :partial | :missing
+        }
+  def erlang_funs_availability(erlang_js_dir, macro_deps) do
+    call_graph = start_stdlib_call_graph(macro_deps)
+    built_modules = grow_erlang_modules(call_graph, erlang_js_dir, %{})
+    graph = CallGraph.get_graph(call_graph)
+    CallGraph.stop(call_graph)
+
+    erlang_mfas =
+      graph.vertices
+      |> Map.keys()
+      |> Enum.filter(&erlang_fun_vertex?/1)
+
+    missing_mfas =
+      Enum.reject(erlang_mfas, fn {module, fun, arity} ->
+        %{info: info, hand_ported: hand_ported} = Map.fetch!(built_modules, module)
+
+        MapSet.member?(hand_ported, {fun, arity}) or CompiledErlang.compiled?(info, {fun, arity})
+      end)
+
+    missing_set = MapSet.new(missing_mfas)
+
+    reaching_missing_set =
+      graph
+      |> Digraph.reaching(missing_mfas)
+      |> MapSet.new()
+
+    Map.new(erlang_mfas, fn mfa ->
+      cond do
+        MapSet.member?(missing_set, mfa) -> {mfa, :missing}
+        MapSet.member?(reaching_missing_set, mfa) -> {mfa, :partial}
+        true -> {mfa, :available}
+      end
     end)
   end
 
@@ -718,6 +768,16 @@ defmodule Hologram.Framework do
     end
   end
 
+  # An Erlang function vertex: an MFA of a module without the Elixir prefix, built from its BEAM file
+  # like in the compiler, that is neither a records vertex nor the callback call vertex. A module with
+  # no BEAM file counts too: none of its functions can run on the client.
+  defp erlang_fun_vertex?({module, _fun, _arity} = mfa) do
+    mfa != CallGraph.callback_call_vertex() and not Reflection.alias?(module) and
+      not CallGraph.records_vertex?(mfa)
+  end
+
+  defp erlang_fun_vertex?(_vertex), do: false
+
   # The port files are the library's own. A ported module may not be loaded yet, so its name may not
   # exist as an atom.
   # sobelow_skip ["DOS.StringToAtom"]
@@ -736,6 +796,35 @@ defmodule Hologram.Framework do
     end)
   end
 
+  # Adds the edges of the compiled functions of every Erlang module the call graph's Erlang function
+  # vertices name and that isn't built yet, round after round, until no new Erlang module shows up.
+  # Returns the info and hand-ported functions of each built module.
+  defp grow_erlang_modules(call_graph, erlang_js_dir, built_modules) do
+    new_modules =
+      call_graph
+      |> CallGraph.vertices()
+      |> Enum.filter(&erlang_fun_vertex?/1)
+      |> Enum.map(fn {module, _fun, _arity} -> module end)
+      |> Enum.uniq()
+      |> Enum.reject(&Map.has_key?(built_modules, &1))
+
+    if new_modules == [] do
+      built_modules
+    else
+      new_modules
+      |> TaskUtils.map_concurrently(fn module ->
+        info = CompiledErlang.info(module, erlang_js_dir)
+        CallGraph.build_erlang_module(call_graph, module, info)
+
+        hand_ported = CompiledErlang.hand_ported_functions(module, erlang_js_dir)
+        {module, %{info: info, hand_ported: hand_ported}}
+      end)
+      |> Map.new()
+      |> Map.merge(built_modules)
+      |> then(&grow_erlang_modules(call_graph, erlang_js_dir, &1))
+    end
+  end
+
   # Build a map of module => group
   defp map_module_to_group(module_groups) do
     module_groups
@@ -744,6 +833,14 @@ defmodule Hologram.Framework do
     end)
     |> Enum.into(%{})
   end
+
+  # A vertex of an Elixir module from an OTP app other than :elixir.
+  defp non_stdlib_elixir_mfa?({module, _fun, _arity}) do
+    Reflection.elixir_module?(module) &&
+      match?({:ok, app} when app != :elixir, :application.get_application(module))
+  end
+
+  defp non_stdlib_elixir_mfa?(_non_mfa), do: false
 
   defp reachable_erlang_mfas(graph, source_mfa) do
     graph
@@ -773,5 +870,27 @@ defmodule Hologram.Framework do
       {override_status, override_progress} -> {override_status, override_progress}
       nil -> {calculated_status, calculated_progress}
     end
+  end
+
+  # Builds the call graph of the Elixir standard library with the macro edges, without the
+  # vertices of non-stdlib Elixir modules (keeps only :elixir app and Erlang modules).
+  defp start_stdlib_call_graph(macro_deps) do
+    macro_edges =
+      for {from_mfa, to_mfas} <- macro_deps, to_mfa <- to_mfas do
+        {from_mfa, to_mfa}
+      end
+
+    call_graph =
+      build_stdlib_ir_plt()
+      |> Compiler.build_call_graph()
+      |> CallGraph.remove_manually_ported_mfas()
+      |> CallGraph.add_edges(macro_edges)
+
+    non_stdlib_elixir_mfas =
+      call_graph
+      |> CallGraph.vertices()
+      |> Enum.filter(&non_stdlib_elixir_mfa?/1)
+
+    CallGraph.remove_vertices(call_graph, non_stdlib_elixir_mfas)
   end
 end

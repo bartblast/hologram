@@ -18,12 +18,31 @@ defmodule Hologram.FrameworkTest do
     ]
   }
 
+  @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
+
+  # :erl_tar.table/1 is reached by no Elixir stdlib function.
+  @availability_macro_deps %{
+    {Kernel, :and, 2} => [
+      {:erl_tar, :table, 1},
+      {:framework_test_module_without_beam, :run, 0}
+    ]
+  }
+
   @tmp_dir Reflection.tmp_dir()
 
   # The call graph takes seconds to build, and far longer on a busy machine, so every build is here:
   # a test's setup and body share its 60 s limit, while setup_all has none.
   setup_all do
     [
+      erlang_funs_availability: erlang_funs_availability(@erlang_js_dir, %{}),
+      erlang_funs_availability_with_removed_ports:
+        erlang_funs_availability(
+          copy_erlang_js_dir_without_ports(
+            "with_removed_ports",
+            erlang: [binary_to_atom: 2, binary_part: 3]
+          ),
+          @availability_macro_deps
+        ),
       stdlib_call_graph: build_stdlib_call_graph(@macro_deps),
       stdlib_call_graph_without_macro_deps: build_stdlib_call_graph(%{}),
       stdlib_deps: elixir_stdlib_erlang_deps(@macro_deps),
@@ -1460,6 +1479,85 @@ defmodule Hologram.FrameworkTest do
     end
   end
 
+  describe "erlang_funs_availability/2" do
+    test "hand-ported function with no edges is available", %{
+      erlang_funs_availability: availability
+    } do
+      assert availability[{:erlang, :+, 2}] == :available
+    end
+
+    test "compiled function with no missing function in its closure is available", %{
+      erlang_funs_availability: availability
+    } do
+      assert availability[{:elixir_aliases, :concat, 1}] == :available
+    end
+
+    test "function that is neither hand-ported nor compiled is missing", %{
+      erlang_funs_availability_with_removed_ports: availability
+    } do
+      assert availability[{:erlang, :binary_to_atom, 2}] == :missing
+    end
+
+    test "compiled function calling a missing function is partial", %{
+      erlang_funs_availability_with_removed_ports: availability
+    } do
+      assert availability[{:elixir_aliases, :concat, 1}] == :partial
+    end
+
+    test "hand-ported function whose non-discoverable edge target is missing is partial", %{
+      erlang_funs_availability: availability,
+      erlang_funs_availability_with_removed_ports: availability_with_removed_ports
+    } do
+      assert {{:binary, :part, 2}, {:erlang, :binary_part, 3}} in CallGraph.erlang_mfa_edges()
+
+      assert availability[{:binary, :part, 2}] == :available
+      assert availability_with_removed_ports[{:erlang, :binary_part, 3}] == :missing
+      assert availability_with_removed_ports[{:binary, :part, 2}] == :partial
+    end
+
+    test "function reached only through another Erlang function is included", %{
+      erlang_funs_availability: availability
+    } do
+      # do_concat/2 is private, so only the module's own Erlang code reaches it.
+      refute function_exported?(:elixir_aliases, :do_concat, 2)
+      assert availability[{:elixir_aliases, :do_concat, 2}] == :available
+    end
+
+    test "function reached only through a macro dep is included", %{
+      erlang_funs_availability: availability,
+      erlang_funs_availability_with_removed_ports: availability_with_macro_deps
+    } do
+      # The other build also lacks two hand ports, but both are C functions, which are never
+      # compiled, so their removal adds no edge.
+      refute Map.has_key?(availability, {:erl_tar, :table, 1})
+      assert Map.has_key?(availability_with_macro_deps, {:erl_tar, :table, 1})
+    end
+
+    test "function of a module with no BEAM file is missing", %{
+      erlang_funs_availability_with_removed_ports: availability
+    } do
+      refute Reflection.module?(:framework_test_module_without_beam)
+      assert availability[{:framework_test_module_without_beam, :run, 0}] == :missing
+    end
+
+    test "no key is an Elixir function", %{erlang_funs_availability: availability} do
+      refute availability
+             |> Map.keys()
+             |> Enum.any?(fn {module, _fun, _arity} -> Reflection.alias?(module) end)
+    end
+
+    test "callback call vertex is not a key", %{
+      stdlib_call_graph: graph,
+      erlang_funs_availability: availability
+    } do
+      callback_call_vertex = CallGraph.callback_call_vertex()
+
+      assert Digraph.has_edge?(graph, {:erlang, :apply, 2}, callback_call_vertex)
+      assert Map.has_key?(availability, {:erlang, :apply, 2})
+      refute Map.has_key?(availability, callback_call_vertex)
+    end
+  end
+
   describe "erlang_funs_info/3" do
     setup do
       [opts: [in_progress_erlang_funs: [], deferred_erlang_funs: []]]
@@ -2064,5 +2162,26 @@ defmodule Hologram.FrameworkTest do
 
       assert result == []
     end
+  end
+
+  # A copy of the Erlang JS dir with the hand ports of the given functions removed, by module.
+  defp copy_erlang_js_dir_without_ports(name, removed_ports) do
+    dir = Path.join([@tmp_dir, "tests", "framework", "erlang_funs_availability_2", name])
+
+    clean_dir(dir)
+    File.cp_r!(@erlang_js_dir, dir)
+
+    for {module, funs} <- removed_ports, {fun, arity} <- funs do
+      path = Path.join(dir, "#{module}.mjs")
+      label = Regex.escape("#{fun}/#{arity}")
+      block_regex = ~r"\n *// Start #{label}\n.*?// End #{label}\n *// Deps: [^\n]*"s
+
+      content = File.read!(path)
+      assert Regex.match?(block_regex, content)
+
+      File.write!(path, Regex.replace(block_regex, content, ""))
+    end
+
+    dir
   end
 end
