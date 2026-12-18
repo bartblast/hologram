@@ -133,7 +133,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     |> File.write!(content)
   end
 
-  describe "beam_file/1" do
+  describe "beam_file/2" do
     test "reads the BEAM with the server-only defaults hidden" do
       type = __MODULE__.BeamFileType
       compile_entity_type(type, ~s/default: "token-default", server_only: true/)
@@ -177,6 +177,40 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                elem(original_identities[{:"-pick/0-fun-1-", 0}], 0)
 
       assert fun_identities(result) == Map.delete(original_identities, {:"-pick/0-fun-0-", 0})
+    end
+
+    test "reads a protocol's BEAM with the dropped implementations pruned" do
+      binary =
+        String.Chars
+        |> :code.which()
+        |> File.read!()
+
+      dropped = MapSet.new(["Elixir.String.Chars.Integer", "Elixir.String.Chars.List"])
+
+      impl_for_code = fn beam_file ->
+        beam_file.functions
+        |> Enum.find(&(&1.name == :impl_for and &1.arity == 1))
+        |> inspect(limit: :infinity)
+      end
+
+      original =
+        binary
+        |> BeamFile.read()
+        |> impl_for_code.()
+
+      assert String.contains?(original, "String.Chars.Integer")
+      assert String.contains?(original, "String.Chars.List")
+
+      result = beam_file(binary, dropped)
+      pruned = impl_for_code.(result)
+
+      refute String.contains?(pruned, "String.Chars.Integer")
+      refute String.contains?(pruned, "String.Chars.List")
+      assert String.contains?(pruned, "String.Chars.Atom")
+
+      {:ok, {String.Chars, md5}} = :beam_lib.md5(binary)
+
+      assert result.md5 == md5
     end
 
     test "reads an Erlang module's BEAM as it is" do

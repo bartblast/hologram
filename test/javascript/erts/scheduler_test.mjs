@@ -2,8 +2,12 @@
 
 import {assert, defineRuntimeGlobals, sinon} from "../support/helpers.mjs";
 
+import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
+import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
+import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
@@ -25,9 +29,65 @@ function pauser() {
   return Scheduler.pause(identity);
 }
 
+function buildFrame(functionName) {
+  return {
+    module: "MyModule",
+    function: functionName,
+    arityOrArgs: 0,
+    file: null,
+    line: null,
+    errorInfo: null,
+    hidden: false,
+  };
+}
+
+function clientPid(id, serial = 0) {
+  return Type.pid(NodeTable.CLIENT_NODE, [id, serial, 0]);
+}
+
+// The messages in the process's mailbox that haven't been removed, oldest first.
+function liveMessages(process) {
+  return process.mailbox.slice(process.mailboxHead);
+}
+
+// Returns a block that receives the first message the predicate accepts and returns it, waiting for
+// a new message when none matches. Each message it looks at is pushed to seen.
+function receiver(predicate, seen = []) {
+  function loop() {
+    const message = Scheduler.peekMessage();
+
+    if (message === undefined) {
+      return Scheduler.waitForMessage(loop);
+    }
+
+    seen.push(message);
+
+    if (predicate(message)) {
+      Scheduler.removeMessage();
+      x[0] = message;
+      return state.stack.pop();
+    }
+
+    Scheduler.nextMessage();
+    return loop;
+  }
+
+  return loop;
+}
+
 describe("Scheduler", () => {
+  let consoleErrorStub;
+
   beforeEach(() => {
     Scheduler.reset();
+    CallStack.reset();
+
+    // A failed process logs its error.
+    consoleErrorStub = sinon.stub(console, "error");
+  });
+
+  afterEach(() => {
+    sinon.restore();
   });
 
   it("runs a function that returns its argument", () => {
@@ -285,6 +345,138 @@ describe("Scheduler", () => {
     assert.strictEqual(x.length, 0);
   });
 
+  describe("processes", () => {
+    it("gives spawned processes PIDs made from a counter that starts at 1", () => {
+      const process1 = Scheduler.spawn(identity, []);
+      const process2 = Scheduler.spawn(identity, []);
+
+      assert.deepStrictEqual(process1.pid, clientPid(1));
+      assert.strictEqual(process1.id, 1);
+      assert.deepStrictEqual(process2.pid, clientPid(2));
+      assert.strictEqual(process2.id, 2);
+    });
+
+    it("current() is the running process inside a block", () => {
+      let seen = null;
+
+      function inspector() {
+        seen = Scheduler.current();
+        return state.stack.pop();
+      }
+
+      const process = Scheduler.spawn(inspector, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(seen, process);
+      assert.strictEqual(Scheduler.current().pid, ERTS.INIT_PID);
+    });
+
+    it("current() is the root process outside the loop", () => {
+      const root = Scheduler.current();
+
+      assert.strictEqual(root.pid, ERTS.INIT_PID);
+      assert.strictEqual(root.id, 0);
+      assert.deepStrictEqual(root.mailbox, []);
+      assert.isNull(root.stack);
+      assert.isNull(root.next);
+      assert.isNull(root.frames);
+      assert.strictEqual(Scheduler.current(), root);
+    });
+
+    it("lookup() finds a live spawned process", () => {
+      Scheduler.spawn(identity, []);
+      const process = Scheduler.spawn(identity, []);
+
+      assert.strictEqual(Scheduler.lookup(clientPid(2)), process);
+    });
+
+    it("lookup() finds the root process", () => {
+      assert.strictEqual(Scheduler.lookup(clientPid(0)), Scheduler.current());
+    });
+
+    it("lookup() gives null for a PID no process has had", () => {
+      assert.isNull(Scheduler.lookup(clientPid(1)));
+    });
+
+    it("lookup() gives null for a PID of another node", () => {
+      Scheduler.spawn(identity, []);
+
+      assert.isNull(Scheduler.lookup(Type.pid("my_node@my_host", [1, 0, 0])));
+    });
+
+    it("lookup() gives null for a PID of another creation", () => {
+      Scheduler.spawn(identity, []);
+
+      assert.isNull(
+        Scheduler.lookup(Type.pid(NodeTable.CLIENT_NODE, [1, 0, 1])),
+      );
+    });
+
+    it("lookup() gives null for a PID with the id of a live process but another serial", () => {
+      Scheduler.spawn(identity, []);
+
+      assert.isNull(Scheduler.lookup(clientPid(1, 1)));
+    });
+
+    it("lookup() gives null for a PID whose id is past 28 bits", () => {
+      assert.isNull(Scheduler.lookup(clientPid(2 ** 28)));
+    });
+
+    it("drops everything about a process that is done", () => {
+      const process = Scheduler.spawn(identity, []);
+
+      Scheduler.run();
+
+      assert.isNull(Scheduler.lookup(process.pid));
+      assert.isNull(process.mailbox);
+      assert.isNull(process.stack);
+      assert.isFalse(consoleErrorStub.called);
+    });
+
+    it("drops everything about a process that failed and logs its failure once", () => {
+      const error = new Error("my error");
+
+      function thrower() {
+        throw error;
+      }
+
+      const process = Scheduler.spawn(thrower, []);
+
+      Scheduler.run();
+
+      assert.isNull(Scheduler.lookup(process.pid));
+      assert.isNull(process.mailbox);
+      assert.isNull(process.stack);
+
+      sinon.assert.calledOnceWithExactly(
+        consoleErrorStub,
+        "Hologram: process #PID<0.1.0> failed",
+        error,
+      );
+    });
+
+    it("keeps a waiting process in the table", () => {
+      const process = Scheduler.spawn(pauser, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(Scheduler.lookup(process.pid), process);
+    });
+
+    it("pidFor() carries an id past 28 bits into the serial", () => {
+      assert.deepStrictEqual(
+        Scheduler.pidFor(2 ** 28 - 1),
+        clientPid(2 ** 28 - 1, 0),
+      );
+      assert.deepStrictEqual(Scheduler.pidFor(2 ** 28), clientPid(0, 1));
+      assert.deepStrictEqual(
+        Scheduler.pidFor(2 ** 28 * 3 + 5),
+        clientPid(5, 3),
+      );
+    });
+  });
+
   describe("pause() and resume()", () => {
     it("pauses a process and continues it at the given block with the resume values", () => {
       const process = Scheduler.spawn(pauser, []);
@@ -446,11 +638,382 @@ describe("Scheduler", () => {
     });
   });
 
-  describe("drains", () => {
-    afterEach(() => {
-      sinon.restore();
+  describe("mailboxes and receive", () => {
+    const a = Type.atom("a");
+    const b = Type.atom("b");
+    const c = Type.atom("c");
+    const d = Type.atom("d");
+
+    it("keeps the messages sent to a process in send order", () => {
+      const process = Scheduler.spawn(pauser, []);
+
+      Scheduler.send(process.pid, a);
+      Scheduler.send(process.pid, b);
+      Scheduler.send(process.pid, c);
+
+      assert.deepStrictEqual(liveMessages(process), [a, b, c]);
     });
 
+    it("sends the message itself, not a copy", () => {
+      const message = Type.list([Type.integer(1)]);
+
+      Scheduler.send(ERTS.INIT_PID, message);
+
+      assert.strictEqual(Scheduler.peekMessage(), message);
+    });
+
+    it("peekMessage() gives undefined for an empty mailbox", () => {
+      assert.isUndefined(Scheduler.peekMessage());
+    });
+
+    it("peekMessage() gives undefined when the cursor is past the last message", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.nextMessage();
+
+      assert.isUndefined(Scheduler.peekMessage());
+    });
+
+    it("nextMessage() moves the cursor to the next message", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.send(ERTS.INIT_PID, b);
+
+      assert.strictEqual(Scheduler.peekMessage(), a);
+
+      Scheduler.nextMessage();
+
+      assert.strictEqual(Scheduler.peekMessage(), b);
+    });
+
+    it("resetReceive() moves the cursor back to the first message", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.send(ERTS.INIT_PID, b);
+      Scheduler.nextMessage();
+      Scheduler.nextMessage();
+
+      Scheduler.resetReceive();
+
+      assert.strictEqual(Scheduler.current().receiveIndex, 0);
+      assert.strictEqual(Scheduler.peekMessage(), a);
+    });
+
+    it("removeMessage() at the first message removes it", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.send(ERTS.INIT_PID, b);
+
+      Scheduler.removeMessage();
+
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [b]);
+      assert.strictEqual(Scheduler.peekMessage(), b);
+    });
+
+    it("removeMessage() past the first message removes it and moves the cursor back to the first message", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.send(ERTS.INIT_PID, b);
+      Scheduler.send(ERTS.INIT_PID, c);
+      Scheduler.nextMessage();
+
+      Scheduler.removeMessage();
+
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a, c]);
+      assert.strictEqual(Scheduler.current().receiveIndex, 0);
+      assert.strictEqual(Scheduler.peekMessage(), a);
+    });
+
+    it("receives a message sent after the mailbox was emptied", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.removeMessage();
+
+      Scheduler.send(ERTS.INIT_PID, b);
+
+      assert.strictEqual(Scheduler.peekMessage(), b);
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [b]);
+    });
+
+    it("keeps the mailbox in order past the compaction of removed first messages", () => {
+      const root = Scheduler.current();
+
+      for (let i = 0; i < 10; ++i) {
+        Scheduler.send(ERTS.INIT_PID, Type.integer(i));
+      }
+
+      for (let i = 0; i < 100; ++i) {
+        Scheduler.send(ERTS.INIT_PID, Type.integer(i + 10));
+
+        assert.deepStrictEqual(Scheduler.peekMessage(), Type.integer(i));
+
+        Scheduler.removeMessage();
+
+        assert.isAtMost(root.mailbox.length, 22);
+      }
+
+      assert.deepStrictEqual(
+        liveMessages(root),
+        Array.from({length: 10}, (_, i) => Type.integer(i + 100)),
+      );
+    });
+
+    it("receives selectively, leaving the other messages in order and the cursor at the first one", () => {
+      let rest = null;
+      let receiveIndex = null;
+
+      function inspector() {
+        const process = Scheduler.current();
+        rest = liveMessages(process);
+        receiveIndex = process.receiveIndex;
+        return state.stack.pop();
+      }
+
+      function entry() {
+        state.stack.push(inspector);
+        return receiver((message) => message === c);
+      }
+
+      const process = Scheduler.spawn(entry, []);
+
+      Scheduler.send(process.pid, a);
+      Scheduler.send(process.pid, b);
+      Scheduler.send(process.pid, c);
+      Scheduler.send(process.pid, d);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, c);
+      assert.deepStrictEqual(rest, [a, b, d]);
+      assert.strictEqual(receiveIndex, 0);
+    });
+
+    it("waits for a matching message while other processes run, and looks only at the new message when woken", () => {
+      const log = [];
+      const seen = [];
+
+      function sender() {
+        log.push("sender");
+        Scheduler.send(receiving.pid, b);
+        return state.stack.pop();
+      }
+
+      const receiving = Scheduler.spawn(
+        receiver((message) => message === b, seen),
+        [],
+      );
+
+      Scheduler.send(receiving.pid, a);
+      Scheduler.spawn(sender, []);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(log, ["sender"]);
+      assert.deepStrictEqual(seen, [a, b]);
+      assert.strictEqual(receiving.status, "done");
+      assert.strictEqual(receiving.result, b);
+    });
+
+    it("waits in the waiting status until a message arrives", () => {
+      const process = Scheduler.spawn(
+        receiver(() => true),
+        [],
+      );
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "waiting");
+      assert.isTrue(process.waitingForMessage);
+
+      Scheduler.send(process.pid, a);
+
+      assert.strictEqual(process.status, "runnable");
+      assert.isFalse(process.waitingForMessage);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, a);
+    });
+
+    it("ends the wait for a message when a waiting process is resumed directly", () => {
+      const process = Scheduler.spawn(
+        receiver(() => true),
+        [],
+      );
+
+      Scheduler.run();
+      Scheduler.resume(process);
+
+      assert.isFalse(process.waitingForMessage);
+
+      Scheduler.send(process.pid, a);
+
+      assert.strictEqual(process.status, "runnable");
+      assert.deepStrictEqual(process.mailbox.slice(process.mailboxHead), [a]);
+    });
+
+    it("resumes a waiting process once for two messages sent before it runs", () => {
+      const seen = [];
+
+      const process = Scheduler.spawn(
+        receiver((message) => message === c, seen),
+        [],
+      );
+
+      Scheduler.run();
+
+      const resumeSpy = sinon.spy(Scheduler, "resume");
+
+      Scheduler.send(process.pid, b);
+      Scheduler.send(process.pid, c);
+
+      Scheduler.run();
+
+      sinon.assert.calledOnce(resumeSpy);
+      assert.deepStrictEqual(seen, [b, c]);
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, c);
+    });
+
+    it("drops a message sent to a process that ended", () => {
+      const process = Scheduler.spawn(identity, []);
+
+      Scheduler.run();
+
+      assert.doesNotThrow(() => Scheduler.send(process.pid, a));
+      assert.isNull(process.mailbox);
+    });
+
+    it("drops a message sent to a PID no process has had", () => {
+      assert.doesNotThrow(() => Scheduler.send(clientPid(5), a));
+    });
+
+    it("drops a message sent to a PID of another node", () => {
+      const process = Scheduler.spawn(pauser, []);
+
+      Scheduler.send(Type.pid("my_node@my_host", [1, 0, 0]), a);
+
+      assert.deepStrictEqual(liveMessages(process), []);
+    });
+
+    it("collects the messages sent to the root process in its mailbox", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.send(clientPid(0), b);
+
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a, b]);
+    });
+
+    it("waitForMessage() throws for the root process", () => {
+      assert.throws(
+        () => Scheduler.waitForMessage(identity),
+        HologramInterpreterError,
+        "the root process can't wait for a message",
+      );
+
+      assert.isFalse(Scheduler.current().waitingForMessage);
+    });
+  });
+
+  describe("call stacks", () => {
+    it("gives a spawned process its own call stack", () => {
+      const outsideFrame = buildFrame("outside");
+      CallStack.push(outsideFrame);
+
+      let seen = null;
+
+      function inspector() {
+        seen = CallStack.snapshot();
+        return state.stack.pop();
+      }
+
+      Scheduler.spawn(inspector, []);
+      Scheduler.run();
+
+      assert.deepStrictEqual(seen, []);
+      assert.deepStrictEqual(CallStack.snapshot(), [outsideFrame]);
+    });
+
+    it("keeps a paused process's frames until it resumes, hidden from other processes", () => {
+      const frameA = buildFrame("a");
+      let seenOnResume = null;
+
+      function afterPause() {
+        seenOnResume = CallStack.snapshot();
+        CallStack.pop();
+        return state.stack.pop();
+      }
+
+      function pushThenPause() {
+        CallStack.push(frameA);
+        return Scheduler.pause(afterPause);
+      }
+
+      const pausing = Scheduler.spawn(pushThenPause, []);
+      Scheduler.run();
+
+      assert.deepStrictEqual(pausing.frames, [frameA]);
+      assert.deepStrictEqual(CallStack.snapshot(), []);
+
+      let seenInBetween = null;
+
+      function inspector() {
+        seenInBetween = CallStack.snapshot();
+        return state.stack.pop();
+      }
+
+      Scheduler.spawn(inspector, []);
+      Scheduler.resume(pausing);
+      Scheduler.run();
+
+      assert.deepStrictEqual(seenInBetween, []);
+      assert.deepStrictEqual(seenOnResume, [frameA]);
+      assert.strictEqual(pausing.status, "done");
+      assert.deepStrictEqual(CallStack.snapshot(), []);
+    });
+
+    it("leaves the outside call stack as it was after the loop", () => {
+      const outsideFrame = buildFrame("outside");
+      CallStack.push(outsideFrame);
+
+      function pushThenReturn() {
+        CallStack.push(buildFrame("inside"));
+        return state.stack.pop();
+      }
+
+      Scheduler.spawn(pushThenReturn, []);
+      Scheduler.run();
+
+      assert.deepStrictEqual(CallStack.snapshot(), [outsideFrame]);
+    });
+
+    it("leaves the outside call stack as it was when a process fails", () => {
+      const outsideFrame = buildFrame("outside");
+      CallStack.push(outsideFrame);
+
+      function pushThenThrow() {
+        CallStack.push(buildFrame("inside"));
+        throw new Error("boom");
+      }
+
+      const process = Scheduler.spawn(pushThenThrow, []);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      assert.deepStrictEqual(CallStack.snapshot(), [outsideFrame]);
+    });
+
+    it("drops the call stack of a process that ended", () => {
+      const done = Scheduler.spawn(identity, []);
+
+      function thrower() {
+        throw new Error("boom");
+      }
+
+      const failed = Scheduler.spawn(thrower, []);
+      Scheduler.run();
+
+      assert.isNull(done.frames);
+      assert.isNull(failed.frames);
+    });
+  });
+
+  describe("drains", () => {
     it("runs a spawned process on a microtask", async () => {
       const process = Scheduler.spawn(identity, [123]);
 
@@ -541,6 +1104,35 @@ describe("Scheduler", () => {
       await nextMacrotask();
 
       assert.strictEqual(process.status, "runnable");
+    });
+
+    it("starts the PIDs over at 1", () => {
+      Scheduler.spawn(identity, []);
+      Scheduler.spawn(identity, []);
+
+      Scheduler.reset();
+
+      const process = Scheduler.spawn(identity, []);
+
+      assert.deepStrictEqual(process.pid, clientPid(1));
+    });
+
+    it("empties the process table", () => {
+      const process = Scheduler.spawn(pauser, []);
+
+      Scheduler.run();
+      Scheduler.reset();
+
+      assert.isNull(Scheduler.lookup(process.pid));
+    });
+
+    it("makes a new root process", () => {
+      const root = Scheduler.current();
+
+      Scheduler.reset();
+
+      assert.notStrictEqual(Scheduler.current(), root);
+      assert.strictEqual(Scheduler.current().pid, ERTS.INIT_PID);
     });
 
     it("clears the registers, keeping the same array", () => {

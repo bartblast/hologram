@@ -32,6 +32,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Frame
 
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Protocol1, as: FallbackProtocol
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module45, as: CallGraphModule45
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module46, as: CallGraphModule46
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module47, as: CallGraphModule47
@@ -585,6 +586,38 @@ defmodule Hologram.CompilerTest do
   defp erlang_info_plt(modules) do
     PLT.put(PLT.start(), Enum.map(modules, &{&1, CompiledErlang.info(&1, @erlang_js_dir)}))
   end
+
+  # The atoms anywhere in the given term that are named like implementations of the given protocol.
+  defp impl_atoms(term, protocol) when is_atom(term) do
+    name = Atom.to_string(term)
+
+    if String.starts_with?(name, "#{protocol}.") do
+      MapSet.new([term])
+    else
+      MapSet.new()
+    end
+  end
+
+  defp impl_atoms([head | tail], protocol) do
+    head_impls = impl_atoms(head, protocol)
+    tail_impls = impl_atoms(tail, protocol)
+
+    MapSet.union(head_impls, tail_impls)
+  end
+
+  defp impl_atoms(term, protocol) when is_tuple(term) do
+    term
+    |> Tuple.to_list()
+    |> impl_atoms(protocol)
+  end
+
+  defp impl_atoms(term, protocol) when is_map(term) do
+    term
+    |> Map.to_list()
+    |> impl_atoms(protocol)
+  end
+
+  defp impl_atoms(_term, _protocol), do: MapSet.new()
 
   # The given term as a sync frame carries it, decoded.
   defp serialized(term) do
@@ -4912,7 +4945,7 @@ defmodule Hologram.CompilerTest do
 
       # With no BEAM to read any more, from the disk or the PLT, the compiled code can only come from
       # the PLT.
-      PLT.delete(compiled_erlang_plt, {:beam_file, :queue})
+      PLT.delete(compiled_erlang_plt, {:beam_file, :queue, []})
       info = PLT.get!(erlang_info_plt, :queue)
       PLT.put(erlang_info_plt, :queue, %{info | beam_path: ~c"/nonexistent.beam"})
 
@@ -8393,7 +8426,7 @@ defmodule Hologram.CompilerTest do
 
         assert [module_js] = erlang_iifes(js)
         assert defined_erlang_functions(module_js, module) == defined_functions
-        assert PLT.get!(plt, {:js, module, functions}) == module_js
+        assert PLT.get!(plt, {:js, module, functions, []}) == module_js
       end
     end
 
@@ -8889,6 +8922,79 @@ defmodule Hologram.CompilerTest do
     assert Enum.sort(result.added_modules) == [:module_2, :module_4]
     assert Enum.sort(result.removed_modules) == [:module_5, :module_7]
     assert Enum.sort(result.edited_modules) == [:module_3, :module_6]
+  end
+
+  describe "dropped_protocol_impls/3" do
+    test "gives the implementations for built-in types that aren't reachable", %{
+      module_info_plt: module_info_plt
+    } do
+      expected =
+        CallGraph.built_in_protocol_types()
+        |> List.delete(Atom)
+        |> MapSet.new(&"Elixir.String.Chars.#{Reflection.module_name(&1)}")
+
+      result =
+        dropped_protocol_impls(String.Chars, [String.Chars, String.Chars.Atom], module_info_plt)
+
+      assert result == expected
+      assert "Elixir.String.Chars.Integer" in result
+    end
+
+    test "leaves out a reachable implementation for Any", %{module_info_plt: module_info_plt} do
+      without_any =
+        dropped_protocol_impls(FallbackProtocol, [FallbackProtocol], module_info_plt)
+
+      with_any =
+        dropped_protocol_impls(
+          FallbackProtocol,
+          [FallbackProtocol, FallbackProtocol.Any],
+          module_info_plt
+        )
+
+      assert MapSet.difference(without_any, with_any) == MapSet.new(["#{FallbackProtocol}.Any"])
+    end
+
+    test "ignores a reachable implementation of another protocol", %{
+      module_info_plt: module_info_plt
+    } do
+      expected =
+        MapSet.new(
+          CallGraph.built_in_protocol_types(),
+          &"Elixir.String.Chars.#{Reflection.module_name(&1)}"
+        )
+
+      assert dropped_protocol_impls(String.Chars, [Inspect.Atom], module_info_plt) == expected
+    end
+
+    test "makes both compilers keep the same implementations", %{
+      module_info_plt: module_info_plt
+    } do
+      reachable_modules = MapSet.new([String.Chars, String.Chars.Atom])
+      module_mfas = [{String.Chars, :impl_for, 1}, {String.Chars, :struct_impl_for, 1}]
+
+      ir_pruned =
+        String.Chars
+        |> IR.for_module()
+        |> prune_module_def(module_mfas, reachable_modules, module_info_plt)
+
+      dropped = dropped_protocol_impls(String.Chars, reachable_modules, module_info_plt)
+
+      bytecode_pruned =
+        String.Chars
+        |> :code.which()
+        |> File.read!()
+        |> CompiledErlang.beam_file(dropped)
+
+      dispatchers = [impl_for: 1, struct_impl_for: 1]
+      functions = Enum.filter(bytecode_pruned.functions, &({&1.name, &1.arity} in dispatchers))
+
+      ir_impls = impl_atoms(ir_pruned, String.Chars)
+
+      assert String.Chars.Atom in ir_impls
+      assert String.Chars.URI in ir_impls
+      refute String.Chars.Integer in ir_impls
+      assert impl_atoms(functions, String.Chars) == ir_impls
+    end
   end
 
   describe "dump_module_info_plt/2" do
