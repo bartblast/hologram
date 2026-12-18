@@ -149,6 +149,7 @@ export default class Type {
       index: null,
       lambda: null,
       newUniq: null,
+      oldIndex: null,
       oldUniq: null,
     };
   }
@@ -246,7 +247,9 @@ export default class Type {
   // the name of the function the fun runs (the lambda), arity the fun's arity, index and oldUniq
   // the BEAM's identity of the fun within its module, env the captured values and lambda the JS
   // function, called with the fun's args followed by env. env is never mutated. newUniq is the
-  // module's MD5 as a binary term, or null when it isn't known (a fun built by hand).
+  // module's MD5 as a binary term, or null when it isn't known (a fun built by hand). oldIndex is
+  // the old index a decoded fun was encoded with, which fun_info reports as its index, and null on
+  // any other fun, whose index serves as both.
   // The context is built directly, since Interpreter.buildContext() turns any module into an
   // Elixir alias.
   static compiledFunction(
@@ -258,6 +261,7 @@ export default class Type {
     env,
     lambda,
     newUniq = null,
+    oldIndex = null,
   ) {
     return {
       type: "anonymous_function",
@@ -274,6 +278,7 @@ export default class Type {
       index: index,
       lambda: lambda,
       newUniq: newUniq,
+      oldIndex: oldIndex,
       oldUniq: oldUniq,
     };
   }
@@ -440,6 +445,7 @@ export default class Type {
       index: null,
       lambda: null,
       newUniq: null,
+      oldIndex: null,
       oldUniq: null,
     };
   }

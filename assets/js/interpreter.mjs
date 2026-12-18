@@ -687,9 +687,9 @@ export default class Interpreter {
   }
 
   // Returns the entry defineCompiledLambda() registered for the given module (atom text), index and
-  // version: {name, totalArity, lambda, newUniq}, or null when there is none. The version is the
-  // newUniq (the module's MD5 as a binary term), or the oldUniq when newUniq is null, which is how
-  // the BEAM finds a fun's code.
+  // version: {name, totalArity, lambda, newUniq, oldUniq}, or null when there is none. The version
+  // is the newUniq (the module's MD5 as a binary term), or the oldUniq when newUniq is null, which is
+  // how the BEAM finds a fun's code.
   static compiledLambda(module, index, oldUniq, newUniq = null) {
     return (
       Interpreter.#compiledLambdas
@@ -948,7 +948,7 @@ export default class Interpreter {
 
     versionLambdas.set(
       index,
-      Object.freeze({name, totalArity, lambda, newUniq}),
+      Object.freeze({name, totalArity, lambda, newUniq, oldUniq}),
     );
   }
 
@@ -2153,11 +2153,11 @@ export default class Interpreter {
 
   // Sets the lambda and the name of a compiled fun made before its code was known, like a restored
   // or decoded one, once the page holds its code: the lambda registered for its module, index and
-  // version (see compiledLambda()) that takes the fun's args and env values. Any other fun is left
-  // as it is.
+  // version (see compiledLambda()) that takes the fun's args and env values. Returns the entry
+  // found, or null when the fun is left as it is, like any fun that isn't pending.
   static resolveCompiledFun(fun) {
     if (fun.lambda !== Interpreter.PENDING_LAMBDA) {
-      return;
+      return null;
     }
 
     const entry = Interpreter.compiledLambda(
@@ -2170,7 +2170,11 @@ export default class Interpreter {
     if (entry !== null && entry.totalArity === fun.arity + fun.env.length) {
       fun.lambda = entry.lambda;
       fun.name = entry.name;
+
+      return entry;
     }
+
+    return null;
   }
 
   // Records where execution has reached in the function currently running, so

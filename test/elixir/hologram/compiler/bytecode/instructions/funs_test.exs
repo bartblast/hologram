@@ -354,6 +354,61 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       assert_runs_like_beam(source, [{:new_uniq, []}, {:encode, [1]}], tmp_dir)
     end
 
+    # call/2 gets a fun the BEAM made, so the client finds the lambda of a fun it didn't make.
+    # The bytes with another old index or old uniq still run the code, which the BEAM finds by the
+    # new uniq, and as the module is loaded before the decode, the fun takes the code's old index
+    # and old uniq.
+    test "a fun decoded by binary_to_term/1 runs its module's lambda", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_decoded).
+      -export([roundtrip/2, call/2, index/1, uniq/1, same/1, adder/1]).
+      roundtrip(N, X) -> F = erlang:binary_to_term(erlang:term_to_binary(adder(N))), F(X).
+      call(Bin, X) -> (erlang:binary_to_term(Bin))(X).
+      index(Bin) -> erlang:fun_info(erlang:binary_to_term(Bin), index).
+      uniq(Bin) -> erlang:fun_info(erlang:binary_to_term(Bin), uniq).
+      same(Bin) -> erlang:binary_to_term(Bin) =:= adder(10).
+      adder(N) -> fun(X) -> X + N end.
+      """
+
+      binary = compile_erlang(source)
+      module = load_beam(binary)
+      fun = module.adder(10)
+      fun_binary = :erlang.term_to_binary(fun)
+
+      # The bytes up to the old index: version, tag, size, arity, new uniq, index, free var count
+      # and the module atom.
+      prefix_size = 2 + 4 + 1 + 16 + 4 + 4 + 2 + byte_size("funs_test_decoded")
+
+      <<prefix::binary-size(^prefix_size), 97, 0, 98, old_uniq::32, rest::binary>> = fun_binary
+      other_old_index_binary = <<prefix::binary, 97, 9, 98, old_uniq::32, rest::binary>>
+      other_old_uniq_binary = <<prefix::binary, 97, 0, 98, old_uniq + 1::32, rest::binary>>
+
+      calls = [
+        {:roundtrip, [10, 1]},
+        {:call, [fun_binary, 1]},
+        {:call, [other_old_index_binary, 1]},
+        {:index, [other_old_index_binary]},
+        {:call, [other_old_uniq_binary, 1]},
+        {:uniq, [other_old_uniq_binary]},
+        {:same, [other_old_uniq_binary]},
+        {:same, [other_old_index_binary]}
+      ]
+
+      # Both sides raising badfun would pass assert_runs_like_beam/3.
+      assert run_js(binary, calls, tmp_dir) == [
+               {:ok, 11},
+               {:ok, 11},
+               {:ok, 11},
+               {:ok, {:index, 0}},
+               {:ok, 11},
+               {:ok, {:uniq, old_uniq}},
+               {:ok, true},
+               {:ok, true}
+             ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
     test "equality of compiled funs and a compiled fun as a map key", %{tmp_dir: tmp_dir} do
       source = """
       -module(funs_test_equality).

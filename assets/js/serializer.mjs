@@ -24,7 +24,7 @@ and id words as raw JSON numbers.
 Unreleased: a tuple is a plain JavaScript array, so a plain JavaScript array is written as a tuple
 ({"t":"t","d":[...]}), also inside a fun or plain object sent to the client.
 Unreleased: a fun of a compiled Erlang module sent to the client is written with the "cf" tag, as
-its module, name, total arity, index, old uniq, new uniq, uniq and env, without its code.
+its module, name, total arity, index, old index, old uniq, new uniq, uniq and env, without its code.
 */
 
 export default class Serializer {
@@ -200,7 +200,7 @@ export default class Serializer {
   // A compiled fun sent to the client is written by name, since its lambda is only defined inside
   // its module's code: the deserializer looks the lambda up again. The name is null for a fun whose
   // code the page doesn't hold (see Interpreter.resolveCompiledFun()). The arity, index, old uniq
-  // and uniq are raw numbers. The new uniq is a term (a binary, or null). The env array is written
+  // and uniq are raw numbers, and so is the old index, or null (see Type.compiledFunction()). The new uniq is a term (a binary, or null). The env array is written
   // raw, its items as terms.
   static #serializeBoxedFunction(term, destination, rawHolders, payloads) {
     if (destination === "client") {
@@ -214,6 +214,7 @@ export default class Serializer {
         n: term.name,
         a: term.arity + term.env.length,
         i: term.index,
+        x: term.oldIndex,
         o: term.oldUniq,
         q: term.newUniq,
         u: term.uniq,

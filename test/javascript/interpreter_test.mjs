@@ -4674,6 +4674,7 @@ describe("Interpreter", () => {
         totalArity: 2,
         lambda: lambda,
         newUniq: null,
+        oldUniq: 123,
       });
     });
 
@@ -19141,13 +19142,60 @@ describe("Interpreter", () => {
       assert.equal(fun.name, "-my_fun/0-fun-0-");
     });
 
+    it("returns the entry it found", () => {
+      const fun = pendingFunFixture("resolve_compiled_fun_test_returns_entry", {
+        name: null,
+        newUniq,
+      });
+
+      defineLambdaFixture("resolve_compiled_fun_test_returns_entry", 0, 12345, {
+        newUniq,
+      });
+
+      const result = Interpreter.resolveCompiledFun(fun);
+
+      assert.strictEqual(
+        result,
+        Interpreter.compiledLambda(
+          "resolve_compiled_fun_test_returns_entry",
+          0,
+          12345,
+          newUniq,
+        ),
+      );
+    });
+
+    it("keeps the old index and old uniq a fun had", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("resolve_compiled_fun_test_old_index"),
+        null,
+        1,
+        0,
+        12345,
+        [Type.atom("a"), Type.atom("b")],
+        Interpreter.PENDING_LAMBDA,
+        newUniq,
+        9,
+      );
+
+      defineLambdaFixture("resolve_compiled_fun_test_old_index", 0, 12345, {
+        newUniq,
+      });
+
+      Interpreter.resolveCompiledFun(fun);
+
+      assert.equal(fun.oldIndex, 9);
+      assert.equal(fun.oldUniq, 12345);
+    });
+
     it("leaves a fun whose lambda isn't registered pending", () => {
       const fun = pendingFunFixture("resolve_compiled_fun_test_unregistered", {
         name: null,
       });
 
-      Interpreter.resolveCompiledFun(fun);
+      const result = Interpreter.resolveCompiledFun(fun);
 
+      assert.isNull(result);
       assert.strictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
       assert.isNull(fun.name);
     });
@@ -19182,8 +19230,9 @@ describe("Interpreter", () => {
 
       defineLambdaFixture("resolve_compiled_fun_test_not_pending", 0, 12345);
 
-      Interpreter.resolveCompiledFun(fun);
+      const result = Interpreter.resolveCompiledFun(fun);
 
+      assert.isNull(result);
       assert.strictEqual(fun.lambda, lambda);
       assert.equal(fun.name, "-my_fun/0-fun-0-");
     });

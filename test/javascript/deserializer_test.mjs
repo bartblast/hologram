@@ -579,6 +579,30 @@ describe("Deserializer", () => {
           );
         });
 
+        it("keeps the old index of a fun whose code the page doesn't hold", () => {
+          const fun = Type.compiledFunction(
+            Type.atom(uniqueModule()),
+            null,
+            1,
+            3,
+            12345,
+            [],
+            Interpreter.PENDING_LAMBDA,
+            null,
+            9,
+          );
+
+          assert.strictEqual(restore(fun).oldIndex, 9);
+        });
+
+        it("gets a null old index from a payload written without one", () => {
+          const restored = deserialize(
+            `[4,{"t":"cf","m":"a${uniqueModule()}","n":null,"a":1,"i":3,"o":12345,"u":1,"e":[]}]`,
+          );
+
+          assert.isNull(restored.oldIndex);
+        });
+
         it("gets a null new uniq from a payload written without one", () => {
           const module = uniqueModule();
           defineLambda(module);

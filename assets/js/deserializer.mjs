@@ -118,6 +118,8 @@ export default class Deserializer {
       Interpreter.PENDING_LAMBDA,
       // A payload written before the new uniq was added has none.
       obj.q === undefined ? null : $.#deserializeValue(obj.q, version, state),
+      // A payload written before the old index was added has none.
+      obj.x ?? null,
     );
 
     Interpreter.resolveCompiledFun(fun);

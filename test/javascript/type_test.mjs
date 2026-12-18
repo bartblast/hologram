@@ -91,6 +91,7 @@ describe("Type", () => {
         index: null,
         lambda: null,
         newUniq: null,
+        oldIndex: null,
         oldUniq: null,
       };
 
@@ -130,6 +131,7 @@ describe("Type", () => {
         index: null,
         lambda: null,
         newUniq: null,
+        oldIndex: null,
         oldUniq: null,
       };
 
@@ -480,6 +482,7 @@ describe("Type", () => {
         index: 2,
         lambda: lambda,
         newUniq: null,
+        oldIndex: null,
         oldUniq: 12345,
       };
 
@@ -501,6 +504,22 @@ describe("Type", () => {
       );
 
       assert.strictEqual(result.newUniq, newUniq);
+    });
+
+    it("with old index", () => {
+      const result = Type.compiledFunction(
+        module,
+        "-my_fun/1-fun-0-",
+        1,
+        2,
+        12345,
+        env,
+        lambda,
+        null,
+        9,
+      );
+
+      assert.strictEqual(result.oldIndex, 9);
     });
   });
 
@@ -1258,6 +1277,7 @@ describe("Type", () => {
       index: null,
       lambda: null,
       newUniq: null,
+      oldIndex: null,
       oldUniq: null,
     };
 

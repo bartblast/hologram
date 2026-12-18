@@ -10,6 +10,7 @@ import {
 import Bitstring from "../../assets/js/bitstring.mjs";
 import ErlangTermPrinter from "../../assets/js/erlang_term_printer.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
+import Interpreter from "../../assets/js/interpreter.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -641,6 +642,22 @@ describe("ErlangTermPrinter", () => {
         );
 
         assert.equal(printValue(fun), "#Fun<Elixir.MyModule.2.123>");
+      });
+
+      it("compiled fun decoded with an old index other than its index", () => {
+        const fun = Type.compiledFunction(
+          Type.atom("m_x"),
+          null,
+          0,
+          3,
+          5,
+          [],
+          Interpreter.PENDING_LAMBDA,
+          null,
+          1,
+        );
+
+        assert.equal(printValue(fun), "#Fun<m_x.1.5>");
       });
 
       it("anonymous function with no module", () => {
