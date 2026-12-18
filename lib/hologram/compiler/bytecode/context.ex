@@ -18,9 +18,12 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # last line instruction, or nil, and head_location the line of the function head (its func_info),
   # or nil. registers holds the registers the function uses, locals the other function-local JS
   # variables, labels the labels a jump can target, jumps? whether the function jumps to one of
-  # them, catch the JS of the function's catch block, or nil, and calls what the function's code
-  # calls or refers to. tables maps each table lookup of :unicode_util compiled as a table search
-  # to its table's JS literal (see Hologram.Compiler.Bytecode.UnicodeTables).
+  # them, catch the JS of the function's catch block, or nil, calls what the function's code
+  # calls or refers to, and error_info_formatters the formatters its literals name in an
+  # error_info option, which it calls when it raises through erlang:error/3. names_modules? says
+  # whether the module is Elixir-named, which makes the alias atoms it names calls. tables maps
+  # each table lookup of :unicode_util compiled as a table search to its table's JS literal (see
+  # Hologram.Compiler.Bytecode.UnicodeTables).
   @type t :: %Context{
           arity: arity | nil,
           calls: MapSet.t(call),
@@ -28,6 +31,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           constant_order: [term],
           constants: %{term => {String.t(), String.t()}},
           entry: pos_integer | nil,
+          error_info_formatters: MapSet.t(mfa),
           fail: pos_integer | nil,
           function: atom | nil,
           functions: %{{atom, arity} => String.t()},
@@ -38,14 +42,17 @@ defmodule Hologram.Compiler.Bytecode.Context do
           locals: MapSet.t(String.t()),
           location: BeamFile.location() | nil,
           module: module,
+          names_modules?: boolean,
           registers: MapSet.t(register),
           tables: %{{atom, arity} => String.t()}
         }
 
   # What compiled code calls or refers to: a function of the same module called by its JS name or
   # made into a lambda, a function reached through a module proxy, a fun or function only known at
-  # run time, or the native record definitions of a module.
-  @type call :: {:local, {atom, arity}} | mfa | :callback | {:records, module}
+  # run time, the native record definitions of a module, or an Elixir module its code names by its
+  # alias atom.
+  @type call ::
+          {:local, {atom, arity}} | mfa | :callback | {:records, module} | {:module, module}
 
   # A function funs are made of: its name, its arity with the env values counted in, and the index
   # and old uniq erlc gave it.
@@ -61,6 +68,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
             constant_order: [],
             constants: %{},
             entry: nil,
+            error_info_formatters: nil,
             fail: nil,
             function: nil,
             functions: %{},
@@ -71,6 +79,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
             locals: nil,
             location: nil,
             module: nil,
+            names_modules?: false,
             registers: nil,
             tables: %{}
 
@@ -90,10 +99,12 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
     %Context{
       calls: MapSet.new(),
+      error_info_formatters: MapSet.new(),
       functions: function_names,
       labels: MapSet.new(),
       locals: MapSet.new(),
       module: module,
+      names_modules?: alias?(module),
       registers: MapSet.new()
     }
   end
@@ -114,6 +125,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
         calls: MapSet.new(),
         catch: nil,
         entry: function.entry,
+        error_info_formatters: MapSet.new(),
         fail: function.fail,
         function: function.name,
         head_location: function.location,
@@ -161,8 +173,9 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   @doc """
   Returns the JS name of the constant holding the given term, interning the term on its first
-  use. Every use records the external funs and the native records the term holds as calls of the
-  current function, since the module's functions share its constants.
+  use. Every use records the external funs, the native records and the alias atoms (see
+  `put_alias/2`) the term holds as calls of the current function, since the module's functions
+  share its constants.
 
   Raises `Hologram.Compiler.Bytecode.UnsupportedError` naming the term and the function when the
   term can't be encoded.
@@ -207,6 +220,22 @@ defmodule Hologram.Compiler.Bytecode.Context do
   def put_call(%Context{calls: calls} = context, call) do
     %{context | calls: MapSet.put(calls, call)}
   end
+
+  @doc """
+  Records the given atom as a module the current function names when it is an Elixir alias, the
+  module's own included as in the IR build, and the module is Elixir-named. Erlang modules record
+  none, so their infos stay as they are.
+  """
+  @spec put_alias(t, atom) :: t
+  def put_alias(%Context{names_modules?: true} = context, atom) do
+    if alias?(atom) do
+      put_call(context, {:module, atom})
+    else
+      context
+    end
+  end
+
+  def put_alias(context, _atom), do: context
 
   @doc """
   Records a lambda the compiled functions make a fun of, with the JS that gives it.
@@ -318,6 +347,17 @@ defmodule Hologram.Compiler.Bytecode.Context do
     put_call(context, {info[:module], info[:name], info[:arity]})
   end
 
+  # An error_info option of erlang:error/3, like the IR rule of Hologram.Compiler.CallGraph.
+  defp put_term_calls([{:error_info, %{} = error_info} = head | tail], context) do
+    new_context =
+      case error_info_formatter(error_info, context.module) do
+        nil -> context
+        mfa -> %{context | error_info_formatters: MapSet.put(context.error_info_formatters, mfa)}
+      end
+
+    put_term_calls(tail, put_term_calls(head, new_context))
+  end
+
   # A list may be improper.
   defp put_term_calls([head | tail], context),
     do: put_term_calls(tail, put_term_calls(head, context))
@@ -341,7 +381,24 @@ defmodule Hologram.Compiler.Bytecode.Context do
     end
   end
 
+  defp put_term_calls(term, context) when is_atom(term), do: put_alias(context, term)
+
   defp put_term_calls(_term, context), do: context
+
+  # Hologram.Reflection.alias?/1, kept here because an info's digest covers the compiler's own
+  # modules only (see Hologram.Compiler.CompiledErlang.compiler_modules/0).
+  defp alias?(atom) do
+    atom
+    |> Atom.to_string()
+    |> String.starts_with?("Elixir.")
+  end
+
+  defp error_info_formatter(error_info, default_module) do
+    module = Map.get(error_info, :module, default_module)
+    function = Map.get(error_info, :function, :format_error)
+
+    if is_atom(module) and is_atom(function), do: {module, function, 2}
+  end
 
   defp function_label(%Context{module: module, function: function, arity: arity}) do
     Exception.format_mfa(module, function, arity)

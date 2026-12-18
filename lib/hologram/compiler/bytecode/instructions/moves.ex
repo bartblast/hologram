@@ -152,9 +152,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
   end
 
   defp condition(:is_tagged_tuple, [term, size, {:atom, tag}], context) do
-    {term, new_context} = Context.operand(context, term)
+    {term, term_context} = Context.operand(context, term)
 
-    {"Type.isRecordTuple(#{term}, #{encode_name(tag)}, #{size})", new_context}
+    {"Type.isRecordTuple(#{term}, #{encode_name(tag)}, #{size})",
+     Context.put_alias(term_context, tag)}
   end
 
   defp encode_name(atom) do
@@ -183,8 +184,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
 
   defp switch(context, discriminant, pairs, fail, encode_value) do
     {cases, cases_context} =
-      Enum.map_reduce(pairs, context, fn [{_tag, value}, {:f, label}], acc ->
-        {jump, new_acc} = Context.jump(acc, label)
+      Enum.map_reduce(pairs, context, fn [{tag, value}, {:f, label}], acc ->
+        {jump, jump_acc} = Context.jump(acc, label)
+        new_acc = if tag == :atom, do: Context.put_alias(jump_acc, value), else: jump_acc
         {"case #{encode_value.(value)}: #{jump}\n", new_acc}
       end)
 

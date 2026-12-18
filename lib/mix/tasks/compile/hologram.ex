@@ -519,14 +519,15 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       call_graph
       |> CallGraph.patch(ir_plt, graph_diff)
-      |> Compiler.patch_erlang_modules!(changed_erlang_modules)
+      |> Compiler.patch_erlang_modules!(ir_plt, changed_erlang_modules)
       |> CallGraph.add_non_discoverable_edges()
 
       # A changed Erlang module counts as edited whatever happened to its BEAM file, since its callers
-      # still call it. Only here: the steps above read IR, which an Erlang module has none of.
+      # still call it. Only here: the steps above read IR, which an Erlang module has none of. A
+      # BEAM-built Elixir module can be in both lists.
       walk_diff = %{
         graph_diff
-        | edited_modules: graph_diff.edited_modules ++ changed_erlang_modules
+        | edited_modules: Enum.uniq(graph_diff.edited_modules ++ changed_erlang_modules)
       }
 
       # Nothing patched and nothing walked: the graph is the one the last finished compile ended with,

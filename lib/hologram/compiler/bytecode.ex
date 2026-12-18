@@ -45,7 +45,11 @@ defmodule Hologram.Compiler.Bytecode do
     7. record with `Context.put_call/2` each function the statements reach by its JS name or
        through a module proxy, each fun call and each native record definition they name by its
        module, since `list_calls/2` returns only what is recorded (`Context.constant/2` records
-       what a constant holds).
+       what a constant holds). `list_calls/2` adds the formatter each error_info option in the
+       function's constants names to the calls of a function that calls `erlang:error/3`. An
+       atom operand a family reads itself instead of through `Context.operand/2`, like a
+       select_val value, goes through `Context.put_alias/2`, which records the Elixir module an
+       Elixir-named module's code names by its alias atom.
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile
@@ -218,9 +222,19 @@ defmodule Hologram.Compiler.Bytecode do
     )
   end
 
+  # erlang:error/3 calls the formatter its error_info option names when the error is formatted, so
+  # a function calling it calls the formatters its literals name.
   defp function_calls(function, module_context, exports, table) do
     {_js, context} = compile_function(function, module_context, exports, table)
-    {{{function.name, function.arity}, context.calls}, context}
+
+    calls =
+      if MapSet.member?(context.calls, {:erlang, :error, 3}) do
+        MapSet.union(context.calls, context.error_info_formatters)
+      else
+        context.calls
+      end
+
+    {{{function.name, function.arity}, calls}, context}
   rescue
     UnsupportedError -> {{{function.name, function.arity}, :unsupported}, module_context}
   end
