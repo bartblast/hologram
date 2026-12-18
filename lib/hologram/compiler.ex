@@ -3946,7 +3946,7 @@ defmodule Hologram.Compiler do
   defp build_erlang_graph_module!(call_graph, module) do
     info = CompiledErlang.info(module, call_graph.erlang_js_dir)
 
-    CallGraph.build_erlang_module(call_graph, module, info)
+    CallGraph.build_beam_module(call_graph, module, info, nil)
     PLT.put(call_graph.erlang_info_plt, module, info)
   end
 

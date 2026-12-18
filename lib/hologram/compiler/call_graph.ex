@@ -99,7 +99,7 @@ defmodule Hologram.Compiler.CallGraph do
   # WARNING: bump it with every change that makes a compile read back something the current code
   # would not write. That is not only a change in the structure of what dump/2 writes (a key added
   # to or removed from the state, a value of another kind), but also a change in what the code puts
-  # in it: what build/3 or build_erlang_module/3 adds to the graph for a module (a new kind of
+  # in it: what build/3 or build_beam_module/4 adds to the graph for a module (a new kind of
   # vertex or edge, an edge no longer added) or what Hologram.Reflection.beam_info/1 records about a
   # module. A kept dump holds the graph and the module infos of every module whose beam did not
   # change, as the Hologram that wrote it built them, so without a bump an upgrade keeps them as
@@ -883,12 +883,7 @@ defmodule Hologram.Compiler.CallGraph do
         _from_vertex
       ) do
     call_graph
-    |> put_module(module)
-    |> maybe_add_templatable_call_graph_edges(module)
-    |> maybe_add_protocol_call_graph_edges(module)
-    |> maybe_add_struct_call_graph_edges(module)
-    |> maybe_add_ecto_schema_call_graph_edges(module)
-    |> maybe_add_exception_call_graph_edges(module)
+    |> put_module_with_edges(module)
     |> build(body, module)
   end
 
@@ -1011,9 +1006,9 @@ defmodule Hologram.Compiler.CallGraph do
   def build(call_graph, _ir, _from_vertex), do: call_graph
 
   @doc """
-  Adds the edges of every compiled function of the given Erlang module, according to the module's
-  info (see `Hologram.Compiler.CompiledErlang.info/2`). A skipped function gets none: it runs as a
-  hand port, whose edges are in `erlang_mfa_edges/0`, or raises.
+  Builds a module into the call graph from its BEAM file: adds the edges of every compiled function,
+  according to the module's info (see `Hologram.Compiler.CompiledErlang.info/2`). A skipped
+  function gets none: it runs as a hand port, whose edges are in `erlang_mfa_edges/0`, or raises.
 
   A function that uses the native records of an Erlang module has an edge to that module's records
   vertex (see `records_vertex/1`), and so has every function of a module that defines some.
@@ -1021,24 +1016,26 @@ defmodule Hologram.Compiler.CallGraph do
   A function that names an Elixir module by its alias atom has an edge to that module's vertex,
   as in the IR build, except a protocol metadata function (see `protocol_metadata_mfa?/2`) and a
   function listing the module's own facts (`__info__/1`, `module_info/0,1`, `behaviour_info/1`).
+
+  An Elixir module also gets what the IR build gives it besides calls: it's recorded as built (see
+  `modules/1`), with the edges of its module vertex, and every compiled function has a vertex, even
+  one that calls nothing. A protocol's functions get no edge to the callback call vertex, as in the
+  IR build. When its BEAM file is gone (the info's digest is `:missing`), the module is neither
+  recorded nor given module vertex edges.
+
+  With the module's definition IR, an Elixir module gets the dynamic calls of each of its IR
+  functions too (see `t:dynamic_call/0`), named by the IR function. They go on the function of the
+  same name and arity, when the BEAM file has it, and on each function erlc inlined it into.
   """
   # WARNING: a change in what this adds to the graph needs a bump of @dump_version (see the warning
   # there), or a kept graph dump keeps what the previous code added.
-  @spec build_erlang_module(t, module, CompiledErlang.info()) :: t
-  def build_erlang_module(call_graph, module, info) do
-    own_records_targets = if info.records?, do: [records_vertex(module)], else: []
-
-    edges =
-      for {{function, arity}, calls} <- info.compiled,
-          from_vertex = {module, function, arity},
-          names_modules? = names_modules?(from_vertex, call_graph.module_info_plt),
-          target <-
-            own_records_targets ++
-              Enum.flat_map(calls, &erlang_call_targets(&1, module, names_modules?)) do
-        {from_vertex, target}
-      end
-
-    add_edges(call_graph, edges)
+  @spec build_beam_module(t, module, CompiledErlang.info(), IR.ModuleDefinition.t() | nil) :: t
+  def build_beam_module(call_graph, module, info, module_def) do
+    if Reflection.alias?(module) do
+      build_elixir_beam_module(call_graph, module, info, module_def)
+    else
+      add_edges(call_graph, beam_call_edges(call_graph, module, info, false))
+    end
   end
 
   @doc """
@@ -1966,7 +1963,7 @@ defmodule Hologram.Compiler.CallGraph do
     rebuild_modules(
       call_graph,
       Map.keys(infos),
-      &build_erlang_module(call_graph, &1, PLT.get!(erlang_info_plt, &1))
+      &build_beam_module(call_graph, &1, PLT.get!(erlang_info_plt, &1), nil)
     )
 
     call_graph
@@ -2484,6 +2481,95 @@ defmodule Hologram.Compiler.CallGraph do
       end
 
     page_mfas ++ added_mfas
+  end
+
+  # The edges of the module's compiled functions to what their calls in the info target. A protocol
+  # module's functions get none to the callback call vertex (see maybe_add_callback_call_edge/3).
+  defp beam_call_edges(call_graph, module, info, protocol?) do
+    own_records_targets = if info.records?, do: [records_vertex(module)], else: []
+
+    for {{function, arity}, calls} <- info.compiled,
+        from_vertex = {module, function, arity},
+        names_modules? = names_modules?(from_vertex, call_graph.module_info_plt),
+        target <-
+          own_records_targets ++
+            Enum.flat_map(calls, &erlang_call_targets(&1, module, names_modules?)),
+        not (protocol? and target == @callback_call_vertex) do
+      {from_vertex, target}
+    end
+  end
+
+  defp beam_dynamic_call_edges(_module, _info, nil), do: []
+
+  defp beam_dynamic_call_edges(module, info, module_def) do
+    function_defs = for %IR.FunctionDefinition{} = expr <- module_def.body.expressions, do: expr
+    ir_callers = ir_local_callers(function_defs)
+
+    for %IR.FunctionDefinition{name: name, arity: arity, clause: clause} <- function_defs,
+        {reflection_function, reflection_arity, kind} <- DynamicCallSites.list(clause),
+        {host_function, host_arity} <-
+          beam_dynamic_call_hosts({name, arity}, info, ir_callers, []),
+        uniq: true do
+      {{module, host_function, host_arity},
+       {:dynamic_call, {module, name, arity}, reflection_function, reflection_arity, kind}}
+    end
+  end
+
+  # The functions of the module's BEAM file that run the dynamic calls of the given IR function: the
+  # function itself when the BEAM file has it, and every caller erlc inlined it into, found through
+  # the IR's local calls: a caller whose compiled code has no local call of it. A caller that erlc
+  # inlined away too is followed to its own callers. visited lists the IR functions already
+  # followed, so that recursion ends. A caller that calls it only from a closure, or that is
+  # skipped, is taken too: that adds nothing to a reach, since the closure's edge leads to the
+  # function anyway and a skipped function has no edges.
+  defp beam_dynamic_call_hosts(function, info, ir_callers, visited) do
+    own_hosts = if beam_function?(info, function), do: [function], else: []
+    visited = [function | visited]
+
+    caller_hosts =
+      ir_callers
+      |> Map.get(function, [])
+      |> Enum.uniq()
+      |> Enum.reject(&(&1 in visited or beam_local_call?(info, &1, function)))
+      |> Enum.flat_map(&beam_dynamic_call_hosts(&1, info, ir_callers, visited))
+
+    own_hosts ++ caller_hosts
+  end
+
+  # Whether the module's BEAM file defines the function, compiled or not.
+  defp beam_function?(info, function) do
+    Map.has_key?(info.compiled, function) or MapSet.member?(info.skipped, function)
+  end
+
+  # Whether the caller's compiled code calls the function with a local call.
+  defp beam_local_call?(info, caller, function) do
+    case Map.fetch(info.compiled, caller) do
+      {:ok, calls} -> MapSet.member?(calls, {:local, function})
+      :error -> false
+    end
+  end
+
+  defp build_elixir_beam_module(call_graph, module, info, module_def) do
+    protocol? = module_flag?(call_graph, module, :protocol?)
+
+    if info.digest != :missing do
+      put_module_with_edges(call_graph, module)
+    end
+
+    function_vertices =
+      for {function, arity} <- Map.keys(info.compiled), do: {module, function, arity}
+
+    edges =
+      beam_call_edges(call_graph, module, info, protocol?) ++
+        beam_dynamic_call_edges(module, info, module_def)
+
+    update_graph(call_graph.pid, fn graph ->
+      graph
+      |> Digraph.add_vertices(function_vertices)
+      |> Digraph.add_edges(edges)
+    end)
+
+    call_graph
   end
 
   # Whether the IR calls an anonymous function, makes an apply/3 that names its module, function or
@@ -3052,6 +3138,33 @@ defmodule Hologram.Compiler.CallGraph do
     read_graph(pid, &Digraph.incoming_edges(&1, vertex))
   end
 
+  defp ir_local_callees(%IR.LocalFunctionCall{function: function, args: args}, acc) do
+    ir_local_callees(args, MapSet.put(acc, {function, length(args)}))
+  end
+
+  defp ir_local_callees(list, acc) when is_list(list),
+    do: Enum.reduce(list, acc, &ir_local_callees/2)
+
+  defp ir_local_callees(map, acc) when is_map(map), do: ir_local_callees(Map.values(map), acc)
+
+  defp ir_local_callees(tuple, acc) when is_tuple(tuple),
+    do: ir_local_callees(Tuple.to_list(tuple), acc)
+
+  defp ir_local_callees(_ir, acc), do: acc
+
+  # The IR functions of the module that call each IR function with a local call, by name and arity.
+  defp ir_local_callers(function_defs) do
+    Enum.reduce(function_defs, %{}, fn function_def, acc ->
+      caller = {function_def.name, function_def.arity}
+
+      function_def.clause
+      |> ir_local_callees(MapSet.new())
+      |> Enum.reduce(acc, fn callee, acc ->
+        Map.update(acc, callee, [caller], &[caller | &1])
+      end)
+    end)
+  end
+
   defp layout_module(page_module, module_info_plt) do
     fact(module_info_plt, page_module, :layout_module) || page_module.__layout_module__()
   end
@@ -3413,6 +3526,17 @@ defmodule Hologram.Compiler.CallGraph do
   defp put_module(%{pid: pid} = call_graph, module) do
     Agent.cast(pid, fn state -> %{state | modules: MapSet.put(state.modules, module)} end)
     call_graph
+  end
+
+  # Records the module as built into the graph, with the edges of its module vertex.
+  defp put_module_with_edges(call_graph, module) do
+    call_graph
+    |> put_module(module)
+    |> maybe_add_templatable_call_graph_edges(module)
+    |> maybe_add_protocol_call_graph_edges(module)
+    |> maybe_add_struct_call_graph_edges(module)
+    |> maybe_add_ecto_schema_call_graph_edges(module)
+    |> maybe_add_exception_call_graph_edges(module)
   end
 
   defp put_protocol_dispatch_types(types, vertices, module_info_plt) do
