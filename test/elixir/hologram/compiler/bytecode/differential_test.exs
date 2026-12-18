@@ -131,26 +131,32 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # Elixir 1.20 dropped jaro_similarity/2.
   if Version.match?(System.version(), "< 1.20.0") do
     test ":elixir_utils", %{tmp_dir: tmp_dir} do
-      assert_module_runs_like_beam(:elixir_utils, tmp_dir,
-        only: [jaro_similarity: 2],
-        args: %{
-          {:jaro_similarity, 2} => [
-            ["", ""],
-            ["", "abc"],
-            ["martha", "martha"],
-            ["martha", "marhta"],
-            ["dwayne", "duane"],
-            ["e\u0301clair", "eclair"]
-          ]
-        },
-        # generated invalid UTF-8 goes through the client's hand-written unicode_util:gc/1, which
-        # splits it otherwise than the BEAM
-        known: %{{:jaro_similarity, 2} => "#2288"},
-        setup_js: """
-        import Erlang_Unicode_Util from "file://#{Path.expand("assets/js/erlang/unicode_util.mjs")}";
-        globalThis.Erlang_Unicode_Util = Erlang_Unicode_Util;
-        """
-      )
+      run =
+        assert_module_runs_like_beam(:elixir_utils, tmp_dir,
+          only: [jaro_similarity: 2],
+          args: %{
+            {:jaro_similarity, 2} => [
+              ["", ""],
+              ["", "abc"],
+              ["martha", "martha"],
+              ["martha", "marhta"],
+              ["dwayne", "duane"],
+              ["e\u0301clair", "eclair"]
+            ]
+          },
+          # generated invalid UTF-8 goes through the client's hand-written unicode_util:gc/1, which
+          # splits it otherwise than the BEAM
+          known: %{{:jaro_similarity, 2} => "#2288"},
+          setup_js: """
+          import Erlang_Unicode_Util from "file://#{Path.expand("assets/js/erlang/unicode_util.mjs")}";
+          globalThis.Erlang_Unicode_Util = Erlang_Unicode_Util;
+          """
+        )
+
+      # Only the calls with invalid UTF-8 are known to differ, not the ones with valid strings.
+      assert Enum.all?(run.known, fn {{:jaro_similarity, args}, _beam, _js} ->
+               Enum.any?(args, &(not is_binary(:unicode.characters_to_binary(&1))))
+             end)
     end
   end
 
