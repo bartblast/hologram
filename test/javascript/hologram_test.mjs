@@ -5959,8 +5959,40 @@ describe("Hologram", () => {
           ":last_page_action",
         );
       });
-      // A push that lands in the window a popstate opens before the mount takes the page's epoch,
-      // but was sent for the user the tab followed when it arrived.
+
+      it("runs a broadcast that arrives once the page is mounted", async () => {
+        const originalComponentsEpoch = Hologram.componentsEpoch;
+
+        try {
+          await Hologram.loadNewPage("/target", {
+            ...payloadFor("broadcast-after-mount"),
+            pageModule: serialized(pageModule),
+          });
+
+          runFrames();
+
+          ScriptRegistry.statuses.set("broadcast-after-mount", "loaded");
+          MountGate.settle();
+          runFrames();
+
+          const broadcast = actionNamed("broadcast_action");
+          Hologram.schedulePushedAction(broadcast, []);
+          await waitForEventLoop();
+
+          sinon.assert.calledOnceWithExactly(
+            executeActionStub,
+            broadcast,
+            Hologram.domEpoch,
+            actorKeyChanges,
+          );
+
+          sinon.assert.notCalled(warnStub);
+        } finally {
+          Hologram.componentsEpoch = originalComponentsEpoch;
+        }
+      });
+
+      // A pushed action was sent for the user the tab followed when it arrived, whatever its epoch.
       it("drops what the server pushed with the page's epoch before a mount that takes up another user", async () => {
         await Hologram.loadNewPage("/target", {
           ...payloadFor("user-change-pushed"),
@@ -7505,6 +7537,62 @@ describe("Hologram", () => {
 
             sinon.assert.notCalled(dataLayer.restore);
             sinon.assert.notCalled(reloadStub);
+          });
+
+          // Both pages hold a "page" component, so the cid alone doesn't tell them apart.
+          it("drops a broadcast that arrives while the page's bundle loads, and keeps one that arrives once the page is restored", async () => {
+            const executeAction = sinon.stub(Hologram, "executeAction");
+            const mountWhenReady = sinon.stub(Hologram, "mountWhenReady");
+            const warn = sinon.stub(console, "warn");
+
+            const broadcastNamed = (name) =>
+              Type.actionStruct({
+                name: Type.atom(name),
+                params: Type.map(),
+                target: Type.bitstring("page"),
+              });
+
+            ActionQueue.entries = [];
+            Hologram.componentsEpoch = Hologram.registryEpoch;
+
+            try {
+              await restore("history-snapshot-7", "restored-7");
+
+              Hologram.schedulePushedAction(broadcastNamed("early"), []);
+              await waitForEventLoop();
+
+              assert.deepStrictEqual(ActionQueue.entries, []);
+
+              sinon.assert.calledOnceWithExactly(
+                warn,
+                "Hologram: dropped an action dispatched on a page that has been left:",
+                ":early",
+              );
+
+              await restoredBundleArrives("restored-7");
+
+              Hologram.schedulePushedAction(broadcastNamed("late"), []);
+              await waitForEventLoop();
+
+              sinon.assert.calledOnce(mountWhenReady);
+              sinon.assert.calledOnce(warn);
+              sinon.assert.notCalled(executeAction);
+
+              assert.deepStrictEqual(ActionQueue.entries, [
+                {
+                  action: broadcastNamed("late"),
+                  epoch: Hologram.registryEpoch,
+                  actorKeyChanges: 0,
+                  isPushed: true,
+                },
+              ]);
+            } finally {
+              ActionQueue.entries = [];
+              Hologram.componentsEpoch = 0;
+              warn.restore();
+              mountWhenReady.restore();
+              executeAction.restore();
+            }
           });
 
           // The answers are the left page's, and no mount data comes to say it was left. The call
@@ -11503,7 +11591,7 @@ describe("Hologram", () => {
   });
 
   describe("schedulePushedAction()", () => {
-    let originalRegistryEpoch, scheduleActionStub;
+    let originalComponentsEpoch, originalRegistryEpoch, scheduleActionStub;
 
     const action = Type.actionStruct({
       name: Type.atom("pushed_action"),
@@ -11528,13 +11616,16 @@ describe("Hologram", () => {
     };
 
     beforeEach(() => {
+      originalComponentsEpoch = Hologram.componentsEpoch;
       originalRegistryEpoch = Hologram.registryEpoch;
+      Hologram.componentsEpoch = 3;
       Hologram.registryEpoch = 3;
 
       scheduleActionStub = sinon.stub(Hologram, "scheduleAction");
     });
 
     afterEach(() => {
+      Hologram.componentsEpoch = originalComponentsEpoch;
       Hologram.registryEpoch = originalRegistryEpoch;
       scheduleActionStub.restore();
 
@@ -11618,6 +11709,7 @@ describe("Hologram", () => {
     // sent to, so that the queue drops it as stale.
     it("schedules the action once its chunks have loaded, stamped with the epoch it arrived in", async () => {
       Hologram.schedulePushedAction(action, ["AAAAAAAA", "BBBBBBBB"]);
+      Hologram.componentsEpoch = 4;
       Hologram.registryEpoch = 4;
 
       announce("AAAAAAAA");
@@ -11627,6 +11719,21 @@ describe("Hologram", () => {
 
       announce("BBBBBBBB");
       await flushPromises();
+
+      sinon.assert.calledOnceWithExactly(
+        scheduleActionStub,
+        action,
+        3,
+        0,
+        true,
+      );
+    });
+
+    // A history restore moves the registry's epoch on before its snapshot is in place.
+    it("schedules the action stamped with the page whose components the registry holds", () => {
+      Hologram.registryEpoch = 4;
+
+      Hologram.schedulePushedAction(action, []);
 
       sinon.assert.calledOnceWithExactly(
         scheduleActionStub,
@@ -11653,6 +11760,7 @@ describe("Hologram", () => {
 
     it("schedules the action once its chunks have loaded, stamped with the epoch it is given", async () => {
       Hologram.schedulePushedAction(action, ["AAAAAAAA"], 7);
+      Hologram.componentsEpoch = 4;
       Hologram.registryEpoch = 4;
 
       announce("AAAAAAAA");

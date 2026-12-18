@@ -93,6 +93,14 @@ export default class Hologram {
   // The callbacks waiting for the start to settle, called with the state it settled in and
   // dropped then.
   static bootStateWaiters = [];
+
+  // Made public to make tests easier
+  // The epoch of the page whose components the component registry holds. A history restore moves
+  // registryEpoch on to its page as soon as it is decided on, while the registry still holds the
+  // page being left, so the two differ until the snapshot is in place. Set where the registry takes
+  // a page, in #mountPage and restorePageState.
+  static componentsEpoch = 0;
+
   // The data layer's class (see data_layer.mjs), set by the runtime entry file of an app with a data
   // model and null for an app without one. Public because the entry file sets it.
   static dataLayer = null;
@@ -1434,21 +1442,23 @@ export default class Hologram {
   //
   // The epoch is the page the action belongs to: a command reply's next action carries the page
   // the command was sent from, and a broadcast - one that came over SSE, or a command reply's self
-  // echo - takes the page the registry answers for when it arrives. A navigation while the chunks
-  // are fetched leaves the action stamped with that page, so that the queue drops it as stale. The
-  // count of changes of the logged-in user is read on arrival too - for a command reply after the
-  // reply's user has been taken up, so a sign-in's own action runs - and a change of user while the
-  // chunks are fetched drops it the same way.
+  // echo - takes the page whose components the registry holds when it arrives, since its target was
+  // found among them. So one that arrives while a history restore waits for its page's code belongs
+  // to the page being left, and the queue drops it as stale, even when the restored page holds a
+  // component with the same cid. A navigation while the chunks are fetched leaves the action
+  // stamped with the page it arrived on, and the queue drops it the same way. The count of
+  // changes of the logged-in user is read on arrival too - for a command reply after the reply's
+  // user has been taken up, so a sign-in's own action runs - and a change of user while the chunks
+  // are fetched drops it the same way.
   //
   // The action goes on the queue marked as pushed: it was sent for the user the tab followed when
   // it arrived, so a mount that takes up another user doesn't keep it the way it keeps what the
-  // page's own scripts dispatched (see #isOfCurrentUser), even when it arrived with the page's
-  // epoch, in the window a popstate opens before the mount.
+  // page's own scripts dispatched (see #isOfCurrentUser).
   // Deps: [:maps.get/2]
   static schedulePushedAction(
     action,
     chunkDigests,
-    epoch = $.registryEpoch,
+    epoch = $.componentsEpoch,
     actorKeyChanges = $.#actorKeyChanges(),
   ) {
     $.requestChunks(chunkDigests);
@@ -2652,6 +2662,7 @@ export default class Hologram {
     // on it must still carry the left page's epoch.
     const epoch = Math.max($.domEpoch, $.registryEpoch);
     $.registryEpoch = epoch;
+    $.componentsEpoch = epoch;
 
     // Nothing runs until the first render below has written the props - see the flag.
     $.isMounting = true;
@@ -3489,6 +3500,7 @@ export default class Hologram {
     // answers for was advanced when the restore was decided on; the frame of the mount's first
     // render brings the displayed side level, as that render replaces the previous page's markup.
     ComponentRegistry.populate(componentRegistryEntries);
+    $.componentsEpoch = $.registryEpoch;
 
     // No page has rendered since the tab moved to another user, this one included.
     if (Hologram.dataLayer?.isRenderedForPreviousUser) {
