@@ -1,11 +1,29 @@
 -module(compiled_fixture).
 
--export([add_awaited/2, map_each/2, map_through_lambda/2, multiplier/1, run/1]).
+-export([
+    add_awaited/2,
+    apply_map/3,
+    apply_twice/2,
+    awaited_adder/1,
+    map_each/2,
+    map_through_lambda/2,
+    multiplier/1,
+    run/1
+]).
 
 -record(order, {items, total = 0}).
 
 add_awaited(A, B) ->
     'Elixir.HologramFeatureTests.JavaScriptInterop.AsyncPage':awaited_sum(A, B).
+
+apply_map(Name, Fun, List) ->
+    {applied, erlang:apply(compiled_fixture, Name, [Fun, List])}.
+
+apply_twice(Fun, X) ->
+    Fun(Fun(X)).
+
+awaited_adder(A) ->
+    fun(B) -> add_awaited(A, B) end.
 
 map_each(Fun, List) ->
     map_each(Fun, List, []).
