@@ -460,12 +460,13 @@ defmodule Mix.Tasks.Compile.Hologram do
       # beams alone goes by the diff of the beams.
       ir_diff = put_struct_dependents(module_digests_diff, struct_dependents)
 
-      # The graph holds the modules the pages, the runtime and the broadcast callers reach, no more
-      # (see Hologram.Compiler.build_reach!/3), so only the modules of the diff it holds or must
-      # come to hold are patched. On a build into an empty build dir those are the pages and the
-      # broadcast callers, from which the walk grows the graph. Narrowed before the walk below,
-      # which takes its added modules, and before the patch, since it reads the vertices that code
-      # calling an added module already has.
+      # The graph holds the modules the pages, the runtime and the broadcast callers reach and the
+      # struct types, no more (see Hologram.Compiler.build_reach!/3 and
+      # CallGraph.build_chunk_reach/4), so only the modules of the diff it holds or must come to
+      # hold are patched. On a build into an empty build dir those are the pages and the broadcast
+      # callers, from which the walk grows the graph, and the struct types. Narrowed before the walk
+      # below, which takes its added modules, and before the patch, since it reads the vertices that
+      # code calling an added module already has.
       graph_diff = CallGraph.narrow_diff(call_graph, ir_diff)
 
       # Before the patch, while the removed and edited modules still have their vertices and their
@@ -520,15 +521,16 @@ defmodule Mix.Tasks.Compile.Hologram do
       built_modules =
         if graph_unchanged?, do: [], else: Compiler.build_reach!(call_graph, ir_plt, graph_diff)
 
-      # What the chunks hold is derived from the graph alone, so a compile that left the graph as it
-      # was keeps it. With no chunk state kept (after a change of the bundle inputs, or after a
-      # compile that failed while bundling) it is derived again.
+      # What the chunks hold is derived from the graph alone, since the graph holds every struct
+      # type, which the narrowed diff keeps when one is added or edited, so a compile that left the
+      # graph as it was keeps it. With no chunk state kept (after a change of the bundle inputs, or
+      # after a compile that failed while bundling) it is derived again.
       chunk_analysis_kept? = graph_unchanged? and cache.chunks != nil
 
       # Grows it further by what the chunks hold and no page reaches: the struct functions and
-      # exception message functions of the struct types no page's code names, their
-      # implementations, and what only those call. Before the async MFAs and the app versions are
-      # taken, which read the whole graph.
+      # exception message functions of the struct types no page's code names, which the graph holds
+      # from the first compile on, their implementations, and what only those call. Before the async
+      # MFAs and the app versions are taken, which read the whole graph.
       chunk_reach =
         build_chunk_reach(
           call_graph,
