@@ -7,6 +7,8 @@ defmodule HologramPagesBenchmark.Driver do
   # side a and side b, serves both in prod at once and measures their pages. See README.md.
 
   alias Hologram.DB.Mapper
+  alias HologramPagesBenchmark.Browser
+  alias HologramPagesBenchmark.Report
   alias HologramPagesBenchmark.Scenario
   alias HologramPagesBenchmark.Server
   alias HologramPagesBenchmark.Side
@@ -66,7 +68,29 @@ defmodule HologramPagesBenchmark.Driver do
         side
       end)
 
-    serve(sides, scenario, opts)
+    servers = serve!(sides, scenario)
+
+    try do
+      Enum.each(servers, fn {side, server} ->
+        IO.puts("#{side.name}: serving #{side.ref} at #{server.url}, log #{server.log}")
+      end)
+
+      if !opts[:dry_run] do
+        run = %{
+          app: app_source,
+          date: Date.utc_today(),
+          scenario: scenario_name,
+          sides: sides
+        }
+
+        measure!(run, servers, scenario, repo_path, bench_path)
+      end
+
+      :ok
+    after
+      Enum.each(servers, fn {_side, server} -> Server.stop(server) end)
+      IO.puts("Stopped both servers.")
+    end
   end
 
   @doc """
@@ -148,47 +172,90 @@ defmodule HologramPagesBenchmark.Driver do
     end
   end
 
-  defp serve(sides, scenario, opts) do
-    servers =
-      sides
-      |> Enum.with_index(@first_port)
-      |> Enum.reduce([], fn {side, port}, started ->
-        env =
-          if scenario.database,
-            do: [{"BENCH_DATABASE", database_name(scenario.database, side)}],
-            else: []
+  # Starts both sides' servers, stopping the first when the second fails to start.
+  defp serve!(sides, scenario) do
+    sides
+    |> Enum.with_index(@first_port)
+    |> Enum.reduce([], fn {side, port}, started ->
+      env =
+        if scenario.database,
+          do: [{"BENCH_DATABASE", database_name(scenario.database, side)}],
+          else: []
 
-        log = Path.join(side.log_dir, "#{side.name}-server.log")
+      log = Path.join(side.log_dir, "#{side.name}-server.log")
 
-        try do
-          [{side, Server.start!(side.app_path, port, log, env)} | started]
-        rescue
-          error ->
-            Enum.each(started, fn {_side, server} -> Server.stop(server) end)
-            reraise error, __STACKTRACE__
-        end
-      end)
-      |> Enum.reverse()
-
-    try do
-      Enum.each(servers, fn {side, server} ->
-        IO.puts("#{side.name}: serving #{side.ref} at #{server.url}, log #{server.log}")
-      end)
-
-      if !opts[:dry_run] do
-        raise ArgumentError, "measuring isn't built yet, run with --dry-run"
+      try do
+        [{side, Server.start!(side.app_path, port, log, env)} | started]
+      rescue
+        error ->
+          Enum.each(started, fn {_side, server} -> Server.stop(server) end)
+          reraise error, __STACKTRACE__
       end
+    end)
+    |> Enum.reverse()
+  end
 
-      :ok
-    after
-      Enum.each(servers, fn {_side, server} -> Server.stop(server) end)
-      IO.puts("Stopped both servers.")
-    end
+  # The load average is read before the browser starts, as a sign of how busy the machine was.
+  defp measure!(run, servers, scenario, repo_path, bench_path) do
+    load_average = load_average()
+    paths = Enum.map(scenario.pages, & &1.path)
+    urls = Enum.map(servers, fn {side, server} -> {side.name, server.url} end)
+
+    IO.puts("Measuring the sizes of #{length(paths)} pages, log #{bench_path}/browser.log")
+
+    browser = Browser.measure!(urls, paths, repo_path, bench_path)
+
+    report =
+      run
+      |> Map.merge(%{browser: browser, load_average: load_average, machine: machine()})
+      |> Report.render()
+
+    File.mkdir_p!("results")
+    report_path = Path.join("results", Report.file_name(run.date, run.sides))
+    File.write!(report_path, report)
+
+    IO.puts("Report: #{Path.expand(report_path)}")
   end
 
   defp describe(error) when is_exception(error), do: Exception.message(error)
 
   defp describe(error), do: inspect(error)
 
+  # The 1, 5 and 15 minute load averages, as uptime prints them.
+  defp load_average do
+    {output, _status} = System.cmd("uptime", [], stderr_to_stdout: true)
+
+    case Regex.run(~r/load averages?: (.+)$/, String.trim(output)) do
+      [_match, averages] -> averages
+      nil -> "unknown"
+    end
+  end
+
+  # The OS and architecture, and on macOS the CPU and memory.
+  defp machine do
+    {os, 0} = System.cmd("uname", ["-srm"])
+
+    details =
+      case :os.type() do
+        {:unix, :darwin} ->
+          cpu = sysctl("machdep.cpu.brand_string")
+          memory = sysctl("hw.memsize")
+          gib = if memory, do: "#{div(String.to_integer(memory), 1024 ** 3)} GiB", else: nil
+          Enum.reject([cpu, gib], &is_nil/1)
+
+        _os ->
+          []
+      end
+
+    Enum.join([String.trim(os) | details], ", ")
+  end
+
   defp short(sha), do: String.slice(sha, 0, 7)
+
+  defp sysctl(name) do
+    case System.cmd("sysctl", ["-n", name], stderr_to_stdout: true) do
+      {value, 0} -> String.trim(value)
+      _error -> nil
+    end
+  end
 end

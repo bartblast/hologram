@@ -28,6 +28,33 @@ defmodule HologramPagesBenchmark.ScenarioTest do
 
     assert scenario.build == [["assets.setup"], ["assets.deploy"], ["compile"]]
     assert scenario.database == nil
+    assert length(scenario.pages) == 87
+    assert hd(scenario.pages) == %{path: "/"}
+  end
+
+  test "the website's prepare turns off Sentry and the GitHub stars fetch in prod", %{
+    tmp_dir: tmp_dir
+  } do
+    config_path = Path.join(tmp_dir, "config")
+    File.mkdir_p!(config_path)
+    prod_exs_path = Path.join(config_path, "prod.exs")
+
+    File.write!(
+      prod_exs_path,
+      "import Config\n\nconfig :sentry, dsn: \"https://key@sentry.io/1\"\n"
+    )
+
+    scenario =
+      "hologram_website"
+      |> Scenario.path()
+      |> Scenario.load()
+
+    scenario.prepare.(tmp_dir)
+
+    config = Config.Reader.read!(prod_exs_path)
+
+    assert config[:sentry][:dsn] == nil
+    assert config[:hologram_website][:fetch_github_stars?] == false
   end
 
   test "fills in the defaults for the keys a scenario leaves out", %{tmp_dir: tmp_dir} do
@@ -68,6 +95,14 @@ defmodule HologramPagesBenchmark.ScenarioTest do
     assert_raise ArgumentError, "the scenario at #{path} needs a pages list", fn ->
       Scenario.load(path)
     end
+  end
+
+  test "raises when a page has no path", %{tmp_dir: tmp_dir} do
+    path = write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/"}, %{steps: []}]}|)
+
+    assert_raise ArgumentError,
+                 "the scenario at #{path} needs each page as a map with its path",
+                 fn -> Scenario.load(path) end
   end
 
   test "raises on an unknown key", %{tmp_dir: tmp_dir} do

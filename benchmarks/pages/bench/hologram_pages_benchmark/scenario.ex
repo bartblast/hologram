@@ -3,7 +3,8 @@ defmodule HologramPagesBenchmark.Scenario do
 
   # A scenario file says how to build and measure one app. It's a script returning a map:
   #
-  #   pages - the pages to measure and the steps to take on each, see scenarios/pages.exs
+  #   pages - the pages to measure, each a map with its path, and the steps to take on each, see
+  #     scenarios/pages.exs
   #   build - the mix tasks that build the app after mix deps.get, in order, each as its arguments,
   #     run with MIX_ENV=prod. Optional, just compile by default
   #   prepare - a function given the path of a side's copy of the app, which adjusts the copy for a
@@ -52,7 +53,14 @@ defmodule HologramPagesBenchmark.Scenario do
 
   defp validate!(scenario, path) when is_map(scenario) do
     check!(Map.keys(scenario) -- @keys == [], path, "has unknown keys")
-    check!(is_list(Map.get(scenario, :pages)), path, "needs a pages list")
+    pages = Map.get(scenario, :pages)
+    check!(is_list(pages), path, "needs a pages list")
+
+    check!(
+      Enum.all?(pages, &(is_map(&1) and is_binary(Map.get(&1, :path)))),
+      path,
+      "needs each page as a map with its path"
+    )
 
     build = Map.get(scenario, :build, @default_build)
 

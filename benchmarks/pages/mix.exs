@@ -43,6 +43,8 @@ defmodule HologramPagesBenchmark.MixProject do
       elixirc_options: [warnings_as_errors: true],
       elixirc_paths: elixirc_paths(Mix.env()),
       dialyzer: [
+        # The driver's server polling uses :httpc, and the pages.db.create task calls Mix.
+        plt_add_apps: [:inets, :mix],
         plt_core_path: "priv/plts/core.plt",
         plt_local_path: "priv/plts/project.plt"
       ],

@@ -28,6 +28,7 @@ It needs:
 1. Postgres on localhost with the `postgres`/`postgres` user, for this folder's app. Each side's server gets a database of its own, `hologram_pages_benchmark_a` and `hologram_pages_benchmark_b`, which a run drops at its start and the server creates and seeds when it boots.
 2. Network access, since every build is from scratch and downloads its deps and tools.
 3. Ports 4100 and 4101 free, for side a's and side b's servers.
+4. Google Chrome, at `/Applications/Google Chrome.app` or the path in `CHROME_PATH`.
 
 ## How it runs
 
@@ -36,7 +37,21 @@ It needs:
 3. Each copy fetches its deps and runs the scenario's build steps in prod. The copy keeps the app's own `.tool-versions`, so it builds with the Elixir and OTP the app pins, which the run prints. `mix deps.get` may move other deps to newer patch versions than the app's lock has.
 4. Both sides start in prod at once, side a on port 4100 and side b on 4101, each as an OS process of its own with a throwaway secret. Each server is up once its home page answers, and both are stopped with everything they started when the run ends, fails or is interrupted.
 
-Logs land in `tmp/bench`: `a-build.log` and `b-build.log` for the builds, `a-server.log` and `b-server.log` for the servers.
+5. Headless Chrome measures both sides' pages, driven by `benchmarks/javascript/pages/browser.mjs` over the DevTools protocol, and the run writes its report to `results/<date>-<sha_a>-<sha_b>.md`.
+
+Logs land in `tmp/bench`: `a-build.log` and `b-build.log` for the builds, `a-server.log` and `b-server.log` for the servers, `browser.log` for the browser part.
+
+## What it measures
+
+Each page of the scenario loads once per side, each load in a browser context of its own, so the sides share no cookies or storage. Pages reach only their own server: other origins and `/assets/analytics.js` are blocked, so third-party scripts neither count nor run. A load that throws, logs a console error or answers with an error status fails the run, since a broken bundle would make every number meaningless.
+
+Sizes count the Hologram bundles a page loads, the files under `/hologram/`: the runtime, the page bundle and any chunk bundles. Other scripts and styles don't count.
+
+## Reading the report
+
+The setup table names each side's ref, commit, Elixir and OTP, and how long its build took. Under it are the machine, its load average before measuring, and the Chrome and Node versions.
+
+The sizes table gives per page the sum of the Brotli sizes (quality 11) of its bundles on each side, in bytes, and side b's sum over side a's. A ratio above 1 means side b ships more. The line under it names the page with the largest ratio. The files list after it gives each bundle a page loads per side, as served, gzipped (level 9) and Brotli compressed. File names carry a digest of their content, so they differ between the sides when the content does.
 
 ## Scenarios
 
