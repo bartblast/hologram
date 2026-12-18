@@ -259,7 +259,8 @@ export default class Scheduler {
     Scheduler.current().receiveIndex = 0;
   }
 
-  // Makes a waiting process runnable again, with values to load into x[0..] when it runs.
+  // Makes a waiting process runnable again, with values to load into x[0..] when it runs. Ends a
+  // wait for a message too, so a later send doesn't wake the process a second time.
   static resume(process, values = []) {
     if (process.status !== "waiting") {
       throw new HologramInterpreterError(
@@ -268,6 +269,7 @@ export default class Scheduler {
     }
 
     process.status = "runnable";
+    process.waitingForMessage = false;
     process.x = values.slice();
     enqueue(process);
   }
@@ -388,7 +390,6 @@ export default class Scheduler {
     process.mailbox.push(message);
 
     if (process.waitingForMessage) {
-      process.waitingForMessage = false;
       Scheduler.resume(process);
     }
   }

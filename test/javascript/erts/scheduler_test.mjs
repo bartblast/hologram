@@ -831,6 +831,23 @@ describe("Scheduler", () => {
       assert.strictEqual(process.result, a);
     });
 
+    it("ends the wait for a message when a waiting process is resumed directly", () => {
+      const process = Scheduler.spawn(
+        receiver(() => true),
+        [],
+      );
+
+      Scheduler.run();
+      Scheduler.resume(process);
+
+      assert.isFalse(process.waitingForMessage);
+
+      Scheduler.send(process.pid, a);
+
+      assert.strictEqual(process.status, "runnable");
+      assert.deepStrictEqual(process.mailbox.slice(process.mailboxHead), [a]);
+    });
+
     it("resumes a waiting process once for two messages sent before it runs", () => {
       const seen = [];
 
