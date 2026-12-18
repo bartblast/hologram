@@ -4,6 +4,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
 
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions.Calls
   alias Hologram.Compiler.Bytecode.Instructions.Funs
   alias Hologram.Compiler.Bytecode.Instructions.Moves
@@ -183,6 +184,56 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
 
       assert js =~ ~s/\nx0 = Interpreter.callFun(x1, [x0]);\ncase 3:\nreturn x0;\n/
       refute js =~ "callFunLast"
+    end
+  end
+
+  describe "waiting mode" do
+    test "a fun call awaits the fun's waiting version" do
+      for instruction <- [{:call_fun, 1}, {:call_fun2, {:atom, :safe}, 1, {:x, 1}}] do
+        js =
+          :m
+          |> beam_file([function(:f, 1, 2, [instruction, :return], {~c"m.erl", 8})])
+          |> Bytecode.compile(@families, async_mfas: MapSet.new([{:m, :f, 1}]))
+
+        assert js =~
+                 ~s/async (x0) => {\nlet x1;\nInterpreter.setFrameLocation("m.erl", 8);\n/ <>
+                   ~s/x0 = (await Interpreter.asyncCallAnonymousFunction(x1, [x0]));\nreturn x0;\n/
+      end
+    end
+
+    test "a tail fun call awaits asyncCallFunLast" do
+      for body <- [
+            [{:call_fun, 1}, {:deallocate, 0}, :return],
+            [{:call_fun2, {:atom, :safe}, 1, {:x, 1}}, {:deallocate, 0}, :return]
+          ] do
+        js =
+          :m
+          |> beam_file([function(:f, 1, 2, body)])
+          |> Bytecode.compile(@families, async_mfas: MapSet.new([{:m, :f, 1}]))
+
+        assert js =~
+                 ~s/async (x0) => {\nlet x1;\nreturn (await Interpreter.asyncCallFunLast(x1, [x0]));\n}/
+      end
+    end
+
+    test "fun calls record the same calls as in plain mode" do
+      beam_file = beam_file(:m, [function(:f, 1, 2, [:return])])
+      module_context = Context.new(beam_file, MapSet.new([{:m, :f, 1}]))
+      [f] = beam_file.functions
+
+      for instruction <- [
+            {:call_fun, 1},
+            {:call_fun_last, 1},
+            {:call_fun2, {:atom, :safe}, 1, {:x, 1}},
+            {:call_fun2_last, {:atom, :safe}, 1, {:x, 1}}
+          ] do
+        {_plain_js, plain} = Funs.encode(instruction, Context.for_function(module_context, f))
+
+        {_waiting_js, waiting} =
+          Funs.encode(instruction, Context.for_function(module_context, f, :waiting))
+
+        assert waiting.calls == plain.calls
+      end
     end
   end
 

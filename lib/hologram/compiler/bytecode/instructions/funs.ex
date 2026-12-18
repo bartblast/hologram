@@ -60,15 +60,20 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
   def encode({:call_fun2_last, _tag, arity, fun}, context),
     do: encode_tail_call(context, fun, arity)
 
+  # Waiting code runs the fun's waiting version and waits for it.
   defp encode_call(context, fun, arity) do
-    {call, args_context} = call_js(context, "callFun", fun, arity)
+    function = if context.mode == :waiting, do: "asyncCallAnonymousFunction", else: "callFun"
+    {call, args_context} = call_js(context, function, fun, arity)
     {x0, new_context} = Context.register(args_context, {:x, 0})
-    {[Context.location_js(context), "#{x0} = #{call};"], new_context}
+
+    {[Context.location_js(context), "#{x0} = #{Context.maybe_await(context, call)};"],
+     new_context}
   end
 
   defp encode_tail_call(context, fun, arity) do
-    {call, new_context} = call_js(context, "callFunLast", fun, arity)
-    {[Context.location_js(context), "return #{call};"], new_context}
+    function = if context.mode == :waiting, do: "asyncCallFunLast", else: "callFunLast"
+    {call, new_context} = call_js(context, function, fun, arity)
+    {[Context.location_js(context), "return #{Context.maybe_await(context, call)};"], new_context}
   end
 
   defp call_js(context, function, fun, arity) do

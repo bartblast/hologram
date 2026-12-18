@@ -77,27 +77,35 @@ defmodule Hologram.Compiler.Bytecode do
     * `:skip` - functions to leave out, like the hand-ported ones, even when they are in
       `:functions` or compiled code calls them, which it then does through the module proxy
       (default: none)
+    * `:async_mfas` - the build's async set, the functions that wait for what they call (default:
+      none). A function of the module in it is compiled in waiting mode as its only version: an
+      async JS function that awaits the functions of the set it calls, the waiting versions of
+      other functions (see `Hologram.Compiler.Encoder.encode_waiting_remote_call/4`), funs and
+      apply. Outside waiting mode, apply raises when the function it calls returns a promise.
 
   Raises `Hologram.Compiler.Bytecode.UnsupportedError` for an instruction or a literal it can't
   compile yet in a function it compiles, and `ArgumentError` when two families claim one key.
   """
   @spec compile(BeamFile.t(), [module],
           functions: MapSet.t({atom, arity}),
-          skip: MapSet.t({atom, arity})
+          skip: MapSet.t({atom, arity}),
+          async_mfas: MapSet.t(mfa)
         ) :: String.t()
   def compile(%BeamFile{} = beam_file, families \\ @families, opts \\ []) do
     table = build_table(families)
 
     module_context =
       beam_file
-      |> Context.new()
+      |> Context.new(Keyword.get(opts, :async_mfas, MapSet.new()))
       |> skip_functions(opts[:skip])
       |> keep_needed_functions(opts[:functions], beam_file, table)
 
     {functions_js, context} =
       beam_file
       |> compiled_functions(module_context)
-      |> Enum.map_reduce(module_context, &compile_function(&1, &2, beam_file.exports, table))
+      |> Enum.map_reduce(module_context, fn function, context ->
+        compile_function(function, context, beam_file.exports, table, mode(context, function))
+      end)
 
     IO.iodata_to_binary([
       "(() => {\n",
@@ -162,7 +170,8 @@ defmodule Hologram.Compiler.Bytecode do
   # Compiled code calls a local function by its JS name, which only exists inside the module's
   # IIFE, so the functions kept are closed under local calls. What a function calls is only known
   # once it's compiled, so the needed ones are compiled here and again for the output, where only
-  # their constants are interned, in BEAM order.
+  # their constants are interned, in BEAM order. Waiting mode calls the same functions, so they are
+  # compiled in plain mode here.
   defp keep_needed_functions(module_context, nil, _beam_file, _table), do: module_context
 
   defp keep_needed_functions(module_context, functions, beam_file, table) do
@@ -175,7 +184,7 @@ defmodule Hologram.Compiler.Bytecode do
       {_js, context} =
         infos
         |> Map.fetch!(function)
-        |> compile_function(module_context, beam_file.exports, table)
+        |> compile_function(module_context, beam_file.exports, table, :plain)
 
       for {:local, callee} <- context.calls, do: callee
     end
@@ -211,15 +220,22 @@ defmodule Hologram.Compiler.Bytecode do
     )
   end
 
+  defp mode(context, function) do
+    if Context.async?(context, {context.module, function.name, function.arity}),
+      do: :waiting,
+      else: :plain
+  end
+
+  # Waiting mode calls the same functions, so the calls are those of plain mode.
   defp function_calls(function, module_context, exports, table) do
-    {_js, context} = compile_function(function, module_context, exports, table)
+    {_js, context} = compile_function(function, module_context, exports, table, :plain)
     {{{function.name, function.arity}, context.calls}, context}
   rescue
     UnsupportedError -> {{{function.name, function.arity}, :unsupported}, module_context}
   end
 
-  defp compile_function(function, module_context, exports, table) do
-    function_context = Context.for_function(module_context, function)
+  defp compile_function(function, module_context, exports, table, mode) do
+    function_context = Context.for_function(module_context, function, mode)
     body = fold_fun_tail_calls(function.body)
 
     {body_js, context} =
@@ -240,7 +256,7 @@ defmodule Hologram.Compiler.Bytecode do
       encode_atom(function.name),
       ", ",
       Integer.to_string(function.arity),
-      ", (",
+      if(mode == :waiting, do: ", async (", else: ", ("),
       params,
       ") => {\n",
       declarations_js(context),

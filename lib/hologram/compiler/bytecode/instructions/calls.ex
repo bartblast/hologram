@@ -102,7 +102,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {[tail_call_js(context, module, name, arity), "return ", target, ";"], new_context}
   end
 
-  # The hand-written apply/3 gives the BEAM's badarg and undef errors and checks exports.
+  # The hand-written apply/3 gives the BEAM's badarg and undef errors and checks exports, through
+  # the Interpreter's forms of it that also handle a function returning a promise.
   def encode({:apply, arity}, context) do
     {target, target_context} = apply_target(context, arity)
     {x0, new_context} = Context.register(target_context, {:x, 0})
@@ -252,13 +253,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     do: Enum.map_reduce(operands, context, &Context.operand(&2, &1))
 
   # A local function left out of the output (implemented in C or skipped) has no JS name, so it's
-  # called through the module proxy, like an external function.
-  defp local_target(context, {module, name, arity}) do
+  # called through the module proxy, like an external function. In waiting mode, only a function
+  # of the async set is awaited: any other compiled function never returns a promise.
+  defp local_target(context, {module, name, arity} = mfa) do
     if Map.has_key?(context.functions, {name, arity}) do
       {args, args_context} = args(context, arity)
+      call = "#{Context.local_function(context, mfa)}(#{args})"
+      call = if Context.async?(context, mfa), do: Context.maybe_await(context, call), else: call
 
-      {"#{Context.local_function(context, {module, name, arity})}(#{args})",
-       Context.put_call(args_context, {:local, {name, arity}})}
+      {call, Context.put_call(args_context, {:local, {name, arity}})}
     else
       external_target(context, module, name, arity)
     end
@@ -272,15 +275,41 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
     new_context = put_external_call(name_context, {:erlang, :apply, 3})
 
-    {~s/Erlang["apply\/3"](#{module}, #{name}, Type.list([#{args}]))/, new_context}
+    {apply_js(context, module, name, "Type.list([#{args}])"), new_context}
+  end
+
+  # Waiting code waits for the function apply calls. Other code raises when it returns a promise,
+  # which it would otherwise carry on as a value.
+  defp apply_js(%Context{mode: :waiting}, module, name, args_list),
+    do: "(await Interpreter.asyncApply(#{module}, #{name}, #{args_list}))"
+
+  defp apply_js(%Context{mode: :plain}, module, name, args_list),
+    do: "Interpreter.applySync(#{module}, #{name}, #{args_list})"
+
+  defp external_target(context, :erlang, :apply, 3) do
+    {[module, name, args_list], args_context} =
+      Enum.map_reduce(0..2, context, &Context.register(&2, {:x, &1}))
+
+    {apply_js(context, module, name, args_list),
+     put_external_call(args_context, {:erlang, :apply, 3})}
   end
 
   defp external_target(context, module, name, arity) do
     {args, args_context} = args(context, arity)
-    key = Encoder.encode_as_string("#{name}/#{arity}")
-    new_context = put_external_call(args_context, {module, name, arity})
+    mfa = {module, name, arity}
+    class = Encoder.encode_module_ref(module, context.module)
+    new_context = put_external_call(args_context, mfa)
 
-    {"#{Encoder.encode_module_ref(module, context.module)}[#{key}](#{args})", new_context}
+    call =
+      case context.mode do
+        :waiting ->
+          Encoder.encode_waiting_remote_call(class, mfa, args, context.async_mfas)
+
+        :plain ->
+          "#{class}[#{Encoder.encode_as_string("#{name}/#{arity}")}](#{args})"
+      end
+
+    {call, new_context}
   end
 
   # apply/3 calls a function known only at run time, whether erlc emits it as an apply instruction

@@ -111,8 +111,10 @@ defmodule Hologram.Test.BytecodeRunner do
   the timeout kills node and raises. Options:
 
     * `:families` - the instruction families to compile with (default: the real ones)
-    * `:functions`, `:skip` - the options of `Hologram.Compiler.Bytecode.compile/3` for the main
-      module (default: compile all functions, skip none)
+    * `:functions`, `:skip`, `:async_mfas` - the options of `Hologram.Compiler.Bytecode.compile/3`
+      for the main module (default: compile all functions, skip none, none async). The result of
+      a call to a function of the async set is awaited, so it gives the value the function waits
+      for. Any other function returning a promise crashes its call
     * `:other_modules` - BEAM binaries of modules the main module calls, compiled with the same
       families and put before the main module's JS (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
@@ -157,7 +159,10 @@ defmodule Hologram.Test.BytecodeRunner do
       |> Enum.map(&without_module_info(beam_file(&1)))
 
     beam_files = [beam_file | other_beam_files]
-    main_js = Bytecode.compile(beam_file, families, Keyword.take(opts, [:functions, :skip]))
+
+    main_js =
+      Bytecode.compile(beam_file, families, Keyword.take(opts, [:functions, :skip, :async_mfas]))
+
     other_js = Enum.map(other_beam_files, &Bytecode.compile(&1, families))
     module_js = Enum.join([main_js | other_js], "\n")
 
@@ -180,7 +185,8 @@ defmodule Hologram.Test.BytecodeRunner do
         Keyword.get(opts, :setup_js, ""),
         Enum.split_with(imports, &beam_has_function?/1),
         calls,
-        Keyword.get(opts, :js_args, true)
+        Keyword.get(opts, :js_args, true),
+        Keyword.get(opts, :async_mfas, MapSet.new())
       )
     )
 
@@ -510,12 +516,14 @@ defmodule Hologram.Test.BytecodeRunner do
          setup_js,
          {stubbed_imports, absent_imports},
          calls,
-         js_args?
+         js_args?,
+         async_mfas
        ) do
     calls_js =
       Enum.map_join(calls, ",\n", fn {name, args} ->
         args_js = Enum.map_join(args, ", ", &arg_js(&1, js_args?))
-        "  [#{Jason.encode!(Atom.to_string(name))}, [#{args_js}]]"
+        awaited? = MapSet.member?(async_mfas, {module, name, length(args)})
+        "  [#{Jason.encode!(Atom.to_string(name))}, [#{args_js}], #{awaited?}]"
       end)
 
     """
@@ -535,7 +543,7 @@ defmodule Hologram.Test.BytecodeRunner do
       #{Jason.encode!(Enum.map(absent_imports, &mfa_json/1))}
     );
 
-    runCalls(#{Jason.encode!(Atom.to_string(module))}, [
+    await runCalls(#{Jason.encode!(Atom.to_string(module))}, [
     #{calls_js}
     ]);
     """
