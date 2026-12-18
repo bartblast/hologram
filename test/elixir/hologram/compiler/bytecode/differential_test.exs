@@ -125,6 +125,36 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  test ":os", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:os, tmp_dir,
+      known: %{
+        # reads the environment of the BEAM's OS process
+        {:getenv, 0} => "by design",
+        # reads the BEAM's clock, which starts from another origin
+        {:perf_counter, 1} => "by design",
+        # reads the OS the BEAM runs on
+        {:type, 0} => "by design",
+        # reads the version of the OS the BEAM runs on
+        {:version, 0} => "by design"
+      },
+      skipped: [
+        # calls os:do_cmd/2, which can't compile, since it receives messages from a port
+        cmd: 1,
+        # calls os:do_cmd/2, which can't compile, since it receives messages from a port
+        cmd: 2,
+        # every call reaches filename:pathtype/1, which this test's runtime doesn't load, and then
+        # file:read_file_info/1, which the client lacks (#1532)
+        find_executable: 1,
+        # every call reaches filename:pathtype/1, which this test's runtime doesn't load, and then
+        # file:read_file_info/1, which the client lacks (#1532)
+        find_executable: 2,
+        # the only call reaches application:get_env/2, which the client lacks, and then
+        # file:read_file_info/2, which the client lacks too (#1532)
+        internal_init_cmd_shell: 0
+      ]
+    )
+  end
+
   # Character data nested deeper than JS recursion goes, which the BEAM reads. The module builds the
   # data itself, since node can't parse a literal this deep, and walks the result with the same
   # function, since a result this deep can't come back from node.

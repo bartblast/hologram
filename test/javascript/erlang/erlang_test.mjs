@@ -21021,6 +21021,24 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.atom("little"));
     });
 
+    it("returns the OS type", () => {
+      const result = system_info(Type.atom("os_type"));
+
+      assert.deepEqual(
+        result,
+        Type.tuple([Type.atom("unix"), Type.atom("web")]),
+      );
+    });
+
+    it("returns the OS version", () => {
+      const result = system_info(Type.atom("os_version"));
+
+      assert.deepEqual(
+        result,
+        Type.tuple([Type.integer(0), Type.integer(0), Type.integer(0)]),
+      );
+    });
+
     it("returns the emulated OTP release", () => {
       const result = system_info(Type.atom("otp_release"));
 
