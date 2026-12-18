@@ -2,6 +2,7 @@
 
 import {assert, defineRuntimeGlobals, sinon} from "../support/helpers.mjs";
 
+import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
@@ -26,6 +27,18 @@ function nextMacrotask() {
 // Pauses, then returns the value it's resumed with.
 function pauser() {
   return Scheduler.pause(identity);
+}
+
+function buildFrame(functionName) {
+  return {
+    module: "MyModule",
+    function: functionName,
+    arityOrArgs: 0,
+    file: null,
+    line: null,
+    errorInfo: null,
+    hidden: false,
+  };
 }
 
 function clientPid(id, serial = 0) {
@@ -67,6 +80,7 @@ describe("Scheduler", () => {
 
   beforeEach(() => {
     Scheduler.reset();
+    CallStack.reset();
 
     // A failed process logs its error.
     consoleErrorStub = sinon.stub(console, "error");
@@ -876,6 +890,109 @@ describe("Scheduler", () => {
       );
 
       assert.isFalse(Scheduler.current().waitingForMessage);
+    });
+  });
+
+  describe("call stacks", () => {
+    it("gives a spawned process its own call stack", () => {
+      const outsideFrame = buildFrame("outside");
+      CallStack.push(outsideFrame);
+
+      let seen = null;
+
+      function inspector() {
+        seen = CallStack.snapshot();
+        return state.stack.pop();
+      }
+
+      Scheduler.spawn(inspector, []);
+      Scheduler.run();
+
+      assert.deepStrictEqual(seen, []);
+      assert.deepStrictEqual(CallStack.snapshot(), [outsideFrame]);
+    });
+
+    it("keeps a paused process's frames until it resumes, hidden from other processes", () => {
+      const frameA = buildFrame("a");
+      let seenOnResume = null;
+
+      function afterPause() {
+        seenOnResume = CallStack.snapshot();
+        CallStack.pop();
+        return state.stack.pop();
+      }
+
+      function pushThenPause() {
+        CallStack.push(frameA);
+        return Scheduler.pause(afterPause);
+      }
+
+      const pausing = Scheduler.spawn(pushThenPause, []);
+      Scheduler.run();
+
+      assert.deepStrictEqual(pausing.frames, [frameA]);
+      assert.deepStrictEqual(CallStack.snapshot(), []);
+
+      let seenInBetween = null;
+
+      function inspector() {
+        seenInBetween = CallStack.snapshot();
+        return state.stack.pop();
+      }
+
+      Scheduler.spawn(inspector, []);
+      Scheduler.resume(pausing);
+      Scheduler.run();
+
+      assert.deepStrictEqual(seenInBetween, []);
+      assert.deepStrictEqual(seenOnResume, [frameA]);
+      assert.strictEqual(pausing.status, "done");
+      assert.deepStrictEqual(CallStack.snapshot(), []);
+    });
+
+    it("leaves the outside call stack as it was after the loop", () => {
+      const outsideFrame = buildFrame("outside");
+      CallStack.push(outsideFrame);
+
+      function pushThenReturn() {
+        CallStack.push(buildFrame("inside"));
+        return state.stack.pop();
+      }
+
+      Scheduler.spawn(pushThenReturn, []);
+      Scheduler.run();
+
+      assert.deepStrictEqual(CallStack.snapshot(), [outsideFrame]);
+    });
+
+    it("leaves the outside call stack as it was when a process fails", () => {
+      const outsideFrame = buildFrame("outside");
+      CallStack.push(outsideFrame);
+
+      function pushThenThrow() {
+        CallStack.push(buildFrame("inside"));
+        throw new Error("boom");
+      }
+
+      const process = Scheduler.spawn(pushThenThrow, []);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      assert.deepStrictEqual(CallStack.snapshot(), [outsideFrame]);
+    });
+
+    it("drops the call stack of a process that ended", () => {
+      const done = Scheduler.spawn(identity, []);
+
+      function thrower() {
+        throw new Error("boom");
+      }
+
+      const failed = Scheduler.spawn(thrower, []);
+      Scheduler.run();
+
+      assert.isNull(done.frames);
+      assert.isNull(failed.frames);
     });
   });
 

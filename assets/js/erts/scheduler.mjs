@@ -1,5 +1,6 @@
 "use strict";
 
+import CallStack from "./call_stack.mjs";
 import ERTS from "../erts.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import NodeTable from "./node_table.mjs";
@@ -41,6 +42,11 @@ import Type from "../type.mjs";
 // never queued and never ending, with a mailbox but no stack and no entry. Scheduler.current() is
 // the running process, or the root process outside the loop. reset() starts the counter and the
 // table over and makes a new root process.
+//
+// Each process has its own call stack (erts/call_stack.mjs). The loop installs a process's frames
+// with CallStack.swap() when it switches the process in, and takes them back when it switches it
+// out. The root process keeps no frames of its own: outside the loop, the installed stack is the
+// root's.
 //
 // A process receives the way the BEAM does, with a cursor (the save pointer) into its mailbox.
 // peekMessage() gives the message at the cursor, nextMessage() moves the cursor past it,
@@ -276,6 +282,9 @@ export default class Scheduler {
     running = true;
     drainScheduled = false;
 
+    // The root process's call stack while a process is switched in, null otherwise.
+    let outsideFrames = null;
+
     try {
       while (queueHead < queue.length) {
         const process = takeFromQueue();
@@ -290,6 +299,8 @@ export default class Scheduler {
         // and in the switch out below.
         state.process = process;
         state.stack = process.stack;
+        outsideFrames = CallStack.swap(process.frames);
+        process.frames = null;
 
         const values = process.x;
 
@@ -326,6 +337,12 @@ export default class Scheduler {
           failProcess(process, error);
         }
 
+        // Switching the process out.
+        process.frames = CallStack.swap(outsideFrames);
+        outsideFrames = null;
+        state.process = null;
+        state.stack = null;
+
         if (process.status === "failed") {
           // So a crash isn't silent. #2307 replaces this with the BEAM's crash report.
           console.error(
@@ -339,15 +356,17 @@ export default class Scheduler {
         // too.
         if (process.status === "done" || process.status === "failed") {
           process.stack = null;
+          process.frames = null;
           process.mailbox = null;
           processTable.delete(process.id);
         }
-
-        // Switching the process out.
-        state.process = null;
-        state.stack = null;
       }
     } finally {
+      // Puts the root process's call stack back when something threw with a process switched in.
+      if (outsideFrames !== null) {
+        CallStack.swap(outsideFrames);
+      }
+
       running = false;
       state.process = null;
       state.stack = null;

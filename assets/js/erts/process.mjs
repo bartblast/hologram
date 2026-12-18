@@ -20,7 +20,9 @@
 // - receiveIndex: the receive cursor, the message a receive looks at next, relative to
 //   mailboxHead.
 // - waitingForMessage: whether it waits in a receive for a new message.
-// - frames: its call stack (erts/call_stack.mjs) while it's switched out.
+// - frames: its call stack (erts/call_stack.mjs) while it's switched out. Null while it runs, once
+//   it has ended, and always for the root process, whose frames are the call stack installed
+//   outside the scheduler loop.
 export default class Process {
   constructor(pid, id, entry, args) {
     this.pid = pid;

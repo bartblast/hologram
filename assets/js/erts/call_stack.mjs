@@ -18,8 +18,9 @@ import Type from "../type.mjs";
 // The raising frame of a call of a fun without code also has a fun, which stands in place of the
 // module and the function. Such a frame is only ever in an error's trace, never on the stack.
 //
-// Actions execute sequentially, so a single global stack is sufficient. When the BEAM process model
-// moves to web workers, this becomes per-process state.
+// Each process has its own stack. The functions here work on the current one, which the scheduler
+// (erts/scheduler.mjs) installs with swap() when it switches a process in and out. Outside the
+// scheduler loop it is the root process's stack.
 export default class CallStack {
   static #frames = [];
 
@@ -126,6 +127,15 @@ export default class CallStack {
   // Clears the stack.
   static reset() {
     $.#frames = [];
+  }
+
+  // Installs frames as the current stack and returns the previous one. The array is used as is, not
+  // copied.
+  static swap(frames) {
+    const previous = $.#frames;
+    $.#frames = frames;
+
+    return previous;
   }
 
   // Returns the current frames that aren't hidden, innermost first, matching Erlang stacktrace
