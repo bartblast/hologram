@@ -3,6 +3,7 @@ defmodule HologramPagesBenchmark.Application do
 
   use Application
 
+  alias HologramPagesBenchmark.Bundles
   alias HologramPagesBenchmark.Products
 
   @impl Application
@@ -24,14 +25,15 @@ defmodule HologramPagesBenchmark.Application do
   end
 
   @doc """
-  Fills the database with the products the data layer pages read, before the endpoint serves, and
-  returns :ignore, so no process stays. Only outside dev and test: the dev database follows the
-  migration draft and gets the products from app/seeds.exs, and tests have no database.
+  Fills the database with the products and bundles the data layer pages read, before the endpoint
+  serves, and returns :ignore, so no process stays. Only outside dev and test: the dev database
+  follows the migration draft and gets them from app/seeds.exs, and tests have no database.
   """
   @spec seed :: :ignore
   def seed do
     if Hologram.env() not in [:dev, :test] do
       Products.seed!()
+      Bundles.seed!()
     end
 
     :ignore

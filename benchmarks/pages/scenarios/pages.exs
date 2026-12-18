@@ -12,10 +12,18 @@
 #     element. A one-character key types the character.
 #   :wait_synced - waits until the sync stream has said the browser holds every entity it may
 #     read: a synced event whose scope is all, the marker the feature tests' sync gate waits for.
+#   {:wait_synced, name} - waits as :wait_synced does, and times the load's navigation start to
+#     that synced event as the measurement name.
+#   {:reload, name} - reloads the page in the same browser context, which keeps what the browser
+#     saved in IndexedDB, and times the new load's boot render as the measurement name. The waits
+#     after it count the new load's entries. The browser saves what sync sent after the synced
+#     event, so a reload after a wait for it measures reading the replica back only once the wait
+#     has also let the saving end (no IndexedDB writes for a while). Otherwise it fills again.
 #
-# The app has entity types, so every load fills an empty replica with the 10,000 products in the
-# background, whatever page it loads. Every page waits for that first, so no fill runs under its
-# measured actions, and the data layer pages query a whole replica.
+# The app has entity types, so every load fills an empty replica with the 10,000 products and the
+# bundles in the background, whatever page it loads. Every page waits for that first, so no fill
+# runs under its measured actions, and the data layer pages query a whole replica. A page whose
+# steps start with a timed wait for it keeps that one.
 #
 # A scaled action is clicked a few times per load, and its per-load mean is what the report
 # takes. A burst is one click that chains its 100 actions, like the animation page's ticks.
@@ -129,8 +137,39 @@ pages = [
     path: "/featured",
     # An even number, so the load features each product it touches and takes it back.
     steps: clicks.("#toggle-featured", "toggle_featured", 0, 10),
+    nav_link: nav_link.("/inventory")
+  },
+  %{
+    path: "/inventory",
+    # The fill into an empty replica, then a reload, which reads the replica back from IndexedDB
+    # and catches up with the server.
+    steps: [{:wait_synced, "fill"}, {:reload, "reload"}, {:wait_synced, "catch_up"}],
+    nav_link: nav_link.("/bundles")
+  },
+  %{
+    path: "/bundles",
+    # Creates a bundle, edits it and deletes it, so a load leaves the database as it found it. The
+    # edit drops the lead, so the next pick leads, and changes the links. The name sorts before the
+    # seeded bundles' names, so the list shows it.
+    steps:
+      type.("#name", "validate", 0, "Autumn picks 7") ++
+        type.("#discount", "validate", 14, "25") ++
+        clicks.("#pick-0", "pick", 0, 1) ++
+        clicks.("#pick-3", "pick", 1, 1) ++
+        clicks.("#pick-5", "pick", 2, 1) ++
+        clicks.("#save", "save", 0, 1) ++
+        clicks.("#pick-0", "pick", 3, 1) ++
+        clicks.("#pick-3", "pick", 4, 1) ++
+        clicks.("#pick-8", "pick", 5, 1) ++
+        clicks.("#save", "save", 1, 1) ++
+        clicks.("#delete", "delete", 0, 1),
     nav_link: nav_link.("/big-list")
   }
 ]
 
-%{pages: Enum.map(pages, &%{&1 | steps: [:wait_synced | &1.steps]})}
+with_sync_wait = fn
+  [{:wait_synced, _name} | _rest] = steps -> steps
+  steps -> [:wait_synced | steps]
+end
+
+%{pages: Enum.map(pages, &%{&1 | steps: with_sync_wait.(&1.steps)})}
