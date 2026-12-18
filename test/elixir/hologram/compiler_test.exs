@@ -700,11 +700,28 @@ defmodule Hologram.CompilerTest do
     # The build_call_graph/1 tests check this graph, so it has to be built with that arity.
     call_graph = build_call_graph(ir_plt)
 
+    module_info_plt = CallGraph.module_info_plt(call_graph)
+
+    derived_definitions =
+      Reflection.list_entities()
+      |> resolve_derived_definitions(ir_plt)
+      |> Map.fetch!(:definitions)
+
+    # The rules the sync constants are derived from read these definitions, so they are put where
+    # the compile puts them before it derives the constants.
+    Derived.put_definitions(derived_definitions)
+
+    # Derived once for all the tests that only read them, since deriving them for every page is slow.
+    sync_constants =
+      derive_sync_constants(Reflection.list_pages(), call_graph, module_info_plt, [])
+
     [
       call_graph: call_graph,
+      derived_definitions: derived_definitions,
       ir_plt: ir_plt,
-      module_info_plt: CallGraph.module_info_plt(call_graph),
-      runtime_mfas: CallGraph.list_runtime_mfas(call_graph)
+      module_info_plt: module_info_plt,
+      runtime_mfas: CallGraph.list_runtime_mfas(call_graph),
+      sync_constants: sync_constants
     ]
   end
 
@@ -1476,16 +1493,10 @@ defmodule Hologram.CompilerTest do
   describe "build_sync_constants/3 page types" do
     # A checking page's types hold the types its rules read, which read the derived fields'
     # definitions - put where the compile puts them before it derives the constants.
-    setup %{call_graph: call_graph, ir_plt: ir_plt, module_info_plt: module_info_plt} do
-      Reflection.list_entities()
-      |> resolve_derived_definitions(ir_plt)
-      |> Map.fetch!(:definitions)
-      |> Derived.put_definitions()
+    setup %{derived_definitions: derived_definitions, sync_constants: sync_constants} do
+      Derived.put_definitions(derived_definitions)
 
-      page_types =
-        derive_sync_constants(Reflection.list_pages(), call_graph, module_info_plt, []).page_types
-
-      [page_types: page_types]
+      [page_types: sync_constants.page_types]
     end
 
     test "gives a page the type a component's derived query reads", %{page_types: page_types} do
@@ -1896,16 +1907,8 @@ defmodule Hologram.CompilerTest do
   describe "build_sync_constants/3" do
     # A build checking permissions hashes the rules of every entity type, which read the derived
     # fields' definitions - put where the compile puts them before it derives the constants.
-    setup %{call_graph: call_graph, ir_plt: ir_plt, module_info_plt: module_info_plt} do
-      Reflection.list_entities()
-      |> resolve_derived_definitions(ir_plt)
-      |> Map.fetch!(:definitions)
-      |> Derived.put_definitions()
-
-      sync_constants =
-        derive_sync_constants(Reflection.list_pages(), call_graph, module_info_plt, [])
-
-      [sync_constants: sync_constants]
+    setup %{derived_definitions: derived_definitions} do
+      Derived.put_definitions(derived_definitions)
     end
 
     # The client answers {Hologram, :user} from the rows of this type.
