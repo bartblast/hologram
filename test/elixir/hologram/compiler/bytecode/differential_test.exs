@@ -116,7 +116,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       skipped: [
         # every call that doesn't raise reaches erlang:get/1, which the client lacks
         ensure_loaded: 3,
-        # every call that doesn't raise reaches elixir_config:is_bootstrap/0, which the client lacks
+        # every call that doesn't raise reaches elixir_config:is_bootstrap/0, which this test's
+        # runtime doesn't load, since it loads only the module under test
         inspect: 1
       ]
     )
@@ -153,9 +154,9 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     end
   end
 
-  # Generated atoms and binaries rarely concatenate to an existing atom, which safe_concat/1 needs
-  # to return a value. The client's binary_to_existing_atom/2 makes a missing atom instead of
-  # raising, so no part list here makes a new one.
+  # Generated args are never a list of atoms and binaries, so no generated call returns a value.
+  # The client's binary_to_existing_atom/2 makes a missing atom instead of raising, so no part list
+  # here makes a new one.
   defp elixir_aliases_args do
     parts = [[Foo, "Bar"], [nil, Foo], ["Elixir.Foo", :bar], [], [String, "Tokenizer"]]
 
