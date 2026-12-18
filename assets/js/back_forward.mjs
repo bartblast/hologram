@@ -357,6 +357,30 @@ export default class BackForward {
     MountGate.cancel();
     MountGate.require([]);
 
+    // Goes on with the restore after a wait, unless what happened meanwhile is against it.
+    const proceedUnlessRefused = (pageBundleDigests, proceed) => {
+      // A later navigation took over meanwhile, or the page's bundle failed to load, which ended
+      // this navigation already.
+      if (isSuperseded() || ScriptRegistry.hasFailed(pageBundleDigests)) {
+        return;
+      }
+
+      // The server can have stopped serving the tab (see the check before the snapshot was read).
+      if (Hologram.isStopped()) {
+        return Hologram.loadAfresh(navigation, null);
+      }
+
+      // App code can have changed the entry's URL, and a command's reply that was in flight can
+      // have changed the identity.
+      const refusal = $.#refusalOf(pageSnapshot, {
+        isDocumentLoad: false,
+        pageDigest: LiveReload.heldPageDigest(pageModule),
+        url: entryUrl,
+      });
+
+      return refusal === null ? proceed() : giveWay(refusal);
+    };
+
     // Closes the transition. A snapshot is restored only once its chunks and the page's bundle are
     // in, so that one that cannot be restored leaves the tab as it was, and the entry's page is
     // asked for instead. Nothing is waited for between the last check and the mount. The chunks are
@@ -370,50 +394,35 @@ export default class BackForward {
     ) => {
       const loaded = await snapshotChunksLoaded;
 
-      // Without its chunks the snapshot gives way at once, whatever the bundle does.
-      if (loaded) {
+      // Checked before the bundle is waited for too: a bundle that fails ends the navigation, and a
+      // URL changed by then would be left over the page the tab keeps.
+      return proceedUnlessRefused(pageBundleDigests, async () => {
+        // Without its chunks the snapshot gives way at once, whatever the bundle does.
+        if (!loaded) {
+          return giveWay("chunks");
+        }
+
         await $.#waitForScripts(pageBundleDigests);
-      }
 
-      // A later navigation took over meanwhile, or the page's bundle failed to load, which ended
-      // this navigation already.
-      if (isSuperseded() || ScriptRegistry.hasFailed(pageBundleDigests)) {
-        return;
-      }
+        return proceedUnlessRefused(pageBundleDigests, () => {
+          // The history id stays the page being left's until the registry holds the page of the
+          // entry the browser went to, which the restore below puts there in the same frame: a
+          // snapshot saved meanwhile is of the page still on screen, and belongs under that page's
+          // entry.
+          $.historyId = historyEntryId;
+          $.pagePath = window.location.pathname;
+          $.markPageAtLocation();
 
-      // The server can have stopped serving the tab while they loaded (see the check before the
-      // snapshot was read).
-      if (Hologram.isStopped()) {
-        return Hologram.loadAfresh(navigation, null);
-      }
+          // What the document's scripts dispatched before its first mount was for its own page.
+          // Emptied in the shim's array too, which the init may have yet to take over.
+          Hologram.pendingJsInteropActions = [];
+          globalThis.Hologram._pendingJsInteropActions?.splice(0);
 
-      // While the scripts loaded, app code can have changed the entry's URL, and a command's reply
-      // that was in flight can have changed the identity.
-      const refusal = $.#refusalOf(pageSnapshot, {
-        isDocumentLoad: false,
-        pageDigest: LiveReload.heldPageDigest(pageModule),
-        url: entryUrl,
+          $.#restore(pageSnapshot);
+
+          Hologram.mountWhenReady(isPageModuleRegistered);
+        });
       });
-
-      if (refusal !== null || !loaded) {
-        return giveWay(refusal ?? "chunks");
-      }
-
-      // The history id stays the page being left's until the registry holds the page of the entry
-      // the browser went to, which the restore below puts there in the same frame: a snapshot saved
-      // meanwhile is of the page still on screen, and belongs under that page's entry.
-      $.historyId = historyEntryId;
-      $.pagePath = window.location.pathname;
-      $.markPageAtLocation();
-
-      // What the document's scripts dispatched before its first mount was for its own page.
-      // Emptied in the shim's array too, which the init may have yet to take over.
-      Hologram.pendingJsInteropActions = [];
-      globalThis.Hologram._pendingJsInteropActions?.splice(0);
-
-      $.#restore(pageSnapshot);
-
-      Hologram.mountWhenReady(isPageModuleRegistered);
     };
 
     // Whether or not the tab holds the page's code, a live reload of it before the mount reloads

@@ -502,6 +502,29 @@ describe("BackForward", () => {
       });
     });
 
+    for (const [changed, change, assertGivenWay] of [
+      ["identity", changeIdentity, assertEntryPageAskedFor],
+      ["URL", changeUrl, assertEntryReloaded],
+    ]) {
+      // A bundle that fails ends the navigation, so a change not acted on by then never would be.
+      it(`passes over a snapshot before the page's bundle fails when the ${changed} changes while its chunks load, on Back or Forward in a document`, async () => {
+        await goBackTo(snapshot());
+        await waitForEventLoop();
+
+        change();
+        announce("CHECKED-CHUNK");
+        await waitForEventLoop();
+
+        assertGivenWay();
+
+        errorsRaisedLater(() => ScriptRegistry.markFailed("page-1"));
+        await waitForEventLoop();
+
+        sinon.assert.notCalled(restorePageStateStub);
+        assertGivenWay();
+      });
+    }
+
     // Nothing else says the navigation is over: the tab keeps the page being left.
     it("ends the navigation when the page's bundle fails after the chunks are in, on Back or Forward in a document", async () => {
       ScriptRegistry.failureHandler = (digest) =>
