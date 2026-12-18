@@ -8,6 +8,12 @@ defmodule HologramPagesBenchmark.MixProject do
     ]
   end
 
+  # A prod boot fails without the database, which Hologram never creates at boot, so the server
+  # creates it first when it's missing. In dev, run mix holo.db.reset instead, which also seeds it.
+  defp aliases do
+    ["phx.server": ["pages.db.create", "phx.server"]]
+  end
+
   # Hologram by path, like the sync benchmark, so the app builds from the working tree. A run
   # rewrites this line in its copies of the app to point at the exported refs.
   defp deps do
@@ -23,6 +29,7 @@ defmodule HologramPagesBenchmark.MixProject do
 
   def project do
     [
+      aliases: aliases(),
       app: :hologram_pages_benchmark,
       # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
       compilers: Mix.compilers() ++ [:hologram],

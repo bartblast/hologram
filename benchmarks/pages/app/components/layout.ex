@@ -6,7 +6,9 @@ defmodule HologramPagesBenchmark.Components.Layout do
   alias HologramPagesBenchmark.AnimationPage
   alias HologramPagesBenchmark.BigListPage
   alias HologramPagesBenchmark.BigStatePage
+  alias HologramPagesBenchmark.CatalogPage
   alias HologramPagesBenchmark.DeepTreePage
+  alias HologramPagesBenchmark.FeaturedPage
   alias HologramPagesBenchmark.FormPage
   alias HologramPagesBenchmark.HomePage
   alias HologramPagesBenchmark.ManyComponentsPage
@@ -51,6 +53,8 @@ defmodule HologramPagesBenchmark.Components.Layout do
           <Link to={MathPage}>Math</Link>
           <Link to={AnimationPage}>Animation</Link>
           <Link to={FormPage}>Form</Link>
+          <Link to={CatalogPage}>Catalog</Link>
+          <Link to={FeaturedPage}>Featured</Link>
         </nav>
         <main>
           <slot />
