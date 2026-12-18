@@ -48,16 +48,18 @@ function resolveBinding(term, callerModule) {
 
 // Builds the text a JS array becomes as a property key, the way Array.prototype.join(",") does,
 // which goes into nested arrays by plain recursion: null and undefined give no text, and an array
-// already being joined gives none, so a cycle ends.
+// already being joined gives none, so a cycle ends. It reads an array's length once, before its
+// items, as join() does. An array with its own way of becoming text, like an imported one with its
+// own join(), becomes text that way.
 function arrayKeyText(array) {
   const path = new Set([array]);
-  const frames = [{array: array, index: 0}];
+  const frames = [{array: array, index: 0, length: array.length}];
   let text = "";
 
   while (frames.length > 0) {
     const frame = frames.at(-1);
 
-    if (frame.index === frame.array.length) {
+    if (frame.index >= frame.length) {
       path.delete(frame.array);
       frames.pop();
       continue;
@@ -67,10 +69,10 @@ function arrayKeyText(array) {
 
     const item = frame.array[frame.index++];
 
-    if (Array.isArray(item)) {
+    if (isPlainKeyArray(item)) {
       if (!path.has(item)) {
         path.add(item);
-        frames.push({array: item, index: 0});
+        frames.push({array: item, index: 0, length: item.length});
       }
     } else if (item !== null && item !== undefined) {
       // Not String(item), which gives a symbol's description where join() raises
@@ -79,6 +81,17 @@ function arrayKeyText(array) {
   }
 
   return text;
+}
+
+// Whether the value is an array that becomes text through the built-in join(), which
+// arrayKeyText() does in its place.
+function isPlainKeyArray(value) {
+  return (
+    Array.isArray(value) &&
+    value[Symbol.toPrimitive] === undefined &&
+    value.toString === Array.prototype.toString &&
+    value.join === Array.prototype.join
+  );
 }
 
 // The terms unboxStep() goes into from the given term, or null for one it gives back whole or
@@ -193,7 +206,7 @@ function unboxStep(term, depth, results, walk) {
             : unboxStep(key, depth + 1, results, walk);
 
           // Object.defineProperty() would join a nested array by plain recursion
-          if (Array.isArray(jsKey)) {
+          if (isPlainKeyArray(jsKey)) {
             jsKey = arrayKeyText(jsKey);
           }
 

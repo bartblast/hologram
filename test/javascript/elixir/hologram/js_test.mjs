@@ -918,6 +918,56 @@ describe("unbox()", () => {
         assert.equal(expectedKey, ",1,,,a,2,1.5");
         assert.deepStrictEqual(unbox(term, callerModule), {[expectedKey]: 1});
       });
+
+      // join() reads the length once, before the items. Each read past the first item is counted,
+      // so reading on until the item index meets the new length stops with an error.
+      it("with an imported array that an item getter empties", () => {
+        let reads = 0;
+
+        const imported = new Proxy(["x", "y"], {
+          get(target, key, receiver) {
+            if (key === "0") {
+              target.length = 0;
+              return "x";
+            }
+
+            if (typeof key === "string" && /^\d+$/.test(key) && ++reads > 10) {
+              throw new Error("read past the length");
+            }
+
+            return Reflect.get(target, key, receiver);
+          },
+        });
+
+        const nativeValue = Type.nativeValueStruct(
+          "object",
+          ERTS.registerNativeObject(imported),
+        );
+
+        const term = Type.map([[Type.tuple([nativeValue]), Type.integer(1)]]);
+
+        assert.deepStrictEqual(unbox(term, callerModule), {"x,": 1});
+      });
+
+      it("with an imported array that has its own join()", () => {
+        const imported = [7];
+        imported.join = () => "custom";
+
+        const nativeValue = Type.nativeValueStruct(
+          "object",
+          ERTS.registerNativeObject(imported),
+        );
+
+        const term = Type.map([
+          [nativeValue, Type.integer(1)],
+          [Type.tuple([Type.integer(2), nativeValue]), Type.integer(3)],
+        ]);
+
+        assert.deepStrictEqual(unbox(term, callerModule), {
+          custom: 1,
+          "2,custom": 3,
+        });
+      });
     });
 
     it("the same nested term in two places, past the 100th level", () => {
