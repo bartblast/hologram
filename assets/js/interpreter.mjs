@@ -3884,14 +3884,27 @@ export default class Interpreter {
           ? Type.listToArray(term).flatMap((item) => Type.tupleToArray(item))
           : DeepWalk.childrenOf(term);
 
-      // A range shows only these fields, so a field it doesn't show is never inspected
-      case "map":
-        return Type.isRange(term)
-          ? ["first", "last", "step"]
-              .map((name) => Type.atom(name))
-              .filter((key) => Type.mapHas(term, key))
-              .map((key) => Type.mapGet(term, key))
-          : DeepWalk.childrenOf(term);
+      // A range shows only these fields, and its step only when #inspectRange() does, so a field
+      // it doesn't show is never inspected
+      case "map": {
+        if (!Type.isRange(term)) return DeepWalk.childrenOf(term);
+
+        const children = ["first", "last"]
+          .map((name) => Type.atom(name))
+          .filter((key) => Type.mapHas(term, key))
+          .map((key) => Type.mapGet(term, key));
+
+        const stepKey = Type.atom("step");
+
+        if (
+          Type.mapHas(term, stepKey) &&
+          Type.integerToNumber(Type.mapGet(term, stepKey)) > 1
+        ) {
+          children.push(Type.mapGet(term, stepKey));
+        }
+
+        return children;
+      }
 
       default:
         return DeepWalk.childrenOf(term);

@@ -9830,6 +9830,25 @@ describe("Interpreter", () => {
         );
       });
 
+      it("range with a step it doesn't show, beside a deep term", () => {
+        const hidden = deepTermFixture("tuple", {
+          depth: 98,
+          leaf: Type.map([[Type.atom("__struct__"), Type.alias("Range")]]),
+        });
+
+        const range = Type.mapPut(
+          Type.range(1, 5, 1),
+          Type.atom("step"),
+          hidden,
+        );
+        const deep = deepTermFixture("tuple", {depth: 150});
+
+        assert.equal(
+          Interpreter.inspect(Type.tuple([deep, range])),
+          `{${"{".repeat(150)}1${"}".repeat(150)}, 1..5}`,
+        );
+      });
+
       it("the same nested term in several places", () => {
         const {term, expected} = build(mix, 250, Type.integer(5), "5");
 
