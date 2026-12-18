@@ -493,17 +493,12 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert compiled?(info, {:halt, 0})
     end
 
-    test "only the ported functions of :unicode_util are skipped" do
+    test "no function of :unicode_util is skipped" do
       info = info(:unicode_util, @erlang_js_dir)
-      hand_ported = hand_ported_functions(:unicode_util, @erlang_js_dir)
 
-      defined_functions =
-        info.compiled
-        |> Map.keys()
-        |> MapSet.new()
-        |> MapSet.union(info.skipped)
-
-      assert info.skipped == MapSet.intersection(hand_ported, defined_functions)
+      assert info.skipped == MapSet.new()
+      assert compiled?(info, {:cp, 1})
+      assert compiled?(info, {:gc, 1})
       assert compiled?(info, {:gc_h_lv_lvt, 3})
     end
 
