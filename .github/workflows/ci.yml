@@ -54,7 +54,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 45
-    name: Lib Tests on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Lib Tests (partition ${{ matrix.partition }} of ${{ matrix.partitions }}) on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
       # Each supported Elixir version is tested against every Erlang/OTP major it supports
@@ -81,24 +81,46 @@ jobs:
       #   OS-specific (paths, shell), not Elixir- or OTP-version-specific, so Ubuntu carries full
       #   coverage.
       #   TODO: change windows-2022 back to windows-latest when erlef/setup-beam supports win25.
+      #
+      # Only the Windows tier is split across runners, because it is the slower one, and every
+      # job takes a slot of the 40-job limit.
+      #
+      # Every tier must list each partition from 1 to its partitions value: a missing one
+      # silently skips its files.
       matrix:
         include:
           - os: ubuntu-latest
             elixir: "1.19.7"
             otp: "28.5"
             node: "24.13.0"
+            partition: 1
+            partitions: 1
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "28.5"
             node: "24.13.0"
+            partition: 1
+            partitions: 1
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "29.2"
             node: "24.13.0"
+            partition: 1
+            partitions: 1
           - os: windows-2022
             elixir: "1.20.5"
             otp: "29.2"
             node: "24.13.0"
+            partition: 1
+            partitions: 2
+          - os: windows-2022
+            elixir: "1.20.5"
+            otp: "29.2"
+            node: "24.13.0"
+            partition: 2
+            partitions: 2
+    env:
+      MIX_TEST_PARTITION: ${{ matrix.partition }}
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
@@ -175,14 +197,18 @@ jobs:
       # CallGraph.with_shared_graph/2 makes, are freed in the background, and on CI that
       # backlog has passed 700 MB, crashing the VM with literal_alloc at the default cap
       # (issue #2223). Windows has never crashed this way and the flag isn't verified there.
+      # Mix sorts the test files and deals them out in turn across the partitions, selecting
+      # this runner's share with MIX_TEST_PARTITION. With 1 partition it runs every file.
       - name: Run lib Elixir tests
         env:
           ELIXIR_ERL_OPTIONS: ${{ runner.os == 'Linux' && '+MIscs 4096' || '' }}
         timeout-minutes: 30
-        run: mix test --warnings-as-errors --exclude consistency --exclude compile_task --exclude database
+        run: mix test --warnings-as-errors --exclude consistency --exclude compile_task --exclude database --partitions ${{ matrix.partitions }}
 
       # Step: Execute lib JavaScript tests.
+      # They aren't partitioned, so they run once per tier, on its first partition.
       - name: Run lib JavaScript tests
+        if: matrix.partition == 1
         timeout-minutes: 10
         run: mix test.js
 
@@ -214,7 +240,8 @@ jobs:
       # --only compile_task: selecting by tag makes ExUnit load every test file of the suite
       # before it excludes the tests in them.
       #
-      # The tiers must stay in sync with the lib_tests matrix. See the notes on the bounds there.
+      # The tiers, not the partitions, must stay in sync with the lib_tests matrix. See the
+      # notes on the bounds there.
       matrix:
         include:
           - os: ubuntu-latest
