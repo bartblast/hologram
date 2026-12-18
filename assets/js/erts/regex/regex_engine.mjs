@@ -34,7 +34,7 @@ const ENGINE_OPT_ATOMS = new Set([
 
 const NEWLINE_TYPES = new Set(Object.values(NEWLINE_VERBS));
 
-// Subjects below this byte size aren't cached: converting them costs less
+// Binaries below this byte size aren't cached: converting them costs less
 // than the cache lookup and store. Measured in Node 24 and Chrome.
 const CACHED_SUBJECT_MIN_BYTE_SIZE = 64;
 
@@ -43,25 +43,25 @@ const CACHED_SUBJECT_MIN_BYTE_SIZE = 64;
 // engine split. Also bridges boxed Erlang terms to engine inputs: char data
 // conversion and :re compile option parsing.
 export default class RegexEngine {
-  // Converted byte mode texts of binary subjects, by binary. Each mode has
-  // its own map, since the texts of one binary differ between the modes.
-  // Each text lives as long as its binary.
-  static #latin1SubjectTexts = new WeakMap();
+  // Byte mode texts of binaries that aren't ASCII, by binary. An ASCII
+  // binary holds the same text itself. Each text lives as long as its binary.
+  static #latin1Texts = new WeakMap();
 
   // Offset maps of the unicode mode texts of binary subjects, by binary.
   // Each map lives as long as its binary.
   static #subjectOffsetMaps = new WeakMap();
 
-  // Converted unicode mode texts of binary subjects, by binary. Each text
-  // lives as long as its binary.
-  static #utf8SubjectTexts = new WeakMap();
+  // Unicode mode texts of binaries, by binary, null for one that isn't valid
+  // UTF-8. Each is the string its binary holds, kept here so a later run
+  // doesn't check again that it's well formed.
+  static #utf8Texts = new WeakMap();
 
   // Converts char data (a binary or a possibly nested list of code points
   // and binaries, with an improper binary tail allowed) to a JS string,
   // decoding binaries from UTF-8. Returns null on any failure, leaving the
   // raise (with the caller's own identity) to the caller.
   static charDataToText(charData) {
-    if (Type.isBitstring(charData)) return $.#textFromBinaryCharData(charData);
+    if (Type.isBitstring(charData)) return Bitstring.wellFormedText(charData);
     if (Type.isList(charData)) return $.#textFromListCharData(charData);
 
     return null;
@@ -102,34 +102,25 @@ export default class RegexEngine {
     }
   }
 
-  // Compiles a PCRE2 pattern from its bytes: UTF-8 when opts.unicode is set
+  // Compiles a PCRE2 pattern from a binary: UTF-8 when opts.unicode is set
   // and latin-1 otherwise, switching to UTF-8 when the pattern enables UTF
   // mode with a start option verb - unless UTF is disabled, then parsing
   // raises the disabled error at the verb. Error positions are byte offsets.
-  static compileBytes(bytes, opts) {
+  static compileBinary(binary, opts) {
     let effectiveOpts = opts;
-    let source;
+    let source = $.textFromBinary(binary, opts.unicode === true);
 
-    if (opts.unicode === true) {
-      const decoded = $.decodeUtf8(bytes);
-
-      if (decoded.error) return decoded;
-
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      source = decoded.text;
-    } else {
-      source = $.textFromLatin1Bytes(bytes);
-
-      if (opts.never_utf !== true && $.hasUtfStartOption(source)) {
-        const decoded = $.decodeUtf8(bytes);
-
-        if (decoded.error) return decoded;
-
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        source = decoded.text;
-        effectiveOpts = {...opts, unicode: true};
-      }
+    if (
+      opts.unicode !== true &&
+      opts.never_utf !== true &&
+      $.hasUtfStartOption(source)
+    ) {
+      effectiveOpts = {...opts, unicode: true};
+      source = $.textFromBinary(binary, true);
     }
+
+    // Not valid UTF-8, so this returns PCRE2's error and its position
+    if (source === null) return $.decodeUtf8(Bitstring.toBytes(binary));
 
     // In latin-1 source the JS string indices are byte offsets already
     return effectiveOpts.unicode === true
@@ -441,28 +432,16 @@ export default class RegexEngine {
     return offsetMap;
   }
 
-  // Returns the text a binary subject is matched against: decoded from UTF-8
-  // in unicode mode, or null when it isn't valid UTF-8, and one char per
-  // byte otherwise. Converting the same binary again in the same mode
-  // returns the kept text, for binaries of CACHED_SUBJECT_MIN_BYTE_SIZE
-  // bytes and more.
-  static subjectTextFromBinary(binary, unicode) {
-    const bytes = Bitstring.toBytes(binary);
-
-    if (bytes.length < CACHED_SUBJECT_MIN_BYTE_SIZE) {
-      return $.#subjectTextFromBytes(bytes, unicode);
-    }
-
-    const texts = unicode ? $.#utf8SubjectTexts : $.#latin1SubjectTexts;
-    const keptText = texts.get(binary);
-
-    // A text is a string or null, so undefined means none is kept yet
-    if (keptText !== undefined) return keptText;
-
-    const text = $.#subjectTextFromBytes(bytes, unicode);
-    texts.set(binary, text);
-
-    return text;
+  // Returns the text a binary is matched or compiled as: decoded from UTF-8
+  // in unicode mode, or null when it isn't valid UTF-8, and one char per byte
+  // otherwise. The unicode mode text, and the byte mode text of an ASCII
+  // binary, is the one the binary holds, so it's decoded at most once.
+  // Binaries of CACHED_SUBJECT_MIN_BYTE_SIZE bytes and more also keep the
+  // texts that would take another pass over the binary to get again.
+  static textFromBinary(binary, unicode) {
+    return unicode
+      ? $.#utf8TextFromBinary(binary)
+      : $.#latin1TextFromBinary(binary);
   }
 
   // Maps every byte to one JS char, so JS string indices are byte offsets
@@ -541,6 +520,33 @@ export default class RegexEngine {
     return Infinity;
   }
 
+  // One char per byte. An ASCII binary's text is the same in both modes, so
+  // it's the one the binary holds.
+  static #latin1TextFromBinary(binary) {
+    const bytes = Bitstring.toBytes(binary);
+    const heldText = Bitstring.cachedText(binary);
+
+    // Every UTF-16 unit above ASCII takes more than one UTF-8 byte, so equal
+    // lengths mean ASCII
+    if (heldText !== null && heldText.length === bytes.length) return heldText;
+
+    const isCached = bytes.length >= CACHED_SUBJECT_MIN_BYTE_SIZE;
+
+    if (isCached) {
+      const cachedText = $.#latin1Texts.get(binary);
+      if (cachedText !== undefined) return cachedText;
+    }
+
+    if ($.#asciiPrefixLength(bytes) === bytes.length) {
+      return Bitstring.toText(binary);
+    }
+
+    const text = $.textFromLatin1Bytes(bytes);
+    if (isCached) $.#latin1Texts.set(binary, text);
+
+    return text;
+  }
+
   // Returns how many UTF-16 units the global scan advances over the
   // character at the position.
   static #scanAdvance(compiled, subject, position) {
@@ -576,15 +582,6 @@ export default class RegexEngine {
     return compiled.regexpSticky;
   }
 
-  static #subjectTextFromBytes(bytes, unicode) {
-    if (!unicode) return $.textFromLatin1Bytes(bytes);
-
-    const decoded = $.decodeUtf8(bytes);
-
-    // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    return decoded.error ? null : decoded.text;
-  }
-
   // The interpreter's subroutine table, built on first use, as patterns on
   // the native route rarely reach the interpreter.
   static #subroutines(compiled) {
@@ -595,17 +592,6 @@ export default class RegexEngine {
     }
 
     return compiled.subroutines;
-  }
-
-  static #textFromBinaryCharData(binary) {
-    if (!Type.isBinary(binary)) {
-      return null;
-    }
-
-    const decoded = $.decodeUtf8(Bitstring.toBytes(binary));
-
-    // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    return decoded.error ? null : decoded.text;
   }
 
   static #textFromListCharData(list) {
@@ -635,7 +621,7 @@ export default class RegexEngine {
 
           text += String.fromCodePoint(codePoint);
         } else if (Type.isBitstring(item)) {
-          const itemText = $.#textFromBinaryCharData(item);
+          const itemText = Bitstring.wellFormedText(item);
 
           if (itemText === null) {
             return null;
@@ -653,7 +639,7 @@ export default class RegexEngine {
       // An improper list's tail is never a list, so only a binary is allowed there.
       if (!Type.isList(rest)) {
         const tailText = Type.isBitstring(rest)
-          ? $.#textFromBinaryCharData(rest)
+          ? Bitstring.wellFormedText(rest)
           : null;
 
         if (tailText === null) {
@@ -775,6 +761,23 @@ export default class RegexEngine {
     // Unreachable as long as the native decoder rejects only what this scan
     // rejects
     throw new Error("UTF-8 bytes rejected by the native decoder are valid");
+  }
+
+  // Decoded from UTF-8, or null when the binary isn't valid UTF-8.
+  static #utf8TextFromBinary(binary) {
+    if (Bitstring.toBytes(binary).length < CACHED_SUBJECT_MIN_BYTE_SIZE) {
+      return Bitstring.wellFormedText(binary);
+    }
+
+    const cachedText = $.#utf8Texts.get(binary);
+
+    // A text is a string or null, so undefined means none is cached yet
+    if (cachedText !== undefined) return cachedText;
+
+    const text = Bitstring.wellFormedText(binary);
+    $.#utf8Texts.set(binary, text);
+
+    return text;
   }
 }
 

@@ -34,9 +34,11 @@ const Erlang_Erl_Stdlib_Errors = {
     }
 
     const texts = {
+      bad_binary_list: "not a flat list of binaries",
       bad_binary_pattern: "not a valid pattern",
       bad_char_data: "not valid character data (an iodata term)",
       bad_encoding: "not a valid encoding",
+      bad_endianness: "must be 'big' or 'little'",
       bad_iterator: "not a valid iterator",
       bad_options: "invalid options",
       bad_replacement: "not a valid replacement",
@@ -68,15 +70,14 @@ const Erlang_Erl_Stdlib_Errors = {
   // atom from the frame's error_info map (:none when absent) - only the
   // replace/4 clause consults it. The matches clauses delegate to the match
   // clauses, like OTP's do. Clauses for functions with no client port
-  // (bin_to_list, decode_hex, decode_unsigned, encode_hex, encode_unsigned,
-  // join, list_to_bin, longest_common_prefix, longest_common_suffix,
-  // referenced_byte_size, unhex) are omitted, and so is the part/3 clause -
-  // like any unknown function, they fall through to the function clause
-  // error, which on the server only unknown functions reach. The part/2
-  // clause inlines the part/3 diagnosis OTP's delegates to.
+  // (bin_to_list, decode_hex, encode_hex, join, unhex) are omitted - like any
+  // unknown function, they fall through to the function clause error, which on
+  // the server only unknown functions reach.
   // Start _format_binary_error/3
   "_format_binary_error/3": (fun, argsOrArity, cause) => {
     const mustBeBinary = Erlang_Erl_Stdlib_Errors["_must_be_binary/1"];
+    const mustBeEndianness = Erlang_Erl_Stdlib_Errors["_must_be_endianness/1"];
+    const mustBeInteger = Erlang_Erl_Stdlib_Errors["_must_be_integer/1"];
     const mustBePattern = Erlang_Erl_Stdlib_Errors["_must_be_pattern/1"];
     const mustBePosition = Erlang_Erl_Stdlib_Errors["_must_be_position/1"];
 
@@ -159,12 +160,45 @@ const Erlang_Erl_Stdlib_Errors = {
         }
         break;
 
+      case "decode_unsigned":
+        if (args?.length === 1) {
+          return [mustBeBinary(args[0])];
+        }
+
+        if (args?.length === 2) {
+          return [mustBeBinary(args[0]), mustBeEndianness(args[1])];
+        }
+        break;
+
+      case "encode_unsigned":
+        if (args?.length === 1) {
+          return [mustBeNonNegInteger(args[0])];
+        }
+
+        if (args?.length === 2) {
+          return [mustBeNonNegInteger(args[0]), mustBeEndianness(args[1])];
+        }
+        break;
+
       case "first":
       case "last":
         if (args?.length === 1) {
           return [
             isEmptyBinary(args[0]) ? "empty_binary" : mustBeBinary(args[0]),
           ];
+        }
+        break;
+
+      case "list_to_bin":
+        if (args?.length === 1) {
+          return ["not_iodata"];
+        }
+        break;
+
+      case "longest_common_prefix":
+      case "longest_common_suffix":
+        if (args?.length === 1) {
+          return ["bad_binary_list"];
         }
         break;
 
@@ -203,24 +237,48 @@ const Erlang_Erl_Stdlib_Errors = {
             return [mustBeBinary(subject), "not a valid {Pos,Length} tuple"];
           }
 
-          const pos = Type.tupleGet(posLen, 0);
-          const errors = [mustBeBinary(subject), mustBePosition(pos)];
+          const errors = Erlang_Erl_Stdlib_Errors["_format_binary_error/3"](
+            fun,
+            Type.list([subject, ...Type.tupleToArray(posLen)]),
+            cause,
+          );
 
-          if (errors[0] === "" && errors[1] === "") {
-            // A position past the end makes OTP's part/3 clause return two
-            // fragments, which its part/2 clause doesn't match, so OTP's
-            // formatter crashes with a case clause error. Elixir rescues
-            // that into the bare "argument error", which no fragments give.
-            if (
-              Type.integerToBigInt(pos) > BigInt(Bitstring.byteCount(subject))
-            ) {
-              return [];
-            }
-
-            return ["", "range"];
+          // A position past the end makes OTP's part/3 clause return two
+          // fragments, which its part/2 clause doesn't match, so OTP's
+          // formatter crashes with a case clause error. Elixir rescues
+          // that into the bare "argument error", which no fragments give.
+          if (errors.length === 2) {
+            return [];
           }
 
-          return errors[1] === "" ? [errors[0]] : [errors[0], "range"];
+          return errors[1] === "" && errors[2] === ""
+            ? [errors[0]]
+            : [errors[0], "range"];
+        }
+
+        if (args?.length === 3) {
+          const [subject, pos, len] = args;
+
+          const errors = [
+            mustBeBinary(subject),
+            mustBePosition(pos),
+            mustBeInteger(len),
+          ];
+
+          if (errors.some((error) => error !== "")) {
+            return errors;
+          }
+
+          return Type.integerToBigInt(pos) >
+            BigInt(Bitstring.byteCount(subject))
+            ? ["", "range"]
+            : ["", "", "range"];
+        }
+        break;
+
+      case "referenced_byte_size":
+        if (args?.length === 1) {
+          return [mustBeBinary(args[0])];
         }
         break;
 
@@ -279,7 +337,7 @@ const Erlang_Erl_Stdlib_Errors = {
     );
   },
   // End _format_binary_error/3
-  // Deps: [:erl_stdlib_errors._must_be_binary/1, :erl_stdlib_errors._must_be_binary_replacement/1, :erl_stdlib_errors._must_be_non_neg_integer/1, :erl_stdlib_errors._must_be_pattern/1, :erl_stdlib_errors._must_be_position/1]
+  // Deps: [:erl_stdlib_errors._must_be_binary/1, :erl_stdlib_errors._must_be_binary_replacement/1, :erl_stdlib_errors._must_be_endianness/1, :erl_stdlib_errors._must_be_integer/1, :erl_stdlib_errors._must_be_non_neg_integer/1, :erl_stdlib_errors._must_be_pattern/1, :erl_stdlib_errors._must_be_position/1]
 
   // Mirrors OTP's private format_error_map/3, which the three OTP error
   // modules define identically - the client keeps the one implementation in
@@ -791,6 +849,15 @@ const Erlang_Erl_Stdlib_Errors = {
   // End _must_be_binary_replacement/1
   // Deps: []
 
+  // Mirrors OTP's private must_be_endianness/1.
+  // Start _must_be_endianness/1
+  "_must_be_endianness/1": (term) =>
+    Type.isAtom(term) && ["big", "little"].includes(Type.atomToString(term))
+      ? ""
+      : "bad_endianness",
+  // End _must_be_endianness/1
+  // Deps: []
+
   // Mirrors OTP's private must_be_fun/2.
   // Start _must_be_fun/2
   "_must_be_fun/2": (term, arity) =>
@@ -798,6 +865,12 @@ const Erlang_Erl_Stdlib_Errors = {
       ? ""
       : `not_fun_${arity}`,
   // End _must_be_fun/2
+  // Deps: []
+
+  // Mirrors OTP's private must_be_integer/1.
+  // Start _must_be_integer/1
+  "_must_be_integer/1": (term) => (Type.isInteger(term) ? "" : "not_integer"),
+  // End _must_be_integer/1
   // Deps: []
 
   // Mirrors OTP's private must_be_iodata/1.
@@ -909,7 +982,7 @@ const Erlang_Erl_Stdlib_Errors = {
 
     const binary = Erlang["iolist_to_binary/1"](pattern);
 
-    const result = ERTS.regex.compileBytes(Bitstring.toBytes(binary), {});
+    const result = ERTS.regex.compileBinary(binary, {});
 
     return result.error ? {badRegexp: result.error} : "";
   },

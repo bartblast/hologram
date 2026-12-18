@@ -138,6 +138,31 @@ function wrapPort(functionName, arity) {
   );
 }
 
+// A compiled fun of arity 1 restored before its code was there.
+function pendingFunFixture(module) {
+  return Type.compiledFunction(
+    Type.atom(module),
+    "-my_fun/0-fun-0-",
+    1,
+    0,
+    12345,
+    [Type.atom("a")],
+    Interpreter.PENDING_LAMBDA,
+  );
+}
+
+// Registers a lambda that returns its arg and env value in a tuple.
+function defineLambdaFixture(module, oldUniq) {
+  Interpreter.defineCompiledLambda(
+    module,
+    "-my_fun/0-fun-0-",
+    2,
+    0,
+    oldUniq,
+    (...args) => Type.tuple(args),
+  );
+}
+
 // Runs the function from an empty call stack with frame tracking on, and
 // returns what it raised.
 function raiseWithFrames(fun) {
@@ -3241,6 +3266,74 @@ describe("Erlang", () => {
           );
         }
       });
+
+      it("keeps the caller a tail call hid when only another version of the fun's module is there", () => {
+        const fun = pendingFunFixture("apply_test_other_version");
+        defineLambdaFixture("apply_test_other_version", 54321);
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(buildFrame("my_module", "my_outer_fun"));
+          CallStack.push(buildFrame("my_module", "my_fun", true));
+          wrapPort("apply", 2)(fun, Type.list([Type.integer(1)]));
+        });
+
+        assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          error.value,
+          Type.tuple([Type.atom("badfun"), fun]),
+        );
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["my_fun", "my_outer_fun"],
+        );
+      });
+
+      it("shows the fun in place of the caller a tail call hid when the fun's code isn't there", () => {
+        const fun = pendingFunFixture("apply_test_no_module");
+        const args = Type.list([Type.integer(1)]);
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(buildFrame("my_module", "my_outer_fun"));
+          CallStack.push(buildFrame("my_module", "my_fun", true));
+          wrapPort("apply", 2)(fun, args);
+        });
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.deepStrictEqual(error.value, Type.atom("undef"));
+
+        assert.deepStrictEqual(
+          Type.listHead(Interpreter.boxStacktrace(error)),
+          Type.tuple([fun, args, Type.list()]),
+        );
+
+        assert.deepStrictEqual(
+          error.stacktrace.slice(1).map((frame) => frame.function),
+          ["my_outer_fun"],
+        );
+      });
+    });
+
+    // Client-only, with no Elixir consistency twin - on the server a fun has no pending code.
+    it("calls a compiled fun whose code is registered after it was restored", () => {
+      const fun = pendingFunFixture("apply_test_registered");
+      defineLambdaFixture("apply_test_registered", 12345);
+
+      assert.deepStrictEqual(
+        apply(fun, Type.list([Type.integer(1)])),
+        Type.tuple([Type.integer(1), Type.atom("a")]),
+      );
+    });
+
+    // Client-only, like the test above.
+    it("raises BadArityError when a compiled fun without code gets the wrong number of args", () => {
+      const fun = pendingFunFixture("apply_test_no_module");
+
+      assertBoxedError(
+        () => apply(fun, Type.list()),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, []),
+      );
     });
   });
 
@@ -3291,6 +3384,55 @@ describe("Erlang", () => {
         "BadArityError",
         buildBadArityErrorMsg(fun, Type.listToArray(oneArg)),
       );
+    });
+
+    it("calls a compiled fun whose code is registered after it was restored", async () => {
+      const fun = pendingFunFixture("apply_async_test_registered");
+      defineLambdaFixture("apply_async_test_registered", 12345);
+
+      assert.deepStrictEqual(
+        await apply(fun, Type.list([Type.integer(1)])),
+        Type.tuple([Type.integer(1), Type.atom("a")]),
+      );
+    });
+
+    it("raises BadFunctionError when only another version of the fun's module is there", async () => {
+      const fun = pendingFunFixture("apply_async_test_other_version");
+      defineLambdaFixture("apply_async_test_other_version", 54321);
+
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+      CallStack.push(callerFrame);
+
+      try {
+        await assertBoxedErrorAsync(
+          () => apply(fun, Type.list([Type.integer(1)])),
+          "BadFunctionError",
+          buildBadFunctionErrorMsg(fun),
+        );
+      } finally {
+        CallStack.reset();
+      }
+
+      assert.isFalse(callerFrame.hidden);
+    });
+
+    it("raises UndefinedFunctionError when the fun's code isn't there", async () => {
+      const fun = pendingFunFixture("apply_async_test_no_module");
+
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+      CallStack.push(callerFrame);
+
+      try {
+        await assertBoxedErrorAsync(
+          () => apply(fun, Type.list([Type.integer(1)])),
+          "UndefinedFunctionError",
+          "undefined function",
+        );
+      } finally {
+        CallStack.reset();
+      }
+
+      assert.isTrue(callerFrame.hidden);
     });
 
     it("shows no frame of its own while the fun runs", async () => {
@@ -4143,6 +4285,19 @@ describe("Erlang", () => {
         ),
       ]);
     });
+
+    describe("client-only behaviour", () => {
+      it("replaces a lone surrogate in the subject's text with U+FFFD for the whole range", () => {
+        // The lone surrogate takes 3 bytes.
+        const result = binary_part(
+          Bitstring.fromText("a\ud800"),
+          Type.integer(0),
+          Type.integer(4),
+        );
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+    });
   });
 
   describe("binary_to_atom/1", () => {
@@ -4179,6 +4334,13 @@ describe("Erlang", () => {
       const result = binary_to_atom(binary, encoding);
 
       assert.deepStrictEqual(result, Type.atom("\uFEFFa"));
+    });
+
+    // Client-only, Elixir can't build a string holding a lone surrogate
+    it("takes a lone surrogate as U+FFFD", () => {
+      const result = binary_to_atom(Type.bitstring("a\uD83D"), encoding);
+
+      assert.deepStrictEqual(result, Type.atom("a\uFFFD"));
     });
 
     it("raises ArgumentError if the first argument is a non-binary bitstring", () => {
@@ -8821,6 +8983,61 @@ describe("Erlang", () => {
     });
   });
 
+  describe("float_to_binary/1", () => {
+    const float_to_binary = Erlang["float_to_binary/1"];
+
+    it("formats a float with 20 decimal digits in scientific notation", () => {
+      const result = float_to_binary(Type.float(0.1));
+      const expected = Type.bitstring("1.00000000000000005551e-01");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("negative zero", () => {
+      const result = float_to_binary(Type.float(-0.0));
+      const expected = Type.bitstring("-0.00000000000000000000e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("rounds a tie down to an even digit", () => {
+      const result = float_to_binary(Type.float(30362806462743.55));
+      const expected = Type.bitstring("3.03628064627435507812e+13");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("raises ArgumentError if the argument is not a float", () => {
+      assertBoxedError(
+        () => float_to_binary(atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a float"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is an integer", () => {
+      assertBoxedError(
+        () => float_to_binary(integer1),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a float"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        float_to_binary(integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("float_to_binary", Type.list([integer1])),
+      ]);
+    });
+  });
+
   describe("float_to_binary/2", () => {
     const float_to_binary = Erlang["float_to_binary/2"];
 
@@ -8908,6 +9125,30 @@ describe("Erlang", () => {
         const input = Type.float(-Type.floatToNumber(inputBetween1And10));
         const result = float_to_binary(input, opts);
         const expected = Type.bitstring("-3.33333333333333348136e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("tie rounds down to an even digit", () => {
+        const result = float_to_binary(Type.float(30362806462743.55), opts);
+        const expected = Type.bitstring("3.03628064627435507812e+13");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("smallest subnormal", () => {
+        const result = float_to_binary(Type.float(Number.MIN_VALUE), opts);
+        const expected = Type.bitstring("4.94065645841246544177e-324");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("largest float", () => {
+        const result = float_to_binary(
+          Type.float(1.7976931348623157e308),
+          opts,
+        );
+        const expected = Type.bitstring("1.79769313486231570815e+308");
 
         assert.deepStrictEqual(result, expected);
       });
@@ -9011,6 +9252,118 @@ describe("Erlang", () => {
           "0.033333333333333332870740406406184774823486804962158203125" +
             "0".repeat(196),
         );
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("rounds a tie in the scaled fraction away from zero", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(4)]),
+        ]);
+
+        const result = float_to_binary(Type.float(4.94475), opts);
+        const expected = Type.bitstring("4.9448");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("rounds a tie in the scaled fraction away from zero, negative input", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(4)]),
+        ]);
+
+        const result = float_to_binary(Type.float(-4.94475), opts);
+        const expected = Type.bitstring("-4.9448");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("carries the rounded fraction into the whole part", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(2)]),
+        ]);
+
+        const result = float_to_binary(Type.float(0.995), opts);
+        const expected = Type.bitstring("1.00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("keeps all digits of a fraction above 2^53", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(17)]),
+        ]);
+
+        const result = float_to_binary(Type.float(1.981414794921875), opts);
+        const expected = Type.bitstring("1.98141479492187504");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("18 decimals (the last option value with the fraction scaled as a float)", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(18)]),
+        ]);
+
+        const result = float_to_binary(Type.float(1.1), opts);
+        const expected = Type.bitstring("1.100000000000000096");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("19 decimals (the first option value with exact digits), tie rounds to even", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(19)]),
+        ]);
+
+        const result = float_to_binary(Type.float(9.5367431640625e-7), opts);
+        const expected = Type.bitstring("0.0000009536743164062");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("keeps exact digits past 100 decimals", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(130)]),
+        ]);
+
+        const result = float_to_binary(Type.float(1.0e-30), opts);
+        const expected = Type.bitstring(
+          "0.0000000000000000000000000000010000000000000000833364206075859853509313360268686545023645097835488625154102063086192231367022031918",
+        );
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("input > 2^53, zero option value", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(0)]),
+        ]);
+
+        const result = float_to_binary(Type.float(1.0e22), opts);
+        const expected = Type.bitstring("10000000000000000000000");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("input > 2^53, positive option value", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(2)]),
+        ]);
+
+        const result = float_to_binary(Type.float(1.0e22), opts);
+        const expected = Type.bitstring("10000000000000000000000.00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("input < -2^53", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("decimals"), Type.integer(2)]),
+        ]);
+
+        const result = float_to_binary(Type.float(-1.0e22), opts);
+        const expected = Type.bitstring("-10000000000000000000000.00");
 
         assert.deepStrictEqual(result, expected);
       });
@@ -9157,6 +9510,44 @@ describe("Erlang", () => {
         assert.deepStrictEqual(result, expected);
       });
 
+      it("zero option value, tie rounds down to an even digit", () => {
+        const result = float_to_binary(Type.float(2.5), optsZero);
+        const expected = Type.bitstring("2e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("zero option value, tie rounds up to an even digit", () => {
+        const result = float_to_binary(Type.float(3.5), optsZero);
+        const expected = Type.bitstring("4e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("zero option value, negative tie rounds to an even digit", () => {
+        const result = float_to_binary(Type.float(-2.5), optsZero);
+        const expected = Type.bitstring("-2e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("zero option value, just past a tie rounds up", () => {
+        const result = float_to_binary(
+          Type.float(2.5000000000000004),
+          optsZero,
+        );
+        const expected = Type.bitstring("3e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("zero option value, rounding carries into the exponent", () => {
+        const result = float_to_binary(Type.float(9.5), optsZero);
+        const expected = Type.bitstring("1e+01");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
       it("negative option value, input > 10, padding not needed", () => {
         const result = float_to_binary(inputAbove10, optsNegative);
         const expected = Type.bitstring("3.333333e+02");
@@ -9224,6 +9615,23 @@ describe("Erlang", () => {
         const input = Type.float(-Type.floatToNumber(inputBetween1And10));
         const result = float_to_binary(input, optsNegative);
         const expected = Type.bitstring("-3.333333e+00");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("more than 100 significant digits", () => {
+        const opts = Type.list([
+          Type.tuple([Type.atom("scientific"), Type.integer(150)]),
+        ]);
+
+        const result = float_to_binary(
+          Type.float(2.4283683267886632e-83),
+          opts,
+        );
+
+        const expected = Type.bitstring(
+          "2.428368326788663229335374289454063761414819802032413975683925332683929903795137260396954392157193413614040424618835156753033609696922883435212273613175e-83",
+        );
 
         assert.deepStrictEqual(result, expected);
       });
@@ -9565,6 +9973,42 @@ describe("Erlang", () => {
 
         assert.deepStrictEqual(result, expected);
       });
+
+      it("input > 2^53", () => {
+        const opts = Type.list([
+          Type.atom("compact"),
+          Type.tuple([Type.atom("decimals"), Type.integer(4)]),
+        ]);
+
+        const result = float_to_binary(Type.float(1.0e22), opts);
+        const expected = Type.bitstring("10000000000000000000000.0");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("input > 2^53, decimals 0 strips the zeros of the whole part", () => {
+        const opts = Type.list([
+          Type.atom("compact"),
+          Type.tuple([Type.atom("decimals"), Type.integer(0)]),
+        ]);
+
+        const result = float_to_binary(Type.float(1.0e22), opts);
+        const expected = Type.bitstring("1");
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("input <= 2^53, decimals 0 keeps the zeros of the whole part", () => {
+        const opts = Type.list([
+          Type.atom("compact"),
+          Type.tuple([Type.atom("decimals"), Type.integer(0)]),
+        ]);
+
+        const result = float_to_binary(Type.float(100.0), opts);
+        const expected = Type.bitstring("100");
+
+        assert.deepStrictEqual(result, expected);
+      });
     });
 
     it(":compact option is ignored when used with :scientific option", () => {
@@ -9743,11 +10187,63 @@ describe("Erlang", () => {
       assert.strictEqual(Bitstring.toText(result), "1." + "0".repeat(253));
     });
 
+    it("allows result with exactly 255 bytes, input > 2^53", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("decimals"), Type.integer(231)]),
+      ]);
+
+      const result = float_to_binary(Type.float(1.0e22), opts);
+
+      assert.strictEqual(Bitstring.toText(result).length, 255);
+
+      assert.strictEqual(
+        Bitstring.toText(result),
+        "10000000000000000000000." + "0".repeat(231),
+      );
+    });
+
     it("raises ArgumentError if result exceeds 255-byte buffer limit", () => {
       // Native Erlang enforces a 256-byte buffer limit (result must be < 256) but reports it as
       // "2nd argument: invalid option in list" rather than a clearer error message
       // Test boundary: 10.0 with decimals=253 → "10." + 253 zeros = 256 chars (not allowed)
       const opts = Type.list([
+        Type.tuple([Type.atom("decimals"), Type.integer(253)]),
+      ]);
+
+      assertBoxedError(
+        () => float_to_binary(Type.float(10.0), opts),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError if result exceeds 255-byte buffer limit, input > 2^53", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("decimals"), Type.integer(232)]),
+      ]);
+
+      assertBoxedError(
+        () => float_to_binary(Type.float(1.0e22), opts),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError if result exceeds 255-byte buffer limit, max float", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("decimals"), Type.integer(2)]),
+      ]);
+
+      assertBoxedError(
+        () => float_to_binary(Type.float(1.7976931348623157e308), opts),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError if result exceeds 255-byte buffer limit before it's compacted", () => {
+      const opts = Type.list([
+        Type.atom("compact"),
         Type.tuple([Type.atom("decimals"), Type.integer(253)]),
       ]);
 
@@ -9816,6 +10312,96 @@ describe("Erlang", () => {
           "float_to_binary",
           Type.list([Type.float(1.0), Type.list([Type.atom("bad")])]),
         ),
+      ]);
+    });
+  });
+
+  describe("float_to_list/1", () => {
+    const float_to_list = Erlang["float_to_list/1"];
+
+    it("number with a short decimal representation", () => {
+      const result = float_to_list(Type.float(1.5));
+      const expected = Type.charlist("1.50000000000000000000e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("number without an exact binary representation", () => {
+      const result = float_to_list(Type.float(0.1));
+      const expected = Type.charlist("1.00000000000000005551e-01");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("number above 1 without an exact binary representation", () => {
+      const result = float_to_list(Type.float(3.14));
+      const expected = Type.charlist("3.14000000000000012434e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("large number", () => {
+      const result = float_to_list(Type.float(1.0e22));
+      const expected = Type.charlist("1.00000000000000000000e+22");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("zero", () => {
+      const result = float_to_list(Type.float(0.0));
+      const expected = Type.charlist("0.00000000000000000000e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("negative zero", () => {
+      const result = float_to_list(Type.float(-0.0));
+      const expected = Type.charlist("-0.00000000000000000000e+00");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("negative number", () => {
+      const result = float_to_list(Type.float(-123.456));
+      const expected = Type.charlist("-1.23456000000000003070e+02");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("rounds a tie down to an even digit", () => {
+      const result = float_to_list(Type.float(30362806462743.55));
+      const expected = Type.charlist("3.03628064627435507812e+13");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("raises ArgumentError if the argument is not a float", () => {
+      assertBoxedError(
+        () => float_to_list(atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a float"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is an integer", () => {
+      assertBoxedError(
+        () => float_to_list(integer1),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a float"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        float_to_list(integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("float_to_list", Type.list([integer1])),
       ]);
     });
   });
@@ -11335,6 +11921,16 @@ describe("Erlang", () => {
         ertsErrorFrame("iolist_to_binary", Type.list([Type.atom("abc")])),
       ]);
     });
+
+    describe("client-only behaviour", () => {
+      it("replaces a lone surrogate with U+FFFD in the text of a list's only binary", () => {
+        const result = iolist_to_binary(
+          Type.list([Bitstring.fromText("a\ud800")]),
+        );
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+    });
   });
 
   describe("is_atom/1", () => {
@@ -11434,8 +12030,69 @@ describe("Erlang", () => {
       assertBoxedFalse(is_function(term, Type.integer(4)));
     });
 
+    it("returns false for an integer arity above 255", () => {
+      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+
+      assertBoxedFalse(is_function(term, Type.integer(300)));
+    });
+
     it("non-function", () => {
-      assertBoxedFalse(is_function(Type.atom("abc")));
+      assertBoxedFalse(is_function(Type.atom("abc"), Type.integer(3)));
+    });
+
+    it("raises ArgumentError when the arity is an atom", () => {
+      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+
+      assertBoxedError(
+        () => is_function(term, Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when the arity is a float equal to the function's arity", () => {
+      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+
+      assertBoxedError(
+        () => is_function(term, Type.float(3.0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when the arity is negative", () => {
+      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+
+      assertBoxedError(
+        () => is_function(term, Type.integer(-1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError for a bad arity when the first argument is not a function", () => {
+      assertBoxedError(
+        () => is_function(Type.atom("abc"), Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        is_function(Type.atom("abc"), Type.atom("a"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "is_function",
+          Type.list([Type.atom("abc"), Type.atom("a")]),
+        ),
+      ]);
     });
   });
 
@@ -12237,6 +12894,27 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("list_to_binary", Type.list([Type.atom("abc")])),
       ]);
+    });
+
+    describe("client-only behaviour", () => {
+      it("replaces a lone surrogate with U+FFFD in the text of a list's only binary", () => {
+        const result = list_to_binary(
+          Type.list([Bitstring.fromText("a\ud800")]),
+        );
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+
+      it("replaces a lone surrogate with U+FFFD in the text of a nested list's only binary", () => {
+        const result = list_to_binary(
+          Type.list([
+            Type.list(),
+            Type.list([Type.list([Bitstring.fromText("a\ud800")])]),
+          ]),
+        );
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
     });
   });
 
@@ -14891,6 +15569,490 @@ describe("Erlang", () => {
     });
   });
 
+  describe("md5/1", () => {
+    const md5 = Erlang["md5/1"];
+
+    it("hashes the RFC 1321 test vectors", () => {
+      const vectors = [
+        ["", "d41d8cd98f00b204e9800998ecf8427e"],
+        ["a", "0cc175b9c0f1b6a831c399e269772661"],
+        ["abc", "900150983cd24fb0d6963f7d28e17f72"],
+        ["message digest", "f96b697d7cb7938d525a2f31aaf161d0"],
+        ["abcdefghijklmnopqrstuvwxyz", "c3fcd3d76192e4007dfb496cca67e13b"],
+        [
+          "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+          "d174ab98d277d9f5a5611c2c9f419d9f",
+        ],
+        [
+          "12345678901234567890123456789012345678901234567890123456789012345678901234567890",
+          "57edf4a22be3c955ac49da2e2107b67a",
+        ],
+      ];
+
+      for (const [data, digest] of vectors) {
+        assertBoxedStrictEqual(
+          md5(Type.bitstring(data)),
+          Bitstring.fromHex(digest),
+        );
+      }
+    });
+
+    it("hashes data with a length around the padding and block edges", () => {
+      const digests = [
+        [55, "ef1772b6dff9a122358552954ad0df65"],
+        [56, "3b0c8ac703f828b04c6c197006d17218"],
+        [57, "652b906d60af96844ebd21b674f35e93"],
+        [63, "b06521f39153d618550606be297466d5"],
+        [64, "014842d480b571495a4a0363793f7367"],
+        [65, "c743a45e0d2e6a95cb859adae0248435"],
+        [119, "8a7bd0732ed6a28ce75f6dabc90e1613"],
+        [120, "5f61c0ccad4cac44c75ff505e1f1e537"],
+        [128, "e510683b3f5ffe4093d021808bc6ff70"],
+      ];
+
+      for (const [length, digest] of digests) {
+        assertBoxedStrictEqual(
+          md5(Type.bitstring("a".repeat(length))),
+          Bitstring.fromHex(digest),
+        );
+      }
+    });
+
+    it("hashes bytes that are not valid UTF-8", () => {
+      assertBoxedStrictEqual(
+        md5(Bitstring.fromBytes([255, 0, 128, 254])),
+        Bitstring.fromHex("9fbe01ce18f44006eab926b7c4cda950"),
+      );
+    });
+
+    it("hashes an iolist like the binary it makes", () => {
+      const iolist = Type.improperList([
+        Type.bitstring("he"),
+        Type.list([Type.integer(108), Type.list([Type.bitstring("lo")])]),
+        Type.integer(32),
+        Type.bitstring("world"),
+      ]);
+
+      assertBoxedStrictEqual(
+        md5(iolist),
+        Bitstring.fromHex("5eb63bbbe01eeed093cb22bb8f5acdc3"),
+      );
+    });
+
+    it("hashes a binary that starts inside a byte of a bigger bitstring", () => {
+      // "hello world" between two 4-bit integers
+      const bitstring = Bitstring.fromHex("568656c6c6f20776f726c645");
+      const data = Bitstring.takeChunk(bitstring, 4, 88);
+
+      assertBoxedStrictEqual(
+        md5(data),
+        Bitstring.fromHex("5eb63bbbe01eeed093cb22bb8f5acdc3"),
+      );
+    });
+
+    it("hashes a large binary", () => {
+      const bytes = Uint8Array.from({length: 100_000}, (_byte, i) => i % 251);
+
+      assertBoxedStrictEqual(
+        md5(Bitstring.fromBytes(bytes)),
+        Bitstring.fromHex("28cb595c158e9b74e34ae9e8da710fff"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is an atom", () => {
+      assertBoxedError(
+        () => md5(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is a bitstring that is not a binary", () => {
+      assertBoxedError(
+        () => md5(Type.bitstring([1, 0, 1])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError if the list has a byte out of range", () => {
+      assertBoxedError(
+        () => md5(Type.list([Type.integer(256)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError if the improper tail of the list is an integer", () => {
+      const iolist = Type.improperList([Type.bitstring("a"), Type.integer(1)]);
+
+      assertBoxedError(
+        () => md5(iolist),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        md5(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("md5", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("md5_final/1", () => {
+    const md5_final = Erlang["md5_final/1"];
+    const md5_init = Erlang["md5_init/0"];
+    const md5_update = Erlang["md5_update/2"];
+
+    it("gives the digest of empty data for a fresh context", () => {
+      assertBoxedStrictEqual(
+        md5_final(md5_init()),
+        Bitstring.fromHex("d41d8cd98f00b204e9800998ecf8427e"),
+      );
+    });
+
+    it("gives the same digest when called twice", () => {
+      const context = md5_update(md5_init(), Type.bitstring("abc"));
+      const digest = Bitstring.fromHex("900150983cd24fb0d6963f7d28e17f72");
+
+      assertBoxedStrictEqual(md5_final(context), digest);
+      assertBoxedStrictEqual(md5_final(context), digest);
+    });
+
+    it("leaves the context usable for another update", () => {
+      const context = md5_update(md5_init(), Type.bitstring("hello "));
+      md5_final(context);
+
+      assertBoxedStrictEqual(
+        md5_final(md5_update(context, Type.bitstring("world"))),
+        Bitstring.fromHex("5eb63bbbe01eeed093cb22bb8f5acdc3"),
+      );
+    });
+
+    it("finishes a context with a full buffer", () => {
+      const context = md5_update(
+        md5_update(md5_init(), Type.bitstring("a".repeat(60))),
+        Type.bitstring("bbbb"),
+      );
+
+      assertBoxedStrictEqual(
+        md5_final(context),
+        Bitstring.fromHex("be178d750c9dc9ab2b8b304a41ce263e"),
+      );
+    });
+
+    it("wraps the byte count at 2^64", () => {
+      // 2^64 - 64 hashed bytes and 64 pending ones
+      const context = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "c0ffffffffffffff" +
+          "4000000000000000" +
+          "61".repeat(64),
+      );
+
+      assertBoxedStrictEqual(
+        md5_final(context),
+        Bitstring.fromHex("9c06142d8ff072ddb52ff1e2e4029467"),
+      );
+    });
+
+    // JS only: no MD5 function makes such a context, and the BEAM reads out of bounds on it.
+    it("raises ArgumentError if the pending byte count is above 64", () => {
+      const context = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "0000000000000000" +
+          "4100000000000000" +
+          "00".repeat(64),
+      );
+
+      assertBoxedError(
+        () => md5_final(context),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the context is not a binary", () => {
+      assertBoxedError(
+        () => md5_final(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the context has a wrong size", () => {
+      assertBoxedError(
+        () => md5_final(Type.bitstring("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid MD5 context"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        md5_final(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("md5_final", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("md5_init/0", () => {
+    it("returns the initial context", () => {
+      const expected = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" + "00".repeat(80),
+      );
+
+      assert.deepStrictEqual(Erlang["md5_init/0"](), expected);
+    });
+  });
+
+  describe("md5_update/2", () => {
+    const md5_final = Erlang["md5_final/1"];
+    const md5_init = Erlang["md5_init/0"];
+    const md5_update = Erlang["md5_update/2"];
+
+    it("gives the digest of the whole data wherever it is split", () => {
+      const data = Bitstring.fromBytes(
+        Uint8Array.from({length: 130}, (_byte, i) => i),
+      );
+
+      const digest = Bitstring.fromHex("7c05c285d0263c40a0437421b387a2a1");
+
+      for (let size = 0; size <= 130; size++) {
+        const part1 = Bitstring.takeChunk(data, 0, 8 * size);
+        const part2 = Bitstring.takeChunk(data, 8 * size, 8 * (130 - size));
+        const context = md5_update(md5_update(md5_init(), part1), part2);
+
+        assertBoxedStrictEqual(md5_final(context), digest);
+      }
+    });
+
+    it("returns an equal context for empty data", () => {
+      const context = md5_update(md5_init(), Type.bitstring("abc"));
+
+      assertBoxedStrictEqual(md5_update(context, Type.bitstring("")), context);
+    });
+
+    it("hashes an iolist like the binary it makes", () => {
+      const iolist = Type.improperList([
+        Type.bitstring("he"),
+        Type.list([Type.integer(108), Type.list([Type.bitstring("lo")])]),
+        Type.integer(32),
+        Type.bitstring("world"),
+      ]);
+
+      assertBoxedStrictEqual(
+        md5_final(md5_update(md5_init(), iolist)),
+        Bitstring.fromHex("5eb63bbbe01eeed093cb22bb8f5acdc3"),
+      );
+    });
+
+    it("doesn't change the given context", () => {
+      const context = md5_update(md5_init(), Type.bitstring("abc"));
+      md5_update(context, Type.bitstring("a".repeat(100)));
+
+      assertBoxedStrictEqual(
+        md5_final(context),
+        Bitstring.fromHex("900150983cd24fb0d6963f7d28e17f72"),
+      );
+    });
+
+    it("continues from a context with a full buffer", () => {
+      const context = md5_update(
+        md5_update(md5_init(), Type.bitstring("a".repeat(60))),
+        Type.bitstring("bbbb"),
+      );
+
+      assertBoxedStrictEqual(md5_update(context, Type.bitstring("")), context);
+
+      assertBoxedStrictEqual(
+        md5_final(md5_update(context, Type.bitstring("c"))),
+        Bitstring.fromHex("296e768251a6a590e0a3bae7bfee85f0"),
+      );
+    });
+
+    it("context after 3 bytes", () => {
+      const context = md5_update(md5_init(), Type.bitstring("abc"));
+
+      const expected = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "0000000000000000" +
+          "0300000000000000" +
+          "616263" +
+          "00".repeat(61),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    it("context after 64 bytes", () => {
+      const context = md5_update(md5_init(), Type.bitstring("a".repeat(64)));
+
+      const expected = Bitstring.fromHex(
+        "56ffd48962d95c1233deca6925e33300" +
+          "4000000000000000" +
+          "0000000000000000" +
+          "00".repeat(64),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    it("context after 65 bytes", () => {
+      const context = md5_update(md5_init(), Type.bitstring("a".repeat(65)));
+
+      const expected = Bitstring.fromHex(
+        "56ffd48962d95c1233deca6925e33300" +
+          "4000000000000000" +
+          "0100000000000000" +
+          "61" +
+          "00".repeat(63),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    it("context after 60 and 4 bytes", () => {
+      const context = md5_update(
+        md5_update(md5_init(), Type.bitstring("a".repeat(60))),
+        Type.bitstring("b".repeat(4)),
+      );
+
+      const expected = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "0000000000000000" +
+          "4000000000000000" +
+          "61".repeat(60) +
+          "62".repeat(4),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    it("context after 60 and 5 bytes", () => {
+      const context = md5_update(
+        md5_update(md5_init(), Type.bitstring("a".repeat(60))),
+        Type.bitstring("b".repeat(5)),
+      );
+
+      const expected = Bitstring.fromHex(
+        "dda901dc94839f3f051e1a97fd115e3c" +
+          "4000000000000000" +
+          "0100000000000000" +
+          "62" +
+          "61".repeat(59) +
+          "62".repeat(4),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    it("wraps the byte count at 2^64", () => {
+      // 2^64 - 64 hashed bytes and 60 pending ones
+      const fullContext = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "c0ffffffffffffff" +
+          "3c00000000000000" +
+          "61".repeat(64),
+      );
+
+      const context = md5_update(fullContext, Type.bitstring("a".repeat(10)));
+
+      const expected = Bitstring.fromHex(
+        "56ffd48962d95c1233deca6925e33300" +
+          "0000000000000000" +
+          "0600000000000000" +
+          "61".repeat(64),
+      );
+
+      assertBoxedStrictEqual(context, expected);
+    });
+
+    // JS only: no MD5 function makes such a context, and the BEAM writes out of bounds on it.
+    it("raises ArgumentError if the pending byte count is above 64", () => {
+      const context = Bitstring.fromHex(
+        "0123456789abcdeffedcba9876543210" +
+          "0000000000000000" +
+          "4100000000000000" +
+          "00".repeat(64),
+      );
+
+      assertBoxedError(
+        () => md5_update(context, Type.bitstring("abc")),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the context is not a binary", () => {
+      assertBoxedError(
+        () => md5_update(Type.atom("abc"), Type.bitstring("data")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the context has a wrong size", () => {
+      assertBoxedError(
+        () => md5_update(Type.bitstring("abc"), Type.bitstring("data")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid MD5 context"),
+      );
+    });
+
+    it("raises ArgumentError if the data is not iodata", () => {
+      assertBoxedError(
+        () => md5_update(md5_init(), Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError if both the context and the data are invalid", () => {
+      assertBoxedError(
+        () => md5_update(Type.bitstring("abc"), Type.atom("abc")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "invalid MD5 context"],
+          [2, "not an iodata term"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        md5_update(Type.atom("a"), Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "md5_update",
+          Type.list([Type.atom("a"), Type.atom("abc")]),
+        ),
+      ]);
+    });
+  });
+
   describe("min/2", () => {
     const testedFun = Erlang["min/2"];
 
@@ -15148,6 +16310,898 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("or", Type.list([Type.integer(1), Type.boolean(true)])),
       ]);
+    });
+  });
+
+  describe("phash/2", () => {
+    const testedFun = Erlang["phash/2"];
+
+    // The range of 2^32 gives the whole hash.
+    const assertHash = (term, expected) =>
+      assert.deepStrictEqual(
+        testedFun(term, Type.integer(2 ** 32)),
+        Type.integer(expected),
+      );
+
+    it("atom", () => {
+      assertHash(Type.atom("abc"), 26500);
+    });
+
+    it("atom with a latin1 character", () => {
+      assertHash(Type.atom("é"), 234);
+    });
+
+    it("atom with a character beyond latin1", () => {
+      assertHash(Type.atom("日本"), 251805805);
+    });
+
+    it("atom long enough to wrap the hash", () => {
+      assertHash(
+        Type.atom("a much longer atom name that overflows the hash twice"),
+        8392614,
+      );
+    });
+
+    it("empty atom", () => {
+      assertHash(Type.atom(""), 1);
+    });
+
+    it("atom after another term", () => {
+      assertHash(Type.tuple([Type.atom("abc")]), 915833699);
+    });
+
+    it("zero", () => {
+      assertHash(Type.integer(0), 1);
+    });
+
+    it("positive integer", () => {
+      assertHash(Type.integer(123), 3732090138);
+    });
+
+    it("negative integer", () => {
+      assertHash(Type.integer(-123), 504357880);
+    });
+
+    it("small negative integer", () => {
+      assertHash(Type.integer(-5), 4105959050);
+    });
+
+    it("-2^27", () => {
+      assertHash(Type.integer(-(2 ** 27)), 2147489129);
+    });
+
+    it("2^27 - 1", () => {
+      assertHash(Type.integer(2 ** 27 - 1), 1192343453);
+    });
+
+    it("2^27", () => {
+      assertHash(Type.integer(2 ** 27), 2147483673);
+    });
+
+    it("-2^27 - 1", () => {
+      assertHash(Type.integer(-(2 ** 27) - 1), 3827674398);
+    });
+
+    it("2^32", () => {
+      assertHash(Type.integer(2 ** 32), 2788898428);
+    });
+
+    it("2^64 - 1", () => {
+      assertHash(Type.integer(2n ** 64n - 1n), 966800009);
+    });
+
+    it("2^64", () => {
+      assertHash(Type.integer(2n ** 64n), 2788898428);
+    });
+
+    it("negative big integer", () => {
+      assertHash(Type.integer(-(2n ** 130n)), 2425773781);
+    });
+
+    it("float", () => {
+      assertHash(Type.float(1.5), 1073217537);
+    });
+
+    it("0.0", () => {
+      assertHash(Type.float(0.0), 1);
+    });
+
+    it("-0.0, like 0.0", () => {
+      assertHash(Type.float(-0.0), 1);
+    });
+
+    it("empty binary", () => {
+      assertHash(Type.bitstring(""), 1);
+    });
+
+    it("binary under 12 bytes", () => {
+      assertHash(Type.bitstring("hello"), 476327964);
+    });
+
+    it("binary of 12 bytes", () => {
+      assertHash(Type.bitstring("hello world!"), 625310646);
+    });
+
+    it("binary over 12 bytes", () => {
+      assertHash(Type.bitstring("hello world!!"), 3968928950);
+    });
+
+    it("binary that isn't text", () => {
+      assertHash(Bitstring.fromBytes([1, 2, 255]), 3909090682);
+    });
+
+    it("bitstring with leftover bits", () => {
+      assertHash(Bitstring.fromBytes([1, 2, 0b00101000], 5), 3363651576);
+    });
+
+    it("bitstring under 1 byte", () => {
+      assertHash(Bitstring.fromBytes([0b00100000], 3), 1345689961);
+    });
+
+    it("empty list", () => {
+      assertHash(Type.list(), 2);
+    });
+
+    it("byte list", () => {
+      assertHash(Type.list([Type.integer(1), Type.integer(2)]), 1096597535);
+    });
+
+    it("list with bytes and other items", () => {
+      assertHash(
+        Type.list([
+          Type.integer(1),
+          Type.integer(2),
+          Type.atom("a"),
+          Type.integer(3),
+          Type.integer(256),
+        ]),
+        793437714,
+      );
+    });
+
+    it("list with a nested list of bytes and other items", () => {
+      assertHash(
+        Type.list([
+          Type.list([Type.integer(1), Type.atom("a")]),
+          Type.integer(2),
+          Type.atom("b"),
+        ]),
+        1582883309,
+      );
+    });
+
+    it("list with integers next to the byte range", () => {
+      assertHash(
+        Type.list([Type.integer(255), Type.integer(256), Type.integer(-1)]),
+        1958111569,
+      );
+    });
+
+    it("improper list with a byte", () => {
+      assertHash(
+        Type.improperList([Type.integer(1), Type.integer(2)]),
+        2402949552,
+      );
+    });
+
+    it("improper list with no bytes", () => {
+      assertHash(
+        Type.improperList([Type.atom("a"), Type.atom("b")]),
+        4159696708,
+      );
+    });
+
+    it("nested list", () => {
+      assertHash(
+        Type.list([
+          Type.list([Type.integer(1)]),
+          Type.list([Type.list([Type.atom("a")]), Type.integer(2)]),
+        ]),
+        650189165,
+      );
+    });
+
+    it("empty tuple", () => {
+      assertHash(Type.tuple(), 1);
+    });
+
+    it("tuple", () => {
+      assertHash(
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.bitstring("x")]),
+        3493925601,
+      );
+    });
+
+    it("empty map", () => {
+      assertHash(Type.map(), 1113425985);
+    });
+
+    it("map", () => {
+      assertHash(
+        Type.map([
+          [Type.atom("a"), Type.integer(1)],
+          [Type.atom("b"), Type.integer(2)],
+        ]),
+        2251123467,
+      );
+    });
+
+    it("map with over 32 keys", () => {
+      assertHash(
+        Type.map(
+          Array.from({length: 40}, (_item, i) => [
+            Type.integer(i + 1),
+            Type.integer((i + 1) * 2),
+          ]),
+        ),
+        1554451579,
+      );
+    });
+
+    it("nested map", () => {
+      assertHash(
+        Type.map([
+          [Type.atom("a"), Type.map([[Type.atom("b"), Type.integer(1)]])],
+          [Type.atom("c"), Type.integer(2)],
+        ]),
+        2386035241,
+      );
+    });
+
+    it("map inside a tuple", () => {
+      assertHash(
+        Type.tuple([
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.integer(2),
+        ]),
+        3507274550,
+      );
+    });
+
+    it("pid", () => {
+      assertHash(Type.pid("a@host", [11, 5, 1]), 2392405116);
+    });
+
+    it("port", () => {
+      assertHash(Type.port("a@host", [5, 1]), 3777324194);
+    });
+
+    it("port with a number over 2^32", () => {
+      assertHash(Type.port("a@host", [5_000_000_007n, 1]), 3443565512);
+    });
+
+    it("reference", () => {
+      assertHash(Type.reference("a@host", 1, [11, 22, 33]), 1438165552);
+    });
+
+    it("capture of an Elixir function", () => {
+      assertHash(
+        Type.functionCapture("Enum", "map", 2, [], contextFixture()),
+        3304570586,
+      );
+    });
+
+    it("capture of an Erlang function", () => {
+      assertHash(
+        Type.functionCapture(":lists", "map", 2, [], contextFixture()),
+        904024396,
+      );
+    });
+
+    it("deeply nested list", () => {
+      let term = Type.list();
+
+      for (let i = 0; i < 200_000; ++i) {
+        term = Type.list([term]);
+      }
+
+      assertHash(term, 3299406914);
+    });
+
+    it("native record with no fields", () => {
+      assertHash(
+        nativeRecordFixture([], {name: "empty", fieldNames: []}),
+        3313950340,
+      );
+    });
+
+    it("exported native record", () => {
+      assertHash(
+        nativeRecordFixture([Type.integer(1)], {
+          isExported: true,
+          fieldNames: ["x"],
+        }),
+        2646475405,
+      );
+    });
+
+    it("non-exported native record", () => {
+      assertHash(
+        nativeRecordFixture([Type.integer(1)], {
+          isExported: false,
+          fieldNames: ["x"],
+        }),
+        3212439024,
+      );
+    });
+
+    it("small range", () => {
+      assert.deepStrictEqual(
+        testedFun(atomAbc, Type.integer(1000)),
+        Type.integer(500),
+      );
+    });
+
+    it("range of 1", () => {
+      assert.deepStrictEqual(
+        testedFun(atomAbc, Type.integer(1)),
+        Type.integer(1),
+      );
+    });
+
+    it("raises ArgumentError if the range is 0", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc, Type.integer(0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the range is negative", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc, Type.integer(-1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the range is not an integer", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc, Type.float(1.0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the range is over 2^32", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc, Type.integer(2 ** 32 + 1)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        testedFun(atomAbc, integer0);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("phash", Type.list([atomAbc, integer0])),
+      ]);
+    });
+
+    // These have no Elixir consistency twins.
+    describe("client-only behaviour", () => {
+      it("binary held as bytes", () => {
+        assertHash(Bitstring.fromBytes([104, 101, 108, 108, 111]), 476327964);
+      });
+
+      it("ignores the unused low bits of the last byte", () => {
+        assertHash(Bitstring.fromBytes([0b00111111], 3), 1345689961);
+      });
+
+      // The BEAM's values for funs of a module compiled on OTP 29, whose index and uniq depend on
+      // the module's code.
+      it("compiled fun with env", () => {
+        const env = [integer1, Type.list([integer2, Type.bitstring("x")])];
+
+        assertHash(
+          Type.compiledFunction(
+            Type.alias("HashFuns"),
+            "-a/2-fun-0-",
+            1,
+            0,
+            44881708,
+            env,
+            () => null,
+          ),
+          71021321,
+        );
+      });
+
+      it("compiled fun with no env", () => {
+        assertHash(
+          Type.compiledFunction(
+            Type.alias("HashFuns"),
+            "-b/0-fun-0-",
+            0,
+            1,
+            44881708,
+            [],
+            () => null,
+          ),
+          3609969593,
+        );
+      });
+
+      // TODO: remove with the old compiler in #2300.
+      it("old compiler's fun hashes the same each time", () => {
+        const fun = Type.anonymousFunction(0, [], contextFixture());
+        const range = Type.integer(2 ** 32);
+
+        assert.deepStrictEqual(testedFun(fun, range), testedFun(fun, range));
+      });
+
+      // The BEAM orders the names and the values by its atom table, so the hash differs from one VM
+      // to another.
+      // This is its value for a VM that first saw the names in declaration order.
+      it("native record takes its fields in declaration order", () => {
+        const record = nativeRecordFixture([integer1, integer2, integer3], {
+          fieldNames: ["zeta", "alpha", "mid"],
+        });
+
+        assertHash(record, 1241611200);
+      });
+    });
+  });
+
+  describe("phash2/1", () => {
+    const testedFun = Erlang["phash2/1"];
+
+    it("keeps the low 27 bits of the hash", () => {
+      assert.deepStrictEqual(testedFun(Type.list()), Type.integer(113427502));
+    });
+
+    it("hash under 2^27", () => {
+      assert.deepStrictEqual(testedFun(atomAbc), Type.integer(26499));
+    });
+  });
+
+  describe("phash2/2", () => {
+    const testedFun = Erlang["phash2/2"];
+
+    // The range of 2^32 gives the whole hash.
+    const assertHash = (term, expected) =>
+      assert.deepStrictEqual(
+        testedFun(term, Type.integer(2 ** 32)),
+        Type.integer(expected),
+      );
+
+    it("atom", () => {
+      assertHash(Type.atom("abc"), 26499);
+    });
+
+    it("atom with a latin1 character", () => {
+      assertHash(Type.atom("é"), 233);
+    });
+
+    it("atom with a character beyond latin1", () => {
+      assertHash(Type.atom("日本"), 251805804);
+    });
+
+    it("atom long enough to wrap the hash", () => {
+      assertHash(
+        Type.atom("a much longer atom name that overflows the hash twice"),
+        8392613,
+      );
+    });
+
+    it("empty atom", () => {
+      assertHash(Type.atom(""), 0);
+    });
+
+    it("atom after another term", () => {
+      assertHash(Type.tuple([Type.atom("abc")]), 2032039329);
+    });
+
+    it("zero", () => {
+      assertHash(Type.integer(0), 3175731469);
+    });
+
+    it("positive integer", () => {
+      assertHash(Type.integer(123), 1784059606);
+    });
+
+    it("negative integer", () => {
+      assertHash(Type.integer(-123), 2831902324);
+    });
+
+    it("-2^27", () => {
+      assertHash(Type.integer(-(2 ** 27)), 874979335);
+    });
+
+    it("2^27 - 1", () => {
+      assertHash(Type.integer(2 ** 27 - 1), 4273352567);
+    });
+
+    it("2^27", () => {
+      assertHash(Type.integer(2 ** 27), 2562491755);
+    });
+
+    it("-2^27 - 1", () => {
+      assertHash(Type.integer(-(2 ** 27) - 1), 1418916782);
+    });
+
+    it("2^32", () => {
+      assertHash(Type.integer(2 ** 32), 2108323275);
+    });
+
+    it("2^64 - 1", () => {
+      assertHash(Type.integer(2n ** 64n - 1n), 321870806);
+    });
+
+    it("2^64", () => {
+      assertHash(Type.integer(2n ** 64n), 2519041713);
+    });
+
+    it("negative big integer", () => {
+      assertHash(Type.integer(-(2n ** 130n)), 552595767);
+    });
+
+    it("float", () => {
+      assertHash(Type.float(1.5), 2023646235);
+    });
+
+    it("0.0", () => {
+      assertHash(Type.float(0.0), 423528920);
+    });
+
+    it("-0.0, like 0.0", () => {
+      assertHash(Type.float(-0.0), 423528920);
+    });
+
+    it("empty binary", () => {
+      assertHash(Type.bitstring(""), 147926629);
+    });
+
+    it("binary under 12 bytes", () => {
+      assertHash(Type.bitstring("hello"), 1658093459);
+    });
+
+    it("binary of 12 bytes", () => {
+      assertHash(Type.bitstring("hello world!"), 965223795);
+    });
+
+    it("binary over 12 bytes", () => {
+      assertHash(Type.bitstring("hello world!!"), 2552201628);
+    });
+
+    it("binary that isn't text", () => {
+      assertHash(Bitstring.fromBytes([1, 2, 255]), 2144384101);
+    });
+
+    it("bitstring with leftover bits", () => {
+      assertHash(Bitstring.fromBytes([1, 2, 0b00101000], 5), 3057004998);
+    });
+
+    it("bitstring under 1 byte", () => {
+      assertHash(Bitstring.fromBytes([0b00100000], 3), 3965351140);
+    });
+
+    it("empty list", () => {
+      assertHash(Type.list(), 3468870702);
+    });
+
+    it("byte list with no leftover bytes", () => {
+      assertHash(
+        Type.list([
+          Type.integer(1),
+          Type.integer(2),
+          Type.integer(3),
+          Type.integer(4),
+        ]),
+        1029573448,
+      );
+    });
+
+    it("byte list with leftover bytes", () => {
+      assertHash(
+        Type.list([
+          Type.integer(1),
+          Type.integer(2),
+          Type.integer(3),
+          Type.integer(4),
+          Type.integer(5),
+          Type.integer(6),
+        ]),
+        3827357235,
+      );
+    });
+
+    it("list with bytes and other items", () => {
+      assertHash(
+        Type.list([
+          Type.integer(1),
+          Type.integer(2),
+          Type.atom("a"),
+          Type.integer(3),
+          Type.integer(256),
+        ]),
+        1432785149,
+      );
+    });
+
+    it("list with integers next to the byte range", () => {
+      assertHash(
+        Type.list([Type.integer(255), Type.integer(256), Type.integer(-1)]),
+        3936543069,
+      );
+    });
+
+    it("improper list with a byte", () => {
+      assertHash(
+        Type.improperList([Type.integer(1), Type.integer(2)]),
+        3844221178,
+      );
+    });
+
+    it("improper list with no bytes", () => {
+      assertHash(
+        Type.improperList([Type.atom("a"), Type.atom("b")]),
+        2356411656,
+      );
+    });
+
+    it("nested list", () => {
+      assertHash(
+        Type.list([
+          Type.list([Type.integer(1)]),
+          Type.list([Type.list([Type.atom("a")]), Type.integer(2)]),
+        ]),
+        571479868,
+      );
+    });
+
+    it("empty tuple", () => {
+      assertHash(Type.tuple(), 221703996);
+    });
+
+    it("tuple", () => {
+      assertHash(
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.bitstring("x")]),
+        2382252364,
+      );
+    });
+
+    it("empty map", () => {
+      assertHash(Type.map(), 844985373);
+    });
+
+    it("map", () => {
+      assertHash(
+        Type.map([
+          [Type.atom("a"), Type.integer(1)],
+          [Type.atom("b"), Type.integer(2)],
+        ]),
+        1982682855,
+      );
+    });
+
+    it("map with over 32 keys", () => {
+      assertHash(
+        Type.map(
+          Array.from({length: 40}, (_item, i) => [
+            Type.integer(i + 1),
+            Type.integer((i + 1) * 2),
+          ]),
+        ),
+        1286010967,
+      );
+    });
+
+    it("nested map", () => {
+      assertHash(
+        Type.map([
+          [Type.atom("a"), Type.map([[Type.atom("b"), Type.integer(1)]])],
+          [Type.atom("c"), Type.integer(2)],
+        ]),
+        2117594629,
+      );
+    });
+
+    it("map inside a tuple", () => {
+      assertHash(
+        Type.tuple([
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.integer(2),
+        ]),
+        674598296,
+      );
+    });
+
+    it("pid", () => {
+      assertHash(Type.pid("a@host", [11, 5, 1]), 3001080532);
+    });
+
+    it("port", () => {
+      assertHash(Type.port("a@host", [5, 1]), 2004953508);
+    });
+
+    it("port with a number over 2^32", () => {
+      assertHash(Type.port("a@host", [5_000_000_007n, 1]), 2859030588);
+    });
+
+    it("reference", () => {
+      assertHash(Type.reference("a@host", 1, [11, 22, 33]), 778779601);
+    });
+
+    it("capture of an Elixir function", () => {
+      assertHash(
+        Type.functionCapture("Enum", "map", 2, [], contextFixture()),
+        3561230584,
+      );
+    });
+
+    it("capture of an Erlang function", () => {
+      assertHash(
+        Type.functionCapture(":lists", "map", 2, [], contextFixture()),
+        840287883,
+      );
+    });
+
+    it("deeply nested list", () => {
+      let term = Type.list();
+
+      for (let i = 0; i < 200_000; ++i) {
+        term = Type.list([term]);
+      }
+
+      assertHash(term, 4086731718);
+    });
+
+    it("native record with no fields", () => {
+      assertHash(
+        nativeRecordFixture([], {name: "empty", fieldNames: []}),
+        318950346,
+      );
+    });
+
+    it("exported native record", () => {
+      assertHash(
+        nativeRecordFixture([Type.integer(1)], {
+          isExported: true,
+          fieldNames: ["x"],
+        }),
+        104362012,
+      );
+    });
+
+    it("non-exported native record", () => {
+      assertHash(
+        nativeRecordFixture([Type.integer(1)], {
+          isExported: false,
+          fieldNames: ["x"],
+        }),
+        1393367639,
+      );
+    });
+
+    it("small range", () => {
+      assert.deepStrictEqual(
+        testedFun(atomAbc, Type.integer(1000)),
+        Type.integer(499),
+      );
+    });
+
+    it("range of 1", () => {
+      assert.deepStrictEqual(
+        testedFun(atomAbc, Type.integer(1)),
+        Type.integer(0),
+      );
+    });
+
+    it("raises ArgumentError if the range is 0", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc, Type.integer(0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the range is negative", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc, Type.integer(-1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the range is not an integer", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc, Type.float(1.0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the range is over 2^32", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc, Type.integer(2 ** 32 + 1)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        testedFun(atomAbc, integer0);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("phash2", Type.list([atomAbc, integer0])),
+      ]);
+    });
+
+    // These have no Elixir consistency twins.
+    describe("client-only behaviour", () => {
+      it("binary held as bytes", () => {
+        assertHash(Bitstring.fromBytes([104, 101, 108, 108, 111]), 1658093459);
+      });
+
+      it("ignores the unused low bits of the last byte", () => {
+        assertHash(Bitstring.fromBytes([0b00111111], 3), 3965351140);
+      });
+
+      // The BEAM's values for funs of a module compiled on OTP 29, whose index and uniq depend on
+      // the module's code.
+      it("compiled fun with env", () => {
+        const env = [integer1, Type.list([integer2, Type.bitstring("x")])];
+
+        assertHash(
+          Type.compiledFunction(
+            Type.alias("HashFuns"),
+            "-a/2-fun-0-",
+            1,
+            0,
+            44881708,
+            env,
+            () => null,
+          ),
+          1328155673,
+        );
+      });
+
+      it("compiled fun with no env", () => {
+        assertHash(
+          Type.compiledFunction(
+            Type.alias("HashFuns"),
+            "-b/0-fun-0-",
+            0,
+            1,
+            44881708,
+            [],
+            () => null,
+          ),
+          4254536645,
+        );
+      });
+
+      // TODO: remove with the old compiler in #2300.
+      it("old compiler's fun hashes the same each time", () => {
+        const fun = Type.anonymousFunction(0, [], contextFixture());
+        const range = Type.integer(2 ** 32);
+
+        assert.deepStrictEqual(testedFun(fun, range), testedFun(fun, range));
+      });
+
+      // The BEAM orders the values by its atom table, so the hash differs from one VM to another.
+      // This is its value for a VM that first saw the names in declaration order.
+      it("native record takes its fields in declaration order", () => {
+        const record = nativeRecordFixture([integer1, integer2, integer3], {
+          fieldNames: ["zeta", "alpha", "mid"],
+        });
+
+        assertHash(record, 2846863657);
+      });
     });
   });
 

@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   assertBoxedStrictEqual,
   buildFunctionClauseErrorMsg,
+  countDecodeCalls,
   DEEP_NESTING,
   deepCharDataFixture,
   defineRuntimeGlobals,
@@ -30,7 +31,7 @@ describe("Erlang_Filename", () => {
       const result = basename(filename);
       const expected = Type.bitstring("file.txt");
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("path with single segment", () => {
@@ -38,7 +39,7 @@ describe("Erlang_Filename", () => {
       const result = basename(filename);
       const expected = Type.bitstring("file.txt");
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("path with absolute path", () => {
@@ -46,7 +47,7 @@ describe("Erlang_Filename", () => {
       const result = basename(filename);
       const expected = Type.bitstring("file.txt");
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("path ending with slash", () => {
@@ -54,7 +55,7 @@ describe("Erlang_Filename", () => {
       const result = basename(filename);
       const expected = Type.bitstring("dir");
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("root path", () => {
@@ -77,7 +78,7 @@ describe("Erlang_Filename", () => {
       const result = basename(filename);
       const expected = Type.bitstring("file.txt");
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("path with only slashes", () => {
@@ -98,7 +99,7 @@ describe("Erlang_Filename", () => {
       const result = basename(filename);
       const expected = Type.bitstring("file.txt");
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("binary with invalid UTF-8 bytes", () => {
@@ -112,7 +113,7 @@ describe("Erlang_Filename", () => {
       // Should preserve raw bytes for the invalid UTF-8
       const expected = Bitstring.fromBytes([0xff, 0xfe, 46, 116, 120, 116]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("atom input", () => {
@@ -192,6 +193,44 @@ describe("Erlang_Filename", () => {
       const expected = Type.list();
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    describe("client-only behaviour", () => {
+      it("returns the filename itself when it has no separator", () => {
+        const filename = Type.bitstring("file.txt");
+        let result;
+
+        const decodeCallCount = countDecodeCalls(() => {
+          result = basename(filename);
+        });
+
+        assert.equal(decodeCallCount, 0);
+        assert.strictEqual(result, filename);
+      });
+
+      it("returns the filename itself when it has no separator and isn't valid UTF-8", () => {
+        const filename = Bitstring.fromBytes([0xff, 0xfe]);
+        Bitstring.maybeSetTextFromBytes(filename);
+        let result;
+
+        const decodeCallCount = countDecodeCalls(() => {
+          result = basename(filename);
+        });
+
+        assert.equal(decodeCallCount, 0);
+        assert.strictEqual(result, filename);
+      });
+
+      it("decodes a part that isn't valid UTF-8 only once", () => {
+        const filename = Bitstring.fromBytes([97, 47, 0xff, 0xfe]);
+
+        const decodeCallCount = countDecodeCalls(() => {
+          const result = basename(filename);
+          Bitstring.toText(result);
+        });
+
+        assert.equal(decodeCallCount, 1);
+      });
     });
 
     it("raises FunctionClauseError if the argument is not a bitstring or atom or list", () => {
@@ -2570,7 +2609,7 @@ describe("Erlang_Filename", () => {
         Type.bitstring("bin"),
       ]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("relative Unix path", () => {
@@ -2582,7 +2621,7 @@ describe("Erlang_Filename", () => {
         Type.bitstring("bar"),
       ]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("single component", () => {
@@ -2590,7 +2629,7 @@ describe("Erlang_Filename", () => {
       const result = split(filename);
       const expected = Type.list([Type.bitstring("foo")]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("root path", () => {
@@ -2598,7 +2637,7 @@ describe("Erlang_Filename", () => {
       const result = split(filename);
       const expected = Type.list([Type.bitstring("/")]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("empty string", () => {
@@ -2614,7 +2653,7 @@ describe("Erlang_Filename", () => {
       const result = split(filename);
       const expected = Type.list([Type.bitstring("/")]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("dot component", () => {
@@ -2622,7 +2661,7 @@ describe("Erlang_Filename", () => {
       const result = split(filename);
       const expected = Type.list([Type.bitstring(".")]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("double dot component", () => {
@@ -2630,7 +2669,7 @@ describe("Erlang_Filename", () => {
       const result = split(filename);
       const expected = Type.list([Type.bitstring("..")]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("path with dot in middle", () => {
@@ -2638,7 +2677,7 @@ describe("Erlang_Filename", () => {
       const result = split(filename);
       const expected = Type.list([Type.bitstring("/"), Type.bitstring(".")]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("path with double dot in middle", () => {
@@ -2646,7 +2685,7 @@ describe("Erlang_Filename", () => {
       const result = split(filename);
       const expected = Type.list([Type.bitstring("/"), Type.bitstring("..")]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("relative path with dot prefix", () => {
@@ -2654,7 +2693,7 @@ describe("Erlang_Filename", () => {
       const result = split(filename);
       const expected = Type.list([Type.bitstring("."), Type.bitstring("foo")]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("relative path with double dot prefix", () => {
@@ -2662,7 +2701,7 @@ describe("Erlang_Filename", () => {
       const result = split(filename);
       const expected = Type.list([Type.bitstring(".."), Type.bitstring("foo")]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("path with dot in middle components", () => {
@@ -2675,7 +2714,7 @@ describe("Erlang_Filename", () => {
         Type.bitstring("bar"),
       ]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("path with double dot in middle components", () => {
@@ -2688,7 +2727,7 @@ describe("Erlang_Filename", () => {
         Type.bitstring("bar"),
       ]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("path with trailing slash", () => {
@@ -2700,7 +2739,7 @@ describe("Erlang_Filename", () => {
         Type.bitstring("bar"),
       ]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("absolute path with trailing slash", () => {
@@ -2713,7 +2752,7 @@ describe("Erlang_Filename", () => {
         Type.bitstring("bar"),
       ]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("path with multiple consecutive slashes in middle", () => {
@@ -2725,7 +2764,7 @@ describe("Erlang_Filename", () => {
         Type.bitstring("bar"),
       ]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("drive letter with colon and forward slash", () => {
@@ -2738,7 +2777,7 @@ describe("Erlang_Filename", () => {
         Type.bitstring("include"),
       ]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("charlist input", () => {
@@ -2800,17 +2839,14 @@ describe("Erlang_Filename", () => {
 
       const result = split(filename);
 
-      const invalidUtf8Part = Bitstring.fromBytes([0xff, 0xfe]);
-      Bitstring.maybeSetTextFromBytes(invalidUtf8Part);
-
       // Should preserve invalid UTF-8 bytes
       const expected = Type.list([
         Type.bitstring("usr"),
-        invalidUtf8Part,
+        Bitstring.fromBytes([0xff, 0xfe]),
         Type.bitstring("bin"),
       ]);
 
-      assert.deepStrictEqual(result, expected);
+      assertBoxedStrictEqual(result, expected);
     });
 
     it("iolist with invalid UTF-8 bytes", () => {
@@ -2839,6 +2875,39 @@ describe("Erlang_Filename", () => {
       ]);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    describe("client-only behaviour", () => {
+      it("returns the filename itself when it has no separator", () => {
+        const filename = Type.bitstring("file.txt");
+        let result;
+
+        const decodeCallCount = countDecodeCalls(() => {
+          result = split(filename);
+        });
+
+        assert.equal(decodeCallCount, 0);
+        const parts = [...Type.listItems(result)];
+
+        assert.equal(parts.length, 1);
+        assert.strictEqual(parts[0], filename);
+      });
+
+      it("returns the filename itself when it has no separator and isn't valid UTF-8", () => {
+        const filename = Bitstring.fromBytes([0xff, 0xfe]);
+        Bitstring.maybeSetTextFromBytes(filename);
+        let result;
+
+        const decodeCallCount = countDecodeCalls(() => {
+          result = split(filename);
+        });
+
+        assert.equal(decodeCallCount, 0);
+        const parts = [...Type.listItems(result)];
+
+        assert.equal(parts.length, 1);
+        assert.strictEqual(parts[0], filename);
+      });
     });
 
     it("raises FunctionClauseError if the argument is not a valid filename type", () => {

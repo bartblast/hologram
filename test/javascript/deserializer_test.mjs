@@ -478,6 +478,198 @@ describe("Deserializer", () => {
         });
       });
 
+      describe("compiled function", () => {
+        beforeEach(() => {
+          ERTS.funSequence.reset();
+        });
+
+        // The lambda registry can't be emptied, so each test uses a module of its own.
+        let moduleCounter = 0;
+
+        const uniqueModule = () =>
+          `deserializer_test_module_${++moduleCounter}`;
+
+        // Registers a lambda of the module that returns its arg and env values in a tuple.
+        const defineLambda = (module, index = 0) =>
+          Interpreter.defineCompiledLambda(
+            module,
+            `-my_fun/0-fun-${index}-`,
+            3,
+            index,
+            12345,
+            (...args) => Type.tuple(args),
+          );
+
+        // A compiled fun of arity 1 of a registered lambda, made the way make_fun3 makes one.
+        const buildFun = (
+          module,
+          env = [
+            Type.tuple([Type.atom("a"), Type.integer(1)]),
+            Type.integer(2),
+          ],
+          index = 0,
+        ) =>
+          Type.compiledFunction(
+            Type.atom(module),
+            `-my_fun/0-fun-${index}-`,
+            1,
+            index,
+            12345,
+            env,
+            Interpreter.compiledLambda(module, index, 12345).lambda,
+          );
+
+        const expectedCallResult = Type.tuple([
+          Type.atom("x"),
+          Type.tuple([Type.atom("a"), Type.integer(1)]),
+          Type.integer(2),
+        ]);
+
+        // Starts the fun sequence over, as a page load does, and reads the saved term.
+        const restore = (term) => {
+          const serialized = serialize(term, "client");
+          ERTS.funSequence.reset();
+
+          return deserialize(serialized);
+        };
+
+        it("is called with its env after a restore", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const restored = restore(buildFun(module));
+
+          assert.deepStrictEqual(
+            Interpreter.callAnonymousFunction(restored, [Type.atom("x")]),
+            expectedCallResult,
+          );
+        });
+
+        it("keeps its module, name, arity, index, old uniq, env and lambda", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const fun = buildFun(module);
+          const restored = restore(fun);
+
+          assert.deepStrictEqual(restored, {...fun, uniq: restored.uniq});
+          assert.strictEqual(restored.context.module, fun.context.module);
+          assert.strictEqual(restored.lambda, fun.lambda);
+        });
+
+        it("is equal to the fun before the save and found as its map key", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const fun = buildFun(module);
+          const restored = restore(fun);
+
+          assert.isTrue(Interpreter.isStrictlyEqual(restored, fun));
+          assert.equal(Interpreter.compareTerms(restored, fun), 0);
+
+          const map = Type.map([[fun, Type.atom("value")]]);
+
+          assert.deepStrictEqual(
+            Type.mapGet(map, restored),
+            Type.atom("value"),
+          );
+        });
+
+        it("gets the saved uniq added to the sequence's current value", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const fun = buildFun(module);
+          const serialized = serialize(fun, "client");
+
+          ERTS.funSequence.advanceTo(100);
+
+          const restored = deserialize(serialized);
+
+          assert.equal(restored.uniq, 100 + fun.uniq);
+          assert.equal(ERTS.funSequence.current(), 100 + fun.uniq);
+        });
+
+        it("orders a fun made after the restore after the restored one", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const restored = restore(buildFun(module));
+          const made = buildFun(module);
+
+          assert.isTrue(made.uniq > restored.uniq);
+        });
+
+        it("restores copies of one fun as one fun", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const fun = buildFun(module);
+          const [restored1, restored2] = restore([fun, fun]);
+
+          assert.strictEqual(restored1, restored2);
+        });
+
+        it("restores a copy inside another fun's env as that fun", () => {
+          const module = uniqueModule();
+          defineLambda(module, 0);
+          defineLambda(module, 1);
+
+          const inner = buildFun(module, [], 1);
+          const outer = buildFun(module, [inner, Type.integer(2)], 0);
+          const [restoredInner, restoredOuter] = restore([inner, outer]);
+
+          assert.strictEqual(restoredOuter.env[0], restoredInner);
+        });
+
+        it("gets a pending lambda when its lambda isn't registered, and runs once it is", () => {
+          const module = uniqueModule();
+
+          const pending = Type.compiledFunction(
+            Type.atom(module),
+            "-my_fun/0-fun-0-",
+            1,
+            0,
+            12345,
+            [Type.tuple([Type.atom("a"), Type.integer(1)]), Type.integer(2)],
+            Interpreter.PENDING_LAMBDA,
+          );
+
+          const restored = restore(pending);
+
+          assert.strictEqual(restored.lambda, Interpreter.PENDING_LAMBDA);
+          assert.isFalse(Object.isFrozen(restored));
+
+          defineLambda(module);
+
+          assert.deepStrictEqual(
+            Interpreter.callAnonymousFunction(restored, [Type.atom("x")]),
+            expectedCallResult,
+          );
+        });
+
+        it("can be saved again while its lambda is pending", () => {
+          const module = uniqueModule();
+
+          const pending = Type.compiledFunction(
+            Type.atom(module),
+            "-my_fun/0-fun-0-",
+            1,
+            0,
+            12345,
+            [Type.integer(2)],
+            Interpreter.PENDING_LAMBDA,
+          );
+
+          const restored = restore(restore(pending));
+
+          assert.strictEqual(restored.lambda, Interpreter.PENDING_LAMBDA);
+          assert.isTrue(Interpreter.isStrictlyEqual(restored, pending));
+          assert.equal(restored.arity, 1);
+          assert.deepStrictEqual(restored.env, [Type.integer(2)]);
+        });
+      });
+
       describe("integer", () => {
         const term = Type.integer(90071992547409919007199254740991n);
 
@@ -1095,10 +1287,9 @@ describe("Deserializer", () => {
         }
       });
 
-      // Each fun adds three levels: itself, its env and the list of the env's items. So the 100th
-      // level is in the 34th fun.
-      it("compiled fun, written whole", () => {
-        for (const depth of [1, 32, 33, 34, 35, 250]) {
+      // Each fun adds two levels: itself and its env. So the 100th level is in the 51st fun.
+      it("compiled fun", () => {
+        for (const depth of [1, 50, 51, 52, 250]) {
           const fun = deepTermFixture("compiledFun", {depth});
           const serialized = serialize(fun, "client");
           const base = ERTS.funSequence.current();
@@ -1108,7 +1299,7 @@ describe("Deserializer", () => {
 
           for (let i = 0; i < depth; ++i) {
             assert.equal(result.uniq, base + original.uniq);
-            assert.isFunction(result.lambda);
+            assert.equal(result.name, "-f/1-fun-0-");
             assert.equal(result.env.length, 1);
 
             original = original.env[0];
@@ -1309,6 +1500,127 @@ describe("Deserializer", () => {
           assert.isTrue(
             Interpreter.isStrictlyEqual(deserialize(serialized), expected),
           );
+        });
+
+        // The deserializer's definitions outlive each test, so a test that depends on which record
+        // arrives first uses a record name found nowhere else in this file.
+        describe("definition", () => {
+          const definitionOf = Type.nativeRecordDefinitionOf;
+
+          const serializeRecord = ({
+            module = "nr",
+            name = "point",
+            isExported = true,
+            fieldNames = ["x", "y"],
+          } = {}) => {
+            const fields = fieldNames.map((fieldName, index) => [
+              `a${fieldName}`,
+              `i${index + 1}`,
+            ]);
+
+            return JSON.stringify([
+              4,
+              {
+                t: "nr",
+                m: `a${module}`,
+                n: `a${name}`,
+                e: `a${isExported}`,
+                d: fields,
+              },
+            ]);
+          };
+
+          const testSeparateDefinitions = (opts1, opts2) => {
+            const record1 = deserialize(serializeRecord(opts1));
+            const record2 = deserialize(serializeRecord(opts2));
+
+            assert.notStrictEqual(definitionOf(record1), definitionOf(record2));
+
+            for (const [record, opts] of [
+              [record1, opts1],
+              [record2, opts2],
+            ]) {
+              const fieldNames = opts.fieldNames ?? ["x", "y"];
+
+              const values = fieldNames.map((_fieldName, index) =>
+                Type.integer(index + 1),
+              );
+
+              assert.deepStrictEqual(
+                Type.nativeRecordFieldNames(record),
+                fieldNames.map((fieldName) => Type.atom(fieldName)),
+              );
+
+              assert.isTrue(
+                Interpreter.isStrictlyEqual(
+                  record,
+                  nativeRecordFixture(values, opts),
+                ),
+              );
+            }
+          };
+
+          it("shared by records of one type in one message", () => {
+            const serialized =
+              '[4,{"t":"l","d":[{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax","i1"],["ay","i2"]]},{"t":"nr","m":"anr","n":"apoint","e":"atrue","d":[["ax","i3"],["ay","i4"]]}]}]';
+
+            const [record1, record2] = Type.listToArray(
+              deserialize(serialized),
+            );
+
+            assert.strictEqual(definitionOf(record1), definitionOf(record2));
+
+            assert.deepStrictEqual(Type.nativeRecordValues(record1), [
+              Type.integer(1),
+              Type.integer(2),
+            ]);
+
+            assert.deepStrictEqual(Type.nativeRecordValues(record2), [
+              Type.integer(3),
+              Type.integer(4),
+            ]);
+          });
+
+          it("shared by records of one type in separate messages", () => {
+            const record1 = deserialize(serializeRecord());
+            const record2 = deserialize(serializeRecord());
+
+            assert.strictEqual(definitionOf(record1), definitionOf(record2));
+          });
+
+          it("separate for a different module", () => {
+            testSeparateDefinitions({}, {module: "other_nr"});
+          });
+
+          it("separate for a different name", () => {
+            testSeparateDefinitions({}, {name: "other_point"});
+          });
+
+          it("separate for a different export flag", () => {
+            testSeparateDefinitions({}, {isExported: false});
+          });
+
+          it("separate for a different field name", () => {
+            testSeparateDefinitions({}, {fieldNames: ["x", "z"]});
+          });
+
+          it("separate for a different field order", () => {
+            testSeparateDefinitions({}, {fieldNames: ["y", "x"]});
+          });
+
+          it("separate for an extra field, shorter record first", () => {
+            testSeparateDefinitions(
+              {name: "short_first", fieldNames: ["x"]},
+              {name: "short_first", fieldNames: ["x", "y"]},
+            );
+          });
+
+          it("separate for an extra field, longer record first", () => {
+            testSeparateDefinitions(
+              {name: "long_first", fieldNames: ["x", "y"]},
+              {name: "long_first", fieldNames: ["x"]},
+            );
+          });
         });
       });
 

@@ -14,7 +14,9 @@ import {
   callsInOrder,
   catchAsync,
   contextFixture,
+  countDecodeCalls,
   defineRuntimeGlobals,
+  sinon,
   syncFunFixture,
 } from "../support/helpers.mjs";
 
@@ -312,6 +314,141 @@ describe("Erlang_Binary", () => {
     });
   });
 
+  describe("copy/1", () => {
+    const testedFun = Erlang_Binary["copy/1"];
+
+    it("text", () => {
+      const result = testedFun(Bitstring.fromText("hello"));
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("hello"));
+    });
+
+    it("empty binary", () => {
+      const result = testedFun(textBasedEmptyBinary);
+
+      assertBoxedStrictEqual(result, textBasedEmptyBinary);
+    });
+
+    it("binary that isn't valid UTF-8", () => {
+      const result = testedFun(Bitstring.fromBytes([255]));
+
+      assertBoxedStrictEqual(result, Bitstring.fromBytes([255]));
+    });
+
+    it("part of a larger binary", () => {
+      const part = Bitstring.takeChunk(Bitstring.fromText("abcde"), 8, 24);
+      const result = testedFun(part);
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("bcd"));
+    });
+
+    it("part that starts mid-byte", () => {
+      const whole = Bitstring.fromBytes([255, 1, 2, 3]);
+      const result = testedFun(Bitstring.takeChunk(whole, 3, 16));
+
+      assertBoxedStrictEqual(result, Bitstring.fromBytes([248, 8]));
+    });
+
+    it("raises ArgumentError if the argument is not a bitstring", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is a non-binary bitstring", () => {
+      assertBoxedError(
+        () => testedFun(Type.bitstring([1, 0, 1])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "is a bitstring (expected a binary)"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        testedFun(atomAbc);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("copy", Type.list([atomAbc])),
+      ]);
+    });
+
+    describe("client-only behaviour", () => {
+      const partOfLargerBinary = () =>
+        Bitstring.takeChunk(Bitstring.fromText("abcde"), 8, 24);
+
+      const assertOwnCopy = (subject) => {
+        const result = testedFun(subject);
+
+        assert.notStrictEqual(result, subject);
+        assert.equal(Bitstring.toText(result), "bcd");
+
+        const resultBytes = Bitstring.toBytes(result);
+
+        assert.notStrictEqual(
+          resultBytes.buffer,
+          Bitstring.toBytes(subject).buffer,
+        );
+        assert.equal(resultBytes.buffer.byteLength, 3);
+      };
+
+      it("gives a different term for a text-based binary", () => {
+        const subject = Bitstring.fromText("hello");
+        const result = testedFun(subject);
+
+        assert.notStrictEqual(result, subject);
+        assertBoxedStrictEqual(result, subject);
+      });
+
+      it("gives a part of a larger binary its own buffer, text not decoded", () => {
+        assertOwnCopy(partOfLargerBinary());
+      });
+
+      it("gives a part of a larger binary its own buffer, text already decoded", () => {
+        const subject = partOfLargerBinary();
+        Bitstring.maybeSetTextFromBytes(subject);
+
+        assertOwnCopy(subject);
+      });
+
+      it("replaces a lone surrogate in the subject's text with U+FFFD", () => {
+        const result = testedFun(Bitstring.fromText("a\ud800"));
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+
+      // Firefox throws this plain string for a buffer it can't allocate.
+      it("raises SystemLimitError if the engine can't allocate the copy", () => {
+        const subject = Bitstring.fromBytes(new Uint8Array(1000).fill(255));
+        const realSlice = Uint8Array.prototype.slice;
+
+        const stub = sinon
+          .stub(Uint8Array.prototype, "slice")
+          .callsFake(function (...args) {
+            if (this.length === 1000) throw "out of memory";
+
+            return realSlice.apply(this, args);
+          });
+
+        try {
+          assertBoxedError(
+            () => testedFun(subject),
+            "SystemLimitError",
+            "a system limit has been reached",
+          );
+        } finally {
+          stub.restore();
+        }
+      });
+    });
+  });
+
   describe("copy/2", () => {
     const testedFun = Erlang_Binary["copy/2"];
 
@@ -358,6 +495,20 @@ describe("Erlang_Binary", () => {
           assertBoxedStrictEqual(result, expected);
         });
       });
+    });
+
+    // Client-only, Elixir can't build a string holding a lone surrogate
+    it("doesn't join the halves of a surrogate pair at the end and the start of the text", () => {
+      const subject = Bitstring.fromText("\uDE00a\uD83D");
+      const result = testedFun(subject, Type.integer(2));
+
+      assert.deepStrictEqual(
+        Bitstring.toBytes(result),
+        new Uint8Array([
+          0xef, 0xbf, 0xbd, 97, 0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd, 97, 0xef,
+          0xbf, 0xbd,
+        ]),
+      );
     });
 
     describe("bytes-based", () => {
@@ -421,6 +572,15 @@ describe("Erlang_Binary", () => {
       });
     });
 
+    it("empty binary, the largest count", () => {
+      const result = testedFun(
+        textBasedEmptyBinary,
+        Type.integer(2n ** 64n - 1n),
+      );
+
+      assertBoxedStrictEqual(result, textBasedEmptyBinary);
+    });
+
     describe("invalid arguments", () => {
       const subject = Type.bitstring("hello");
 
@@ -457,6 +617,134 @@ describe("Erlang_Binary", () => {
           buildArgumentErrorMsg(2, "out of range"),
         );
       });
+
+      it("raises ArgumentError if count doesn't fit in 64 bits", () => {
+        assertBoxedError(
+          () => testedFun(Bitstring.fromText("a"), Type.integer(2n ** 64n)),
+          "ArgumentError",
+          "argument error",
+        );
+      });
+
+      it("raises ArgumentError if count doesn't fit in 64 bits and the binary is empty", () => {
+        assertBoxedError(
+          () => testedFun(textBasedEmptyBinary, Type.integer(2n ** 64n)),
+          "ArgumentError",
+          "argument error",
+        );
+      });
+
+      it("raises SystemLimitError if the result is too large, text-based", () => {
+        assertBoxedError(
+          () => testedFun(Bitstring.fromText("ab"), Type.integer(2n ** 61n)),
+          "SystemLimitError",
+          "a system limit has been reached",
+        );
+      });
+
+      it("raises SystemLimitError if the result is too large, bytes-based", () => {
+        assertBoxedError(
+          () =>
+            testedFun(Bitstring.fromBytes([255, 254]), Type.integer(2n ** 61n)),
+          "SystemLimitError",
+          "a system limit has been reached",
+        );
+      });
+    });
+
+    describe("client-only behaviour", () => {
+      const partOfLargerBinary = () =>
+        Bitstring.fromBytes(
+          new Uint8Array([97, 98, 99, 100, 101]).subarray(1, 4),
+        );
+
+      const assertOwnCopy = (subject) => {
+        const result = testedFun(subject, integer1);
+
+        assert.notStrictEqual(result, subject);
+        assert.equal(Bitstring.toText(result), "bcd");
+
+        const resultBytes = Bitstring.toBytes(result);
+
+        assert.notStrictEqual(
+          resultBytes.buffer,
+          Bitstring.toBytes(subject).buffer,
+        );
+        assert.equal(resultBytes.buffer.byteLength, 3);
+      };
+
+      it("one time gives a different term for a text-based binary", () => {
+        const subject = Bitstring.fromText("hello");
+        const result = testedFun(subject, integer1);
+
+        assert.notStrictEqual(result, subject);
+        assertBoxedStrictEqual(result, subject);
+      });
+
+      it("one time gives a part of a larger binary its own buffer, text not decoded", () => {
+        assertOwnCopy(partOfLargerBinary());
+      });
+
+      it("one time gives a part of a larger binary its own buffer, text already decoded", () => {
+        const subject = partOfLargerBinary();
+        Bitstring.maybeSetTextFromBytes(subject);
+
+        assertOwnCopy(subject);
+      });
+
+      it("one time replaces a lone surrogate in the subject's text with U+FFFD", () => {
+        const result = testedFun(Bitstring.fromText("a\ud800"), integer1);
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+
+      // Firefox throws this plain string for a buffer it can't allocate.
+      it("raises SystemLimitError if the engine throws a string for a buffer it can't allocate, count above 1", () => {
+        const subject = Bitstring.fromBytes([255, 254]);
+        const RealUint8Array = globalThis.Uint8Array;
+
+        const stub = sinon.stub(globalThis, "Uint8Array").callsFake(function (
+          ...args
+        ) {
+          if (args[0] === 2000) throw "out of memory";
+
+          return new RealUint8Array(...args);
+        });
+
+        try {
+          assertBoxedError(
+            () => testedFun(subject, Type.integer(1000)),
+            "SystemLimitError",
+            "a system limit has been reached",
+          );
+        } finally {
+          stub.restore();
+        }
+      });
+
+      // Firefox throws this plain string for a buffer it can't allocate.
+      it("raises SystemLimitError if the engine can't allocate the copy, count 1", () => {
+        const subject = Bitstring.fromBytes(new Uint8Array(1000).fill(255));
+        const realSlice = Uint8Array.prototype.slice;
+
+        const stub = sinon
+          .stub(Uint8Array.prototype, "slice")
+          .callsFake(function (...args) {
+            if (this.length === 1000) throw "out of memory";
+
+            return realSlice.apply(this, args);
+          });
+
+        try {
+          assertBoxedError(
+            () => testedFun(subject, Type.integer(1)),
+            "SystemLimitError",
+            "a system limit has been reached",
+          );
+        } finally {
+          stub.restore();
+        }
+      });
     });
 
     it("error frame carries args and error_info", () => {
@@ -470,6 +758,661 @@ describe("Erlang_Binary", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         binaryErrorFrame("copy", Type.list([atomAbc, Type.integer(-1)])),
+      ]);
+    });
+  });
+
+  describe("decode_unsigned/1", () => {
+    const testedFun = Erlang_Binary["decode_unsigned/1"];
+
+    it("empty binary", () => {
+      const result = testedFun(textBasedEmptyBinary);
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("single byte", () => {
+      const result = testedFun(Bitstring.fromBytes([255]));
+
+      assert.deepStrictEqual(result, Type.integer(255));
+    });
+
+    it("leading zeros", () => {
+      const result = testedFun(Bitstring.fromBytes([0, 0, 1]));
+
+      assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("several bytes", () => {
+      const result = testedFun(Bitstring.fromBytes([2, 3, 4]));
+
+      assert.deepStrictEqual(result, Type.integer(131844));
+    });
+
+    it("all zeros", () => {
+      const result = testedFun(Bitstring.fromBytes([0, 0, 0]));
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("big integer", () => {
+      const result = testedFun(
+        Bitstring.fromBytes([1, 2, 3, 4, 5, 6, 7, 8, 9]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(18591708106338011145n));
+    });
+
+    it("ten zeros and a one", () => {
+      const result = testedFun(
+        Bitstring.fromBytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("2^53 - 1", () => {
+      const result = testedFun(
+        Bitstring.fromBytes([31, 255, 255, 255, 255, 255, 255]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(9007199254740991));
+    });
+
+    it("2^53", () => {
+      const result = testedFun(Bitstring.fromBytes([32, 0, 0, 0, 0, 0, 0]));
+
+      assert.deepStrictEqual(result, Type.integer(9007199254740992n));
+    });
+
+    it("part that starts mid-byte", () => {
+      const whole = Bitstring.fromBytes([255, 1, 2, 3]);
+      const part = Bitstring.takeChunk(whole, 3, 16);
+
+      assert.deepStrictEqual(testedFun(part), Type.integer(63496));
+    });
+
+    it("raises ArgumentError if the argument is not a bitstring", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is a non-binary bitstring", () => {
+      assertBoxedError(
+        () => testedFun(Type.bitstring([1, 0, 1])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "is a bitstring (expected a binary)"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        testedFun(atomAbc);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("decode_unsigned", Type.list([atomAbc])),
+      ]);
+    });
+  });
+
+  describe("decode_unsigned/2", () => {
+    const testedFun = Erlang_Binary["decode_unsigned/2"];
+
+    it("empty binary, big", () => {
+      const result = testedFun(textBasedEmptyBinary, Type.atom("big"));
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("empty binary, little", () => {
+      const result = testedFun(textBasedEmptyBinary, Type.atom("little"));
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("single byte, big", () => {
+      const result = testedFun(Bitstring.fromBytes([255]), Type.atom("big"));
+
+      assert.deepStrictEqual(result, Type.integer(255));
+    });
+
+    it("single byte, little", () => {
+      const result = testedFun(Bitstring.fromBytes([255]), Type.atom("little"));
+
+      assert.deepStrictEqual(result, Type.integer(255));
+    });
+
+    it("leading zeros, big", () => {
+      const result = testedFun(
+        Bitstring.fromBytes([0, 0, 1]),
+        Type.atom("big"),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("leading zeros, little", () => {
+      const result = testedFun(
+        Bitstring.fromBytes([0, 0, 1]),
+        Type.atom("little"),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(65536));
+    });
+
+    it("several bytes, big", () => {
+      const result = testedFun(
+        Bitstring.fromBytes([2, 3, 4]),
+        Type.atom("big"),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(131844));
+    });
+
+    it("several bytes, little", () => {
+      const result = testedFun(
+        Bitstring.fromBytes([2, 3, 4]),
+        Type.atom("little"),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(262914));
+    });
+
+    it("all zeros, big", () => {
+      const result = testedFun(
+        Bitstring.fromBytes([0, 0, 0]),
+        Type.atom("big"),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("all zeros, little", () => {
+      const result = testedFun(
+        Bitstring.fromBytes([0, 0, 0]),
+        Type.atom("little"),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("big integer, big", () => {
+      const result = testedFun(
+        Bitstring.fromBytes([1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        Type.atom("big"),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(18591708106338011145n));
+    });
+
+    it("big integer, little", () => {
+      const result = testedFun(
+        Bitstring.fromBytes([1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        Type.atom("little"),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(166599134359138271745n));
+    });
+
+    it("ten zeros and a one, big", () => {
+      const result = testedFun(
+        Bitstring.fromBytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
+        Type.atom("big"),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("ten zeros and a one, little", () => {
+      const result = testedFun(
+        Bitstring.fromBytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
+        Type.atom("little"),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1208925819614629174706176n));
+    });
+
+    it("2^53 - 1, big", () => {
+      const result = testedFun(
+        Bitstring.fromBytes([31, 255, 255, 255, 255, 255, 255]),
+        Type.atom("big"),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(9007199254740991));
+    });
+
+    it("2^53 - 1, little", () => {
+      const result = testedFun(
+        Bitstring.fromBytes([255, 255, 255, 255, 255, 255, 31]),
+        Type.atom("little"),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(9007199254740991));
+    });
+
+    it("2^53, big", () => {
+      const result = testedFun(
+        Bitstring.fromBytes([32, 0, 0, 0, 0, 0, 0]),
+        Type.atom("big"),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(9007199254740992n));
+    });
+
+    it("2^53, little", () => {
+      const result = testedFun(
+        Bitstring.fromBytes([0, 0, 0, 0, 0, 0, 32]),
+        Type.atom("little"),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(9007199254740992n));
+    });
+
+    it("part that starts mid-byte, big", () => {
+      const whole = Bitstring.fromBytes([255, 1, 2, 3]);
+      const part = Bitstring.takeChunk(whole, 3, 16);
+
+      assert.deepStrictEqual(
+        testedFun(part, Type.atom("big")),
+        Type.integer(63496),
+      );
+    });
+
+    it("part that starts mid-byte, little", () => {
+      const whole = Bitstring.fromBytes([255, 1, 2, 3]);
+      const part = Bitstring.takeChunk(whole, 3, 16);
+
+      assert.deepStrictEqual(
+        testedFun(part, Type.atom("little")),
+        Type.integer(2296),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not a bitstring", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc, Type.atom("big")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is a non-binary bitstring", () => {
+      assertBoxedError(
+        () => testedFun(Type.bitstring([1, 0, 1]), Type.atom("big")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "is a bitstring (expected a binary)"),
+      );
+    });
+
+    it("raises ArgumentError if the endianness is an unknown atom", () => {
+      assertBoxedError(
+        () => testedFun(Bitstring.fromText("a"), atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "must be 'big' or 'little'"),
+      );
+    });
+
+    it("raises ArgumentError if the endianness is not an atom", () => {
+      assertBoxedError(
+        () => testedFun(Bitstring.fromText("a"), Bitstring.fromText("big")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "must be 'big' or 'little'"),
+      );
+    });
+
+    it("raises ArgumentError if both arguments are invalid", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc, atomAbc),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a binary"],
+          [2, "must be 'big' or 'little'"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        testedFun(atomAbc, Type.atom("big"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "decode_unsigned",
+          Type.list([atomAbc, Type.atom("big")]),
+        ),
+      ]);
+    });
+  });
+
+  describe("encode_unsigned/1", () => {
+    const testedFun = Erlang_Binary["encode_unsigned/1"];
+
+    it("zero", () => {
+      const result = testedFun(Type.integer(0));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([0]));
+    });
+
+    it("one", () => {
+      const result = testedFun(Type.integer(1));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1]));
+    });
+
+    it("largest single byte", () => {
+      const result = testedFun(Type.integer(255));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([255]));
+    });
+
+    it("smallest two bytes", () => {
+      const result = testedFun(Type.integer(256));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 0]));
+    });
+
+    it("trailing zero bytes", () => {
+      const result = testedFun(Type.integer(65536));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 0, 0]));
+    });
+
+    it("2^53 - 1", () => {
+      const result = testedFun(Type.integer(9007199254740991));
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([31, 255, 255, 255, 255, 255, 255]),
+      );
+    });
+
+    it("2^53", () => {
+      const result = testedFun(Type.integer(9007199254740992n));
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([32, 0, 0, 0, 0, 0, 0]),
+      );
+    });
+
+    it("2^70 + 5", () => {
+      const result = testedFun(Type.integer(1180591620717411303429n));
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([64, 0, 0, 0, 0, 0, 0, 0, 5]),
+      );
+    });
+
+    it("raises ArgumentError if the argument is negative", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(-1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is a negative big integer", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(-1180591620717411303429n)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is a float", () => {
+      assertBoxedError(
+        () => testedFun(Type.float(1.0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is an atom", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        testedFun(atomAbc);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("encode_unsigned", Type.list([atomAbc])),
+      ]);
+    });
+  });
+
+  describe("encode_unsigned/2", () => {
+    const testedFun = Erlang_Binary["encode_unsigned/2"];
+
+    it("zero, big", () => {
+      const result = testedFun(Type.integer(0), Type.atom("big"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([0]));
+    });
+
+    it("zero, little", () => {
+      const result = testedFun(Type.integer(0), Type.atom("little"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([0]));
+    });
+
+    it("one, big", () => {
+      const result = testedFun(Type.integer(1), Type.atom("big"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1]));
+    });
+
+    it("one, little", () => {
+      const result = testedFun(Type.integer(1), Type.atom("little"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1]));
+    });
+
+    it("largest single byte, big", () => {
+      const result = testedFun(Type.integer(255), Type.atom("big"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([255]));
+    });
+
+    it("largest single byte, little", () => {
+      const result = testedFun(Type.integer(255), Type.atom("little"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([255]));
+    });
+
+    it("smallest two bytes, big", () => {
+      const result = testedFun(Type.integer(256), Type.atom("big"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 0]));
+    });
+
+    it("smallest two bytes, little", () => {
+      const result = testedFun(Type.integer(256), Type.atom("little"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([0, 1]));
+    });
+
+    it("trailing zero bytes, big", () => {
+      const result = testedFun(Type.integer(65536), Type.atom("big"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 0, 0]));
+    });
+
+    it("trailing zero bytes, little", () => {
+      const result = testedFun(Type.integer(65536), Type.atom("little"));
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([0, 0, 1]));
+    });
+
+    it("2^53 - 1, big", () => {
+      const result = testedFun(
+        Type.integer(9007199254740991),
+        Type.atom("big"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([31, 255, 255, 255, 255, 255, 255]),
+      );
+    });
+
+    it("2^53 - 1, little", () => {
+      const result = testedFun(
+        Type.integer(9007199254740991),
+        Type.atom("little"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([255, 255, 255, 255, 255, 255, 31]),
+      );
+    });
+
+    it("2^53, big", () => {
+      const result = testedFun(
+        Type.integer(9007199254740992n),
+        Type.atom("big"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([32, 0, 0, 0, 0, 0, 0]),
+      );
+    });
+
+    it("2^53, little", () => {
+      const result = testedFun(
+        Type.integer(9007199254740992n),
+        Type.atom("little"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([0, 0, 0, 0, 0, 0, 32]),
+      );
+    });
+
+    it("2^70 + 5, big", () => {
+      const result = testedFun(
+        Type.integer(1180591620717411303429n),
+        Type.atom("big"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([64, 0, 0, 0, 0, 0, 0, 0, 5]),
+      );
+    });
+
+    it("2^70 + 5, little", () => {
+      const result = testedFun(
+        Type.integer(1180591620717411303429n),
+        Type.atom("little"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Bitstring.fromBytes([5, 0, 0, 0, 0, 0, 0, 0, 64]),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is negative", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(-1), Type.atom("big")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is a negative big integer", () => {
+      assertBoxedError(
+        () =>
+          testedFun(Type.integer(-1180591620717411303429n), Type.atom("big")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is a float", () => {
+      assertBoxedError(
+        () => testedFun(Type.float(1.0), Type.atom("big")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is an atom", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc, Type.atom("big")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the endianness is an unknown atom", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(1), atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "must be 'big' or 'little'"),
+      );
+    });
+
+    it("raises ArgumentError if the endianness is not an atom", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(1), Bitstring.fromText("big")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "must be 'big' or 'little'"),
+      );
+    });
+
+    it("raises ArgumentError if both arguments are invalid", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(-1), atomAbc),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "out of range"],
+          [2, "must be 'big' or 'little'"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        testedFun(atomAbc, Type.atom("big"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "encode_unsigned",
+          Type.list([atomAbc, Type.atom("big")]),
+        ),
       ]);
     });
   });
@@ -613,6 +1556,527 @@ describe("Erlang_Binary", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         binaryErrorFrame("last", Type.list([subject])),
+      ]);
+    });
+  });
+
+  describe("list_to_bin/1", () => {
+    const list_to_bin = Erlang_Binary["list_to_bin/1"];
+
+    it("returns an empty binary for an empty list", () => {
+      const result = list_to_bin(Type.list());
+
+      assertBoxedStrictEqual(result, textBasedEmptyBinary);
+    });
+
+    it("returns the binary of a list with one binary", () => {
+      const result = list_to_bin(Type.list([Type.bitstring("abc")]));
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("abc"));
+    });
+
+    it("joins binaries, bytes and nested lists", () => {
+      const result = list_to_bin(
+        Type.list([
+          Type.bitstring("a"),
+          Type.integer(98),
+          Type.improperList([Type.integer(99), Type.bitstring("d")]),
+        ]),
+      );
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("abcd"));
+    });
+
+    it("joins an improper list with a binary tail", () => {
+      const result = list_to_bin(
+        Type.improperList([Type.bitstring("a"), Type.bitstring("b")]),
+      );
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("ab"));
+    });
+
+    it("joins bytes that aren't valid UTF-8", () => {
+      const result = list_to_bin(
+        Type.list([Type.integer(255), Bitstring.fromBytes([254, 253])]),
+      );
+
+      assertBoxedStrictEqual(result, Bitstring.fromBytes([255, 254, 253]));
+    });
+
+    it("raises ArgumentError when the argument is an empty binary", () => {
+      assertBoxedError(
+        () => list_to_bin(Type.bitstring("")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError when the argument is a binary", () => {
+      assertBoxedError(
+        () => list_to_bin(Type.bitstring("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError when the argument is an atom", () => {
+      assertBoxedError(
+        () => list_to_bin(Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains an integer greater than 255", () => {
+      assertBoxedError(
+        () => list_to_bin(Type.list([Type.integer(256)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains a negative integer", () => {
+      assertBoxedError(
+        () => list_to_bin(Type.list([Type.integer(-1)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError when an improper list has an integer tail", () => {
+      assertBoxedError(
+        () =>
+          list_to_bin(Type.improperList([Type.integer(1), Type.integer(2)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains an atom", () => {
+      assertBoxedError(
+        () => list_to_bin(Type.list([Type.atom("a")])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains a bitstring", () => {
+      assertBoxedError(
+        () => list_to_bin(Type.list([Type.bitstring([0, 0, 1])])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const ioList = Type.list([Type.atom("a")]);
+
+      let caught;
+
+      try {
+        list_to_bin(ioList);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("list_to_bin", Type.list([ioList])),
+      ]);
+    });
+
+    describe("client-only behaviour", () => {
+      it("replaces a lone surrogate with U+FFFD in the text of a list's only binary", () => {
+        const result = list_to_bin(Type.list([Bitstring.fromText("a\ud800")]));
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+    });
+  });
+
+  describe("longest_common_prefix/1", () => {
+    const longest_common_prefix = Erlang_Binary["longest_common_prefix/1"];
+
+    it("returns 0 for one empty binary", () => {
+      const result = longest_common_prefix(Type.list([Type.bitstring("")]));
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("returns the byte size of the only binary", () => {
+      const result = longest_common_prefix(Type.list([Type.bitstring("abc")]));
+
+      assert.deepStrictEqual(result, Type.integer(3));
+    });
+
+    it("binaries that differ only in the last byte", () => {
+      const result = longest_common_prefix(
+        Type.list([Type.bitstring("abc"), Type.bitstring("abd")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("binaries that differ only in the first byte", () => {
+      const result = longest_common_prefix(
+        Type.list([Type.bitstring("xbc"), Type.bitstring("abc")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("returns 0 when one of the binaries is empty", () => {
+      const result = longest_common_prefix(
+        Type.list([Type.bitstring(""), Type.bitstring("a")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("the first binary is at both ends of the second one", () => {
+      const result = longest_common_prefix(
+        Type.list([Type.bitstring("abc"), Type.bitstring("abcabc")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(3));
+    });
+
+    it("the first binary is only at the end of the second one", () => {
+      const result = longest_common_prefix(
+        Type.list([Type.bitstring("abc"), Type.bitstring("bcabc")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("keeps the shortest match when the last binary has it", () => {
+      const result = longest_common_prefix(
+        Type.list([
+          Type.bitstring("abcd"),
+          Type.bitstring("abcx"),
+          Type.bitstring("abyy"),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("keeps the shortest match when a middle binary has it", () => {
+      const result = longest_common_prefix(
+        Type.list([
+          Type.bitstring("abcd"),
+          Type.bitstring("abyy"),
+          Type.bitstring("abcx"),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("counts bytes, not characters", () => {
+      const result = longest_common_prefix(
+        Type.list([Type.bitstring("é"), Type.bitstring("è")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("part that starts mid-byte", () => {
+      const whole = Bitstring.fromBytes([255, 1, 2, 3]);
+      const part = Bitstring.takeChunk(whole, 3, 16);
+
+      const result = longest_common_prefix(
+        Type.list([part, Bitstring.fromBytes([248, 9])]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("raises ArgumentError when the list is empty", () => {
+      assertBoxedError(
+        () => longest_common_prefix(Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list is improper", () => {
+      assertBoxedError(
+        () =>
+          longest_common_prefix(
+            Type.improperList([Type.bitstring("a"), Type.bitstring("b")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains an atom", () => {
+      assertBoxedError(
+        () =>
+          longest_common_prefix(
+            Type.list([Type.bitstring("a"), Type.atom("b")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains an atom after an empty binary", () => {
+      assertBoxedError(
+        () =>
+          longest_common_prefix(
+            Type.list([Type.bitstring(""), Type.atom("a")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains a bitstring", () => {
+      assertBoxedError(
+        () =>
+          longest_common_prefix(
+            Type.list([Type.bitstring("a"), Type.bitstring([0, 0, 1])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains a nested list", () => {
+      assertBoxedError(
+        () =>
+          longest_common_prefix(
+            Type.list([Type.bitstring("a"), Type.list([Type.bitstring("b")])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the argument is a binary", () => {
+      assertBoxedError(
+        () => longest_common_prefix(Type.bitstring("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the argument is an atom", () => {
+      assertBoxedError(
+        () => longest_common_prefix(Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const binaries = Type.list([Type.atom("a")]);
+
+      let caught;
+
+      try {
+        longest_common_prefix(binaries);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("longest_common_prefix", Type.list([binaries])),
+      ]);
+    });
+  });
+
+  describe("longest_common_suffix/1", () => {
+    const longest_common_suffix = Erlang_Binary["longest_common_suffix/1"];
+
+    it("returns 0 for one empty binary", () => {
+      const result = longest_common_suffix(Type.list([Type.bitstring("")]));
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("returns the byte size of the only binary", () => {
+      const result = longest_common_suffix(Type.list([Type.bitstring("abc")]));
+
+      assert.deepStrictEqual(result, Type.integer(3));
+    });
+
+    it("binaries that differ only in the last byte", () => {
+      const result = longest_common_suffix(
+        Type.list([Type.bitstring("abc"), Type.bitstring("abd")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("binaries that differ only in the first byte", () => {
+      const result = longest_common_suffix(
+        Type.list([Type.bitstring("xbc"), Type.bitstring("abc")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("returns 0 when one of the binaries is empty", () => {
+      const result = longest_common_suffix(
+        Type.list([Type.bitstring(""), Type.bitstring("a")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("the first binary is at both ends of the second one", () => {
+      const result = longest_common_suffix(
+        Type.list([Type.bitstring("abc"), Type.bitstring("abcabc")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(3));
+    });
+
+    it("the first binary is only at the end of the second one", () => {
+      const result = longest_common_suffix(
+        Type.list([Type.bitstring("abc"), Type.bitstring("bcabc")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(3));
+    });
+
+    it("keeps the shortest match when the last binary has it", () => {
+      const result = longest_common_suffix(
+        Type.list([
+          Type.bitstring("dcba"),
+          Type.bitstring("xcba"),
+          Type.bitstring("yyba"),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("keeps the shortest match when a middle binary has it", () => {
+      const result = longest_common_suffix(
+        Type.list([
+          Type.bitstring("dcba"),
+          Type.bitstring("yyba"),
+          Type.bitstring("xcba"),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("counts bytes, not characters", () => {
+      const result = longest_common_suffix(
+        Type.list([Type.bitstring("é"), Type.bitstring("è")]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("part that starts mid-byte", () => {
+      const whole = Bitstring.fromBytes([255, 1, 2, 3]);
+      const part = Bitstring.takeChunk(whole, 3, 16);
+
+      const result = longest_common_suffix(
+        Type.list([part, Bitstring.fromBytes([9, 8])]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("raises ArgumentError when the list is empty", () => {
+      assertBoxedError(
+        () => longest_common_suffix(Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list is improper", () => {
+      assertBoxedError(
+        () =>
+          longest_common_suffix(
+            Type.improperList([Type.bitstring("a"), Type.bitstring("b")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains an atom", () => {
+      assertBoxedError(
+        () =>
+          longest_common_suffix(
+            Type.list([Type.bitstring("a"), Type.atom("b")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains an atom after an empty binary", () => {
+      assertBoxedError(
+        () =>
+          longest_common_suffix(
+            Type.list([Type.bitstring(""), Type.atom("a")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains a bitstring", () => {
+      assertBoxedError(
+        () =>
+          longest_common_suffix(
+            Type.list([Type.bitstring("a"), Type.bitstring([0, 0, 1])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the list contains a nested list", () => {
+      assertBoxedError(
+        () =>
+          longest_common_suffix(
+            Type.list([Type.bitstring("a"), Type.list([Type.bitstring("b")])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the argument is a binary", () => {
+      assertBoxedError(
+        () => longest_common_suffix(Type.bitstring("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("raises ArgumentError when the argument is an atom", () => {
+      assertBoxedError(
+        () => longest_common_suffix(Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a flat list of binaries"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const binaries = Type.list([Type.atom("a")]);
+
+      let caught;
+
+      try {
+        longest_common_suffix(binaries);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("longest_common_suffix", Type.list([binaries])),
       ]);
     });
   });
@@ -1852,6 +3316,327 @@ describe("Erlang_Binary", () => {
         binaryErrorFrame("part", Type.list([subject, posLenArg])),
       ]);
     });
+
+    describe("client-only behaviour", () => {
+      it("replaces a lone surrogate in the subject's text with U+FFFD for the whole range", () => {
+        // The lone surrogate takes 3 bytes.
+        const result = part(Bitstring.fromText("a\ud800"), posLen(0, 4));
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+    });
+  });
+
+  describe("part/3", () => {
+    const part = Erlang_Binary["part/3"];
+
+    const subject = Bitstring.fromText("abcde");
+
+    it("returns the part at a position with a positive length", () => {
+      const result = part(subject, Type.integer(1), Type.integer(2));
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("bc"));
+    });
+
+    it("returns the part before a position with a negative length", () => {
+      const result = part(subject, Type.integer(5), Type.integer(-1));
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("e"));
+    });
+
+    it("returns an empty binary for a zero length at the end", () => {
+      const result = part(subject, Type.integer(5), Type.integer(0));
+
+      assertBoxedStrictEqual(result, textBasedEmptyBinary);
+    });
+
+    it("returns the whole binary for the whole range", () => {
+      const result = part(subject, Type.integer(0), Type.integer(5));
+
+      assertBoxedStrictEqual(result, Bitstring.fromText("abcde"));
+    });
+
+    it("returns a part of a subject that starts mid-byte", () => {
+      const whole = Bitstring.fromBytes([255, 1, 2, 3]);
+      const midByteSubject = Bitstring.takeChunk(whole, 3, 16);
+      const result = part(midByteSubject, integer1, integer1);
+
+      assertBoxedStrictEqual(result, Bitstring.fromBytes([8]));
+    });
+
+    it("raises ArgumentError when the part runs past the end", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(4), Type.integer(2)),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when a negative length runs past the start", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(0), Type.integer(-1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the length is a big integer", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(2), Type.integer(2n ** 60n)),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the position is past the end", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(6), Type.integer(0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the position is past the end with a negative length", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(6), Type.integer(-1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the position is negative", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(-1), Type.integer(2)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the position is a big integer", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(2n ** 60n), Type.integer(0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when the position is not an integer", () => {
+      assertBoxedError(
+        () => part(subject, Type.atom("a"), Type.integer(2)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when the length is not an integer", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(1), Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when the position is past the end and the length is not an integer", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(6), Type.atom("a")),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when the position is negative and the length is not an integer", () => {
+      assertBoxedError(
+        () => part(subject, Type.integer(-1), Type.atom("a")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "out of range"],
+          [3, "not an integer"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError when the subject is a bitstring", () => {
+      assertBoxedError(
+        () => part(Type.bitstring([0, 0, 1]), Type.integer(0), Type.integer(0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "is a bitstring (expected a binary)"),
+      );
+    });
+
+    it("raises ArgumentError when the subject is not a binary", () => {
+      assertBoxedError(
+        () => part(Type.atom("a"), Type.integer(0), Type.integer(0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError when no argument is valid", () => {
+      assertBoxedError(
+        () => part(Type.atom("a"), Type.atom("x"), Type.atom("x")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a binary"],
+          [2, "not an integer"],
+          [3, "not an integer"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [subject, Type.integer(4), Type.integer(2)];
+
+      let caught;
+
+      try {
+        part(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("part", Type.list(args)),
+      ]);
+    });
+
+    describe("client-only behaviour", () => {
+      it("replaces a lone surrogate in the subject's text with U+FFFD for the whole range", () => {
+        // The lone surrogate takes 3 bytes.
+        const result = part(
+          Bitstring.fromText("a\ud800"),
+          integer0,
+          Type.integer(4),
+        );
+
+        assert.equal(Bitstring.toText(result), "a\ufffd");
+      });
+    });
+  });
+
+  describe("referenced_byte_size/1", () => {
+    const testedFun = Erlang_Binary["referenced_byte_size/1"];
+
+    const buildWhole = () =>
+      Erlang_Binary["copy/2"](Bitstring.fromText("a"), Type.integer(100));
+
+    const zeroBits = (bitCount) => Type.bitstring(new Array(bitCount).fill(0));
+
+    it("empty binary", () => {
+      assert.deepStrictEqual(testedFun(textBasedEmptyBinary), integer0);
+    });
+
+    it("small binary", () => {
+      assert.deepStrictEqual(testedFun(Bitstring.fromText("abc")), integer3);
+    });
+
+    it("whole large binary", () => {
+      assert.deepStrictEqual(testedFun(buildWhole()), Type.integer(100));
+    });
+
+    it("part of a larger binary", () => {
+      const part = Bitstring.takeChunk(buildWhole(), 0, 8 * 70);
+
+      assert.deepStrictEqual(testedFun(part), Type.integer(100));
+    });
+
+    it("part that starts 3 bits in", () => {
+      const part = Bitstring.takeChunk(buildWhole(), 3, 8 * 70);
+
+      assert.deepStrictEqual(testedFun(part), Type.integer(100));
+    });
+
+    it("part that starts 1 bit in and spans all the bytes", () => {
+      const part = Bitstring.takeChunk(buildWhole(), 1, 8 * 99);
+
+      assert.deepStrictEqual(testedFun(part), Type.integer(100));
+    });
+
+    it("copy of a part of a larger binary", () => {
+      const part = Bitstring.takeChunk(buildWhole(), 0, 8 * 70);
+      const copy = Erlang_Binary["copy/1"](part);
+
+      assert.deepStrictEqual(testedFun(copy), Type.integer(70));
+    });
+
+    it("bitstring with less than a byte", () => {
+      assert.deepStrictEqual(testedFun(Type.bitstring([0, 0, 1])), integer0);
+    });
+
+    it("bitstring of up to 512 bits with leftover bits", () => {
+      const subject = Type.bitstring([...new Array(18).fill(0), 1]);
+
+      assert.deepStrictEqual(testedFun(subject), Type.integer(2));
+    });
+
+    it("bitstring of 513 bits", () => {
+      assert.deepStrictEqual(testedFun(zeroBits(513)), Type.integer(65));
+    });
+
+    it("bitstring of 801 bits", () => {
+      assert.deepStrictEqual(testedFun(zeroBits(801)), Type.integer(101));
+    });
+
+    it("raises ArgumentError if the argument is not a bitstring", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        testedFun(atomAbc);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame("referenced_byte_size", Type.list([atomAbc])),
+      ]);
+    });
+
+    // The BEAM gives other numbers here, see the comment above the port.
+    describe("client-only behaviour", () => {
+      it("part of up to 64 bytes gives the larger binary's size", () => {
+        const part = Bitstring.takeChunk(buildWhole(), 0, 8 * 10);
+
+        assert.deepStrictEqual(testedFun(part), Type.integer(100));
+      });
+
+      it("binary built by appending gives its buffer's size with the spare room", () => {
+        const append = (acc, value) =>
+          Bitstring.build([
+            ["append", 1, 1, false, acc, null],
+            ["integer", 2, 1, false, Type.integer(value), Type.integer(8)],
+          ]);
+
+        // The second append makes a buffer twice the 3 bytes it needs.
+        const subject = append(append(Bitstring.fromText("a"), 98), 99);
+
+        assert.deepStrictEqual(testedFun(subject), Type.integer(6));
+        assert.equal(Bitstring.toText(subject), "abc");
+      });
+
+      it("part that starts mid-byte gives its own size once its bytes are read", () => {
+        const part = Bitstring.takeChunk(buildWhole(), 3, 8 * 70);
+        assert.deepStrictEqual(testedFun(part), Type.integer(100));
+
+        Bitstring.toBytes(part);
+        assert.deepStrictEqual(testedFun(part), Type.integer(70));
+      });
+
+      it("part that ends mid-byte gives its own size once its bytes are read, if bits after its last one are set", () => {
+        const whole = Bitstring.fromBytes(new Uint8Array(100).fill(255));
+        const part = Bitstring.takeChunk(whole, 0, 564);
+        assert.deepStrictEqual(testedFun(part), Type.integer(100));
+
+        Bitstring.toBytes(part);
+        assert.deepStrictEqual(testedFun(part), Type.integer(71));
+      });
+    });
   });
 
   describe("replace/3", () => {
@@ -2219,6 +4004,22 @@ describe("Erlang_Binary", () => {
         assertBoxedStrictEqual(result, Bitstring.fromText("XcXc"));
       });
 
+      it("passes a matched part that isn't valid UTF-8", () => {
+        const subject = Bitstring.fromBytes([97, 255, 254, 98]);
+        const pattern = Bitstring.fromBytes([255, 254]);
+
+        const replacement = syncFunFixture(["matched"], (context) =>
+          Bitstring.concat([context.vars.matched, Bitstring.fromText("X")]),
+        );
+
+        const result = replace(subject, pattern, replacement, Type.list());
+
+        assertBoxedStrictEqual(
+          result,
+          Bitstring.fromBytes([97, 255, 254, 88, 98]),
+        );
+      });
+
       it("raises error if function returns non-binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
@@ -2480,6 +4281,71 @@ describe("Erlang_Binary", () => {
         assertBoxedStrictEqual(result, Bitstring.fromText("X def X ghi abc"));
       });
 
+      it("keeps the text around the scope with a replacement function", () => {
+        const subject = Bitstring.fromText("abc abc abc abc");
+        const pattern = Bitstring.fromText("abc");
+
+        const replacement = syncFunFixture(["matched"], (context) =>
+          Bitstring.fromText(`[${Bitstring.toText(context.vars.matched)}]`),
+        );
+
+        const scope = Type.tuple([
+          Type.atom("scope"),
+          Type.tuple([Type.integer(4), Type.integer(8)]),
+        ]);
+
+        assertBoxedStrictEqual(
+          replace(subject, pattern, replacement, Type.list([scope])),
+          Bitstring.fromText("abc [abc] abc abc"),
+        );
+
+        assertBoxedStrictEqual(
+          replace(
+            subject,
+            pattern,
+            replacement,
+            Type.list([scope, Type.atom("global")]),
+          ),
+          Bitstring.fromText("abc [abc] [abc] abc"),
+        );
+      });
+
+      it("keeps the text around the scope with :insert_replaced", () => {
+        const subject = Bitstring.fromText("abc abc abc abc");
+        const pattern = Bitstring.fromText("abc");
+        const replacement = Bitstring.fromText("[]");
+
+        const scope = Type.tuple([
+          Type.atom("scope"),
+          Type.tuple([Type.integer(4), Type.integer(8)]),
+        ]);
+
+        const insertReplaced = Type.tuple([
+          Type.atom("insert_replaced"),
+          Type.integer(1),
+        ]);
+
+        assertBoxedStrictEqual(
+          replace(
+            subject,
+            pattern,
+            replacement,
+            Type.list([scope, insertReplaced]),
+          ),
+          Bitstring.fromText("abc [abc] abc abc"),
+        );
+
+        assertBoxedStrictEqual(
+          replace(
+            subject,
+            pattern,
+            replacement,
+            Type.list([scope, insertReplaced, Type.atom("global")]),
+          ),
+          Bitstring.fromText("abc [abc] [abc] abc"),
+        );
+      });
+
       it("returns original subject when scope length is zero", () => {
         const subject = Bitstring.fromText("hello world");
         const pattern = Bitstring.fromText("world");
@@ -2600,6 +4466,98 @@ describe("Erlang_Binary", () => {
         const result = replace(subject, pattern, replacement, options);
 
         assertBoxedStrictEqual(result, Bitstring.fromText("b"));
+      });
+    });
+
+    describe("client-only behaviour", () => {
+      const subject = Bitstring.fromText("hello world");
+      const noMatchPattern = Bitstring.fromText("xyz");
+      const replacement = Bitstring.fromText("[]");
+
+      const insertReplacedOptions = Type.list([
+        Type.atom("global"),
+        Type.tuple([Type.atom("insert_replaced"), Type.integer(1)]),
+      ]);
+
+      it("returns the subject itself when a binary replacement has no match", () => {
+        const result = replace(
+          subject,
+          noMatchPattern,
+          replacement,
+          Type.list(),
+        );
+
+        assert.strictEqual(result, subject);
+      });
+
+      it("returns the subject itself when a function replacement has no match", () => {
+        const fun = syncFunFixture(["_matched"], (_context) => replacement);
+        const result = replace(subject, noMatchPattern, fun, Type.list());
+
+        assert.strictEqual(result, subject);
+      });
+
+      it("returns the subject itself when :insert_replaced has no match", () => {
+        const result = replace(
+          subject,
+          noMatchPattern,
+          replacement,
+          insertReplacedOptions,
+        );
+
+        assert.strictEqual(result, subject);
+      });
+
+      it("doesn't make the replacement's bytes when nothing matches", () => {
+        const textReplacement = Bitstring.fromText("[]");
+        replace(subject, noMatchPattern, textReplacement, Type.list());
+
+        // Still the same as a fresh term, so it holds no bytes
+        assert.deepStrictEqual(textReplacement, Bitstring.fromText("[]"));
+      });
+
+      it("doesn't make the replacement's bytes when the parts hold text", () => {
+        const textReplacement = Bitstring.fromText("[]");
+
+        const result = replace(
+          subject,
+          Bitstring.fromText("o"),
+          textReplacement,
+          Type.list([Type.atom("global")]),
+        );
+
+        // Still the same as a fresh term, so it holds no bytes
+        assert.deepStrictEqual(textReplacement, Bitstring.fromText("[]"));
+        assertBoxedStrictEqual(result, Bitstring.fromText("hell[] w[]rld"));
+      });
+
+      it("decodes nothing when the function ignores the matched part", () => {
+        const fun = syncFunFixture(["_matched"], (_context) => replacement);
+        const options = Type.list([Type.atom("global")]);
+        let result;
+
+        const decodeCallCount = countDecodeCalls(() => {
+          result = replace(subject, Bitstring.fromText("o"), fun, options);
+        });
+
+        assert.equal(decodeCallCount, 0);
+        assertBoxedStrictEqual(result, Bitstring.fromText("hell[] w[]rld"));
+      });
+
+      it("decodes nothing with :insert_replaced", () => {
+        let result;
+
+        const decodeCallCount = countDecodeCalls(() => {
+          result = replace(
+            subject,
+            Bitstring.fromText("o"),
+            replacement,
+            insertReplacedOptions,
+          );
+        });
+
+        assert.equal(decodeCallCount, 0);
+        assertBoxedStrictEqual(result, Bitstring.fromText("hell[o] w[o]rld"));
       });
     });
 
@@ -3610,7 +5568,7 @@ describe("Erlang_Binary", () => {
         const options = Type.list();
         const result = split(subject, pattern, options);
 
-        assert.deepStrictEqual(result, Type.list([Bitstring.fromText("test")]));
+        assertBoxedStrictEqual(result, Type.list([Bitstring.fromText("test")]));
       });
 
       it("splits with multiple patterns", () => {
@@ -3640,7 +5598,7 @@ describe("Erlang_Binary", () => {
         const options = Type.list();
         const result = split(subject, pattern, options);
 
-        assert.deepStrictEqual(result, Type.list([Bitstring.fromText("")]));
+        assertBoxedStrictEqual(result, Type.list([Bitstring.fromText("")]));
       });
     });
 
@@ -3769,7 +5727,7 @@ describe("Erlang_Binary", () => {
 
         const result = split(subject, pattern, options);
 
-        assert.deepStrictEqual(result, Type.list([Bitstring.fromText("abc")]));
+        assertBoxedStrictEqual(result, Type.list([Bitstring.fromText("abc")]));
       });
 
       it("returns original binary when scope length is zero", () => {
@@ -3785,7 +5743,7 @@ describe("Erlang_Binary", () => {
 
         const result = split(subject, pattern, options);
 
-        assert.deepStrictEqual(result, Type.list([Bitstring.fromText("abc")]));
+        assertBoxedStrictEqual(result, Type.list([Bitstring.fromText("abc")]));
       });
 
       it("works with scope and multiple patterns", () => {
@@ -3922,6 +5880,52 @@ describe("Erlang_Binary", () => {
             Bitstring.fromText(""),
           ]),
         );
+      });
+    });
+
+    describe("client-only behaviour", () => {
+      const pattern = Bitstring.fromText("x");
+
+      const assertReturnsSubject = (subject, options) => {
+        const parts = Type.listToArray(split(subject, pattern, options));
+
+        assert.equal(parts.length, 1);
+        assert.strictEqual(parts[0], subject);
+      };
+
+      it("returns the subject itself when there is no match", () => {
+        assertReturnsSubject(Bitstring.fromText("abc"), Type.list());
+      });
+
+      it("returns the subject itself when there is no match with :global", () => {
+        assertReturnsSubject(
+          Bitstring.fromText("abc"),
+          Type.list([Type.atom("global")]),
+        );
+      });
+
+      it("returns the subject itself when it's empty", () => {
+        assertReturnsSubject(Bitstring.fromText(""), Type.list());
+      });
+
+      it("returns the subject itself when the scope leaves no range to search", () => {
+        for (const start of [1, 3]) {
+          const scope = Type.tuple([
+            Type.atom("scope"),
+            Type.tuple([Type.integer(start), Type.integer(0)]),
+          ]);
+
+          assertReturnsSubject(Bitstring.fromText("axc"), Type.list([scope]));
+
+          assertReturnsSubject(
+            Bitstring.fromText("axc"),
+            Type.list([scope, Type.atom("global")]),
+          );
+        }
+      });
+
+      it("returns the subject itself when it isn't valid UTF-8", () => {
+        assertReturnsSubject(Bitstring.fromBytes([97, 255, 98]), Type.list());
       });
     });
 

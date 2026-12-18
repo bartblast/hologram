@@ -12,8 +12,12 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Context
+  alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.IR
   alias Hologram.NativeRecord
   alias Hologram.Test.Differential
+  alias Hologram.Test.MadeFun
 
   @root Path.expand("../../..", __DIR__)
 
@@ -100,12 +104,15 @@ defmodule Hologram.Test.BytecodeRunner do
   function the BEAM has and the client lacks isn't ported yet, so it gives missing, while a call
   to a function the module imports and the BEAM lacks raises undef like on the BEAM, also when
   the client or the BEAM lacks its whole module. An arg is any term
-  `Hologram.Compiler.Bytecode.Constant.encode/1` takes, external funs included, or
-  `{:js, expression}` for pids, ports, refs and local funs, which come back as
+  `Hologram.Compiler.Bytecode.Constant.encode/1` takes, external funs included, a fun built by
+  `Hologram.Test.MadeFun.build/2`, also inside a list, tuple or map, or `{:js, expression}` for
+  pids, ports, refs and other local funs. Pids, ports, refs and funs come back as
   `{:js_term, type, inspect_text}`. A failed node run raises with node's output, and a run past
   the timeout kills node and raises. Options:
 
     * `:families` - the instruction families to compile with (default: the real ones)
+    * `:functions`, `:skip` - the options of `Hologram.Compiler.Bytecode.compile/3` for the main
+      module (default: compile all functions, skip none)
     * `:other_modules` - BEAM binaries of modules the main module calls, compiled with the same
       families and put before the main module's JS (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
@@ -150,11 +157,18 @@ defmodule Hologram.Test.BytecodeRunner do
       |> Enum.map(&without_module_info(beam_file(&1)))
 
     beam_files = [beam_file | other_beam_files]
-    module_js = Enum.map_join(beam_files, "\n", &Bytecode.compile(&1, families))
+    main_js = Bytecode.compile(beam_file, families, Keyword.take(opts, [:functions, :skip]))
+    other_js = Enum.map(other_beam_files, &Bytecode.compile(&1, families))
+    module_js = Enum.join([main_js | other_js], "\n")
 
     imports =
       Enum.flat_map(beam_files, &(&1.imports ++ absent_local_calls(&1))) ++
         Keyword.get(opts, :missing, [])
+
+    made_fun_js =
+      if Enum.any?(calls, fn {_name, args} -> holds_made_fun?(args) end),
+        do: made_fun_module_js(),
+        else: ""
 
     script_path = Path.join(tmp_dir, "run.mjs")
 
@@ -162,7 +176,7 @@ defmodule Hologram.Test.BytecodeRunner do
       script_path,
       script_js(
         beam_file.module,
-        module_js,
+        made_fun_js <> module_js,
         Keyword.get(opts, :setup_js, ""),
         Enum.split_with(imports, &beam_has_function?/1),
         calls,
@@ -186,6 +200,32 @@ defmodule Hologram.Test.BytecodeRunner do
     end
 
     results
+  end
+
+  @doc """
+  Returns the JS the IR compiler gives for the Elixir modules, one after another, for the
+  `:setup_js` option of `run_js/4`, so the compiled code can call them, or so they can be run
+  through a main module that calls them. A module is read from its BEAM file on the code path, and
+  a `{module, binary}` pair from the BEAM binary, which needs debug info. Options:
+
+    * `:transform` - a function each module's `Hologram.Compiler.IR.ModuleDefinition` goes through
+      before it's encoded, like `Hologram.Compiler.hide_server_only_defaults/2` (default: none)
+  """
+  @spec ir_js([module | {module, binary}], keyword) :: String.t()
+  def ir_js(modules, opts \\ []) do
+    transform = Keyword.get(opts, :transform, &Function.identity/1)
+
+    Enum.map_join(modules, "\n", fn
+      {module, binary} -> module_ir_js(module, binary, transform)
+      module -> module_ir_js(module, nil, transform)
+    end)
+  end
+
+  defp module_ir_js(module, beam_source, transform) do
+    module
+    |> IR.for_module(beam_source)
+    |> transform.()
+    |> Encoder.encode_ir(%Context{module: module})
   end
 
   @doc """
@@ -505,7 +545,76 @@ defmodule Hologram.Test.BytecodeRunner do
 
   defp arg_js({:js, expression}, true), do: expression
 
-  defp arg_js(term, _js_args?), do: Constant.encode(term)
+  defp arg_js(term, _js_args?), do: term_js(term)
+
+  # Constant.encode/1 raises on a local fun wherever it is in a term, so a term holding a made-up
+  # fun is walked here down to the fun, and the rest of it is left to Constant.encode/1.
+  defp term_js(term) do
+    cond do
+      MadeFun.made?(term) -> made_fun_js(term)
+      holds_made_fun?(term) -> container_js(term)
+      true -> Constant.encode(term)
+    end
+  end
+
+  defp made_fun_js(fun) do
+    {:arity, arity} = Function.info(fun, :arity)
+    outcomes_js = term_js(MadeFun.outcomes(fun))
+
+    ~s/#{Encoder.encode_as_class_name(MadeFun)}["build\/2"](#{Constant.encode(arity)}, #{outcomes_js})/
+  end
+
+  defp container_js(term) when is_tuple(term) do
+    "Type.tuple([#{terms_js(Tuple.to_list(term))}])"
+  end
+
+  defp container_js(term) when is_list(term) do
+    type = if List.improper?(term), do: "improperList", else: "list"
+
+    "Type.#{type}([#{terms_js(list_parts(term))}])"
+  end
+
+  defp container_js(term) when is_map(term) do
+    pairs_js =
+      term
+      |> :maps.to_list()
+      |> Enum.sort()
+      |> Enum.map_join(", ", fn {key, value} -> "[#{term_js(key)}, #{term_js(value)}]" end)
+
+    "Type.map([#{pairs_js}])"
+  end
+
+  defp terms_js(terms), do: Enum.map_join(terms, ", ", &term_js/1)
+
+  defp holds_made_fun?(term) when is_tuple(term), do: holds_made_fun?(Tuple.to_list(term))
+
+  defp holds_made_fun?(term) when is_list(term) do
+    term
+    |> list_parts()
+    |> Enum.any?(&holds_made_fun?/1)
+  end
+
+  defp holds_made_fun?(term) when is_map(term), do: holds_made_fun?(:maps.to_list(term))
+
+  defp holds_made_fun?(term), do: MadeFun.made?(term)
+
+  # The list's elements, with an improper tail as the last one.
+  defp list_parts([head | tail]) when is_list(tail), do: [head | list_parts(tail)]
+
+  defp list_parts([head | tail]), do: [head, tail]
+
+  defp list_parts([]), do: []
+
+  # Compiled with the real families whatever :families says, since the module isn't under test.
+  # Its imports get no stubs, so they don't change what the tested module sees.
+  defp made_fun_module_js do
+    {MadeFun, binary, _file} = :code.get_object_code(MadeFun)
+
+    binary
+    |> beam_file()
+    |> without_module_info()
+    |> Bytecode.compile(@families)
+  end
 
   # An absolute file URL, since a path relative to the script breaks when the tmp dir goes through
   # a symlink (node resolves the script's real path). Path.expand/1 gives forward slashes, also on

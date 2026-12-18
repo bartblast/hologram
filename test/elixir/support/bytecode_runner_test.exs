@@ -5,6 +5,9 @@ defmodule Hologram.Test.BytecodeRunnerTest do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Bytecode.UnsupportedError
+  alias Hologram.Compiler.IR
+  alias Hologram.Test.MadeFun
 
   @moduletag :tmp_dir
 
@@ -100,6 +103,129 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     assert is_binary(text)
   end
 
+  describe "a made-up fun arg" do
+    @apply_source """
+    -module(bytecode_runner_test_apply).
+    -export([run/2, in_list/2, in_improper_list/2, in_tuple/2, in_map/2, nested/2]).
+    run(F, Args) -> apply(F, Args).
+    in_list([_, F], Args) -> apply(F, Args).
+    in_improper_list([_ | F], Args) -> apply(F, Args).
+    in_tuple({_, {F}}, Args) -> apply(F, Args).
+    in_map(Map, Args) -> [{F, G}] = maps:to_list(Map), {apply(F, Args), apply(G, Args)}.
+    nested(F, Args) -> apply(apply(F, []), Args).
+    """
+
+    # Each outcome holds its own number, so a hash that differs on JS shows in the result.
+    defp numbered_fun(arity) do
+      outcomes = Enum.map(1..97, &{:value, &1})
+      MadeFun.build(arity, List.to_tuple(outcomes))
+    end
+
+    test "picks the same outcome as on the BEAM for args of every type", %{tmp_dir: tmp_dir} do
+      values = [
+        0,
+        1,
+        -1,
+        -5,
+        999_983,
+        -999_983,
+        123_456_789_012_345_678_901_234_567_890,
+        -123_456_789_012_345_678_901_234_567_890,
+        0.0,
+        -0.0,
+        1.0,
+        -2.5,
+        1.0e300,
+        :abc,
+        :zażółć,
+        nil,
+        "",
+        "abc",
+        "zażółć",
+        <<255, 0, 128>>,
+        <<1::1>>,
+        <<0::7>>,
+        <<1, 2, 3::5>>,
+        [],
+        [1, [2, :a], "b"],
+        [1, 2 | 3],
+        [1 | :tail],
+        {},
+        {1, {2, {3.0}}},
+        %{},
+        %{:a => 1, "b" => [2], {4} => -0.0},
+        &:erlang.abs/1
+      ]
+
+      calls = Enum.map(values, &{:run, [numbered_fun(1), [&1]]})
+
+      assert_runs_like_beam(@apply_source, calls, tmp_dir)
+    end
+
+    test "runs like on the BEAM for each arity", %{tmp_dir: tmp_dir} do
+      calls =
+        for arity <- 0..MadeFun.max_arity(),
+            fun <- [numbered_fun(arity), MadeFun.build(arity, {:args})] do
+          {:run, [fun, Enum.take([:a, "b", 3], arity)]}
+        end
+
+      ordered = MadeFun.build(2, {:ordered})
+
+      ordered_calls =
+        Enum.map([[1, 2], [2, 1], [1, 1.0], [:a, "a"]], &{:run, [ordered, &1]})
+
+      assert_runs_like_beam(@apply_source, calls ++ ordered_calls, tmp_dir)
+    end
+
+    test "raises like on the BEAM with each class", %{tmp_dir: tmp_dir} do
+      calls =
+        for class <- [:error, :throw, :exit],
+            do: {:run, [MadeFun.build(2, {{:raise, class}}), [1, [:a]]]}
+
+      assert run_beam(compile_erlang(@apply_source), calls) ==
+               Enum.map([:error, :throw, :exit], &{:error, &1, {:made_fun, [1, [:a]]}})
+
+      assert_runs_like_beam(@apply_source, calls, tmp_dir)
+    end
+
+    test "is encoded inside a list, tuple, map and another made-up fun", %{tmp_dir: tmp_dir} do
+      fun = numbered_fun(1)
+      echo = MadeFun.build(1, {:args})
+
+      calls = [
+        {:in_list, [[1, fun], ["x"]]},
+        {:in_improper_list, [[1 | fun], ["x"]]},
+        {:in_tuple, [{1, {fun}}, ["x"]]},
+        {:in_map, [%{fun => echo}, ["x"]]},
+        {:nested, [MadeFun.build(0, {{:value, fun}}), ["x"]]}
+      ]
+
+      assert_runs_like_beam(@apply_source, calls, tmp_dir)
+    end
+
+    test "runs whatever families the module is compiled with", %{tmp_dir: tmp_dir} do
+      fun = numbered_fun(1)
+
+      assert [{:ok, {:js_term, :anonymous_function, _text}}] =
+               run_js(compile_erlang(@identity_source), [{:id, [fun]}], tmp_dir,
+                 families: [Instructions.Calls]
+               )
+    end
+
+    test "raises when it's another local fun", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@identity_source)
+      fun = fn x -> x end
+
+      for arg <- [fun, [MadeFun.build(1, {:args}), fun], MadeFun.build(1, {{:value, fun}})] do
+        assert_raise UnsupportedError,
+                     ~r/can't encode #Function<.*> as a bytecode constant/,
+                     fn ->
+                       run_js(binary, [{:id, [arg]}], tmp_dir)
+                     end
+      end
+    end
+  end
+
   # Node resolves the script's real path, so imports relative to the symlinked path would break.
   # Skipped where no symlink can be made (Windows without the privilege).
   test "runs in a tmp dir reached through a symlink", %{tmp_dir: tmp_dir} do
@@ -119,6 +245,61 @@ defmodule Hologram.Test.BytecodeRunnerTest do
 
     assert run_js(compile_erlang(@identity_source), [{:id, [:a]}], tmp_dir, setup_js: setup_js) ==
              [{:ok, :replaced}]
+  end
+
+  describe "ir_js/2" do
+    @run_source """
+    -module(bytecode_runner_test_run).
+    -export([run/3]).
+    run(M, F, A) -> apply(M, F, A).
+    """
+
+    test "gives the JS of a module from its BEAM file on the code path", %{tmp_dir: tmp_dir} do
+      module = Hologram.Test.Fixtures.Compiler.Module26
+
+      assert run_js(compile_erlang(@run_source), [{:run, [module, :my_fun, []]}], tmp_dir,
+               setup_js: ir_js([module])
+             ) == [{:ok, :my_value}]
+    end
+
+    test "gives the JS of a module from its BEAM binary, as the transform returns it", %{
+      tmp_dir: tmp_dir
+    } do
+      module = random_module()
+
+      [{^module, binary}] =
+        Code.compile_string("""
+        defmodule #{inspect(module)} do
+          @compile :debug_info
+          def double(x), do: x * 2
+          def dropped, do: :dropped
+        end
+        """)
+
+      on_exit(fn ->
+        :code.purge(module)
+        :code.delete(module)
+      end)
+
+      transform = fn module_def ->
+        expressions =
+          Enum.reject(
+            module_def.body.expressions,
+            &match?(%IR.FunctionDefinition{name: :dropped}, &1)
+          )
+
+        %{module_def | body: %{module_def.body | expressions: expressions}}
+      end
+
+      setup_js = ir_js([{module, binary}], transform: transform)
+
+      assert run_js(
+               compile_erlang(@run_source),
+               [{:run, [module, :double, [2]]}, {:run, [module, :dropped, []]}],
+               tmp_dir,
+               setup_js: setup_js
+             ) == [{:ok, 4}, {:error, :error, :undef}]
+    end
   end
 
   test "a timeout that isn't 1 to 4294967295 milliseconds raises before node starts", %{

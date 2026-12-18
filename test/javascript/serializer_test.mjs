@@ -192,6 +192,50 @@ describe("Serializer", () => {
           });
         });
 
+        describe("compiled", () => {
+          // A compiled fun of arity 1 whose env holds a tuple, an integer and another compiled fun.
+          function compiledFunFixture() {
+            const innerFun = Type.compiledFunction(
+              Type.atom("my_module"),
+              "-my_fun/0-fun-1-",
+              2,
+              1,
+              12345,
+              [],
+              (...args) => Type.tuple(args),
+            );
+
+            return Type.compiledFunction(
+              Type.atom("my_module"),
+              "-my_fun/0-fun-0-",
+              1,
+              0,
+              12345,
+              [
+                Type.tuple([Type.atom("a"), Type.integer(2)]),
+                Type.integer(3),
+                innerFun,
+              ],
+              (...args) => Type.tuple(args),
+            );
+          }
+
+          it("client destination", () => {
+            const expected =
+              '[4,{"t":"cf","m":"amy_module","n":"j-my_fun/0-fun-0-","a":4,"i":0,"o":12345,"u":2,"e":[{"t":"t","d":["aa","i2"]},"i3",{"t":"cf","m":"amy_module","n":"j-my_fun/0-fun-1-","a":2,"i":1,"o":12345,"u":1,"e":[]}]}]';
+
+            assert.equal(serialize(compiledFunFixture(), "client"), expected);
+          });
+
+          it("server destination", () => {
+            assert.throw(
+              () => serialize(compiledFunFixture(), "server"),
+              HologramRuntimeError,
+              "cannot serialize function: not a named function capture",
+            );
+          });
+        });
+
         describe("non-capture", () => {
           describe("top-level", () => {
             it("server destination", () => {
@@ -1248,15 +1292,15 @@ describe("Serializer", () => {
         assert.isTrue(serialize(term) === expected);
       });
 
-      // A fun goes to the client whole, with the terms in its env.
+      // A fun goes to the client by name, with the terms in its env.
       it("compiled fun, to the client", () => {
         // Each fun has its own uniq
         const serializeFuns = (depth) =>
           serialize(deepTermFixture("compiledFun", {depth}), "client")
             .slice(3, -1)
-            .replace(/"uniq":"i\d+"/g, '"uniq":"i0"');
+            .replace(/"u":\d+/g, '"u":0');
 
-        const [before, after] = serializeFuns(1).split(/"i1"(?=]},"index")/);
+        const [before, after] = serializeFuns(1).split(/"i1"(?=]})/);
 
         const expected = `${before.repeat(DEEP_NESTING)}"i1"${after.repeat(DEEP_NESTING)}`;
 

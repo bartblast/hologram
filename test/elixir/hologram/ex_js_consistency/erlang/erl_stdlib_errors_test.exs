@@ -89,6 +89,66 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "binary decode_unsigned/1: not a binary" do
+      stacktrace = [{:binary, :decode_unsigned, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "binary decode_unsigned/2: bad endianness" do
+      stacktrace = [{:binary, :decode_unsigned, ["abc", :x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "must be 'big' or 'little'"
+             }
+    end
+
+    test "binary decode_unsigned/2: bad subject and endianness" do
+      stacktrace = [{:binary, :decode_unsigned, [:x, 1], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a binary",
+               2 => "must be 'big' or 'little'"
+             }
+    end
+
+    test "binary decode_unsigned/2: bitstring subject" do
+      stacktrace = [{:binary, :decode_unsigned, [<<1::3>>, :little], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "is a bitstring (expected a binary)"
+             }
+    end
+
+    test "binary encode_unsigned/1: not an integer" do
+      stacktrace = [{:binary, :encode_unsigned, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not an integer"}
+    end
+
+    test "binary encode_unsigned/1: negative integer" do
+      stacktrace = [{:binary, :encode_unsigned, [-1], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "out of range"}
+    end
+
+    test "binary encode_unsigned/2: bad endianness" do
+      stacktrace = [{:binary, :encode_unsigned, [1, :x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "must be 'big' or 'little'"
+             }
+    end
+
+    test "binary encode_unsigned/2: bad value and endianness" do
+      stacktrace = [{:binary, :encode_unsigned, [:x, 1], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an integer",
+               2 => "must be 'big' or 'little'"
+             }
+    end
+
     test "binary first: empty binary" do
       stacktrace = [{:binary, :first, [""], @error_info}]
 
@@ -108,6 +168,30 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
 
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
                1 => "a zero-sized binary is not allowed"
+             }
+    end
+
+    test "binary list_to_bin: not an iodata term" do
+      stacktrace = [{:binary, :list_to_bin, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an iodata term"
+             }
+    end
+
+    test "binary longest_common_prefix: not a flat list of binaries" do
+      stacktrace = [{:binary, :longest_common_prefix, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a flat list of binaries"
+             }
+    end
+
+    test "binary longest_common_suffix: not a flat list of binaries" do
+      stacktrace = [{:binary, :longest_common_suffix, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a flat list of binaries"
              }
     end
 
@@ -228,6 +312,54 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
                1 => "not a binary",
                2 => "not a valid {Pos,Length} tuple"
+             }
+    end
+
+    test "binary part/3: length out of range" do
+      stacktrace = [{:binary, :part, ["abcde", 4, 2], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{3 => "out of range"}
+    end
+
+    test "binary part/3: position past the end" do
+      stacktrace = [{:binary, :part, ["abcde", 6, 0], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
+    end
+
+    test "binary part/3: negative position" do
+      stacktrace = [{:binary, :part, ["abcde", -1, 2], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
+    end
+
+    test "binary part/3: position past the end and non-integer length" do
+      stacktrace = [{:binary, :part, ["abcde", 6, :a], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{3 => "not an integer"}
+    end
+
+    test "binary part/3: no valid argument" do
+      stacktrace = [{:binary, :part, [:a, :x, :x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a binary",
+               2 => "not an integer",
+               3 => "not an integer"
+             }
+    end
+
+    test "binary referenced_byte_size: not a binary" do
+      stacktrace = [{:binary, :referenced_byte_size, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "binary referenced_byte_size: bitstring subject" do
+      stacktrace = [{:binary, :referenced_byte_size, [<<1::3>>], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "is a bitstring (expected a binary)"
              }
     end
 

@@ -886,49 +886,55 @@ describe("Bitstring", () => {
         );
       });
 
-      it("reserves less room when doubling the buffer fails", () => {
-        let acc = appendBuild(Type.bitstring(""), byte(2, 1));
-        acc = appendBuild(acc, byte(2, 2));
+      // Firefox throws the plain string for a buffer it can't allocate.
+      for (const [errorName, error] of [
+        ["a RangeError", new RangeError("Array buffer allocation failed")],
+        ["a string", "out of memory"],
+      ]) {
+        it(`reserves less room when doubling the buffer fails with ${errorName}`, () => {
+          let acc = appendBuild(Type.bitstring(""), byte(2, 1));
+          acc = appendBuild(acc, byte(2, 2));
 
-        const capacity = acc.bytes.buffer.byteLength;
-        const fillCount = capacity - acc.bytes.length;
+          const capacity = acc.bytes.buffer.byteLength;
+          const fillCount = capacity - acc.bytes.length;
 
-        for (let i = 0; i < fillCount; i++) {
-          acc = appendBuild(acc, byte(2, 3));
-        }
-
-        assert.strictEqual(acc.bytes.length, capacity);
-
-        const neededByteCount = acc.bytes.length + 1;
-        const RealArrayBuffer = globalThis.ArrayBuffer;
-
-        globalThis.ArrayBuffer = class extends RealArrayBuffer {
-          constructor(byteLength) {
-            if (byteLength >= 2 * neededByteCount) {
-              throw new RangeError("Array buffer allocation failed");
-            }
-
-            super(byteLength);
+          for (let i = 0; i < fillCount; i++) {
+            acc = appendBuild(acc, byte(2, 3));
           }
-        };
 
-        let result;
+          assert.strictEqual(acc.bytes.length, capacity);
 
-        try {
-          result = appendBuild(acc, byte(2, 4));
-        } finally {
-          globalThis.ArrayBuffer = RealArrayBuffer;
-        }
+          const neededByteCount = acc.bytes.length + 1;
+          const RealArrayBuffer = globalThis.ArrayBuffer;
 
-        assert.strictEqual(
-          result.bytes.buffer.byteLength,
-          Math.ceil(1.25 * neededByteCount),
-        );
+          globalThis.ArrayBuffer = class extends RealArrayBuffer {
+            constructor(byteLength) {
+              if (byteLength >= 2 * neededByteCount) {
+                throw error;
+              }
 
-        const next = appendBuild(result, byte(2, 5));
+              super(byteLength);
+            }
+          };
 
-        assert.strictEqual(next.bytes.buffer, result.bytes.buffer);
-      });
+          let result;
+
+          try {
+            result = appendBuild(acc, byte(2, 4));
+          } finally {
+            globalThis.ArrayBuffer = RealArrayBuffer;
+          }
+
+          assert.strictEqual(
+            result.bytes.buffer.byteLength,
+            Math.ceil(1.25 * neededByteCount),
+          );
+
+          const next = appendBuild(result, byte(2, 5));
+
+          assert.strictEqual(next.bytes.buffer, result.bytes.buffer);
+        });
+      }
 
       it("a view ending where its buffer's written bits end grows in place", () => {
         let grown = appendBuild(Type.bitstring(""), byte(2, 1));
@@ -1738,6 +1744,49 @@ describe("Bitstring", () => {
         Bitstring.toBytes(result),
         new Uint8Array([0xef, 0xbb, 0xbf, 97, 98]),
       );
+    });
+
+    describe("lone surrogates", () => {
+      const expectedBytes = new Uint8Array([
+        0xef, 0xbf, 0xbd, 0xef, 0xbf, 0xbd,
+      ]);
+
+      let high, low;
+
+      beforeEach(() => {
+        high = Bitstring.fromText("\uD83D");
+        low = Bitstring.fromText("\uDE00");
+      });
+
+      it("doesn't join two halves of a surrogate pair", () => {
+        const result = Bitstring.concat([high, low]);
+
+        assert.equal(result.text, "\uFFFD\uFFFD");
+        assert.deepStrictEqual(Bitstring.toBytes(result), expectedBytes);
+      });
+
+      it("doesn't join two halves with an empty string between them", () => {
+        const result = Bitstring.concat([high, Bitstring.fromText(""), low]);
+
+        assert.deepStrictEqual(Bitstring.toBytes(result), expectedBytes);
+      });
+
+      it("doesn't join two halves when the bytes of one were made first", () => {
+        Bitstring.maybeSetBytesFromText(high);
+
+        const result = Bitstring.concat([high, low]);
+
+        assert.deepStrictEqual(Bitstring.toBytes(result), expectedBytes);
+      });
+
+      it("doesn't join two halves when the bytes of both were made first", () => {
+        Bitstring.maybeSetBytesFromText(high);
+        Bitstring.maybeSetBytesFromText(low);
+
+        const result = Bitstring.concat([high, low]);
+
+        assert.deepStrictEqual(Bitstring.toBytes(result), expectedBytes);
+      });
     });
 
     it("skips empty bitstrings with no bits", () => {
@@ -2677,17 +2726,57 @@ describe("Bitstring", () => {
     });
 
     describe("utf8 segment type", () => {
+      const segment = Type.bitstringSegment(Type.variablePattern("value"), {
+        type: "utf8",
+      });
+
+      it("decodes a 1-byte sequence", () => {
+        const chunk = Bitstring.fromBytes([0x61]);
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(0x61));
+      });
+
+      it("decodes a 2-byte sequence", () => {
+        const chunk = Bitstring.fromBytes([0xc5, 0xbc]);
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(0x17c));
+      });
+
+      it("decodes a 3-byte sequence", () => {
+        const chunk = Bitstring.fromBytes([0xe2, 0x82, 0xac]);
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(0x20ac));
+      });
+
+      it("decodes a 4-byte sequence", () => {
+        const chunk = Bitstring.fromBytes([0xf0, 0x9f, 0x98, 0x80]);
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(0x1f600));
+      });
+
       it("decodes a byte order mark taken after a byte", () => {
         const bitstring = Bitstring.fromBytes([0x61, 0xef, 0xbb, 0xbf]);
         const chunk = Bitstring.takeChunk(bitstring, 8, 24);
 
-        const segment = Type.bitstringSegment(Type.variablePattern("value"), {
-          type: "utf8",
-        });
-
         const result = Bitstring.decodeSegmentChunk(segment, chunk);
 
         assert.deepStrictEqual(result, Type.integer(65279));
+      });
+
+      it("view not starting at bit 0", () => {
+        const chunk = bitstringView([0xc5, 0xbc], 2);
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.deepStrictEqual(result, Type.integer(0x17c));
       });
     });
 
@@ -2706,20 +2795,6 @@ describe("Bitstring", () => {
         HologramInterpreterError,
         expectedMessage,
       );
-    });
-
-    describe("utf8 segment type", () => {
-      it("view not starting at bit 0", () => {
-        const chunk = bitstringView([0xc5, 0xbc], 2);
-
-        const segment = Type.bitstringSegment(Type.variablePattern("value"), {
-          type: "utf8",
-        });
-
-        const result = Bitstring.decodeSegmentChunk(segment, chunk);
-
-        assert.deepStrictEqual(result, Type.integer(0x17c));
-      });
     });
   });
 
@@ -2834,8 +2909,8 @@ describe("Bitstring", () => {
       assert.equal(result, "s10:a,sb),s1:c");
     });
 
-    // Half of a surrogate pair is not valid text in any encoding. The encoder writes U+FFFD for
-    // it, so that is the character the key holds.
+    // Half of a surrogate pair is not valid text in any encoding, so the string holds U+FFFD in its
+    // place.
     it("string holding a lone surrogate", () => {
       const bitstring = Type.bitstring("a\uD800b");
       const result = Bitstring.encodeMapKey(bitstring);
@@ -2856,15 +2931,6 @@ describe("Bitstring", () => {
       const result = Bitstring.encodeMapKey(bitstring);
 
       assert.equal(result, "s2:\uFEFFA");
-    });
-
-    // The text is taken from the bytes again for the surrogate and keeps the mark.
-    it("string starting with a byte order mark and holding a lone surrogate", () => {
-      const bitstring = Type.bitstring("\uFEFF\uD800z");
-      const result = Bitstring.encodeMapKey(bitstring);
-
-      assert.equal(result, "s3:\uFEFF\uFFFDz");
-      assert.equal(bitstring.text, "\uFEFF\uFFFDz");
     });
   });
 
@@ -8192,6 +8258,39 @@ describe("Bitstring", () => {
         });
       });
 
+      describe("lone surrogate", () => {
+        const expected = {
+          type: "bitstring",
+          text: "a\uFFFD",
+          bytes: null,
+          bitOffset: 0,
+          leftoverBitCount: 0,
+          hex: null,
+        };
+
+        it("without size or unit specified", () => {
+          const segment = Type.bitstringSegment(Type.string("a\uD83D"), {
+            type: "binary",
+          });
+
+          const result = Bitstring.fromSegmentWithStringValue(segment);
+
+          assert.deepStrictEqual(result, expected);
+        });
+
+        it("with size * unit matching the complete string", () => {
+          const segment = Type.bitstringSegment(Type.string("a\uD83D"), {
+            type: "binary",
+            size: Type.integer(4),
+            unit: 8,
+          });
+
+          const result = Bitstring.fromSegmentWithStringValue(segment);
+
+          assert.deepStrictEqual(result, expected);
+        });
+      });
+
       describe("Unicode", () => {
         it("without size or unit specified", () => {
           const segment = Type.bitstringSegment(Type.string("全息图"), {
@@ -8356,19 +8455,55 @@ describe("Bitstring", () => {
     });
   });
 
-  it("fromText()", () => {
-    const result = Bitstring.fromText("Hologram");
+  describe("fromText()", () => {
+    it("well-formed text", () => {
+      const result = Bitstring.fromText("Hologram");
 
-    const expected = {
-      type: "bitstring",
-      text: "Hologram",
-      bytes: null,
-      bitOffset: 0,
-      leftoverBitCount: 0,
-      hex: null,
-    };
+      const expected = {
+        type: "bitstring",
+        text: "Hologram",
+        bytes: null,
+        bitOffset: 0,
+        leftoverBitCount: 0,
+        hex: null,
+      };
 
-    assert.deepStrictEqual(result, expected);
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("whole surrogate pair", () => {
+      const result = Bitstring.fromText("a\uD83D\uDE00");
+
+      assert.equal(result.text, "a😀");
+    });
+
+    it("lone high surrogate", () => {
+      const result = Bitstring.fromText("a\uD83D");
+
+      assert.equal(result.text, "a\uFFFD");
+
+      assert.deepStrictEqual(
+        Bitstring.toBytes(result),
+        new Uint8Array([97, 0xef, 0xbf, 0xbd]),
+      );
+    });
+
+    it("lone low surrogate", () => {
+      const result = Bitstring.fromText("\uDE00a");
+
+      assert.equal(result.text, "\uFFFDa");
+
+      assert.deepStrictEqual(
+        Bitstring.toBytes(result),
+        new Uint8Array([0xef, 0xbf, 0xbd, 97]),
+      );
+    });
+
+    it("text starting with a byte order mark and holding a lone surrogate", () => {
+      const result = Bitstring.fromText("\uFEFF\uD83Da");
+
+      assert.equal(result.text, "\uFEFF\uFFFDa");
+    });
   });
 
   describe("fromUtf8Runs()", () => {
@@ -8392,6 +8527,21 @@ describe("Bitstring", () => {
         new Uint8Array([97, 0xc3, 0x89, 255, 254, 98]),
       );
     });
+  });
+
+  it("fromWellFormedText()", () => {
+    const result = Bitstring.fromWellFormedText("a😀");
+
+    const expected = {
+      type: "bitstring",
+      text: "a😀",
+      bytes: null,
+      bitOffset: 0,
+      leftoverBitCount: 0,
+      hex: null,
+    };
+
+    assert.deepStrictEqual(result, expected);
   });
 
   describe("getUtf8SequenceLength()", () => {
@@ -10309,6 +10459,56 @@ describe("Bitstring", () => {
     });
   });
 
+  describe("referencedByteCount()", () => {
+    const testReferencedByteCount = (bitstring, expected) =>
+      assert.strictEqual(Bitstring.referencedByteCount(bitstring), expected);
+
+    it("bitstring made from text", () => {
+      testReferencedByteCount(Bitstring.fromText("aż"), 3);
+    });
+
+    it("empty bitstring", () => {
+      testReferencedByteCount(Bitstring.fromText(""), 0);
+      testReferencedByteCount(Bitstring.fromBytes([]), 0);
+    });
+
+    it("bitstring with its own bytes", () => {
+      testReferencedByteCount(Bitstring.fromBytes([1, 2, 3]), 3);
+    });
+
+    it("part of a larger bitstring", () => {
+      const whole = Bitstring.fromBytes(new Uint8Array(100));
+
+      testReferencedByteCount(Bitstring.takeChunk(whole, 8, 16), 100);
+    });
+
+    it("part that doesn't start at bit 0 stays unaligned", () => {
+      const whole = Bitstring.fromBytes(new Uint8Array(100));
+
+      // Spans all 100 bytes, but holds 99
+      const part = Bitstring.takeChunk(whole, 1, 8 * 99);
+      const partBytes = part.bytes;
+
+      testReferencedByteCount(part, 100);
+
+      assert.strictEqual(part.bytes, partBytes);
+      assert.strictEqual(part.bitOffset, 1);
+    });
+
+    it("leftover bits, up to 512 bits", () => {
+      testReferencedByteCount(Bitstring.fromBytes([0b10100000], 3), 0);
+      testReferencedByteCount(Bitstring.fromBytes(new Uint8Array(64), 7), 63);
+    });
+
+    it("512 bits", () => {
+      testReferencedByteCount(Bitstring.fromBytes(new Uint8Array(64)), 64);
+    });
+
+    it("leftover bits, above 512 bits", () => {
+      testReferencedByteCount(Bitstring.fromBytes(new Uint8Array(65), 1), 65);
+    });
+  });
+
   describe("resolveSegmentSize()", () => {
     it("returns explicit size when size is specified", () => {
       const segment = Type.bitstringSegment(Type.integer(123), {
@@ -10496,8 +10696,8 @@ describe("Bitstring", () => {
       assert.equal(result, "s");
     });
 
-    // Half of a surrogate pair is not valid text in any encoding. The encoder writes U+FFFD for
-    // it, so that is the character the string travels with.
+    // Half of a surrogate pair is not valid text in any encoding, so the string holds U+FFFD in its
+    // place.
     it("string holding a lone surrogate", () => {
       const bitstring = Type.bitstring("a\uD800b");
       const result = Bitstring.serialize(bitstring);
@@ -10518,15 +10718,6 @@ describe("Bitstring", () => {
       const result = Bitstring.serialize(bitstring);
 
       assert.equal(result, "s\uFEFFA");
-    });
-
-    // The text is taken from the bytes again for the surrogate and keeps the mark.
-    it("string starting with a byte order mark and holding a lone surrogate", () => {
-      const bitstring = Type.bitstring("\uFEFF\uD800z");
-      const result = Bitstring.serialize(bitstring);
-
-      assert.equal(result, "s\uFEFF\uFFFDz");
-      assert.equal(bitstring.text, "\uFEFF\uFFFDz");
     });
   });
 
@@ -13501,6 +13692,27 @@ describe("Bitstring", () => {
           "expected a non-negative integer encodable as utf32 but got: :a",
         );
       });
+    });
+  });
+
+  describe("wellFormedText()", () => {
+    it("returns the text of a bitstring created from text", () => {
+      assert.equal(Bitstring.wellFormedText(Type.bitstring("aé")), "aé");
+    });
+
+    it("decodes a bitstring created from bytes and keeps its text", () => {
+      const bitstring = Bitstring.fromBytes([0x61, 0xc3, 0xa9]);
+
+      assert.equal(Bitstring.wellFormedText(bitstring), "aé");
+      assert.equal(Bitstring.cachedText(bitstring), "aé");
+    });
+
+    it("returns null for invalid UTF-8", () => {
+      assert.isNull(Bitstring.wellFormedText(Bitstring.fromBytes([0xff])));
+    });
+
+    it("returns null for a bitstring with leftover bits", () => {
+      assert.isNull(Bitstring.wellFormedText(Type.bitstring([1, 0, 1])));
     });
   });
 });

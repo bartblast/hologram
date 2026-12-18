@@ -4,6 +4,7 @@ defmodule Hologram.Compiler.CompileInputsTest do
 
   alias Hologram.Commons.SerializationUtils
   alias Hologram.Compiler
+  alias Hologram.Compiler.CompiledErlang
   alias Hologram.Reflection
 
   @test_dir Path.join([Reflection.tmp_dir(), "tests", "compiler", "compile_inputs"])
@@ -87,6 +88,7 @@ defmodule Hologram.Compiler.CompileInputsTest do
       record =
         opts
         |> build()
+        |> Map.put(:erlang_digests, %{lists: "my_digest", my_module: :missing})
         |> Map.put(:js_inputs, [{"/app/assets/js/hooks.mjs", {:digest, 123}}])
 
       dump(record, path)
@@ -112,9 +114,16 @@ defmodule Hologram.Compiler.CompileInputsTest do
         |> Compiler.fingerprint_js_inputs(nil)
         |> Map.to_list()
 
+      erlang_digests =
+        CompiledErlang.digests(
+          [:compile_inputs_test_nonexistent, :lists],
+          Path.join(@js_dir, "erlang")
+        )
+
       record =
         opts
         |> build()
+        |> Map.put(:erlang_digests, erlang_digests)
         |> Map.put(:js_inputs, js_inputs)
 
       [record: record]
@@ -147,6 +156,20 @@ defmodule Hologram.Compiler.CompileInputsTest do
       File.rm!(@static_file_path)
 
       refute unchanged?(record, opts)
+    end
+
+    test "an Erlang module changed", %{opts: opts, record: record} do
+      refute unchanged?(put_in(record.erlang_digests[:lists], "edited"), opts)
+    end
+
+    test "an Erlang module is gone", %{opts: opts, record: record} do
+      stale_record = put_in(record.erlang_digests[:compile_inputs_test_nonexistent], "my_digest")
+
+      refute unchanged?(stale_record, opts)
+    end
+
+    test "an Erlang module that was missing is there", %{opts: opts, record: record} do
+      refute unchanged?(put_in(record.erlang_digests[:lists], :missing), opts)
     end
 
     test "an imported JavaScript file changed", %{opts: opts, record: record} do

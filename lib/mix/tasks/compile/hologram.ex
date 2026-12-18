@@ -59,8 +59,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   `mix` command, say) reuses what this one built, and the running app reads what it derived:
 
     * the call graph dump and the module info dump - the before picture: the graph of what the
-      pages reach and the module infos it was brought in line with, which the next compile diffs
-      the beams against.
+      pages reach, with what it holds of each Erlang module, and the module infos it was brought
+      in line with, which the next compile diffs the beams against.
 
     * the compile state dump - the after picture: what each page, the runtime bundle and the
       chunk bundles were built from, the pages still to build, what the compile derived for the
@@ -430,8 +430,13 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> MapSet.to_list()
         |> Compiler.fingerprint_js_inputs(nil)
 
-      # The graph answers module questions from the module info PLT of the compile at hand.
-      call_graph = %{cache.call_graph | module_info_plt: new_module_info_plt}
+      # The graph answers module questions from the module info PLT of the compile at hand. Its Erlang
+      # info PLT is the cache's, kept and dumped with it.
+      call_graph = %{
+        cache.call_graph
+        | module_info_plt: new_module_info_plt,
+          erlang_js_dir: Path.join(opts[:js_dir], "erlang")
+      }
 
       changed_modules =
         module_digests_diff.added_modules ++
@@ -460,19 +465,36 @@ defmodule Mix.Tasks.Compile.Hologram do
       # beams alone goes by the diff of the beams.
       ir_diff = put_struct_dependents(module_digests_diff, struct_dependents)
 
+      # The Erlang modules of the graph whose digests changed since it was built: with their BEAM files,
+      # their hand ports or what compiles them (see Hologram.Compiler.CompiledErlang.digest/2). The
+      # module infos hold no Erlang module, so the diff of the beams has none of these.
+      changed_erlang_modules = Compiler.list_changed_erlang_modules(call_graph)
+
+      # The graph holds the modules the pages, the runtime and the broadcast callers reach, no more
+      # (see Hologram.Compiler.build_reach!/3), so only the modules of the diff it holds or must
+      # come to hold are patched. On a build into an empty build dir those are the pages and the
+      # broadcast callers, from which the walk grows the graph. Narrowed before the walk below,
+      # which takes its added modules, and before the patch, since it reads the vertices that code
+      # calling an added module already has.
+      graph_diff = CallGraph.narrow_diff(call_graph, ir_diff)
+
       # Before the patch, while the removed and edited modules still have their vertices and their
       # callers: every way a page's bundle depends on a module is a path to that module, so the
-      # pages whose bundles can change are the ones these modules reach back to. Added modules need
-      # no walk of their own, since a new module is only reachable through an edited one, except the
-      # entity types: a module that names one before it exists is rebuilt without an edit. The modules
-      # that depend on a changed entity type's struct need none, since each has an edge to the type,
-      # its derived Inspect implementation included.
+      # pages whose bundles can change are the ones these modules reach back to. That includes the
+      # added modules the graph keeps, since code that isn't added can already call one, like a
+      # module removed and then restored. An added module nothing names needs no walk, since it is
+      # only reachable through an edited one. The entity types do need one: a module that names one
+      # before it exists is rebuilt without an edit. The modules that depend on a changed entity
+      # type's struct need none, since each has an edge to the type, its derived Inspect
+      # implementation included.
       reaching_modules =
         CallGraph.list_modules_reaching(
           call_graph,
           module_digests_diff.removed_modules ++
             module_digests_diff.edited_modules ++
-            changed_entity_types
+            graph_diff.added_modules ++
+            changed_entity_types ++
+            changed_erlang_modules
         )
 
       # The walk below starts from the pages and reads each page's layout.
@@ -493,27 +515,29 @@ defmodule Mix.Tasks.Compile.Hologram do
           ir_diff.removed_modules ++ ir_diff.edited_modules
         )
 
-      # The graph holds the modules the pages, the runtime and the broadcast callers reach, no more
-      # (see Hologram.Compiler.build_reach!/3), so only the modules of the diff it holds or must
-      # come to hold are patched. On a build into an empty build dir those are the pages and the
-      # broadcast callers, from which the walk grows the graph.
-      graph_diff = CallGraph.narrow_diff(call_graph, ir_diff)
-
       Compiler.build_missing_ir!(ir_plt, graph_diff.edited_modules ++ graph_diff.added_modules)
 
       call_graph
       |> CallGraph.patch(ir_plt, graph_diff)
+      |> Compiler.patch_erlang_modules!(changed_erlang_modules)
       |> CallGraph.add_non_discoverable_edges()
+
+      # A changed Erlang module counts as edited whatever happened to its BEAM file, since its callers
+      # still call it. Only here: the steps above read IR, which an Erlang module has none of.
+      walk_diff = %{
+        graph_diff
+        | edited_modules: graph_diff.edited_modules ++ changed_erlang_modules
+      }
 
       # Nothing patched and nothing walked: the graph is the one the last finished compile ended with,
       # so what that compile derived from the graph alone still holds.
       graph_unchanged? =
-        graph_diff == %{added_modules: [], edited_modules: [], removed_modules: []}
+        walk_diff == %{added_modules: [], edited_modules: [], removed_modules: []}
 
       # Grows the graph by the modules the patched functions start reaching, their IR included. A
       # compile whose patch touched nothing the graph holds reaches nothing new and does not walk.
       built_modules =
-        if graph_unchanged?, do: [], else: Compiler.build_reach!(call_graph, ir_plt, graph_diff)
+        if graph_unchanged?, do: [], else: Compiler.build_reach!(call_graph, ir_plt, walk_diff)
 
       # What the chunks hold is derived from the graph alone, so a compile that left the graph as it
       # was keeps it. With no chunk state kept (after a change of the bundle inputs, or after a
@@ -595,7 +619,10 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # The modules whose JavaScript can differ from what the kept bundles hold, which the bundle
       # keep checks below read.
-      bundle_reaching_modules = MapSet.union(reaching_modules, copy_changed_modules)
+      bundle_reaching_modules =
+        reaching_modules
+        |> MapSet.union(copy_changed_modules)
+        |> MapSet.union(built_in_impl_protocols(new_impls, new_module_info_plt))
 
       runtime_kept? = runtime_kept?(cache.runtime, graph_unchanged?, module_digests_diff)
 
@@ -734,13 +761,14 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # Derived before the graph is split into runtime and page parts, so that the
       # applications reached from pages are named as well. Kept whenever the runtime's MFAs are:
-      # the walk built nothing then, and no dependency was edited.
+      # the walk built nothing then, and no dependency was edited. A changed Erlang module counts as
+      # a built one: it can belong to a dependency and call into others.
       app_versions =
         build_app_versions(
           cache.app_versions,
           call_graph_for_runtime,
           module_digests_diff,
-          built_modules ++ chunk_built_modules(chunk_reach)
+          built_modules ++ chunk_built_modules(chunk_reach) ++ changed_erlang_modules
         )
 
       call_graph_for_pages = build_pages_graph(call_graph_for_runtime, runtime_mfas)
@@ -802,9 +830,13 @@ defmodule Mix.Tasks.Compile.Hologram do
             {page_module, page_state_modules(mfas)}
           end)
 
-      # What an earlier compile kept that no page or the runtime reaches any more is dropped first,
-      # encodings included: the encodings go with the modules this prune drops and with the removed
-      # modules, whose IR was deleted before it. A component no page reaches keeps no IR: the prop
+      # What an earlier compile kept that no page or the runtime reaches any more is dropped in two
+      # steps, encodings included. The modules neither this compile's listings nor any page's last
+      # built state names go here, before the bundling: the encodings go with the modules this prune
+      # drops and with the removed modules, whose IR was deleted before it. What only the old state of
+      # a page to rebuild names goes once the batches have listed the page again (see
+      # drop_unreached_modules/2), and so do the functions no bundle holds any more of the modules
+      # that stay (see drop_unreached_functions/2). A component no page reaches keeps no IR: the prop
       # usage validation builds it when it checks the component (see validate_prop_usages/4). A page
       # rebuilt reads mostly what its old state names, and the IR it reads for the first time is
       # built with its batch. The IR of a page with no state is kept too: on a build into an empty
@@ -862,6 +894,8 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       entry_file_opts =
         Keyword.merge(opts,
+          compiled_erlang_plt: PLT.start(supervisor: sup),
+          erlang_info_plt: call_graph.erlang_info_plt,
           module_info_plt: new_module_info_plt,
           module_metadata: module_metadata,
           ref_names_by_page: ref_names_by_page,
@@ -983,6 +1017,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       dump_before_picture(before_dump_stamp, call_graph, new_module_info_plt,
         call_graph_dump_path: call_graph_dump_path,
+        changed_erlang_modules: changed_erlang_modules,
         dumps_pending?: dumps_pending?,
         graph_unchanged?: graph_unchanged?,
         infos_changed?: infos_changed?,
@@ -1018,7 +1053,11 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> File.ls!()
         |> Enum.map(fn file_name -> Path.join(opts[:static_dir], file_name) end)
 
-      forget_removed_pages(cache.pages_plt, page_modules)
+      # The functions that leave a page's MFA list in this compile, by page: the removed pages' here,
+      # and each page's that a batch builds (see keep_built_bundles/3). Stopped with the supervisor.
+      left_mfas_plt = PLT.start(supervisor: sup)
+
+      removed_pages = forget_removed_pages(cache, page_modules, left_mfas_plt)
 
       # A kept bundle is the file an earlier compile wrote, with the digest it recorded, so it
       # belongs in the page digest PLT and among the artifacts the cleanup below keeps. So does the
@@ -1063,10 +1102,12 @@ defmodule Mix.Tasks.Compile.Hologram do
         held_types: held_types,
         ir_plt: ir_plt,
         kept_chunk_bundles_info: kept_chunk_bundles_info,
+        left_mfas_plt: left_mfas_plt,
         links: links,
         listed_mfas_by_page: Map.new(unrecorded_mfas_by_page),
         module_info_plt: new_module_info_plt,
         opts: opts,
+        page_mfas_plt: cache.page_mfas_plt,
         read_graph: nil,
         runtime_js_binding_modules: runtime_js_binding_modules,
         runtime_mfas: runtime_mfas,
@@ -1097,6 +1138,27 @@ defmodule Mix.Tasks.Compile.Hologram do
           bundles,
           batch_context
         )
+
+      # After the batches, so that no page they build waits for it.
+      reach = %{
+        chunk_mfas_by_signature: chunk_mfas_by_signature,
+        encode_plt: encode_plt,
+        ir_plt: ir_plt,
+        module_info_plt: new_module_info_plt,
+        modules_by_page: modules_by_page,
+        page_mfas_plt: cache.page_mfas_plt,
+        pages_plt: cache.pages_plt,
+        runtime_mfas: runtime_mfas
+      }
+
+      drop_unreached_modules(old_page_states, reach)
+
+      left_page_mfas = list_left_page_mfas(removed_pages ++ pages_to_rebuild, left_mfas_plt)
+
+      drop_unreached_functions(
+        %{chunks: cache.chunks, left_page_mfas: left_page_mfas, runtime: cache.runtime},
+        reach
+      )
 
       # The pages built are in their states now, and no longer pending. The module info dump on disk
       # is the one this compile wrote or kept, so only a change of the state writes it.
@@ -1502,13 +1564,88 @@ defmodule Mix.Tasks.Compile.Hologram do
     Compiler.create_chunk_entry_files(chunks, ir_plt, encode_plt, async_sets, opts)
   end
 
+  # Drops the encodings of the functions that the bundles of before held and no bundle holds now: an
+  # edit can stop calling a function of a module that is still reached. Only the lists this compile
+  # replaced or deleted can name one, and an ordinary save moves no function out of them, so it stops
+  # at the comparison. A kept page has no list in a VM that did not build it, and none of its
+  # functions was encoded for it there: one dropped here is encoded again if its rebuild needs it.
+  # The exception is a compile that fails while bundling: it loses the lists it replaced, so what left
+  # them stays encoded until its module is edited or leaves the reach. That takes only a little memory:
+  # no bundle holds it.
+  defp drop_unreached_functions(old, reach) do
+    %{encode_plt: encode_plt, page_mfas_plt: page_mfas_plt, runtime_mfas: runtime_mfas} = reach
+
+    # Every list is sorted, so each is compared in one pass.
+    left_runtime_mfas =
+      if old.runtime, do: :ordsets.subtract(old.runtime.mfas, runtime_mfas), else: []
+
+    left_chunk_mfas = list_left_chunk_mfas(old.chunks, reach.chunk_mfas_by_signature)
+
+    left_mfas = :ordsets.union([old.left_page_mfas, left_runtime_mfas, left_chunk_mfas])
+
+    if left_mfas != [] do
+      # Read one at a time, until no function is left to look for.
+      page_mfa_lists =
+        page_mfas_plt
+        |> PLT.keys()
+        |> Stream.map(&PLT.get!(page_mfas_plt, &1))
+
+      [runtime_mfas, sorted_chunk_mfas(reach.chunk_mfas_by_signature)]
+      |> Stream.concat(page_mfa_lists)
+      |> Enum.reduce_while(left_mfas, fn
+        _mfas, [] -> {:halt, []}
+        mfas, unreached_mfas -> {:cont, :ordsets.subtract(unreached_mfas, mfas)}
+      end)
+      |> Enum.each(&PLT.delete(encode_plt, &1))
+    end
+
+    :ok
+  end
+
+  # Drops the IR and the encodings of the modules that only the old states of the pages this compile
+  # rebuilt name, which the prune before the batches had to keep. An ordinary save moves no module out
+  # of a page's reach, and stops at the comparison. A page the batches did not get to still has its old
+  # state, or its own listing when it has none, so what it reaches stays.
+  defp drop_unreached_modules(old_page_states, reach) do
+    new_modules_by_page =
+      Map.new(old_page_states, fn {page_module, _old_page_state} ->
+        {page_module, PLT.get!(reach.pages_plt, page_module).modules}
+      end)
+
+    modules_left? =
+      Enum.any?(old_page_states, fn {page_module, old_page_state} ->
+        not MapSet.subset?(old_page_state.modules, new_modules_by_page[page_module])
+      end)
+
+    if modules_left? do
+      modules_by_page =
+        Enum.map(reach.modules_by_page, fn {page_module, modules} ->
+          {page_module, Map.get(new_modules_by_page, page_module, modules)}
+        end)
+
+      kept_modules =
+        Compiler.list_kept_modules(
+          reach.runtime_mfas ++ chunk_mfas(reach.chunk_mfas_by_signature),
+          modules_by_page,
+          reach.module_info_plt
+        )
+
+      dropped_modules = Compiler.prune_ir_plt(reach.ir_plt, kept_modules)
+      Compiler.delete_module_encodings(reach.encode_plt, dropped_modules)
+    end
+
+    :ok
+  end
+
   # The call graph and the module infos are the before picture of the next VM's first compile (see
   # load_before_state/3). While both dumps on disk are the ones this VM wrote or loaded (the module
   # info dump's stamp is the given one), the graph dump describes this graph when the graph is
   # unchanged, and the module info dump these infos when the scan changed no entry; each is written
-  # only when it would say something else. The graph changes only with the infos, so a graph dump is
-  # never written without the module info dump. Another VM's dump written meanwhile (the stamp
-  # moved), or a deleted graph dump, is written over. The first compile in a VM loaded both under
+  # only when it would say something else. The graph changes only with the infos or with an Erlang
+  # module, which the infos hold none of. A changed Erlang module counts as a change of the infos, so
+  # a graph dump is never written without the module info dump, whose stamp tells another VM that the
+  # dumps aren't its own any more. Another VM's dump written meanwhile (the stamp moved), or a
+  # deleted graph dump, is written over. The first compile in a VM loaded both under
   # the compiler lock, so they are its own too; a build dir with no module info dump has none to
   # own, and one with a module info dump but no graph dump loaded neither, so both are written then.
   # So are both while a stopped compile's marker was there when this compile started.
@@ -1520,7 +1657,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       CallGraph.dump(call_graph, opts[:call_graph_dump_path])
     end
 
-    if opts[:infos_changed?] or not own_dumps? do
+    if opts[:infos_changed?] or opts[:changed_erlang_modules] != [] or not own_dumps? do
       Compiler.dump_module_info_plt(module_info_plt, opts[:module_info_plt_dump_path])
     end
   end
@@ -1585,6 +1722,20 @@ defmodule Mix.Tasks.Compile.Hologram do
     new_impls
     |> MapSet.new(&CallGraph.implemented_protocol(&1, module_info_plt))
     |> MapSet.union(reaching_modules)
+  end
+
+  # The protocols of the new implementations for built-in types (see list_new_impls/4). The walk
+  # reaching the changed modules stops at protocol functions, so it finds no page for a new
+  # implementation, and with unconsolidated protocols no beam of the protocol moves either. A page's
+  # bundle holds the implementations for built-in types of the protocols it calls, so the pages that
+  # call the protocol are rebuilt. The ones for struct types are in the chunks, which are compared
+  # by their functions.
+  defp built_in_impl_protocols(new_impls, module_info_plt) do
+    built_in_types = CallGraph.built_in_protocol_types()
+
+    new_impls
+    |> Enum.filter(&(CallGraph.implementation_for(&1, module_info_plt) in built_in_types))
+    |> MapSet.new(&CallGraph.implemented_protocol(&1, module_info_plt))
   end
 
   # The data layer is kept whole when the edit touches nothing it reads: no page's reach to list
@@ -1839,11 +1990,19 @@ defmodule Mix.Tasks.Compile.Hologram do
     Compiler.fold_chunks(listed, ir_plt, encode_plt, async_sets, opts)
   end
 
-  defp forget_removed_pages(pages_plt, page_modules) do
-    pages_plt
-    |> PLT.keys()
-    |> Kernel.--(page_modules)
-    |> Enum.each(&Cache.delete_page/1)
+  # Returns the removed pages.
+  defp forget_removed_pages(cache, page_modules, left_mfas_plt) do
+    removed_pages =
+      cache.pages_plt
+      |> PLT.keys()
+      |> Kernel.--(page_modules)
+
+    Enum.each(removed_pages, fn page_module ->
+      put_left_page_mfas(left_mfas_plt, cache.page_mfas_plt, page_module, [])
+      Cache.delete_page(page_module)
+    end)
+
+    removed_pages
   end
 
   # Whether the module's source is in Hologram's lib dir, given with a trailing slash.
@@ -1901,6 +2060,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           modules: page_state_modules(mfas)
         }
 
+        put_left_page_mfas(context.left_mfas_plt, context.page_mfas_plt, page_module, mfas)
         Cache.put_page(page_module, page_state, mfas)
 
       %{bundle_name: "runtime"} = bundle_info ->
@@ -2241,6 +2401,16 @@ defmodule Mix.Tasks.Compile.Hologram do
       modules: modules,
       sizes: chunk_sizes
     })
+  end
+
+  # Records the functions that the page's kept MFA list names and its new one does not, for
+  # list_left_page_mfas/2. Called while the old list is still kept. Both lists are sorted.
+  defp put_left_page_mfas(left_mfas_plt, page_mfas_plt, page_module, new_mfas) do
+    with {:ok, old_mfas} <- PLT.get(page_mfas_plt, page_module) do
+      PLT.put(left_mfas_plt, page_module, :ordsets.subtract(old_mfas, new_mfas))
+    end
+
+    :ok
   end
 
   # Replaces what the running app knows of the data model. The caches derived from the model cache
@@ -2651,6 +2821,35 @@ defmodule Mix.Tasks.Compile.Hologram do
     |> Map.new()
   end
 
+  # The functions the kept chunks hold and no chunk holds now. A compile that kept the chunk analysis
+  # has the kept chunks' own lists.
+  defp list_left_chunk_mfas(nil, _chunk_mfas_by_signature), do: []
+
+  defp list_left_chunk_mfas(
+         %{mfas_by_signature: chunk_mfas_by_signature},
+         chunk_mfas_by_signature
+       ),
+       do: []
+
+  defp list_left_chunk_mfas(kept_chunks, chunk_mfas_by_signature) do
+    kept_chunks.mfas_by_signature
+    |> sorted_chunk_mfas()
+    |> :ordsets.subtract(sorted_chunk_mfas(chunk_mfas_by_signature))
+  end
+
+  # The functions that left the MFA lists of the given pages in this compile, sorted. A page the
+  # batches did not get to, or one with no list before, recorded none.
+  defp list_left_page_mfas(page_modules, left_mfas_plt) do
+    page_modules
+    |> Enum.map(fn page_module ->
+      case PLT.get(left_mfas_plt, page_module) do
+        {:ok, left_mfas} -> left_mfas
+        :error -> []
+      end
+    end)
+    |> :ordsets.union()
+  end
+
   # The states of the pages to rebuild that an earlier compile built. Each still serves its bundle
   # until its new one is written, and its modules say what IR to keep and which pages it links to.
   defp list_old_page_states(page_modules, pages_plt) do
@@ -2834,9 +3033,13 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # The JavaScript inputs are the served bundles' own records, so that a file saved while the compile
-  # ran is recorded as the bundle that read it saw it.
+  # ran is recorded as the bundle that read it saw it. So are the Erlang digests the graph's own.
   defp maybe_record_compile_inputs(served_bundles_info, dump_path, opts) do
-    if MapSet.size(Cache.get().pending_pages) == 0 do
+    cache = Cache.get()
+
+    if MapSet.size(cache.pending_pages) == 0 do
+      erlang_digests = Compiler.list_erlang_digests(cache.call_graph.erlang_info_plt)
+
       js_inputs =
         served_bundles_info
         |> Enum.flat_map(& &1.js_inputs)
@@ -2844,6 +3047,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       opts
       |> CompileInputs.build()
+      |> Map.put(:erlang_digests, erlang_digests)
       |> Map.put(:js_inputs, js_inputs)
       |> CompileInputs.dump(dump_path)
     end
@@ -3042,6 +3246,13 @@ defmodule Mix.Tasks.Compile.Hologram do
     |> Path.join(Reflection.module_info_plt_dump_file_name())
     |> Compiler.module_info_dump_stamp()
     |> Cache.put_seen_dump_stamp()
+  end
+
+  # Every chunk's MFAs, sorted.
+  defp sorted_chunk_mfas(chunk_mfas_by_signature) do
+    chunk_mfas_by_signature
+    |> chunk_mfas()
+    |> Enum.sort()
   end
 
   defp stamp_mtime(nil), do: nil

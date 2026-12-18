@@ -366,6 +366,27 @@ const Erlang_Binary = {
   // End compile_pattern/1
   // Deps: [:erlang.make_ref/0]
 
+  // Start copy/1
+  "copy/1": (subject) => {
+    if (!Type.isBinary(subject)) {
+      Interpreter.raiseBifError("badarg", "binary", "copy", [subject]);
+    }
+
+    let bytes;
+
+    // Only a buffer the engine can't allocate fails here, see copy/2.
+    try {
+      // A copy must not keep the larger binary the subject may be a part of in memory.
+      bytes = Bitstring.toBytes(subject).slice();
+    } catch {
+      Interpreter.raiseBifError("system_limit", "binary", "copy", [subject]);
+    }
+
+    return Bitstring.fromBytes(bytes);
+  },
+  // End copy/1
+  // Deps: []
+
   // Start copy/2
   "copy/2": (subject, count) => {
     if (
@@ -378,30 +399,53 @@ const Erlang_Binary = {
 
     const countValue = Type.integerToBigInt(count);
 
-    if (countValue === 0n) {
+    // The BEAM reads the count as an unsigned 64-bit integer.
+    if (countValue >= 2n ** 64n) {
+      Interpreter.raiseBifError("badarg", "binary", "copy", [subject, count]);
+    }
+
+    if (countValue === 0n || Bitstring.isEmpty(subject)) {
       return Bitstring.fromText("");
     }
 
+    // Wraps only what makes the string or the buffer, so any error means that it can't be
+    // made that large. Most are a RangeError, but Firefox throws the plain string "out of memory"
+    // for a buffer it can't allocate.
+    const buildOrRaiseSystemLimit = (build) => {
+      try {
+        return build();
+      } catch {
+        Interpreter.raiseBifError("system_limit", "binary", "copy", [
+          subject,
+          count,
+        ]);
+      }
+    };
+
+    // A copy must not keep the larger binary the subject may be a part of in memory. It's made from
+    // the bytes, since the engine may return the same string for a text repeated once.
     if (countValue === 1n) {
-      return subject;
+      return Bitstring.fromBytes(
+        buildOrRaiseSystemLimit(() => Bitstring.toBytes(subject).slice()),
+      );
     }
 
     const countNumber = Number(countValue);
     const text = Bitstring.cachedText(subject);
 
     if (text !== null) {
-      return Bitstring.fromText(text.repeat(countNumber));
+      return Bitstring.fromWellFormedText(
+        buildOrRaiseSystemLimit(() => text.repeat(countNumber)),
+      );
     }
 
     const sourceBytes = Bitstring.toBytes(subject);
-
-    if (sourceBytes.length === 0) {
-      return Bitstring.fromText("");
-    }
-
     const sourceLength = sourceBytes.length;
     const totalLength = sourceLength * countNumber;
-    const resultBytes = new Uint8Array(totalLength);
+
+    const resultBytes = buildOrRaiseSystemLimit(
+      () => new Uint8Array(totalLength),
+    );
 
     for (let i = 0; i < countNumber; i++) {
       resultBytes.set(sourceBytes, i * sourceLength);
@@ -410,6 +454,80 @@ const Erlang_Binary = {
     return Bitstring.fromBytes(resultBytes);
   },
   // End copy/2
+  // Deps: []
+
+  // Start decode_unsigned/1
+  "decode_unsigned/1": (subject) => {
+    if (!Type.isBinary(subject)) {
+      Interpreter.raiseBifError("badarg", "binary", "decode_unsigned", [
+        subject,
+      ]);
+    }
+
+    return Erlang_Binary["decode_unsigned/2"](subject, Type.atom("big"));
+  },
+  // End decode_unsigned/1
+  // Deps: [:binary.decode_unsigned/2]
+
+  // Start decode_unsigned/2
+  "decode_unsigned/2": (subject, endianness) => {
+    const endiannessText = Type.isAtom(endianness)
+      ? Type.atomToString(endianness)
+      : null;
+
+    if (
+      !Type.isBinary(subject) ||
+      (endiannessText !== "big" && endiannessText !== "little")
+    ) {
+      Interpreter.raiseBifError("badarg", "binary", "decode_unsigned", [
+        subject,
+        endianness,
+      ]);
+    }
+
+    return Bitstring.toInteger(subject, "unsigned", endiannessText);
+  },
+  // End decode_unsigned/2
+  // Deps: []
+
+  // Start encode_unsigned/1
+  "encode_unsigned/1": (value) => {
+    if (!Type.isInteger(value) || Type.integerToBigInt(value) < 0n) {
+      Interpreter.raiseBifError("badarg", "binary", "encode_unsigned", [value]);
+    }
+
+    return Erlang_Binary["encode_unsigned/2"](value, Type.atom("big"));
+  },
+  // End encode_unsigned/1
+  // Deps: [:binary.encode_unsigned/2]
+
+  // Start encode_unsigned/2
+  "encode_unsigned/2": (value, endianness) => {
+    const endiannessText = Type.isAtom(endianness)
+      ? Type.atomToString(endianness)
+      : null;
+
+    if (
+      !Type.isInteger(value) ||
+      Type.integerToBigInt(value) < 0n ||
+      (endiannessText !== "big" && endiannessText !== "little")
+    ) {
+      Interpreter.raiseBifError("badarg", "binary", "encode_unsigned", [
+        value,
+        endianness,
+      ]);
+    }
+
+    // Going through hex digits is linear, shifting the integer byte by byte is quadratic.
+    const digits = Type.integerToBigInt(value).toString(16);
+    const hex = digits.length % 2 === 0 ? digits : `0${digits}`;
+    const bigEndian = Bitstring.fromHex(hex);
+
+    return endiannessText === "big"
+      ? bigEndian
+      : Bitstring.fromBytes(Bitstring.toBytes(bigEndian).slice().reverse());
+  },
+  // End encode_unsigned/2
   // Deps: []
 
   // Start first/1
@@ -434,6 +552,90 @@ const Erlang_Binary = {
     return Type.integer(bytes[bytes.length - 1]);
   },
   // End last/1
+  // Deps: []
+
+  // Start list_to_bin/1
+  "list_to_bin/1": (ioList) => {
+    try {
+      return Erlang["list_to_binary/1"](ioList);
+    } catch (error) {
+      if (error.struct) {
+        // Re-raise with this function's own identity - the BEAM reports the
+        // called function's frame, not the delegate's.
+        Interpreter.raiseBifError("badarg", "binary", "list_to_bin", [ioList]);
+      }
+
+      throw error;
+    }
+  },
+  // End list_to_bin/1
+  // Deps: [:erlang.list_to_binary/1]
+
+  // Start longest_common_prefix/1
+  "longest_common_prefix/1": (binaries) => {
+    const items = Type.isProperList(binaries) ? Type.listToArray(binaries) : [];
+
+    if (items.length === 0 || !items.every(Type.isBinary)) {
+      Interpreter.raiseBifError("badarg", "binary", "longest_common_prefix", [
+        binaries,
+      ]);
+    }
+
+    const firstBytes = Bitstring.toBytes(items[0]);
+    let commonCount = firstBytes.length;
+
+    for (let i = 1; i < items.length && commonCount > 0; i++) {
+      const bytes = Bitstring.toBytes(items[i]);
+      const maxCount = Math.min(commonCount, bytes.length);
+      let matchCount = 0;
+
+      while (
+        matchCount < maxCount &&
+        bytes[matchCount] === firstBytes[matchCount]
+      ) {
+        matchCount++;
+      }
+
+      commonCount = matchCount;
+    }
+
+    return Type.integer(commonCount);
+  },
+  // End longest_common_prefix/1
+  // Deps: []
+
+  // Start longest_common_suffix/1
+  "longest_common_suffix/1": (binaries) => {
+    const items = Type.isProperList(binaries) ? Type.listToArray(binaries) : [];
+
+    if (items.length === 0 || !items.every(Type.isBinary)) {
+      Interpreter.raiseBifError("badarg", "binary", "longest_common_suffix", [
+        binaries,
+      ]);
+    }
+
+    const firstBytes = Bitstring.toBytes(items[0]);
+    let commonCount = firstBytes.length;
+
+    for (let i = 1; i < items.length && commonCount > 0; i++) {
+      const bytes = Bitstring.toBytes(items[i]);
+      const maxCount = Math.min(commonCount, bytes.length);
+      let matchCount = 0;
+
+      while (
+        matchCount < maxCount &&
+        bytes[bytes.length - 1 - matchCount] ===
+          firstBytes[firstBytes.length - 1 - matchCount]
+      ) {
+        matchCount++;
+      }
+
+      commonCount = matchCount;
+    }
+
+    return Type.integer(commonCount);
+  },
+  // End longest_common_suffix/1
   // Deps: []
 
   // Start match/2
@@ -747,6 +949,48 @@ const Erlang_Binary = {
   // End part/2
   // Deps: [:erlang.binary_part/3]
 
+  // Start part/3
+  "part/3": (subject, pos, len) => {
+    try {
+      return Erlang["binary_part/3"](subject, pos, len);
+    } catch (error) {
+      if (error.struct) {
+        // Re-raise with this function's own identity - the BEAM reports the
+        // called function's frame, not the delegate's.
+        Interpreter.raiseBifError("badarg", "binary", "part", [
+          subject,
+          pos,
+          len,
+        ]);
+      }
+
+      throw error;
+    }
+  },
+  // End part/3
+  // Deps: [:erlang.binary_part/3]
+
+  // Returns what the binary really keeps in memory on the client, so the number differs from the
+  // BEAM's in three cases:
+  //   1. A part of up to 64 bytes gives the larger binary's size. The BEAM copies such a part when
+  //      it makes it, so there it gives the part's own size.
+  //   2. A binary built by appending gives its buffer's size with the spare room. The BEAM counts
+  //      the spare room too, but reserves other amounts.
+  //   3. A part that starts or ends mid-byte can give its own size once something has read its
+  //      bytes, since the client then keeps an aligned copy of them instead of the part.
+  // Start referenced_byte_size/1
+  "referenced_byte_size/1": (subject) => {
+    if (!Type.isBitstring(subject)) {
+      Interpreter.raiseBifError("badarg", "binary", "referenced_byte_size", [
+        subject,
+      ]);
+    }
+
+    return Type.integer(Bitstring.referencedByteCount(subject));
+  },
+  // End referenced_byte_size/1
+  // Deps: []
+
   // Start replace/3
   "replace/3": (subject, pattern, replacement) => {
     try {
@@ -804,15 +1048,6 @@ const Erlang_Binary = {
   "replace/4": (subject, pattern, replacement, options) => {
     // Helpers (alphabetical)
 
-    const bytesToBitstring = (bytes) => {
-      try {
-        const text = ERTS.utf8Decoder.decode(bytes);
-        return Bitstring.fromText(text);
-      } catch {
-        return Bitstring.fromBytes(bytes);
-      }
-    };
-
     const compilePatternOrRaise = (pat) => {
       const isCompiled = Type.isCompiledPattern(pat);
 
@@ -869,7 +1104,7 @@ const Erlang_Binary = {
 
     const insertReplacedAtPositions = (
       replacementBin,
-      matchedBin,
+      matchedBytes,
       insertPositions,
     ) => {
       const positions = Type.isList(insertPositions)
@@ -879,7 +1114,6 @@ const Erlang_Binary = {
         : [Type.integerToNumber(insertPositions)];
 
       const repBytes = Bitstring.toBytes(replacementBin);
-      const matchedBytes = Bitstring.toBytes(matchedBin);
       const replacementLength = repBytes.length;
 
       for (const pos of positions) {
@@ -896,17 +1130,10 @@ const Erlang_Binary = {
         resultBytes.splice(pos, 0, ...matchedBytes);
       }
 
-      try {
-        const text = ERTS.utf8Decoder.decode(new Uint8Array(resultBytes));
-        return Bitstring.fromText(text);
-      } catch {
-        return Bitstring.fromBytes(new Uint8Array(resultBytes));
-      }
+      return new Uint8Array(resultBytes);
     };
 
     const interleaveReplacement = (partsList, replacementBin) => {
-      Bitstring.maybeSetBytesFromText(replacementBin);
-
       const items = [];
 
       for (const part of Type.listItems(partsList)) {
@@ -1027,14 +1254,14 @@ const Erlang_Binary = {
     };
 
     // Helper closes over isReplacementFunction and replacement for clarity
-    const buildReplacementBytes = (matchedBitstring, insertPositionsOpt) => {
+    const buildReplacementBytes = (matchedBytes, insertPositionsOpt) => {
       if (isReplacementFunction) {
         let replacementResult;
 
         try {
           replacementResult = Interpreter.callAnonymousFunctionSync(
             replacement,
-            [matchedBitstring],
+            [Bitstring.fromBytes(matchedBytes)],
           );
         } catch (error) {
           // OTP's replace/4 ends its body with a catch-all over every kind, so
@@ -1065,13 +1292,11 @@ const Erlang_Binary = {
       }
 
       if (insertPositionsOpt !== null) {
-        const withInserted = insertReplacedAtPositions(
+        return insertReplacedAtPositions(
           replacement,
-          matchedBitstring,
+          matchedBytes,
           insertPositionsOpt,
         );
-
-        return Bitstring.toBytes(withInserted);
       }
 
       return Bitstring.toBytes(replacement);
@@ -1205,11 +1430,8 @@ const Erlang_Binary = {
         absMatchStart + matchLength,
       );
 
-      const matchedBitstring = bytesToBitstring(matchedBytes);
-      Bitstring.maybeSetBytesFromText(matchedBitstring);
-
       const replacementBytes = buildReplacementBytes(
-        matchedBitstring,
+        matchedBytes,
         insertPositionsOpt,
       );
 
@@ -1218,22 +1440,18 @@ const Erlang_Binary = {
       cursor = matchStartScoped + matchLength;
 
       if (!global) {
-        if (cursor < scopedBytes.length) {
-          scopedSegments.push(
-            subjectBytes.subarray(actualStart + cursor, actualEnd),
-          );
-        }
-
         break;
       }
     }
 
-    if (foundAny && global && cursor < scopedBytes.length) {
+    if (!foundAny) {
+      return subject;
+    }
+
+    if (cursor < scopedBytes.length) {
       scopedSegments.push(
         subjectBytes.subarray(actualStart + cursor, actualEnd),
       );
-    } else if (!foundAny) {
-      scopedSegments.push(subjectBytes.subarray(actualStart, actualEnd));
     }
 
     // Add the scoped segments to result
@@ -1258,9 +1476,7 @@ const Erlang_Binary = {
       offset += segment.length;
     }
 
-    const result = bytesToBitstring(resultBytes);
-
-    return result;
+    return Bitstring.fromBytes(resultBytes);
   },
   // End replace/4
   // Deps: [:erlang.iolist_to_binary/1, :binary.compile_pattern/1, :binary.match/3, :binary.split/3]
@@ -1470,18 +1686,11 @@ const Erlang_Binary = {
     const actualStart = Math.min(scopeStart, scopeEnd);
     const actualEnd = Math.max(scopeStart, scopeEnd);
 
-    // No search range available - return unsplit subject
-    if (actualStart >= subjectBytes.length) {
-      const parts = [bytesToBitstring(subjectBytes)];
-      return Type.list(applyTrim(parts));
-    }
-
     // Main split logic using match/3
 
     const results = [];
     let cursor = 0; // position in full subject where next segment starts
     let searchPos = actualStart; // current search position
-    let foundMatch = true; // track if loop exited naturally vs via break
 
     while (searchPos < actualEnd) {
       const remainingLength = actualEnd - searchPos;
@@ -1505,14 +1714,6 @@ const Erlang_Binary = {
         Type.isAtom(matchResult) &&
         Type.atomToString(matchResult) === "nomatch"
       ) {
-        const remaining =
-          cursor < subjectBytes.length
-            ? bytesToBitstring(subjectBytes.slice(cursor))
-            : Bitstring.fromText("");
-
-        results.push(remaining);
-        foundMatch = false;
-
         break;
       }
 
@@ -1537,33 +1738,16 @@ const Erlang_Binary = {
       searchPos = cursor;
 
       if (!global) {
-        // For non-global split, append remaining and stop
-        const remaining =
-          cursor < subjectBytes.length
-            ? bytesToBitstring(subjectBytes.slice(cursor))
-            : Bitstring.fromText("");
-
-        results.push(remaining);
-        foundMatch = false;
-
         break;
       }
     }
 
-    // Collect any remaining bytes after the last match (for global splits that exited naturally)
-    if (global && foundMatch && cursor < subjectBytes.length) {
-      const remaining = bytesToBitstring(subjectBytes.slice(cursor));
-      results.push(remaining);
-    }
+    // The part after the last match, empty when that match ends the subject. When nothing matched or
+    // there was no range to search it's the subject itself, so its text isn't decoded again.
+    const remaining =
+      cursor === 0 ? subject : bytesToBitstring(subjectBytes.slice(cursor));
 
-    // Add trailing empty when global split ends at subject boundary
-    if (global && cursor === subjectBytes.length && results.length > 0) {
-      results.push(Bitstring.fromText(""));
-    }
-
-    if (results.length === 0) {
-      results.push(bytesToBitstring(subjectBytes));
-    }
+    results.push(remaining);
 
     const trimmedResults = applyTrim(results);
 

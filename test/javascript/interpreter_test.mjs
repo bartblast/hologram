@@ -320,6 +320,160 @@ function defineDeepComparisonTests(compare) {
   });
 }
 
+// A compiled fun of arity 1 restored before its code was there.
+function pendingFunFixture(module) {
+  return Type.compiledFunction(
+    Type.atom(module),
+    "-my_fun/0-fun-0-",
+    1,
+    0,
+    12345,
+    [Type.atom("a"), Type.atom("b")],
+    Interpreter.PENDING_LAMBDA,
+  );
+}
+
+// Registers a lambda that returns its arg and env values in a tuple.
+function defineLambdaFixture(module, index, oldUniq) {
+  Interpreter.defineCompiledLambda(
+    module,
+    `-my_fun/0-fun-${index}-`,
+    3,
+    index,
+    oldUniq,
+    (...args) => Type.tuple(args),
+  );
+}
+
+// The calls of compiled funs whose lambda is pending, for each function that calls funs.
+// tailCall says whether the call hides the caller's frame once the fun counts as called.
+function testPendingLambda(call, {tailCall}) {
+  describe("compiled fun with a pending lambda", () => {
+    const args = [Type.integer(1)];
+
+    const buildFrame = (functionName) => ({
+      module: "my_module",
+      moduleIsAtom: true,
+      function: functionName,
+      arityOrArgs: 1,
+      file: null,
+      line: null,
+      errorInfo: null,
+      hidden: false,
+    });
+
+    const boxedFrame = (functionName) =>
+      Type.tuple([
+        Type.atom("my_module"),
+        Type.atom(functionName),
+        Type.integer(1),
+        Type.list(),
+      ]);
+
+    const raise = (fun, callArgs) => {
+      try {
+        call(fun, callArgs);
+      } catch (error) {
+        return error;
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    // The caller's frame is kept when the call fails before the fun counts as called.
+    const keptFrames = [boxedFrame("my_fun"), boxedFrame("my_outer_fun")];
+
+    const assertUndef = (fun) => {
+      const error = raise(fun, args);
+      const callerFrames = tailCall ? keptFrames.slice(1) : keptFrames;
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(error.value, Type.atom("undef"));
+
+      assert.deepStrictEqual(
+        Interpreter.boxStacktrace(error),
+        Type.list([
+          Type.tuple([fun, Type.list(args), Type.list()]),
+          ...callerFrames,
+        ]),
+      );
+    };
+
+    beforeEach(() => {
+      CallStack.reset();
+      CallStack.push(buildFrame("my_outer_fun"));
+      CallStack.push(buildFrame("my_fun"));
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("runs the lambda registered since, with the env", () => {
+      const fun = pendingFunFixture("pending_lambda_test_registered");
+      defineLambdaFixture("pending_lambda_test_registered", 0, 12345);
+
+      assert.deepStrictEqual(
+        call(fun, args),
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+
+    it("raises badarity for the wrong number of args, whether the code is there or not", () => {
+      defineLambdaFixture("pending_lambda_test_registered", 0, 12345);
+      defineLambdaFixture("pending_lambda_test_other_version", 0, 54321);
+
+      for (const module of [
+        "pending_lambda_test_registered",
+        "pending_lambda_test_other_version",
+        "pending_lambda_test_no_module",
+      ]) {
+        const fun = pendingFunFixture(module);
+        const error = raise(fun, []);
+
+        assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          error.value,
+          Type.tuple([Type.atom("badarity"), Type.tuple([fun, Type.list([])])]),
+        );
+
+        assert.deepStrictEqual(
+          Interpreter.boxStacktrace(error),
+          Type.list(keptFrames),
+        );
+      }
+    });
+
+    it("raises badfun when only another version of the module is there", () => {
+      const fun = pendingFunFixture("pending_lambda_test_other_version");
+      defineLambdaFixture("pending_lambda_test_other_version", 0, 54321);
+
+      const error = raise(fun, args);
+
+      assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        error.value,
+        Type.tuple([Type.atom("badfun"), fun]),
+      );
+
+      assert.deepStrictEqual(
+        Interpreter.boxStacktrace(error),
+        Type.list(keptFrames),
+      );
+    });
+
+    it("raises undef when the module isn't there", () => {
+      assertUndef(pendingFunFixture("pending_lambda_test_no_module"));
+    });
+
+    it("raises undef when the module's version is there but not the lambda", () => {
+      defineLambdaFixture("pending_lambda_test_other_lambda", 1, 12345);
+
+      assertUndef(pendingFunFixture("pending_lambda_test_other_lambda"));
+    });
+  });
+}
+
 describe("Interpreter", () => {
   describe("accessKeywordListElement()", () => {
     const keywordList = Type.keywordList([
@@ -2177,6 +2331,12 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("asyncCallAnonymousFunction() pending lambda", () => {
+    testPendingLambda(Interpreter.asyncCallAnonymousFunction, {
+      tailCall: false,
+    });
+  });
+
   describe("callAnonymousFunction()", () => {
     it("calls a compiled fun's lambda with the args followed by the env", () => {
       const fun = compiledFunFixture();
@@ -2241,6 +2401,34 @@ describe("Interpreter", () => {
         "BadArityError",
         buildBadArityErrorMsg(fun, args),
       );
+    });
+
+    testPendingLambda(Interpreter.callAnonymousFunction, {tailCall: false});
+
+    it("raises UndefinedFunctionError naming the fun when a compiled fun has no code", () => {
+      const fun = pendingFunFixture("pending_lambda_test_no_module");
+
+      let error;
+
+      try {
+        Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
+      } catch (caught) {
+        error = caught;
+      }
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.equal(error.type, "UndefinedFunctionError");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.equal(error.text, "undefined function");
+
+      for (const key of ["module", "function", "arity", "reason"]) {
+        assert.deepStrictEqual(
+          Type.mapGet(error.struct, Type.atom(key)),
+          Type.nil(),
+        );
+      }
+
+      assert.include(error.message, `${Interpreter.inspect(fun)}(1)`);
     });
   });
 
@@ -2943,6 +3131,59 @@ describe("Interpreter", () => {
 
         assert.isFalse(CallStack.peek().hidden);
       }
+    });
+
+    testPendingLambda(Interpreter.callFunLast, {tailCall: true});
+  });
+
+  describe("canCallFun()", () => {
+    const args = [Type.integer(1)];
+
+    it("accepts a fun of the arity of the args", () => {
+      assert.isTrue(Interpreter.canCallFun(compiledFunFixture(), args));
+    });
+
+    it("rejects a term that isn't a fun", () => {
+      assert.isFalse(Interpreter.canCallFun(Type.atom("foo"), args));
+    });
+
+    it("rejects a fun of another arity", () => {
+      assert.isFalse(Interpreter.canCallFun(compiledFunFixture(), []));
+    });
+
+    it("sets a pending lambda registered by now", () => {
+      const fun = pendingFunFixture("can_call_fun_test_registered");
+
+      assert.isTrue(Interpreter.canCallFun(fun, args));
+      assert.strictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
+
+      defineLambdaFixture("can_call_fun_test_registered", 0, 12345);
+
+      assert.isTrue(Interpreter.canCallFun(fun, args));
+
+      assert.strictEqual(
+        fun.lambda,
+        Interpreter.compiledLambda("can_call_fun_test_registered", 0, 12345)
+          .lambda,
+      );
+    });
+
+    it("rejects a fun of another version of a module", () => {
+      const fun = pendingFunFixture("can_call_fun_test_versions");
+
+      // The old uniq of this version ends with the fun's.
+      defineLambdaFixture("can_call_fun_test_versions", 0, 912345);
+
+      assert.isFalse(Interpreter.canCallFun(fun, args));
+      assert.strictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
+    });
+
+    it("accepts a fun of a version registered next to another one", () => {
+      const fun = pendingFunFixture("can_call_fun_test_two_versions");
+      defineLambdaFixture("can_call_fun_test_two_versions", 0, 54321);
+      defineLambdaFixture("can_call_fun_test_two_versions", 1, 12345);
+
+      assert.isTrue(Interpreter.canCallFun(fun, args));
     });
   });
 
@@ -4705,6 +4946,45 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("compiledLambda()", () => {
+    const lambda = () => Type.atom("result");
+
+    beforeEach(() => {
+      Interpreter.defineCompiledLambda(
+        "compiled_lambda_test",
+        "-f/1-fun-0-",
+        2,
+        3,
+        123,
+        lambda,
+      );
+    });
+
+    it("registered lambda", () => {
+      const entry = Interpreter.compiledLambda("compiled_lambda_test", 3, 123);
+
+      assert.deepStrictEqual(entry, {
+        name: "-f/1-fun-0-",
+        totalArity: 2,
+        lambda: lambda,
+      });
+    });
+
+    it("unknown module", () => {
+      assert.isNull(
+        Interpreter.compiledLambda("compiled_lambda_test_other", 3, 123),
+      );
+    });
+
+    it("unknown index", () => {
+      assert.isNull(Interpreter.compiledLambda("compiled_lambda_test", 4, 123));
+    });
+
+    it("unknown old uniq", () => {
+      assert.isNull(Interpreter.compiledLambda("compiled_lambda_test", 3, 124));
+    });
+  });
+
   describe("comprehension()", () => {
     let context, prevIntoFun, prevToListFun;
 
@@ -5451,6 +5731,146 @@ describe("Interpreter", () => {
         );
 
         const expected = Type.list([Type.bitstring("a"), Type.bitstring("c")]);
+
+        assertBoxedStrictEqual(result, expected);
+      });
+
+      it("skips an element that doesn't match its pattern when the unique flag is set", () => {
+        // for <<1::8, y::8 <- <<1, 5, 2, 6, 1, 7, 1, 5>>>>, uniq: true, do: y
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.integer(1), {
+              type: "integer",
+              size: Type.integer(8),
+            }),
+            Type.bitstringSegment(Type.variablePattern("y"), {
+              type: "integer",
+              size: Type.integer(8),
+            }),
+          ]),
+          body: (_context) => Bitstring.fromBytes([1, 5, 2, 6, 1, 7, 1, 5]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          true,
+          (context) => context.vars.y,
+          context,
+        );
+
+        const expected = Type.list([Type.integer(5), Type.integer(7)]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("skips an element whose pinned size doesn't fit when the unique flag is set", () => {
+        // s = 1
+        // for <<x::binary-size(^s), 0 <- <<?a, 0, ?b, 1, ?c, 0, ?a, 0>>>>, uniq: true, do: x
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.variablePattern("x"), {
+              type: "binary",
+              size: Type.integer(1),
+            }),
+            Type.bitstringSegment(Type.integer(0), {type: "integer"}),
+          ]),
+          body: (_context) => Bitstring.fromBytes([97, 0, 98, 1, 99, 0, 97, 0]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          true,
+          (context) => context.vars.x,
+          context,
+        );
+
+        const expected = Type.list([Type.bitstring("a"), Type.bitstring("c")]);
+
+        assertBoxedStrictEqual(result, expected);
+      });
+
+      it("skips an element that doesn't match its pattern when collecting into a map", () => {
+        // for <<1::8, y::8 <- <<1, 5, 2, 6, 1, 7>>>>, into: %{}, do: {y, true}
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.integer(1), {
+              type: "integer",
+              size: Type.integer(8),
+            }),
+            Type.bitstringSegment(Type.variablePattern("y"), {
+              type: "integer",
+              size: Type.integer(8),
+            }),
+          ]),
+          body: (_context) => Bitstring.fromBytes([1, 5, 2, 6, 1, 7]),
+        };
+
+        globalThis.Elixir_Enum["into/2"] = (enumerable, _collectable) =>
+          Type.map(
+            Type.listToArray(enumerable).map((tuple) =>
+              Type.tupleToArray(tuple),
+            ),
+          );
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.map(),
+          false,
+          (context) => Type.tuple([context.vars.y, Type.boolean(true)]),
+          context,
+        );
+
+        const expected = Type.map([
+          [Type.integer(5), Type.boolean(true)],
+          [Type.integer(7), Type.boolean(true)],
+        ]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("skips an element whose pinned size doesn't fit when collecting into a map", () => {
+        // s = 1
+        // for <<x::binary-size(^s), 0 <- <<?a, 0, ?b, 1, ?c, 0>>>>, into: %{}, do: {x, true}
+
+        const generator = {
+          type: "bitstring_generator",
+          match: Type.bitstringPattern([
+            Type.bitstringSegment(Type.variablePattern("x"), {
+              type: "binary",
+              size: Type.integer(1),
+            }),
+            Type.bitstringSegment(Type.integer(0), {type: "integer"}),
+          ]),
+          body: (_context) => Bitstring.fromBytes([97, 0, 98, 1, 99, 0]),
+        };
+
+        globalThis.Elixir_Enum["into/2"] = (enumerable, _collectable) =>
+          Type.map(
+            Type.listToArray(enumerable).map((tuple) =>
+              Type.tupleToArray(tuple),
+            ),
+          );
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.map(),
+          false,
+          (context) => Type.tuple([context.vars.x, Type.boolean(true)]),
+          context,
+        );
+
+        const expected = Type.map([
+          [Type.bitstring("a"), Type.boolean(true)],
+          [Type.bitstring("c"), Type.boolean(true)],
+        ]);
 
         assertBoxedStrictEqual(result, expected);
       });
@@ -7178,6 +7598,45 @@ describe("Interpreter", () => {
 
         assert.deepStrictEqual(CallStack.snapshot(), []);
       });
+    });
+  });
+
+  describe("defineCompiledLambda()", () => {
+    const define = (index, oldUniq, lambda) =>
+      Interpreter.defineCompiledLambda(
+        "define_compiled_lambda_test",
+        "-f/1-fun-0-",
+        1,
+        index,
+        oldUniq,
+        lambda,
+      );
+
+    const registered = (index, oldUniq) =>
+      Interpreter.compiledLambda("define_compiled_lambda_test", index, oldUniq)
+        .lambda;
+
+    it("defining a lambda again replaces it", () => {
+      const lambda = () => Type.atom("new");
+
+      define(0, 1, () => Type.atom("old"));
+      define(0, 1, lambda);
+
+      assert.strictEqual(registered(0, 1), lambda);
+    });
+
+    it("keeps the lambdas of one module and of its versions separate", () => {
+      const lambda1 = () => Type.atom("a");
+      const lambda2 = () => Type.atom("b");
+      const lambda3 = () => Type.atom("c");
+
+      define(1, 1, lambda1);
+      define(2, 1, lambda2);
+      define(1, 2, lambda3);
+
+      assert.strictEqual(registered(1, 1), lambda1);
+      assert.strictEqual(registered(2, 1), lambda2);
+      assert.strictEqual(registered(1, 2), lambda3);
     });
   });
 
@@ -9237,6 +9696,12 @@ describe("Interpreter", () => {
           assert.equal(result, '"abc"');
         });
 
+        // Client-only, Elixir can't build a string holding a lone surrogate
+        it("lone surrogate", () => {
+          const result = Interpreter.inspect(Type.bitstring("\uD83D"));
+          assert.equal(result, '"\uFFFD"');
+        });
+
         it("Unicode", () => {
           const result = Interpreter.inspect(Type.bitstring("全息图"));
           assert.equal(result, '"全息图"');
@@ -10432,6 +10897,27 @@ describe("Interpreter", () => {
 
           assert.isTrue(Interpreter.isStrictlyEqual(left, right));
         });
+
+        it("lone surrogate and U+FFFD", () => {
+          const left = Type.bitstring("a\uD800");
+          const right = Type.bitstring("a\uFFFD");
+
+          assert.isTrue(Interpreter.isStrictlyEqual(left, right));
+        });
+
+        it("U+FFFD and lone surrogate", () => {
+          const left = Type.bitstring("a\uFFFD");
+          const right = Type.bitstring("a\uD800");
+
+          assert.isTrue(Interpreter.isStrictlyEqual(left, right));
+        });
+
+        it("different lone surrogates", () => {
+          const left = Type.bitstring("a\uD800");
+          const right = Type.bitstring("a\uDC00");
+
+          assert.isTrue(Interpreter.isStrictlyEqual(left, right));
+        });
       });
 
       describe("not equal - different length", () => {
@@ -10440,6 +10926,10 @@ describe("Interpreter", () => {
           const right = Type.bitstring("ab");
 
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+
+          // Still the same as fresh terms, so neither holds bytes
+          assert.deepStrictEqual(left, Type.bitstring("abc"));
+          assert.deepStrictEqual(right, Type.bitstring("ab"));
         });
 
         it("both have bytes field", () => {
@@ -10489,6 +10979,10 @@ describe("Interpreter", () => {
           const right = Type.bitstring("xyz");
 
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+
+          // Still the same as fresh terms, so neither holds bytes
+          assert.deepStrictEqual(left, Type.bitstring("abc"));
+          assert.deepStrictEqual(right, Type.bitstring("xyz"));
         });
 
         it("both have bytes field", () => {
@@ -10527,6 +11021,13 @@ describe("Interpreter", () => {
           Bitstring.toText(left);
 
           const right = Type.bitstring("a");
+
+          assert.isFalse(Interpreter.isStrictlyEqual(left, right));
+        });
+
+        it("lone surrogate in one of the texts", () => {
+          const left = Type.bitstring("a\uD800");
+          const right = Type.bitstring("b\uFFFD");
 
           assert.isFalse(Interpreter.isStrictlyEqual(left, right));
         });
@@ -17697,7 +18198,17 @@ describe("Interpreter", () => {
       );
     });
 
-    it("raises badarity for a fun", () => {
+    it("raises badfun for a fun of the arity of the args", () => {
+      const fun = compiledFunFixture();
+
+      assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        raise(fun, [Type.integer(1)]).value,
+        Type.tuple([Type.atom("badfun"), fun]),
+      );
+    });
+
+    it("raises badarity for a fun of another arity", () => {
       const fun = compiledFunFixture();
       const args = [Type.integer(1), Type.integer(2)];
 

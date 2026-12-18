@@ -150,6 +150,18 @@ const Erlang_Erl_Erts_Errors = {
         ? ""
         : "bad_isdst";
 
+    // Mirrors OTP's check_md5_context/1.
+    const checkMd5Context = (term) => {
+      if (!Type.isBinary(term)) {
+        return "not_binary";
+      }
+
+      return Bitstring.byteCount(term) ===
+        Bitstring.byteCount(Erlang["md5_init/0"]())
+        ? ""
+        : "invalid MD5 context";
+    };
+
     // Mirrors OTP's element clause, shared by the delete_element,
     // insert_element, and setelement delegations.
     const elementFragments = (index, tuple) => {
@@ -450,6 +462,14 @@ const Erlang_Erl_Erts_Errors = {
         ];
       }
 
+      case "is_function": {
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        return ["", mustBeNonNegInt(args[1])];
+      }
+
       case "is_map_key":
         return ["", "not_map"];
 
@@ -555,6 +575,20 @@ const Erlang_Erl_Erts_Errors = {
       case "time_offset":
         return ["bad_time_unit"];
 
+      case "phash":
+      case "phash2": {
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        if (!Type.isInteger(args[1])) {
+          return ["", "not_integer"];
+        }
+
+        // A range over 2^32 gets no message on the BEAM either.
+        return args[1] < 1 ? ["", "range"] : [];
+      }
+
       case "pid_to_list":
         return ["not_pid"];
 
@@ -617,6 +651,25 @@ const Erlang_Erl_Erts_Errors = {
         return Type.isMap(args[1]) ? ["not present in map"] : ["", "not_map"];
       }
 
+      case "md5":
+        return args?.length === 1 ? ["not_iodata"] : [];
+
+      case "md5_final":
+        return args?.length === 1 ? [checkMd5Context(args[0])] : [];
+
+      case "md5_update": {
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        // OTP probes the data with iolist_size/1 - the client uses the
+        // non-raising validity check instead.
+        return [
+          checkMd5Context(args[0]),
+          Erlang_Erl_Stdlib_Errors["_is_iodata/1"](args[1]) ? "" : "not_iodata",
+        ];
+      }
+
       case "tuple_size":
       case "tuple_to_list":
         return ["not_tuple"];
@@ -626,7 +679,7 @@ const Erlang_Erl_Erts_Errors = {
     }
   },
   // End _format_erlang_error/3
-  // Deps: [:erlang._is_valid_time_unit/1, :erlang._parse_datetime/2]
+  // Deps: [:erl_stdlib_errors._is_iodata/1, :erlang._is_valid_time_unit/1, :erlang._parse_datetime/2, :erlang.md5_init/0]
 
   // Mirrors OTP's private format_error_map/3, which the three OTP error
   // modules define identically - the client keeps the one implementation in

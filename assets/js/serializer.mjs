@@ -24,6 +24,8 @@ the "i" prefix instead of "n" (client) or being refused (server). A reference ke
 and id words as raw JSON numbers.
 Unreleased: a tuple is a plain JavaScript array, so a plain JavaScript array is written as a tuple
 ({"t":"t","d":[...]}), also inside a fun or plain object sent to the client.
+Unreleased: a fun of a compiled Erlang module sent to the client is written with the "cf" tag, as
+its module, name, total arity, index, old uniq, uniq and env, without its code.
 */
 
 // The levels after which a value is taken for one that goes on without end. This only catches a value
@@ -112,9 +114,13 @@ export default class Serializer {
   static _write(value, key, depth, results, walk) {
     switch (Type.typeOf(value)) {
       case "anonymous_function":
-        return walk.destination === "client"
+        if (walk.destination !== "client") {
+          return JSON.stringify($.#serializeFunctionCapture(value));
+        }
+
+        return value.lambda === null
           ? $.#writeObject(value, depth, results, walk)
-          : JSON.stringify($.#serializeFunctionCapture(value));
+          : $.#writeCompiledFunction(value, depth, results, walk);
 
       case "atom":
         return JSON.stringify("a" + Type.atomToString(value));
@@ -181,9 +187,14 @@ export default class Serializer {
   static #childrenOf(value, walk) {
     switch (Type.typeOf(value)) {
       case "anonymous_function":
-        return walk.destination === "client"
+        if (walk.destination !== "client") return null;
+
+        return value.lambda === null
           ? $.#objectChildren(value, walk)
-          : null;
+          : [value.context.module, value.name, ...value.env].map(
+              (item, index) =>
+                $._jsonForm(item, index < 2 ? "" : index - 2, walk),
+            );
 
       case "list":
         return Type.listToArray(value).map((item, index) =>
@@ -298,7 +309,8 @@ export default class Serializer {
     // Don't add prefix for the type marker in serialized boxed collection types
     if (
       key === "t" &&
-      (value === "il" ||
+      (value === "cf" ||
+        value === "il" ||
         value === "l" ||
         value === "m" ||
         value === "nr" ||
@@ -309,6 +321,26 @@ export default class Serializer {
     }
 
     return `j${value}`;
+  }
+
+  // A compiled fun is written by name, since its lambda is only defined inside its module's code: the
+  // deserializer looks the lambda up again. The arity, index, old uniq and uniq are raw numbers, and
+  // the env is a JSON array of terms.
+  static #writeCompiledFunction(fun, depth, results, walk) {
+    if (depth === MAX_DEPTH) return DeepWalk.cut(fun, results);
+
+    const writeNested = (value, key) =>
+      $._write($._jsonForm(value, key, walk), key, depth + 1, results, walk);
+
+    const module = writeNested(fun.context.module, "m");
+    const name = writeNested(fun.name, "n");
+    const arity = $.#writeReferenceField(fun.arity + fun.env.length, walk);
+    const index = $.#writeReferenceField(fun.index, walk);
+    const oldUniq = $.#writeReferenceField(fun.oldUniq, walk);
+    const uniq = $.#writeReferenceField(fun.uniq, walk);
+    const env = fun.env.map((item, i) => writeNested(item, i));
+
+    return `{"t":"cf","m":${module},"n":${name},"a":${arity},"i":${index},"o":${oldUniq},"u":${uniq},"e":[${env.join(",")}]}`;
   }
 
   // Writes a list or a tuple.

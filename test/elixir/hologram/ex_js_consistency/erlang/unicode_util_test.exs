@@ -681,6 +681,34 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
       assert :unicode_util.gc(codepoints) == [codepoints]
     end
 
+    test "keeps an integer read past the cluster apart from a binary tail" do
+      assert :unicode_util.gc([97, 98 | "x"]) == [97, 98 | "x"]
+    end
+
+    test "keeps a surrogate read past the cluster apart from a binary tail" do
+      assert :unicode_util.gc([97, 0xD83D | "x"]) == [97, 55_357 | "x"]
+    end
+
+    test "keeps an integer read past a cluster of several codepoints apart from a binary tail" do
+      assert :unicode_util.gc([97, 0x0301, 98 | "x"]) == [[97, 769], 98 | "x"]
+    end
+
+    test "keeps an integer read past the cluster apart from an empty binary tail" do
+      assert :unicode_util.gc([97, 98 | ""]) == [97, 98 | ""]
+    end
+
+    test "keeps an integer read past the cluster apart from an invalid UTF-8 binary tail" do
+      assert :unicode_util.gc([97, 98 | <<255>>]) == [97, 98 | <<255>>]
+    end
+
+    test "keeps a binary tail whole when its first codepoint is read past the cluster" do
+      assert :unicode_util.gc([97 | "bc"]) == [97 | "bc"]
+    end
+
+    test "keeps a nested binary whole when its first codepoint is read past the cluster" do
+      assert :unicode_util.gc([97, ["bc"]]) == [97, ["bc"]]
+    end
+
     # Section: error handling
 
     test "raises FunctionClauseError for non-byte-aligned bitstring" do

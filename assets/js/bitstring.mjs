@@ -51,9 +51,21 @@ const WRITABLE_BUFFER_ENDS = new WeakMap();
 // 0. Everything that reads the bytes by index reads them through toBytes(), which aligns them,
 // except the match context's bit reader. The length readers never align.
 //
-// The text is set by fromText(), fromSegmentWithStringValue() and fromSegmentWithIntegerValue(),
-// with bytes null, and by maybeSetTextFromBytes() and #serializableText(), which decode toBytes().
-// So a bitstring whose text is a string has bitOffset 0 and null or aligned bytes.
+// A bitstring keeps the form it was created in, text or bytes. The other form is made when it's
+// first needed and then kept on the term too. A bitstring created from text doesn't get its bytes
+// up front, since most such strings are only rendered, and encoding them all costs script time on
+// every page. Some functions that cut a binary into parts, like :binary.split/3, decode the parts
+// right away.
+//
+// The text is set by fromText(), fromWellFormedText(), fromSegmentWithStringValue() and
+// fromSegmentWithIntegerValue(), with bytes null, and by maybeSetTextFromBytes(), which decodes
+// toBytes(). So a bitstring whose text is a string has bitOffset 0 and null or aligned bytes.
+//
+// A text that is a string is always well-formed, so it says the same as the bytes. A JS string can
+// hold a lone surrogate, half of a pair, which the encoder writes as U+FFFD. fromText() and
+// fromSegmentWithStringValue() put U+FFFD in the text too, fromWellFormedText() and
+// fromSegmentWithIntegerValue() are only given valid text and code points, and decoding never gives
+// a lone surrogate.
 export default class Bitstring {
   // Lazy for the same reason ERTS.INIT_PID is: bitstring and erts import one another, so reading
   // ERTS here at class-initializer time reads it before it exists whenever a bundle's import
@@ -310,7 +322,7 @@ export default class Bitstring {
     // Notice: this also covers the case when an empty array is given (an empty bitstring is returned)
     if (bitstrings.every((bs) => typeof bs.text === "string")) {
       const text = bitstrings.map((bs) => bs.text).join("");
-      return $.fromText(text);
+      return $.fromWellFormedText(text);
     }
 
     bitstrings.forEach((bs) => $.toBytes(bs));
@@ -386,10 +398,13 @@ export default class Bitstring {
         endianness = segment.endianness || "big";
         return $.toInteger(chunk, signedness, endianness);
 
-      // The chunk holds exactly the sequence measured by utf8SegmentBitCount(),
-      // so it decodes to the one code point the segment matched.
-      case "utf8":
-        return Type.integer($.#decoder.decode($.toBytes(chunk)).codePointAt(0));
+      // The chunk holds exactly the sequence that utf8SegmentBitCount() measured and validated, so
+      // the code point is read without validating it again.
+      case "utf8": {
+        const bytes = $.toBytes(chunk);
+
+        return Type.integer($.decodeUtf8CodePoint(bytes, 0, bytes.length));
+      }
 
       default:
         throw new HologramInterpreterError(
@@ -423,7 +438,7 @@ export default class Bitstring {
   // a comma or a parenthesis can't run into the next item of a list or tuple key and make two
   // different keys equal. A bitstring that isn't text keys by its hex form, which holds neither.
   static encodeMapKey(bitstring) {
-    const text = $.#serializableText(bitstring);
+    const text = $.wellFormedText(bitstring);
 
     return text === null
       ? $.#serializeAsHex(bitstring)
@@ -630,6 +645,7 @@ export default class Bitstring {
   static fromSegmentWithIntegerValue(segment) {
     const value = Type.integerToBigInt(segment.value);
 
+    // Every caller has checked that the code point isn't a surrogate, so the text is well-formed
     if (segment.type === "utf8") {
       return {
         type: "bitstring",
@@ -656,19 +672,12 @@ export default class Bitstring {
   }
 
   static fromSegmentWithStringValue(segment) {
-    const valueStr = segment.value.value;
+    const valueStr = segment.value.value.toWellFormed();
 
     // TODO: this won't work correctly for utf16 and utf32
     // Fast path: if no size specified, use the entire string
     if (segment.size === null) {
-      return {
-        type: "bitstring",
-        text: valueStr,
-        bytes: null,
-        bitOffset: 0,
-        leftoverBitCount: 0,
-        hex: null,
-      };
+      return $.fromWellFormedText(valueStr);
     }
 
     // Calculate the bit count from size and unit (do this before encoding for potential early returns)
@@ -680,14 +689,7 @@ export default class Bitstring {
 
     // If we know we need the complete string and no leftover bits, avoid encoding
     if (completeBytes === byteLength && leftoverBits === 0) {
-      return {
-        type: "bitstring",
-        text: valueStr,
-        bytes: null,
-        bitOffset: 0,
-        leftoverBitCount: 0,
-        hex: null,
-      };
+      return $.fromWellFormedText(valueStr);
     }
 
     const sourceBytes = $.#encoder.encode(valueStr);
@@ -733,15 +735,11 @@ export default class Bitstring {
     };
   }
 
+  // Builds a binary from a JS string. A lone surrogate becomes U+FFFD, as it does in the bytes.
   static fromText(text) {
-    return {
-      type: "bitstring",
-      text,
-      bytes: null,
-      bitOffset: 0,
-      leftoverBitCount: 0,
-      hex: null,
-    };
+    return $.fromWellFormedText(
+      text.isWellFormed() ? text : text.toWellFormed(),
+    );
   }
 
   // Builds a binary from runs given by toUtf8Runs(): a string is encoded as UTF-8, a Uint8Array is
@@ -752,6 +750,19 @@ export default class Bitstring {
         typeof run === "string" ? $.fromText(run) : $.fromBytes(run),
       ),
     );
+  }
+
+  // Builds a binary from text known to hold no lone surrogate, like text joined from the texts of
+  // bitstrings, without scanning it.
+  static fromWellFormedText(text) {
+    return {
+      type: "bitstring",
+      text,
+      bytes: null,
+      bitOffset: 0,
+      leftoverBitCount: 0,
+      hex: null,
+    };
   }
 
   // Determines the expected UTF-8 sequence length from the leader byte.
@@ -1265,6 +1276,25 @@ export default class Bitstring {
     }
   }
 
+  // The number of bytes the bitstring keeps in memory: the size of the larger buffer it's a part of,
+  // or its own size when there is none. The BEAM holds a bitstring of up to 512 bits on the heap and
+  // counts only its whole bytes, a larger one counts the last partial byte too. Never aligns the
+  // bytes, since that would replace the part by a copy and change the answer.
+  static referencedByteCount(bitstring) {
+    $.maybeSetBytesFromText(bitstring);
+
+    const bufferByteCount = bitstring.bytes.buffer.byteLength;
+
+    // Not bytes.length, since a part that starts mid-byte can span one byte more than it holds.
+    if (bufferByteCount > $.byteCount(bitstring)) {
+      return bufferByteCount;
+    }
+
+    const bitCount = $.calculateBitCount(bitstring);
+
+    return bitCount <= 512 ? Math.floor(bitCount / 8) : Math.ceil(bitCount / 8);
+  }
+
   // TODO: support utf8, utf16 and utf32 type modifiers
   static resolveSegmentSize(segment) {
     if (segment.size !== null) {
@@ -1301,7 +1331,7 @@ export default class Bitstring {
 
   // A bitstring that is a valid string travels as the string itself, any other one as hex.
   static serialize(bitstring) {
-    const text = $.#serializableText(bitstring);
+    const text = $.wellFormedText(bitstring);
 
     return text === null ? $.#serializeAsHex(bitstring) : `s${text}`;
   }
@@ -1581,6 +1611,11 @@ export default class Bitstring {
     return true;
   }
 
+  // The text a bitstring's bytes hold, or null when they aren't valid UTF-8 or aren't whole bytes.
+  static wellFormedText(bitstring) {
+    return $.isText(bitstring) ? bitstring.text : null;
+  }
+
   static #calculateSegmentValueBitCount(value) {
     return value.type === "string"
       ? 8 * $.calculateTextByteCount(value.value)
@@ -1744,14 +1779,15 @@ export default class Bitstring {
       buffer = null;
 
       // When doubling doesn't fit, a smaller reserve still keeps the next appends in place,
-      // which an exact-size buffer wouldn't.
+      // which an exact-size buffer wouldn't. The error isn't checked, since Firefox throws the
+      // plain string "out of memory" instead of a RangeError for a buffer it can't allocate.
       if (isAtWrittenEnd) {
         for (const factor of [2, 1.25]) {
           try {
             buffer = new ArrayBuffer(Math.ceil(factor * neededByteCount));
             break;
-          } catch (error) {
-            if (!(error instanceof RangeError)) throw error;
+          } catch {
+            // Goes on to the smaller reserve
           }
         }
       }
@@ -2638,24 +2674,6 @@ export default class Bitstring {
     }
 
     return floor;
-  }
-
-  // The text a bitstring is written as, or null when it is written as hex.
-  //
-  // A string holding a lone surrogate, half of a pair, is not valid text in any encoding: JSON
-  // escapes it and the server refuses it. Its bytes are valid, since the encoder writes U+FFFD for
-  // the surrogate, so the text is taken from the bytes again, which also makes the bitstring equal
-  // to one built from those bytes.
-  static #serializableText(bitstring) {
-    if (!$.isText(bitstring)) {
-      return null;
-    }
-
-    if (!bitstring.text.isWellFormed()) {
-      bitstring.text = $.#decoder.decode($.toBytes(bitstring));
-    }
-
-    return bitstring.text;
   }
 
   static #serializeAsHex(bitstring) {

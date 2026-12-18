@@ -16,8 +16,6 @@ import Elixir_Kernel from "../../../assets/js/elixir/kernel.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Erlang_Code from "../../../assets/js/erlang/code.mjs";
-import Erlang_Elixir_Aliases from "../../../assets/js/erlang/elixir_aliases.mjs";
-import Erlang_Elixir_Locals from "../../../assets/js/erlang/elixir_locals.mjs";
 import Erlang_Erl_Erts_Errors from "../../../assets/js/erlang/erl_erts_errors.mjs";
 import Erlang_Erl_Kernel_Errors from "../../../assets/js/erlang/erl_kernel_errors.mjs";
 import Erlang_Erl_Stdlib_Errors from "../../../assets/js/erlang/erl_stdlib_errors.mjs";
@@ -36,6 +34,7 @@ import Erlang_Re from "../../../assets/js/erlang/re.mjs";
 import Erlang_Sets from "../../../assets/js/erlang/sets.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Uri_String from "../../../assets/js/erlang/uri_string.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
 import Hologram from "../../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
@@ -53,7 +52,8 @@ export {assert} from "../../../assets/node_modules/chai/index.js";
 import {JSDOM} from "../../../assets/node_modules/jsdom/lib/api.js";
 export {JSDOM};
 
-export * as sinon from "../../../assets/node_modules/sinon/pkg/sinon-esm.js";
+import * as sinon from "../../../assets/node_modules/sinon/pkg/sinon-esm.js";
+export {sinon};
 export {h as vnode} from "../../../assets/js/vendor/snabbdom/build/index.js";
 
 export const UUID_REGEX =
@@ -560,6 +560,18 @@ export function deepIolistFixture({
   }
 
   return iolist;
+}
+
+// Runs the function and returns how many times it called the UTF-8 decoder.
+export function countDecodeCalls(fun) {
+  const decodeSpy = sinon.spy(ERTS.utf8Decoder, "decode");
+
+  try {
+    fun();
+    return decodeSpy.callCount;
+  } finally {
+    decodeSpy.restore();
+  }
 }
 
 function defineElixirArithmeticErrorModule() {
@@ -1136,8 +1148,6 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Binary", Erlang_Binary);
   defineGlobalModule("Erlang_Code", Erlang_Code);
-  defineGlobalModule("Erlang_Elixir_Aliases", Erlang_Elixir_Aliases);
-  defineGlobalModule("Erlang_Elixir_Locals", Erlang_Elixir_Locals);
   defineGlobalModule("Erlang_Erl_Erts_Errors", Erlang_Erl_Erts_Errors);
   defineGlobalModule("Erlang_Erl_Kernel_Errors", Erlang_Erl_Kernel_Errors);
   defineGlobalModule("Erlang_Erl_Stdlib_Errors", Erlang_Erl_Stdlib_Errors);
