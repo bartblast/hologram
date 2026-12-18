@@ -126,7 +126,14 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":os", %{tmp_dir: tmp_dir} do
+    # The run calls each function that compiles on the BEAM too. cmd/1 and cmd/2 would run drawn strings
+    # in a shell once os:do_cmd/2 compiles, and internal_init_cmd_shell/0 sets the shell they use for
+    # the whole VM.
+    with_side_effects = [cmd: 1, cmd: 2, internal_init_cmd_shell: 0]
+    only = :os.module_info(:exports) -- ([module_info: 0, module_info: 1] ++ with_side_effects)
+
     assert_module_runs_like_beam(:os, tmp_dir,
+      only: only,
       known: %{
         # reads the environment of the BEAM's OS process
         {:getenv, 0} => "by design",
@@ -138,19 +145,12 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         {:version, 0} => "by design"
       },
       skipped: [
-        # calls os:do_cmd/2, which can't compile, since it receives messages from a port
-        cmd: 1,
-        # calls os:do_cmd/2, which can't compile, since it receives messages from a port
-        cmd: 2,
         # every call reaches filename:pathtype/1, which this test's runtime doesn't load, and then
         # file:read_file_info/1, which the client lacks (#1532)
         find_executable: 1,
         # every call reaches filename:pathtype/1, which this test's runtime doesn't load, and then
         # file:read_file_info/1, which the client lacks (#1532)
-        find_executable: 2,
-        # the only call reaches application:get_env/2, which the client lacks, and then
-        # file:read_file_info/2, which the client lacks too (#1532)
-        internal_init_cmd_shell: 0
+        find_executable: 2
       ]
     )
   end

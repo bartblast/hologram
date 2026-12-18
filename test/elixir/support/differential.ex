@@ -323,7 +323,9 @@ defmodule Hologram.Test.Differential do
       order of a map's atom keys. The function's differences are reported as known, except JS
       crashes, which stay different
     * `:skipped` - the `name: arity` functions the run may skip, checked by
-      `assert_module_runs_like_beam/3` and ignored here
+      `assert_module_runs_like_beam/3` and ignored here. Listing a function doesn't keep it from
+      running: one that compiles still runs on the BEAM, and one that can't compile yet will once it
+      does. Leave a function with side effects out with `:only` instead
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:other_modules` - modules, or BEAM binaries with debug info, that the module calls, compiled
       and put before its JS, apart from the functions `compilable/2` skips (default: none). Their C
