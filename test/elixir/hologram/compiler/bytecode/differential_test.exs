@@ -120,13 +120,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   test ":string", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:string, tmp_dir,
-      other_modules: [:unicode, :unicode_util],
-      skipped: [
-        # every call that doesn't raise reaches lists:join/2, which the client lacks
-        replace: 3,
-        # every call that doesn't raise reaches lists:join/2, which the client lacks
-        replace: 4
-      ]
+      other_modules: [:lists, :unicode, :unicode_util]
     )
   end
 
