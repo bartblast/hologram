@@ -189,6 +189,25 @@ describe("DeepWalk", () => {
       assert.isBelow(searches, 1_000);
     });
 
+    it("lists the nested terms of a term held many times at one depth once", () => {
+      const shared = deepTermFixture("tuple", {depth: 50});
+
+      const term = deepTermFixture("tuple", {
+        depth: MAX_DEPTH - 1,
+        leaf: tuple(Array(1_000).fill(shared)),
+      });
+      let listings = 0;
+
+      const childrenOf = (nested) => {
+        if (nested === shared) ++listings;
+        return DeepWalk.childrenOf(nested);
+      };
+
+      assert.equal(DeepWalk.fold(term, levelsStep(), childrenOf), 150);
+      // Once where the first run cut it, once when it's computed
+      assert.equal(listings, 2);
+    });
+
     it("a nested term held at different depths", () => {
       const shared = deepTermFixture("tuple", {depth: 250});
 

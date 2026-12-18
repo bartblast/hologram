@@ -119,21 +119,21 @@ export default class DeepWalk {
   // Pushes the containers MAX_DEPTH levels below the term that have no result yet. One that is
   // expanded but has no result is waiting for this very term, so it contains itself. The path
   // finds shorter cycles at once, without following them in every combination. A term already
-  // seen at the same depth is skipped, as it was already searched from there: a term that holds
-  // the same term in many places would otherwise be searched, and pushed, once per path to it.
+  // seen at the same depth is skipped before its nested terms are listed, as it was already
+  // searched from there: a term that holds the same term in many places would otherwise be
+  // searched, and pushed, once per path to it. Only containers go on the path and in the record.
   static #pushCuts(term, depth, walk) {
-    const children = walk.childrenOf(term);
-    if (children === null) return;
-
     if (walk.path.has(term)) throw new TypeError("cyclic value");
 
     let depths = walk.seen.get(term);
+    if (depths !== undefined && depths.has(depth)) return;
+
+    const children = walk.childrenOf(term);
+    if (children === null) return;
 
     if (depths === undefined) {
       depths = new Set();
       walk.seen.set(term, depths);
-    } else if (depths.has(depth)) {
-      return;
     }
 
     depths.add(depth);
