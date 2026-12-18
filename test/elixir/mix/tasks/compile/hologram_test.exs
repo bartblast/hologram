@@ -6409,6 +6409,52 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert Enum.any?(sources, &String.ends_with?(&1, "/assets/js/data_layer.mjs"))
     end
 
+    test "bundles no scheduler into the runtime when pausable execution is off", %{opts: opts} do
+      run(opts)
+
+      sources =
+        cache_state().runtime.bundle_info.static_source_map_path
+        |> File.read!()
+        |> Jason.decode!()
+        |> Map.fetch!("sources")
+
+      refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/scheduler.mjs"))
+      refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/process.mjs"))
+    end
+
+    test "bundles the scheduler into the runtime when pausable execution is on", %{opts: opts} do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+      Application.put_env(:hologram, :pausable_execution, true)
+
+      run(opts)
+
+      assert cache_state().runtime.subsystems == [:data_layer, :scheduler]
+
+      sources =
+        cache_state().runtime.bundle_info.static_source_map_path
+        |> File.read!()
+        |> Jason.decode!()
+        |> Map.fetch!("sources")
+
+      assert Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/scheduler.mjs"))
+    end
+
+    test "a new VM rebuilds the runtime with the scheduler once pausable execution is on", %{
+      opts: opts
+    } do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+      run(opts)
+      Cache.reset()
+
+      Application.put_env(:hologram, :pausable_execution, true)
+
+      assert count_built_bundles(fn -> run(opts) end) ==
+               @num_pages + 1 + num_chunk_bundles()
+
+      assert cache_state().runtime.subsystems == [:data_layer, :scheduler]
+      test_runtime_bundle(opts)
+    end
+
     test "rebuilds the runtime alone when the subsystems it was built with differ", %{opts: opts} do
       run(opts)
 
