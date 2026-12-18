@@ -1308,7 +1308,7 @@ defmodule Hologram.CompilerTest do
              )
 
       # Hand-ported functions aren't compiled.
-      assert {:reverse, 1} in PLT.get!(erlang_info_plt, :lists).skipped
+      assert {:reverse, 2} in PLT.get!(erlang_info_plt, :lists).skipped
     end
 
     test "walks from the broadcast callers", %{ir_plt: ir_plt} do
@@ -4631,7 +4631,7 @@ defmodule Hologram.CompilerTest do
 
   describe "build_chunk_js/5" do
     test "has both Erlang and Elixir function defs", %{ir_plt: ir_plt} do
-      mfas = [{Module22, :my_fun, 0}, {:lists, :reverse, 1}]
+      mfas = [{Module22, :my_fun, 0}, {:lists, :reverse, 2}]
 
       result = build_chunk_js(mfas, ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
 
@@ -4640,7 +4640,7 @@ defmodule Hologram.CompilerTest do
                ~s/Interpreter.defineElixirFunction("Hologram.Test.Fixtures.Compiler.Module22"/
              )
 
-      assert String.contains?(result, ~s/Interpreter.defineErlangFunction("lists", "reverse", 1/)
+      assert String.contains?(result, ~s/Interpreter.defineErlangFunction("lists", "reverse", 2/)
     end
 
     test "renders the async version of an async ported Erlang function right after it", %{
@@ -4657,7 +4657,7 @@ defmodule Hologram.CompilerTest do
     end
 
     test "renders no async version of a ported Erlang function that has none", %{ir_plt: ir_plt} do
-      mfas = [{:lists, :reverse, 1}]
+      mfas = [{:lists, :reverse, 2}]
 
       result = build_chunk_js(mfas, ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
 
@@ -4786,9 +4786,9 @@ defmodule Hologram.CompilerTest do
     end
 
     test "renders a hand-ported function as the port", %{ir_plt: ir_plt, render: render} do
-      result = render.([{:lists, :reverse, 1}], [:lists], ir_plt)
+      result = render.([{:lists, :reverse, 2}], [:lists], ir_plt)
 
-      assert result =~ Encoder.encode_erlang_function(:lists, :reverse, 1, @erlang_js_dir)
+      assert result =~ Encoder.encode_erlang_function(:lists, :reverse, 2, @erlang_js_dir)
       assert erlang_iifes(result) == []
     end
 
@@ -4851,10 +4851,10 @@ defmodule Hologram.CompilerTest do
       ir_plt: ir_plt,
       render: render
     } do
-      mfas = [{:queue, :peek, 1}, {:lists, :reverse, 1}, {:erlang, :process_info, 2}]
+      mfas = [{:queue, :peek, 1}, {:lists, :reverse, 2}, {:erlang, :process_info, 2}]
       result = render.(mfas, [:erlang, :lists, :queue], ir_plt)
 
-      port_js = Encoder.encode_erlang_function(:lists, :reverse, 1, @erlang_js_dir)
+      port_js = Encoder.encode_erlang_function(:lists, :reverse, 2, @erlang_js_dir)
       stub_js = Encoder.encode_erlang_function(:erlang, :process_info, 2, @erlang_js_dir)
       [compiled_js] = erlang_iifes(result)
 
@@ -6255,12 +6255,12 @@ defmodule Hologram.CompilerTest do
       call_graph: call_graph,
       erlang_info_plt: erlang_info_plt
     } do
-      assert :lists in build_reach.([{:lists, :reverse, 1}])
+      assert :lists in build_reach.([{:lists, :reverse, 2}])
 
-      assert {:reverse, 1} in PLT.get!(erlang_info_plt, :lists).skipped
+      assert {:reverse, 2} in PLT.get!(erlang_info_plt, :lists).skipped
 
       edges = CallGraph.edges(call_graph)
-      refute Enum.any?(edges, fn {source, _target} -> source == {:lists, :reverse, 1} end)
+      refute Enum.any?(edges, fn {source, _target} -> source == {:lists, :reverse, 2} end)
     end
 
     @tag :tmp_dir
@@ -6424,7 +6424,7 @@ defmodule Hologram.CompilerTest do
       encode_plt: encode_plt,
       ir_plt: ir_plt
     } do
-      mfas = [{:lists, :reverse, 1}]
+      mfas = [{:lists, :reverse, 2}]
       mfas_with_records = [CallGraph.records_vertex(:lists) | mfas]
 
       for erlang_info_plt <- [erlang_info_plt([:lists]), nil] do
