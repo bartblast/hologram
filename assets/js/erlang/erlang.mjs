@@ -2241,10 +2241,125 @@ const Erlang = {
     // Where the hash of the local form being decoded is, or null outside one.
     let localHashOffset = null;
 
-    // Recursive dispatcher. The COMPRESSED tag is intentionally NOT
-    // handled here - OTP only allows it at the top level (immediately after
-    // the version byte), so a nested tag 80 falls to the default case and
-    // raises.
+    // Decodes the term at the offset, with the containers it's inside kept on a
+    // stack of our own, so a term can nest deeper than the JS stack allows. The
+    // terms are read in the order they're written in.
+    const decodeTerm = (dataView, bytes, offset) => {
+      const outerContainers = [];
+      let container = null;
+      let currentOffset = offset;
+
+      while (true) {
+        const decoded = decodeLeafOrOpenContainer(
+          dataView,
+          bytes,
+          currentOffset,
+        );
+
+        currentOffset = decoded.newOffset;
+        let term = decoded.term;
+
+        if (term === null) {
+          outerContainers.push(container);
+          container = decoded;
+
+          if (container.itemsLeft > 0) continue;
+
+          // An empty tuple, map or record
+
+          term = closeContainer(container, bytes, currentOffset);
+          container = outerContainers.pop();
+        }
+
+        // The term can be the last item of its container, and that container the
+        // last item of the one around it
+        while (container !== null) {
+          addToContainer(container, term);
+
+          if (container.itemsLeft > 0) break;
+
+          term = closeContainer(container, bytes, currentOffset);
+          container = outerContainers.pop();
+        }
+
+        if (container === null) return {term, newOffset: currentOffset};
+      }
+    };
+
+    // A container whose items are still being decoded, told from a decoded leaf
+    // by its null term. The items array grows as they come, as the count is the
+    // input's word and can be far more than the input holds. A map's items are
+    // only the key that waits for its value, the pairs before it are in the map.
+    const openContainer = (kind, itemCount, newOffset) => ({
+      term: null,
+      newOffset,
+      kind,
+      items: [],
+      itemsLeft: itemCount,
+      map: kind === "map" ? Type.map() : null,
+      // A record's definition, set by the record decoder
+      definition: null,
+      // A local form's hash and where it is, set by the local form decoder
+      hash: null,
+      hashOffset: null,
+    });
+
+    const addToContainer = (container, term) => {
+      --container.itemsLeft;
+
+      if (container.map !== null && container.items.length === 1) {
+        putPair(container, container.items.pop(), term);
+      } else {
+        container.items.push(term);
+      }
+    };
+
+    const putPair = (container, key, value) => {
+      const map = Type.mapPut(container.map, key, value);
+
+      // Spec: MAP_EXT keys must be unique. OTP raises badarg on duplicates;
+      // without this check we'd silently apply Type.mapPut's last-write-wins
+      // semantics and diverge from OTP.
+      if (Type.mapSize(map) === Type.mapSize(container.map)) raiseInvalid();
+
+      container.map = map;
+    };
+
+    const closeContainer = (container, bytes, endOffset) => {
+      const {definition, items, kind, map} = container;
+
+      switch (kind) {
+        case "list":
+          // LIST_EXT with length=0 collapses to its tail. OTP accepts this and
+          // returns the tail term as-is (e.g. <<131,108,0,0,0,0,97,1>> decodes
+          // to the integer 1). Without this short-circuit, Type.improperList([tail])
+          // below would crash with HologramInterpreterError ("improper list must
+          // have at least 2 items").
+          if (items.length === 1) return items[0];
+
+          // A list tail gives the BEAM's term by itself: improperList([1, [2]])
+          // is the proper list [1, 2].
+          return Type.improperList(items);
+
+        case "map":
+          return map;
+
+        case "local":
+          return closeLocal(container, bytes, endOffset);
+
+        case "record":
+          return Type.nativeRecord(definition, items);
+
+        case "tuple":
+          return Type.tuple(items);
+      }
+    };
+
+    // Sync dispatcher. The COMPRESSED tag is intentionally NOT handled here -
+    // OTP only allows it at the top level (immediately after the version byte),
+    // so a nested tag 80 falls to the default case and raises. Keeping this
+    // function sync avoids a Promise allocation per term, which matters for
+    // deeply nested / large terms.
     //
     // TODO: NEW_FUN_EXT (tag 112, anonymous fun encoding) is not implemented
     // and currently falls to the default case, raising. OTP accepts it; we
@@ -2253,7 +2368,7 @@ const Erlang = {
     // a foreign BEAM (the decoded fun cannot actually be invoked without
     // the matching module + Uniq). FUN_EXT (tag 117) is intentionally
     // rejected forever - OTP itself stopped decoding it in OTP 23.
-    const decodeTerm = (dataView, bytes, offset) => {
+    const decodeLeafOrOpenContainer = (dataView, bytes, offset) => {
       if (offset >= bytes.length) raiseInvalid();
 
       const tag = dataView.getUint8(offset);
@@ -2287,10 +2402,18 @@ const Erlang = {
           return decodeBinary(dataView, bytes, offset + 1);
 
         case SMALL_TUPLE_EXT:
-          return decodeSmallTuple(dataView, bytes, offset + 1);
+          return openContainer(
+            "tuple",
+            dataView.getUint8(offset + 1),
+            offset + 2,
+          );
 
         case LARGE_TUPLE_EXT:
-          return decodeLargeTuple(dataView, bytes, offset + 1);
+          return openContainer(
+            "tuple",
+            dataView.getUint32(offset + 1),
+            offset + 5,
+          );
 
         case NIL_EXT:
           return {term: Type.list(), newOffset: offset + 1};
@@ -2299,10 +2422,19 @@ const Erlang = {
           return decodeString(dataView, bytes, offset + 1);
 
         case LIST_EXT:
-          return decodeList(dataView, bytes, offset + 1);
+          // The tail comes after the items the length counts
+          return openContainer(
+            "list",
+            dataView.getUint32(offset + 1) + 1,
+            offset + 5,
+          );
 
         case MAP_EXT:
-          return decodeMap(dataView, bytes, offset + 1);
+          return openContainer(
+            "map",
+            dataView.getUint32(offset + 1) * 2,
+            offset + 5,
+          );
 
         case NEW_FLOAT_EXT:
           return decodeNewFloat(dataView, offset + 1);
@@ -2502,40 +2634,6 @@ const Erlang = {
       };
     };
 
-    const decodeSmallTuple = (dataView, bytes, offset) => {
-      const arity = dataView.getUint8(offset);
-      const elements = [];
-      let currentOffset = offset + 1;
-
-      for (let i = 0; i < arity; i++) {
-        const result = decodeTerm(dataView, bytes, currentOffset);
-        elements.push(result.term);
-        currentOffset = result.newOffset;
-      }
-
-      return {
-        term: Type.tuple(elements),
-        newOffset: currentOffset,
-      };
-    };
-
-    const decodeLargeTuple = (dataView, bytes, offset) => {
-      const arity = dataView.getUint32(offset);
-      const elements = [];
-      let currentOffset = offset + 4;
-
-      for (let i = 0; i < arity; i++) {
-        const result = decodeTerm(dataView, bytes, currentOffset);
-        elements.push(result.term);
-        currentOffset = result.newOffset;
-      }
-
-      return {
-        term: Type.tuple(elements),
-        newOffset: currentOffset,
-      };
-    };
-
     const decodeString = (dataView, bytes, offset) => {
       const length = dataView.getUint16(offset);
       if (offset + 2 + length > bytes.length) raiseInvalid();
@@ -2549,66 +2647,6 @@ const Erlang = {
       return {
         term: Type.list(elements),
         newOffset: offset + 2 + length,
-      };
-    };
-
-    const decodeList = (dataView, bytes, offset) => {
-      const length = dataView.getUint32(offset);
-      const elements = [];
-      let currentOffset = offset + 4;
-
-      for (let i = 0; i < length; i++) {
-        const result = decodeTerm(dataView, bytes, currentOffset);
-        elements.push(result.term);
-        currentOffset = result.newOffset;
-      }
-
-      const tailResult = decodeTerm(dataView, bytes, currentOffset);
-      currentOffset = tailResult.newOffset;
-
-      // LIST_EXT with length=0 collapses to its tail. OTP accepts this and
-      // returns the tail term as-is (e.g. <<131,108,0,0,0,0,97,1>> decodes
-      // to the integer 1). Without this short-circuit, a non-list tail would
-      // hit Type.improperList([tail]) below and crash with
-      // HologramInterpreterError ("improper list must have at least 2 items").
-      if (length === 0) {
-        return {term: tailResult.term, newOffset: currentOffset};
-      }
-
-      // A list tail gives the BEAM's term by itself: improperList([1, [2]])
-      // is the proper list [1, 2].
-      elements.push(tailResult.term);
-
-      return {
-        term: Type.improperList(elements),
-        newOffset: currentOffset,
-      };
-    };
-
-    const decodeMap = (dataView, bytes, offset) => {
-      const arity = dataView.getUint32(offset);
-      const entries = [];
-      const seenKeys = new Set();
-      let currentOffset = offset + 4;
-
-      for (let i = 0; i < arity; i++) {
-        const keyResult = decodeTerm(dataView, bytes, currentOffset);
-        const valueResult = decodeTerm(dataView, bytes, keyResult.newOffset);
-
-        // Spec: MAP_EXT keys must be unique. OTP raises badarg on duplicates;
-        // without this check we'd silently apply Type.map's last-write-wins
-        // semantics and diverge from OTP.
-        const encodedKey = Type.encodeMapKey(keyResult.term);
-        if (seenKeys.has(encodedKey)) raiseInvalid();
-        seenKeys.add(encodedKey);
-
-        entries.push([keyResult.term, valueResult.term]);
-        currentOffset = valueResult.newOffset;
-      }
-
-      return {
-        term: Type.map(entries),
-        newOffset: currentOffset,
       };
     };
 
@@ -2696,25 +2734,36 @@ const Erlang = {
     };
 
     // Format: Hash (uint32 BE) of the bytes of the term | Term.
+    // The term is the container's one item, so local forms nest like tuples.
     const decodeLocal = (dataView, bytes, offset) => {
-      const termOffset = offset + 4;
+      const container = openContainer("local", 1, offset + 4);
+      container.hash = dataView.getUint32(offset);
+      container.hashOffset = offset;
 
       localHashOffset = offset;
-      const result = decodeTerm(dataView, bytes, termOffset);
 
+      return container;
+    };
+
+    // Checks the hash of a local form once its term is decoded.
+    const closeLocal = (
+      {hash, hashOffset, items, newOffset},
+      bytes,
+      endOffset,
+    ) => {
       // OTP keeps track of one local form at a time. One nested in this term has
       // taken this one's place, and then OTP doesn't check this hash.
-      if (localHashOffset === offset) {
-        const hash = Erlang["_local_term_hash/1"](
-          bytes.subarray(termOffset, result.newOffset),
+      if (localHashOffset === hashOffset) {
+        const termHash = Erlang["_local_term_hash/1"](
+          bytes.subarray(newOffset, endOffset),
         );
 
-        if (dataView.getUint32(offset) !== hash) raiseInvalid();
+        if (hash !== termHash) raiseInvalid();
 
         localHashOffset = null;
       }
 
-      return result;
+      return items[0];
     };
 
     // A pid, port or reference names its node with an atom. Gives the atom's
@@ -3057,14 +3106,6 @@ const Erlang = {
         currentOffset = fieldNameResult.newOffset;
       }
 
-      const values = [];
-
-      for (let i = 0; i < fieldCount; i++) {
-        const valueResult = decodeTerm(dataView, bytes, currentOffset);
-        values.push(valueResult.term);
-        currentOffset = valueResult.newOffset;
-      }
-
       const definition = Type.sharedNativeRecordDefinition(
         moduleResult.term,
         nameResult.term,
@@ -3072,10 +3113,11 @@ const Erlang = {
         fieldNames,
       );
 
-      return {
-        term: Type.nativeRecord(definition, values),
-        newOffset: currentOffset,
-      };
+      // The values are the container's items, so they nest like a tuple's
+      const container = openContainer("record", fieldCount, currentOffset);
+      container.definition = definition;
+
+      return container;
     };
 
     try {
@@ -3091,7 +3133,7 @@ const Erlang = {
 
       // COMPRESSED is only valid immediately after the version byte. OTP
       // rejects nested COMPRESSED tags, so it's handled here and not as a
-      // case in decodeTerm's switch.
+      // case in the tag switch.
       // Format: 80 | UncompressedSize (uint32 BE) | zlib-compressed payload.
       if (dataView.getUint8(1) === COMPRESSED) {
         if (bytes.length < 6) raiseInvalid();
@@ -4438,19 +4480,18 @@ const Erlang = {
 
     const chunks = [];
 
-    const collect = (list) => {
-      const isProper = Type.isProperList(list);
-      let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
+    // What's left of the lists that are still open, the innermost last. The walk
+    // doesn't recurse, as an iolist can nest deeper than the JS stack allows.
+    const pending = [ioList];
 
-      for (const item of Type.listItems(list)) {
-        // An improper list's tail is never a list, so only a binary is allowed there.
-        if (headsLeft-- === 0) {
-          if (Type.isBinary(item)) {
-            chunks.push(item);
-          } else {
-            raiseBadarg();
-          }
-        } else if (Type.isInteger(item)) {
+    while (pending.length > 0) {
+      let rest = pending.pop();
+
+      while (Type.isList(rest) && !Type.isEmptyList(rest)) {
+        const item = Type.listHead(rest);
+        rest = Type.listTail(rest);
+
+        if (Type.isInteger(item)) {
           const value = Type.integerToBigInt(item);
 
           if (value < 0n || value > 255n) {
@@ -4468,14 +4509,20 @@ const Erlang = {
         } else if (Type.isBinary(item)) {
           chunks.push(item);
         } else if (Type.isList(item)) {
-          collect(item);
+          pending.push(rest);
+          rest = item;
         } else {
           raiseBadarg();
         }
       }
-    };
 
-    collect(ioList);
+      // An improper list's tail is never a list, so only a binary is allowed there.
+      if (Type.isBinary(rest)) {
+        chunks.push(rest);
+      } else if (!Type.isList(rest)) {
+        raiseBadarg();
+      }
+    }
 
     return Bitstring.concat(chunks);
   },

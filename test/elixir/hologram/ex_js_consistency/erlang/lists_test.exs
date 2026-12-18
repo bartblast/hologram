@@ -9,6 +9,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ListsTest do
 
   @moduletag :consistency
 
+  # The depth the tests of deeply nested terms use, the same as in the JavaScript tests.
+  @deep_nesting 50_000
+
+  # Flattens to an integer 1 for each level, the leaf, then an integer 2 for each level.
+  defp deep_char_data(leaf) do
+    Enum.reduce(1..@deep_nesting, leaf, fn _index, char_data -> [1, char_data, 2] end)
+  end
+
   describe "all/2" do
     test "returns false if the first item in the list results in false" do
       assert :lists.all(fn elem -> elem > 1 end, [1, 2, 3, 4]) == false
@@ -483,6 +491,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ListsTest do
       assert :lists.flatten([1, [2, [3, 4, 5], 6], 7]) == [1, 2, 3, 4, 5, 6, 7]
     end
 
+    test "deeply nested list" do
+      list = deep_char_data(3)
+      expected = List.duplicate(1, @deep_nesting) ++ [3] ++ List.duplicate(2, @deep_nesting)
+
+      assert :lists.flatten(list) == expected
+    end
+
     test "raises FunctionClauseError if the argument is not a list" do
       expected_msg = build_function_clause_error_msg(":lists.flatten/1", [:abc])
 
@@ -509,6 +524,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ListsTest do
                    fn ->
                      :lists.flatten([1, [2, 3 | 4], 5])
                    end
+    end
+
+    test "raises FunctionClauseError if a deeply nested list is improper at the bottom" do
+      list = deep_char_data([3 | 4])
+
+      expected_msg =
+        build_function_clause_error_msg(":lists.do_flatten/2", [
+          4,
+          List.duplicate(2, @deep_nesting)
+        ])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :lists.flatten(list)
+      end
     end
 
     test "error frame carries args" do
@@ -569,6 +598,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ListsTest do
 
     test "deeply nested empty lists" do
       assert :lists.flatten([[], [[]]], [1, 2]) == [1, 2]
+    end
+
+    test "deeply nested list and non-empty tail" do
+      list = deep_char_data(3)
+
+      expected =
+        List.duplicate(1, @deep_nesting) ++ [3] ++ List.duplicate(2, @deep_nesting) ++ [4, 5]
+
+      assert :lists.flatten(list, [4, 5]) == expected
     end
 
     test "improper tail" do

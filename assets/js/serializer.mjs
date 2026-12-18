@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "./bitstring.mjs";
+import DeepWalk, {MAX_DEPTH} from "./deep_walk.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import NodeTable from "./erts/node_table.mjs";
 import Type from "./type.mjs";
@@ -27,6 +28,19 @@ Unreleased: a fun of a compiled Erlang module sent to the client is written with
 its module, name, total arity, index, old uniq, uniq and env, without its code.
 */
 
+// The levels after which a value is taken for one that goes on without end. This only catches a value
+// with one endless field per object: one with more runs out of memory before it gets that deep.
+const MAX_LEVELS = 1_000_000;
+
+// How Object.prototype.toString names the objects JSON.stringify writes as the primitive value they
+// wrap, like new Number(1). Unlike instanceof, it works for an object made in another frame.
+const PRIMITIVE_WRAPPER_TAGS = new Set([
+  "[object BigInt]",
+  "[object Boolean]",
+  "[object Number]",
+  "[object String]",
+]);
+
 export default class Serializer {
   static CURRENT_VERSION = 4;
 
@@ -36,200 +50,239 @@ export default class Serializer {
   // Using \x7F (DEL character) which is practically unused.
   static DELIMITER = "\x7F";
 
+  // Writes the JSON text itself, with no call to JSON.stringify on the whole term, as that overflows
+  // the stack on a deeply nested one. What JSON.stringify does with plain JavaScript values is kept:
+  // toJSON(), the objects that wrap a primitive value, and which properties of an object are written.
   static serialize(term, destination = "server") {
-    // Objects whose number children are written as raw JSON numbers, not integer terms.
-    const rawHolders = new WeakSet();
+    const walk = {
+      destination: destination,
+      // What each toJSON() returned, by the object and then the key it was called with.
+      jsonForms: null,
+      // The values read from the JavaScript objects and arrays, once the walk is known to be deep.
+      nestedKeys: new Map(),
+      nestedValues: new Map(),
+    };
 
-    // Objects the replacer builds, whose array children are written as raw JSON arrays. A tuple is
-    // a plain array, so without this a payload's own "d" array would be wrapped as a tuple again,
-    // without end. The check is on the holder, so a term's array is still wrapped wherever it sits.
-    const payloads = new WeakSet();
-
-    const serialized = JSON.stringify(term, function (key, value) {
-      if (typeof value === "number" && rawHolders.has(this)) {
-        return value;
-      }
-
-      if (Array.isArray(value) && payloads.has(this)) {
-        return value;
-      }
-
-      switch (Type.typeOf(value)) {
-        case "anonymous_function":
-          return $.#serializeBoxedFunction(
-            value,
-            destination,
-            rawHolders,
-            payloads,
-          );
-
-        case "atom":
-          return `a${Type.atomToString(value)}`;
-
-        case "bitstring":
-          return Bitstring.serialize(value);
-
-        case "float":
-          // JS prints -0 as "0", which would drop the sign.
-          return Object.is(Type.floatToNumber(value), -0)
-            ? "f-0"
-            : `f${Type.floatToNumber(value)}`;
-
-        case "integer":
-          return `i${Type.integerToBigInt(value)}`;
-
-        // listToArray gives an improper list's last tail as the last item.
-        case "list": {
-          const payload = Type.isImproperList(value)
-            ? {t: "il", d: Type.listToArray(value)}
-            : {t: "l", d: Type.listToArray(value)};
-
-          payloads.add(payload);
-
-          return payload;
-        }
-
-        // The entries array holds the [key, value] pairs, written raw.
-        case "map": {
-          const entries = Type.mapEntries(value);
-          const payload = {t: "m", d: entries};
-
-          payloads.add(payload);
-          payloads.add(entries);
-
-          return payload;
-        }
-
-        // Pairs keep the declaration order, which is part of a record's identity. They're new
-        // arrays, so the definition's and the record's own arrays stay untouched.
-        case "native_record": {
-          const fieldNames = Type.nativeRecordFieldNames(value);
-          const values = Type.nativeRecordValues(value);
-          const pairs = fieldNames.map((fieldName, index) => [
-            fieldName,
-            values[index],
-          ]);
-
-          const payload = {
-            t: "nr",
-            m: Type.nativeRecordModule(value),
-            n: Type.nativeRecordName(value),
-            e: Type.boolean(Type.nativeRecordIsExported(value)),
-            d: pairs,
-          };
-
-          payloads.add(payload);
-          payloads.add(pairs);
-
-          return payload;
-        }
-
-        case "pid":
-          return $.#serializeBoxedIdentifier("PID", "p", value, destination);
-
-        case "port":
-          return $.#serializeBoxedIdentifier("port", "o", value, destination);
-
-        // The creation and the id words are raw numbers, the node goes through the replacer.
-        // The id words are copied, so the term's own array never lands in rawHolders.
-        case "reference": {
-          const idWords = [...value.idWords];
-          const payload = {
-            t: "r",
-            n: value.node,
-            c: value.creation,
-            i: idWords,
-          };
-
-          rawHolders.add(payload);
-          rawHolders.add(idWords);
-          payloads.add(payload);
-
-          return payload;
-        }
-
-        case "tuple": {
-          const payload = {t: "t", d: Type.tupleToArray(value)};
-
-          payloads.add(payload);
-
-          return payload;
-        }
-      }
-
-      const valueType = typeof value;
-
-      if (valueType === "number" || valueType === "object") {
-        return value;
-      }
-
-      // A query term a page snapshot holds can carry either as a filter's value. A BigInt past 2^53
-      // is an integer term, written above. The server reads no plain JavaScript value of these
-      // kinds, so one bound there stays refused below.
-      if (destination === "client") {
-        if (valueType === "bigint") {
-          return `n${value}`;
-        }
-
-        if (valueType === "boolean") {
-          return value;
-        }
-      }
-
-      // Cases ordered by expected frequency (most common first)
-      switch (valueType) {
-        case "object":
-        case "number":
-          return value;
-
-        case "string":
-          return $.#serializeJsString(value, key);
-
-        case "function":
-          return `u${value}`;
-      }
-
-      throw new HologramRuntimeError(
-        `type "${valueType}" is not supported by the serializer`,
-      );
-    });
+    const serialized = DeepWalk.fold(
+      $._jsonForm(term, "", walk),
+      (value, depth, results) => $._write(value, "", depth, results, walk),
+      (value) => $.#childrenOf(value, walk),
+      MAX_LEVELS,
+    );
 
     return `[${$.CURRENT_VERSION},${serialized}]`;
   }
 
-  // A compiled fun sent to the client is written by name, since its lambda is only defined inside
-  // its module's code: the deserializer looks the lambda up again. The arity, index, old uniq and
-  // uniq are raw numbers. The env array is written raw, its items as terms.
-  static #serializeBoxedFunction(term, destination, rawHolders, payloads) {
-    if (destination === "client") {
-      if (term.lambda === null) {
-        return term;
+  // Returns what is written in place of the value: what its toJSON() gives when it has one, like a
+  // Date, or the value itself. Each toJSON() result is kept, so a walk that starts over sees the
+  // same objects again.
+  //
+  // This and the method below aren't # methods, as they run for every nested value and the es2021
+  // bundle turns a call to a private static method into a checked one.
+  static _jsonForm(value, key, walk) {
+    const valueType = typeof value;
+
+    if (
+      value === null ||
+      (valueType !== "object" &&
+        valueType !== "function" &&
+        valueType !== "bigint") ||
+      typeof value.toJSON !== "function"
+    ) {
+      return value;
+    }
+
+    walk.jsonForms ??= new Map();
+    let formsByKey = walk.jsonForms.get(value);
+
+    if (formsByKey === undefined) {
+      formsByKey = new Map();
+      walk.jsonForms.set(value, formsByKey);
+    }
+
+    const keyText = String(key);
+
+    if (!formsByKey.has(keyText)) {
+      formsByKey.set(keyText, value.toJSON(keyText));
+    }
+
+    return formsByKey.get(keyText);
+  }
+
+  // Returns the JSON text of a value that _jsonForm() gave. The key is the one the value is under in
+  // the JSON array or object it's written to.
+  static _write(value, key, depth, results, walk) {
+    switch (Type.typeOf(value)) {
+      case "anonymous_function":
+        if (walk.destination !== "client") {
+          return JSON.stringify($.#serializeFunctionCapture(value));
+        }
+
+        return value.lambda === null
+          ? $.#writeObject(value, depth, results, walk)
+          : $.#writeCompiledFunction(value, depth, results, walk);
+
+      case "atom":
+        return JSON.stringify("a" + Type.atomToString(value));
+
+      case "bitstring":
+        return JSON.stringify(Bitstring.serialize(value));
+
+      case "float": {
+        const number = Type.floatToNumber(value);
+
+        // JS prints -0 as "0", which would drop the sign.
+        return JSON.stringify(Object.is(number, -0) ? "f-0" : `f${number}`);
       }
 
-      const payload = {
-        t: "cf",
-        m: term.context.module,
-        n: term.name,
-        a: term.arity + term.env.length,
-        i: term.index,
-        o: term.oldUniq,
-        u: term.uniq,
-        e: term.env,
-      };
+      case "integer":
+        return `"i${value}"`;
 
-      rawHolders.add(payload);
-      payloads.add(payload);
+      // The items of an improper list end with its last tail.
+      case "list":
+        return $.#writeItems(
+          Type.isImproperList(value) ? "il" : "l",
+          value,
+          depth,
+          results,
+          walk,
+        );
 
-      return payload;
+      case "map":
+        return $.#writeMap(value, depth, results, walk);
+
+      case "native_record":
+        return $.#writeNativeRecord(value, depth, results, walk);
+
+      case "pid":
+        return JSON.stringify(
+          $.#serializeBoxedIdentifier("PID", "p", value, walk.destination),
+        );
+
+      case "port":
+        return JSON.stringify(
+          $.#serializeBoxedIdentifier("port", "o", value, walk.destination),
+        );
+
+      case "reference": {
+        const node = $.#writeReferenceField(value.node, walk);
+        const creation = $.#writeReferenceField(value.creation, walk);
+
+        const idWords = Array.from(value.idWords, (idWord) =>
+          $.#writeReferenceField(idWord, walk),
+        );
+
+        return `{"t":"r","n":${node},"c":${creation},"i":[${idWords.join(",")}]}`;
+      }
+
+      case "tuple":
+        return $.#writeItems("t", value, depth, results, walk);
     }
 
-    if (term.capturedModule === null) {
-      throw new HologramRuntimeError(
-        "cannot serialize function: not a named function capture",
-      );
+    return $.#writeJsValue(value, key, depth, results, walk);
+  }
+
+  // Returns the values _write() goes into from the given value, or null for a value it writes as a
+  // whole.
+  static #childrenOf(value, walk) {
+    switch (Type.typeOf(value)) {
+      case "anonymous_function":
+        if (walk.destination !== "client") return null;
+
+        return value.lambda === null
+          ? $.#objectChildren(value, walk)
+          : [value.context.module, value.name, ...value.env].map(
+              (item, index) =>
+                $._jsonForm(item, index < 2 ? "" : index - 2, walk),
+            );
+
+      case "list":
+        return Type.listToArray(value).map((item, index) =>
+          $._jsonForm(item, index, walk),
+        );
+
+      case "map":
+        return Type.mapEntries(value).flatMap(([entryKey, entryValue]) => [
+          $._jsonForm(entryKey, 0, walk),
+          $._jsonForm(entryValue, 1, walk),
+        ]);
+
+      case "native_record":
+        return Type.nativeRecordValues(value).map((fieldValue) =>
+          $._jsonForm(fieldValue, 1, walk),
+        );
+
+      case "tuple":
+        return $.#nestedValues(value, walk).map((item, index) =>
+          $._jsonForm(item, index, walk),
+        );
+
+      case undefined:
+        return value !== null &&
+          typeof value === "object" &&
+          !$.#isJsonValueObject(value)
+          ? $.#objectChildren(value, walk)
+          : null;
+
+      default:
+        return null;
+    }
+  }
+
+  // Returns whether the JavaScript object stands for a single JSON value: it wraps a primitive value
+  // or comes from JSON.rawJSON().
+  static #isJsonValueObject(object) {
+    return (
+      PRIMITIVE_WRAPPER_TAGS.has(Object.prototype.toString.call(object)) ||
+      JSON.isRawJSON?.(object) === true
+    );
+  }
+
+  // Returns the keys of a JavaScript object, the ones #nestedValues() read its values under.
+  static #nestedKeys(object, walk) {
+    $.#nestedValues(object, walk);
+
+    return walk.nestedKeys.get(object);
+  }
+
+  // Returns the values a JavaScript object or array holds, read only once in a deep walk: a getter
+  // or a proxy can give a new object each time, and the walk knows the objects by identity. An
+  // object's keys are kept with its values, as a getter can also change them.
+  static #nestedValues(holder, walk) {
+    let values = walk.nestedValues.get(holder);
+
+    if (values === undefined) {
+      if (Array.isArray(holder)) {
+        // By index, not through the array's iterator, as JSON.stringify() reads an array
+        values = [];
+        const length = holder.length;
+
+        for (let i = 0; i < length; ++i) values.push(holder[i]);
+      } else {
+        const keys = Object.keys(holder);
+
+        values = keys.map((key) => holder[key]);
+        walk.nestedKeys.set(holder, keys);
+      }
+
+      walk.nestedValues.set(holder, values);
     }
 
-    return `c${term.capturedModule}${$.DELIMITER}${term.capturedFunction}${$.DELIMITER}${term.arity}`;
+    return values;
+  }
+
+  static #objectChildren(object, walk) {
+    const keys = $.#nestedKeys(object, walk);
+
+    return $.#nestedValues(object, walk).map((value, index) =>
+      $._jsonForm(value, keys[index], walk),
+    );
+  }
+
+  static #raiseUnsupportedTypeError(value) {
+    throw new HologramRuntimeError(
+      `type "${typeof value}" is not supported by the serializer`,
+    );
   }
 
   static #serializeBoxedIdentifier(typeName, typePrefix, term, destination) {
@@ -240,6 +293,16 @@ export default class Serializer {
     }
 
     return `${typePrefix}${term.node}${$.DELIMITER}${term.segments.join(",")}`;
+  }
+
+  static #serializeFunctionCapture(term) {
+    if (term.capturedModule === null) {
+      throw new HologramRuntimeError(
+        "cannot serialize function: not a named function capture",
+      );
+    }
+
+    return `c${term.capturedModule}${$.DELIMITER}${term.capturedFunction}${$.DELIMITER}${term.arity}`;
   }
 
   static #serializeJsString(value, key) {
@@ -258,6 +321,202 @@ export default class Serializer {
     }
 
     return `j${value}`;
+  }
+
+  // A compiled fun is written by name, since its lambda is only defined inside its module's code: the
+  // deserializer looks the lambda up again. The arity, index, old uniq and uniq are raw numbers, and
+  // the env is a JSON array of terms.
+  static #writeCompiledFunction(fun, depth, results, walk) {
+    if (depth === MAX_DEPTH) return DeepWalk.cut(fun, results);
+
+    const writeNested = (value, key) =>
+      $._write($._jsonForm(value, key, walk), key, depth + 1, results, walk);
+
+    const module = writeNested(fun.context.module, "m");
+    const name = writeNested(fun.name, "n");
+    const arity = $.#writeReferenceField(fun.arity + fun.env.length, walk);
+    const index = $.#writeReferenceField(fun.index, walk);
+    const oldUniq = $.#writeReferenceField(fun.oldUniq, walk);
+    const uniq = $.#writeReferenceField(fun.uniq, walk);
+    const env = fun.env.map((item, i) => writeNested(item, i));
+
+    return `{"t":"cf","m":${module},"n":${name},"a":${arity},"i":${index},"o":${oldUniq},"u":${uniq},"e":[${env.join(",")}]}`;
+  }
+
+  // Writes a list or a tuple.
+  static #writeItems(tag, term, depth, results, walk) {
+    if (depth === MAX_DEPTH) return DeepWalk.cut(term, results);
+
+    let text = `{"t":"${tag}","d":[`;
+
+    if (tag === "t") {
+      // By index, not through the array's iterator, as JSON.stringify() reads an array
+      const items = results === null ? term : $.#nestedValues(term, walk);
+      const length = items.length;
+
+      for (let index = 0; index < length; ++index) {
+        if (index > 0) text += ",";
+
+        text += $._write(
+          $._jsonForm(items[index], index, walk),
+          index,
+          depth + 1,
+          results,
+          walk,
+        );
+      }
+    } else {
+      let index = 0;
+
+      for (const item of Type.listItems(term)) {
+        if (index > 0) text += ",";
+
+        text += $._write(
+          $._jsonForm(item, index, walk),
+          index,
+          depth + 1,
+          results,
+          walk,
+        );
+
+        ++index;
+      }
+    }
+
+    return text + "]}";
+  }
+
+  static #writeJsValue(value, key, depth, results, walk) {
+    // Cases ordered by expected frequency (most common first)
+    switch (typeof value) {
+      case "object":
+        return value === null || $.#isJsonValueObject(value)
+          ? JSON.stringify(value)
+          : $.#writeObject(value, depth, results, walk);
+
+      case "number":
+        return JSON.stringify(value);
+
+      case "string":
+        return JSON.stringify($.#serializeJsString(value, key));
+
+      case "function":
+        return JSON.stringify(`u${value}`);
+
+      // A query term a page snapshot holds can carry a boolean or a BigInt as a filter's value. A
+      // BigInt past 2^53 is an integer term, written as one. The server reads no plain JavaScript
+      // value of these kinds, so one bound there is refused below.
+      case "bigint":
+        if (walk.destination === "client") return `"n${value}"`;
+        break;
+
+      case "boolean":
+        if (walk.destination === "client") return String(value);
+        break;
+    }
+
+    $.#raiseUnsupportedTypeError(value);
+  }
+
+  static #writeMap(map, depth, results, walk) {
+    if (depth === MAX_DEPTH) return DeepWalk.cut(map, results);
+
+    let text = '{"t":"m","d":[';
+    let separator = "[";
+
+    for (const [key, value] of Type.mapEntries(map)) {
+      text += separator;
+      text += $._write($._jsonForm(key, 0, walk), 0, depth + 1, results, walk);
+      text += ",";
+      text += $._write(
+        $._jsonForm(value, 1, walk),
+        1,
+        depth + 1,
+        results,
+        walk,
+      );
+      text += "]";
+
+      separator = ",[";
+    }
+
+    return text + "]}";
+  }
+
+  // The name-value pairs keep the declaration order, which is part of a record's identity.
+  static #writeNativeRecord(record, depth, results, walk) {
+    if (depth === MAX_DEPTH) return DeepWalk.cut(record, results);
+
+    const writeNested = (value, key) =>
+      $._write($._jsonForm(value, key, walk), key, depth + 1, results, walk);
+
+    const fieldNames = Type.nativeRecordFieldNames(record);
+    const values = Type.nativeRecordValues(record);
+
+    const module = writeNested(Type.nativeRecordModule(record), "m");
+    const name = writeNested(Type.nativeRecordName(record), "n");
+
+    const isExported = writeNested(
+      Type.boolean(Type.nativeRecordIsExported(record)),
+      "e",
+    );
+
+    let text = `{"t":"nr","m":${module},"n":${name},"e":${isExported},"d":[`;
+
+    for (let i = 0; i < fieldNames.length; ++i) {
+      if (i > 0) text += ",";
+
+      text += "[";
+      text += writeNested(fieldNames[i], 0);
+      text += ",";
+      text += writeNested(values[i], 1);
+      text += "]";
+    }
+
+    return text + "]}";
+  }
+
+  static #writeObject(object, depth, results, walk) {
+    if (depth === MAX_DEPTH) return DeepWalk.cut(object, results);
+
+    const keys =
+      results === null ? Object.keys(object) : $.#nestedKeys(object, walk);
+
+    const values = results === null ? null : $.#nestedValues(object, walk);
+
+    let text = "{";
+
+    for (let i = 0; i < keys.length; ++i) {
+      const key = keys[i];
+      const value = values === null ? object[key] : values[i];
+
+      if (i > 0) text += ",";
+
+      text += JSON.stringify(key);
+      text += ":";
+      text += $._write(
+        $._jsonForm(value, key, walk),
+        key,
+        depth + 1,
+        results,
+        walk,
+      );
+    }
+
+    return text + "}";
+  }
+
+  // Writes a number, like the creation or an id word, as it is, without the mark of an integer term.
+  // A plain object that only looks like a reference can hold anything in these fields. The walk
+  // doesn't go into them, so an object there is refused.
+  static #writeReferenceField(value, walk) {
+    if (typeof value === "number") return JSON.stringify(value);
+
+    if (typeof value === "object" && value !== null) {
+      $.#raiseUnsupportedTypeError(value);
+    }
+
+    return $._write(value, "", 0, null, walk);
   }
 }
 

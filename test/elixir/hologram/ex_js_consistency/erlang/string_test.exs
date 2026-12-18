@@ -453,6 +453,12 @@ defmodule Hologram.ExJsConsistency.Erlang.StringTest do
       assert :string.length([104, "ello"]) == 5
     end
 
+    test "handles deeply nested chardata with a code point that can't be encoded" do
+      string = Enum.reduce(1..50_000, [0xD800], fn _index, term -> [term, "b"] end)
+
+      assert :string.length(string) == 50_001
+    end
+
     test "handles nested list chardata" do
       assert :string.length([[104, 101], "llo"]) == 5
     end
@@ -946,6 +952,10 @@ defmodule Hologram.ExJsConsistency.Erlang.StringTest do
 
     test "titlecases word without special case rules" do
       assert :string.titlecase("world") == "World"
+    end
+
+    test "keeps invalid UTF-8 bytes after the first character" do
+      assert :string.titlecase(<<97, 255>>) == <<65, 255>>
     end
 
     test "raises ArgumentError for invalid UTF-8 binary" do

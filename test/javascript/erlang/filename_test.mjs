@@ -6,11 +6,14 @@ import {
   assertBoxedStrictEqual,
   buildFunctionClauseErrorMsg,
   countDecodeCalls,
+  DEEP_NESTING,
+  deepCharDataFixture,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Filename from "../../../assets/js/erlang/filename.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -251,6 +254,19 @@ describe("Erlang_Filename", () => {
         "FunctionClauseError",
         buildFunctionClauseErrorMsg(":filename.do_flatten/2", [
           arg,
+          Type.list(),
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError if the argument is an improper list with an integer tail", () => {
+      const arg = Type.improperList([Type.integer(97), Type.integer(98)]);
+
+      assertBoxedError(
+        () => basename(arg),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":filename.do_flatten/2", [
+          Type.integer(98),
           Type.list(),
         ]),
       );
@@ -1327,6 +1343,33 @@ describe("Erlang_Filename", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("deeply nested list", () => {
+      // ?t = 116, ?o = 111
+      const filename = deepCharDataFixture({
+        leaf: Type.list([Type.bitstring("path"), Type.atom("to")]),
+      });
+
+      const result = flatten(filename);
+
+      const expected = Type.list([
+        ...Array(DEEP_NESTING).fill(Type.integer(1)),
+        Type.bitstring("path"),
+        Type.integer(116),
+        Type.integer(111),
+        ...Array(DEEP_NESTING).fill(Type.integer(2)),
+      ]);
+
+      assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+    });
+
+    it("improper list with an atom tail", () => {
+      const filename = Type.improperList([Type.integer(97), Type.atom("b")]);
+      const result = flatten(filename);
+      const expected = Type.charlist("ab");
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     it("raises FunctionClauseError if the argument is not a binary, atom, or list", () => {
       const arg = Type.integer(123);
 
@@ -1348,6 +1391,65 @@ describe("Erlang_Filename", () => {
         "FunctionClauseError",
         buildFunctionClauseErrorMsg(":filename.do_flatten/2", [
           arg,
+          Type.list(),
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError if the argument is an improper list with an integer tail", () => {
+      const arg = Type.improperList([Type.integer(97), Type.integer(98)]);
+
+      assertBoxedError(
+        () => flatten(arg),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":filename.do_flatten/2", [
+          Type.integer(98),
+          Type.list(),
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError if the argument is an improper list with a binary tail", () => {
+      const tail = Type.bitstring("b");
+      const arg = Type.improperList([Type.integer(97), tail]);
+
+      assertBoxedError(
+        () => flatten(arg),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":filename.do_flatten/2", [
+          tail,
+          Type.list(),
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError if the argument is a list with a nested improper list", () => {
+      const arg = Type.list([
+        Type.improperList([Type.integer(97), Type.integer(98)]),
+        Type.integer(99),
+      ]);
+
+      assertBoxedError(
+        () => flatten(arg),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":filename.do_flatten/2", [
+          Type.integer(98),
+          Type.charlist("c"),
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError for the last improper list if there are many", () => {
+      const arg = Type.list([
+        Type.improperList([Type.integer(97), Type.integer(1)]),
+        Type.improperList([Type.integer(98), Type.integer(2)]),
+      ]);
+
+      assertBoxedError(
+        () => flatten(arg),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":filename.do_flatten/2", [
+          Type.integer(2),
           Type.list(),
         ]),
       );

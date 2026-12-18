@@ -9,6 +9,16 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
 
   @moduletag :consistency
 
+  # The depth the tests of deeply nested terms use, the same as in the JavaScript tests.
+  @deep_nesting 50_000
+
+  # Nests a code point 97 in improper lists that each have a binary "b" as the tail.
+  defp deep_improper_list, do: nest([97], &[&1 | "b"])
+
+  defp nest(leaf, wrap) do
+    Enum.reduce(1..@deep_nesting, leaf, fn _index, term -> wrap.(term) end)
+  end
+
   describe "cp/1" do
     # Section: with binary input
 
@@ -43,6 +53,18 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
       invalid_binary = <<0xED, 0xA0, 0x80>>
 
       assert :unicode_util.cp(invalid_binary) == {:error, invalid_binary}
+    end
+
+    # The JS test builds the binary from JS text with a lone surrogate, which holds U+FFFD in its bytes
+    test "reads the replacement character from text with a lone surrogate" do
+      assert :unicode_util.cp("\uFFFDa") == [65_533 | "a"]
+    end
+
+    test "reads the code point at the front of an invalid binary" do
+      [97 | rest] = result = :unicode_util.cp(<<97, 98, 255>>)
+
+      assert result == [97 | <<98, 255>>]
+      assert :unicode_util.cp(rest) == [98 | <<255>>]
     end
 
     # Section: with list of integers
@@ -166,6 +188,72 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
       assert :unicode_util.cp([[97, 98], [99], "d"]) == [97, 98, 99 | "d"]
     end
 
+    test "flattens a nested list followed by a code point and a binary" do
+      assert :unicode_util.cp([[97], 98, "c"]) == [97, 98 | "c"]
+    end
+
+    test "flattens a nested list followed by a list of a code point and a binary" do
+      assert :unicode_util.cp([[97], [98, "c"]]) == [97, 98 | "c"]
+    end
+
+    test "reads a binary after an empty nested list" do
+      assert :unicode_util.cp([[], "a"]) == [97 | ""]
+    end
+
+    test "handles a deeply nested list" do
+      input = nest([97], &[&1])
+
+      assert :unicode_util.cp(input) == [97]
+    end
+
+    test "handles a deeply nested list with code points around each level" do
+      input = [nest(97, &[1, &1, 2]), 98]
+
+      # The result still has some of the rest nested, which the client flattens
+      result =
+        input
+        |> :unicode_util.cp()
+        |> :lists.flatten()
+
+      expected =
+        Enum.concat([
+          List.duplicate(1, @deep_nesting),
+          [97],
+          List.duplicate(2, @deep_nesting),
+          [98]
+        ])
+
+      assert result == expected
+    end
+
+    test "handles a deeply nested list with a binary after each level" do
+      input = nest("a", &[&1, "b"])
+      expected = Enum.concat([[97, ""], List.duplicate(["b"], @deep_nesting - 1), ["b"]])
+
+      assert :unicode_util.cp(input) == expected
+    end
+
+    test "handles a deeply nested improper list" do
+      expected = [97 | List.duplicate("b", @deep_nesting - 1) ++ "b"]
+
+      assert :unicode_util.cp(deep_improper_list()) == expected
+    end
+
+    test "returns error tuple for deeply nested invalid UTF-8" do
+      input = nest(<<255>>, &[&1])
+
+      assert :unicode_util.cp(input) == {:error, <<255>>}
+    end
+
+    test "raises FunctionClauseError for a deeply nested atom" do
+      input = nest(:abc, &[&1])
+      expected_msg = build_function_clause_error_msg(":unicode_util.cp/1", [:abc])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :unicode_util.cp(input)
+      end
+    end
+
     # Section: with improper lists
 
     test "handles improper list with integer tail" do
@@ -242,6 +330,10 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
 
     test "returns error tuple with the whole list for improper list of 3+ items with invalid binary head" do
       assert :unicode_util.cp([<<255>>, "d" | "e"]) == {:error, [<<255>>, "d" | "e"]}
+    end
+
+    test "returns error tuple with the rest for a nested invalid binary followed by an improper tail" do
+      assert :unicode_util.cp([[<<255>>] | "a"]) == {:error, [<<255>> | "a"]}
     end
 
     test "raises FunctionClauseError for nested improper list with empty list and integer tail" do
@@ -531,6 +623,26 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
       assert :unicode_util.gc([97, <<>>]) == [97, <<>>]
     end
 
+    test "groups a combining mark that follows the binary of its base character" do
+      assert :unicode_util.gc(["a", "\u0301b"]) == [[97, 769] | "b"]
+    end
+
+    test "keeps a carriage return and the newline in a binary after it in one cluster" do
+      assert :unicode_util.gc([[13, "\n"], 98]) == [~c"\r\n", "", 98]
+    end
+
+    test "keeps two regional indicators in one cluster when the second is in a binary" do
+      assert :unicode_util.gc([[127_482, "\u{1F1F8}"], 98]) == [[127_482, 127_480], "", 98]
+    end
+
+    test "keeps a combining mark after an empty binary out of a control character's cluster" do
+      assert :unicode_util.gc([0, "", "\u0301"]) == [0, "", "\u0301"]
+    end
+
+    test "handles an empty nested list followed by a binary" do
+      assert :unicode_util.gc([[], "a"]) == [97 | ""]
+    end
+
     test "treats invalid UTF-8 tail binary as boundary" do
       assert :unicode_util.gc([97, <<255>>]) == [97 | <<255>>]
     end
@@ -549,6 +661,24 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
 
     test "handles improper list [binary | binary] preserving all elements" do
       assert :unicode_util.gc(["ab" | "cd"]) == [97, "b" | "cd"]
+    end
+
+    test "handles a deeply nested list" do
+      input = nest(~c"ab", &[&1])
+
+      assert :unicode_util.gc(input) == ~c"ab"
+    end
+
+    test "handles a deeply nested improper list" do
+      expected = [97 | List.duplicate("b", @deep_nesting - 1) ++ "b"]
+
+      assert :unicode_util.gc(deep_improper_list()) == expected
+    end
+
+    test "handles a grapheme cluster of many code points" do
+      codepoints = [97 | List.duplicate(0x0301, 5_000)]
+
+      assert :unicode_util.gc(codepoints) == [codepoints]
     end
 
     test "keeps an integer read past the cluster apart from a binary tail" do

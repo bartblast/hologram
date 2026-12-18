@@ -86,17 +86,6 @@ function findItem(list, fn) {
   return undefined;
 }
 
-// Whether any item of a list passes the check.
-function someItem(list, fn) {
-  for (const item of Type.listItems(list)) {
-    if (fn(item)) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
 // The names an attribute may be ordered or read by - declared and system alike, sorted, the way
 // the model bakes them. Reference fields are deliberately absent, as they are on the server: a
 // relationship is followed, not ordered by.
@@ -547,16 +536,27 @@ function hintSuffix(hint) {
 // Whether data-form predicates hold the actor leaf anywhere - as a value, an operand, a membership
 // element, inside a disjunction or a quantifier's condition. No attribute value is a one-element
 // tuple, so the leaf can't be anything else.
+//
+// It goes down on an explicit stack, as filter/3 runs it on whatever value it's given, and one
+// nested thousands of levels deep must end in the usual error, not a stack overflow.
 function holdsActorLeaf(value) {
-  if (isActorLeaf(value)) {
-    return true;
+  const stack = [value];
+
+  while (stack.length > 0) {
+    const term = stack.pop();
+
+    if (isActorLeaf(term)) {
+      return true;
+    }
+
+    if (Type.isList(term)) {
+      for (const item of Type.listItems(term)) stack.push(item);
+    } else if (Type.isTuple(term)) {
+      for (const item of Type.tupleToArray(term)) stack.push(item);
+    }
   }
 
-  if (Type.isList(value)) {
-    return someItem(value, holdsActorLeaf);
-  }
-
-  return Type.isTuple(value) && Type.tupleToArray(value).some(holdsActorLeaf);
+  return false;
 }
 
 function includeHint(hints, name) {

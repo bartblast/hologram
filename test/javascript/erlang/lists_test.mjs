@@ -19,11 +19,14 @@ import {
   callsInOrder,
   catchAsync,
   contextFixture,
+  DEEP_NESTING,
+  deepCharDataFixture,
   defineRuntimeGlobals,
   syncFunFixture,
 } from "../support/helpers.mjs";
 
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -1569,6 +1572,18 @@ describe("Erlang_Lists", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("deeply nested list", () => {
+      const result = flatten(deepCharDataFixture({leaf: integer3}));
+
+      const expected = Type.list([
+        ...Array(DEEP_NESTING).fill(integer1),
+        integer3,
+        ...Array(DEEP_NESTING).fill(integer2),
+      ]);
+
+      assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+    });
+
     it("raises FunctionClauseError if the argument is not a list", () => {
       const arg = Type.atom("abc");
 
@@ -1619,6 +1634,23 @@ describe("Erlang_Lists", () => {
       const expectedMessage = buildFunctionClauseErrorMsg(
         ":lists.do_flatten/2",
         [Type.integer(4), Type.list([Type.integer(5)])],
+      );
+
+      assertBoxedError(
+        () => flatten(arg),
+        "FunctionClauseError",
+        expectedMessage,
+      );
+    });
+
+    it("raises FunctionClauseError if a deeply nested list is improper at the bottom", () => {
+      const arg = deepCharDataFixture({
+        leaf: Type.improperList([integer3, integer4]),
+      });
+
+      const expectedMessage = buildFunctionClauseErrorMsg(
+        ":lists.do_flatten/2",
+        [integer4, Type.list(Array(DEEP_NESTING).fill(integer2))],
       );
 
       assertBoxedError(
@@ -1759,6 +1791,23 @@ describe("Erlang_Lists", () => {
       const expected = Type.list([Type.integer(1), Type.integer(2)]);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("deeply nested list and non-empty tail", () => {
+      const result = flatten(
+        deepCharDataFixture({leaf: integer3}),
+        Type.list([integer4, integer5]),
+      );
+
+      const expected = Type.list([
+        ...Array(DEEP_NESTING).fill(integer1),
+        integer3,
+        ...Array(DEEP_NESTING).fill(integer2),
+        integer4,
+        integer5,
+      ]);
+
+      assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
     });
 
     it("improper tail", () => {

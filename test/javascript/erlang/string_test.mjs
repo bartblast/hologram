@@ -3,11 +3,13 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedStrictEqual,
   buildArgumentErrorMsg,
   buildCaseClauseErrorMsg,
   buildErlangErrorMsg,
   buildFunctionClauseErrorMsg,
   buildMatchErrorMsg,
+  DEEP_NESTING,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
@@ -869,6 +871,17 @@ describe("Erlang_String", () => {
         );
       });
 
+      it("handles deeply nested chardata with a code point that can't be encoded", () => {
+        // ?\uD800 can't go into a binary, so the length is counted cluster by cluster
+        let string = Type.list([Type.integer(0xd800)]);
+
+        for (let i = 0; i < DEEP_NESTING; ++i) {
+          string = Type.list([string, Type.bitstring("b")]);
+        }
+
+        assert.deepStrictEqual(length(string), Type.integer(DEEP_NESTING + 1));
+      });
+
       it("handles nested list chardata", () => {
         assert.deepStrictEqual(
           length(
@@ -1631,49 +1644,49 @@ describe("Erlang_String", () => {
         const input = Type.bitstring("");
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.bitstring(""));
+        assertBoxedStrictEqual(result, Type.bitstring(""));
       });
 
       it("uppercases first character of ASCII string", () => {
         const input = Type.bitstring("hello");
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.bitstring("Hello"));
+        assertBoxedStrictEqual(result, Type.bitstring("Hello"));
       });
 
       it("handles already uppercase first character", () => {
         const input = Type.bitstring("Hello");
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.bitstring("Hello"));
+        assertBoxedStrictEqual(result, Type.bitstring("Hello"));
       });
 
       it("handles single lowercase character", () => {
         const input = Type.bitstring("a");
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.bitstring("A"));
+        assertBoxedStrictEqual(result, Type.bitstring("A"));
       });
 
       it("handles single uppercase character", () => {
         const input = Type.bitstring("Z");
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.bitstring("Z"));
+        assertBoxedStrictEqual(result, Type.bitstring("Z"));
       });
 
       it("uses custom mapping for German ß (223 → [83, 115] = 'Ss')", () => {
         const input = Type.bitstring("ßtest");
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.bitstring("Sstest"));
+        assertBoxedStrictEqual(result, Type.bitstring("Sstest"));
       });
 
       it("uses range check for Georgian character (codepoint 4304)", () => {
         const input = Type.bitstring(String.fromCodePoint(4304) + "test");
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.bitstring(String.fromCodePoint(4304) + "test"),
         );
@@ -1683,7 +1696,7 @@ describe("Erlang_String", () => {
         const input = Type.bitstring(String.fromCodePoint(8072) + "test");
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.bitstring(String.fromCodePoint(8072) + "test"),
         );
@@ -1693,7 +1706,7 @@ describe("Erlang_String", () => {
         const input = Type.bitstring(String.fromCodePoint(8088));
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.bitstring(String.fromCodePoint(8088)),
         );
@@ -1703,7 +1716,7 @@ describe("Erlang_String", () => {
         const input = Type.bitstring(String.fromCodePoint(8104));
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.bitstring(String.fromCodePoint(8104)),
         );
@@ -1713,7 +1726,7 @@ describe("Erlang_String", () => {
         const input = Type.bitstring(String.fromCodePoint(8111) + "end");
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.bitstring(String.fromCodePoint(8111) + "end"),
         );
@@ -1723,7 +1736,7 @@ describe("Erlang_String", () => {
         const input = Type.bitstring(String.fromCodePoint(68_976));
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.bitstring(String.fromCodePoint(68_944)),
         );
@@ -1733,7 +1746,7 @@ describe("Erlang_String", () => {
         const input = Type.bitstring(String.fromCodePoint(452) + "test");
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.bitstring(String.fromCodePoint(453) + "test"),
         );
@@ -1743,14 +1756,14 @@ describe("Erlang_String", () => {
         const input = Type.bitstring(String.fromCodePoint(64_257) + "re");
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.bitstring("Fire"));
+        assertBoxedStrictEqual(result, Type.bitstring("Fire"));
       });
 
       it("uses custom mapping that expands to multiple codepoints (8114 → [8122, 837])", () => {
         const input = Type.bitstring(String.fromCodePoint(8114) + "x");
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.bitstring(String.fromCodePoint(8122, 837) + "x"),
         );
@@ -1760,14 +1773,21 @@ describe("Erlang_String", () => {
         const input = Type.bitstring(String.fromCodePoint(64259));
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.bitstring("Ffi"));
+        assertBoxedStrictEqual(result, Type.bitstring("Ffi"));
       });
 
       it("titlecases word without special case rules", () => {
         const input = Type.bitstring("world");
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.bitstring("World"));
+        assertBoxedStrictEqual(result, Type.bitstring("World"));
+      });
+
+      it("keeps invalid UTF-8 bytes after the first character", () => {
+        const input = Bitstring.fromBytes([97, 255]);
+        const result = titlecase(input);
+
+        assertBoxedStrictEqual(result, Bitstring.fromBytes([65, 255]));
       });
 
       it("raises ArgumentError for invalid UTF-8 binary", () => {
@@ -1797,7 +1817,7 @@ describe("Erlang_String", () => {
         const input = Type.list();
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.list());
+        assertBoxedStrictEqual(result, Type.list());
       });
 
       it("uppercases first codepoint in charlist", () => {
@@ -1809,7 +1829,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(65), Type.integer(98), Type.integer(99)]),
         ); // "Abc"
@@ -1819,7 +1839,7 @@ describe("Erlang_String", () => {
         const input = Type.list([Type.integer(72), Type.integer(105)]); // "Hi"
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(72), Type.integer(105)]),
         );
@@ -1829,14 +1849,14 @@ describe("Erlang_String", () => {
         const input = Type.list([Type.integer(122)]); // "z"
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(90)])); // "Z"
+        assertBoxedStrictEqual(result, Type.list([Type.integer(90)])); // "Z"
       });
 
       it("expands first codepoint to multiple codepoints (ß = 223 → [83, 115])", () => {
         const input = Type.list([Type.integer(223), Type.integer(97)]); // "ßa"
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(83), Type.integer(115), Type.integer(97)]),
         ); // "Ssa"
@@ -1846,7 +1866,7 @@ describe("Erlang_String", () => {
         const input = Type.list([Type.integer(64_259), Type.integer(120)]); // "ﬃx"
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.integer(70),
@@ -1861,7 +1881,7 @@ describe("Erlang_String", () => {
         const input = Type.list([Type.integer(4304), Type.integer(97)]);
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(4304), Type.integer(97)]),
         );
@@ -1871,7 +1891,7 @@ describe("Erlang_String", () => {
         const input = Type.list([Type.integer(452), Type.integer(97)]);
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(453), Type.integer(97)]),
         );
@@ -1881,7 +1901,7 @@ describe("Erlang_String", () => {
         const input = Type.list([Type.integer(8114), Type.integer(120)]);
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(8122), Type.integer(837), Type.integer(120)]),
         );
@@ -1891,7 +1911,7 @@ describe("Erlang_String", () => {
         const input = Type.list([Type.integer(119)]); // "w"
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(87)])); // "W"
+        assertBoxedStrictEqual(result, Type.list([Type.integer(87)])); // "W"
       });
 
       it("does not validate surrogate pair codepoint in charlist", () => {
@@ -1899,7 +1919,7 @@ describe("Erlang_String", () => {
         const input = Type.list([Type.integer(55_296)]);
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(55_296)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(55_296)]));
       });
     });
 
@@ -1908,7 +1928,7 @@ describe("Erlang_String", () => {
         const input = Type.list([Type.bitstring("a"), Type.integer(98)]);
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(65), Type.bitstring(""), Type.integer(98)]),
         );
@@ -1918,7 +1938,7 @@ describe("Erlang_String", () => {
         const input = Type.list([Type.bitstring("hello"), Type.integer(97)]);
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.integer(72),
@@ -1932,7 +1952,7 @@ describe("Erlang_String", () => {
         const input = Type.list([Type.bitstring("test")]);
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(84), Type.bitstring("est")]),
         );
@@ -1942,7 +1962,7 @@ describe("Erlang_String", () => {
         const input = Type.list([Type.bitstring("ßx"), Type.integer(97)]);
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.integer(83),
@@ -1962,7 +1982,7 @@ describe("Erlang_String", () => {
         const input = Type.list([Bitstring.fromSegments(segments)]);
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.list([Type.integer(70), Type.integer(105)]),
@@ -1979,7 +1999,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.integer(70),
@@ -1995,7 +2015,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(70), Type.integer(105)]),
         );
@@ -2009,7 +2029,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.integer(70),
@@ -2028,7 +2048,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.integer(70),
@@ -2049,7 +2069,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.list([Type.integer(70), Type.integer(102)]),
@@ -2066,7 +2086,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.integer(70),
@@ -2086,7 +2106,7 @@ describe("Erlang_String", () => {
         const input = Type.list([Bitstring.fromSegments(segments)]);
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.list([Type.integer(70), Type.integer(102), Type.integer(108)]),
@@ -2103,7 +2123,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.integer(70),
@@ -2130,7 +2150,7 @@ describe("Erlang_String", () => {
         const input = Type.list([Type.bitstring("")]);
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.list());
+        assertBoxedStrictEqual(result, Type.list());
       });
     });
 
@@ -2143,7 +2163,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.list([Type.integer(70), Type.integer(102)]),
@@ -2162,7 +2182,7 @@ describe("Erlang_String", () => {
         const expectedTail = Bitstring.fromBytes([255, 254]);
         Bitstring.toText(expectedTail);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.list([Type.integer(70), Type.integer(102)]),
@@ -2179,7 +2199,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(65), Bitstring.fromBytes([255])]),
         );
@@ -2193,7 +2213,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(65), Bitstring.fromBytes([98])]),
         );
@@ -2207,7 +2227,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.list([Type.integer(70), Type.integer(102)]),
@@ -2224,7 +2244,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(70), Type.integer(102)]),
         );
@@ -2240,7 +2260,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.integer(70),
@@ -2260,7 +2280,7 @@ describe("Erlang_String", () => {
         const expectedElement = Bitstring.fromBytes([255]);
         Bitstring.toText(expectedElement);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(70), Type.integer(102), expectedElement]),
         );
@@ -2270,7 +2290,7 @@ describe("Erlang_String", () => {
         const input = Type.list([Type.integer(64_256), Type.bitstring("b")]);
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(70), Type.integer(102), Type.bitstring("b")]),
         );
@@ -2286,7 +2306,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(65), Type.integer(98)]),
         );
@@ -2301,7 +2321,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.integer(72),
@@ -2321,7 +2341,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.integer(65),
@@ -2339,7 +2359,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(65), Type.bitstring("test")]),
         );
@@ -2354,7 +2374,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([
             Type.integer(65),
@@ -2373,7 +2393,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(65), Type.bitstring("b"), Type.integer(99)]),
         );
@@ -2383,21 +2403,21 @@ describe("Erlang_String", () => {
         const input = Type.list([Type.list([Type.integer(120)])]);
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(88)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(88)]));
       });
 
       it("processes deeply nested list", () => {
         const input = Type.list([Type.list([Type.list([Type.integer(97)])])]);
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(65)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(65)]));
       });
 
       it("processes nested list with binary that expands", () => {
         const input = Type.list([Type.list([Type.bitstring("ß")])]);
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(83), Type.integer(115)]),
         );
@@ -2411,7 +2431,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(
+        assertBoxedStrictEqual(
           result,
           Type.list([Type.integer(83), Type.integer(115), Type.integer(97)]),
         );
@@ -2423,21 +2443,21 @@ describe("Erlang_String", () => {
         const input = Type.list([Type.list()]);
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.list());
+        assertBoxedStrictEqual(result, Type.list());
       });
 
       it("returns zero codepoint as-is", () => {
         const input = Type.list([Type.integer(0)]);
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(0)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(0)]));
       });
 
       it("returns large codepoint outside BMP as-is", () => {
         const input = Type.list([Type.integer(128_512)]); // 😀 emoji
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(128_512)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(128_512)]));
       });
 
       it("handles multiple empty binaries in list", () => {
@@ -2449,7 +2469,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(65)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(65)]));
       });
 
       it("handles nested list with empty binary", () => {
@@ -2460,7 +2480,7 @@ describe("Erlang_String", () => {
 
         const result = titlecase(input);
 
-        assert.deepStrictEqual(result, Type.list([Type.integer(65)]));
+        assertBoxedStrictEqual(result, Type.list([Type.integer(65)]));
       });
 
       it("raises FunctionClauseError for negative integer", () => {
