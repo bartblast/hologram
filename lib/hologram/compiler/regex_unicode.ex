@@ -6,9 +6,7 @@ defmodule Hologram.Compiler.RegexUnicode do
   # API to read them, so the data is found by running regexes with :re on every code point. The
   # client then gives the server's answers on any OTP version.
 
-  alias Hologram.Commons.SerializationUtils
   alias Hologram.Commons.TaskUtils
-  alias Hologram.Reflection
 
   # The names \p{...} takes, as PCRE2 10.48 (Unicode 17) has them. Refresh the lists when PCRE2
   # moves to a new Unicode version. A name the running PCRE2 doesn't know is left out of the data.
@@ -96,8 +94,6 @@ defmodule Hologram.Compiler.RegexUnicode do
   # Every code point with a caseless partner has one of these properties.
   @cased_properties ["Cased", "Changes_When_Casemapped", "LC"]
 
-  @group_ids [:core, :scripts, :script_extensions, :bidi_classes, :binary_properties]
-
   @max_code_point 0x10FFFF
   @surrogates_first 0xD800
   @surrogates_last 0xDFFF
@@ -126,11 +122,6 @@ defmodule Hologram.Compiler.RegexUnicode do
   point. A code point that only matches itself is in no class.
   """
   @type caseless_classes :: [[non_neg_integer]]
-
-  @typedoc """
-  The JSON object of each group, in the order the client loads them.
-  """
-  @type literals :: [{atom, String.t()}]
 
   @typedoc """
   - `version` - what `:re.version/0` returns
@@ -177,72 +168,6 @@ defmodule Hologram.Compiler.RegexUnicode do
     }
   end
 
-  @doc """
-  Encodes the data as JSON objects, one per group, for the client's `RegexUnicodeData`. Sets and
-  classes are strings of base 36 numbers separated by ",".
-
-  - `s` - the list of the group's sets. A set has two numbers per range: the gap after the previous
-    range (for the first one, its first code point) and the range's length minus 1. An empty set is
-    an empty string.
-  - `n` - the index of each property's set, by the property's key
-  - `v` and `p` - in `core` only: the version and the prefixes
-  - `c` - in `core` only: the caseless classes by mode, each mode's classes joined with ";". A class
-    is its first code point minus the one of the class before it (minus 0 for the first class), then
-    the other members, each minus the first one.
-  """
-  @spec literals(data) :: literals
-  def literals(data) do
-    caseless = Map.new(data.caseless, fn {mode, classes} -> {mode, encode_classes(classes)} end)
-
-    core = [
-      v: data.version,
-      p: sorted_object(data.prefixes),
-      c: sorted_object(caseless)
-    ]
-
-    for id <- @group_ids do
-      fields = if id == :core, do: core, else: []
-      {id, encode_group(data.groups[id], fields)}
-    end
-  end
-
-  @doc """
-  Returns the literals of the running `:re`'s data, cached in memory and in the given dir.
-  """
-  @spec literals_js(String.t()) :: literals
-  def literals_js(cache_dir) do
-    key = {__MODULE__, :literals, cache_key()}
-
-    case :persistent_term.get(key, nil) do
-      nil ->
-        literals = read_or_build(cache_dir)
-        :persistent_term.put(key, literals)
-        literals
-
-      literals ->
-        literals
-    end
-  end
-
-  @doc """
-  Returns the literals cached in the given dir. When there are none, or they are for another PCRE2,
-  OTP or version of this module, they are made from the data the given function builds, and cached.
-  """
-  @spec read_or_build(String.t(), (-> data)) :: literals
-  def read_or_build(cache_dir, build_fun \\ &build/0) do
-    path = Path.join(cache_dir, Reflection.regex_unicode_file_name())
-
-    # Read again under the lock, since another process may have written the file while this one
-    # waited.
-    with nil <- read_cache(path) do
-      :global.trans(
-        {{__MODULE__, :build}, self()},
-        fn -> read_cache(path) || build_cache(path, build_fun) end,
-        [node()]
-      )
-    end
-  end
-
   # Every code point but the surrogates, which UTF-8 can't encode.
   defp all_code_points do
     for range <- [0..(@surrogates_first - 1), (@surrogates_last + 1)..@max_code_point],
@@ -257,22 +182,6 @@ defmodule Hologram.Compiler.RegexUnicode do
     caseless_classes(0..0xFF, fn byte ->
       for {offset, 1} <- scan(subject, "\\x{#{hex(byte)}}", opts), do: offset
     end)
-  end
-
-  defp build_cache(path, build_fun) do
-    literals = literals(build_fun.())
-
-    path
-    |> Path.dirname()
-    |> File.mkdir_p!()
-
-    # The lock holds on this node only. Two OS processes that write at once, like two test runs, need
-    # temporary files of their own, so FileUtils.write_atomically!/2 won't do.
-    tmp_path = "#{path}.#{System.pid()}.tmp"
-    File.write!(tmp_path, SerializationUtils.serialize({cache_key(), literals}))
-    File.rename!(tmp_path, path)
-
-    literals
   end
 
   defp build_group(forms, sets_by_form) do
@@ -341,11 +250,6 @@ defmodule Hologram.Compiler.RegexUnicode do
     end)
   end
 
-  defp cache_key do
-    {:re.version(), System.otp_release(), :erlang.system_info(:version),
-     __MODULE__.module_info(:md5)}
-  end
-
   defp caseless_classes(code_points, partners_fun) do
     code_points
     |> TaskUtils.map_concurrently(partners_fun)
@@ -373,34 +277,6 @@ defmodule Hologram.Compiler.RegexUnicode do
   # sobelow_skip ["DOS.Regex"]
   defp compile_property(form, quantifier \\ "") do
     :re.compile("\\p{#{form}}#{quantifier}", [:unicode])
-  end
-
-  defp encode_classes(classes) do
-    {encoded, _last_first} =
-      Enum.map_reduce(classes, 0, fn [first | rest], previous_first ->
-        {encode_numbers([first - previous_first | Enum.map(rest, &(&1 - first))]), first}
-      end)
-
-    Enum.join(encoded, ";")
-  end
-
-  defp encode_group(group, fields) do
-    object = fields ++ [s: Enum.map(group.sets, &encode_set/1), n: sorted_object(group.names)]
-
-    object
-    |> Jason.OrderedObject.new()
-    |> Jason.encode!()
-  end
-
-  defp encode_numbers(numbers), do: Enum.map_join(numbers, ",", &Integer.to_string(&1, 36))
-
-  defp encode_set(set) do
-    {numbers, _next} =
-      Enum.flat_map_reduce(set, 0, fn {first, last}, next ->
-        {[first - next, last - first], last + 1}
-      end)
-
-    encode_numbers(numbers)
   end
 
   # The names with their keys. Aliases that PCRE2 reads as the same name are kept once.
@@ -435,20 +311,6 @@ defmodule Hologram.Compiler.RegexUnicode do
     end
   end
 
-  # Gives nil when there is no cache file, or it's damaged or has another key.
-  defp read_cache(path) do
-    key = cache_key()
-
-    with {:ok, binary} <- File.read(path),
-         {^key, literals} <- SerializationUtils.deserialize(binary, true) do
-      literals
-    else
-      _no_cache -> nil
-    end
-  rescue
-    ArgumentError -> nil
-  end
-
   # The offset and the length of each match. Without :report_errors, a match that hits a limit of
   # PCRE2 would look like no match.
   defp scan(subject, regex, opts) do
@@ -456,12 +318,5 @@ defmodule Hologram.Compiler.RegexUnicode do
       {:match, matches} -> Enum.map(matches, fn [match] -> match end)
       :nomatch -> []
     end
-  end
-
-  # A map's own order can differ between builds.
-  defp sorted_object(map) do
-    map
-    |> Enum.sort()
-    |> Jason.OrderedObject.new()
   end
 end
