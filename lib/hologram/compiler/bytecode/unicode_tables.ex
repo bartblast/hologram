@@ -72,6 +72,9 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
           out_of_range: false
         }
 
+  @typedoc """
+  The table of each table lookup, by function.
+  """
   @type tables :: %{{atom, arity} => runs_table | compose_table}
 
   @doc """
