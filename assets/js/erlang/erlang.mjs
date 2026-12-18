@@ -1303,33 +1303,7 @@ const Erlang = {
   // See: https://github.com/bartblast/hologram/blob/4e832c722af7b0c1a0cca1c8c08287b999ecae78/lib/hologram/compiler/encoder.ex#L559
   // Start apply/3
   "apply/3": (module, fun, args) => {
-    // The BEAM shows no frame of apply's own once it has called the function,
-    // but keeps the caller's when apply fails, even after a tail call.
-    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
-      ERTS.callStack.revealApplyCaller();
-
-      Interpreter.raiseBifError("badarg", "erlang", "apply", [
-        module,
-        fun,
-        args,
-      ]);
-    }
-
-    // The BEAM also keeps the caller when apply/3 calls exit/1, throw/1 or
-    // error/1,2,3 (apply/2 calling them as funs doesn't).
-    if (Type.atomToString(module) === "erlang") {
-      const name = Type.atomToString(fun);
-      const arity = Type.listLength(args);
-
-      if (
-        ((name === "exit" || name === "throw") && arity === 1) ||
-        (name === "error" && arity >= 1 && arity <= 3)
-      ) {
-        ERTS.callStack.revealApplyCaller();
-      }
-    }
-
-    ERTS.callStack.hideErlangFrame("apply");
+    Interpreter.prepareApply(module, fun, args);
 
     const context = Interpreter.buildContext({module: Type.nil()});
 

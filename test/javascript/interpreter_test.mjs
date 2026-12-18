@@ -6,6 +6,7 @@ import {
   assertBoxedErrorAsync,
   assertBoxedStrictEqual,
   boxedErrorMessage,
+  buildArgumentErrorMsg,
   buildBadArityErrorMsg,
   buildBadFunctionErrorMsg,
   buildCantWaitErrorMsg,
@@ -254,6 +255,209 @@ describe("Interpreter", () => {
       );
 
       assert.deepStrictEqual(result, Type.atom("my_default_value"));
+    });
+  });
+
+  describe("applySync()", () => {
+    afterEach(() => {
+      delete globalThis.Erlang_Aaa_Bbb;
+    });
+
+    it("returns what a function that doesn't wait returns", () => {
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, (x) =>
+        Type.tuple([Type.atom("plain"), x]),
+      );
+
+      const result = Interpreter.applySync(
+        Type.atom("aaa_bbb"),
+        Type.atom("my_fun"),
+        Type.list([Type.integer(1)]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("plain"), Type.integer(1)]),
+      );
+    });
+
+    it("raises for a function that waits, naming it", () => {
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, async (x) => x);
+
+      assertBoxedError(
+        () =>
+          Interpreter.applySync(
+            Type.atom("aaa_bbb"),
+            Type.atom("my_fun"),
+            Type.list([Type.integer(1)]),
+          ),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          ":aaa_bbb.my_fun/1",
+          "it was called from code that can't wait for it",
+        ),
+      );
+    });
+
+    it("raises ArgumentError for invalid args, as the apply/3 port does", () => {
+      assertBoxedError(
+        () =>
+          Interpreter.applySync(
+            Type.atom("aaa_bbb"),
+            Type.atom("my_fun"),
+            Type.integer(1),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a list"),
+      );
+    });
+  });
+
+  describe("asyncApply()", () => {
+    const buildFrame = (functionName, hidden = false) => ({
+      module: "my_module",
+      moduleIsAtom: true,
+      function: functionName,
+      arityOrArgs: 1,
+      file: "my_module.erl",
+      line: 7,
+      errorInfo: null,
+      hidden,
+    });
+
+    // The apply/3 port wrapped the way a bundle registers it.
+    const applyPort = () =>
+      Interpreter.defineErlangFunction(
+        "erlang",
+        "apply",
+        3,
+        Erlang["apply/3"],
+        false,
+      );
+
+    const raiseWithFrames = async (fun) => {
+      globalThis.Hologram.config.stacktraces = true;
+      CallStack.push(buildFrame("my_fun", true));
+
+      try {
+        await fun();
+      } catch (error) {
+        return error;
+      } finally {
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    beforeEach(() => {
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, (x) =>
+        Type.tuple([Type.atom("plain"), x]),
+      );
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.config.stacktraces = false;
+      CallStack.reset();
+      delete globalThis.Erlang_Aaa_Bbb;
+    });
+
+    it("calls the function itself when it has no waiting copy", async () => {
+      const result = await Interpreter.asyncApply(
+        Type.atom("aaa_bbb"),
+        Type.atom("my_fun"),
+        Type.list([Type.integer(1)]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("plain"), Type.integer(1)]),
+      );
+    });
+
+    it("resolves to the awaited result of the function's waiting copy", async () => {
+      Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun", 1, async (x) =>
+        Type.tuple([Type.atom("copy"), x]),
+      );
+
+      const result = await Interpreter.asyncApply(
+        Type.atom("aaa_bbb"),
+        Type.atom("my_fun"),
+        Type.list([Type.integer(1)]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("copy"), Type.integer(1)]),
+      );
+    });
+
+    it("shows no frame of its own while the function runs", async () => {
+      let framesDuringCall;
+
+      Interpreter.defineErlangFunctionCopy(
+        "aaa_bbb",
+        "my_fun",
+        1,
+        async (x) => {
+          framesDuringCall = CallStack.snapshot();
+          return x;
+        },
+      );
+
+      const callerFrame = buildFrame("my_fun");
+      CallStack.push(callerFrame);
+      globalThis.Hologram.config.stacktraces = true;
+
+      await Interpreter.asyncApply(
+        Type.atom("aaa_bbb"),
+        Type.atom("my_fun"),
+        Type.list([Type.integer(1)]),
+      );
+
+      assert.deepStrictEqual(
+        framesDuringCall.map((frame) => frame.function),
+        ["my_fun", "my_fun"],
+      );
+
+      assert.equal(framesDuringCall[1], callerFrame);
+    });
+
+    it("raises ArgumentError for invalid args, with the apply/3 port's stack trace", async () => {
+      const args = [Type.integer(1), Type.atom("my_fun"), Type.list()];
+
+      const error = await raiseWithFrames(() =>
+        Interpreter.asyncApply(...args),
+      );
+      const portError = await raiseWithFrames(() => applyPort()(...args));
+
+      assert.deepStrictEqual(error.stacktrace, portError.stacktrace);
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => frame.function),
+        ["apply", "my_fun"],
+      );
+
+      assert.equal(
+        boxedErrorMessage(error),
+        "(ArgumentError) you attempted to apply a function named :my_fun on 1. If you are using Kernel.apply/3, make sure the module is an atom. If you are using the dot syntax, such as module.function(), make sure the left-hand side of the dot is an atom representing a module",
+      );
+    });
+
+    it("keeps the caller a tail call hid when it calls error/1, as the apply/3 port does", async () => {
+      const args = [
+        Type.atom("erlang"),
+        Type.atom("error"),
+        Type.list([Type.atom("my_reason")]),
+      ];
+
+      const error = await raiseWithFrames(() =>
+        Interpreter.asyncApply(...args),
+      );
+      const portError = await raiseWithFrames(() => applyPort()(...args));
+
+      assert.deepStrictEqual(error.stacktrace, portError.stacktrace);
+      assert.equal(error.stacktrace.at(-1).function, "my_fun");
     });
   });
 

@@ -154,6 +154,23 @@ export default class Interpreter {
   // #undefinedFunctionHint().
   static #STRUCT_FUNCTIONS = new Set(["__struct__/0", "__struct__/1"]);
 
+  // The body of asyncApply(), in a frame-tracking wrapper that names erlang:apply/3, as the
+  // bundle's wrapper of the apply/3 port does, so the two give the same stack traces.
+  static #asyncApplyWrapper = Interpreter.#buildFrameTrackingWrapper(
+    "erlang",
+    true,
+    "apply",
+    3,
+    null,
+    (module, fun, args) => {
+      Interpreter.prepareApply(module, fun, args);
+
+      const context = Interpreter.buildContext({module: Type.nil()});
+
+      return Interpreter.asyncCallNamedFunction(module, fun, args, context);
+    },
+  );
+
   // Deps: [:lists.keyfind/3]
   static accessKeywordListElement(keywordList, key, defaultValue = null) {
     const keyfindRes = Erlang_Lists["keyfind/3"](
@@ -165,6 +182,70 @@ export default class Interpreter {
     return Type.isTuple(keyfindRes)
       ? Type.tupleGet(keyfindRes, 1)
       : defaultValue;
+  }
+
+  // The :erlang.apply/3 that compiled code outside waiting code calls. A function that awaits a
+  // task returns a promise, which such code would carry on as a value, so it raises an error that
+  // says so instead.
+  static applySync(module, fun, args) {
+    const mark = ActionLock.mark();
+    const result = Erlang["apply/3"](module, fun, args);
+
+    if (result instanceof Promise) {
+      const functionName = Interpreter.inspectAtomAs(
+        "remote_call",
+        Type.atomToString(fun),
+      );
+
+      Interpreter.raiseCantWaitError(
+        result,
+        `${Interpreter.inspect(module)}.${functionName}/${Type.listLength(args)}`,
+        "it was called from code that can't wait for it",
+        mark,
+      );
+    }
+
+    return result;
+  }
+
+  // The :erlang.apply/3 that waiting code calls: the same checks and frames as the apply/3 port,
+  // then the function's waiting version is called, as in asyncCallNamedFunction(). The caller
+  // awaits the result.
+  static asyncApply(module, fun, args) {
+    return Interpreter.#asyncApplyWrapper(module, fun, args);
+  }
+
+  // What :erlang.apply/3 does before calling the function, shared by the apply/3 port and
+  // asyncApply(): raises badarg for invalid args, and leaves on the call stack the frames the BEAM
+  // shows. Runs inside the frame of apply/3.
+  static prepareApply(module, fun, args) {
+    // The BEAM shows no frame of apply's own once it has called the function,
+    // but keeps the caller's when apply fails, even after a tail call.
+    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
+      CallStack.revealApplyCaller();
+
+      Interpreter.raiseBifError("badarg", "erlang", "apply", [
+        module,
+        fun,
+        args,
+      ]);
+    }
+
+    // The BEAM also keeps the caller when apply/3 calls exit/1, throw/1 or
+    // error/1,2,3 (apply/2 calling them as funs doesn't).
+    if (Type.atomToString(module) === "erlang") {
+      const name = Type.atomToString(fun);
+      const arity = Type.listLength(args);
+
+      if (
+        ((name === "exit" || name === "throw") && arity === 1) ||
+        (name === "error" && arity >= 1 && arity <= 3)
+      ) {
+        CallStack.revealApplyCaller();
+      }
+    }
+
+    CallStack.hideErlangFrame("apply");
   }
 
   // The attempted clauses FunctionClauseError.blame/2 sets for the given args
@@ -2426,7 +2507,6 @@ export default class Interpreter {
     return context;
   }
 
-  // SYNC/ASYNC PAIR: When modifying this function, also update asyncWith().
   // Returns the function waiting code calls for an Erlang function that may have a waiting copy:
   // the copy when the module has one, else the function itself, or the function that raises
   // UndefinedFunctionError when it's called for a missing one.
@@ -2438,6 +2518,7 @@ export default class Interpreter {
       : moduleProxy[`${functionName}/${arity}`];
   }
 
+  // SYNC/ASYNC PAIR: When modifying this function, also update asyncWith().
   static with(body, clauses, elseClauses, context) {
     const originalContext = context;
 
