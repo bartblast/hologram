@@ -5368,6 +5368,126 @@ describe("Hologram", () => {
       });
     });
 
+    // Between a navigation's frame and its page's mount, the page on screen is the new one under
+    // the new entry, while the registry still holds the page it was left from.
+    describe("a page on its way", () => {
+      let consoleErrorStub,
+        frames,
+        originalHistoryId,
+        originalPagePath,
+        originalPageUrl,
+        originalUrl,
+        pageModuleStub,
+        reloadStub;
+
+      // The snapshot saved under the given entry and URL. jsdom has no OPFS, so saves go to session
+      // storage.
+      const savedSnapshot = (historyId, url) => {
+        const serialized = sessionStorage.getItem(
+          Hologram.pageSnapshotKey(historyId, url),
+        );
+
+        return serialized === null
+          ? null
+          : Deserializer.deserialize(serialized);
+      };
+
+      // Puts the page on screen, the bundle it waits on not loaded yet, and returns its entry's
+      // id.
+      const showPage = async (url, pageDigest) => {
+        await Hologram.loadNewPage(url, payloadFor(pageDigest));
+        frames.splice(0).forEach((frame) => frame());
+        await waitForEventLoop();
+
+        return Hologram.historyId;
+      };
+
+      beforeEach(() => {
+        originalHistoryId = Hologram.historyId;
+        originalPagePath = Hologram.pagePath;
+        originalPageUrl = Hologram.pageUrl;
+        originalUrl = window.location.href;
+
+        // The tests have no OPFS, whose write fails and is logged.
+        consoleErrorStub = sinon.stub(console, "error");
+        reloadStub = sinon.stub(Hologram, "reloadHistoryEntry");
+
+        // A page is on screen, under an entry of its own, so leaving it saves it.
+        pageModuleStub = sinon
+          .stub(Hologram, "pageModule")
+          .returns(Type.atom("Elixir.Hologram.Test.Fixtures.PageLeft"));
+
+        Hologram.historyId = "history-left-page";
+
+        frames = [];
+        window.requestAnimationFrame = (callback) => frames.push(callback);
+
+        seedCurrentPage();
+        sessionStorage.clear();
+      });
+
+      afterEach(() => {
+        delete window.requestAnimationFrame;
+        pageModuleStub.restore();
+        reloadStub.restore();
+        consoleErrorStub.restore();
+        removeBundleScripts();
+        sessionStorage.clear();
+
+        history.replaceState(null, "", originalUrl);
+        Hologram.historyId = originalHistoryId;
+        Hologram.pagePath = originalPagePath;
+        Hologram.pageUrl = originalPageUrl;
+      });
+
+      it("is not saved under its entry on a popstate", async () => {
+        const historyId = await showPage("/target", "on-its-way-1");
+
+        await Hologram.handlePopstateEvent({state: "history-elsewhere"});
+        await waitForEventLoop();
+
+        assert.isNull(savedSnapshot(historyId, "/target"));
+      });
+
+      it("is not saved under its entry on a beforeunload", async () => {
+        const historyId = await showPage("/target", "on-its-way-2");
+
+        Hologram.handleBeforeunloadEvent();
+
+        assert.isNull(savedSnapshot(historyId, "/target"));
+      });
+
+      it("is not saved under its entry when a navigation takes over", async () => {
+        const historyId = await showPage("/target", "on-its-way-3");
+
+        await Hologram.loadNewPage("/second", payloadFor("on-its-way-4"));
+        await waitForEventLoop();
+
+        assert.isNull(savedSnapshot(historyId, "/target"));
+      });
+
+      it("is saved under its entry once its mount has taken in its data", async () => {
+        const historyId = await showPage("/target", "on-its-way-5");
+
+        // Stopped right after the page is taken in, before it is registered for the tests after.
+        const recording = sinon
+          .stub(LiveReload, "recordPageBundle")
+          .throws(new Error("mount failed"));
+
+        try {
+          ScriptRegistry.statuses.set("on-its-way-5", "loaded");
+          assert.throws(() => MountGate.settle(), "mount failed");
+        } finally {
+          recording.restore();
+          Hologram.isMounting = false;
+        }
+
+        Hologram.handleBeforeunloadEvent();
+
+        assert.isNotNull(savedSnapshot(historyId, "/target"));
+      });
+    });
+
     describe("a page whose code the tab holds from an earlier visit", () => {
       const module7 = Type.atom("Elixir.Hologram.Test.Fixtures.Module7");
 
@@ -7349,6 +7469,21 @@ describe("Hologram", () => {
             });
 
             frames.splice(0).forEach((frame) => frame());
+
+            // Stopped right after the ingest, before the page is registered for the tests after.
+            // The page that answers holds the registry by then, so leaving it saves it.
+            dataLayer.ingestMountData = sinon
+              .stub()
+              .throws(new Error("mount failed"));
+
+            try {
+              assert.throws(
+                () => bundleArrives("restored-answer-4"),
+                "mount failed",
+              );
+            } finally {
+              Hologram.isMounting = false;
+            }
 
             Hologram.handleBeforeunloadEvent();
 
@@ -10780,6 +10915,7 @@ describe("Hologram", () => {
     // gave no id.
     describe("entry the browser made for a #fragment", () => {
       let consoleErrorStub,
+        loadingPageModuleStub,
         originalHistoryId,
         originalPagePath,
         replaceStateStub,
@@ -10796,12 +10932,18 @@ describe("Hologram", () => {
         consoleErrorStub = sinon.stub(console, "error");
         replaceStateStub = sinon.stub(history, "replaceState");
 
+        // No navigation's page is on its way, so leaving the page saves it.
+        loadingPageModuleStub = sinon
+          .stub(Hologram, "loadingPageModule")
+          .returns(null);
+
         // A page that is left is saved first, so a save means the handler left the page.
         serializeSpy = sinon.spy(Serializer, "serialize");
       });
 
       afterEach(() => {
         serializeSpy.restore();
+        loadingPageModuleStub.restore();
         replaceStateStub.restore();
         consoleErrorStub.restore();
 
@@ -10911,8 +11053,9 @@ describe("Hologram", () => {
       });
     });
 
-    // Every entry the tab has left has a snapshot, so one with none is an entry whose snapshot
-    // could not be read back, and the state the document was loaded with is no stand-in for it.
+    // Every entry the tab has left after its page mounted has a snapshot, so one with none is an
+    // entry whose snapshot could not be read back, or one left before its page mounted, and the
+    // state the document was loaded with is no stand-in for it.
     it("reloads an entry that has no snapshot", async () => {
       const consoleErrorStub = sinon.stub(console, "error");
       const fetchPageStub = sinon.stub(Client, "fetchPage");
@@ -11020,6 +11163,7 @@ describe("Hologram", () => {
       let consoleErrorStub,
         fetchPageDigestStub,
         instanceId,
+        loadingPageModuleStub,
         originalHistoryId,
         originalPagePath,
         originalState,
@@ -11044,10 +11188,14 @@ describe("Hologram", () => {
             return Promise.resolve("restored-under-url-1");
           });
 
-        // A page is on screen, so leaving it saves it.
+        // A page is on screen and no navigation's page is on its way, so leaving it saves it.
         pageModuleStub = sinon
           .stub(Hologram, "pageModule")
           .returns(leftPageModule);
+
+        loadingPageModuleStub = sinon
+          .stub(Hologram, "loadingPageModule")
+          .returns(null);
 
         sessionStorage.clear();
 
@@ -11057,6 +11205,7 @@ describe("Hologram", () => {
       });
 
       afterEach(() => {
+        loadingPageModuleStub.restore();
         pageModuleStub.restore();
         fetchPageDigestStub.restore();
         reloadStub.restore();

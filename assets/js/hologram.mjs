@@ -2986,9 +2986,11 @@ export default class Hologram {
     }
 
     // Every entry the tab has left with a known id has a snapshot, saved as it was left, in memory
-    // or, for an entry a document before a reload left, in storage. So one with none is an entry
-    // whose snapshot could not be read back, one that was left with no id known, or one that app
-    // code made or put under another URL, for which the page was not saved. Nothing else describes
+    // or, for an entry a document before a reload left, in storage, unless it was left before its
+    // page mounted: what was on screen then was the page left before it. So one with none is an
+    // entry whose snapshot could not be read back, one that was left with no id known or before its
+    // page mounted, or one that app code made or put under another URL, for which the page was not
+    // saved. Nothing else describes
     // its page, and the state the document was loaded with belongs to whichever page and user the
     // tab started out with, so the browser loads the entry afresh (see #reloadEntry).
     if (pageSnapshot === null) {
@@ -3046,8 +3048,8 @@ export default class Hologram {
       }
 
       // The history id stays the page being left's until the registry holds the page of the entry
-      // the browser went to: a snapshot saved meanwhile is of the page still on screen, and
-      // belongs under that page's entry.
+      // the browser went to, which the restore below puts there in the same frame, so that the two
+      // always name the same page.
       $.historyId = historyEntryId;
       $.pagePath = window.location.pathname;
       $.#markPageAtLocation();
@@ -5256,6 +5258,15 @@ export default class Hologram {
     if ($.historyId === null) {
       return;
     }
+
+    // A navigation's page is on its way: the page on screen is the one it went to, while the
+    // registry still holds the page it was left from. That page's state belongs under its own
+    // entry, where it was saved when it was left, and a save now would put it under the entry of
+    // the page on its way.
+    if ($.loadingPageModule() !== null) {
+      return;
+    }
+
     $.#refreshPageUrl();
 
     const pageSnapshot = {
