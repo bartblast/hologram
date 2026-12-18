@@ -61,10 +61,12 @@ export default class JsInterop {
       // The walk that starts over goes into the items #childrenOf() read
       const source = results === null ? value : $._items(value, walk);
 
-      // A for loop, not map() with a closure, as this runs for every array
+      // A for loop, not map() with a closure, as this runs for every array. The length is read
+      // once, as map() does, so an index getter that adds items doesn't add them to the list.
       const items = [];
+      const length = source.length;
 
-      for (let i = 0; i < source.length; ++i) {
+      for (let i = 0; i < length; ++i) {
         items.push($._boxStep(source[i], depth + 1, results, walk));
       }
 
@@ -236,8 +238,9 @@ export default class JsInterop {
 
     if (items === undefined) {
       items = [];
+      const length = array.length;
 
-      for (let i = 0; i < array.length; ++i) {
+      for (let i = 0; i < length; ++i) {
         items.push(array[i]);
       }
 

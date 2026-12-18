@@ -414,6 +414,20 @@ describe("JsInterop", () => {
           );
         });
 
+        it("index getter that adds an item", () => {
+          const value = [];
+
+          Object.defineProperty(value, 0, {
+            get: () => {
+              value.push(2);
+              return 1;
+            },
+            enumerable: true,
+          });
+
+          assert.deepStrictEqual(fun(value), Type.list([Type.integer(1)]));
+        });
+
         // The items of an array are read once in the walk that starts over, so the containers it
         // cuts are the ones it boxes.
         it("index getter that makes new arrays each time it's read", () => {
