@@ -74,13 +74,24 @@ defmodule Hologram.Compiler.CompiledErlang do
   `Hologram.Compiler.Bytecode.ServerOnlyDefaults.hide/1`), read. Both `info/2` and the JS of the
   module are built from it, so they see the same code.
 
-  Raises `Hologram.CompileError` when the defaults can't be hidden.
+  A rewritten module keeps the fun identity of the server's: the BEAM file's MD5 is the original
+  binary's, and each fun is made with the index and old uniq its lambda has in the original, so
+  the funs the server makes find their code on the client.
+
+  Raises `Hologram.CompileError` when the defaults can't be hidden, or when a lambda of the
+  rewritten module isn't in the original.
   """
   @spec beam_file(binary) :: BeamFile.t()
   def beam_file(binary) do
-    binary
-    |> ServerOnlyDefaults.hide()
-    |> BeamFile.read()
+    case ServerOnlyDefaults.hide(binary) do
+      ^binary ->
+        BeamFile.read(binary)
+
+      hidden ->
+        hidden
+        |> BeamFile.read()
+        |> keep_fun_identity(binary)
+    end
   end
 
   @doc """
@@ -268,6 +279,58 @@ defmodule Hologram.Compiler.CompiledErlang do
     |> Path.expand()
     |> String.to_charlist()
   end
+
+  # The FunT chunk's entries are {name, total arity, label, index, num free, old uniq}, the name an
+  # index into the atom table (1-based). A module that makes no funs has no FunT chunk.
+  defp fun_table(binary) do
+    {:ok, {_module, [{~c"FunT", fun_chunk}, {:atoms, atoms}]}} =
+      :beam_lib.chunks(binary, [~c"FunT", :atoms], [:allow_missing_chunks])
+
+    case fun_chunk do
+      :missing_chunk ->
+        %{}
+
+      <<_count::32, entries::binary>> ->
+        atom_table = Map.new(atoms)
+
+        for <<name_index::32, total_arity::32, _label::32, index::32, _num_free::32,
+              old_uniq::32 <- entries>>,
+            into: %{},
+            do: {{Map.fetch!(atom_table, name_index), total_arity}, {index, old_uniq}}
+    end
+  end
+
+  # Gives the BEAM file read from a rewritten binary the original binary's MD5, and each make_fun3
+  # the index and old uniq its lambda has in the original.
+  defp keep_fun_identity(beam_file, original) do
+    {:ok, {_module, md5}} = :beam_lib.md5(original)
+    table = fun_table(original)
+
+    functions =
+      Enum.map(beam_file.functions, fn function ->
+        %{function | body: Enum.map(function.body, &original_fun_identity(&1, table))}
+      end)
+
+    %{beam_file | functions: functions, md5: md5}
+  end
+
+  defp original_fun_identity(
+         {:make_fun3, {module, name, total_arity} = mfa, _index, _old_uniq, dst, env},
+         table
+       ) do
+    case Map.fetch(table, {name, total_arity}) do
+      {:ok, {index, old_uniq}} ->
+        {:make_fun3, mfa, index, old_uniq, dst, env}
+
+      :error ->
+        raise Hologram.CompileError,
+          message:
+            "the lambda #{inspect(name)}/#{total_arity} of #{inspect(module)} with the " <>
+              "server-only defaults hidden isn't in the original module"
+    end
+  end
+
+  defp original_fun_identity(instruction, _table), do: instruction
 
   # The file can be deleted between finding and reading it, which makes the module a missing one.
   defp read_beam(module) do
