@@ -31,7 +31,7 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
 
   A value equals a default when it's a literal of the same term, compared with `===`, so `-0.0`
   isn't `0.0`. The MD5 and fun hashes of a rewritten module differ from the server's:
-  `Hologram.Compiler.CompiledErlang.beam_file/1` puts the server's back. A fun the server makes in
+  `Hologram.Compiler.CompiledErlang.beam_file/2` puts the server's back. A fun the server makes in
   code the rewrite drops, like a branch taken only for a default, has no code on the client.
 
   The grant type (`Hologram.Auth.RoleGrant`) is left out: it declares no server-only attribute, and
@@ -39,6 +39,7 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   """
 
   alias Hologram.Auth.RoleGrant
+  alias Hologram.Compiler.Bytecode.ErlangForms
   alias Hologram.Entity.ServerOnly
   alias Hologram.Reflection
 
@@ -51,8 +52,10 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   moduledoc), or the same binary when there is nothing to hide, or the module isn't compiled by
   Elixir: values written by hand in an Erlang source file aren't struct defaults.
 
-  A rewritten BEAM carries its forms as Erlang debug info, without Elixir's, so it counts as an
-  Erlang module: `hide/1` returns it as it is, and `list_hidden/1` returns `[]` for it.
+  A rewritten BEAM carries its forms as Erlang debug info when the module was compiled with
+  `:debug_info` in its compile options, and has no debug info at all otherwise. Either way it has
+  no Elixir debug info, so it counts as an Erlang module: `hide/1` returns it as it is, and
+  `list_hidden/1` returns `[]` for it.
 
   Raises `Hologram.CompileError` when the module is compiled by Elixir without debug info, or when
   its rewritten forms don't compile.
@@ -67,7 +70,12 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
         if new_forms == forms do
           binary
         else
-          compile_forms!(module, new_forms, compile_opts)
+          ErlangForms.compile!(
+            new_forms,
+            module,
+            compile_opts,
+            "with the defaults of its server-only attributes hidden"
+          )
         end
 
       nil ->
@@ -107,27 +115,12 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
 
   defp as_field_kind(form, _kind), do: form
 
-  defp compile_forms!(module, forms, compile_opts) do
-    opts = [:return, :no_spawn_compiler_process, :no_auto_import | compile_opts]
-
-    case :compile.noenv_forms(forms, opts) do
-      {:ok, ^module, binary, _warnings} ->
-        binary
-
-      {:error, errors, _warnings} ->
-        raise Hologram.CompileError,
-          message:
-            "can't compile #{inspect(module)} with the defaults of its server-only attributes " <>
-              "hidden:\n" <> format_errors(errors)
-    end
-  end
-
   defp debug_info_error(module) do
     Hologram.CompileError.exception(
       message:
         "#{inspect(module)} has no debug info, so the defaults of server-only attributes in it " <>
           "can't be hidden from the browser. Compile it with debug info, which Mix does unless " <>
-          "the :debug_info compiler option is turned off."
+          "the :debug_info compiler option is turned off, and don't strip it from the BEAM file."
     )
   end
 
@@ -137,14 +130,6 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
 
   defp entity_type?(module) do
     Reflection.has_function?(module, :__is_hologram_entity__, 0)
-  end
-
-  defp format_errors(errors) do
-    Enum.map_join(errors, "\n", fn {file, file_errors} ->
-      Enum.map_join(file_errors, "\n", fn {location, error_module, description} ->
-        "#{file}:#{inspect(location)}: #{error_module.format_error(description)}"
-      end)
-    end)
   end
 
   # The server-only attributes and their defaults of each entity type the forms name, by type, see

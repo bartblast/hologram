@@ -16,13 +16,14 @@ defmodule Hologram.Compiler.CompiledErlang do
   A function that is neither compiled nor hand-ported raises on the client when it's called.
 
   The functions are compiled from the module's BEAM with the defaults of server-only attributes
-  hidden (see `beam_file/1`).
+  hidden and, for a protocol, its dispatcher pruned (see `beam_file/2`).
   """
 
   alias Hologram.Commons.TaskUtils
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.ProtocolDispatcher
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.NativeRecord
 
@@ -32,6 +33,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     BeamFile,
     Bytecode.Constant,
     Context,
+    Bytecode.ErlangForms,
     Bytecode.Instructions.Binaries,
     Bytecode.Instructions.Calls,
     Bytecode.Instructions.Collections,
@@ -39,6 +41,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Funs,
     Bytecode.Instructions.Moves,
     Bytecode.Instructions.Records,
+    ProtocolDispatcher,
     Bytecode.ServerOnlyDefaults,
     Bytecode.UnicodeTables,
     Bytecode.UnsupportedError,
@@ -58,24 +61,34 @@ defmodule Hologram.Compiler.CompiledErlang do
   @doc """
   Returns the BEAM file the functions of the module with the given BEAM binary are compiled from:
   the binary with the defaults of server-only attributes hidden (see
-  `Hologram.Compiler.Bytecode.ServerOnlyDefaults.hide/1`), read. Both `info/2` and the JS of the
-  module are built from it, so they see the same code.
+  `Hologram.Compiler.Bytecode.ServerOnlyDefaults.hide/1`) and, for a consolidated protocol, the
+  given implementations dropped from its dispatcher (see
+  `Hologram.Compiler.Bytecode.ProtocolDispatcher.prune/2`), read.
+
+  `info/2` is built from it with no implementation dropped, also for a protocol whose JS is compiled
+  from a pruned BEAM. The pruned code needs no other info: the dispatcher's clauses only name the
+  implementations, and the local functions it calls are compiled along with it.
 
   A rewritten module keeps the fun identity of the server's: the BEAM file's MD5 is the original
   binary's, and each fun is made with the index and old uniq its lambda has in the original, so
   the funs the server makes find their code on the client.
 
-  Raises `Hologram.CompileError` when the defaults can't be hidden, or when a lambda of the
-  rewritten module isn't in the original.
+  Raises `Hologram.CompileError` when the defaults can't be hidden, the dispatcher can't be
+  pruned, or a lambda of the rewritten module isn't in the original.
   """
-  @spec beam_file(binary) :: BeamFile.t()
-  def beam_file(binary) do
-    case ServerOnlyDefaults.hide(binary) do
+  @spec beam_file(binary, MapSet.t(String.t())) :: BeamFile.t()
+  def beam_file(binary, dropped_impls \\ MapSet.new()) do
+    rewritten =
+      binary
+      |> ServerOnlyDefaults.hide()
+      |> ProtocolDispatcher.prune(dropped_impls)
+
+    case rewritten do
       ^binary ->
         BeamFile.read(binary)
 
-      hidden ->
-        hidden
+      rewritten ->
+        rewritten
         |> BeamFile.read()
         |> keep_fun_identity(binary)
     end
@@ -311,8 +324,8 @@ defmodule Hologram.Compiler.CompiledErlang do
       :error ->
         raise Hologram.CompileError,
           message:
-            "the lambda #{inspect(name)}/#{total_arity} of #{inspect(module)} with the " <>
-              "server-only defaults hidden isn't in the original module"
+            "the lambda #{inspect(name)}/#{total_arity} of #{inspect(module)} rewritten for " <>
+              "the client isn't in the original module"
     end
   end
 
