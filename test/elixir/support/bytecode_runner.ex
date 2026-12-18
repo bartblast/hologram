@@ -12,7 +12,9 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Context
   alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.IR
   alias Hologram.NativeRecord
   alias Hologram.Test.Differential
   alias Hologram.Test.MadeFun
@@ -109,6 +111,8 @@ defmodule Hologram.Test.BytecodeRunner do
   the timeout kills node and raises. Options:
 
     * `:families` - the instruction families to compile with (default: the real ones)
+    * `:functions`, `:skip` - the options of `Hologram.Compiler.Bytecode.compile/3` for the main
+      module (default: compile all functions, skip none)
     * `:other_modules` - BEAM binaries of modules the main module calls, compiled with the same
       families and put before the main module's JS (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
@@ -153,7 +157,9 @@ defmodule Hologram.Test.BytecodeRunner do
       |> Enum.map(&without_module_info(beam_file(&1)))
 
     beam_files = [beam_file | other_beam_files]
-    module_js = Enum.map_join(beam_files, "\n", &Bytecode.compile(&1, families))
+    main_js = Bytecode.compile(beam_file, families, Keyword.take(opts, [:functions, :skip]))
+    other_js = Enum.map(other_beam_files, &Bytecode.compile(&1, families))
+    module_js = Enum.join([main_js | other_js], "\n")
 
     imports =
       Enum.flat_map(beam_files, &(&1.imports ++ absent_local_calls(&1))) ++
@@ -194,6 +200,32 @@ defmodule Hologram.Test.BytecodeRunner do
     end
 
     results
+  end
+
+  @doc """
+  Returns the JS the IR compiler gives for the Elixir modules, one after another, for the
+  `:setup_js` option of `run_js/4`, so the compiled code can call them, or so they can be run
+  through a main module that calls them. A module is read from its BEAM file on the code path, and
+  a `{module, binary}` pair from the BEAM binary, which needs debug info. Options:
+
+    * `:transform` - a function each module's `Hologram.Compiler.IR.ModuleDefinition` goes through
+      before it's encoded, like `Hologram.Compiler.hide_server_only_defaults/2` (default: none)
+  """
+  @spec ir_js([module | {module, binary}], keyword) :: String.t()
+  def ir_js(modules, opts \\ []) do
+    transform = Keyword.get(opts, :transform, &Function.identity/1)
+
+    Enum.map_join(modules, "\n", fn
+      {module, binary} -> module_ir_js(module, binary, transform)
+      module -> module_ir_js(module, nil, transform)
+    end)
+  end
+
+  defp module_ir_js(module, beam_source, transform) do
+    module
+    |> IR.for_module(beam_source)
+    |> transform.()
+    |> Encoder.encode_ir(%Context{module: module})
   end
 
   @doc """

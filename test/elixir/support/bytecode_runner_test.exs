@@ -5,6 +5,8 @@ defmodule Hologram.Test.BytecodeRunnerTest do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Bytecode.UnsupportedError
+  alias Hologram.Compiler.IR
   alias Hologram.Test.MadeFun
 
   @moduletag :tmp_dir
@@ -215,9 +217,11 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       fun = fn x -> x end
 
       for arg <- [fun, [MadeFun.build(1, {:args}), fun], MadeFun.build(1, {{:value, fun}})] do
-        assert_raise ArgumentError, ~r/can't encode #Function<.*> as a bytecode constant/, fn ->
-          run_js(binary, [{:id, [arg]}], tmp_dir)
-        end
+        assert_raise UnsupportedError,
+                     ~r/can't encode #Function<.*> as a bytecode constant/,
+                     fn ->
+                       run_js(binary, [{:id, [arg]}], tmp_dir)
+                     end
       end
     end
   end
@@ -241,6 +245,61 @@ defmodule Hologram.Test.BytecodeRunnerTest do
 
     assert run_js(compile_erlang(@identity_source), [{:id, [:a]}], tmp_dir, setup_js: setup_js) ==
              [{:ok, :replaced}]
+  end
+
+  describe "ir_js/2" do
+    @run_source """
+    -module(bytecode_runner_test_run).
+    -export([run/3]).
+    run(M, F, A) -> apply(M, F, A).
+    """
+
+    test "gives the JS of a module from its BEAM file on the code path", %{tmp_dir: tmp_dir} do
+      module = Hologram.Test.Fixtures.Compiler.Module26
+
+      assert run_js(compile_erlang(@run_source), [{:run, [module, :my_fun, []]}], tmp_dir,
+               setup_js: ir_js([module])
+             ) == [{:ok, :my_value}]
+    end
+
+    test "gives the JS of a module from its BEAM binary, as the transform returns it", %{
+      tmp_dir: tmp_dir
+    } do
+      module = random_module()
+
+      [{^module, binary}] =
+        Code.compile_string("""
+        defmodule #{inspect(module)} do
+          @compile :debug_info
+          def double(x), do: x * 2
+          def dropped, do: :dropped
+        end
+        """)
+
+      on_exit(fn ->
+        :code.purge(module)
+        :code.delete(module)
+      end)
+
+      transform = fn module_def ->
+        expressions =
+          Enum.reject(
+            module_def.body.expressions,
+            &match?(%IR.FunctionDefinition{name: :dropped}, &1)
+          )
+
+        %{module_def | body: %{module_def.body | expressions: expressions}}
+      end
+
+      setup_js = ir_js([{module, binary}], transform: transform)
+
+      assert run_js(
+               compile_erlang(@run_source),
+               [{:run, [module, :double, [2]]}, {:run, [module, :dropped, []]}],
+               tmp_dir,
+               setup_js: setup_js
+             ) == [{:ok, 4}, {:error, :error, :undef}]
+    end
   end
 
   test "a timeout that isn't 1 to 4294967295 milliseconds raises before node starts", %{

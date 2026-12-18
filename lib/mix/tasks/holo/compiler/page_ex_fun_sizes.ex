@@ -32,7 +32,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
     page_module = String.to_existing_atom("Elixir." <> page_module_name)
     ir_plt = Compiler.build_ir_plt()
 
-    {call_graph, gate} = build_call_graph(ir_plt)
+    {call_graph, gate} = build_call_graph(ir_plt, page_module)
     graph = CallGraph.get_graph(call_graph)
     analyses = PLT.start()
 
@@ -72,9 +72,9 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
   # The pages graph, with the gate the compile task lists pages with (see
   # Hologram.Compiler.DynamicCallGate): what the runtime's dynamic calls open is taken before the
   # runtime's MFAs are removed, as the compile task does.
-  defp build_call_graph(ir_plt) do
+  defp build_call_graph(ir_plt, page_module) do
     ir_plt
-    |> Compiler.build_call_graph()
+    |> Compiler.build_bundle_call_graph!([page_module])
     |> CallGraph.remove_manually_ported_mfas()
     |> remove_runtime_mfas(ir_plt)
   end

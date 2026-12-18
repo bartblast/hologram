@@ -23,6 +23,8 @@ the "i" prefix instead of "n" (client) or being refused (server). A reference ke
 and id words as raw JSON numbers.
 Unreleased: a tuple is a plain JavaScript array, so a plain JavaScript array is written as a tuple
 ({"t":"t","d":[...]}), also inside a fun or plain object sent to the client.
+Unreleased: a fun of a compiled Erlang module sent to the client is written with the "cf" tag, as
+its module, name, total arity, index, old uniq, uniq and env, without its code.
 */
 
 export default class Serializer {
@@ -54,7 +56,12 @@ export default class Serializer {
 
       switch (Type.typeOf(value)) {
         case "anonymous_function":
-          return $.#serializeBoxedFunction(value, destination);
+          return $.#serializeBoxedFunction(
+            value,
+            destination,
+            rawHolders,
+            payloads,
+          );
 
         case "atom":
           return `a${Type.atomToString(value)}`;
@@ -190,9 +197,30 @@ export default class Serializer {
     return `[${$.CURRENT_VERSION},${serialized}]`;
   }
 
-  static #serializeBoxedFunction(term, destination) {
+  // A compiled fun sent to the client is written by name, since its lambda is only defined inside
+  // its module's code: the deserializer looks the lambda up again. The arity, index, old uniq and
+  // uniq are raw numbers. The env array is written raw, its items as terms.
+  static #serializeBoxedFunction(term, destination, rawHolders, payloads) {
     if (destination === "client") {
-      return term;
+      if (term.lambda === null) {
+        return term;
+      }
+
+      const payload = {
+        t: "cf",
+        m: term.context.module,
+        n: term.name,
+        a: term.arity + term.env.length,
+        i: term.index,
+        o: term.oldUniq,
+        u: term.uniq,
+        e: term.env,
+      };
+
+      rawHolders.add(payload);
+      payloads.add(payload);
+
+      return payload;
     }
 
     if (term.capturedModule === null) {
@@ -218,7 +246,8 @@ export default class Serializer {
     // Don't add prefix for the type marker in serialized boxed collection types
     if (
       key === "t" &&
-      (value === "il" ||
+      (value === "cf" ||
+        value === "il" ||
         value === "l" ||
         value === "m" ||
         value === "nr" ||

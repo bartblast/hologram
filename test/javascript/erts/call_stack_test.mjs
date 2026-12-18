@@ -171,6 +171,33 @@ describe("CallStack", () => {
       );
     });
 
+    it("converts a fun's frame to a 3-element tuple", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("my_module"),
+        "-my_fun/0-fun-0-",
+        1,
+        0,
+        12345,
+        [],
+        (x) => x,
+      );
+
+      const frame = {
+        fun,
+        module: null,
+        function: null,
+        arityOrArgs: Type.list([Type.integer(1)]),
+        file: null,
+        line: null,
+        errorInfo: null,
+      };
+
+      assert.deepStrictEqual(
+        CallStack.boxFrame(frame),
+        Type.tuple([fun, Type.list([Type.integer(1)]), Type.list()]),
+      );
+    });
+
     it("converts an all-null frame", () => {
       const frame = {
         module: null,

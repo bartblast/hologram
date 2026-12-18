@@ -15,6 +15,8 @@ import Type from "../type.mjs";
 // A hidden frame stays on the stack until its function returns but is left out of every trace, as
 // the BEAM shows no frame for it: a function that made a tail call, or apply/2,3 once it has called
 // its target.
+// The raising frame of a call of a fun without code also has a fun, which stands in place of the
+// module and the function. Such a frame is only ever in an error's trace, never on the stack.
 //
 // Actions execute sequentially, so a single global stack is sufficient. When the BEAM process model
 // moves to web workers, this becomes per-process state.
@@ -24,7 +26,8 @@ export default class CallStack {
   // Converts a frame to the boxed Erlang stacktrace entry tuple
   // {module, function, arity_or_args, location}. The location is a keyword list with :file,
   // :line and :error_info entries - each present only when the frame carries the datum, in that
-  // order, matching the BEAM. Transpiled Elixir exception machinery consumes the result unmodified.
+  // order, matching the BEAM. A frame with a fun gives {fun, arity_or_args, location}. Transpiled
+  // Elixir exception machinery consumes the result unmodified.
   static boxFrame(frame) {
     let moduleTerm;
 
@@ -65,6 +68,10 @@ export default class CallStack {
 
     if (frame.errorInfo !== null) {
       location.push(Type.tuple([Type.atom("error_info"), frame.errorInfo]));
+    }
+
+    if (frame.fun) {
+      return Type.tuple([frame.fun, arityOrArgsTerm, Type.list(location)]);
     }
 
     return Type.tuple([

@@ -23,6 +23,11 @@ export default class Deserializer {
   // The new uniq is the saved one added to the sequence's current value, which keeps the restored
   // funs' order among themselves, and the sequence moves past the largest one, so funs made later
   // get larger numbers. Copies of one fun within the serialized value come back as one fun.
+  //
+  // A fun of a compiled Erlang module is written by name, and its lambda is the one its module's code
+  // registered. Saved state is read before the page's own code is defined, so when the lambda isn't
+  // registered yet the fun gets Interpreter.PENDING_LAMBDA, which a call looks up again. A fun whose
+  // code never comes raises on a call, as on the BEAM (see Interpreter.canCallFun()).
   static deserialize(serialized) {
     const [version, data] =
       typeof serialized === "string" ? JSON.parse(serialized) : serialized;
@@ -93,6 +98,37 @@ export default class Deserializer {
     return Number.isSafeInteger(number) ? number : BigInt(segment);
   }
 
+  // A copy of a fun already restored is that fun, found before a new one is built.
+  static #deserializeCompiledFunction(obj, version, state) {
+    const env = $.#deserializeValue(obj.e, version, state);
+    const restored = state.funs.get(obj.u);
+
+    if (restored !== undefined) {
+      return restored;
+    }
+
+    const module = $.#deserializeValue(obj.m, version, state);
+    const entry = Interpreter.compiledLambda(
+      Type.atomToString(module),
+      obj.i,
+      obj.o,
+    );
+
+    const fun = Type.compiledFunction(
+      module,
+      $.#deserializeValue(obj.n, version, state),
+      obj.a - env.length,
+      obj.i,
+      obj.o,
+      env,
+      entry === null ? Interpreter.PENDING_LAMBDA : entry.lambda,
+    );
+
+    fun.uniq = obj.u;
+
+    return $.#restoreFunction(fun, state);
+  }
+
   // Walks a parsed JSON value bottom-up: the items of a collection are read before the collection
   // is built from them, as a reviver would read them.
   static #deserializeValue(value, version, state) {
@@ -115,6 +151,9 @@ export default class Deserializer {
   // plain JavaScript object whose properties hold values of their own and is walked in place.
   static #deserializeObject(obj, version, state) {
     switch (obj.t) {
+      case "cf":
+        return $.#deserializeCompiledFunction(obj, version, state);
+
       case "il":
         return Type.improperList($.#deserializeValue(obj.d, version, state));
 

@@ -153,6 +153,27 @@ describe("Elixir_String", () => {
 
         assert.deepStrictEqual(result, expected);
       });
+
+      // Client-only, Elixir can't build a string holding a lone surrogate
+      describe("lone surrogates", () => {
+        it("doesn't find half of a surrogate pair in the whole pair", () => {
+          const result = contains(
+            Type.bitstring("😀"),
+            Type.bitstring("\uD83D"),
+          );
+
+          assert.deepStrictEqual(result, Type.boolean(false));
+        });
+
+        it("finds U+FFFD in half of a surrogate pair", () => {
+          const result = contains(
+            Type.bitstring("\uD83D"),
+            Type.bitstring("\uFFFD"),
+          );
+
+          assert.deepStrictEqual(result, Type.boolean(true));
+        });
+      });
     });
 
     describe("with multiple patterns", () => {
@@ -776,6 +797,29 @@ describe("Elixir_String", () => {
           Type.list(),
         ]),
       );
+    });
+
+    // Client-only, Elixir can't build a string holding a lone surrogate
+    describe("lone surrogates", () => {
+      it("doesn't replace half of a surrogate pair in the whole pair", () => {
+        const result = replace(
+          Type.bitstring("😀"),
+          Type.bitstring("\uD83D"),
+          Type.bitstring("x"),
+        );
+
+        assert.deepStrictEqual(result, Type.bitstring("😀"));
+      });
+
+      it("doesn't join the replacement with the text next to it", () => {
+        const result = replace(
+          Type.bitstring("x\uDE00"),
+          Type.bitstring("x"),
+          Type.bitstring("\uD83D"),
+        );
+
+        assert.deepStrictEqual(result, Type.bitstring("\uFFFD\uFFFD"));
+      });
     });
 
     // TODO: remove when String.replace/3 is fully implemented.

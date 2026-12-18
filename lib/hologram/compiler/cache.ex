@@ -121,6 +121,7 @@ defmodule Hologram.Compiler.Cache do
           editable_modules: MapSet.t(module) | nil,
           encode_plt: PLT.t(),
           encoding_inputs: encoding_inputs | nil,
+          erlang_info_plt: PLT.t(),
           ir_plt: PLT.t(),
           js_input_paths: MapSet.t(String.t()),
           module_info_plt: PLT.t(),
@@ -136,13 +137,13 @@ defmodule Hologram.Compiler.Cache do
 
   @doc """
   Forgets the dump time and token and the editable modules, which marks the kept module infos as
-  untrusted, while keeping the module info PLT's entries, the IR PLT, the encode PLT, the encoding
-  inputs, the module metadata, the template modules and refs, the bundle inputs, the paths of the
-  files the kept bundles read, whether the compile state changed since it was last dumped or loaded,
-  whether a compile started in this VM, the stamp of the module info dump it last saw, and the call
-  graph, so that the next compile starts from the build dir. The compile task calls it before it
-  changes the kept state in place: a compile that dies mid-way must not leave a half-patched graph
-  or half-scanned infos that the next compile would trust.
+  untrusted, while keeping the module info PLT's entries, the IR PLT, the Erlang info PLT, the
+  encode PLT, the encoding inputs, the module metadata, the template modules and refs, the bundle
+  inputs, the paths of the files the kept bundles read, whether the compile state changed since it
+  was last dumped or loaded, whether a compile started in this VM, the stamp of the module info
+  dump it last saw, and the call graph, so that the next compile starts from the build dir. The
+  compile task calls it before it changes the kept state in place: a compile that dies mid-way
+  must not leave a half-patched graph or half-scanned infos that the next compile would trust.
   """
   @spec clear_module_infos() :: :ok
   def clear_module_infos do
@@ -171,7 +172,9 @@ defmodule Hologram.Compiler.Cache do
   the template modules and refs, the bundle inputs and the paths of the files the kept bundles read,
   which a compile in a new VM needs to keep this VM's bundles (the after picture of a compile, next
   to the before picture the call graph and module info dumps are). The page MFA lists are left out:
-  they are read only after a change of the runtime's MFAs, and a page without one is rebuilt then.
+  they are read only after a change of the runtime's MFAs or of what its dynamic calls open, where a
+  page whose list moved or that has none is rebuilt, and to drop encodings, which are not dumped
+  either.
   Skipped when nothing in it changed since it was last written or loaded, unless forced: the compile
   task forces it when the dumps on disk are not this VM's. A change is marked by the functions that
   change what it holds, and a put of the value already kept marks none, so a compile that changes
@@ -184,14 +187,15 @@ defmodule Hologram.Compiler.Cache do
   end
 
   @doc """
-  Forgets every kept bundle and what was derived for it: the page states and MFA lists, the pending
-  pages, the runtime state, the chunk state, the data layer state, the template modules and refs,
-  the encoding inputs, the encoded functions and the paths of the files the kept bundles read. The
-  call graph, the IR PLT, the module infos, the module metadata, the app versions and the bundle
-  inputs describe the modules, not the JavaScript made from them, and stay. The compile task calls
-  it when the bundle inputs changed (see `put_bundle_inputs/1`): the kept bundles were made by
-  another Hologram build, so every page, the runtime and the chunks are built again, as on a fresh
-  build dir. The PLTs are emptied in place, so their references stay valid.
+  Forgets every kept bundle and what was derived for it: the page states and MFA lists, the
+  pending pages, the runtime state, the chunk state, the data layer state, the template modules
+  and refs, the encoding inputs, the encoded functions and the paths of the files the kept bundles
+  read. The call graph, the Erlang info PLT, the IR PLT, the module infos, the module metadata,
+  the app versions and the bundle inputs describe the modules, not the JavaScript made from them,
+  and stay. The compile task calls it when the bundle inputs changed (see `put_bundle_inputs/1`):
+  the kept bundles were made by another Hologram build, so every page, the runtime and the chunks
+  are built again, as on a fresh build dir. The PLTs are emptied in place, so their references
+  stay valid.
   """
   @spec forget_bundles() :: :ok
   def forget_bundles do
@@ -199,12 +203,14 @@ defmodule Hologram.Compiler.Cache do
   end
 
   @doc """
-  Returns the kept call graph, IR PLT, encode PLT and page states, the encoding inputs, the pending
-  pages, the application versions, the module info PLT of the last finished compile with the mtime
-  and token of the module info dump it wrote and the modules whose beams a save can rewrite, what
-  the runtime bundle and the chunk bundles were built from, what the data layer was derived from,
-  the stack trace metadata of every module, the MFA list of each page (apart from the rest of its
-  state, since only a relisting after a change of the runtime's MFAs reads it), the modules each
+  Returns the kept call graph, the Erlang info PLT it was grown with, IR PLT, encode PLT and page
+  states, the encoding inputs, the pending pages, the application versions, the module info PLT of
+  the last finished compile with the mtime and token of the module info dump it wrote and the
+  modules whose beams a save can rewrite, what the runtime bundle and the chunk bundles were built
+  from, what the data layer was derived from, the stack trace metadata of every module, the MFA
+  list of each page (apart from the rest of its state, since only two steps read it: the relisting
+  after a change of the runtime's MFAs or of what its dynamic calls open, which rebuilds the pages
+  whose list moved, and the drop of the encodings no bundle holds any more), the modules each
   template uses and the inputs the bundles were built with (the dump time and token, the editable
   modules, the encoding inputs, the module metadata, the runtime state, the chunk state, the data
   layer state, the template modules and refs and the bundle inputs are nil when no compile has
@@ -600,13 +606,14 @@ defmodule Hologram.Compiler.Cache do
   end
 
   @doc """
-  Replaces the kept call graph, module info PLT, IR PLT, encode PLT, page states and page MFA lists
-  with empty ones and forgets the kept dump time and token, editable modules, encoding inputs,
-  module metadata, pending pages, application versions, runtime state, chunk state, data layer
-  state, template modules and refs, bundle inputs and the paths of the files the kept bundles read,
-  the mark that a compile started (see `mark_compile_started/0`) and the stamp of the module info
-  dump this VM last saw (see `put_seen_dump_stamp/1`), and marks the compile state as unchanged, so
-  the next compile starts from the build dir, as the first one in a new VM does.
+  Replaces the kept call graph, Erlang info PLT, module info PLT, IR PLT, encode PLT, page states
+  and page MFA lists with empty ones and forgets the kept dump time and token, editable modules,
+  encoding inputs, module metadata, pending pages, application versions, runtime state, chunk
+  state, data layer state, template modules and refs, bundle inputs and the paths of the files the
+  kept bundles read, the mark that a compile started (see `mark_compile_started/0`) and the stamp
+  of the module info dump this VM last saw (see `put_seen_dump_stamp/1`), and marks the compile
+  state as unchanged, so the next compile starts from the build dir, as the first one in a new VM
+  does.
   """
   @spec reset() :: :ok
   def reset do
@@ -651,10 +658,12 @@ defmodule Hologram.Compiler.Cache do
   # The call graph and the PLTs are started from within the cache process, so their processes are
   # linked to the cache, not to whichever process ran the compile.
   defp initial_state do
+    erlang_info_plt = PLT.start()
+
     %{
       app_versions: nil,
       bundle_inputs: nil,
-      call_graph: CallGraph.start(),
+      call_graph: CallGraph.start(erlang_info_plt: erlang_info_plt),
       chunks: nil,
       compile_started?: false,
       compile_state_changed?: false,
@@ -664,6 +673,7 @@ defmodule Hologram.Compiler.Cache do
       editable_modules: nil,
       encode_plt: PLT.start(),
       encoding_inputs: nil,
+      erlang_info_plt: erlang_info_plt,
       ir_plt: PLT.start(),
       js_input_paths: MapSet.new(),
       module_info_plt: PLT.start(),
@@ -712,6 +722,7 @@ defmodule Hologram.Compiler.Cache do
   defp stop_kept(state) do
     CallGraph.stop(state.call_graph)
     PLT.stop(state.encode_plt)
+    PLT.stop(state.erlang_info_plt)
     PLT.stop(state.ir_plt)
     PLT.stop(state.module_info_plt)
     PLT.stop(state.page_mfas_plt)

@@ -164,6 +164,8 @@ $ mix holo
 
 In the `dev` and `test` environments, Hologram does not start with a plain `mix phx.server` - set the `HOLOGRAM_START=1` environment variable to enable it (which is exactly what `mix holo` does). This keeps the Hologram compiler out of your workflow until you need it, so unrelated tasks and tests stay fast. Production builds always compile Hologram, so this applies only to dev and test.
 
+While `mix holo` runs, saving an `.ex`, `.holo`, `.erl`, `.hrl`, `.yrl` or `.xrl` file recompiles your app and reloads the browser tabs whose pages changed. Erlang files need no extra setup.
+
 #### Editor Support
 
 The official Hologram extension adds syntax highlighting for `.holo` templates and `~HOLO` sigils. Install it from the Visual Studio Marketplace (https://marketplace.visualstudio.com/items?itemName=bartblast.hologram) (VS Code) or Open VSX Registry (https://open-vsx.org/extension/bartblast/hologram) (Cursor, VSCodium, and other compatible editors).

@@ -551,8 +551,15 @@ defmodule Hologram.Compiler.CacheTest do
       assert get().pending_pages == MapSet.new()
     end
 
-    test "keeps the call graph, the IR PLT, the module infos, the module metadata, the app versions and the bundle inputs" do
-      %{call_graph: call_graph, ir_plt: ir_plt, module_info_plt: module_info_plt} = get()
+    test "keeps the call graph, the Erlang info PLT, the IR PLT, the module infos, the module metadata, the app versions and the bundle inputs" do
+      %{
+        call_graph: call_graph,
+        erlang_info_plt: erlang_info_plt,
+        ir_plt: ir_plt,
+        module_info_plt: module_info_plt
+      } = get()
+
+      PLT.put(erlang_info_plt, :my_module, :info_1)
       CallGraph.add_vertex(call_graph, {Module1, :fun_1, 0})
       PLT.put(ir_plt, Module1, :ir_1)
       PLT.put(module_info_plt, Module1, %{digest: "a"})
@@ -570,6 +577,7 @@ defmodule Hologram.Compiler.CacheTest do
                bundle_inputs: ^bundle_inputs,
                call_graph: ^call_graph,
                dumped_at: 123,
+               erlang_info_plt: ^erlang_info_plt,
                ir_plt: ^ir_plt,
                module_info_plt: ^module_info_plt,
                module_metadata: ^module_metadata
@@ -578,6 +586,7 @@ defmodule Hologram.Compiler.CacheTest do
       assert CallGraph.has_vertex?(call_graph, {Module1, :fun_1, 0})
       assert PLT.get(ir_plt, Module1) == {:ok, :ir_1}
       assert PLT.get(module_info_plt, Module1) == {:ok, %{digest: "a"}}
+      assert PLT.get(erlang_info_plt, :my_module) == {:ok, :info_1}
       assert get().editable_modules == MapSet.new([Module1])
     end
   end
@@ -613,6 +622,7 @@ defmodule Hologram.Compiler.CacheTest do
                editable_modules: nil,
                encode_plt: %PLT{} = encode_plt,
                encoding_inputs: nil,
+               erlang_info_plt: %PLT{} = erlang_info_plt,
                ir_plt: %PLT{} = ir_plt,
                module_info_plt: %PLT{} = module_info_plt,
                module_metadata: nil,
@@ -627,7 +637,9 @@ defmodule Hologram.Compiler.CacheTest do
       assert pending_pages == MapSet.new()
 
       assert CallGraph.vertices(call_graph) == []
+      assert call_graph.erlang_info_plt == erlang_info_plt
       assert PLT.keys(encode_plt) == []
+      assert PLT.keys(erlang_info_plt) == []
       assert PLT.keys(ir_plt) == []
       assert PLT.keys(module_info_plt) == []
       assert PLT.keys(page_mfas_plt) == []
@@ -638,6 +650,7 @@ defmodule Hologram.Compiler.CacheTest do
       %{
         call_graph: call_graph,
         encode_plt: encode_plt,
+        erlang_info_plt: erlang_info_plt,
         ir_plt: ir_plt,
         module_info_plt: module_info_plt,
         page_mfas_plt: page_mfas_plt,
@@ -647,6 +660,7 @@ defmodule Hologram.Compiler.CacheTest do
       assert %{
                call_graph: ^call_graph,
                encode_plt: ^encode_plt,
+               erlang_info_plt: ^erlang_info_plt,
                ir_plt: ^ir_plt,
                module_info_plt: ^module_info_plt,
                page_mfas_plt: ^page_mfas_plt,
@@ -1082,6 +1096,20 @@ defmodule Hologram.Compiler.CacheTest do
       assert new_encode_plt.table_ref != old_encode_plt.table_ref
       assert PLT.keys(new_encode_plt) == []
       assert encoding_inputs == nil
+    end
+
+    test "stops the kept Erlang info PLT and starts an empty one, which the new call graph holds" do
+      old_erlang_info_plt = get().erlang_info_plt
+      PLT.put(old_erlang_info_plt, :my_module, :info_1)
+
+      assert reset() == :ok
+
+      %{call_graph: new_call_graph, erlang_info_plt: new_erlang_info_plt} = get()
+
+      refute Process.alive?(old_erlang_info_plt.pid)
+      assert new_erlang_info_plt.table_ref != old_erlang_info_plt.table_ref
+      assert PLT.keys(new_erlang_info_plt) == []
+      assert new_call_graph.erlang_info_plt == new_erlang_info_plt
     end
 
     test "stops the kept IR PLT and starts an empty one" do

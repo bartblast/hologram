@@ -25,7 +25,8 @@ defmodule Mix.Tasks.Holo.Compiler.PageToMfaPaths do
     {dest_mfa, _binding} = Code.eval_string(dest_mfa_arg)
 
     call_graph =
-      Compiler.build_call_graph()
+      Compiler.build_ir_plt()
+      |> Compiler.build_bundle_call_graph!([page_module])
       |> CallGraph.remove_manually_ported_mfas()
       |> remove_runtime_mfas()
 
