@@ -338,6 +338,48 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   @doc """
+  Encodes a remote call made from waiting code, given the JavaScript of the callee's module ref,
+  the callee's MFA, the JavaScript of the args and the build's async set:
+
+  1. a function in the async set is awaited, called the plain way, since that's its only version
+  2. an Elixir function that isn't manually ported, or an Erlang function with an async port, is
+     awaited through its waiting version, keyed "<fun>@async/<arity>"
+  3. another Erlang function outside the `:erlang` module is awaited through what
+     `Interpreter.waitingFunction()` finds at run time: its waiting copy when it is a compiled
+     function that has one, else the function itself
+  4. anything else, like a manually ported Elixir function or an `:erlang` function, is called the
+     plain way
+
+  ## Examples
+
+      iex> encode_waiting_remote_call("Erlang_Lists", {:lists, :reverse, 1}, "x", MapSet.new())
+      ~s|(await Interpreter.waitingFunction(Erlang_Lists, "reverse", 1)(x))|
+  """
+  @spec encode_waiting_remote_call(String.t(), mfa, String.t(), MapSet.t(mfa)) :: String.t()
+  def encode_waiting_remote_call(class_js, {module, function, arity} = mfa, args_js, async_mfas) do
+    function_name = Atom.to_string(function)
+
+    cond do
+      MapSet.member?(async_mfas, mfa) ->
+        key_js = encode_as_string(function_name <> "/#{arity}", true)
+        "(await #{class_js}[#{key_js}](#{args_js}))"
+
+      waiting_version?(mfa) ->
+        key_js = encode_as_string(function_name <> "@async/#{arity}", true)
+        "(await #{class_js}[#{key_js}](#{args_js}))"
+
+      module != :erlang and not Reflection.alias?(module) ->
+        function_js = encode_as_string(function_name, true)
+
+        "(await Interpreter.waitingFunction(#{class_js}, #{function_js}, #{arity})(#{args_js}))"
+
+      true ->
+        key_js = encode_as_string(function_name <> "/#{arity}", true)
+        "#{class_js}[#{key_js}](#{args_js})"
+    end
+  end
+
+  @doc """
   Encodes Elixir IR to JavaScript source code.
 
   ## Examples
@@ -1477,8 +1519,8 @@ defmodule Hologram.Compiler.Encoder do
     "{#{fields}}"
   end
 
-  # Encoded as Interpreter.callNamedFunction() instead of Erlang["apply/3"]()
-  # because we can't pass the runtime context to the ported function.
+  # Encoded as Interpreter.callNamedFunction() or asyncCallNamedFunction() instead of
+  # Erlang["apply/3"]() because we can't pass the runtime context to the ported function.
   # A call spelled out in full to a server-only function raises, like a direct call to it does.
   defp encode_named_function_call(
          %IR.AtomType{value: :erlang},
@@ -1506,19 +1548,13 @@ defmodule Hologram.Compiler.Encoder do
       class = encode_module_ref(module.value, context.module)
       args_js = Enum.map_join(args, ", ", &encode_ir(&1, context))
 
-      function_name = Atom.to_string(function)
-      key_js = encode_as_string(function_name <> "/#{arity}", true)
-
-      cond do
-        MapSet.member?(context.async_mfas, mfa) ->
-          "(await #{class}[#{key_js}](#{args_js}))"
-
-        context.async? and waiting_version?(mfa) ->
-          async_key_js = encode_as_string(function_name <> "@async/#{arity}", true)
-          "(await #{class}[#{async_key_js}](#{args_js}))"
-
-        true ->
-          "#{class}[#{key_js}](#{args_js})"
+      # A function in the async set is awaited wherever it's called, though code calling one is
+      # waiting code anyway (see has_async_call?/2).
+      if context.async? or MapSet.member?(context.async_mfas, mfa) do
+        encode_waiting_remote_call(class, mfa, args_js, context.async_mfas)
+      else
+        key_js = encode_as_string(Atom.to_string(function) <> "/#{arity}", true)
+        "#{class}[#{key_js}](#{args_js})"
       end
     end
   end
@@ -1857,7 +1893,7 @@ defmodule Hologram.Compiler.Encoder do
   # Whether waiting code calls the given function through its waiting version, keyed
   # "<fun>@async/<arity>": every Elixir function but the manually ported ones has one (its waiting
   # copy, or else an alias of the function itself), and so do the Erlang functions that have an
-  # async version. The rest are called the plain way.
+  # async port.
   defp waiting_version?({module, _function, _arity} = mfa) do
     if Reflection.alias?(module) do
       not is_map_key(@manually_ported_elixir_mfas, mfa)

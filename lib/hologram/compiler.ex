@@ -1261,7 +1261,8 @@ defmodule Hologram.Compiler do
   ## Options
 
     * `:compiled_erlang_plt` - a PLT that keeps the JS of the Erlang modules compiled for one build,
-      shared by its bundles (default: none, which compiles them for each bundle).
+      shared by its bundles, which all have the same async sets (default: none, which compiles
+      them for each bundle).
     * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/2`), which say
       which functions are compiled from a BEAM file; without it none is (default: none).
     * `:js_dir` - the directory of Hologram's JavaScript sources, which the page script imports
@@ -1329,7 +1330,8 @@ defmodule Hologram.Compiler do
   ## Options
 
     * `:compiled_erlang_plt` - a PLT that keeps the JS of the Erlang modules compiled for one build,
-      shared by its bundles (default: none, which compiles them for each bundle).
+      shared by its bundles, which all have the same async sets (default: none, which compiles
+      them for each bundle).
     * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/2`), which say
       which functions are compiled from a BEAM file; without it none is (default: none).
     * `:js_dir` - the directory of Hologram's JavaScript sources, which the runtime script imports
@@ -5202,7 +5204,7 @@ defmodule Hologram.Compiler do
   # implementation loaded. A clause for a built-in type stays only when its implementation ships
   # in the same bundle, so dispatch on a built-in type the bundle has no implementation for falls
   # through to the catch-all clause. A protocol compiled from its BEAM file is pruned by the same
-  # implementations, in render_compiled_erlang_module/2.
+  # implementations, in render_compiled_erlang_module/3.
   defp maybe_prune_protocol_dispatcher_function_defs(
          function_defs,
          module,
@@ -7058,12 +7060,17 @@ defmodule Hologram.Compiler do
   end
 
   # The JS of the given functions of an Erlang module and the local functions they call, compiled
-  # from the module's BEAM file, with the module's native records. A build passes a PLT to keep the
-  # read BEAM files and the JS in, since many bundles hold the same functions. A protocol's
-  # dispatcher names no implementation among the given dropped ones, which differ from bundle to
-  # bundle, so they are a part of the keys.
+  # from the module's BEAM file, with the module's native records, the ones in the given async set
+  # compiled in waiting mode and the ones in the given copy set followed by their waiting copies. The
+  # whole copy set is given rather than a page's, since a page's copy can call a local function the
+  # page holds only because another bundle owns it. A build passes a PLT to keep the read BEAM files
+  # and the JS in, since many bundles hold the same functions. A protocol's dispatcher names no
+  # implementation among the given dropped ones, which differ from bundle to bundle, so they are a
+  # part of the keys. The async sets aren't part of the JS's key, because they're fixed for one build,
+  # the PLT's lifetime.
   defp render_compiled_erlang_module(
          {module, source, functions, dropped_impls},
+         async_sets,
          compiled_erlang_plt
        ) do
     dropped_key = Enum.sort(dropped_impls)
@@ -7076,6 +7083,8 @@ defmodule Hologram.Compiler do
         |> CompiledErlang.beam_file(dropped_impls)
       end)
       |> Bytecode.compile(Bytecode.families(),
+        async_mfas: async_sets.mfas,
+        copy_mfas: async_sets.copy_mfas,
         functions: MapSet.new(functions),
         skip: source.skipped
       )
@@ -7175,7 +7184,7 @@ defmodule Hologram.Compiler do
   # maybe_prune_protocol_dispatcher_function_defs/4, so their JavaScript depends on the entry
   # file being built and cannot be keyed by MFA alone. The same goes for a protocol compiled from
   # its BEAM file, whose JavaScript is keyed by the dropped implementations too (see
-  # render_compiled_erlang_module/2). Every other module's functions encode the same wherever they
+  # render_compiled_erlang_module/3). Every other module's functions encode the same wherever they
   # are reached from, so each is encoded once per compile in the common case, and never
   # differently. The module info PLT answers whether a module is a protocol and which protocol a
   # module implements, so no module is asked, or loaded, once per entry file.
@@ -7312,8 +7321,15 @@ defmodule Hologram.Compiler do
   end
 
   # The given compiled modules are the ones list_compiled_erlang_modules/2 lists for the given MFAs.
-  # Their functions are rendered after the others, by module.
-  defp render_erlang_function_defs(erlang_mfas, compiled_modules, reachable_modules, opts) do
+  # Their functions are rendered after the others, by module, the ones in the async set as async
+  # functions and the ones in the copy set with their waiting copies.
+  defp render_erlang_function_defs(
+         erlang_mfas,
+         compiled_modules,
+         reachable_modules,
+         async_sets,
+         opts
+       ) do
     # Read here, so that the tasks below don't each copy all the options.
     compiled_erlang_plt = opts[:compiled_erlang_plt]
 
@@ -7344,7 +7360,9 @@ defmodule Hologram.Compiler do
 
         {module, source, functions, dropped_impls}
       end)
-      |> TaskUtils.map_concurrently(&render_compiled_erlang_module(&1, compiled_erlang_plt))
+      |> TaskUtils.map_concurrently(
+        &render_compiled_erlang_module(&1, async_sets, compiled_erlang_plt)
+      )
 
     Enum.join(other_defs ++ compiled_defs, "\n\n")
   end
@@ -7360,7 +7378,7 @@ defmodule Hologram.Compiler do
 
     erlang_function_defs =
       erlang_mfas
-      |> render_erlang_function_defs(compiled_modules, reachable_modules, opts)
+      |> render_erlang_function_defs(compiled_modules, reachable_modules, async_sets, opts)
       |> render_block()
 
     elixir_function_defs =

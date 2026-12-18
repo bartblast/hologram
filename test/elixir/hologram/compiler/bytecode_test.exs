@@ -456,6 +456,91 @@ defmodule Hologram.Compiler.BytecodeTest do
     end
   end
 
+  describe "compile/3 with :copy_mfas" do
+    @source """
+    -module(copy_test).
+    -export([a/1, b/1]).
+    a(X) -> c(X).
+    b(X) -> X.
+    c(X) -> X.
+    """
+
+    test "gives a function of the set a waiting copy right after its plain function" do
+      js =
+        compile_source(@source,
+          functions: MapSet.new(a: 1, b: 1),
+          copy_mfas: MapSet.new([{:copy_test, :a, 1}])
+        )
+
+      assert definitions(js) == [
+               {"f0", "defineErlangFunction", "a/1"},
+               {"w0", "defineErlangFunctionCopy", "a/1"},
+               {"f1", "defineErlangFunction", "b/1"},
+               {"f2", "defineErlangFunction", "c/1"}
+             ]
+
+      assert js =~
+               ~s/const w0 = Interpreter.defineErlangFunctionCopy("copy_test", "a", 1, async (x0) => {\n/ <>
+                 ~s/Interpreter.markTailCall("copy_test.erl", 3);\nreturn f2(x0);\n});\n/
+    end
+
+    test "gives a kept local function of the set a non-exported copy" do
+      js =
+        compile_source(@source,
+          functions: MapSet.new(a: 1),
+          copy_mfas: MapSet.new([{:copy_test, :c, 1}, {:copy_test, :b, 1}])
+        )
+
+      assert definitions(js) == [
+               {"f0", "defineErlangFunction", "a/1"},
+               {"f2", "defineErlangFunction", "c/1"},
+               {"w2", "defineErlangFunctionCopy", "c/1"}
+             ]
+
+      assert js =~
+               ~s/const w2 = Interpreter.defineErlangFunctionCopy("copy_test", "c", 1, async (x0) => {\n/ <>
+                 ~s/return x0;\n}, false);\n/
+    end
+
+    test "gives a function of the async set no copy" do
+      mfas = MapSet.new([{:copy_test, :b, 1}])
+
+      js =
+        compile_source(@source,
+          functions: MapSet.new(a: 1, b: 1),
+          async_mfas: mfas,
+          copy_mfas: mfas
+        )
+
+      assert definitions(js) == [
+               {"f0", "defineErlangFunction", "a/1"},
+               {"f1", "defineErlangFunction", "b/1"},
+               {"f2", "defineErlangFunction", "c/1"}
+             ]
+
+      assert js =~ ~s/Interpreter.defineErlangFunction("copy_test", "b", 1, async (x0) => {/
+    end
+
+    @tag :tmp_dir
+    test "copies run like their plain functions", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@source)
+      copy_mfas = MapSet.new([{:copy_test, :a, 1}, {:copy_test, :c, 1}])
+
+      assert run_js(binary, [{:a@async, [1]}, {:a, [2]}], tmp_dir, copy_mfas: copy_mfas) ==
+               [{:ok, 1}, {:ok, 2}]
+    end
+
+    # The JS name, the defining function and the function/arity of each function the JS defines,
+    # in order.
+    defp definitions(js) do
+      ~r/^const (\w+) = Interpreter\.(defineErlangFunction(?:Copy)?)\("[^"]+", "([^"]+)", (\d+)/m
+      |> Regex.scan(js, capture: :all_but_first)
+      |> Enum.map(fn [name, define, function, arity] ->
+        {name, define, "#{function}/#{arity}"}
+      end)
+    end
+  end
+
   describe "list_calls/2" do
     test "local call" do
       assert calls("""
