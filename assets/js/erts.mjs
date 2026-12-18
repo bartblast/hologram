@@ -99,6 +99,10 @@ export default class ERTS {
   // The client's OS environment, behind :os.getenv/1, :os.putenv/2 and the like.
   static osEnv = OsEnv;
 
+  // The version of the server's PCRE2 as :re.version/0 gives it, like "10.48 2026-08-31".
+  // Assigned by the runtime bundle.
+  static pcre2Version = null;
+
   static referenceSequence = new Sequence();
   static uniqueIntegerSequence = new Sequence();
 

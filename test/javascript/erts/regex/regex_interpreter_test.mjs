@@ -2,6 +2,7 @@
 
 import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
 
+import ERTS from "../../../../assets/js/erts.mjs";
 import RegexInterpreter from "../../../../assets/js/erts/regex/regex_interpreter.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 
@@ -403,12 +404,41 @@ describe("RegexInterpreter", () => {
         assert.deepEqual(match("(?(?=a)ab|cd)", "cd"), {start: 0, end: 2});
       });
 
-      it("evaluates version condition", () => {
-        assert.deepEqual(match("(?(VERSION>=10)a|b)", "a"), {start: 0, end: 1});
-      });
+      describe("version condition", () => {
+        const originalVersion = ERTS.pcre2Version;
 
-      it("fails version condition beyond the emulated version", () => {
-        assert.deepEqual(match("(?(VERSION>=99)a|b)", "b"), {start: 0, end: 1});
+        beforeEach(() => {
+          ERTS.pcre2Version = "11.5 2030-01-02";
+        });
+
+        afterEach(() => {
+          ERTS.pcre2Version = originalVersion;
+        });
+
+        // Each pattern matches "a" when the condition holds and "b" when it doesn't.
+        const holds = (condition) =>
+          match(`(?(VERSION${condition})a|b)`, "a") !== null;
+
+        it("compares >= with the version of the server's PCRE2", () => {
+          assert.isTrue(holds(">=10.48"));
+          assert.isTrue(holds(">=11"));
+          assert.isTrue(holds(">=11.5"));
+          assert.isFalse(holds(">=11.6"));
+          assert.isFalse(holds(">=12"));
+        });
+
+        it("compares = with the version of the server's PCRE2", () => {
+          assert.isTrue(holds("=11.5"));
+          assert.isFalse(holds("=11"));
+          assert.isFalse(holds("=10.5"));
+        });
+
+        it("takes the no branch when the condition fails", () => {
+          assert.deepEqual(match("(?(VERSION>=12)a|b)", "b"), {
+            start: 0,
+            end: 1,
+          });
+        });
       });
     });
 

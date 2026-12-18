@@ -951,7 +951,8 @@ defmodule Hologram.Compiler.CacheTest do
       client_stacktraces?: true,
       esbuild_version: "1.2.3",
       hologram_modules: [{Module1, 123}],
-      js_sources: [{"hologram.mjs", 456, 789}]
+      js_sources: [{"hologram.mjs", 456, 789}],
+      pcre2: "10.48 2026-08-31"
     }
 
     assert put_bundle_inputs(bundle_inputs) == :ok

@@ -3958,11 +3958,8 @@ describe("Erlang_Re", () => {
   describe("version/0", () => {
     const version = Erlang_Re["version/0"];
 
-    it("returns supported PCRE version", () => {
-      const result = version();
-
-      assert.equal(Type.typeOf(result), "bitstring");
-      assert.match(Bitstring.toText(result), /^\d+\.\d+ \d{4}-\d{2}-\d{2}$/);
+    it("returns the version of the server's PCRE2", () => {
+      assert.deepEqual(version(), Type.bitstring(ERTS.pcre2Version));
     });
   });
 });

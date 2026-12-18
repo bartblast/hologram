@@ -2062,7 +2062,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
   end
 
   describe "version/0" do
-    test "returns supported PCRE version" do
+    test "returns the version of the server's PCRE2" do
       assert :re.version() =~ ~r/^\d+\.\d+ \d{4}-\d{2}-\d{2}$/
     end
   end

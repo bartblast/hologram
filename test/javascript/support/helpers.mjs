@@ -1146,6 +1146,9 @@ export function defineRuntimeGlobals() {
     stacktraces: false,
   };
 
+  // The runtime bundle sets the version of the server's PCRE2.
+  ERTS.pcre2Version = "10.48 2026-08-31";
+
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Binary", Erlang_Binary);
   defineGlobalModule("Erlang_Code", Erlang_Code);

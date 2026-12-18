@@ -388,8 +388,9 @@ defmodule Hologram.Compiler do
   @doc """
   Returns what every bundle depends on besides the modules it carries, apart from Hologram's own
   modules (see `build_bundle_inputs/2`): the client stack traces setting (bundles built with it on
-  register module metadata and app versions), the version of esbuild, and the mtime and size of each
-  of Hologram's JavaScript sources under the `:js_dir` opt (esbuild copies them into every bundle).
+  register module metadata and app versions), the version of esbuild, the version of PCRE2 (the runtime
+  bundle carries it), and the mtime and size of each of Hologram's JavaScript sources under the
+  `:js_dir` opt (esbuild copies them into every bundle).
 
   The JavaScript sources are compared by mtime and size rather than by content: they belong to a
   dependency, which changes with an upgrade or a fetch, never within a second of a compile.
@@ -397,13 +398,15 @@ defmodule Hologram.Compiler do
   @spec build_bundle_inputs(T.opts()) :: %{
           client_stacktraces?: boolean,
           esbuild_version: String.t(),
-          js_sources: [{String.t(), integer, non_neg_integer}]
+          js_sources: [{String.t(), integer, non_neg_integer}],
+          pcre2: String.t()
         }
   def build_bundle_inputs(opts) do
     %{
       client_stacktraces?: Hologram.client_stacktraces?(),
       esbuild_version: Esbuild.version(),
-      js_sources: list_js_sources(opts[:js_dir])
+      js_sources: list_js_sources(opts[:js_dir]),
+      pcre2: :re.version()
     }
   end
 
@@ -419,7 +422,8 @@ defmodule Hologram.Compiler do
           client_stacktraces?: boolean,
           esbuild_version: String.t(),
           hologram_modules: [{module, integer}],
-          js_sources: [{String.t(), integer, non_neg_integer}]
+          js_sources: [{String.t(), integer, non_neg_integer}],
+          pcre2: String.t()
         }
   def build_bundle_inputs(module_info_plt, opts) do
     opts
@@ -1416,7 +1420,9 @@ defmodule Hologram.Compiler do
 
     globalThis.Hologram.config = #{client_config()};#{sync_constants_js}
 
-    ERTS.appVersions = #{render_app_versions(app_versions)};#{module_metadata_registration}#{js_bindings_registration_call}#{erlang_function_defs}#{elixir_function_defs}#{manually_ported_clause_heads}#{subsystem_handles}
+    ERTS.appVersions = #{render_app_versions(app_versions)};
+
+    ERTS.pcre2Version = #{Jason.encode!(:re.version())};#{module_metadata_registration}#{js_bindings_registration_call}#{erlang_function_defs}#{elixir_function_defs}#{manually_ported_clause_heads}#{subsystem_handles}
 
     Hologram.run();
 
