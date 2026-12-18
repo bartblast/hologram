@@ -9,6 +9,7 @@ import {
   defineRuntimeGlobals,
   encodedSubscriptionReceiptKey,
   errorsRaisedLater,
+  installOpfs,
   ownUrl,
   registerWebApis,
   setDataLayer,
@@ -47,6 +48,7 @@ import LiveReload from "../../assets/js/live_reload.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
+import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
@@ -78,8 +80,7 @@ const clearIdentityTracker = () => {
 };
 
 // What the snapshot of the given entry is kept under when its page is under the address bar's URL.
-const snapshotKeyOf = (historyId) =>
-  Hologram.pageSnapshotKey(historyId, ownUrl());
+const snapshotKeyOf = (historyId) => PageSnapshots.key(historyId, ownUrl());
 
 describe("Hologram", () => {
   // The page a test starts with stands under the address bar's URL. The runtime sets the failure
@@ -5383,7 +5384,7 @@ describe("Hologram", () => {
       // storage.
       const savedSnapshot = (historyId, url) => {
         const serialized = sessionStorage.getItem(
-          Hologram.pageSnapshotKey(historyId, url),
+          PageSnapshots.key(historyId, url),
         );
 
         return serialized === null
@@ -11179,7 +11180,7 @@ describe("Hologram", () => {
       // storage.
       const savedSnapshot = (historyId, url) => {
         const serialized = sessionStorage.getItem(
-          Hologram.pageSnapshotKey(historyId, url),
+          PageSnapshots.key(historyId, url),
         );
 
         return serialized === null
@@ -11404,7 +11405,7 @@ describe("Hologram", () => {
         BackForward.historyId = "history-url-8";
 
         seedSnapshot(
-          Hologram.pageSnapshotKey("history-url-restored-8", "/restored?tab=1"),
+          PageSnapshots.key("history-url-restored-8", "/restored?tab=1"),
           "/restored?tab=1",
         );
 
@@ -11422,7 +11423,7 @@ describe("Hologram", () => {
         BackForward.historyId = "history-url-9";
 
         seedSnapshot(
-          Hologram.pageSnapshotKey("history-url-restored-9", "/restored?tab=2"),
+          PageSnapshots.key("history-url-restored-9", "/restored?tab=2"),
           "/restored?tab=2",
         );
 
@@ -11438,10 +11439,7 @@ describe("Hologram", () => {
         BackForward.historyId = "history-url-10";
 
         seedSnapshot(
-          Hologram.pageSnapshotKey(
-            "history-url-restored-10",
-            "/restored?tab=1",
-          ),
+          PageSnapshots.key("history-url-restored-10", "/restored?tab=1"),
           "/restored?tab=2",
         );
 
@@ -11458,10 +11456,7 @@ describe("Hologram", () => {
         BackForward.historyId = "history-url-11";
 
         seedSnapshot(
-          Hologram.pageSnapshotKey(
-            "history-url-restored-11",
-            "/restored?tab=1",
-          ),
+          PageSnapshots.key("history-url-restored-11", "/restored?tab=1"),
           "/restored?tab=1",
         );
 
@@ -11499,10 +11494,7 @@ describe("Hologram", () => {
         Hologram.virtualDocument = {sel: "html", data: {}, children: []};
 
         seedSnapshot(
-          Hologram.pageSnapshotKey(
-            "history-url-restored-13",
-            "/restored?tab=1",
-          ),
+          PageSnapshots.key("history-url-restored-13", "/restored?tab=1"),
           "/restored?tab=1",
         );
 
@@ -11583,10 +11575,7 @@ describe("Hologram", () => {
             await deciding;
 
             // The popstate's save and the navigation's.
-            const key = Hologram.pageSnapshotKey(
-              "history-url-13",
-              "/left?tab=1",
-            );
+            const key = PageSnapshots.key("history-url-13", "/left?tab=1");
 
             assert.deepStrictEqual(
               setItemSpy.args.map(([savedKey]) => savedKey),
@@ -11904,8 +11893,6 @@ describe("Hologram", () => {
       });
     });
 
-    // An entry left through a client-side navigation has its snapshot in OPFS. Left again later by
-    // a full page load, it gets a newer one in session storage, and the one in OPFS stays.
     describe("snapshots in OPFS", () => {
       let consoleErrorStub,
         fetchPageStub,
@@ -11937,104 +11924,6 @@ describe("Hologram", () => {
           },
           "client",
         );
-
-      // jsdom has no OPFS. A directory held in memory: a read finds the files the test put in it,
-      // and a write commits when it closes, or, with commits held, when the test settles it.
-      const installOpfs = ({holdCommits = false} = {}) => {
-        const opfs = {
-          commits: [],
-          files: new Map(),
-          heldCommits: [],
-          writables: [],
-        };
-
-        const directory = {
-          getFileHandle: async (name, {create = false} = {}) => {
-            if (!create && !opfs.files.has(name)) {
-              throw new DOMException("File not found", "NotFoundError");
-            }
-
-            return {
-              createWritable: async () => {
-                let content;
-
-                const writable = {
-                  close: () => {
-                    const commit = () => {
-                      opfs.files.set(name, content);
-                      opfs.commits.push(writable);
-                    };
-
-                    if (!holdCommits) {
-                      commit();
-                      return Promise.resolve();
-                    }
-
-                    return new Promise((resolve, reject) => {
-                      opfs.heldCommits.push({
-                        fail: () => reject(new Error("OPFS write failed")),
-                        name: name,
-                        succeed: () => {
-                          commit();
-                          resolve();
-                        },
-                        writable: writable,
-                      });
-                    });
-                  },
-                  write: async (data) => {
-                    content = data;
-                  },
-                };
-
-                opfs.writables.push(writable);
-
-                return writable;
-              },
-              getFile: async () => ({text: async () => opfs.files.get(name)}),
-            };
-          },
-        };
-
-        Object.defineProperty(navigator, "storage", {
-          configurable: true,
-          value: {getDirectory: async () => directory},
-        });
-
-        return opfs;
-      };
-
-      // Settles the held commits newest first, failing the ones of the given writables, until
-      // none is held. A write made only once an earlier one settles is held after it, and settled
-      // then.
-      const settleCommitsNewestFirst = async (opfs, failing = []) => {
-        await waitForEventLoop();
-
-        for (;;) {
-          const held = opfs.heldCommits;
-
-          if (held.length === 0) {
-            return;
-          }
-
-          const newest = held.reduce((latest, commit) =>
-            opfs.writables.indexOf(commit.writable) >
-            opfs.writables.indexOf(latest.writable)
-              ? commit
-              : latest,
-          );
-
-          opfs.heldCommits.splice(opfs.heldCommits.indexOf(newest), 1);
-
-          if (failing.includes(newest.writable)) {
-            newest.fail();
-          } else {
-            newest.succeed();
-          }
-
-          await waitForEventLoop();
-        }
-      };
 
       beforeEach(() => {
         instanceId = App.instanceId;
@@ -12085,166 +11974,6 @@ describe("Hologram", () => {
         BackForward.historyId = originalHistoryId;
         Hologram.domEpoch = 0;
         Hologram.registryEpoch = 0;
-      });
-
-      it("restores the snapshot in session storage over an older one in OPFS", async () => {
-        const opfs = installOpfs();
-        BackForward.historyId = "history-opfs-left-1";
-
-        opfs.files.set(
-          snapshotKeyOf("history-opfs-1"),
-          snapshotOf("opfs-instance"),
-        );
-
-        sessionStorage.setItem(
-          snapshotKeyOf("history-opfs-1"),
-          snapshotOf("session-storage-instance"),
-        );
-
-        await Hologram.handlePopstateEvent({state: "history-opfs-1"});
-
-        assert.strictEqual(App.instanceId, "session-storage-instance");
-      });
-
-      it("restores the snapshot in OPFS when session storage holds none", async () => {
-        const opfs = installOpfs();
-        BackForward.historyId = "history-opfs-left-2";
-
-        opfs.files.set(
-          snapshotKeyOf("history-opfs-2"),
-          snapshotOf("opfs-instance"),
-        );
-
-        await Hologram.handlePopstateEvent({state: "history-opfs-2"});
-
-        assert.strictEqual(App.instanceId, "opfs-instance");
-      });
-
-      // A browser that denies the page storage access throws on any use of session storage.
-      it("restores the snapshot in OPFS when session storage can't be read", async () => {
-        const opfs = installOpfs();
-        BackForward.historyId = "history-opfs-left-12";
-
-        opfs.files.set(
-          snapshotKeyOf("history-opfs-12"),
-          snapshotOf("opfs-instance"),
-        );
-
-        const getItemStub = sinon
-          .stub(Object.getPrototypeOf(sessionStorage), "getItem")
-          .throws(new DOMException("Access denied", "SecurityError"));
-
-        try {
-          await Hologram.handlePopstateEvent({state: "history-opfs-12"});
-        } finally {
-          getItemStub.restore();
-        }
-
-        assert.strictEqual(App.instanceId, "opfs-instance");
-      });
-
-      it("reloads an entry whose snapshot in session storage can't be read back, over an older one in OPFS", async () => {
-        const opfs = installOpfs();
-        BackForward.historyId = "history-opfs-left-3";
-
-        opfs.files.set(
-          snapshotKeyOf("history-opfs-3"),
-          snapshotOf("opfs-instance"),
-        );
-
-        sessionStorage.setItem(
-          snapshotKeyOf("history-opfs-3"),
-          "not a serialized snapshot",
-        );
-
-        await Hologram.handlePopstateEvent({state: "history-opfs-3"});
-
-        sinon.assert.calledOnce(reloadStub);
-        sinon.assert.notCalled(fetchPageStub);
-        assert.strictEqual(App.instanceId, instanceId);
-      });
-
-      // The document can live on past beforeunload, when the unload is cancelled or the link was
-      // a download.
-      it("keeps the copy a save on beforeunload put in session storage when an earlier write to OPFS commits after it", async () => {
-        const opfs = installOpfs({holdCommits: true});
-        BackForward.historyId = "history-opfs-left-4";
-
-        const popstate = Hologram.handlePopstateEvent({
-          state: "history-opfs-4",
-        });
-
-        await waitForEventLoop();
-
-        Hologram.handleBeforeunloadEvent();
-
-        await settleCommitsNewestFirst(opfs);
-        await popstate;
-
-        assert.isNotNull(
-          sessionStorage.getItem(snapshotKeyOf("history-opfs-left-4")),
-        );
-      });
-
-      it("keeps the copy a save on beforeunload put in session storage when an earlier write to OPFS fails after it", async () => {
-        const opfs = installOpfs({holdCommits: true});
-        BackForward.historyId = "history-opfs-left-9";
-
-        const popstate = Hologram.handlePopstateEvent({
-          state: "history-opfs-9",
-        });
-
-        await waitForEventLoop();
-
-        const earlierWritable = opfs.writables[0];
-
-        App.instanceId = "unload-instance";
-        Hologram.handleBeforeunloadEvent();
-
-        await settleCommitsNewestFirst(opfs, [earlierWritable]);
-        await popstate;
-
-        const sessionCopy = Deserializer.deserialize(
-          sessionStorage.getItem(snapshotKeyOf("history-opfs-left-9")),
-        );
-
-        assert.strictEqual(sessionCopy.instanceId, "unload-instance");
-      });
-
-      // The copy left in session storage is the older one then.
-      it("removes the copy in session storage when a save on beforeunload couldn't write it", async () => {
-        const opfs = installOpfs({holdCommits: true});
-        BackForward.historyId = "history-opfs-left-10";
-        const snapshotKey = snapshotKeyOf("history-opfs-left-10");
-
-        sessionStorage.setItem(snapshotKey, snapshotOf("older-instance"));
-
-        const popstate = Hologram.handlePopstateEvent({
-          state: "history-opfs-10",
-        });
-
-        await waitForEventLoop();
-
-        const setItemStub = sinon
-          .stub(Object.getPrototypeOf(sessionStorage), "setItem")
-          .callsFake(function (key, value) {
-            if (key === snapshotKey) {
-              throw new DOMException("Quota exceeded", "QuotaExceededError");
-            }
-
-            return setItemStub.wrappedMethod.call(this, key, value);
-          });
-
-        try {
-          Hologram.handleBeforeunloadEvent();
-        } finally {
-          setItemStub.restore();
-        }
-
-        await settleCommitsNewestFirst(opfs);
-        await popstate;
-
-        assert.isNull(sessionStorage.getItem(snapshotKey));
       });
 
       // No page has mounted in a document that is still starting.
@@ -12299,321 +12028,7 @@ describe("Hologram", () => {
         assert.strictEqual(sessionStorage.getItem(snapshotKey), storedSnapshot);
       });
 
-      // A popstate while the page being left is still being saved saves it again, under the same
-      // entry.
-      it("leaves no copy in session storage when the earlier of two overlapping writes to OPFS fails", async () => {
-        const opfs = installOpfs({holdCommits: true});
-        BackForward.historyId = "history-opfs-left-5";
-
-        const firstPopstate = Hologram.handlePopstateEvent({
-          state: "history-opfs-5",
-        });
-
-        const secondPopstate = Hologram.handlePopstateEvent({
-          state: "history-opfs-6",
-        });
-
-        await waitForEventLoop();
-
-        const firstWritable = opfs.writables[0];
-
-        await settleCommitsNewestFirst(opfs, [firstWritable]);
-        await Promise.all([firstPopstate, secondPopstate]);
-
-        assert.isNull(
-          sessionStorage.getItem(snapshotKeyOf("history-opfs-left-5")),
-        );
-      });
-
-      it("commits the writes to OPFS of one entry in the order its saves were made", async () => {
-        const opfs = installOpfs({holdCommits: true});
-        BackForward.historyId = "history-opfs-left-7";
-
-        App.instanceId = "first-save";
-
-        const firstPopstate = Hologram.handlePopstateEvent({
-          state: "history-opfs-7",
-        });
-
-        App.instanceId = "second-save";
-
-        const secondPopstate = Hologram.handlePopstateEvent({
-          state: "history-opfs-8",
-        });
-
-        await settleCommitsNewestFirst(opfs);
-        await Promise.all([firstPopstate, secondPopstate]);
-
-        assert.lengthOf(opfs.commits, 2);
-        assert.deepStrictEqual(opfs.commits, opfs.writables);
-
-        const storedSnapshot = opfs.files.get(
-          snapshotKeyOf("history-opfs-left-7"),
-        );
-
-        assert.equal(
-          Deserializer.deserialize(storedSnapshot).instanceId,
-          "second-save",
-        );
-      });
-
       describe("moved there from session storage", () => {
-        const sessionCopyOf = (snapshotKey) => {
-          const serialized = sessionStorage.getItem(snapshotKey);
-
-          return serialized && Deserializer.deserialize(serialized).instanceId;
-        };
-
-        const fileOf = (opfs, snapshotKey) =>
-          Deserializer.deserialize(opfs.files.get(snapshotKey)).instanceId;
-
-        it("are removed from session storage, which keeps its other items", async () => {
-          const opfs = installOpfs();
-          const snapshotKey1 = snapshotKeyOf("history-move-1");
-          const snapshotKey2 = snapshotKeyOf("history-move-2");
-
-          sessionStorage.setItem(snapshotKey1, snapshotOf("instance-1"));
-          sessionStorage.setItem(snapshotKey2, snapshotOf("instance-2"));
-          sessionStorage.setItem("app_item", "kept");
-
-          await Hologram.moveSessionSnapshots();
-
-          assert.equal(fileOf(opfs, snapshotKey1), "instance-1");
-          assert.equal(fileOf(opfs, snapshotKey2), "instance-2");
-          assert.deepStrictEqual(Object.keys(sessionStorage), ["app_item"]);
-        });
-
-        it("are written one after the other", async () => {
-          const opfs = installOpfs({holdCommits: true});
-
-          sessionStorage.setItem(
-            snapshotKeyOf("history-move-3"),
-            snapshotOf("instance-3"),
-          );
-
-          sessionStorage.setItem(
-            snapshotKeyOf("history-move-4"),
-            snapshotOf("instance-4"),
-          );
-
-          const moving = Hologram.moveSessionSnapshots();
-          await waitForEventLoop();
-
-          assert.lengthOf(opfs.writables, 1);
-
-          assert.equal(
-            sessionCopyOf(snapshotKeyOf("history-move-3")),
-            "instance-3",
-          );
-
-          await settleCommitsNewestFirst(opfs);
-          await moving;
-
-          assert.lengthOf(opfs.writables, 2);
-        });
-
-        // A key written before snapshots were kept by URL too, which nothing looks up any more.
-        it("don't include the ones under a key with no URL, which are only removed", async () => {
-          const opfs = installOpfs();
-          const oldKey = "hologram_page_snapshot_history-move-5";
-
-          const otherKey1 = snapshotKeyOf("history-move-18");
-          const otherKey2 = snapshotKeyOf("history-move-19");
-
-          sessionStorage.setItem(otherKey1, snapshotOf("instance-18"));
-          sessionStorage.setItem(oldKey, snapshotOf("instance-5"));
-          sessionStorage.setItem(otherKey2, snapshotOf("instance-19"));
-
-          await Hologram.moveSessionSnapshots();
-
-          assert.isNull(sessionStorage.getItem(oldKey));
-          assert.sameMembers(Array.from(opfs.files.keys()), [
-            otherKey1,
-            otherKey2,
-          ]);
-        });
-
-        it("don't include one whose key can't name a file, which stays", async () => {
-          const opfs = installOpfs();
-          const snapshotKey = snapshotKeyOf("app/state");
-
-          const otherKey1 = snapshotKeyOf("history-move-20");
-          const otherKey2 = snapshotKeyOf("history-move-21");
-
-          sessionStorage.setItem(otherKey1, snapshotOf("instance-20"));
-          sessionStorage.setItem(snapshotKey, snapshotOf("app-instance"));
-          sessionStorage.setItem(otherKey2, snapshotOf("instance-21"));
-
-          await Hologram.moveSessionSnapshots();
-
-          assert.sameMembers(Array.from(opfs.files.keys()), [
-            otherKey1,
-            otherKey2,
-          ]);
-
-          assert.equal(sessionCopyOf(snapshotKey), "app-instance");
-        });
-
-        it("don't include one a save in flight replaces", async () => {
-          const opfs = installOpfs({holdCommits: true});
-          const snapshotKey = snapshotKeyOf("history-move-6");
-
-          BackForward.historyId = "history-move-6";
-          App.instanceId = "saved-instance";
-          sessionStorage.setItem(snapshotKey, snapshotOf("older-instance"));
-
-          const popstate = Hologram.handlePopstateEvent({
-            state: "history-move-7",
-          });
-
-          const moving = Hologram.moveSessionSnapshots();
-
-          await settleCommitsNewestFirst(opfs);
-          await Promise.all([popstate, moving]);
-
-          assert.equal(fileOf(opfs, snapshotKey), "saved-instance");
-          assert.lengthOf(opfs.writables, 1);
-          assert.isNull(sessionStorage.getItem(snapshotKey));
-        });
-
-        it("leave the copy a save on beforeunload writes meanwhile", async () => {
-          const opfs = installOpfs({holdCommits: true});
-          const snapshotKey = snapshotKeyOf("history-move-8");
-
-          BackForward.historyId = "history-move-8";
-          sessionStorage.setItem(snapshotKey, snapshotOf("older-instance"));
-
-          const moving = Hologram.moveSessionSnapshots();
-          await waitForEventLoop();
-
-          assert.lengthOf(opfs.heldCommits, 1);
-
-          App.instanceId = "unload-instance";
-          Hologram.handleBeforeunloadEvent();
-
-          await settleCommitsNewestFirst(opfs);
-          await moving;
-
-          assert.equal(sessionCopyOf(snapshotKey), "unload-instance");
-        });
-
-        // While this document was in the back/forward cache, say.
-        it("leave the copy another document writes meanwhile", async () => {
-          const opfs = installOpfs({holdCommits: true});
-          const snapshotKey = snapshotKeyOf("history-move-16");
-
-          sessionStorage.setItem(snapshotKey, snapshotOf("older-instance"));
-
-          const moving = Hologram.moveSessionSnapshots();
-          await waitForEventLoop();
-
-          sessionStorage.setItem(snapshotKey, snapshotOf("newer-instance"));
-
-          await settleCommitsNewestFirst(opfs);
-          await moving;
-
-          assert.equal(sessionCopyOf(snapshotKey), "newer-instance");
-        });
-
-        // The save that waits behind the move is older than the one on beforeunload, and writes its
-        // state over the moved one.
-        it("leave a copy a save on beforeunload wrote while the move waited", async () => {
-          const opfs = installOpfs({holdCommits: true});
-          const snapshotKey = snapshotKeyOf("history-move-9");
-
-          BackForward.historyId = "history-move-9";
-          sessionStorage.setItem(snapshotKey, snapshotOf("older-instance"));
-
-          const firstPopstate = Hologram.handlePopstateEvent({
-            state: "history-move-10",
-          });
-
-          const moving = Hologram.moveSessionSnapshots();
-
-          const secondPopstate = Hologram.handlePopstateEvent({
-            state: "history-move-11",
-          });
-
-          App.instanceId = "unload-instance";
-          Hologram.handleBeforeunloadEvent();
-
-          await settleCommitsNewestFirst(opfs);
-          await Promise.all([firstPopstate, moving, secondPopstate]);
-
-          assert.notEqual(fileOf(opfs, snapshotKey), "unload-instance");
-          assert.equal(sessionCopyOf(snapshotKey), "unload-instance");
-        });
-
-        it("stop at a write that fails, whose copy stays too", async () => {
-          const opfs = installOpfs({holdCommits: true});
-          const snapshotKey1 = snapshotKeyOf("history-move-12");
-          const snapshotKey2 = snapshotKeyOf("history-move-13");
-
-          sessionStorage.setItem(snapshotKey1, snapshotOf("instance-12"));
-          sessionStorage.setItem(snapshotKey2, snapshotOf("instance-13"));
-
-          const moving = Hologram.moveSessionSnapshots();
-          await waitForEventLoop();
-
-          await settleCommitsNewestFirst(opfs, [opfs.writables[0]]);
-          await moving;
-
-          assert.lengthOf(opfs.writables, 1);
-          sinon.assert.notCalled(consoleErrorStub);
-          assert.equal(sessionCopyOf(snapshotKey1), "instance-12");
-          assert.equal(sessionCopyOf(snapshotKey2), "instance-13");
-        });
-
-        it("are none when the browser denies storage", async () => {
-          const opfs = installOpfs();
-
-          const originalDescriptor = Object.getOwnPropertyDescriptor(
-            globalThis,
-            "sessionStorage",
-          );
-
-          Object.defineProperty(globalThis, "sessionStorage", {
-            configurable: true,
-            get: () => {
-              throw new DOMException("Access denied", "SecurityError");
-            },
-          });
-
-          try {
-            await Hologram.moveSessionSnapshots();
-          } finally {
-            Object.defineProperty(
-              globalThis,
-              "sessionStorage",
-              originalDescriptor,
-            );
-          }
-
-          assert.lengthOf(opfs.writables, 0);
-        });
-
-        // A rejected write would fail every later save under its key.
-        it("don't fail when a copy can't be read", async () => {
-          const opfs = installOpfs();
-
-          sessionStorage.setItem(
-            snapshotKeyOf("history-move-17"),
-            snapshotOf("instance-17"),
-          );
-
-          const getItemStub = sinon
-            .stub(Object.getPrototypeOf(sessionStorage), "getItem")
-            .throws(new DOMException("Access denied", "SecurityError"));
-
-          try {
-            await Hologram.moveSessionSnapshots();
-          } finally {
-            getItemStub.restore();
-          }
-
-          assert.lengthOf(opfs.writables, 0);
-        });
-
         it("start once, with the document's first mount", async () => {
           const opfs = installOpfs();
 
@@ -12622,7 +12037,7 @@ describe("Hologram", () => {
           );
 
           const assetPathEntries = AssetPathRegistry.entries;
-          const moveSpy = sinon.spy(Hologram, "moveSessionSnapshots");
+          const moveSpy = sinon.spy(PageSnapshots, "moveSessionCopies");
           const renderStub = sinon.stub(Hologram, "render");
           const scrollToStub = sinon.stub(window, "scrollTo");
           const sseStartStub = sinon.stub(Sse, "start");
@@ -14089,40 +13504,6 @@ describe("Hologram", () => {
       await Hologram.restoreStartSnapshot(null);
 
       sinon.assert.notCalled(restoreStub);
-    });
-  });
-
-  describe("pageSnapshotKey()", () => {
-    it("is the same for the same entry and URL", () => {
-      assert.equal(
-        Hologram.pageSnapshotKey("entry-1", "/page?tab=1"),
-        Hologram.pageSnapshotKey("entry-1", "/page?tab=1"),
-      );
-    });
-
-    it("differs between entries", () => {
-      assert.notEqual(
-        Hologram.pageSnapshotKey("entry-1", "/page?tab=1"),
-        Hologram.pageSnapshotKey("entry-2", "/page?tab=1"),
-      );
-    });
-
-    it("differs between URLs", () => {
-      assert.notEqual(
-        Hologram.pageSnapshotKey("entry-1", "/page?tab=1"),
-        Hologram.pageSnapshotKey("entry-1", "/page?tab=2"),
-      );
-    });
-
-    // Names an OPFS file.
-    it("is short and holds no character of the URL's own, whatever the URL", () => {
-      assert.match(
-        Hologram.pageSnapshotKey(
-          "entry-1",
-          `/page?query=${"a/".repeat(5_000)}`,
-        ),
-        /^hologram_page_snapshot_entry-1_[0-9a-z]{1,11}$/,
-      );
     });
   });
 

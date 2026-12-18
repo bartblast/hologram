@@ -27,6 +27,7 @@ import JsInterop from "./js_interop.mjs";
 import LiveReload from "./live_reload.mjs";
 import MemoryStorage from "./memory_storage.mjs";
 import MountGate from "./mount_gate.mjs";
+import PageSnapshots from "./page_snapshots.mjs";
 import PerformanceTimer from "./performance_timer.mjs";
 import Renderer from "./renderer.mjs";
 import ScriptRegistry from "./script_registry.mjs";
@@ -79,8 +80,6 @@ export default class Hologram {
   // A redirect can point at a page that redirects again, so a cycle would fetch forever without a
   // limit. Browsers stop at 20; this is lower because these hops are page renders, not lookups.
   static #MAX_REDIRECT_HOPS = 10;
-
-  static #PAGE_SNAPSHOT_KEY_PREFIX = "hologram_page_snapshot_";
 
   // Made public to make tests easier
   // How the start of the document went: "pending" until the first render finishes, "rendered"
@@ -174,9 +173,6 @@ export default class Hologram {
     Utils: Utils,
   };
 
-  // In-memory cache for page snapshots (fastest access)
-  static #pageSnapshots = new Map();
-
   // Component ids whose action is running asynchronously, each with the epoch of the page it
   // belongs to, from the action's start to the commit of its result. The queue waits for it on
   // that component only: the next action for the component reads its state, and the state it must
@@ -261,7 +257,7 @@ export default class Hologram {
   // Made public to make tests easier
   //
   // Whether the move of the page snapshots in session storage to OPFS has started, which it does
-  // once per document (see moveSessionSnapshots).
+  // once per document (see PageSnapshots.moveSessionCopies).
   static isSessionSnapshotMoveStarted = false;
 
   // Made public to make tests easier
@@ -287,17 +283,6 @@ export default class Hologram {
   static #serverError = null;
 
   static #shouldLoadMountData = true;
-
-  // Numbers the snapshots saved, in the order they were made (see #writePageSnapshot).
-  static #snapshotSaveCount = 0;
-
-  // For each snapshot key whose snapshot is on its way to OPFS, the write in flight. The key's next
-  // write waits for it (see #queueSnapshotWrite).
-  static #snapshotWrites = new Map();
-
-  // For each snapshot key whose copy in session storage a save on beforeunload of this document
-  // wrote, that save's number (see #writePageSnapshot). A copy an earlier document wrote has none.
-  static #unloadSnapshotSaves = new Map();
 
   // Made public to make tests easier
   //
@@ -907,9 +892,9 @@ export default class Hologram {
   // snapshot that does not fit mounts from the state the server has just rendered instead. The code
   // is the document's: its page bundle, runtime, data model and chunks, whose digests the boot data
   // holds, so a snapshot from before a deploy that changed any of them is passed over. The snapshot is the one
-  // found under the URL the document was loaded under (see #getPageSnapshot). A Back or Forward load
-  // the server redirected has none to restore: in Chrome and Firefox it carries no id to look one up
-  // under.
+  // found under the URL the document was loaded under (see PageSnapshots.get). A Back or Forward
+  // load the server redirected has none to restore: in Chrome and Firefox it carries no id to look
+  // one up under.
   //
   // Any other load that finds the entry's id renders what the server has just sent: a reload, or
   // a link or location.assign() to the URL the tab already shows, which Chrome makes a load of the
@@ -1088,14 +1073,6 @@ export default class Hologram {
   // restored since, or null.
   static loadingPageModule() {
     return Hologram.#loadingPageModule;
-  }
-
-  // Made public to make tests easier
-  //
-  // What a snapshot is kept under, in memory and in storage. The URL goes in as a hash, since the
-  // name of an OPFS file can't hold a slash and its length is limited.
-  static pageSnapshotKey(historyId, url) {
-    return `${$.#PAGE_SNAPSHOT_KEY_PREFIX}${historyId}_${$.#hash(url)}`;
   }
 
   // Made public to make tests easier
@@ -1478,40 +1455,6 @@ export default class Hologram {
       IdentityTracker.isCurrent(IdentityTracker.documentPeriod)
     ) {
       $.restoreDocumentSnapshot(pageSnapshot);
-    }
-  }
-
-  // Made public to make tests easier
-  //
-  // Moves the page snapshots in session storage to OPFS, one after the other. Session storage is
-  // small and only hands a page over from one document to the next, and with a key per URL, every
-  // URL an entry had when its document was left keeps a copy. Stops at the first write that fails,
-  // which leaves the rest to the next document.
-  //
-  // A duplicated tab, or one a page opened, starts with a copy of the other tab's session storage,
-  // and both tabs write to the same files. So a copy moved here can take the place of one the other
-  // tab saved later.
-  static async moveSessionSnapshots() {
-    let snapshotKeys;
-
-    // A browser that denies the page storage access throws on any use of session storage. There is
-    // nothing to move then.
-    try {
-      snapshotKeys = Object.keys(sessionStorage).filter((key) =>
-        key.startsWith($.#PAGE_SNAPSHOT_KEY_PREFIX),
-      );
-    } catch {
-      return;
-    }
-
-    for (const snapshotKey of snapshotKeys) {
-      const isDone = await $.#queueSnapshotWrite(snapshotKey, () =>
-        $.#moveSessionSnapshot(snapshotKey),
-      );
-
-      if (!isDone) {
-        return;
-      }
     }
   }
 
@@ -2330,18 +2273,6 @@ export default class Hologram {
     }
   }
 
-  // The snapshot saved for the given history entry under the given URL, or null when there is none.
-  // An entry's id alone doesn't name its page: app code can push entries of its own with the id of
-  // the page's. The URL stored in the snapshot is checked too, since the key holds only a hash of
-  // it.
-  static async #getPageSnapshot(historyId, url) {
-    const pageSnapshot = await $.#readPageSnapshot(
-      $.pageSnapshotKey(historyId, url),
-    );
-
-    return pageSnapshot?.url === url ? pageSnapshot : null;
-  }
-
   // Deps: [:maps.get/2]
   static #getToParam(dispatch) {
     return Erlang_Maps["get/2"](
@@ -2354,7 +2285,7 @@ export default class Hologram {
   //
   // Saves the page to session storage, which is written synchronously: a write to OPFS is async
   // and may not finish before the document goes away. The next document moves the copy to OPFS
-  // (see moveSessionSnapshots).
+  // (see PageSnapshots.moveSessionCopies).
   static handleBeforeunloadEvent() {
     $.#savePageSnapshot(true);
 
@@ -2544,7 +2475,7 @@ export default class Hologram {
       pageSnapshot =
         historyEntryId === null
           ? null
-          : await $.#getPageSnapshot(historyEntryId, entryUrl);
+          : await PageSnapshots.get(historyEntryId, entryUrl);
 
       // A snapshot is not restored when it was taken for another identity, where it can hold
       // another user's state, or with code other than the page's current one. Asked before
@@ -2798,27 +2729,6 @@ export default class Hologram {
     return new URL(url, window.location.href).href.includes("#");
   }
 
-  // A 53-bit hash of the given string (cyrb53) in base 36.
-  static #hash(string) {
-    let h1 = 0xdeadbeef;
-    let h2 = 0x41c6ce57;
-
-    for (let i = 0; i < string.length; ++i) {
-      const code = string.charCodeAt(i);
-      h1 = Math.imul(h1 ^ code, 2654435761);
-      h2 = Math.imul(h2 ^ code, 1597334677);
-    }
-
-    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
-    h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
-    h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-
-    const hash = 4294967296 * (2097151 & h2) + (h1 >>> 0);
-
-    return hash.toString(36);
-  }
-
   // Made public to make tests easier
   //
   // A page bundle or a chunk failed, one the document carried from the start or one requested
@@ -2946,7 +2856,7 @@ export default class Hologram {
       BackForward.isBackForwardLoad();
 
     if (BackForward.historyId !== null && isFromHistory) {
-      const pageSnapshot = await $.#getPageSnapshot(
+      const pageSnapshot = await PageSnapshots.get(
         BackForward.historyId,
         documentEntry.address,
       );
@@ -3722,54 +3632,9 @@ export default class Hologram {
 
       if (!$.isSessionSnapshotMoveStarted) {
         $.isSessionSnapshotMoveStarted = true;
-        $.moveSessionSnapshots();
+        PageSnapshots.moveSessionCopies();
       }
     });
-  }
-
-  // Moves the copy of a snapshot in session storage to OPFS, and answers whether the move can go on
-  // to the next one. Never rejects, since the key's next write waits for it. The copy is read only
-  // here, when the key's turn comes: a save that the turn waited for has removed an older copy.
-  static async #moveSessionSnapshot(snapshotKey) {
-    try {
-      // A key with no URL hash was written before snapshots were kept by URL, and is looked up no
-      // more. The history ids Hologram makes are UUIDs, which hold no underscore.
-      if (
-        !snapshotKey.slice($.#PAGE_SNAPSHOT_KEY_PREFIX.length).includes("_")
-      ) {
-        sessionStorage.removeItem(snapshotKey);
-        return true;
-      }
-
-      // An id from a state app code gave an entry can make a key that can't name a file, like one
-      // with a slash. Only keys that surely can are moved, so that none stops the move of the others.
-      if (!/^[\w-]{1,255}$/.test(snapshotKey)) {
-        return true;
-      }
-
-      const serializedPageSnapshot = sessionStorage.getItem(snapshotKey);
-
-      if (serializedPageSnapshot === null) {
-        return true;
-      }
-
-      await $.#writeSnapshotFile(snapshotKey, serializedPageSnapshot);
-
-      // A copy this document wrote on beforeunload is left to the next document, since a save made
-      // before it that waits behind this move would put its older state in the file. Another document
-      // can have written a newer copy, while this one was in the back/forward cache.
-      if (
-        !$.#unloadSnapshotSaves.has(snapshotKey) &&
-        sessionStorage.getItem(snapshotKey) === serializedPageSnapshot
-      ) {
-        sessionStorage.removeItem(snapshotKey);
-      }
-
-      return true;
-    } catch {
-      // Nothing is lost, as the copy stays in session storage.
-      return false;
-    }
   }
 
   // Notes the count of changes of the logged-in user as the given epoch, the one a navigation's
@@ -4213,97 +4078,6 @@ export default class Hologram {
     $.#registeredPageModules.add(pageModule.value);
   }
 
-  // One write to OPFS under a key at a time, in the order they were asked for. Saves under a key can
-  // overlap, since the history id stays the same until the next page is shown, and two writes at
-  // once can land in either order, so the earlier state could land last. The given function makes
-  // the write, must not reject, and its answer is passed on.
-  static async #queueSnapshotWrite(snapshotKey, makeWrite) {
-    const previousWrite =
-      $.#snapshotWrites.get(snapshotKey) ?? Promise.resolve();
-
-    const write = previousWrite.then(makeWrite);
-
-    $.#snapshotWrites.set(snapshotKey, write);
-
-    const result = await write;
-
-    if ($.#snapshotWrites.get(snapshotKey) === write) {
-      $.#snapshotWrites.delete(snapshotKey);
-    }
-
-    return result;
-  }
-
-  static async #readPageSnapshot(snapshotKey) {
-    // Try in-memory cache first (fastest) - returns deserialized object
-    if ($.#pageSnapshots.has(snapshotKey)) {
-      return $.#pageSnapshots.get(snapshotKey);
-    }
-
-    // Session storage second. A copy there is written on beforeunload, or when a write to OPFS
-    // fails, both times with the page as it is then. A later save of the page that reaches OPFS
-    // removes it, and so does the move the next document makes once it has mounted (see
-    // moveSessionSnapshots). So the copy is never older than the one in OPFS, unless the
-    // document died between a write to OPFS and the removal that follows it, or the tab started
-    // with a copy of another's session storage. Until it is moved, an entry left through a
-    // client-side navigation and later by a full page load has both, and the one in OPFS is the
-    // older.
-    let serializedSnapshot = null;
-
-    // A browser that denies the page storage access throws on any use of session storage. The
-    // copy in OPFS is then tried.
-    try {
-      serializedSnapshot = sessionStorage.getItem(snapshotKey);
-    } catch (error) {
-      console.error(
-        "Failed to read page snapshot from session storage:",
-        error,
-      );
-    }
-
-    if (serializedSnapshot) {
-      let deserializedSnapshot;
-
-      // A stored snapshot that can't be read back counts as none, rather than Back failing for
-      // good: the entry's page is then loaded afresh. The copy in OPFS is not tried, as it is the
-      // older one.
-      try {
-        deserializedSnapshot = Deserializer.deserialize(serializedSnapshot);
-      } catch (error) {
-        console.error(
-          "Failed to restore page snapshot from session storage:",
-          error,
-        );
-
-        return null;
-      }
-
-      // Cache the deserialized snapshot in memory for faster subsequent access
-      $.#pageSnapshots.set(snapshotKey, deserializedSnapshot);
-
-      return deserializedSnapshot;
-    }
-
-    // OPFS last. A copy there that can't be read back counts as none too.
-    try {
-      const root = await navigator.storage.getDirectory();
-      const fileHandle = await root.getFileHandle(snapshotKey, {create: false});
-      const file = await fileHandle.getFile();
-      const serializedOpfsSnapshot = await file.text();
-
-      const deserializedSnapshot = Deserializer.deserialize(
-        serializedOpfsSnapshot,
-      );
-
-      // Cache the deserialized snapshot in memory for faster subsequent access
-      $.#pageSnapshots.set(snapshotKey, deserializedSnapshot);
-
-      return deserializedSnapshot;
-    } catch {
-      return null;
-    }
-  }
-
   static async #readStoredEts() {
     const storageKey = $.#ETS_STORAGE_KEY;
 
@@ -4693,84 +4467,12 @@ export default class Hologram {
       url: BackForward.pageUrl,
     };
 
-    const snapshotKey = $.pageSnapshotKey(
+    await PageSnapshots.put(
       BackForward.historyId,
       BackForward.pageUrl,
+      pageSnapshot,
+      forceSync,
     );
-    const saveNumber = ++$.#snapshotSaveCount;
-
-    // Always save deserialized object to in-memory cache first (fastest)
-    $.#pageSnapshots.set(snapshotKey, pageSnapshot);
-
-    const serializedPageSnapshot = Serializer.serialize(pageSnapshot, "client");
-
-    // For beforeunload: save synchronously to session storage only
-    if (forceSync) {
-      try {
-        sessionStorage.setItem(snapshotKey, serializedPageSnapshot);
-        $.#unloadSnapshotSaves.set(snapshotKey, saveNumber);
-      } catch (error) {
-        console.error(
-          "Failed to save page snapshot to session storage:",
-          error,
-        );
-      }
-
-      return;
-    }
-
-    await $.#queueSnapshotWrite(snapshotKey, () =>
-      $.#writePageSnapshot(snapshotKey, serializedPageSnapshot, saveNumber),
-    );
-  }
-
-  // Writes a snapshot to OPFS, with session storage as the fallback. Never rejects, since the
-  // key's next write waits for it.
-  static async #writePageSnapshot(
-    snapshotKey,
-    serializedPageSnapshot,
-    saveNumber,
-  ) {
-    // A save on beforeunload made after this one has put the newer copy in session storage, which
-    // stays. The document can live on past beforeunload, when the unload is cancelled or the link
-    // was a download, and this write then still finishes.
-    const isSessionCopyNewer = () =>
-      ($.#unloadSnapshotSaves.get(snapshotKey) ?? 0) > saveNumber;
-
-    try {
-      await $.#writeSnapshotFile(snapshotKey, serializedPageSnapshot);
-
-      // Saved to OPFS, so an older copy in session storage goes
-      if (!isSessionCopyNewer()) {
-        sessionStorage.removeItem(snapshotKey);
-        $.#unloadSnapshotSaves.delete(snapshotKey);
-      }
-    } catch (opfsError) {
-      console.error("Failed to save page snapshot to OPFS:", opfsError);
-
-      if (isSessionCopyNewer()) {
-        return;
-      }
-
-      // Fallback to session storage if OPFS fails
-      try {
-        sessionStorage.setItem(snapshotKey, serializedPageSnapshot);
-        $.#unloadSnapshotSaves.delete(snapshotKey);
-      } catch (sessionStorageError) {
-        console.error(
-          "Failed to save page snapshot to session storage:",
-          sessionStorageError,
-        );
-      }
-    }
-  }
-
-  static async #writeSnapshotFile(snapshotKey, serializedPageSnapshot) {
-    const root = await navigator.storage.getDirectory();
-    const fileHandle = await root.getFileHandle(snapshotKey, {create: true});
-    const writable = await fileHandle.createWritable();
-    await writable.write(serializedPageSnapshot);
-    await writable.close();
   }
 }
 
