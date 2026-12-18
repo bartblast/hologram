@@ -1,3 +1,6 @@
 # Vendored third-party code is kept byte-identical to upstream, so that every deviation
 # from it is a deliberate, reviewable change rather than formatting noise.
 assets/js/vendor/
+
+# Generated, and kept on one line.
+test/javascript/support/fixtures/regex_unicode_data.json

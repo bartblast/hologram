@@ -2160,6 +2160,10 @@ defmodule Hologram.ReflectionTest do
     assert queries_plt_dump_file_name() == "queries.plt"
   end
 
+  test "regex_unicode_file_name/0" do
+    assert regex_unicode_file_name() == "regex_unicode.etf"
+  end
+
   test "put_env_with_cleanup/3 puts back the value the key had" do
     key = :put_env_with_cleanup_test_key
     Application.put_env(:hologram, key, :before)

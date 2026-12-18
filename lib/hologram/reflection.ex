@@ -81,6 +81,8 @@ defmodule Hologram.Reflection do
 
   @queries_plt_dump_file_name "queries.plt"
 
+  @regex_unicode_file_name "regex_unicode.etf"
+
   @doc """
   Determines whether the given term is an alias.
 
@@ -1314,6 +1316,14 @@ defmodule Hologram.Reflection do
   @spec queries_plt_dump_file_name() :: String.t()
   def queries_plt_dump_file_name do
     @queries_plt_dump_file_name
+  end
+
+  @doc """
+  Returns the name of the file in the build dir that caches the regex Unicode data.
+  """
+  @spec regex_unicode_file_name() :: String.t()
+  def regex_unicode_file_name do
+    @regex_unicode_file_name
   end
 
   @doc """

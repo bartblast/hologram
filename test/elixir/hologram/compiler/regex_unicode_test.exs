@@ -2,7 +2,14 @@ defmodule Hologram.Compiler.RegexUnicodeTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Compiler.RegexUnicode
 
+  alias Hologram.Commons.SerializationUtils
   alias Hologram.Commons.TaskUtils
+  alias Hologram.Reflection
+
+  @cache_dir Path.join([Reflection.tmp_dir(), "tests", "compiler", "regex_unicode"])
+  @cache_path Path.join(@cache_dir, Reflection.regex_unicode_file_name())
+
+  @fixture_path "test/javascript/support/fixtures/regex_unicode_data.json"
 
   # The first 0x3001 code points, the ones around the surrogates and some astral ones: cased
   # letters, an emoji, an ideograph, a tag and the last code point.
@@ -24,6 +31,37 @@ defmodule Hologram.Compiler.RegexUnicodeTest do
   end
 
   defp compiles?(form), do: match?({:ok, _regex}, :re.compile("\\p{#{form}}", [:unicode]))
+
+  defp decode_classes(string) do
+    string
+    |> String.split(";")
+    |> Enum.map_reduce(0, fn class, previous_first ->
+      [delta | offsets] = decode_numbers(class)
+      first = previous_first + delta
+      {[first | Enum.map(offsets, &(first + &1))], first}
+    end)
+    |> elem(0)
+  end
+
+  defp decode_literals(literals) do
+    Map.new(literals, fn {id, json} -> {to_string(id), Jason.decode!(json)} end)
+  end
+
+  defp decode_numbers(string) do
+    string
+    |> String.split(",", trim: true)
+    |> Enum.map(&String.to_integer(&1, 36))
+  end
+
+  defp decode_set(string) do
+    string
+    |> decode_numbers()
+    |> Enum.chunk_every(2)
+    |> Enum.map_reduce(0, fn [gap, length], next ->
+      {{next + gap, next + gap + length}, next + gap + length + 1}
+    end)
+    |> elem(0)
+  end
 
   defp has_key?(data, key) do
     Enum.any?(data.groups, fn {_id, group} -> Map.has_key?(group.names, key) end)
@@ -262,5 +300,112 @@ defmodule Hologram.Compiler.RegexUnicodeTest do
 
   test "build/0, version", %{data: data} do
     assert data.version == :re.version()
+  end
+
+  describe "literals/1" do
+    test "has the groups in a fixed order", %{data: data} do
+      ids = for {id, _json} <- literals(data), do: id
+
+      assert ids == [:core, :scripts, :script_extensions, :bidi_classes, :binary_properties]
+    end
+
+    test "every group decodes to its data", %{data: data} do
+      for {id, json} <- literals(data) do
+        %{"s" => sets, "n" => names} = Jason.decode!(json)
+
+        assert Enum.map(sets, &decode_set/1) == data.groups[id].sets
+        assert names == data.groups[id].names
+      end
+    end
+
+    test "only core has the version, the prefixes and the caseless classes", %{data: data} do
+      {core, others} =
+        data
+        |> literals()
+        |> decode_literals()
+        |> Map.pop!("core")
+
+      assert core["v"] == data.version
+      assert core["p"] == data.prefixes
+
+      assert Map.new(core["c"], fn {mode, classes} ->
+               {String.to_existing_atom(mode), decode_classes(classes)}
+             end) == data.caseless
+
+      assert Enum.all?(others, fn {_id, group} -> Enum.sort(Map.keys(group)) == ["n", "s"] end)
+    end
+
+    # Run scripts/regex_unicode/generate_fixture.exs when this fails.
+    test "the JavaScript tests' fixture has the same data", %{data: data} do
+      fixture =
+        @fixture_path
+        |> File.read!()
+        |> Jason.decode!()
+
+      if fixture["core"]["v"] == data.version do
+        assert decode_literals(literals(data)) == fixture
+      end
+    end
+  end
+
+  describe "literals_js/1 and read_or_build/2" do
+    setup do
+      clean_dir(@cache_dir)
+    end
+
+    test "writes the cache, then reads it", %{data: data} do
+      literals = literals(data)
+
+      assert read_or_build(@cache_dir, fn -> data end) == literals
+      assert File.ls!(@cache_dir) == [Reflection.regex_unicode_file_name()]
+
+      assert read_or_build(@cache_dir, fn -> flunk("built again") end) == literals
+    end
+
+    test "keeps the literals in memory", %{data: data} do
+      literals = read_or_build(@cache_dir, fn -> data end)
+      assert literals_js(@cache_dir) == literals
+
+      File.rm!(@cache_path)
+
+      assert literals_js(@cache_dir) == literals
+      refute File.exists?(@cache_path)
+    end
+
+    test "creates the cache dir", %{data: data} do
+      cache_dir = Path.join(@cache_dir, "missing")
+      cache_path = Path.join(cache_dir, Reflection.regex_unicode_file_name())
+
+      assert read_or_build(cache_dir, fn -> data end) == literals(data)
+      assert File.exists?(cache_path)
+    end
+
+    test "rebuilds a cache that is damaged or has another key", %{data: data} do
+      literals = literals(data)
+      other_key = SerializationUtils.serialize({:other_key, [core: "{}"]})
+
+      for content <- ["garbage", SerializationUtils.serialize(:other_term), other_key] do
+        File.write!(@cache_path, content)
+
+        assert read_or_build(@cache_dir, fn -> data end) == literals
+        assert read_or_build(@cache_dir, fn -> flunk("not overwritten") end) == literals
+      end
+    end
+
+    test "concurrent calls build once", %{data: data} do
+      test_pid = self()
+
+      build_fun = fn ->
+        send(test_pid, :built)
+        data
+      end
+
+      results =
+        TaskUtils.map_concurrently(1..4, fn _i -> read_or_build(@cache_dir, build_fun) end)
+
+      assert Enum.uniq(results) == [literals(data)]
+      assert_received :built
+      refute_received :built
+    end
   end
 end
