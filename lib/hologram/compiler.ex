@@ -142,6 +142,12 @@ defmodule Hologram.Compiler do
         Hologram.Job,
         Hologram.Query.Stage
       ]
+    },
+    scheduler: %{
+      class: "Scheduler",
+      file: "erts/scheduler.mjs",
+      handle: "scheduler",
+      ported_modules: []
     }
   ]
 
@@ -388,20 +394,23 @@ defmodule Hologram.Compiler do
   @doc """
   Returns what every bundle depends on besides the modules it carries, apart from Hologram's own
   modules (see `build_bundle_inputs/2`): the client stack traces setting (bundles built with it on
-  register module metadata and app versions), the version of esbuild, and the mtime and size of each
-  of Hologram's JavaScript sources under the `:js_dir` opt (esbuild copies them into every bundle).
+  register module metadata and app versions), the pausable execution setting (the runtime bundle
+  ships the scheduler only with it on), the version of esbuild, and the mtime and size of each of
+  Hologram's JavaScript sources under the `:js_dir` opt (esbuild copies them into every bundle).
 
   The JavaScript sources are compared by mtime and size rather than by content: they belong to a
   dependency, which changes with an upgrade or a fetch, never within a second of a compile.
   """
   @spec build_bundle_inputs(T.opts()) :: %{
           client_stacktraces?: boolean,
+          pausable_execution?: boolean,
           esbuild_version: String.t(),
           js_sources: [{String.t(), integer, non_neg_integer}]
         }
   def build_bundle_inputs(opts) do
     %{
       client_stacktraces?: Hologram.client_stacktraces?(),
+      pausable_execution?: Hologram.pausable_execution?(),
       esbuild_version: Esbuild.version(),
       js_sources: list_js_sources(opts[:js_dir])
     }
@@ -417,6 +426,7 @@ defmodule Hologram.Compiler do
   """
   @spec build_bundle_inputs(PLT.t(), T.opts()) :: %{
           client_stacktraces?: boolean,
+          pausable_execution?: boolean,
           esbuild_version: String.t(),
           hologram_modules: [{module, integer}],
           js_sources: [{String.t(), integer, non_neg_integer}]
