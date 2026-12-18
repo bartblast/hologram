@@ -207,6 +207,24 @@ defmodule Hologram.Compiler.EncoderTest do
       assert encode_ir(ir) == expected
     end
 
+    test "with an Elixir module whose name starts with a colon" do
+      # &:"Elixir.:foo".bar/0
+      ir = %IR.AnonymousFunctionType{
+        arity: 0,
+        captured_module: :"Elixir.:foo",
+        captured_function: :bar,
+        clauses: [
+          %IR.FunctionClause{
+            params: [],
+            guards: [],
+            body: %IR.Block{expressions: [%IR.AtomType{value: :ok}]}
+          }
+        ]
+      }
+
+      assert encode_ir(ir) =~ ~s'Type.functionCapture(":Elixir.:foo", "bar", 0, '
+    end
+
     test "in waiting code, a capture has a plain body and no waiting body" do
       # &Calendar.ISO.parse_date/2
       ir = %IR.AnonymousFunctionType{
@@ -246,7 +264,7 @@ defmodule Hologram.Compiler.EncoderTest do
       assert encode_ir(ir, %Context{async?: true, copy?: true}) == expected
     end
 
-    test "with Elixir module/function capture info of a module that doesn't exist" do
+    test "with capture info of an Elixir module that doesn't exist" do
       # &Aaa.Bbb.fun/0
       ir = %IR.AnonymousFunctionType{
         arity: 0,

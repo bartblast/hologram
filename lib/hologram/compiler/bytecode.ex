@@ -14,7 +14,8 @@ defmodule Hologram.Compiler.Bytecode do
   positions, which aren't terms and never reach user code. A function without labels, jumps or a
   catch block is straight code. Any other function runs a labeled loop around a switch on `label`,
   one case per label, consecutive cases falling through like BEAM code, wrapped in `try` when it has
-  a catch block.
+  a catch block. The table lookups of `:unicode_util` are the exception: each one searches a table
+  built from the module instead (see `Hologram.Compiler.Bytecode.UnicodeTables`).
 
   The layout handles labels and line instructions itself, and first turns each tail fun call
   (call_fun or call_fun2 followed by deallocate and return) into the pseudo-instruction
@@ -45,13 +46,18 @@ defmodule Hologram.Compiler.Bytecode do
     7. record with `Context.put_call/2` each function the statements reach by its JS name or
        through a module proxy, each fun call and each native record definition they name by its
        module, since `list_calls/2` returns only what is recorded (`Context.constant/2` records
-       what a constant holds).
+       what a constant holds). `list_calls/2` adds the formatter each error_info option in the
+       function's constants names to the calls of a function that calls `erlang:error/3`. An
+       atom operand a family reads itself instead of through `Context.operand/2`, like a
+       select_val value, goes through `Context.put_alias/2`, which records the Elixir module an
+       Elixir-named module's code names by its alias atom.
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
 
@@ -105,10 +111,7 @@ defmodule Hologram.Compiler.Bytecode do
 
     module_context =
       beam_file
-      |> Context.new(
-        Keyword.get(opts, :async_mfas, MapSet.new()),
-        Keyword.get(opts, :copy_mfas, MapSet.new())
-      )
+      |> new_context(opts)
       |> skip_functions(opts[:skip])
       |> keep_needed_functions(opts[:functions], beam_file, table)
 
@@ -151,7 +154,7 @@ defmodule Hologram.Compiler.Bytecode do
         }
   def list_calls(%BeamFile{} = beam_file, families \\ @families) do
     table = build_table(families)
-    module_context = Context.new(beam_file)
+    module_context = new_context(beam_file)
 
     {calls, _context} =
       beam_file
@@ -175,6 +178,17 @@ defmodule Hologram.Compiler.Bytecode do
       _no_family ->
         Map.put(table, key, family)
     end
+  end
+
+  defp new_context(beam_file, opts \\ []) do
+    context =
+      Context.new(
+        beam_file,
+        Keyword.get(opts, :async_mfas, MapSet.new()),
+        Keyword.get(opts, :copy_mfas, MapSet.new())
+      )
+
+    %{context | tables: UnicodeTables.literals(beam_file)}
   end
 
   defp skip_functions(module_context, nil), do: module_context
@@ -242,10 +256,20 @@ defmodule Hologram.Compiler.Bytecode do
       else: :plain
   end
 
-  # Waiting mode calls the same functions, so the calls are those of plain mode.
+  # Waiting mode calls the same functions, so the calls are those of plain mode. erlang:error/3
+  # calls the formatter its error_info option names when the error is formatted, so a function
+  # calling it calls the formatters its literals name.
   defp function_calls(function, module_context, exports, table) do
     {_js, context} = compile_function(function, module_context, exports, table, :plain)
-    {{{function.name, function.arity}, context.calls}, context}
+
+    calls =
+      if MapSet.member?(context.calls, {:erlang, :error, 3}) do
+        MapSet.union(context.calls, context.error_info_formatters)
+      else
+        context.calls
+      end
+
+    {{{function.name, function.arity}, calls}, context}
   rescue
     UnsupportedError -> {{{function.name, function.arity}, :unsupported}, module_context}
   end
@@ -258,28 +282,36 @@ defmodule Hologram.Compiler.Bytecode do
     end
   end
 
+  # The table lookups of :unicode_util search a table instead of running their instructions, so
+  # they call nothing. A copy is defined under its own JS name.
   defp compile_function(function, module_context, exports, table, mode, copy \\ nil) do
     function_context = Context.for_function(module_context, function, mode)
-    body = fold_fun_tail_calls(function.body)
+    key = {function.name, function.arity}
 
-    {body_js, context} =
-      Enum.map_reduce(body, function_context, &compile_instruction(&1, &2, table))
-
-    loop? =
-      context.jumps? or context.catch != nil or Enum.any?(body, &match?({:label, _label}, &1))
-
-    params = Enum.map_join(0..(function.arity - 1)//1, ", ", &"x#{&1}")
-    exported? = MapSet.member?(exports, {function.name, function.arity})
-
-    {name, define} =
+    {js_name, define} =
       case copy do
-        nil -> {Map.fetch!(context.functions, {function.name, function.arity}), "Function"}
+        nil -> {Map.fetch!(function_context.functions, key), "Function"}
         copy -> {copy, "FunctionCopy"}
       end
 
+    {prefix_js, body_js, context} =
+      case Map.fetch(function_context.tables, key) do
+        {:ok, literal} ->
+          {table_js, body_js} = UnicodeTables.function_js(key, literal, js_name)
+          {table_js, body_js, function_context}
+
+        :error ->
+          {body_js, context} = compile_body(function, function_context, table)
+          {[], body_js, context}
+      end
+
+    params = Enum.map_join(0..(function.arity - 1)//1, ", ", &"x#{&1}")
+    exported? = MapSet.member?(exports, key)
+
     js = [
+      prefix_js,
       "const ",
-      name,
+      js_name,
       " = Interpreter.defineErlang",
       define,
       "(",
@@ -291,12 +323,23 @@ defmodule Hologram.Compiler.Bytecode do
       if(mode == :waiting, do: ", async (", else: ", ("),
       params,
       ") => {\n",
-      declarations_js(context),
-      if(loop?, do: loop_js(context, body_js), else: body_js),
+      body_js,
       if(exported?, do: "});\n", else: "}, false);\n")
     ]
 
     {js, context}
+  end
+
+  defp compile_body(function, function_context, table) do
+    body = fold_fun_tail_calls(function.body)
+
+    {body_js, context} =
+      Enum.map_reduce(body, function_context, &compile_instruction(&1, &2, table))
+
+    loop? =
+      context.jumps? or context.catch != nil or Enum.any?(body, &match?({:label, _label}, &1))
+
+    {[declarations_js(context), if(loop?, do: loop_js(context, body_js), else: body_js)], context}
   end
 
   # erlc gives a fun call no tail form: it always allocates a frame around it, and follows a tail
@@ -396,8 +439,20 @@ defmodule Hologram.Compiler.Bytecode do
     ]
   end
 
-  # Sorted by index, then name, so the output is stable.
+  # Sorted by index, then name, so the output is stable. The module's MD5 is the lambdas' new_uniq:
+  # every lambda was put there by a make_fun3, which interned the MD5, so its constant is already
+  # in the constants block.
   defp lambdas_js(context) do
+    new_uniq_js =
+      case context.md5 do
+        nil ->
+          ""
+
+        md5 ->
+          {md5_js, _context} = Context.constant(context, md5)
+          ", #{md5_js}"
+      end
+
     context.lambdas
     |> Enum.sort_by(fn {{name, _arity, index, _old_uniq}, _js} -> {index, name} end)
     |> Enum.map(fn {{name, arity, index, old_uniq}, js} ->
@@ -408,6 +463,7 @@ defmodule Hologram.Compiler.Bytecode do
         encode_atom(name),
         ", #{arity}, #{index}, #{old_uniq}, ",
         js,
+        new_uniq_js,
         ");\n"
       ]
     end)

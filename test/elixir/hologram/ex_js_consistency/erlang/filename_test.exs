@@ -9,6 +9,14 @@ defmodule Hologram.ExJsConsistency.Erlang.FilenameTest do
 
   @moduletag :consistency
 
+  # The depth the tests of deeply nested terms use, the same as in the JavaScript tests.
+  @deep_nesting 50_000
+
+  # Flattens to an integer 1 for each level, the leaf, then an integer 2 for each level.
+  defp deep_char_data(leaf) do
+    Enum.reduce(1..@deep_nesting, leaf, fn _index, char_data -> [1, char_data, 2] end)
+  end
+
   describe "basename/1" do
     test "path with multiple segments" do
       assert :filename.basename("path/to/file.txt") == "file.txt"
@@ -95,6 +103,12 @@ defmodule Hologram.ExJsConsistency.Erlang.FilenameTest do
       assert_error FunctionClauseError,
                    build_function_clause_error_msg(":filename.do_flatten/2", [arg, []]),
                    fn -> :filename.basename(arg) end
+    end
+
+    test "raises FunctionClauseError if the argument is an improper list with an integer tail" do
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":filename.do_flatten/2", [98, []]),
+                   fn -> :filename.basename([97 | 98]) end
     end
 
     test "error frame carries the flatten args" do
@@ -607,6 +621,20 @@ defmodule Hologram.ExJsConsistency.Erlang.FilenameTest do
                [<<"path">>, 47, 116, 111, 63, <<"file.txt">>]
     end
 
+    test "deeply nested list" do
+      # ?t = 116, ?o = 111
+      filename = deep_char_data(["path", :to])
+
+      expected =
+        List.duplicate(1, @deep_nesting) ++ ["path", 116, 111] ++ List.duplicate(2, @deep_nesting)
+
+      assert :filename.flatten(filename) == expected
+    end
+
+    test "improper list with an atom tail" do
+      assert :filename.flatten([97 | :b]) == ~c"ab"
+    end
+
     test "raises FunctionClauseError if the argument is not a binary, atom, or list" do
       assert_error FunctionClauseError,
                    build_function_clause_error_msg(":filename.do_flatten/2", [123, []]),
@@ -619,6 +647,30 @@ defmodule Hologram.ExJsConsistency.Erlang.FilenameTest do
       assert_error FunctionClauseError,
                    build_function_clause_error_msg(":filename.do_flatten/2", [arg, []]),
                    fn -> :filename.flatten(arg) end
+    end
+
+    test "raises FunctionClauseError if the argument is an improper list with an integer tail" do
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":filename.do_flatten/2", [98, []]),
+                   fn -> :filename.flatten([97 | 98]) end
+    end
+
+    test "raises FunctionClauseError if the argument is an improper list with a binary tail" do
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":filename.do_flatten/2", ["b", []]),
+                   fn -> :filename.flatten([97 | "b"]) end
+    end
+
+    test "raises FunctionClauseError if the argument is a list with a nested improper list" do
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":filename.do_flatten/2", [98, ~c"c"]),
+                   fn -> :filename.flatten([[97 | 98], 99]) end
+    end
+
+    test "raises FunctionClauseError for the last improper list if there are many" do
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":filename.do_flatten/2", [2, []]),
+                   fn -> :filename.flatten([[97 | 1], [98 | 2]]) end
     end
   end
 

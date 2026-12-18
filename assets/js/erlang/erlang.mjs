@@ -4,12 +4,12 @@ import Bitstring from "../bitstring.mjs";
 import Erlang_Erts_Internal from "../erlang/erts_internal.mjs";
 import Erlang_Maps from "../erlang/maps.mjs";
 import Erlang_Os from "../erlang/os.mjs";
+import Erlang_Zlib from "../erlang/zlib.mjs";
 import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
-import Utils from "../utils.mjs";
 
 // IMPORTANT!
 // If the given ported Erlang function calls other Erlang functions, then list such dependencies in the "Deps" comment (see :erlang./=/2 for an example).
@@ -64,6 +64,556 @@ const Erlang = {
   },
   // End _atom_hash/1
   // Deps: []
+  // Returns the term in the external term format, with the version byte, as a Uint8Array.
+  // Start _encode_external_term/2
+  "_encode_external_term/2": (
+    term,
+    {minorVersion = 2, deterministic = false, local = false},
+  ) => {
+    const VERSION_MAGIC = 131;
+
+    const RECORD_EXT = 67;
+    const NEW_FLOAT_EXT = 70;
+    const BIT_BINARY_EXT = 77;
+    const NEW_PID_EXT = 88;
+    const NEWER_REFERENCE_EXT = 90;
+    const SMALL_INTEGER_EXT = 97;
+    const INTEGER_EXT = 98;
+    const FLOAT_EXT = 99;
+    const ATOM_EXT = 100;
+    const SMALL_TUPLE_EXT = 104;
+    const LARGE_TUPLE_EXT = 105;
+    const NIL_EXT = 106;
+    const STRING_EXT = 107;
+    const LIST_EXT = 108;
+    const BINARY_EXT = 109;
+    const SMALL_BIG_EXT = 110;
+    const LARGE_BIG_EXT = 111;
+    const NEW_FUN_EXT = 112;
+    const EXPORT_EXT = 113;
+    const MAP_EXT = 116;
+    const ATOM_UTF8_EXT = 118;
+    const SMALL_ATOM_UTF8_EXT = 119;
+    const V4_PORT_EXT = 120;
+    const LOCAL_EXT = 121;
+
+    const FLOAT_TEXT_SIZE = 31;
+    const MAX_STRING_LENGTH = 65535;
+
+    // Atoms tend to repeat, like the keys of maps in a list, and encoding a name is slow.
+    const atomNames = new Map();
+
+    // Follows the last env term of a local fun, where the fun's size becomes known.
+    const FUN_END = Symbol("fun end");
+
+    // Where to write the sizes of the local funs being written, the innermost one last.
+    const funSizeOffsets = [];
+
+    let buffer = new Uint8Array(256);
+    let dataView = new DataView(buffer.buffer);
+    let size = 0;
+
+    // Makes room for the given number of bytes after the ones already written.
+    const reserve = (byteCount) => {
+      if (size + byteCount <= buffer.length) return;
+
+      const largerBuffer = new Uint8Array(
+        Math.max(size + byteCount, 2 * buffer.length),
+      );
+
+      largerBuffer.set(buffer);
+
+      buffer = largerBuffer;
+      dataView = new DataView(buffer.buffer);
+    };
+
+    const writeUint8 = (value) => {
+      reserve(1);
+      buffer[size++] = value;
+    };
+
+    const writeUint16 = (value) => {
+      reserve(2);
+      dataView.setUint16(size, value);
+      size += 2;
+    };
+
+    const writeUint32 = (value) => {
+      reserve(4);
+      dataView.setUint32(size, value);
+      size += 4;
+    };
+
+    const writeUint64 = (value) => {
+      reserve(8);
+      dataView.setBigUint64(size, BigInt(value));
+      size += 8;
+    };
+
+    const writeBytes = (bytes) => {
+      reserve(bytes.length);
+      buffer.set(bytes, size);
+      size += bytes.length;
+    };
+
+    const isByte = (item) => Type.isInteger(item) && item >= 0 && item <= 255;
+
+    // Faster than items.every(isByte).
+    const areBytes = (items) => {
+      for (let i = 0; i < items.length; i++) {
+        if (!isByte(items[i])) return false;
+      }
+
+      return true;
+    };
+
+    const encodeInteger = (integer) => {
+      if (isByte(integer)) {
+        writeUint8(SMALL_INTEGER_EXT);
+        writeUint8(Type.integerToNumber(integer));
+      } else if (integer >= -0x80000000 && integer <= 0x7fffffff) {
+        writeUint8(INTEGER_EXT);
+        writeUint32(Type.integerToNumber(integer));
+      } else {
+        encodeBigInteger(Type.integerToBigInt(integer));
+      }
+    };
+
+    // The digits are the lowercase ones BigInt.prototype.toString gives.
+    const hexDigitValue = (digits, index) => {
+      const code = digits.charCodeAt(index);
+      return code < 58 ? code - 48 : code - 87;
+    };
+
+    const encodeBigInteger = (value) => {
+      const isNegative = value < 0n;
+
+      // Read from hex digits, since shifting a BigInt byte by byte copies it each time.
+      const digits = (isNegative ? -value : value).toString(16);
+      const byteCount = Math.ceil(digits.length / 2);
+
+      if (byteCount <= 255) {
+        writeUint8(SMALL_BIG_EXT);
+        writeUint8(byteCount);
+      } else {
+        writeUint8(LARGE_BIG_EXT);
+        writeUint32(byteCount);
+      }
+
+      writeUint8(isNegative ? 1 : 0);
+      reserve(byteCount);
+
+      // The lowest byte goes first. The highest one has a single digit when the count is odd.
+      for (let i = digits.length - 1; i >= 0; i -= 2) {
+        const highDigit = i > 0 ? hexDigitValue(digits, i - 1) : 0;
+        buffer[size++] = (highDigit << 4) | hexDigitValue(digits, i);
+      }
+    };
+
+    // Writes the float as text padded with zero bytes, the way the BEAM did before minor version 1.
+    const encodeFloatAsText = (float) => {
+      const text = Erlang["float_to_binary/2"](float, Type.list());
+      const bytes = new Uint8Array(FLOAT_TEXT_SIZE);
+      bytes.set(Bitstring.toBytes(text));
+
+      writeUint8(FLOAT_EXT);
+      writeBytes(bytes);
+    };
+
+    const encodeFloat = (float) => {
+      if (minorVersion === 0) {
+        encodeFloatAsText(float);
+        return;
+      }
+
+      writeUint8(NEW_FLOAT_EXT);
+      reserve(8);
+      dataView.setFloat64(size, Type.floatToNumber(float));
+      size += 8;
+    };
+
+    const encodeAtomName = (name) => {
+      // Before minor version 2, names that fit Latin-1 are written in it.
+      if (minorVersion < 2) {
+        const codeUnits = Array.from({length: name.length}, (_, i) =>
+          name.charCodeAt(i),
+        );
+
+        if (codeUnits.every((codeUnit) => codeUnit <= 255)) {
+          return {nameBytes: Uint8Array.from(codeUnits), isLatin1: true};
+        }
+      }
+
+      return {nameBytes: ERTS.utf8Encoder.encode(name), isLatin1: false};
+    };
+
+    const encodeAtom = (atom) => {
+      let encodedName = atomNames.get(atom);
+
+      if (encodedName === undefined) {
+        encodedName = encodeAtomName(Type.atomToString(atom));
+        atomNames.set(atom, encodedName);
+      }
+
+      const {nameBytes, isLatin1} = encodedName;
+
+      if (isLatin1) {
+        writeUint8(ATOM_EXT);
+        writeUint16(nameBytes.length);
+      } else if (nameBytes.length <= 255) {
+        writeUint8(SMALL_ATOM_UTF8_EXT);
+        writeUint8(nameBytes.length);
+      } else {
+        writeUint8(ATOM_UTF8_EXT);
+        writeUint16(nameBytes.length);
+      }
+
+      writeBytes(nameBytes);
+    };
+
+    const encodeBitstring = (bitstring) => {
+      const bytes = Bitstring.toBytes(bitstring);
+      const leftoverBitCount = Bitstring.leftoverBitCount(bitstring);
+
+      writeUint8(leftoverBitCount === 0 ? BINARY_EXT : BIT_BINARY_EXT);
+      writeUint32(bytes.length);
+
+      if (leftoverBitCount !== 0) {
+        writeUint8(leftoverBitCount);
+      }
+
+      writeBytes(bytes);
+    };
+
+    const encodeNode = (node, creation) => {
+      // The local form leaves out the name of the browser's own node.
+      if (local && node === ERTS.nodeTable.CLIENT_NODE && creation === 0) {
+        writeUint8(NIL_EXT);
+      } else {
+        encodeAtom(Type.atom(node));
+      }
+    };
+
+    const encodePid = (pid) => {
+      const [id, serial, creation] = pid.segments;
+
+      writeUint8(NEW_PID_EXT);
+      encodeNode(pid.node, creation);
+      writeUint32(id);
+      writeUint32(serial);
+      writeUint32(creation);
+    };
+
+    const encodePort = (port) => {
+      const [id, creation] = port.segments;
+
+      writeUint8(V4_PORT_EXT);
+      encodeNode(port.node, creation);
+      writeUint64(id);
+      writeUint32(creation);
+    };
+
+    const encodeReference = (reference) => {
+      writeUint8(NEWER_REFERENCE_EXT);
+      writeUint16(reference.idWords.length);
+      encodeNode(reference.node, reference.creation);
+      writeUint32(reference.creation);
+      reference.idWords.forEach(writeUint32);
+    };
+
+    const encodeCapture = (fun) => {
+      // Erlang modules are prefixed with ":" (e.g. ":erlang"), Elixir modules are not.
+      const module = fun.capturedModule.startsWith(":")
+        ? Type.atom(fun.capturedModule.slice(1))
+        : Type.alias(fun.capturedModule);
+
+      writeUint8(EXPORT_EXT);
+      encodeAtom(module);
+      encodeAtom(Type.atom(fun.capturedFunction));
+      encodeInteger(Type.integer(fun.arity));
+    };
+
+    // The functions below write the start of a term that holds other terms and return those terms,
+    // in the order they follow it, or null when nothing follows.
+
+    const startList = (list) => {
+      const items = Type.listToArray(list);
+      const isProper = Type.isProperList(list);
+
+      if (isProper && items.length <= MAX_STRING_LENGTH && areBytes(items)) {
+        writeUint8(STRING_EXT);
+        writeUint16(items.length);
+        reserve(items.length);
+
+        // Faster than buffer.set() with a plain array.
+        for (let i = 0; i < items.length; i++) {
+          buffer[size++] = Type.integerToNumber(items[i]);
+        }
+
+        return null;
+      }
+
+      writeUint8(LIST_EXT);
+      writeUint32(isProper ? items.length : items.length - 1);
+
+      // An improper list's tail is already the last item.
+      if (isProper) {
+        items.push(Type.list());
+      }
+
+      return items;
+    };
+
+    const startTuple = (tuple) => {
+      const elements = Type.tupleToArray(tuple);
+
+      if (elements.length <= 255) {
+        writeUint8(SMALL_TUPLE_EXT);
+        writeUint8(elements.length);
+      } else {
+        writeUint8(LARGE_TUPLE_EXT);
+        writeUint32(elements.length);
+      }
+
+      return elements;
+    };
+
+    const startMap = (map) => {
+      writeUint8(MAP_EXT);
+      writeUint32(Type.mapSize(map));
+
+      if (deterministic) {
+        return Type.mapEntries(map)
+          .sort(([key1], [key2]) => Interpreter.compareTermsExactly(key1, key2))
+          .flat();
+      }
+
+      const keys = Type.mapKeys(map);
+      const values = Type.mapValues(map);
+      const keysAndValues = [];
+
+      for (let i = 0; i < keys.length; i++) {
+        keysAndValues.push(keys[i], values[i]);
+      }
+
+      return keysAndValues;
+    };
+
+    const startLocalFun = (fun) => {
+      const {module, index, oldIndex, newUniq, oldUniq, env} =
+        Erlang["_fun_identity/1"](fun);
+
+      writeUint8(NEW_FUN_EXT);
+      funSizeOffsets.push(size);
+      writeUint32(0);
+
+      writeUint8(fun.arity);
+      writeBytes(newUniq);
+      writeUint32(index);
+      writeUint32(env.length);
+      encodeAtom(module);
+
+      // The BEAM reads both only as 32-bit integers, and an interpreted fun's can be larger.
+      encodeInteger(Type.integer(oldIndex | 0));
+      encodeInteger(Type.integer(oldUniq | 0));
+
+      encodePid(ERTS.INIT_PID);
+
+      return [...env, FUN_END];
+    };
+
+    const endLocalFun = () => {
+      const sizeOffset = funSizeOffsets.pop();
+
+      // The size counts its own 4 bytes too.
+      dataView.setUint32(sizeOffset, size - sizeOffset);
+    };
+
+    const startNativeRecord = (record) => {
+      const fieldNames = Type.nativeRecordFieldNames(record);
+
+      writeUint8(RECORD_EXT);
+      writeUint32(fieldNames.length);
+      writeUint8(Type.nativeRecordIsExported(record) ? 1 : 0);
+      encodeAtom(Type.nativeRecordModule(record));
+      encodeAtom(Type.nativeRecordName(record));
+      fieldNames.forEach(encodeAtom);
+
+      return Type.nativeRecordValues(record);
+    };
+
+    // Writes the term, or only its start when it holds other terms, which are then returned.
+    // Returns null when the term is complete.
+    const encodeTerm = (term) => {
+      switch (Type.typeOf(term)) {
+        case "anonymous_function":
+          if (term.capturedModule !== null) {
+            encodeCapture(term);
+            return null;
+          }
+
+          return startLocalFun(term);
+
+        case "atom":
+          encodeAtom(term);
+          return null;
+
+        case "bitstring":
+          encodeBitstring(term);
+          return null;
+
+        case "float":
+          encodeFloat(term);
+          return null;
+
+        case "integer":
+          encodeInteger(term);
+          return null;
+
+        case "list":
+          if (Type.isEmptyList(term)) {
+            writeUint8(NIL_EXT);
+            return null;
+          }
+
+          return startList(term);
+
+        case "map":
+          return startMap(term);
+
+        case "native_record":
+          return startNativeRecord(term);
+
+        case "pid":
+          encodePid(term);
+          return null;
+
+        case "port":
+          encodePort(term);
+          return null;
+
+        case "reference":
+          encodeReference(term);
+          return null;
+
+        case "tuple":
+          return startTuple(term);
+
+        // A query is a plain object on the client, not a term.
+        default:
+          throw new HologramInterpreterError(
+            `encoding ${Interpreter.inspect(term)} in the external term format is not yet implemented in Hologram`,
+          );
+      }
+    };
+
+    writeUint8(VERSION_MAGIC);
+
+    if (local) {
+      writeUint8(LOCAL_EXT);
+
+      // The hash of the bytes that follow, known only at the end.
+      writeUint32(0);
+    }
+
+    const termOffset = size;
+
+    // The terms being written and the index of the next one. The stack holds the same for each
+    // term around them. The BEAM has no nesting limit, so this can't be recursion.
+    const stack = [];
+    let terms = [term];
+    let index = 0;
+
+    while (true) {
+      if (index < terms.length) {
+        const nextTerm = terms[index++];
+
+        if (nextTerm === FUN_END) {
+          endLocalFun();
+          continue;
+        }
+
+        const innerTerms = encodeTerm(nextTerm);
+
+        if (innerTerms !== null) {
+          stack.push({terms, index});
+          terms = innerTerms;
+          index = 0;
+        }
+      } else if (stack.length > 0) {
+        ({terms, index} = stack.pop());
+      } else {
+        break;
+      }
+    }
+
+    const bytes = buffer.slice(0, size);
+
+    if (local) {
+      const hash = Erlang["_local_term_hash/1"](bytes.subarray(termOffset));
+      new DataView(bytes.buffer).setUint32(termOffset - 4, hash);
+    }
+
+    return bytes;
+  },
+  // End _encode_external_term/2
+  // Deps: [:erlang._fun_identity/1, :erlang._local_term_hash/1, :erlang.float_to_binary/2]
+
+  // Returns what identifies a local fun besides its arity: the module as an atom term, index,
+  // oldIndex and oldUniq as numbers, newUniq as the 16 bytes of a Uint8Array, and env as an array of
+  // terms. oldIndex is the index unless the fun was decoded with another old index.
+  // newUniq and env may be the fun's own storage, so callers must not mutate them.
+  // Start _fun_identity/1
+  "_fun_identity/1": (fun) => {
+    const isCompiled = fun.lambda !== null;
+
+    // An interpreted fun has no index and uniq of its own, so both are derived from fun.uniq, a
+    // unique integer for this fun (from ERTS.funSequence). In Erlang, index is a per-module index
+    // into the fun table, and uniq is calculated from compiled code.
+    // TODO: When hot code reloading is implemented, index should be a per-module index, and
+    // uniq should be based on compiled code hash.
+    const index = isCompiled ? fun.index : fun.uniq;
+    const oldIndex = isCompiled ? (fun.oldIndex ?? fun.index) : fun.uniq;
+    const oldUniq = isCompiled ? fun.oldUniq : fun.uniq;
+
+    // The BEAM's new_uniq is the MD5 of the module, which a compiled fun carries. A fun without one
+    // (an interpreted fun or a compiled fun built by hand) gets one derived from its identity.
+    let newUniq;
+
+    if (isCompiled && fun.newUniq !== null) {
+      newUniq = Bitstring.toBytes(fun.newUniq);
+    } else {
+      newUniq = new Uint8Array(16);
+      const dataView = new DataView(newUniq.buffer);
+
+      if (isCompiled) {
+        dataView.setBigInt64(0, BigInt(index));
+      }
+
+      dataView.setBigInt64(8, BigInt(oldUniq));
+    }
+
+    let env = fun.env;
+
+    if (!isCompiled) {
+      // A fun made in the same expression as a match, like {x = 1, fn -> 2 end}, also holds the
+      // runtime's own record of the variables matched so far, which isn't a term.
+      const {__matched__: _matched, ...vars} = fun.context.vars;
+      env = Object.values(vars);
+    }
+
+    return {
+      // A fun defined outside of any module has none.
+      module: fun.context.module ?? Type.nil(),
+      index,
+      oldIndex,
+      newUniq,
+      oldUniq,
+      env,
+    };
+  },
+  // End _fun_identity/1
+  // Deps: []
 
   // Start _is_valid_time_unit/1
   "_is_valid_time_unit/1": (unit) => {
@@ -86,6 +636,31 @@ const Erlang = {
     );
   },
   // End _is_valid_time_unit/1
+  // Deps: []
+
+  // Returns the 32-bit hash, as a number, that the local external term format stores in front of
+  // the given bytes of a term. It's seeded per page load, so the bytes another page or a BEAM node
+  // made don't match it, as with another node on the BEAM.
+  // Start _local_term_hash/1
+  "_local_term_hash/1": (bytes) => {
+    const seed = ERTS.localTermHashSeed;
+
+    // 32-bit FNV-1a over the seed and the bytes.
+    const addByte = (hash, byte) => Math.imul(hash ^ byte, 0x01000193);
+
+    let hash = 0x811c9dc5;
+
+    for (let shift = 24; shift >= 0; shift -= 8) {
+      hash = addByte(hash, (seed >>> shift) & 0xff);
+    }
+
+    for (let i = 0; i < bytes.length; i++) {
+      hash = addByte(hash, bytes[i]);
+    }
+
+    return hash >>> 0;
+  },
+  // End _local_term_hash/1
   // Deps: []
 
   // Mirrors make_hash of ERTS (erl_term_hashing.c), as an unsigned 32-bit JS number.
@@ -1600,7 +2175,7 @@ const Erlang = {
   // Deps: []
 
   // Start binary_to_term/1
-  "binary_to_term/1": async (binary) => {
+  "binary_to_term/1": (binary) => {
     const raiseBadarg = () => {
       Interpreter.raiseBifError("badarg", "erlang", "binary_to_term", [binary]);
     };
@@ -1613,6 +2188,7 @@ const Erlang = {
     const VERSION_MAGIC = 131;
 
     // ETF tag constants
+    const RECORD_EXT = 67;
     const NEW_FLOAT_EXT = 70;
     const BIT_BINARY_EXT = 77;
     const COMPRESSED = 80;
@@ -1634,6 +2210,7 @@ const Erlang = {
     const BINARY_EXT = 109;
     const SMALL_BIG_EXT = 110;
     const LARGE_BIG_EXT = 111;
+    const NEW_FUN_EXT = 112;
     const EXPORT_EXT = 113;
     const NEW_REFERENCE_EXT = 114;
     const SMALL_ATOM_EXT = 115;
@@ -1641,57 +2218,139 @@ const Erlang = {
     const ATOM_UTF8_EXT = 118;
     const SMALL_ATOM_UTF8_EXT = 119;
     const V4_PORT_EXT = 120;
+    const LOCAL_EXT = 121;
 
     const raiseInvalid = raiseBadarg;
 
-    // Decompresses zlib-compressed data using native DecompressionStream API.
-    // Returns a Promise that resolves to a Uint8Array; throws on failure.
-    const zlibInflate = async (compressedData) => {
-      const stream = new ReadableStream({
-        start(controller) {
-          controller.enqueue(compressedData);
-          controller.close();
-        },
-      });
+    // Where the hash of the local form being decoded is, or null outside one.
+    let localHashOffset = null;
 
-      const decompressedStream = stream.pipeThrough(
-        new DecompressionStream("deflate"),
-      );
-
-      const reader = decompressedStream.getReader();
-      const chunks = [];
+    // Decodes the term at the offset, with the containers it's inside kept on a
+    // stack of our own, so a term can nest deeper than the JS stack allows. The
+    // terms are read in the order they're written in.
+    const decodeTerm = (dataView, bytes, offset) => {
+      const outerContainers = [];
+      let container = null;
+      let currentOffset = offset;
 
       while (true) {
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        const {done, value} = await reader.read();
-        if (done) break;
-        chunks.push(value);
-      }
+        const decoded = decodeLeafOrOpenContainer(
+          dataView,
+          bytes,
+          currentOffset,
+        );
 
-      // TODO: binary_to_term/2 with :used must report the exact number of
-      // bytes consumed by the zlib stream, which DecompressionStream does
-      // not expose. binary_to_term/1 does not care - it accepts trailing
-      // bytes and decodes only the first term. Options when we get there:
-      //   1. Parse the zlib header/trailer ourselves to find the stream end.
-      //   2. Switch to a sync zlib (e.g. pako) that returns bytes consumed.
-      //   3. Drop COMPRESSED support and reject tag 80.
-      return Utils.concatUint8Arrays(chunks);
+        currentOffset = decoded.newOffset;
+        let term = decoded.term;
+
+        if (term === null) {
+          outerContainers.push(container);
+          container = decoded;
+
+          if (container.itemsLeft > 0) continue;
+
+          // An empty tuple, map, record or fun
+
+          term = closeContainer(container, bytes, currentOffset);
+          container = outerContainers.pop();
+        }
+
+        // The term can be the last item of its container, and that container the
+        // last item of the one around it
+        while (container !== null) {
+          addToContainer(container, term);
+
+          if (container.itemsLeft > 0) break;
+
+          term = closeContainer(container, bytes, currentOffset);
+          container = outerContainers.pop();
+        }
+
+        if (container === null) return {term, newOffset: currentOffset};
+      }
     };
 
-    // Sync recursive dispatcher. The COMPRESSED tag is intentionally NOT
-    // handled here - OTP only allows it at the top level (immediately after
-    // the version byte), so a nested tag 80 falls to the default case and
-    // raises. Keeping this function sync avoids a Promise allocation per
-    // recursive call, which matters for deeply nested / large terms.
-    //
-    // TODO: NEW_FUN_EXT (tag 112, anonymous fun encoding) is not implemented
-    // and currently falls to the default case, raising. OTP accepts it; we
-    // diverge. Filling the gap requires a JS shape for "remote anon fun
-    // reference" plus a decision on how Hologram represents funs encoded by
-    // a foreign BEAM (the decoded fun cannot actually be invoked without
-    // the matching module + Uniq). FUN_EXT (tag 117) is intentionally
+    // A container whose items are still being decoded, told from a decoded leaf
+    // by its null term. The items array grows as they come, as the count is the
+    // input's word and can be far more than the input holds. A map's items are
+    // only the key that waits for its value, the pairs before it are in the map.
+    const openContainer = (kind, itemCount, newOffset) => ({
+      term: null,
+      newOffset,
+      kind,
+      items: [],
+      itemsLeft: itemCount,
+      map: kind === "map" ? Type.map() : null,
+      // A record's definition, set by the record decoder
+      definition: null,
+      // A fun's fields other than its free vars, set by the fun decoder
+      funFields: null,
+      // A local form's hash and where it is, set by the local form decoder
+      hash: null,
+      hashOffset: null,
+    });
+
+    const addToContainer = (container, term) => {
+      --container.itemsLeft;
+
+      if (container.map !== null && container.items.length === 1) {
+        putPair(container, container.items.pop(), term);
+      } else {
+        container.items.push(term);
+      }
+    };
+
+    const putPair = (container, key, value) => {
+      const map = Type.mapPut(container.map, key, value);
+
+      // Spec: MAP_EXT keys must be unique. OTP raises badarg on duplicates;
+      // without this check we'd silently apply Type.mapPut's last-write-wins
+      // semantics and diverge from OTP.
+      if (Type.mapSize(map) === Type.mapSize(container.map)) raiseInvalid();
+
+      container.map = map;
+    };
+
+    const closeContainer = (container, bytes, endOffset) => {
+      const {definition, funFields, items, kind, map} = container;
+
+      switch (kind) {
+        case "fun":
+          return closeNewFun(funFields, items);
+
+        case "list":
+          // LIST_EXT with length=0 collapses to its tail. OTP accepts this and
+          // returns the tail term as-is (e.g. <<131,108,0,0,0,0,97,1>> decodes
+          // to the integer 1). Without this short-circuit, Type.improperList([tail])
+          // below would crash with HologramInterpreterError ("improper list must
+          // have at least 2 items").
+          if (items.length === 1) return items[0];
+
+          // A list tail gives the BEAM's term by itself: improperList([1, [2]])
+          // is the proper list [1, 2].
+          return Type.improperList(items);
+
+        case "map":
+          return map;
+
+        case "local":
+          return closeLocal(container, bytes, endOffset);
+
+        case "record":
+          return Type.nativeRecord(definition, items);
+
+        case "tuple":
+          return Type.tuple(items);
+      }
+    };
+
+    // Sync dispatcher. The COMPRESSED tag is intentionally NOT handled here -
+    // OTP only allows it at the top level (immediately after the version byte),
+    // so a nested tag 80 falls to the default case and raises. Keeping this
+    // function sync avoids a Promise allocation per term, which matters for
+    // deeply nested / large terms. FUN_EXT (tag 117) is intentionally
     // rejected forever - OTP itself stopped decoding it in OTP 23.
-    const decodeTerm = (dataView, bytes, offset) => {
+    const decodeLeafOrOpenContainer = (dataView, bytes, offset) => {
       if (offset >= bytes.length) raiseInvalid();
 
       const tag = dataView.getUint8(offset);
@@ -1725,10 +2384,18 @@ const Erlang = {
           return decodeBinary(dataView, bytes, offset + 1);
 
         case SMALL_TUPLE_EXT:
-          return decodeSmallTuple(dataView, bytes, offset + 1);
+          return openContainer(
+            "tuple",
+            dataView.getUint8(offset + 1),
+            offset + 2,
+          );
 
         case LARGE_TUPLE_EXT:
-          return decodeLargeTuple(dataView, bytes, offset + 1);
+          return openContainer(
+            "tuple",
+            dataView.getUint32(offset + 1),
+            offset + 5,
+          );
 
         case NIL_EXT:
           return {term: Type.list(), newOffset: offset + 1};
@@ -1737,10 +2404,19 @@ const Erlang = {
           return decodeString(dataView, bytes, offset + 1);
 
         case LIST_EXT:
-          return decodeList(dataView, bytes, offset + 1);
+          // The tail comes after the items the length counts
+          return openContainer(
+            "list",
+            dataView.getUint32(offset + 1) + 1,
+            offset + 5,
+          );
 
         case MAP_EXT:
-          return decodeMap(dataView, bytes, offset + 1);
+          return openContainer(
+            "map",
+            dataView.getUint32(offset + 1) * 2,
+            offset + 5,
+          );
 
         case NEW_FLOAT_EXT:
           return decodeNewFloat(dataView, offset + 1);
@@ -1775,8 +2451,17 @@ const Erlang = {
         case V4_PORT_EXT:
           return decodeV4Port(dataView, bytes, offset + 1);
 
+        case NEW_FUN_EXT:
+          return decodeNewFun(dataView, bytes, offset + 1);
+
         case EXPORT_EXT:
           return decodeExport(dataView, bytes, offset + 1);
+
+        case RECORD_EXT:
+          return decodeNativeRecord(dataView, bytes, offset + 1);
+
+        case LOCAL_EXT:
+          return decodeLocal(dataView, bytes, offset + 1);
 
         default:
           raiseInvalid();
@@ -1934,40 +2619,6 @@ const Erlang = {
       };
     };
 
-    const decodeSmallTuple = (dataView, bytes, offset) => {
-      const arity = dataView.getUint8(offset);
-      const elements = [];
-      let currentOffset = offset + 1;
-
-      for (let i = 0; i < arity; i++) {
-        const result = decodeTerm(dataView, bytes, currentOffset);
-        elements.push(result.term);
-        currentOffset = result.newOffset;
-      }
-
-      return {
-        term: Type.tuple(elements),
-        newOffset: currentOffset,
-      };
-    };
-
-    const decodeLargeTuple = (dataView, bytes, offset) => {
-      const arity = dataView.getUint32(offset);
-      const elements = [];
-      let currentOffset = offset + 4;
-
-      for (let i = 0; i < arity; i++) {
-        const result = decodeTerm(dataView, bytes, currentOffset);
-        elements.push(result.term);
-        currentOffset = result.newOffset;
-      }
-
-      return {
-        term: Type.tuple(elements),
-        newOffset: currentOffset,
-      };
-    };
-
     const decodeString = (dataView, bytes, offset) => {
       const length = dataView.getUint16(offset);
       if (offset + 2 + length > bytes.length) raiseInvalid();
@@ -1981,66 +2632,6 @@ const Erlang = {
       return {
         term: Type.list(elements),
         newOffset: offset + 2 + length,
-      };
-    };
-
-    const decodeList = (dataView, bytes, offset) => {
-      const length = dataView.getUint32(offset);
-      const elements = [];
-      let currentOffset = offset + 4;
-
-      for (let i = 0; i < length; i++) {
-        const result = decodeTerm(dataView, bytes, currentOffset);
-        elements.push(result.term);
-        currentOffset = result.newOffset;
-      }
-
-      const tailResult = decodeTerm(dataView, bytes, currentOffset);
-      currentOffset = tailResult.newOffset;
-
-      // LIST_EXT with length=0 collapses to its tail. OTP accepts this and
-      // returns the tail term as-is (e.g. <<131,108,0,0,0,0,97,1>> decodes
-      // to the integer 1). Without this short-circuit, a non-list tail would
-      // hit Type.improperList([tail]) below and crash with
-      // HologramInterpreterError ("improper list must have at least 2 items").
-      if (length === 0) {
-        return {term: tailResult.term, newOffset: currentOffset};
-      }
-
-      // A list tail gives the BEAM's term by itself: improperList([1, [2]])
-      // is the proper list [1, 2].
-      elements.push(tailResult.term);
-
-      return {
-        term: Type.improperList(elements),
-        newOffset: currentOffset,
-      };
-    };
-
-    const decodeMap = (dataView, bytes, offset) => {
-      const arity = dataView.getUint32(offset);
-      const entries = [];
-      const seenKeys = new Set();
-      let currentOffset = offset + 4;
-
-      for (let i = 0; i < arity; i++) {
-        const keyResult = decodeTerm(dataView, bytes, currentOffset);
-        const valueResult = decodeTerm(dataView, bytes, keyResult.newOffset);
-
-        // Spec: MAP_EXT keys must be unique. OTP raises badarg on duplicates;
-        // without this check we'd silently apply Type.map's last-write-wins
-        // semantics and diverge from OTP.
-        const encodedKey = Type.encodeMapKey(keyResult.term);
-        if (seenKeys.has(encodedKey)) raiseInvalid();
-        seenKeys.add(encodedKey);
-
-        entries.push([keyResult.term, valueResult.term]);
-        currentOffset = valueResult.newOffset;
-      }
-
-      return {
-        term: Type.map(entries),
-        newOffset: currentOffset,
       };
     };
 
@@ -2064,16 +2655,24 @@ const Erlang = {
 
       const floatBytes = bytes.slice(offset, offset + 31);
 
-      const floatString = String.fromCharCode(...floatBytes).replace(
-        /\0.*/,
-        "",
+      // The BEAM reads the text up to the first NUL, ignores the rest, and
+      // refuses a field with no NUL
+      const nulIndex = floatBytes.indexOf(0);
+      if (nulIndex === -1) raiseInvalid();
+
+      const floatString = String.fromCharCode(
+        ...floatBytes.subarray(0, nulIndex),
       );
+
+      // The BEAM takes only an optional sign, digits, a point, digits and an
+      // optional exponent, with nothing around them
+      if (!/^[+-]?\d+\.\d+(?:[eE][+-]?\d+)?$/.test(floatString)) {
+        raiseInvalid();
+      }
 
       const value = parseFloat(floatString);
 
-      // !isFinite covers NaN and +/-Infinity. parseFloat returns NaN for
-      // unparseable strings ("nan", "inf") and Infinity for "Infinity";
-      // OTP rejects all of them.
+      // Text too large for a float gives Infinity, which OTP rejects
       if (!Number.isFinite(value)) raiseInvalid();
 
       return {
@@ -2105,29 +2704,88 @@ const Erlang = {
       };
     };
 
-    // A pid, port or reference names its node with an atom. Gives the atom's
-    // name, so a decoded identifier holds its node as a string, as every other
-    // one does.
-    const decodeNodeName = (dataView, bytes, offset) => {
-      if (offset >= bytes.length) raiseInvalid();
-
+    // Decodes a term in a place where OTP accepts only an atom.
+    const decodeAtomTerm = (dataView, bytes, offset) => {
       switch (dataView.getUint8(offset)) {
         case ATOM_EXT:
         case SMALL_ATOM_EXT:
         case ATOM_UTF8_EXT:
-        case SMALL_ATOM_UTF8_EXT: {
-          const nodeResult = decodeTerm(dataView, bytes, offset);
-
-          return {
-            name: Type.atomToString(nodeResult.term),
-            newOffset: nodeResult.newOffset,
-          };
-        }
+        case SMALL_ATOM_UTF8_EXT:
+          return decodeTerm(dataView, bytes, offset);
 
         default:
           raiseInvalid();
       }
     };
+
+    // Format: Hash (uint32 BE) of the bytes of the term | Term.
+    // The term is the container's one item, so local forms nest like tuples.
+    const decodeLocal = (dataView, bytes, offset) => {
+      const container = openContainer("local", 1, offset + 4);
+      container.hash = dataView.getUint32(offset);
+      container.hashOffset = offset;
+
+      localHashOffset = offset;
+
+      return container;
+    };
+
+    // Checks the hash of a local form once its term is decoded.
+    const closeLocal = (
+      {hash, hashOffset, items, newOffset},
+      bytes,
+      endOffset,
+    ) => {
+      // OTP keeps track of one local form at a time. One nested in this term has
+      // taken this one's place, and then OTP doesn't check this hash.
+      if (localHashOffset === hashOffset) {
+        const termHash = Erlang["_local_term_hash/1"](
+          bytes.subarray(newOffset, endOffset),
+        );
+
+        if (hash !== termHash) raiseInvalid();
+
+        localHashOffset = null;
+      }
+
+      return items[0];
+    };
+
+    // A pid, port or reference names its node with an atom. Gives the atom's
+    // name, so a decoded identifier holds its node as a string, as every other
+    // one does. In the local form, NIL_EXT stands for the browser's own node.
+    const decodeNode = (dataView, bytes, offset) => {
+      if (localHashOffset !== null && bytes[offset] === NIL_EXT) {
+        return {
+          name: ERTS.nodeTable.CLIENT_NODE,
+          isOmitted: true,
+          newOffset: offset + 1,
+        };
+      }
+
+      const nodeResult = decodeAtomTerm(dataView, bytes, offset);
+
+      return {
+        name: Type.atomToString(nodeResult.term),
+        isOmitted: false,
+        newOffset: nodeResult.newOffset,
+      };
+    };
+
+    // The old formats have 1 byte for the creation, of which OTP accepts only 0
+    // to 3.
+    const decodeOldCreation = (dataView, offset) => {
+      const creation = dataView.getUint8(offset);
+      if (creation > 3) raiseInvalid();
+
+      return creation;
+    };
+
+    // OTP ignores the creation when the node's name is left out.
+    const nodeCreation = (node, creation) => (node.isOmitted ? 0 : creation);
+
+    const isOwnNode = (name, creation) =>
+      name === ERTS.nodeTable.CLIENT_NODE && creation === 0;
 
     const decodeReferenceWithOptions = (dataView, bytes, offset, options) => {
       let currentOffset = offset;
@@ -2142,10 +2800,11 @@ const Erlang = {
         // this check a Len of e.g. 65535 would attempt a 256KB read - caught
         // by the outer wrapper as RangeError, but we lose the early-exit and
         // diverge from OTP for moderately oversized values like Len=6.
-        if (idWordCount > 5) raiseInvalid();
+        // OTP 29 also refuses a reference without ID words.
+        if (idWordCount < 1 || idWordCount > 5) raiseInvalid();
       }
 
-      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
+      const nodeResult = decodeNode(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // For REFERENCE_EXT: read ID words first, then creation
@@ -2156,7 +2815,7 @@ const Erlang = {
         creation =
           options.creationSize === 4
             ? dataView.getUint32(currentOffset)
-            : dataView.getUint8(currentOffset);
+            : decodeOldCreation(dataView, currentOffset);
 
         currentOffset += options.creationSize;
 
@@ -2172,12 +2831,25 @@ const Erlang = {
           currentOffset += 4;
         }
 
-        creation = dataView.getUint8(currentOffset);
+        creation = decodeOldCreation(dataView, currentOffset);
         currentOffset += 1;
       }
 
+      // OTP limits the first ID word to 18 bits in the old formats.
+      if (options.creationSize === 1 && idWords[0] > 0x3ffff) raiseInvalid();
+
+      creation = nodeCreation(nodeResult, creation);
+
+      // OTP gives the node's own references 3 ID words: zeros fill up a shorter
+      // one, and the words past the third are dropped.
+      const ownIdWords = [0, 1, 2].map((i) => idWords[i] ?? 0);
+
       return {
-        term: Type.reference(nodeResult.name, creation, idWords),
+        term: Type.reference(
+          nodeResult.name,
+          creation,
+          isOwnNode(nodeResult.name, creation) ? ownIdWords : idWords,
+        ),
         newOffset: currentOffset,
       };
     };
@@ -2205,16 +2877,24 @@ const Erlang = {
 
     // The ETF spec describes "only N bits significant" for several fields
     // (PID_EXT id 15 bits, serial 13 bits; PORT_EXT / NEW_PORT_EXT id 28 bits;
-    // PID_EXT / PORT_EXT creation 2 bits; NEW_PORT_EXT creation == 0 is
-    // "reserved"). Empirically OTP does not validate any of these - it accepts
-    // the full 32-bit / 64-bit values as written and accepts creation == 0 -
-    // so we deliberately do not validate either. Adding such checks would
-    // diverge from OTP rather than match it.
+    // NEW_PORT_EXT creation == 0 is "reserved"). Empirically OTP does not
+    // validate any of these - it accepts the full 32-bit / 64-bit values as
+    // written and accepts creation == 0 - so we deliberately do not validate
+    // either. What OTP does validate is the 2-bit creation of the old formats and
+    // the size of the node's own ids, see below.
+
+    // OTP limits the ID of the node's own PIDs to 28 bits
+    const isValidPidId = (node, id, creation) =>
+      !isOwnNode(node, creation) || id <= 0xfffffff;
+
+    // OTP limits the ID of the node's own ports to 60 bits
+    const isValidPortId = (node, id, creation) =>
+      !isOwnNode(node, creation) || id <= 0xfffffffffffffffn;
 
     const decodePid = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
+      const nodeResult = decodeNode(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (4 bytes), Serial (4 bytes), Creation (1 byte)
@@ -2224,8 +2904,14 @@ const Erlang = {
       const serial = dataView.getUint32(currentOffset);
       currentOffset += 4;
 
-      const creation = dataView.getUint8(currentOffset);
+      const creation = nodeCreation(
+        nodeResult,
+        decodeOldCreation(dataView, currentOffset),
+      );
+
       currentOffset += 1;
+
+      if (!isValidPidId(nodeResult.name, id, creation)) raiseInvalid();
 
       return {
         term: Type.pid(nodeResult.name, [id, serial, creation]),
@@ -2236,7 +2922,7 @@ const Erlang = {
     const decodeNewPid = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
+      const nodeResult = decodeNode(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (4 bytes), Serial (4 bytes), Creation (4 bytes)
@@ -2246,8 +2932,14 @@ const Erlang = {
       const serial = dataView.getUint32(currentOffset);
       currentOffset += 4;
 
-      const creation = dataView.getUint32(currentOffset);
+      const creation = nodeCreation(
+        nodeResult,
+        dataView.getUint32(currentOffset),
+      );
+
       currentOffset += 4;
+
+      if (!isValidPidId(nodeResult.name, id, creation)) raiseInvalid();
 
       return {
         term: Type.pid(nodeResult.name, [id, serial, creation]),
@@ -2258,14 +2950,18 @@ const Erlang = {
     const decodePort = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
+      const nodeResult = decodeNode(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (4 bytes), Creation (1 byte)
       const id = dataView.getUint32(currentOffset);
       currentOffset += 4;
 
-      const creation = dataView.getUint8(currentOffset);
+      const creation = nodeCreation(
+        nodeResult,
+        decodeOldCreation(dataView, currentOffset),
+      );
+
       currentOffset += 1;
 
       return {
@@ -2277,14 +2973,18 @@ const Erlang = {
     const decodeNewPort = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
+      const nodeResult = decodeNode(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (4 bytes), Creation (4 bytes)
       const id = dataView.getUint32(currentOffset);
       currentOffset += 4;
 
-      const creation = dataView.getUint32(currentOffset);
+      const creation = nodeCreation(
+        nodeResult,
+        dataView.getUint32(currentOffset),
+      );
+
       currentOffset += 4;
 
       return {
@@ -2296,7 +2996,7 @@ const Erlang = {
     const decodeV4Port = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const nodeResult = decodeNodeName(dataView, bytes, currentOffset);
+      const nodeResult = decodeNode(dataView, bytes, currentOffset);
       currentOffset = nodeResult.newOffset;
 
       // Read ID (8 bytes), Creation (4 bytes). The id is a Number, as every
@@ -2309,8 +3009,14 @@ const Erlang = {
 
       currentOffset += 8;
 
-      const creation = dataView.getUint32(currentOffset);
+      const creation = nodeCreation(
+        nodeResult,
+        dataView.getUint32(currentOffset),
+      );
+
       currentOffset += 4;
+
+      if (!isValidPortId(nodeResult.name, bigId, creation)) raiseInvalid();
 
       return {
         term: Type.port(nodeResult.name, [id, creation]),
@@ -2321,41 +3027,194 @@ const Erlang = {
     const decodeExport = (dataView, bytes, offset) => {
       let currentOffset = offset;
 
-      const moduleResult = decodeTerm(dataView, bytes, currentOffset);
+      const moduleResult = decodeAtomTerm(dataView, bytes, currentOffset);
       currentOffset = moduleResult.newOffset;
 
-      const functionResult = decodeTerm(dataView, bytes, currentOffset);
+      const functionResult = decodeAtomTerm(dataView, bytes, currentOffset);
       currentOffset = functionResult.newOffset;
+
+      // OTP reads the arity only as SMALL_INTEGER_EXT or INTEGER_EXT, so a
+      // big integer tag is rejected even when it holds a valid arity.
+      const arityTag = bytes[currentOffset];
+
+      if (arityTag !== SMALL_INTEGER_EXT && arityTag !== INTEGER_EXT) {
+        raiseInvalid();
+      }
 
       const arityResult = decodeTerm(dataView, bytes, currentOffset);
       currentOffset = arityResult.newOffset;
 
-      // Spec: Module and Function must be atoms, Arity must be an integer.
-      // OTP raises badarg when any component has the wrong shape; without
-      // this check we'd read the accessors on the wrong term and either throw
-      // (relabelled by the outer wrapper) or build a malformed function.
-      if (
-        !Type.isAtom(moduleResult.term) ||
-        !Type.isAtom(functionResult.term) ||
-        !Type.isInteger(arityResult.term)
-      ) {
-        raiseInvalid();
-      }
-
-      const context = Interpreter.buildContext();
-
       const arity = Type.integerToNumber(arityResult.term);
 
+      if (arity < 0 || arity > 255) raiseInvalid();
+
       return {
-        term: Type.functionCapture(
-          Type.atomToString(moduleResult.term),
-          Type.atomToString(functionResult.term),
+        term: Interpreter.buildFunctionCapture(
+          moduleResult.term,
+          functionResult.term,
           arity,
-          [],
-          context,
         ),
         newOffset: currentOffset,
       };
+    };
+
+    // OTP reads the old index and the old uniq of a fun only as
+    // SMALL_INTEGER_EXT or INTEGER_EXT (OTP 28 also takes a big integer that
+    // fits, OTP 29 doesn't).
+    const decodeFunInteger = (dataView, bytes, offset) => {
+      const tag = bytes[offset];
+
+      if (tag !== SMALL_INTEGER_EXT && tag !== INTEGER_EXT) raiseInvalid();
+
+      const result = decodeTerm(dataView, bytes, offset);
+
+      return {
+        number: Type.integerToNumber(result.term),
+        newOffset: result.newOffset,
+      };
+    };
+
+    // Format: Size (uint32 BE) | Arity | NewUniq (16 bytes) | NewIndex (int32
+    // BE) | NumFree (uint32 BE) | Module | OldIndex | OldUniq | Pid | free
+    // vars. OTP ignores Size and decodes by structure, and keeps no pid. The
+    // fun is found by its module, new uniq and new index once the page holds
+    // its code, as on the BEAM with its module loaded. Without that code it
+    // still decodes, and a call raises.
+    const decodeNewFun = (dataView, bytes, offset) => {
+      const arity = dataView.getUint8(offset + 4);
+
+      if (offset + 21 > bytes.length) raiseInvalid();
+
+      const newUniq = Bitstring.fromBytes(bytes.slice(offset + 5, offset + 21));
+
+      const index = dataView.getInt32(offset + 21);
+      const numFree = dataView.getUint32(offset + 25);
+
+      if (numFree > 255) raiseInvalid();
+
+      const moduleResult = decodeAtomTerm(dataView, bytes, offset + 29);
+
+      const oldIndexResult = decodeFunInteger(
+        dataView,
+        bytes,
+        moduleResult.newOffset,
+      );
+
+      const oldUniqResult = decodeFunInteger(
+        dataView,
+        bytes,
+        oldIndexResult.newOffset,
+      );
+
+      let currentOffset = oldUniqResult.newOffset;
+
+      switch (bytes[currentOffset]) {
+        case PID_EXT:
+          currentOffset = decodePid(
+            dataView,
+            bytes,
+            currentOffset + 1,
+          ).newOffset;
+          break;
+
+        case NEW_PID_EXT:
+          currentOffset = decodeNewPid(
+            dataView,
+            bytes,
+            currentOffset + 1,
+          ).newOffset;
+          break;
+
+        default:
+          raiseInvalid();
+      }
+
+      // The free vars are the container's items, so they nest like a tuple's
+      const container = openContainer("fun", numFree, currentOffset);
+
+      container.funFields = {
+        arity,
+        index,
+        module: moduleResult.term,
+        newUniq,
+        oldIndex: oldIndexResult.number,
+        oldUniq: oldUniqResult.number,
+      };
+
+      return container;
+    };
+
+    const closeNewFun = (fields, env) => {
+      const fun = Type.compiledFunction(
+        fields.module,
+        null,
+        fields.arity,
+        fields.index,
+        fields.oldUniq,
+        env,
+        Interpreter.PENDING_LAMBDA,
+        fields.newUniq,
+        fields.oldIndex,
+      );
+
+      const entry = Interpreter.resolveCompiledFun(fun);
+
+      // When the page already holds the fun's code, the fun takes that code's old index and old
+      // uniq, as on the BEAM when the module was loaded before the decode. A fun resolved later
+      // keeps the ones it was decoded with, as on the BEAM when the decode came first.
+      if (entry !== null) {
+        fun.oldIndex = null;
+        fun.oldUniq = entry.oldUniq;
+      }
+
+      return fun;
+    };
+
+    // Format: FieldCount (uint32 BE) | IsExported | Module | Name | field names
+    // in declaration order | values in the same order.
+    const decodeNativeRecord = (dataView, bytes, offset) => {
+      const fieldCount = dataView.getUint32(offset);
+      const exportedByte = dataView.getUint8(offset + 4);
+
+      // OTP reserves the other bits of this byte and rejects them when set.
+      if (exportedByte > 1) raiseInvalid();
+
+      const moduleResult = decodeAtomTerm(dataView, bytes, offset + 5);
+
+      const nameResult = decodeAtomTerm(
+        dataView,
+        bytes,
+        moduleResult.newOffset,
+      );
+
+      let currentOffset = nameResult.newOffset;
+
+      const fieldNames = [];
+      const seenFieldNames = new Set();
+
+      for (let i = 0; i < fieldCount; i++) {
+        const fieldNameResult = decodeAtomTerm(dataView, bytes, currentOffset);
+        const fieldName = Type.atomToString(fieldNameResult.term);
+
+        if (seenFieldNames.has(fieldName)) raiseInvalid();
+        seenFieldNames.add(fieldName);
+
+        fieldNames.push(fieldNameResult.term);
+        currentOffset = fieldNameResult.newOffset;
+      }
+
+      const definition = Type.sharedNativeRecordDefinition(
+        moduleResult.term,
+        nameResult.term,
+        exportedByte === 1,
+        fieldNames,
+      );
+
+      // The values are the container's items, so they nest like a tuple's
+      const container = openContainer("record", fieldCount, currentOffset);
+      container.definition = definition;
+
+      return container;
     };
 
     try {
@@ -2370,23 +3229,18 @@ const Erlang = {
       if (dataView.getUint8(0) !== VERSION_MAGIC) raiseInvalid();
 
       // COMPRESSED is only valid immediately after the version byte. OTP
-      // rejects nested COMPRESSED tags, so handling it here (rather than as
-      // a case in decodeTerm's switch) keeps the recursive decoder sync.
+      // rejects nested COMPRESSED tags, so it's handled here and not as a
+      // case in the tag switch.
       // Format: 80 | UncompressedSize (uint32 BE) | zlib-compressed payload.
       if (dataView.getUint8(1) === COMPRESSED) {
         if (bytes.length < 6) raiseInvalid();
 
         const uncompressedSize = dataView.getUint32(2, false);
-        const compressedData = bytes.slice(6);
 
-        let decompressed;
-        try {
-          decompressed = await zlibInflate(compressedData);
-        } catch {
-          raiseInvalid();
-        }
-
-        if (decompressed.length !== uncompressedSize) raiseInvalid();
+        const decompressed = Erlang_Zlib["_inflate/2"](
+          bytes.subarray(6),
+          uncompressedSize,
+        );
 
         const decompressedView = new DataView(
           decompressed.buffer,
@@ -2394,14 +3248,8 @@ const Erlang = {
           decompressed.byteLength,
         );
 
-        const innerResult = decodeTerm(decompressedView, decompressed, 0);
-
-        // Trailing bytes inside the decompressed payload are rejected by
-        // OTP (the outer binary may have trailing bytes; the decompressed
-        // term cannot).
-        if (innerResult.newOffset !== decompressed.length) raiseInvalid();
-
-        return innerResult.term;
+        // Bytes past the first term are ignored here too, as in OTP.
+        return decodeTerm(decompressedView, decompressed, 0).term;
       }
 
       // OTP's binary_to_term/1 silently ignores any bytes past the first
@@ -2410,7 +3258,8 @@ const Erlang = {
     } catch (err) {
       // RangeError is the only generic signal for malformed input we accept
       // here: DataView.getXxx throws it when reading past the end of the
-      // buffer, which any decoder can hit on truncated input. Everything
+      // buffer, which any decoder can hit on truncated input, and the
+      // inflate port throws it for a bad compressed payload. Everything
       // else - TypeError, HologramInterpreterError, etc. - is treated as a
       // real bug and bubbles up. Decoder helpers that have other legitimate
       // failure modes (e.g. invalid UTF-8 in atom names) raise ArgumentError
@@ -2420,7 +3269,7 @@ const Erlang = {
     }
   },
   // End binary_to_term/1
-  // Deps: []
+  // Deps: [:erlang._local_term_hash/1, :zlib._inflate/2]
 
   // Start bit_size/1
   "bit_size/1": (term) => {
@@ -3147,78 +3996,41 @@ const Erlang = {
       ]);
     }
 
-    const pid = ERTS.INIT_PID;
-    const type = Type.atom("local");
+    // A compiled fun made before its code was known gets its name once the code is there.
+    Interpreter.resolveCompiledFun(fun);
 
-    if (fun.lambda !== null) {
-      const index = Type.integer(fun.index);
-      const oldUniq = Type.integer(fun.oldUniq);
+    const identity = Erlang["_fun_identity/1"](fun);
 
-      // The BEAM's new_uniq is an MD5 of the module's code, which can't be
-      // matched here, so it's derived from the fun's identity instead.
-      const newUniq = Type.bitstring([
-        Type.bitstringSegment(index, {type: "integer", size: Type.integer(64)}),
-        Type.bitstringSegment(oldUniq, {
-          type: "integer",
-          size: Type.integer(64),
-        }),
-      ]);
+    let name;
 
-      return Type.list([
-        Type.tuple([Type.atom("pid"), pid]),
-        Type.tuple([Type.atom("module"), fun.context.module]),
-        Type.tuple([Type.atom("new_index"), index]),
-        Type.tuple([Type.atom("new_uniq"), newUniq]),
-        Type.tuple([Type.atom("index"), index]),
-        Type.tuple([Type.atom("uniq"), oldUniq]),
-        Type.tuple([Type.atom("name"), Type.atom(fun.name)]),
-        Type.tuple([Type.atom("arity"), arity]),
-        Type.tuple([Type.atom("env"), Type.list(fun.env)]),
-        Type.tuple([Type.atom("type"), type]),
-      ]);
+    if (fun.name !== null) {
+      name = Type.atom(fun.name);
+    } else if (fun.lambda !== null) {
+      // A compiled fun whose code the page doesn't hold, as on the BEAM with its module unloaded.
+      name = Type.list();
+    } else {
+      // A fun defined outside of any function definition carries no name.
+      name = Type.atom("");
     }
 
-    // Interpreted local fun
-
-    const env = Type.list(Object.values(fun.context.vars));
-    const module = fun.context.module;
-
-    // fun.uniq is a unique integer for this fun (from ERTS.funSequence).
-    // We derive index, new_index, uniq, and new_uniq from it.
-    // In Erlang, index/new_index are per-module indices into the fun table,
-    // and uniq/new_uniq are calculated from compiled code.
-    // TODO: When hot code reloading is implemented, index/new_index should be
-    // per-module indices, and uniq/new_uniq should be based on compiled code hash.
-    const index = Type.integer(fun.uniq);
-    const newIndex = Type.integer(fun.uniq);
-    const uniq = Type.integer(fun.uniq);
-
-    // Generate new_uniq as a 16-byte (128-bit) binary derived from fun.uniq
-    const newUniq = Type.bitstring([
-      Type.bitstringSegment(Type.integer(fun.uniq), {
-        type: "integer",
-        size: Type.integer(128),
-      }),
-    ]);
-
-    // A fun defined outside of any function definition carries no name.
-    const name = Type.atom(fun.name ?? "");
-
     return Type.list([
-      Type.tuple([Type.atom("pid"), pid]),
-      Type.tuple([Type.atom("module"), module]),
-      Type.tuple([Type.atom("new_index"), newIndex]),
-      Type.tuple([Type.atom("new_uniq"), newUniq]),
-      Type.tuple([Type.atom("index"), index]),
-      Type.tuple([Type.atom("uniq"), uniq]),
+      Type.tuple([Type.atom("pid"), ERTS.INIT_PID]),
+      Type.tuple([Type.atom("module"), identity.module]),
+      Type.tuple([Type.atom("new_index"), Type.integer(identity.index)]),
+      Type.tuple([
+        Type.atom("new_uniq"),
+        Bitstring.fromBytes(identity.newUniq),
+      ]),
+      Type.tuple([Type.atom("index"), Type.integer(identity.oldIndex)]),
+      Type.tuple([Type.atom("uniq"), Type.integer(identity.oldUniq)]),
       Type.tuple([Type.atom("name"), name]),
       Type.tuple([Type.atom("arity"), arity]),
-      Type.tuple([Type.atom("env"), env]),
-      Type.tuple([Type.atom("type"), type]),
+      Type.tuple([Type.atom("env"), Type.list(identity.env)]),
+      Type.tuple([Type.atom("type"), Type.atom("local")]),
     ]);
   },
   // End fun_info/1
-  // Deps: []
+  // Deps: [:erlang._fun_identity/1]
 
   // Start fun_info/2
   "fun_info/2": (fun, item) => {
@@ -3776,19 +4588,18 @@ const Erlang = {
 
     const chunks = [];
 
-    const collect = (list) => {
-      const isProper = Type.isProperList(list);
-      let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
+    // What's left of the lists that are still open, the innermost last. The walk
+    // doesn't recurse, as an iolist can nest deeper than the JS stack allows.
+    const pending = [ioList];
 
-      for (const item of Type.listItems(list)) {
-        // An improper list's tail is never a list, so only a binary is allowed there.
-        if (headsLeft-- === 0) {
-          if (Type.isBinary(item)) {
-            chunks.push(item);
-          } else {
-            raiseBadarg();
-          }
-        } else if (Type.isInteger(item)) {
+    while (pending.length > 0) {
+      let rest = pending.pop();
+
+      while (Type.isList(rest) && !Type.isEmptyList(rest)) {
+        const item = Type.listHead(rest);
+        rest = Type.listTail(rest);
+
+        if (Type.isInteger(item)) {
           const value = Type.integerToBigInt(item);
 
           if (value < 0n || value > 255n) {
@@ -3806,14 +4617,20 @@ const Erlang = {
         } else if (Type.isBinary(item)) {
           chunks.push(item);
         } else if (Type.isList(item)) {
-          collect(item);
+          pending.push(rest);
+          rest = item;
         } else {
           raiseBadarg();
         }
       }
-    };
 
-    collect(ioList);
+      // An improper list's tail is never a list, so only a binary is allowed there.
+      if (Type.isBinary(rest)) {
+        chunks.push(rest);
+      } else if (!Type.isList(rest)) {
+        raiseBadarg();
+      }
+    }
 
     return Bitstring.concat(chunks);
   },
@@ -3992,7 +4809,12 @@ const Erlang = {
       ]);
     };
 
-    if (!Type.isList(codePoints)) {
+    if (!Type.isProperList(codePoints)) {
+      raiseBadarg();
+    }
+
+    // The BEAM reads at most 64 characters: three 64-bit numbers and the punctuation
+    if (Type.listLength(codePoints) > 64) {
       raiseBadarg();
     }
 
@@ -4016,16 +4838,31 @@ const Erlang = {
       raiseBadarg();
     }
 
-    const localIncarnationId = Number(matches[1]);
-    const pidInfo = ERTS.nodeTable.getNodeAndCreation(localIncarnationId);
+    // The BEAM reads each number into 64 bits, so larger ones wrap around
+    const [localIncarnationId, id, serial] = matches
+      .slice(1)
+      .map((digits) => BigInt.asUintN(64, BigInt(digits)));
+
+    const pidInfo = ERTS.nodeTable.getNodeAndCreation(
+      Number(localIncarnationId),
+    );
 
     if (pidInfo === null) {
       raiseBadarg();
     }
 
+    // The BEAM limits only the numbers of its own PIDs: 28 bits for the ID, 32 bits for the serial
+    if (
+      localIncarnationId === 0n &&
+      (id > 0xfffffffn || serial > 0xffffffffn)
+    ) {
+      raiseBadarg();
+    }
+
+    // The numbers of another node's PID are cut to 32 bits instead
     return Type.pid(pidInfo.node, [
-      Number(matches[2]),
-      Number(matches[3]),
+      Number(BigInt.asUintN(32, id)),
+      Number(BigInt.asUintN(32, serial)),
       pidInfo.creation,
     ]);
   },
@@ -4044,6 +4881,11 @@ const Erlang = {
       raiseBadarg();
     }
 
+    // The BEAM reads at most 71 characters
+    if (Type.listLength(codePoints) > 71) {
+      raiseBadarg();
+    }
+
     const segments = [];
 
     for (const item of Type.listItems(codePoints)) {
@@ -4057,21 +4899,31 @@ const Erlang = {
       segments.push(Type.bitstringSegment(item, {type: "utf8"}));
     }
 
-    const regex = /^#Ref<([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)>$/;
+    // A reference has 1 to 5 ID words.
+    const regex = /^#Ref<([0-9]+)((?:\.[0-9]+){1,5})>$/;
+
     const matches = Bitstring.toText(Type.bitstring(segments)).match(regex);
 
     if (matches === null) {
       raiseBadarg();
     }
 
-    const localIncarnationId = Number(matches[1]);
+    // The BEAM reads each number into 64 bits, so larger ones wrap around
+    const numbers = `${matches[1]}${matches[2]}`
+      .split(".")
+      .map((digits) => Number(BigInt.asUintN(64, BigInt(digits))));
+
+    // For its own references the BEAM also limits the last number to 18 bits, and the low 16 bits
+    // of the one before it to its scheduler count. The browser's own references use all 32 bits of
+    // both, so those limits would refuse the text ref_to_list/1 gives for them.
+    if (numbers.some((number) => number > 0xffffffff)) {
+      raiseBadarg();
+    }
+
+    const [localIncarnationId, ...words] = numbers;
 
     // The idWords in the string representation are in reversed order
-    const idWords = [
-      Number(matches[4]),
-      Number(matches[3]),
-      Number(matches[2]),
-    ];
+    const idWords = words.reverse();
 
     const refInfo = ERTS.nodeTable.getNodeAndCreation(localIncarnationId);
 
@@ -4079,7 +4931,20 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return Type.reference(refInfo.node, refInfo.creation, idWords);
+    const isOwn =
+      refInfo.node === ERTS.nodeTable.CLIENT_NODE && refInfo.creation === 0;
+
+    // The BEAM's own references have 3 ID words. It also reads 5, for aliases, and keeps the
+    // first 3 of them when there's no such alias. The browser has no aliases.
+    if (isOwn && idWords.length !== 3 && idWords.length !== 5) {
+      raiseBadarg();
+    }
+
+    return Type.reference(
+      refInfo.node,
+      refInfo.creation,
+      isOwn ? idWords.slice(0, 3) : idWords,
+    );
   },
   // End list_to_ref/1
   // Deps: []
@@ -5001,6 +5866,120 @@ const Erlang = {
   },
   // End system_time/1
   // Deps: [:os.system_time/1]
+
+  // Start term_to_binary/1
+  "term_to_binary/1": (term) => {
+    return Bitstring.fromBytes(Erlang["_encode_external_term/2"](term, {}));
+  },
+  // End term_to_binary/1
+  // Deps: [:erlang._encode_external_term/2]
+
+  // Start term_to_binary/2
+  "term_to_binary/2": (term, opts) => {
+    const VERSION_MAGIC = 131;
+    const COMPRESSED = 80;
+
+    // The version byte, the COMPRESSED tag and the payload size.
+    const COMPRESSED_HEADER_SIZE = 6;
+
+    const DEFAULT_COMPRESSION_LEVEL = 6;
+    const MAX_COMPRESSION_LEVEL = 9;
+    const MAX_MINOR_VERSION = 2;
+
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "term_to_binary", [
+        term,
+        opts,
+      ]);
+    };
+
+    const parseNumber = (value, max) => {
+      if (!Type.isInteger(value)) {
+        raiseBadarg();
+      }
+
+      const number = Type.integerToBigInt(value);
+
+      if (number < 0n || number > BigInt(max)) {
+        raiseBadarg();
+      }
+
+      return Number(number);
+    };
+
+    if (!Type.isProperList(opts)) {
+      raiseBadarg();
+    }
+
+    let level = 0;
+    let minorVersion = MAX_MINOR_VERSION;
+    let deterministic = false;
+    let local = false;
+
+    // A repeated option overrides the earlier one.
+    for (const opt of Type.listItems(opts)) {
+      if (Interpreter.isStrictlyEqual(opt, Type.atom("compressed"))) {
+        level = DEFAULT_COMPRESSION_LEVEL;
+      } else if (Interpreter.isStrictlyEqual(opt, Type.atom("deterministic"))) {
+        deterministic = true;
+      } else if (Interpreter.isStrictlyEqual(opt, Type.atom("local"))) {
+        local = true;
+      } else if (Type.isTuple(opt) && Type.tupleSize(opt) === 2) {
+        const [key, value] = Type.tupleToArray(opt);
+
+        if (Interpreter.isStrictlyEqual(key, Type.atom("compressed"))) {
+          level = parseNumber(value, MAX_COMPRESSION_LEVEL);
+        } else if (
+          Interpreter.isStrictlyEqual(key, Type.atom("minor_version"))
+        ) {
+          minorVersion = parseNumber(value, MAX_MINOR_VERSION);
+        } else {
+          raiseBadarg();
+        }
+      } else {
+        raiseBadarg();
+      }
+    }
+
+    if (deterministic && local) {
+      raiseBadarg();
+    }
+
+    const encoded = Erlang["_encode_external_term/2"](term, {
+      minorVersion,
+      deterministic,
+      local,
+    });
+
+    if (level === 0) {
+      return Bitstring.fromBytes(encoded);
+    }
+
+    // The shortest zlib stream is 8 bytes: a 2-byte header, an empty block and a 4-byte checksum.
+    // A shorter term would only grow, so it isn't compressed at all.
+    if (COMPRESSED_HEADER_SIZE + 8 > encoded.length) {
+      return Bitstring.fromBytes(encoded);
+    }
+
+    const payload = encoded.subarray(1);
+    const stream = Erlang_Zlib["_deflate/2"](payload, level);
+
+    // As in OTP, the term stays uncompressed when compressing it would make it larger.
+    if (COMPRESSED_HEADER_SIZE + stream.length > encoded.length) {
+      return Bitstring.fromBytes(encoded);
+    }
+
+    // Format: 131 | 80 | PayloadSize (uint32 BE) | zlib stream.
+    const compressed = new Uint8Array(COMPRESSED_HEADER_SIZE + stream.length);
+    compressed[0] = VERSION_MAGIC;
+    compressed[1] = COMPRESSED;
+    new DataView(compressed.buffer).setUint32(2, payload.length);
+    compressed.set(stream, COMPRESSED_HEADER_SIZE);
+
+    return Bitstring.fromBytes(compressed);
+  },
+  // End term_to_binary/2
+  // Deps: [:erlang._encode_external_term/2, :zlib._deflate/2]
 
   // Start throw/1
   "throw/1": (value) => {

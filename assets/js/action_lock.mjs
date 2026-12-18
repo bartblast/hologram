@@ -6,10 +6,8 @@
 // action running, and waiting code gives way at every await, not only at Task.await/1 - at a call
 // of a function that waits, a case, a callback. A pause like that settles within microtasks, since
 // every JS promise reaching Elixir comes through Task.await/1, so the lock is free again at every
-// macrotask boundary. The one port that awaits a stream itself, :erlang.binary_to_term/1 on a
-// compressed term, only holds the lock until its decompression is done. Only Task.await/1 lets
-// another action run, which is also what the docs promise: other components' actions keep running
-// while one awaits a task.
+// macrotask boundary. Only Task.await/1 lets another action run, which is also what the docs
+// promise: other components' actions keep running while one awaits a task.
 //
 // The lock can't tell which code calls Task.await/1, so it takes every stop made while an action
 // holds it as that action's. Two kinds of code can be wrong about that, and both are known gaps:

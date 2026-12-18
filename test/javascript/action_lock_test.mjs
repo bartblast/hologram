@@ -636,9 +636,7 @@ describe("ActionLock", () => {
       assert.deepStrictEqual(asyncPorts.sort(), listed.sort());
     });
 
-    // Its decompression reads a stream, which settles over macrotasks: an action that calls it
-    // through code the compiler can't follow, like apply/3, holds the lock until it is done.
-    it("lists every port that is itself an async function", () => {
+    it("has no port that is itself an async function", () => {
       const asyncFunctionPorts = portModuleNames().flatMap((moduleName) =>
         Object.entries(globalThis[moduleName])
           .filter(
@@ -649,7 +647,7 @@ describe("ActionLock", () => {
           .map(([key, _value]) => `${moduleName}.${key}`),
       );
 
-      assert.deepStrictEqual(asyncFunctionPorts, ["Erlang.binary_to_term/1"]);
+      assert.deepStrictEqual(asyncFunctionPorts, []);
     });
 
     for (const [name, args] of Object.entries(helpers)) {

@@ -8,6 +8,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   alias Hologram.Compiler
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Framework
   alias Hologram.NativeRecord
@@ -15,6 +16,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
+  # The table lookups of :unicode_util. subcat_letter/1 isn't one: it compiles from its bytecode.
   @table_functions [
     case_table: 1,
     compose_pair: 2,
@@ -25,7 +27,6 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     is_spacing_mark: 1,
     is_wide_cp: 1,
     lookup_category: 1,
-    subcat_letter: 1,
     unicode_table: 1
   ]
 
@@ -71,6 +72,18 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       @compile :debug_info
 
       def build(label), do: %#{inspect(type)}{label: label}
+
+      def builder, do: fn label -> %#{inspect(type)}{label: label} end
+
+      def prefixed_builder(prefix), do: fn label -> %#{inspect(type)}{label: prefix <> label} end
+
+      # Hiding the default drops the first lambda, so the second gets a lower index.
+      def pick do
+        case %#{inspect(type)}{} do
+          %{token: "token-default"} -> fn -> :default end
+          _token -> fn -> :other end
+        end
+      end
     end
     """
 
@@ -103,6 +116,14 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     |> String.contains?(text)
   end
 
+  # The {index, old uniq} of each make_fun3 of the BEAM file, by lambda name and total arity.
+  defp fun_identities(beam_file) do
+    for function <- beam_file.functions,
+        {:make_fun3, {_module, name, total_arity}, index, old_uniq, _dst, _env} <- function.body,
+        into: %{},
+        do: {{name, total_arity}, {index, old_uniq}}
+  end
+
   defp write_port(content, module, dir) do
     js_dir = Path.join(dir, "js")
     File.mkdir_p!(js_dir)
@@ -128,12 +149,43 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert spells?(result, "Hologram.Entity.ServerOnly")
     end
 
+    test "keeps the server's MD5 and fun identities when it hides defaults" do
+      type = __MODULE__.BeamFileFunsType
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+
+      binary = compile_struct_builder(:compiled_erlang_test_beam_file_funs, type)
+      original = BeamFile.read(binary)
+
+      hidden =
+        binary
+        |> ServerOnlyDefaults.hide()
+        |> BeamFile.read()
+
+      {:ok, {_module, md5}} = :beam_lib.md5(binary)
+      result = beam_file(binary)
+
+      assert result.md5 == md5
+      assert hidden.md5 != md5
+
+      original_identities = fun_identities(original)
+      hidden_identities = fun_identities(hidden)
+
+      assert map_size(original_identities) == 4
+      refute Map.has_key?(hidden_identities, {:"-pick/0-fun-0-", 0})
+
+      assert elem(hidden_identities[{:"-pick/0-fun-1-", 0}], 0) !=
+               elem(original_identities[{:"-pick/0-fun-1-", 0}], 0)
+
+      assert fun_identities(result) == Map.delete(original_identities, {:"-pick/0-fun-0-", 0})
+    end
+
     test "reads an Erlang module's BEAM as it is" do
       binary =
         compile_erlang("""
         -module(compiled_erlang_test_beam_file_erlang).
-        -export([run/0]).
+        -export([run/0, make/1]).
         run() -> <<"token-default">>.
+        make(X) -> fun(Y) -> {X, Y} end.
         """)
 
       assert beam_file(binary) == BeamFile.read(binary)
@@ -637,51 +689,27 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert compiled?(info, {:halt, 0})
     end
 
-    test "only the table lookups and the ported functions of :unicode_util are skipped" do
+    test "no function of :unicode_util is skipped" do
       info = info(:unicode_util, @erlang_js_dir)
-      hand_ported = hand_ported_functions(:unicode_util, @erlang_js_dir)
 
-      defined_functions =
-        info.compiled
-        |> Map.keys()
-        |> MapSet.new()
-        |> MapSet.union(info.skipped)
-
-      expected =
-        @table_functions
-        |> MapSet.new()
-        |> MapSet.union(hand_ported)
-        |> MapSet.intersection(defined_functions)
-
-      undefined_table_functions =
-        Enum.reject(@table_functions, &MapSet.member?(defined_functions, &1))
-
-      # is_spacing_mark/1 is new in OTP 29.2.
-      assert undefined_table_functions in [[], [is_spacing_mark: 1]]
-      assert info.skipped == expected
-      assert MapSet.member?(info.skipped, {:lookup_category, 1})
+      assert info.skipped == MapSet.new()
+      assert compiled?(info, {:cp, 1})
+      assert compiled?(info, {:gc, 1})
       assert compiled?(info, {:gc_h_lv_lvt, 3})
     end
 
-    @tag :tmp_dir
-    test "a function named like a table lookup is compiled in another module", %{
-      tmp_dir: tmp_dir
-    } do
-      module = :compiled_erlang_test_table
+    test "the table lookups of :unicode_util are compiled and call nothing" do
+      info = info(:unicode_util, @erlang_js_dir)
 
-      write_beam(
-        """
-        -module(compiled_erlang_test_table).
-        -export([case_table/1]).
-        case_table(X) -> X.
-        """,
-        module,
-        tmp_dir
-      )
+      table_functions =
+        Enum.filter(@table_functions, &(MapSet.member?(info.skipped, &1) or compiled?(info, &1)))
 
-      info = info(module, @erlang_js_dir)
+      # is_spacing_mark/1 is new in OTP 29.2.
+      assert (@table_functions -- table_functions) in [[], [is_spacing_mark: 1]]
 
-      assert compiled?(info, {:case_table, 1})
+      for function <- table_functions do
+        assert info.compiled[function] == MapSet.new()
+      end
     end
 
     test "functions the compiler can't compile yet are skipped" do

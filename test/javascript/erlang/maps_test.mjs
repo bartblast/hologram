@@ -536,22 +536,22 @@ describe("Erlang_Maps", () => {
         ]);
 
       for (const size of [3, 40]) {
-        it(`finds the values in a map of ${size} keys`, async () => {
+        it(`finds the values in a map of ${size} keys`, () => {
           const map = buildMap(size);
           const binaryToTerm = Erlang["binary_to_term/1"];
 
           assert.deepStrictEqual(
-            get(await binaryToTerm(pidBinary), map),
+            get(binaryToTerm(pidBinary), map),
             Type.atom("pid"),
           );
 
           assert.deepStrictEqual(
-            get(await binaryToTerm(portBinary), map),
+            get(binaryToTerm(portBinary), map),
             Type.atom("port"),
           );
 
           assert.deepStrictEqual(
-            get(await binaryToTerm(refBinary), map),
+            get(binaryToTerm(refBinary), map),
             Type.atom("ref"),
           );
         });
