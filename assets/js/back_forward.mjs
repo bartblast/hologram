@@ -1,12 +1,17 @@
 "use strict";
 
 import App from "./app.mjs";
+import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
+import Deserializer from "./deserializer.mjs";
 import Hologram from "./hologram.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
+import Interpreter from "./interpreter.mjs";
 import LiveReload from "./live_reload.mjs";
+import MountGate from "./mount_gate.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
 import ScriptRegistry from "./script_registry.mjs";
+import Type from "./type.mjs";
 import Utils from "./utils.mjs";
 
 export default class BackForward {
@@ -16,7 +21,7 @@ export default class BackForward {
   static #HISTORY_RELOAD_STORAGE_KEY = "hologram_history_reload";
 
   // The session storage key of the note a document leaves when it reloads for a press found by
-  // address (see reloadEntry).
+  // address (see #reloadEntry).
   static #RELOAD_NOTE_KEY = "hologram_reload_note";
 
   // The session storage key of the entries this tab left untagged (see untaggedEntries).
@@ -50,7 +55,7 @@ export default class BackForward {
   // Made public to make tests easier
   // The path the page on screen was shown under, as the address bar had it, with no query string
   // or fragment. An entry with no id is taken for the page's own only when it has this path (see
-  // Hologram.handlePopstateEvent). Read from the browser rather than built from the route, so
+  // handlePopstateEvent). Read from the browser rather than built from the route, so
   // that the two compare whatever the path's encoding.
   static pagePath = null;
 
@@ -63,8 +68,8 @@ export default class BackForward {
   //
   // The entries a document left untagged with the id its page was given, since the browser had
   // left them before the runtime started (see initHistoryId), by the entry's key: the page's id and
-  // the entry's address (see entryAddress). The entry is tagged with the id once the browser
-  // returns to it, in this document or a later one (see Hologram.handlePopstateEvent and
+  // the entry's address (see #entryAddress). The entry is tagged with the id once the browser
+  // returns to it, in this document or a later one (see handlePopstateEvent and
   // initHistoryId), and the entry goes from the list. The list is kept in session storage, which
   // belongs to the tab, and read into memory once at the start (see loadUntaggedEntries), and every
   // change is written through. An entry the tab can't return to stays until the tab closes.
@@ -86,35 +91,427 @@ export default class BackForward {
   // address, which is no move of its own (see #takeReloadNote).
   static #isNotedReload = false;
 
-  // The part of an entry's URL that names its page: the path and the query string, since the query
-  // string's params are the page's params too, without the fragment, which is a place in the page.
-  static entryAddress(url) {
-    const {pathname, search} = new URL(url);
+  // Moved only by a popstate, since only a popstate changes the entry the browser is on. The latest
+  // one is the one whose page the tab should end up showing.
+  static #popstateCount = 0;
 
-    return pathname + search;
-  }
+  // The popstates whose handler has not advanced the epoch yet. Until it does, the browser is on
+  // the entry it went to while the history id still names the page being left, and nothing else
+  // says a navigation is under way (see #isNavigationUnderWay).
+  static #popstatesDeciding = 0;
+
+  // For each snapshot restore in flight, the chunks it waits for (see #loadSnapshotChunks).
+  static #restoresInFlight = new Set();
 
   static entryUrl() {
     return `${window.location.pathname}${window.location.search}`;
   }
 
-  // The listed entry the tab left untagged under the given key (see untaggedEntries), when its
-  // address is still the given one, the address of the entry with that key (see entryAddress). A
-  // navigation that replaces the entry, as location.replace does, keeps its key for another page,
-  // and so can a reload the server redirects to another query string, and an entry listed under
-  // another address is then dropped.
-  static findUntaggedEntry(entryKey, address) {
-    $.#refreshUntaggedEntries();
+  // The snapshot of the history entry the document was loaded for, when it can be restored into the
+  // document, or null. It is restored only for Back and Forward (see isDocumentSnapshotRestorable),
+  // which includes the reload a document makes for a Back or Forward it can't show itself (see
+  // #reloadEntry).
+  static async findDocumentSnapshot(documentEntry) {
+    const isFromHistory =
+      $.wasReloadedForHistoryEntry() || $.isBackForwardLoad();
 
-    const untaggedEntry = $.untaggedEntries.get(entryKey) ?? null;
-
-    if (untaggedEntry === null || untaggedEntry.address === address) {
-      return untaggedEntry;
+    if ($.historyId === null || !isFromHistory) {
+      return null;
     }
 
-    $.removeUntaggedEntry(entryKey);
+    const pageSnapshot = await PageSnapshots.get(
+      $.historyId,
+      documentEntry.address,
+    );
 
-    return null;
+    return $.isDocumentSnapshotRestorable(pageSnapshot, isFromHistory)
+      ? pageSnapshot
+      : null;
+  }
+
+  // Made public to make tests easier
+  static async handlePopstateEvent(event) {
+    const wasPageAtLocation = $.isPageAtLocation;
+
+    // Before anything else: the browser is on the entry already, and the page on screen is the one
+    // being left until this decides otherwise.
+    $.isPageAtLocation = false;
+    $.isPopstateComing = false;
+
+    // Read before anything is awaited: the browser can be on another entry by then.
+    const entryKey = globalThis.navigation?.currentEntry?.key ?? null;
+    const entryHref = window.location.href;
+    const entryState = history.state;
+    const untaggedEntry = $.#findUntaggedEntry(
+      entryKey,
+      $.#entryAddress(entryHref),
+    );
+
+    // Back or Forward before the first render waits for it: the first render matches the page's
+    // own render against the page the server sent, and a page mounted before it would be matched
+    // instead. The popstate then carries on as one on a running page. When the start failed the
+    // page may never render, so the browser loads the entry it is on afresh, which is a normal
+    // load and can't come back here (see #reloadEntry).
+    const bootState =
+      Hologram.bootState === "pending"
+        ? await new Promise((resolve) =>
+            Hologram.bootStateWaiters.push(resolve),
+          )
+        : Hologram.bootState;
+
+    if (bootState === "failed") {
+      $.#reloadEntry(event.isFoundByAddress);
+
+      return;
+    }
+
+    // App code can push an entry while the popstate waits, or the browser can move on to another
+    // one. The entry this popstate went to is then no longer the one on screen, so its copy isn't
+    // restored under another entry's address. Told by key where the browser gives one, since app
+    // code can replace the entry, keeping its key, and that is handled below. Without keys, by the
+    // address.
+    if (
+      entryKey !== null
+        ? globalThis.navigation.currentEntry.key !== entryKey
+        : window.location.href !== entryHref
+    ) {
+      return;
+    }
+
+    // The URL of the entry the browser went to, which app code can have replaced while the popstate
+    // waited. Read before anything else is awaited, after which the address bar can show another one.
+    const entryUrl = $.entryUrl();
+
+    // The browser has gone back or forward, which takes over from a page still on its way, waiting
+    // for its frame or a redirect's hop. Counted before the early returns below too: a Back between
+    // #fragments of the page on screen is still what the visitor did last.
+    const navigation = Hologram.beginNavigation();
+
+    // The id of the entry the browser went to. An entry a document left untagged (see
+    // untaggedEntries) is tagged with the id its page was given, as one more of the
+    // page's entries, and the copy under that id is restored as usual. Never with the history id,
+    // which is that of whichever page is on screen then. Only while the browser is still on the
+    // entry, else the entry stays listed for the next return.
+    //
+    // The entry was looked up before the wait for the first render, and app code can replace it in
+    // the meantime, keeping its key for another page or giving it a state of its own. The entry is
+    // then dropped as #findUntaggedEntry drops it, and its id is read from the entry
+    // as it is now, not from the event. The same goes for any entry whose address or state app
+    // code replaced during the wait.
+    let historyEntryId = event.state;
+
+    if (
+      untaggedEntry !== null &&
+      globalThis.navigation.currentEntry.key === entryKey
+    ) {
+      if (
+        $.#entryAddress(window.location.href) === untaggedEntry.address &&
+        history.state === entryState
+      ) {
+        historyEntryId = untaggedEntry.pageId;
+        history.replaceState(historyEntryId, null);
+      } else {
+        historyEntryId = history.state;
+      }
+
+      $.#removeUntaggedEntry(entryKey);
+    } else if (
+      window.location.href !== entryHref ||
+      history.state !== entryState
+    ) {
+      historyEntryId = history.state;
+    }
+
+    // The browser fires popstate for a jump to a #fragment too, with the entry it made for it and
+    // gave no id. Such an entry shows the page on screen, so it takes that page's id, and Back or
+    // Forward between it and its page's other entries then names the page on screen as well. The
+    // page stays as it is, and the browser scrolls. Not while a navigation is under way: the
+    // page on screen is then giving way to another, whose id the history id does not hold yet.
+    //
+    // App code can push entries with no state too, for a query string of its own (a tab, a filter)
+    // and with handling of its own, so an entry with no state under the page's path is left to it
+    // the same way, and the page keeps its params. Hologram reads the query params a page declares,
+    // so app code that pushes such entries should use names the page doesn't declare. One under
+    // another path is another page's, and takes the path below, where it is reloaded, since
+    // nothing was saved for it. So does one made while the page on screen had not followed the
+    // browser to another page's entry, a navigation having taken over from that popstate: the entry
+    // is under that other page's URL, even where the two share a path.
+    //
+    // A page with no id (see initHistoryId) has none to give, and the entry stays as
+    // it is.
+    if (!$.#isNavigationUnderWay()) {
+      if (
+        historyEntryId === null &&
+        wasPageAtLocation &&
+        window.location.pathname === $.pagePath
+      ) {
+        if ($.historyId !== null) {
+          history.replaceState($.historyId, null);
+        }
+
+        $.markPageAtLocation();
+        return;
+      }
+
+      if ($.historyId !== null && historyEntryId === $.historyId) {
+        $.markPageAtLocation();
+        return;
+      }
+    }
+
+    // The entry's page is loaded afresh, as any page is in a tab the server stopped (see
+    // Hologram.loadAfresh). The browser shows the entry's URL already.
+    if (Hologram.isStopped()) {
+      return Hologram.loadAfresh(navigation, null);
+    }
+
+    // The same boundary as Hologram.#showNewPage, on the history's side of it. It cannot wait for
+    // the restore below, which a popstate carrying no snapshot skips.
+    Hologram.disarmLeftPage();
+
+    let isSnapshotUnusable, pageSnapshot;
+
+    $.#popstatesDeciding += 1;
+
+    const popstate = ++$.#popstateCount;
+
+    const isOvertaken = () =>
+      popstate !== $.#popstateCount || navigation !== Hologram.navigationCount;
+
+    try {
+      await $.savePageSnapshot();
+
+      // An entry with no id is not one Hologram saved a page under.
+      pageSnapshot =
+        historyEntryId === null
+          ? null
+          : await PageSnapshots.get(historyEntryId, entryUrl);
+
+      // A snapshot is not restored when it was taken for another identity, where it can hold
+      // another user's state, or with code other than the page's current one. Asked before
+      // anything of the page being left is given up, and the identity first, since it needs no
+      // round trip: where live reload runs, the code is a round trip to the server.
+      isSnapshotUnusable =
+        pageSnapshot !== null &&
+        (!$.#isSnapshotOfCurrentIdentity(pageSnapshot) ||
+          (await $.#isSnapshotOutdated(pageSnapshot)));
+
+      // The reads above can finish in any order, and the browser is on a later popstate's entry. Or
+      // a navigation started while they ran, a Link clicked on the page still on screen, say, and
+      // that is what the visitor did last.
+      if (isOvertaken()) {
+        return;
+      }
+
+      // What the registry answers for is about to change either way: a restore swaps it for the
+      // snapshot's, a snapshot that cannot be restored gives way to the page the server renders,
+      // and with no snapshot the document is loaded afresh. So the epoch advances here -
+      // otherwise an action armed before this point would settle against state that has been
+      // replaced underneath it.
+      Hologram.registryEpoch =
+        Math.max(Hologram.domEpoch, Hologram.registryEpoch) + 1;
+      Hologram.noteMountEpochStart(Hologram.registryEpoch);
+    } finally {
+      $.#popstatesDeciding -= 1;
+    }
+
+    // The server can have stopped serving the tab while the snapshot was read (see the check
+    // above).
+    if (Hologram.isStopped()) {
+      return Hologram.loadAfresh(navigation, null);
+    }
+
+    // The epoch of the navigation this popstate opened. What follows waits, for the snapshot's
+    // chunks and for the server, and a later navigation may supersede this one before either
+    // answers - neither the answer nor the failure of a superseded wait says anything about the
+    // navigation now in flight. That includes a Link clicked meanwhile, which moves no epoch
+    // until its page arrives.
+    const epoch = Hologram.registryEpoch;
+    const isSuperseded = () =>
+      Math.max(Hologram.domEpoch, Hologram.registryEpoch) !== epoch ||
+      isOvertaken();
+
+    // A snapshot that cannot be restored gives way to the entry's page, asked for the way a fresh
+    // visit asks for it: its middleware runs, so a page that requires a login redirects.
+    if (isSnapshotUnusable) {
+      // App code can have changed the entry's URL since the snapshot was found, and the page asked
+      // for would be the one of the old URL.
+      if ($.entryUrl() !== entryUrl) {
+        return Hologram.loadAfresh(navigation, null);
+      }
+
+      return $.loadHistoryEntryPage(
+        historyEntryId,
+        pageSnapshot,
+        epoch,
+        navigation,
+      );
+    }
+
+    // Every entry the tab has left with a known id has a snapshot, saved as it was left, in memory
+    // or, for an entry a document before a reload left, in storage, unless it was left before its
+    // page mounted: what was on screen then was the page left before it. So one with none is an
+    // entry whose snapshot could not be read back, one that was left with no id known or before its
+    // page mounted, or one that app code made or put under another URL, for which the page was not
+    // saved. Nothing else describes its page, and the state the document was loaded with belongs to
+    // whichever page and user the tab started out with, so the browser loads the entry afresh (see
+    // #reloadEntry).
+    if (pageSnapshot === null) {
+      $.#reloadEntry(event.isFoundByAddress);
+
+      return;
+    }
+
+    const pageModule = pageSnapshot.pageModule;
+
+    // A mount still waiting belongs to a navigation this one supersedes, and nothing is put in its
+    // place until the snapshot's chunks are in.
+    MountGate.cancel();
+    MountGate.require([]);
+
+    // Closes the transition. A snapshot is restored only once its chunks are in, so that one that
+    // cannot be restored leaves the tab as it was, and the entry's page is asked for instead. The
+    // chunks are asked for only once the snapshot has passed every check of its code: an old
+    // snapshot's chunks can still come from the HTTP cache, and loaded they would define old struct
+    // code over the current one.
+    const mount = async (
+      isPageModuleRegistered,
+      pageBundleDigests,
+      snapshotChunksLoaded,
+    ) => {
+      const loaded = await snapshotChunksLoaded;
+
+      // A later navigation took over meanwhile, or the page's bundle failed to load, which ended
+      // this navigation already.
+      if (isSuperseded() || ScriptRegistry.hasFailed(pageBundleDigests)) {
+        return;
+      }
+
+      // So can whether the server serves the tab (see the check before the snapshot was read).
+      if (Hologram.isStopped()) {
+        return Hologram.loadAfresh(navigation, null);
+      }
+
+      // App code can have changed the entry's URL meanwhile. The snapshot is of the page under the
+      // URL the entry had, and shown now it would stand under another, so the entry is reloaded. An
+      // app whose own popstate listener rewrites the URL on every Back gets a fresh page each time.
+      if ($.entryUrl() !== entryUrl) {
+        return Hologram.loadAfresh(navigation, null);
+      }
+
+      // The identity can have changed while the chunks loaded: a command's reply that was in
+      // flight.
+      if (!loaded || !$.#isSnapshotOfCurrentIdentity(pageSnapshot)) {
+        return $.loadHistoryEntryPage(
+          historyEntryId,
+          pageSnapshot,
+          epoch,
+          navigation,
+        );
+      }
+
+      // The history id stays the page being left's until the registry holds the page of the entry
+      // the browser went to, which the restore below puts there in the same frame: a snapshot saved
+      // meanwhile is of the page still on screen, and belongs under that page's entry.
+      $.historyId = historyEntryId;
+      $.pagePath = window.location.pathname;
+      $.markPageAtLocation();
+
+      // The snapshot was just found to be of the identity that lasts now, so the page belongs to
+      // the period that lasts now, whichever document took it.
+      Hologram.restorePageState(pageSnapshot, IdentityTracker.period);
+
+      // What the document's scripts dispatched before its first mount was for its own page.
+      // Emptied in the shim's array too, which the init may have yet to take over.
+      Hologram.pendingJsInteropActions = [];
+      globalThis.Hologram._pendingJsInteropActions?.splice(0);
+
+      // A document that hasn't mounted yet learns who it is for from its boot data. The check above
+      // means its first period still lasts: no snapshot passes it once that period has ended,
+      // before this document has saved one of its own. Before the answers and the counts, which the
+      // ingest would otherwise let go of.
+      if (Hologram.isFirstMountPending()) {
+        Hologram.ingestBootData();
+      }
+
+      $.#restoreAnswers(pageSnapshot);
+      Hologram.dataLayer?.restoreCounts(pageSnapshot.carriedCounts);
+
+      Hologram.mountWhenReady(isPageModuleRegistered);
+    };
+
+    // Whether or not the tab holds the page's code, a live reload of it before the mount reloads
+    // the tab (see LiveReload.handleReload()).
+    Hologram.loadingPageModule = pageModule;
+
+    if (Hologram.isPageModuleRegistered(pageModule)) {
+      MountGate.require([]);
+
+      return mount(true, [], $.#loadSnapshotChunks(pageSnapshot));
+    }
+
+    // Whether the failure callback ran through: the request's promise reports the same failure.
+    let hasFailed = false;
+
+    try {
+      await Client.fetchPageDigest(
+        pageModule,
+        (pageDigest) => {
+          // The scripts required and the mount waiting are the later navigation's by now.
+          if (isSuperseded()) {
+            return null;
+          }
+
+          // The snapshot was taken with another bundle of the page than the one the server serves
+          // it under now (see #isSnapshotOutdated), so it gives way to the entry's page, the way a
+          // snapshot that cannot be restored does in mount. The bundle is not asked for: the page
+          // the server renders brings its own.
+          if (pageDigest !== (pageSnapshot.pageDigest ?? null)) {
+            if (Hologram.isStopped() || $.entryUrl() !== entryUrl) {
+              return Hologram.loadAfresh(navigation, null);
+            }
+
+            return $.loadHistoryEntryPage(
+              historyEntryId,
+              pageSnapshot,
+              epoch,
+              navigation,
+            );
+          }
+
+          // Asked for before the bundle, so that both load together.
+          const snapshotChunksLoaded = $.#loadSnapshotChunks(pageSnapshot);
+
+          LiveReload.recordPageBundle(pageModule, pageDigest);
+
+          MountGate.require([pageDigest]);
+          Hologram.requestPageBundle(pageModule, pageDigest);
+
+          return mount(false, [pageDigest], snapshotChunksLoaded);
+        },
+        // The server didn't name the page's bundle: the socket is down, the answer timed out, or
+        // the lookup failed, the page being one a deploy removed or renamed, which closes the
+        // socket. Nothing says the snapshot can be restored, so the entry is loaded afresh, the way
+        // a snapshot that cannot be read back is.
+        () => {
+          // When superseded, the scripts required and the mount waiting are the later navigation's.
+          if (!isSuperseded()) {
+            // The mount that would have closed this transition is never going to run.
+            Hologram.deadEpochs.add(epoch);
+            Hologram.loadAfresh(navigation, null);
+          }
+
+          // Last, so that a throw from this callback itself still surfaces: with the socket down,
+          // the request calls it inside its promise's executor, which turns the throw into the
+          // promise's failure.
+          hasFailed = true;
+        },
+      );
+    } catch (error) {
+      if (!hasFailed) {
+        throw error;
+      }
+    }
   }
 
   // Made public to make tests easier
@@ -123,7 +520,7 @@ export default class BackForward {
   // takeOverPopstates).
   static initHistoryId(documentEntry) {
     const untaggedEntry = $.#isLoadOfExistingEntry()
-      ? $.findUntaggedEntry(documentEntry.key, documentEntry.address)
+      ? $.#findUntaggedEntry(documentEntry.key, documentEntry.address)
       : $.#dropUntaggedEntry(documentEntry.key);
 
     if (untaggedEntry !== null) {
@@ -137,7 +534,7 @@ export default class BackForward {
 
       if (!documentEntry.hasLeftEntry) {
         history.replaceState($.historyId, null);
-        $.removeUntaggedEntry(documentEntry.key);
+        $.#removeUntaggedEntry(documentEntry.key);
       }
     } else if (documentEntry.state) {
       // The entry carries an id when the tab has been on it before: gone back or forward to,
@@ -202,6 +599,49 @@ export default class BackForward {
 
   // Made public to make tests easier
   //
+  // Whether the snapshot of the history entry a new document is loaded for can be restored into
+  // it: only when the document was loaded by Back or Forward; only for the identity the server
+  // has just rendered the document for, since a snapshot taken for another can hold another
+  // user's state; and only into the page and the code it was taken with, in every build, as a
+  // snapshot that does not fit mounts from the state the server has just rendered instead. The code
+  // is the document's: its page bundle, runtime, data model and chunks, whose digests the boot data
+  // holds, so a snapshot from before a deploy that changed any of them is passed over. The snapshot is the one
+  // found under the URL the document was loaded under (see PageSnapshots.get). A Back or Forward
+  // load the server redirected has none to restore: in Chrome and Firefox it carries no id to look
+  // one up under.
+  //
+  // Any other load that finds the entry's id renders what the server has just sent: a reload, or
+  // a link or location.assign() to the URL the tab already shows, which Chrome makes a load of the
+  // same entry with its state kept.
+  //
+  // A snapshot with no identity tag is passed over too: it was taken before snapshots were tagged,
+  // or after the identity changed under its page, and can hold anyone's state. So the first Back
+  // past a reload or an external site after an upgrade renders the page fresh, once.
+  static isDocumentSnapshotRestorable(pageSnapshot, isBackForwardLoad) {
+    return (
+      pageSnapshot !== null &&
+      isBackForwardLoad &&
+      IdentityTracker.isCurrentTag(pageSnapshot.identityTag) &&
+      $.#isSnapshotOfDocumentPage(pageSnapshot) &&
+      LiveReload.snapshotMatches(
+        pageSnapshot,
+        globalThis.Hologram.initialPageDigest,
+        Hologram.runtimeDigest(),
+        Hologram.dataModelBundleDigest(),
+        Hologram.chunksDigest(),
+      )
+    );
+  }
+
+  // Whether a snapshot restore in flight waits for the chunk with the given digest.
+  static isRestoreWaitingFor(digest) {
+    return Array.from($.#restoresInFlight).some((digests) =>
+      digests.includes(digest),
+    );
+  }
+
+  // Made public to make tests easier
+  //
   // Keeps the page's URL current when app code changes the address bar's without a popstate. A
   // save sees such a change by itself, but the first save after it can be the one a Back makes, when
   // the address bar shows the other entry's URL already. A browser without the Navigation API
@@ -225,7 +665,7 @@ export default class BackForward {
         event.navigationType === "push" ||
         event.navigationType === "replace"
       ) {
-        $.refreshPageUrl();
+        $.#refreshPageUrl();
       }
     });
   }
@@ -237,6 +677,72 @@ export default class BackForward {
     window.addEventListener("pagehide", () => {
       $.untaggedEntriesMayBeStale = true;
     });
+  }
+
+  // Shows the page of the history entry the browser went to as the server renders it now, when the
+  // entry's snapshot cannot be restored. The page is asked for the way a navigation asks for one,
+  // and goes into the entry that exists already. Nothing of the tab is given up for it: the
+  // runtime, the realtime stream and the instance id stay.
+  //
+  // The fetch is a round trip, and a navigation the visitor began meanwhile takes over from it even
+  // before its own page has arrived to move the epoch on: a click on a link, or a page an action
+  // put.
+  static async loadHistoryEntryPage(
+    historyEntryId,
+    pageSnapshot,
+    epoch,
+    navigation,
+  ) {
+    const isSuperseded = () =>
+      Math.max(Hologram.domEpoch, Hologram.registryEpoch) !== epoch ||
+      Hologram.navigationCount !== navigation;
+
+    // A mount still waiting belongs to a navigation this one supersedes.
+    MountGate.cancel();
+    MountGate.require([]);
+
+    // A document that hasn't rendered has no tree to patch a fetched page onto, and its memory can
+    // already hold rows of the user the snapshot was for. The server renders the entry afresh.
+    if (Hologram.virtualDocument === null) {
+      Hologram.reloadBrowserLocation();
+      return;
+    }
+
+    // What the browser shows for the entry already, query string and fragment included.
+    const {hash, pathname, search} = window.location;
+    const pagePath = `${pathname}${search}${hash}`;
+
+    // The entry of an error page is asked for by the page requested in the first place, whose
+    // middleware then runs again.
+    const {pageModule, pageParams} = pageSnapshot.requestedPage ?? pageSnapshot;
+    const toParam = Type.tuple([pageModule, pageParams]);
+
+    try {
+      await Client.fetchPage(
+        toParam,
+        (payload) =>
+          // The page on its way is a later navigation's by now.
+          isSuperseded()
+            ? Hologram.releaseClaimOf(payload)
+            : Hologram.loadNewPage(pagePath, payload, 0, historyEntryId),
+        // Reloaded rather than replaced with the path: the address bar shows the entry's URL
+        // already, and a replace to it is a jump within the document when it has a fragment.
+        () => {
+          if (isSuperseded()) {
+            return;
+          }
+
+          Hologram.loadAfresh(navigation, null);
+        },
+      );
+    } catch (error) {
+      // The mount that would have closed this transition is never going to run.
+      if (!isSuperseded()) {
+        Hologram.deadEpochs.add(epoch);
+      }
+
+      throw error;
+    }
   }
 
   // Made public to make tests easier
@@ -272,39 +778,10 @@ export default class BackForward {
     return `${$.#HISTORY_ID_PREFIX}${Utils.uuidv7()}`;
   }
 
-  // Takes the address bar's URL as the page's, unless the browser has moved to another page's entry,
-  // whose URL the address bar shows then.
-  static refreshPageUrl() {
-    if ($.isPageAtLocation && !$.isPopstateComing) {
-      $.pageUrl = $.entryUrl();
-    }
-  }
-
-  // Loads the document afresh in the history entry the tab is on, for a popstate the runtime
-  // can't carry out. The next document checks a reload for a move no popstate was recorded for
-  // (see takeOverPopstates). After a press found by address before the runtime started, a script's
-  // push would then be taken for another press and load the page over and over, so that reload
-  // leaves a note that the next document's load is no move of its own (see #takeReloadNote). Where
-  // the note can't be stored, the entry is loaded through a replace, which is a new load and isn't
-  // checked, but which is a jump within the document when the entry's URL has a fragment.
-  static reloadEntry(isFoundByAddress) {
-    if (isFoundByAddress) {
-      try {
-        sessionStorage.setItem($.#RELOAD_NOTE_KEY, window.location.href);
-      } catch {
-        Hologram.replaceBrowserLocation(window.location.href);
-
-        return;
-      }
-    }
-
-    $.reloadHistoryEntry();
-  }
-
   // Made public to make tests easier
   //
   // Reloads the document into the entry the tab is on, for a Back or Forward the runtime can't carry
-  // out (see reloadEntry). The browser records this as a plain reload, which renders the page
+  // out (see #reloadEntry). The browser records this as a plain reload, which renders the page
   // afresh, and leaving that page would then save it over the entry's snapshot. So the entry is
   // noted for the next document (see wasReloadedForHistoryEntry).
   static reloadHistoryEntry() {
@@ -322,11 +799,62 @@ export default class BackForward {
     Hologram.reloadBrowserLocation();
   }
 
-  // Drops an entry from the list of the ones the tab left untagged (see untaggedEntries).
-  static removeUntaggedEntry(entryKey) {
-    $.#refreshUntaggedEntries();
-    $.untaggedEntries.delete(entryKey);
-    $.#writeUntaggedEntries();
+  // Made public to make tests easier
+  //
+  // Restores the given snapshot into the document it was found for, before the document's mount.
+  static restoreDocumentSnapshot(pageSnapshot) {
+    Hologram.registryEpoch =
+      Math.max(Hologram.domEpoch, Hologram.registryEpoch) + 1;
+    // The snapshot's tag matched the identity this document was rendered for (see
+    // isDocumentSnapshotRestorable), so its state belongs to this document's first period.
+    Hologram.restorePageState(pageSnapshot, IdentityTracker.documentPeriod);
+
+    // The mount after a restore reads no mount data, which is where a page's bundle digest is
+    // recorded, so this document's is recorded here: the snapshot it saves on leaving is stamped
+    // with it.
+    LiveReload.recordPageBundle(
+      pageSnapshot.pageModule,
+      globalThis.Hologram.initialPageDigest,
+    );
+
+    Hologram.ingestBootData();
+
+    // After the ingest, which lets go of the answers kept before it.
+    $.#restoreAnswers(pageSnapshot);
+  }
+
+  // Made public to make tests easier
+  //
+  // A snapshot can need more chunks than the server rendered the page with. It is restored once
+  // they are in. When one cannot be had the snapshot is passed over, and the page mounts from the
+  // state the server has just rendered, which the document carries.
+  //
+  // A start one of whose own scripts failed has failed, and restores nothing: its mount never
+  // comes, and the epoch recorded dead for it (see Hologram.handleScriptFailure) is the one it has,
+  // which a restore would move past. Checked before the chunks are asked for, so that a chunk of
+  // the document's that failed is not fetched again for the snapshot, and after they are in, for a
+  // script that failed while they loaded.
+  static async restoreStartSnapshot(pageSnapshot) {
+    const isRestorable =
+      pageSnapshot !== null &&
+      !ScriptRegistry.hasFailed(Hologram.initialScriptDigests()) &&
+      (await $.#loadSnapshotChunks(pageSnapshot)) &&
+      !ScriptRegistry.hasFailed(Hologram.initialScriptDigests());
+
+    // The snapshot was taken for the identity the document was rendered for, which can have
+    // changed while its chunks loaded. Its state would go in under a period that has ended. App code
+    // can have changed the URL since the snapshot was found, and it is of the page under the old one.
+    // A Back or Forward waiting for the first render (see handlePopstateEvent) has moved the address
+    // bar on already, and the snapshot is restored all the same: the page is the document's own until
+    // that popstate leaves it, and leaving it saves it over the entry's snapshot.
+    if (
+      isRestorable &&
+      (pageSnapshot.url === $.entryUrl() ||
+        Hologram.bootStateWaiters.length > 0) &&
+      IdentityTracker.isCurrent(IdentityTracker.documentPeriod)
+    ) {
+      $.restoreDocumentSnapshot(pageSnapshot);
+    }
   }
 
   // Saves the page on screen under its history entry's id and the URL it stands under. That is the
@@ -359,7 +887,7 @@ export default class BackForward {
       return;
     }
 
-    $.refreshPageUrl();
+    $.#refreshPageUrl();
 
     const pageSnapshot = {
       // The server's numbers the page is showing, which a document loaded later has no other way
@@ -377,7 +905,7 @@ export default class BackForward {
       dataModelBundleDigest: Hologram.dataModelBundleDigest(),
       // The identity the page's state was produced for. The snapshot is restored only for it: in
       // this document while the period lasts, in another when the tag matches (see
-      // Hologram.#isSnapshotOfCurrentIdentity and Hologram.isDocumentSnapshotRestorable).
+      // #isSnapshotOfCurrentIdentity and isDocumentSnapshotRestorable).
       identityPeriod: Hologram.pageIdentityPeriod,
       identityTag: IdentityTracker.tagFor(Hologram.pageIdentityPeriod),
       instanceId: App.instanceId,
@@ -408,7 +936,7 @@ export default class BackForward {
   // Back or Forward. Going between the entries the earlier page pushed fires popstate in a document
   // loaded from history too, which can happen before the runtime listens. The document starts as
   // the page of its own entry, and a move the browser made since is then handled like a popstate
-  // that comes before the first render (see Hologram.handlePopstateEvent). A recorded popstate is
+  // that comes before the first render (see handlePopstateEvent). A recorded popstate is
   // handled, only the last one, since each takes over from the one before it. Where none was
   // recorded, the browser can still have moved before the shell ran, when scripts placed before
   // it held the parse, and the move is told apart from one a script made with the History API
@@ -444,13 +972,13 @@ export default class BackForward {
       // App code can replace the entry's state after the press, before the runtime listens, and the
       // popstate is handled with the state the entry has now, as one that waits for the first render
       // reads it.
-      Hologram.handlePopstateEvent({...recordedPopstate, state: history.state});
+      $.handlePopstateEvent({...recordedPopstate, state: history.state});
     } else if ($.#isMissedPress()) {
       // Without the Navigation API the press was found by address, and a page loaded for it with
       // nothing saved is reloaded with a note the next document skips the check for (see
-      // reloadEntry). Checked again, a script's push taken for a press would load the page over
+      // #reloadEntry). Checked again, a script's push taken for a press would load the page over
       // and over.
-      Hologram.handlePopstateEvent({
+      $.handlePopstateEvent({
         isFoundByAddress: documentEntry.key === null,
         state: history.state,
       });
@@ -488,7 +1016,7 @@ export default class BackForward {
   // The document's own entry, when the browser is still on it.
   static #currentDocumentEntry(key) {
     return {
-      address: $.entryAddress(window.location.href),
+      address: $.#entryAddress(window.location.href),
       hasLeftEntry: false,
       key: key,
       pathname: window.location.pathname,
@@ -497,11 +1025,19 @@ export default class BackForward {
   }
 
   // Drops the entry listed under the given key, if any (see untaggedEntries), and returns null, as
-  // findUntaggedEntry does for an entry it drops.
+  // #findUntaggedEntry does for an entry it drops.
   static #dropUntaggedEntry(entryKey) {
-    $.removeUntaggedEntry(entryKey);
+    $.#removeUntaggedEntry(entryKey);
 
     return null;
+  }
+
+  // The part of an entry's URL that names its page: the path and the query string, since the query
+  // string's params are the page's params too, without the fragment, which is a place in the page.
+  static #entryAddress(url) {
+    const {pathname, search} = new URL(url);
+
+    return pathname + search;
   }
 
   // The history entry the document was loaded for (see takeOverPopstates). Where the browser has
@@ -535,7 +1071,7 @@ export default class BackForward {
         activation.entry.url;
 
       return {
-        address: $.entryAddress(url),
+        address: $.#entryAddress(url),
         hasLeftEntry: true,
         key: key,
         pathname: new URL(url).pathname,
@@ -563,7 +1099,7 @@ export default class BackForward {
         $.#isSameDocumentAddress(window.location.href, shellEntry.href);
 
       return {
-        address: $.entryAddress(entry.href),
+        address: $.#entryAddress(entry.href),
         hasLeftEntry: recordedPopstate !== null && !isFragmentJump,
         key: null,
         pathname: entry.pathname,
@@ -593,7 +1129,7 @@ export default class BackForward {
       $.#isSameDocumentAddress(shellEntry.href, loadUrl)
     ) {
       return {
-        address: $.entryAddress(shellEntry.href),
+        address: $.#entryAddress(shellEntry.href),
         hasLeftEntry: true,
         key: null,
         pathname: shellEntry.pathname,
@@ -602,12 +1138,31 @@ export default class BackForward {
     }
 
     return {
-      address: $.entryAddress(loadUrl),
+      address: $.#entryAddress(loadUrl),
       hasLeftEntry: true,
       key: null,
       pathname: new URL(loadUrl).pathname,
       state: null,
     };
+  }
+
+  // The listed entry the tab left untagged under the given key (see untaggedEntries), when its
+  // address is still the given one, the address of the entry with that key (see #entryAddress). A
+  // navigation that replaces the entry, as location.replace does, keeps its key for another page,
+  // and so can a reload the server redirects to another query string, and an entry listed under
+  // another address is then dropped.
+  static #findUntaggedEntry(entryKey, address) {
+    $.#refreshUntaggedEntries();
+
+    const untaggedEntry = $.untaggedEntries.get(entryKey) ?? null;
+
+    if (untaggedEntry === null || untaggedEntry.address === address) {
+      return untaggedEntry;
+    }
+
+    $.#removeUntaggedEntry(entryKey);
+
+    return null;
   }
 
   // What names the entry a document reloads into: its id and the URL it is under.
@@ -622,7 +1177,7 @@ export default class BackForward {
 
   // Whether the document was reloaded or loaded by Back or Forward, the loads that come with
   // entries the earlier page pushed. A browser that keeps no record of it answers no, and so does
-  // the reload an earlier document made for a press found by address (see reloadEntry): the press
+  // the reload an earlier document made for a press found by address (see #reloadEntry): the press
   // was handled, and a change of address since is one a script made.
   static #isLoadFromHistory() {
     if ($.#isNotedReload) {
@@ -677,6 +1232,17 @@ export default class BackForward {
     return $.#isHologramHistoryId(history.state);
   }
 
+  // Whether a navigation has begun whose page is not mounted yet: a popstate is deciding what to
+  // show, or the page it shows is on screen ahead of the registry, or the registry answers for it
+  // ahead of the screen, or it is mounting.
+  static #isNavigationUnderWay() {
+    return (
+      $.#popstatesDeciding > 0 ||
+      Hologram.domEpoch !== Hologram.registryEpoch ||
+      Hologram.isMounting
+    );
+  }
+
   // Whether the browser is still on the entry a popstate the shell recorded went to: by key where
   // the browser gives one, which replaceState keeps, else by address.
   static #isOnRecordedEntry(recordedPopstate) {
@@ -696,11 +1262,159 @@ export default class BackForward {
     return address.href === otherAddress.href;
   }
 
+  // Whether the snapshot was taken for the identity the tab is in now. A snapshot this document
+  // took must be of the period that lasts now: the identity must not have changed since its page
+  // was put on screen, not even to change back. A snapshot another document took names a period
+  // of that document's, and is compared by the tag it was stamped with, as at boot (see
+  // isDocumentSnapshotRestorable). Popstate reaches those too: a reloaded document keeps the
+  // history entries the document before it pushed, and their snapshots are in storage. The tag
+  // is trusted only while the document's first period lasts, the tag the server rendered it with:
+  // after any change a response that left before it can have put an old tag back.
+  static #isSnapshotOfCurrentIdentity(pageSnapshot) {
+    const {identityPeriod, identityTag} = pageSnapshot;
+
+    if (IdentityTracker.isOwnPeriod(identityPeriod)) {
+      return IdentityTracker.isCurrent(identityPeriod);
+    }
+
+    return (
+      IdentityTracker.isCurrent(IdentityTracker.documentPeriod) &&
+      IdentityTracker.isCurrentTag(identityTag)
+    );
+  }
+
+  // Whether the snapshot is of the page the server sent in this document. One URL can be answered
+  // with the page it names and with an error page in its place, so the document of an entry gone
+  // back or forward to can hold another page than the one that was left there, and lacks that
+  // page's bundle. An error page for several statuses is another page under another status, its
+  // only param. A document with no boot data has no page.
+  static #isSnapshotOfDocumentPage(pageSnapshot) {
+    const bootData = Hologram.bootData;
+
+    if (bootData === null) {
+      return false;
+    }
+
+    const pageModule = Deserializer.deserialize(bootData.pageModule);
+    const requestedPage = Hologram.deserializeRequestedPage(
+      bootData.requestedPage,
+    );
+
+    if (
+      pageSnapshot.pageModule.value !== pageModule.value ||
+      pageSnapshot.requestedPage?.pageModule.value !==
+        requestedPage?.pageModule.value
+    ) {
+      return false;
+    }
+
+    return (
+      requestedPage === null ||
+      Interpreter.isStrictlyEqual(
+        pageSnapshot.pageParams,
+        Deserializer.deserialize(bootData.pageParams),
+      )
+    );
+  }
+
+  // Whether a snapshot Back or Forward is about to restore was taken with code other than the
+  // code the page would run on now, or the tab holds the page's code in an older version: either
+  // way, the page is loaded afresh instead.
+  //
+  // In every build the snapshot's runtime, data model and chunks are compared with the document's,
+  // and its page bundle with the one the tab holds for the page, with no round trip. When the tab
+  // holds none, the page bundle is compared with the server's answer once the tab asks which
+  // bundle serves the page (see handlePopstateEvent), so it passes here.
+  //
+  // Where live reload runs, the server is asked which bundle serves the page now instead, since
+  // the page's code changes under a tab that holds it; if no answer comes, the snapshot is checked
+  // as in every build. An error page's snapshot is always outdated there. The page it stands in for
+  // decided to deny the request, and the snapshot doesn't hold which code of that page decided, so
+  // the requested page is asked for again, which also runs its middleware with its current code.
+  static async #isSnapshotOutdated(pageSnapshot) {
+    const isOutdatedLocally = () => {
+      const pageModule = pageSnapshot.pageModule;
+
+      const pageDigest = Hologram.isPageModuleRegistered(pageModule)
+        ? LiveReload.heldPageDigest(pageModule)
+        : (pageSnapshot.pageDigest ?? null);
+
+      return !LiveReload.snapshotMatches(
+        pageSnapshot,
+        pageDigest,
+        Hologram.runtimeDigest(),
+        Hologram.dataModelBundleDigest(),
+        Hologram.chunksDigest(),
+      );
+    };
+
+    if (!globalThis.Hologram.config.liveReload) {
+      return isOutdatedLocally();
+    }
+
+    if (pageSnapshot.requestedPage) {
+      return true;
+    }
+
+    let currentPageDigest;
+
+    try {
+      currentPageDigest = await Client.fetchPageDigest(pageSnapshot.pageModule);
+    } catch {
+      return isOutdatedLocally();
+    }
+
+    return (
+      !LiveReload.snapshotMatches(
+        pageSnapshot,
+        currentPageDigest,
+        Hologram.runtimeDigest(),
+        Hologram.dataModelBundleDigest(),
+        Hologram.chunksDigest(),
+      ) ||
+      LiveReload.holdsOldPageBundle(pageSnapshot.pageModule, currentPageDigest)
+    );
+  }
+
+  // Fetches the chunks the given snapshot was taken with, unless the tab has them, and answers
+  // whether they are all in. The state a snapshot holds can carry values of struct types, and
+  // their modules, whose struct functions and protocol implementations only those chunks have, so
+  // it cannot be restored without them.
+  //
+  // Unlike every other digest the tab asks for, these were not named by the server just now: a
+  // snapshot can be older than the build that serves the app, which no longer has the files. So
+  // one that fails to load is no error here, and the caller goes on without the snapshot.
+  static async #loadSnapshotChunks(pageSnapshot) {
+    // A snapshot taken before snapshots saved their chunks holds none.
+    const digests = pageSnapshot.chunkDigests ?? [];
+
+    $.#restoresInFlight.add(digests);
+    Hologram.requestChunks(digests);
+
+    try {
+      await ScriptRegistry.whenLoaded(digests);
+
+      return true;
+    } catch {
+      return false;
+    } finally {
+      $.#restoresInFlight.delete(digests);
+    }
+  }
+
   // The browser's record of how the document was loaded, or undefined where it keeps none.
   static #navigationTiming() {
     return "getEntriesByType" in performance
       ? performance.getEntriesByType("navigation")[0]
       : undefined;
+  }
+
+  // Takes the address bar's URL as the page's, unless the browser has moved to another page's entry,
+  // whose URL the address bar shows then.
+  static #refreshPageUrl() {
+    if ($.isPageAtLocation && !$.isPopstateComing) {
+      $.pageUrl = $.entryUrl();
+    }
   }
 
   // Reads the list of entries the tab left untagged (see untaggedEntries) from session storage
@@ -730,8 +1444,52 @@ export default class BackForward {
     }
   }
 
+  // Loads the document afresh in the history entry the tab is on, for a popstate the runtime
+  // can't carry out. The next document checks a reload for a move no popstate was recorded for
+  // (see takeOverPopstates). After a press found by address before the runtime started, a script's
+  // push would then be taken for another press and load the page over and over, so that reload
+  // leaves a note that the next document's load is no move of its own (see #takeReloadNote). Where
+  // the note can't be stored, the entry is loaded through a replace, which is a new load and isn't
+  // checked, but which is a jump within the document when the entry's URL has a fragment.
+  static #reloadEntry(isFoundByAddress) {
+    if (isFoundByAddress) {
+      try {
+        sessionStorage.setItem($.#RELOAD_NOTE_KEY, window.location.href);
+      } catch {
+        Hologram.replaceBrowserLocation(window.location.href);
+
+        return;
+      }
+    }
+
+    $.reloadHistoryEntry();
+  }
+
+  // Drops an entry from the list of the ones the tab left untagged (see untaggedEntries).
+  static #removeUntaggedEntry(entryKey) {
+    $.#refreshUntaggedEntries();
+    $.untaggedEntries.delete(entryKey);
+    $.#writeUntaggedEntries();
+  }
+
+  // Hands the data layer the last answers the given snapshot saved (see DataLayer.restoreAnswers).
+  // Not into other code or another data model than they were taken with, which a deploy brings: a
+  // field can query something else by now, and an answer can name what the model no longer has. The
+  // digest of the restored page's bundle is recorded by now, whichever document it was fetched for.
+  static #restoreAnswers(pageSnapshot) {
+    const fits = LiveReload.snapshotMatches(
+      pageSnapshot,
+      LiveReload.heldPageDigest(pageSnapshot.pageModule),
+      Hologram.runtimeDigest(),
+      Hologram.dataModelBundleDigest(),
+      Hologram.chunksDigest(),
+    );
+
+    Hologram.dataLayer?.restoreAnswers(fits ? pageSnapshot.lazyAnswers : []);
+  }
+
   // Takes the note an earlier document left when it reloaded for a press found by address (see
-  // reloadEntry): whether this document's load is that reload. The note counts for the next
+  // #reloadEntry): whether this document's load is that reload. The note counts for the next
   // document that starts in the tab, and only when that document was reloaded. Its address isn't
   // checked, since a redirect can load the reload from another one. A note left by a reload that
   // never loaded, as when the visitor stopped it, counts for the next reload, which then isn't

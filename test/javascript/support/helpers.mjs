@@ -36,7 +36,9 @@ import Erlang_Uri_String from "../../../assets/js/erlang/uri_string.mjs";
 import Hologram from "../../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
+import IdentityTracker from "../../../assets/js/identity_tracker.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import PageSnapshots from "../../../assets/js/page_snapshots.mjs";
 import RegexParseError from "../../../assets/js/erts/regex/regex_parse_error.mjs";
 import RegexParser from "../../../assets/js/erts/regex/regex_parser.mjs";
 import Renderer from "../../../assets/js/renderer.mjs";
@@ -429,6 +431,15 @@ export async function catchAsync(callable) {
   }
 
   return null;
+}
+
+// Undoes IdentityTracker.init(), so that a test that started the tracker leaves no period behind
+// for the next one.
+export function clearIdentityTracker() {
+  IdentityTracker.documentPeriod = null;
+  IdentityTracker.period = null;
+  IdentityTracker.periods = new Set();
+  IdentityTracker.tag = null;
 }
 
 // The real ScriptEvaluator.compile, which defineRuntimeGlobals replaces with compileInTestRealm.
@@ -1597,6 +1608,11 @@ export function registerWebApis() {
 // Hands the data layer to the runtime, as the runtime entry file of an app with a data model does.
 export function setDataLayer() {
   Hologram.dataLayer = DataLayer;
+}
+
+// What the snapshot of the given entry is kept under when its page is under the address bar's URL.
+export function snapshotKeyOf(historyId) {
+  return PageSnapshots.key(historyId, ownUrl());
 }
 
 export function syncFunFixture(paramNames, body) {
