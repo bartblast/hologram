@@ -2718,10 +2718,15 @@ defmodule Mix.Tasks.Compile.Hologram do
   # Hologram.Compiler.optional_runtime_subsystems/0), one predicate per subsystem: the data layer
   # when the application declares an entity type, the same fact that gates the database children,
   # the sync handshake and the sync constants statement, and decides whether the build serves a
-  # data model bundle (see Hologram.Compiler.data_model_bundle/3).
-  defp runtime_subsystems([]), do: []
+  # data model bundle (see Hologram.Compiler.data_model_bundle/3), and the scheduler when pausable
+  # execution is on (see Hologram.pausable_execution?/0), a setting the bundle inputs carry, so
+  # that flipping it rebuilds every bundle (see Hologram.Compiler.build_bundle_inputs/1).
+  defp runtime_subsystems(entity_types) do
+    data_layer = if entity_types == [], do: [], else: [:data_layer]
+    scheduler = if Hologram.pausable_execution?(), do: [:scheduler], else: []
 
-  defp runtime_subsystems(_entity_types), do: [:data_layer]
+    data_layer ++ scheduler
+  end
 
   defp compiler_enabled? do
     # credo:disable-for-next-line Credo.Check.Warning.MixEnv

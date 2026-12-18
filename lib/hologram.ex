@@ -169,6 +169,15 @@ defmodule Hologram do
     Process.whereis(Mix.ProjectStack) != nil and Mix.Project.get() != nil
   end
 
+  # Whether the client runs compiled code on the scheduler (see assets/js/erts/scheduler.mjs), which
+  # the runtime bundle ships only then. Internal until compiled code runs on it. Read when called,
+  # not at compile time, so that tests can change it.
+  @doc false
+  @spec pausable_execution?() :: boolean
+  def pausable_execution? do
+    Application.get_env(:hologram, :pausable_execution, false)
+  end
+
   @doc """
   Returns the secret key base.
 

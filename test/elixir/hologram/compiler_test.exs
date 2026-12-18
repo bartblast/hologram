@@ -540,7 +540,10 @@ defmodule Hologram.CompilerTest do
 
   # A copy of Hologram's JavaScript sources, so that a test can edit them.
   defp setup_bundle_inputs_test(test_subdir) do
-    on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+    on_exit(fn ->
+      Application.delete_env(:hologram, :client_stacktraces)
+      Application.delete_env(:hologram, :pausable_execution)
+    end)
 
     test_tmp_dir = Path.join([@tmp_dir, "tests", "compiler", test_subdir])
     js_dir = Path.join(test_tmp_dir, "js")
@@ -1368,6 +1371,13 @@ defmodule Hologram.CompilerTest do
       assert build_bundle_inputs(opts).client_stacktraces? == false
     end
 
+    test "names the pausable execution setting", %{opts: opts} do
+      assert build_bundle_inputs(opts).pausable_execution? == false
+
+      Application.put_env(:hologram, :pausable_execution, true)
+      assert build_bundle_inputs(opts).pausable_execution? == true
+    end
+
     test "names the version of esbuild", %{opts: opts} do
       assert build_bundle_inputs(opts).esbuild_version == Esbuild.version()
     end
@@ -1651,6 +1661,12 @@ defmodule Hologram.CompilerTest do
                  Hologram.Job,
                  Hologram.Query.Stage
                ]
+             },
+             scheduler: %{
+               class: "Scheduler",
+               file: "erts/scheduler.mjs",
+               handle: "scheduler",
+               ported_modules: []
              }
            ]
   end
@@ -6935,6 +6951,23 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(js, "\n\nHologram.dataLayer = DataLayer;\n\nHologram.run();\n\n")
     end
 
+    test "imports the scheduler and hands it to the runtime when the build ships it" do
+      js =
+        []
+        |> build_runtime_js(PLT.start(), PLT.start(), @async_sets, [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer, :scheduler]
+        )
+        |> normalize_newlines()
+
+      assert String.contains?(js, ~s'\nimport Scheduler from "#{@js_dir}/erts/scheduler.mjs";\n')
+
+      assert String.contains?(
+               js,
+               "\n\nHologram.dataLayer = DataLayer;\nHologram.scheduler = Scheduler;\n\nHologram.run();\n\n"
+             )
+    end
+
     test "imports no optional subsystem the build does not ship" do
       js =
         []
@@ -6965,6 +6998,7 @@ defmodule Hologram.CompilerTest do
       assert String.starts_with?(js, expected_imports)
 
       refute String.contains?(js, "Hologram.dataLayer")
+      refute String.contains?(js, "Scheduler")
     end
 
     test "raises on an optional subsystem it does not know" do
