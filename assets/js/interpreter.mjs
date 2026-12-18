@@ -3884,6 +3884,15 @@ export default class Interpreter {
           ? Type.listToArray(term).flatMap((item) => Type.tupleToArray(item))
           : DeepWalk.childrenOf(term);
 
+      // A range shows only these fields, so a field it doesn't show is never inspected
+      case "map":
+        return Type.isRange(term)
+          ? ["first", "last", "step"]
+              .map((name) => Type.atom(name))
+              .filter((key) => Type.mapHas(term, key))
+              .map((key) => Type.mapGet(term, key))
+          : DeepWalk.childrenOf(term);
+
       default:
         return DeepWalk.childrenOf(term);
     }
