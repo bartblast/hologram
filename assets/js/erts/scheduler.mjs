@@ -1,7 +1,10 @@
 "use strict";
 
+import ERTS from "../erts.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
+import NodeTable from "./node_table.mjs";
 import Process from "./process.mjs";
+import Type from "../type.mjs";
 
 // Runs processes on the main thread with a trampoline: compiled code is split into blocks at its
 // call sites, and the loop in run() calls one block after another, so a process's calls live on its
@@ -31,13 +34,34 @@ import Process from "./process.mjs";
 // null or undefined without pausing or ending its process is a runtime bug, which fails the process
 // too.
 //
+// Each process has a PID, and the process table maps it to the process while the process lives. A
+// spawned process gets the PID made from the next number of a counter that starts at 1 (see
+// pidFor()), and is the table's entry for that number. Code that runs outside the loop, like actions
+// and BytecodeRunner calls, runs as the root process: PID ERTS.INIT_PID (#PID<0.0.0>, number 0),
+// never queued and never ending, with a mailbox but no stack and no entry. Scheduler.current() is
+// the running process, or the root process outside the loop. reset() starts the counter and the
+// table over and makes a new root process.
+//
 // spawn() and resume() called outside a running loop schedule one run() on a microtask. Inside a
 // running loop they only queue, and the running loop takes the process.
 //
 // Hot state lives in module-level constants and lets rather than static private fields, which
 // esbuild's target turns into WeakMap lookups.
 
+// The BEAM's local PID id is 28 bits (see list_to_pid/1). A number past that carries into the serial.
+const PID_ID_LIMIT = 2 ** 28;
+
 const state = {process: null, stack: null, x: []};
+
+// The live spawned processes by their number. The root process isn't in it.
+const processTable = new Map();
+
+// The number the next spawned process's PID is made from.
+let nextProcessNumber = 1;
+
+// Made when first needed, so ERTS.INIT_PID isn't read while the modules load (see ERTS.INIT_PID).
+// Null until then and after reset().
+let rootProcess = null;
 
 // Taking from the front is O(1) amortized: queueHead moves forward, and the taken entries are
 // dropped once they are more than half of the array.
@@ -63,6 +87,24 @@ function enqueue(process) {
     drainScheduled = true;
     queueMicrotask(drain);
   }
+}
+
+// Prints a PID of a spawned process the way Interpreter.inspect prints it.
+function inspectPid(pid) {
+  const [id, serial] = pid.segments;
+  return `#PID<0.${id}.${serial}>`;
+}
+
+function getRootProcess() {
+  if (rootProcess === null) {
+    rootProcess = new Process(ERTS.INIT_PID, 0, null, []);
+    rootProcess.stack = null;
+    rootProcess.x = null;
+    rootProcess.status = "running";
+    rootProcess.frames = null;
+  }
+
+  return rootProcess;
 }
 
 function exitBlock() {
@@ -98,7 +140,46 @@ function takeFromQueue() {
 export default class Scheduler {
   static state = state;
 
+  // The running process, or the root process outside the loop.
+  static current() {
+    return state.process ?? getRootProcess();
+  }
+
+  // The live process with the given PID, or null when the PID is of a process that ended, never
+  // existed, or belongs to another node or creation.
+  static lookup(pid) {
+    const [id, serial, creation] = pid.segments;
+
+    if (
+      pid.node !== NodeTable.CLIENT_NODE ||
+      creation !== 0 ||
+      id >= PID_ID_LIMIT
+    ) {
+      return null;
+    }
+
+    const number = serial * PID_ID_LIMIT + id;
+
+    if (number === 0) {
+      return getRootProcess();
+    }
+
+    return processTable.get(number) ?? null;
+  }
+
+  // Made public to make tests easier
+  // The PID of the spawned process with the given number.
+  static pidFor(number) {
+    const id = number % PID_ID_LIMIT;
+    const serial = Math.floor(number / PID_ID_LIMIT);
+
+    return Type.pid(NodeTable.CLIENT_NODE, [id, serial, 0]);
+  }
+
   static reset() {
+    processTable.clear();
+    nextProcessNumber = 1;
+    rootProcess = null;
     queue.length = 0;
     queueHead = 0;
     running = false;
@@ -191,8 +272,21 @@ export default class Scheduler {
           failProcess(process, error);
         }
 
+        if (process.status === "failed") {
+          // So a crash isn't silent. #2307 replaces this with the BEAM's crash report.
+          console.error(
+            `Hologram: process ${inspectPid(process.pid)} failed`,
+            process.error,
+          );
+        }
+
+        // Dropping everything that holds an ended process. Each later place that holds a process
+        // (timers #2306, links and monitors #2307, registered names #2308, ETS #2315) drops it here
+        // too.
         if (process.status === "done" || process.status === "failed") {
           process.stack = null;
+          process.mailbox = null;
+          processTable.delete(process.id);
         }
 
         // Switching the process out.
@@ -209,7 +303,9 @@ export default class Scheduler {
 
   // Starts a process that runs entry with args in x[0..], and returns it.
   static spawn(entry, args) {
-    const process = new Process(entry, args);
+    const number = nextProcessNumber++;
+    const process = new Process(Scheduler.pidFor(number), number, entry, args);
+    processTable.set(number, process);
     process.stack.push(exitBlock);
     enqueue(process);
 

@@ -2,8 +2,11 @@
 
 import {assert, defineRuntimeGlobals, sinon} from "../support/helpers.mjs";
 
+import ERTS from "../../../assets/js/erts.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
+import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
+import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
@@ -25,9 +28,22 @@ function pauser() {
   return Scheduler.pause(identity);
 }
 
+function clientPid(id, serial = 0) {
+  return Type.pid(NodeTable.CLIENT_NODE, [id, serial, 0]);
+}
+
 describe("Scheduler", () => {
+  let consoleErrorStub;
+
   beforeEach(() => {
     Scheduler.reset();
+
+    // A failed process logs its error.
+    consoleErrorStub = sinon.stub(console, "error");
+  });
+
+  afterEach(() => {
+    sinon.restore();
   });
 
   it("runs a function that returns its argument", () => {
@@ -285,6 +301,138 @@ describe("Scheduler", () => {
     assert.strictEqual(x.length, 0);
   });
 
+  describe("processes", () => {
+    it("gives spawned processes PIDs made from a counter that starts at 1", () => {
+      const process1 = Scheduler.spawn(identity, []);
+      const process2 = Scheduler.spawn(identity, []);
+
+      assert.deepStrictEqual(process1.pid, clientPid(1));
+      assert.strictEqual(process1.id, 1);
+      assert.deepStrictEqual(process2.pid, clientPid(2));
+      assert.strictEqual(process2.id, 2);
+    });
+
+    it("current() is the running process inside a block", () => {
+      let seen = null;
+
+      function inspector() {
+        seen = Scheduler.current();
+        return state.stack.pop();
+      }
+
+      const process = Scheduler.spawn(inspector, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(seen, process);
+      assert.strictEqual(Scheduler.current().pid, ERTS.INIT_PID);
+    });
+
+    it("current() is the root process outside the loop", () => {
+      const root = Scheduler.current();
+
+      assert.strictEqual(root.pid, ERTS.INIT_PID);
+      assert.strictEqual(root.id, 0);
+      assert.deepStrictEqual(root.mailbox, []);
+      assert.isNull(root.stack);
+      assert.isNull(root.next);
+      assert.isNull(root.frames);
+      assert.strictEqual(Scheduler.current(), root);
+    });
+
+    it("lookup() finds a live spawned process", () => {
+      Scheduler.spawn(identity, []);
+      const process = Scheduler.spawn(identity, []);
+
+      assert.strictEqual(Scheduler.lookup(clientPid(2)), process);
+    });
+
+    it("lookup() finds the root process", () => {
+      assert.strictEqual(Scheduler.lookup(clientPid(0)), Scheduler.current());
+    });
+
+    it("lookup() gives null for a PID no process has had", () => {
+      assert.isNull(Scheduler.lookup(clientPid(1)));
+    });
+
+    it("lookup() gives null for a PID of another node", () => {
+      Scheduler.spawn(identity, []);
+
+      assert.isNull(Scheduler.lookup(Type.pid("my_node@my_host", [1, 0, 0])));
+    });
+
+    it("lookup() gives null for a PID of another creation", () => {
+      Scheduler.spawn(identity, []);
+
+      assert.isNull(
+        Scheduler.lookup(Type.pid(NodeTable.CLIENT_NODE, [1, 0, 1])),
+      );
+    });
+
+    it("lookup() gives null for a PID with the id of a live process but another serial", () => {
+      Scheduler.spawn(identity, []);
+
+      assert.isNull(Scheduler.lookup(clientPid(1, 1)));
+    });
+
+    it("lookup() gives null for a PID whose id is past 28 bits", () => {
+      assert.isNull(Scheduler.lookup(clientPid(2 ** 28)));
+    });
+
+    it("drops everything about a process that is done", () => {
+      const process = Scheduler.spawn(identity, []);
+
+      Scheduler.run();
+
+      assert.isNull(Scheduler.lookup(process.pid));
+      assert.isNull(process.mailbox);
+      assert.isNull(process.stack);
+      assert.isFalse(consoleErrorStub.called);
+    });
+
+    it("drops everything about a process that failed and logs its failure once", () => {
+      const error = new Error("my error");
+
+      function thrower() {
+        throw error;
+      }
+
+      const process = Scheduler.spawn(thrower, []);
+
+      Scheduler.run();
+
+      assert.isNull(Scheduler.lookup(process.pid));
+      assert.isNull(process.mailbox);
+      assert.isNull(process.stack);
+
+      sinon.assert.calledOnceWithExactly(
+        consoleErrorStub,
+        "Hologram: process #PID<0.1.0> failed",
+        error,
+      );
+    });
+
+    it("keeps a waiting process in the table", () => {
+      const process = Scheduler.spawn(pauser, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(Scheduler.lookup(process.pid), process);
+    });
+
+    it("pidFor() carries an id past 28 bits into the serial", () => {
+      assert.deepStrictEqual(
+        Scheduler.pidFor(2 ** 28 - 1),
+        clientPid(2 ** 28 - 1, 0),
+      );
+      assert.deepStrictEqual(Scheduler.pidFor(2 ** 28), clientPid(0, 1));
+      assert.deepStrictEqual(
+        Scheduler.pidFor(2 ** 28 * 3 + 5),
+        clientPid(5, 3),
+      );
+    });
+  });
+
   describe("pause() and resume()", () => {
     it("pauses a process and continues it at the given block with the resume values", () => {
       const process = Scheduler.spawn(pauser, []);
@@ -447,10 +595,6 @@ describe("Scheduler", () => {
   });
 
   describe("drains", () => {
-    afterEach(() => {
-      sinon.restore();
-    });
-
     it("runs a spawned process on a microtask", async () => {
       const process = Scheduler.spawn(identity, [123]);
 
@@ -541,6 +685,35 @@ describe("Scheduler", () => {
       await nextMacrotask();
 
       assert.strictEqual(process.status, "runnable");
+    });
+
+    it("starts the PIDs over at 1", () => {
+      Scheduler.spawn(identity, []);
+      Scheduler.spawn(identity, []);
+
+      Scheduler.reset();
+
+      const process = Scheduler.spawn(identity, []);
+
+      assert.deepStrictEqual(process.pid, clientPid(1));
+    });
+
+    it("empties the process table", () => {
+      const process = Scheduler.spawn(pauser, []);
+
+      Scheduler.run();
+      Scheduler.reset();
+
+      assert.isNull(Scheduler.lookup(process.pid));
+    });
+
+    it("makes a new root process", () => {
+      const root = Scheduler.current();
+
+      Scheduler.reset();
+
+      assert.notStrictEqual(Scheduler.current(), root);
+      assert.strictEqual(Scheduler.current().pid, ERTS.INIT_PID);
     });
 
     it("clears the registers, keeping the same array", () => {
