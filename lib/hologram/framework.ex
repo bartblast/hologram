@@ -250,6 +250,8 @@ defmodule Hologram.Framework do
     ],
     {Kernel, :if, 2} => [{Kernel.SpecialForms, :case, 2}, {:erlang, :"=:=", 2}],
     {Kernel, :in, 2} => [
+      # On Elixir 1.20 "in" expands to Enum.__in__/2, which Elixir 1.19 doesn't have.
+      # Enum.member?/2 stands in for it, since on 1.20 it's a thin wrapper around it.
       {Enum, :member?, 2},
       {Kernel, :-, 2},
       {Kernel.SpecialForms, :=, 2},
@@ -730,7 +732,7 @@ defmodule Hologram.Framework do
 
   ## Example
 
-      iex> deps = elixir_stdlib_erlang_deps(%{{Kernel, :!, 1} => [{Kernel, :in, 2}]})
+      iex> deps = elixir_stdlib_erlang_deps(%{{Kernel, :!, 1} => [{:erlang, :"=:=", 2}]})
       iex> deps[Kernel][{:hd, 1}]
       [{:erlang, :hd, 1}]
   """
