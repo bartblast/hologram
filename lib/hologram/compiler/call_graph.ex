@@ -618,6 +618,8 @@ defmodule Hologram.Compiler.CallGraph do
       {Exception, :message, 1},
       {Exception, :normalize, 3},
       {Macro, :inspect_atom, 3},
+      # Interpreter.applySync, the apply/3 of compiled code outside waiting code.
+      {:erlang, :apply, 3},
       {:erlang, :error, 1},
       {:erlang, :float_to_binary, 2},
       {:erlang, :hd, 1},
