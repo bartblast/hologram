@@ -34,7 +34,7 @@ defmodule Hologram.FrameworkTest do
   # a test's setup and body share its 60 s limit, while setup_all has none.
   setup_all do
     [
-      erlang_funs_availability: erlang_funs_availability(@erlang_js_dir, %{}),
+      erlang_funs_availability: erlang_funs_availability(@erlang_js_dir, stdlib_macro_deps()),
       erlang_funs_availability_with_removed_ports:
         erlang_funs_availability(
           copy_erlang_js_dir_without_ports(
@@ -45,7 +45,7 @@ defmodule Hologram.FrameworkTest do
         ),
       stdlib_call_graph: build_stdlib_call_graph(@macro_deps),
       stdlib_call_graph_without_macro_deps: build_stdlib_call_graph(%{}),
-      stdlib_deps: elixir_stdlib_erlang_deps(@macro_deps),
+      stdlib_deps: elixir_stdlib_erlang_deps(stdlib_macro_deps()),
       stdlib_deps_without_macro_deps: elixir_stdlib_erlang_deps(%{})
     ]
   end
@@ -1503,6 +1503,96 @@ defmodule Hologram.FrameworkTest do
         end)
 
       assert missing_mfas == []
+    end
+  end
+
+  describe "stdlib_status_opts/0" do
+    test "returns the in progress Erlang functions and the overrides" do
+      assert [in_progress_erlang_funs: in_progress_erlang_funs, overrides: overrides] =
+               stdlib_status_opts()
+
+      assert {:erlang, :exit, 2} in in_progress_erlang_funs
+      assert overrides[{Process, :sleep, 1}] == {:todo, 0}
+    end
+
+    test "overrides are needed, as the compiler doesn't support receive", %{
+      stdlib_call_graph: graph
+    } do
+      # An unsupported receive compiles to a call to a local receive/1, which doesn't exist.
+      assert Digraph.has_edge?(graph, {Process, :sleep, 1}, {Process, :receive, 1}),
+             "The compiler supports receive now, so remove the overrides of " <>
+               "Kernel.SpecialForms.receive/1 and Process.sleep/1 from Hologram.Framework"
+    end
+  end
+
+  describe "stdlib_status_warnings/3" do
+    setup do
+      [
+        small_stdlib_deps: %{
+          Kernel => %{{:hd, 1} => [{:erlang, :hd, 1}], {:tl, 1} => [{:erlang, :tl, 1}]}
+        }
+      ]
+    end
+
+    test "returns no warnings for labels that are needed", %{small_stdlib_deps: stdlib_deps} do
+      availability = %{{:erlang, :hd, 1} => :partial, {:erlang, :tl, 1} => :missing}
+
+      opts = [
+        in_progress_erlang_funs: [{:erlang, :hd, 1}, {:erlang, :tl, 1}],
+        overrides: %{{Kernel, :hd, 1} => {:todo, 0}}
+      ]
+
+      assert stdlib_status_warnings(availability, stdlib_deps, opts) == []
+    end
+
+    test "warns about an in progress function that no Elixir function depends on", %{
+      small_stdlib_deps: stdlib_deps
+    } do
+      # The function is also available, but only the first warning applies.
+      availability = %{{:erlang, :abs, 1} => :available}
+      opts = [in_progress_erlang_funs: [{:erlang, :abs, 1}], overrides: %{}]
+
+      assert stdlib_status_warnings(availability, stdlib_deps, opts) == [
+               ":erlang.abs/1 is labeled in progress but no Elixir function depends on it"
+             ]
+    end
+
+    test "warns about an in progress function that is available", %{
+      small_stdlib_deps: stdlib_deps
+    } do
+      availability = %{{:erlang, :hd, 1} => :available, {:erlang, :tl, 1} => :missing}
+      opts = [in_progress_erlang_funs: [{:erlang, :hd, 1}], overrides: %{}]
+
+      assert stdlib_status_warnings(availability, stdlib_deps, opts) == [
+               ":erlang.hd/1 is labeled in progress but is done, as it runs on the client"
+             ]
+    end
+
+    test "warns about an override of a function that doesn't exist", %{
+      small_stdlib_deps: stdlib_deps
+    } do
+      opts = [
+        in_progress_erlang_funs: [],
+        overrides: %{
+          {Kernel, :hd, 1} => {:todo, 0},
+          {Kernel, :hd, 2} => {:todo, 0},
+          {MissingModule, :run, 0} => {:todo, 0}
+        }
+      ]
+
+      warnings = stdlib_status_warnings(%{}, stdlib_deps, opts)
+
+      assert Enum.sort(warnings) == [
+               "Kernel.hd/2 has an override but doesn't exist",
+               "MissingModule.run/0 has an override but doesn't exist"
+             ]
+    end
+
+    test "returns no warnings for the real labels on the running Elixir and OTP", %{
+      erlang_funs_availability: availability,
+      stdlib_deps: stdlib_deps
+    } do
+      assert stdlib_status_warnings(availability, stdlib_deps, stdlib_status_opts()) == []
     end
   end
 

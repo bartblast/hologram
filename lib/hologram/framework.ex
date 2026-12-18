@@ -429,6 +429,17 @@ defmodule Hologram.Framework do
     {Task, :__using__, 1} => []
   }
 
+  @stdlib_status_opts [
+    in_progress_erlang_funs: [
+      {:erlang, :exit, 2}
+    ],
+    # Both go when the client supports receive, which Process.sleep/1 is built on
+    overrides: %{
+      {Kernel.SpecialForms, :receive, 1} => {:todo, 0},
+      {Process, :sleep, 1} => {:todo, 0}
+    }
+  ]
+
   @doc """
   Builds a call graph for Elixir standard library with macro dependencies.
 
@@ -916,6 +927,73 @@ defmodule Hologram.Framework do
   @spec stdlib_macro_deps :: %{mfa => [mfa]}
   def stdlib_macro_deps, do: @stdlib_macro_deps
 
+  @doc """
+  Returns the hand-written labels of the Elixir standard library's status, as the opts that
+  `elixir_funs_info/3`, `elixir_modules_info/3`, `elixir_overview_stats/3`, `erlang_funs_info/3` and
+  `erlang_overview_stats/3` take.
+
+  ## Example
+
+      iex> stdlib_status_opts()
+      [
+        in_progress_erlang_funs: [{:erlang, :exit, 2}],
+        overrides: %{{Process, :sleep, 1} => {:todo, 0}, ...}
+      ]
+  """
+  @spec stdlib_status_opts :: keyword()
+  def stdlib_status_opts, do: @stdlib_status_opts
+
+  @doc """
+  Returns the warnings about the hand-written labels that the running Elixir and Erlang/OTP versions
+  contradict or don't need.
+
+  ## Parameters
+
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/2`
+  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/1`
+  - `opts` - The labels, in the form `stdlib_status_opts/0` returns them
+
+  ## Returns
+
+  A list with a warning for each:
+
+  - in progress Erlang function that no Elixir function depends on,
+  - in progress Erlang function that is `:available`,
+  - overridden Elixir function that doesn't exist.
+  """
+  @spec stdlib_status_warnings(
+          erlang_funs_availability(),
+          %{module => %{{fun, arity} => [mfa]}},
+          keyword()
+        ) :: [String.t()]
+  def stdlib_status_warnings(availability, stdlib_deps, opts) do
+    dependents = dependents_by_erlang_mfa(stdlib_deps)
+    overrides = Keyword.fetch!(opts, :overrides)
+
+    in_progress_warnings =
+      opts
+      |> Keyword.fetch!(:in_progress_erlang_funs)
+      |> Enum.flat_map(fn mfa ->
+        cond do
+          not Map.has_key?(dependents, mfa) ->
+            ["#{format_mfa(mfa)} is labeled in progress but no Elixir function depends on it"]
+
+          availability[mfa] == :available ->
+            ["#{format_mfa(mfa)} is labeled in progress but is done, as it runs on the client"]
+
+          true ->
+            []
+        end
+      end)
+
+    override_warnings =
+      for {{module, fun, arity} = mfa, _override} <- overrides,
+          not match?(%{^module => %{{^fun, ^arity} => _deps}}, stdlib_deps),
+          do: "#{format_mfa(mfa)} has an override but doesn't exist"
+
+    in_progress_warnings ++ override_warnings
+  end
+
   # sobelow_skip ["DOS.BinToAtom"]
   defp aggregate_counts_by_status(items_info, item_type, status_fetcher) do
     Enum.reduce(
@@ -1059,6 +1137,10 @@ defmodule Hologram.Framework do
       |> to_string()
       |> String.starts_with?("__")
     end)
+  end
+
+  defp format_mfa({module, fun, arity}) do
+    Exception.format_mfa(module, fun, arity)
   end
 
   # Adds the edges of the compiled functions of every Erlang module the call graph's Erlang function
