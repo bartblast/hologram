@@ -76,16 +76,6 @@ export default class Utils {
     );
   }
 
-  static concatUint8Arrays(arrays) {
-    return arrays.reduce((acc, arr) => {
-      const mergedArr = new Uint8Array(acc.length + arr.length);
-      mergedArr.set(acc);
-      mergedArr.set(arr, acc.length);
-
-      return mergedArr;
-    }, new Uint8Array());
-  }
-
   static ordinal(number) {
     const enOrdinalRules = new Intl.PluralRules("en-US", {type: "ordinal"});
 

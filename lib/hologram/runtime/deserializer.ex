@@ -214,7 +214,11 @@ defmodule Hologram.Runtime.Deserializer do
     deserialize_atom(name, source)
   end
 
-  defp deserialize_module(elixir_module, :client), do: Module.safe_concat([elixir_module])
+  # Prefixed as it is, since normalizing it as an alias would turn Elixir.Foo, the client's name
+  # for :"Elixir.Elixir.Foo", into Foo.
+  defp deserialize_module(elixir_module, :client) do
+    deserialize_atom("Elixir." <> elixir_module, :client)
+  end
 
   # The names are as many as with the atoms above.
   # sobelow_skip ["DOS.ModuleConcat"]

@@ -1,5 +1,7 @@
 "use strict";
 
+import {createHash} from "node:crypto";
+
 import {
   assert,
   assertBoxedError,
@@ -28,8 +30,10 @@ import {defineModule3Fixture as defineErlangModule3Fixture} from "../support/fix
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import Deserializer from "../../../assets/js/deserializer.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Os from "../../../assets/js/erlang/os.mjs";
+import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
@@ -193,6 +197,1357 @@ function ertsErrorFrame(functionName, args) {
 }
 
 describe("Erlang", () => {
+  // The expected bytes are what :erlang.term_to_binary/1,2 gives on OTP 29.2.
+  describe("_encode_external_term/2", () => {
+    const decode = (bytes) =>
+      Erlang["binary_to_term/1"](Bitstring.fromBytes(bytes));
+
+    const encode = (term, opts = {}) =>
+      Erlang["_encode_external_term/2"](term, opts);
+
+    const assertEncoded = (term, expected, opts) =>
+      assert.deepStrictEqual(encode(term, opts), Uint8Array.from(expected));
+
+    // The node atom of the identifiers the browser makes, "hologram_client".
+    const clientNodeBytes = [
+      119, 15, 104, 111, 108, 111, 103, 114, 97, 109, 95, 99, 108, 105, 101,
+      110, 116,
+    ];
+
+    // Comparing large arrays with deepStrictEqual is slow.
+    const assertLargeEncoded = (term, expected) =>
+      assert.isTrue(Buffer.from(expected).equals(encode(term)));
+
+    describe("integers", () => {
+      it("0", () => {
+        assertEncoded(Type.integer(0), [131, 97, 0]);
+      });
+
+      it("255", () => {
+        assertEncoded(Type.integer(255), [131, 97, 255]);
+      });
+
+      it("256", () => {
+        assertEncoded(Type.integer(256), [131, 98, 0, 0, 1, 0]);
+      });
+
+      it("-1", () => {
+        assertEncoded(Type.integer(-1), [131, 98, 255, 255, 255, 255]);
+      });
+
+      it("2^31 - 1", () => {
+        assertEncoded(Type.integer(2 ** 31 - 1), [131, 98, 127, 255, 255, 255]);
+      });
+
+      it("2^31", () => {
+        assertEncoded(Type.integer(2 ** 31), [131, 110, 4, 0, 0, 0, 0, 128]);
+      });
+
+      it("-2^31", () => {
+        assertEncoded(Type.integer(-(2 ** 31)), [131, 98, 128, 0, 0, 0]);
+      });
+
+      it("-2^31 - 1", () => {
+        assertEncoded(
+          Type.integer(-(2 ** 31) - 1),
+          [131, 110, 4, 1, 1, 0, 0, 128],
+        );
+      });
+
+      it("2^53, the first integer held as a BigInt", () => {
+        assertEncoded(
+          Type.integer(2n ** 53n),
+          [131, 110, 7, 0, 0, 0, 0, 0, 0, 0, 32],
+        );
+      });
+
+      it("-2^64", () => {
+        assertEncoded(
+          Type.integer(-(2n ** 64n)),
+          [131, 110, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+        );
+      });
+
+      it("an odd number of hex digits", () => {
+        assertEncoded(
+          Type.integer(0x1234567890abcdef0n),
+          [131, 110, 9, 0, 240, 222, 188, 10, 137, 103, 69, 35, 1],
+        );
+      });
+
+      it("magnitude of 255 bytes", () => {
+        assertEncoded(Type.integer(2n ** 2040n - 1n), [
+          131,
+          110,
+          255,
+          0,
+          ...new Array(255).fill(255),
+        ]);
+      });
+
+      it("magnitude of 256 bytes", () => {
+        assertEncoded(Type.integer(2n ** 2040n), [
+          131,
+          111,
+          0,
+          0,
+          1,
+          0,
+          0,
+          ...new Array(255).fill(0),
+          1,
+        ]);
+      });
+
+      it("negative, magnitude of 256 bytes", () => {
+        assertEncoded(Type.integer(1n - 2n ** 2048n), [
+          131,
+          111,
+          0,
+          0,
+          1,
+          0,
+          1,
+          ...new Array(256).fill(255),
+        ]);
+      });
+    });
+
+    describe("floats", () => {
+      it("1.5", () => {
+        assertEncoded(Type.float(1.5), [131, 70, 63, 248, 0, 0, 0, 0, 0, 0]);
+      });
+
+      it("0.0", () => {
+        assertEncoded(Type.float(0.0), [131, 70, 0, 0, 0, 0, 0, 0, 0, 0]);
+      });
+
+      it("-0.0", () => {
+        assertEncoded(Type.float(-0.0), [131, 70, 128, 0, 0, 0, 0, 0, 0, 0]);
+      });
+
+      it("the largest one", () => {
+        assertEncoded(
+          Type.float(Number.MAX_VALUE),
+          [131, 70, 127, 239, 255, 255, 255, 255, 255, 255],
+        );
+      });
+
+      it("the smallest positive one", () => {
+        assertEncoded(
+          Type.float(Number.MIN_VALUE),
+          [131, 70, 0, 0, 0, 0, 0, 0, 0, 1],
+        );
+      });
+    });
+
+    describe("atoms", () => {
+      it("ASCII name", () => {
+        assertEncoded(atomAbc, [131, 119, 3, 97, 98, 99]);
+      });
+
+      it("empty name", () => {
+        assertEncoded(Type.atom(""), [131, 119, 0]);
+      });
+
+      it("module alias", () => {
+        assertEncoded(
+          Type.alias("Enum"),
+          [131, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117, 109],
+        );
+      });
+
+      it("name with multi-byte characters", () => {
+        assertEncoded(
+          Type.atom("zażółć"),
+          [131, 119, 10, 122, 97, 197, 188, 195, 179, 197, 130, 196, 135],
+        );
+      });
+
+      it("name with a character outside the BMP", () => {
+        assertEncoded(Type.atom("😀"), [131, 119, 4, 240, 159, 152, 128]);
+      });
+
+      it("name of 255 bytes", () => {
+        assertEncoded(Type.atom("a".repeat(255)), [
+          131,
+          119,
+          255,
+          ...new Array(255).fill(97),
+        ]);
+      });
+
+      it("name of 256 bytes", () => {
+        assertEncoded(Type.atom("ż".repeat(128)), [
+          131,
+          118,
+          1,
+          0,
+          ...new Array(128).fill([197, 188]).flat(),
+        ]);
+      });
+
+      it("the same atom twice", () => {
+        assertEncoded(
+          Type.tuple([atomA, atomB, atomA]),
+          [131, 104, 3, 119, 1, 97, 119, 1, 98, 119, 1, 97],
+        );
+      });
+    });
+
+    describe("lists", () => {
+      it("empty", () => {
+        assertEncoded(Type.list(), [131, 106]);
+      });
+
+      it("only integers from 0 to 255", () => {
+        assertEncoded(
+          Type.list([Type.integer(0), Type.integer(97), Type.integer(255)]),
+          [131, 107, 0, 3, 0, 97, 255],
+        );
+      });
+
+      it("with an integer over 255", () => {
+        assertEncoded(
+          Type.list([Type.integer(1), Type.integer(256)]),
+          [131, 108, 0, 0, 0, 2, 97, 1, 98, 0, 0, 1, 0, 106],
+        );
+      });
+
+      it("with a negative integer", () => {
+        assertEncoded(
+          Type.list([Type.integer(1), Type.integer(-1)]),
+          [131, 108, 0, 0, 0, 2, 97, 1, 98, 255, 255, 255, 255, 106],
+        );
+      });
+
+      it("with a float that equals a byte", () => {
+        assertEncoded(
+          Type.list([integer1, float1]),
+          [131, 108, 0, 0, 0, 2, 97, 1, 70, 63, 240, 0, 0, 0, 0, 0, 0, 106],
+        );
+      });
+
+      it("65535 bytes", () => {
+        assertLargeEncoded(Type.list(new Array(65535).fill(Type.integer(7))), [
+          131,
+          107,
+          255,
+          255,
+          ...new Array(65535).fill(7),
+        ]);
+      });
+
+      it("65536 bytes", () => {
+        assertLargeEncoded(Type.list(new Array(65536).fill(Type.integer(7))), [
+          131,
+          108,
+          0,
+          1,
+          0,
+          0,
+          ...new Array(65536).fill([97, 7]).flat(),
+          106,
+        ]);
+      });
+
+      it("improper, only bytes", () => {
+        assertEncoded(
+          Type.improperList([integer1, integer2]),
+          [131, 108, 0, 0, 0, 1, 97, 1, 97, 2],
+        );
+      });
+
+      it("improper, several heads", () => {
+        assertEncoded(
+          Type.improperList([integer1, integer2, atomA]),
+          [131, 108, 0, 0, 0, 2, 97, 1, 97, 2, 119, 1, 97],
+        );
+      });
+
+      it("nested 100,000 deep", () => {
+        let term = Type.list();
+
+        for (let i = 0; i < 100_000; i++) {
+          term = Type.list([term]);
+        }
+
+        assertLargeEncoded(term, [
+          131,
+          ...new Array(100_000).fill([108, 0, 0, 0, 1]).flat(),
+          106,
+          ...new Array(100_000).fill(106),
+        ]);
+      });
+    });
+
+    describe("tuples", () => {
+      it("empty", () => {
+        assertEncoded(Type.tuple(), [131, 104, 0]);
+      });
+
+      it("with elements", () => {
+        assertEncoded(
+          Type.tuple([integer1, atomA]),
+          [131, 104, 2, 97, 1, 119, 1, 97],
+        );
+      });
+
+      it("255 elements", () => {
+        assertEncoded(Type.tuple(new Array(255).fill(integer1)), [
+          131,
+          104,
+          255,
+          ...new Array(255).fill([97, 1]).flat(),
+        ]);
+      });
+
+      it("256 elements", () => {
+        assertEncoded(Type.tuple(new Array(256).fill(integer1)), [
+          131,
+          105,
+          0,
+          0,
+          1,
+          0,
+          ...new Array(256).fill([97, 1]).flat(),
+        ]);
+      });
+
+      it("is left unchanged", () => {
+        const term = Type.tuple([integer1, Type.tuple([atomA])]);
+        encode(term);
+
+        assertBoxedStrictEqual(
+          term,
+          Type.tuple([integer1, Type.tuple([atomA])]),
+        );
+      });
+    });
+
+    describe("maps", () => {
+      it("empty", () => {
+        assertEncoded(Type.map(), [131, 116, 0, 0, 0, 0]);
+      });
+
+      it("keys of many types, put in another order than the BEAM's", () => {
+        // %{[1] => {1}, {1} => "t", :k => nil, "z" => 1, 10 => 2, 3 => 4}
+        const term = Type.map([
+          [Type.list([integer1]), Type.tuple([integer1])],
+          [Type.tuple([integer1]), Type.bitstring("t")],
+          [Type.atom("k"), Type.nil()],
+          [Type.bitstring("z"), integer1],
+          [integer10, integer2],
+          [integer3, integer4],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 6, 97, 3, 97, 4, 97, 10, 97, 2, 119, 1, 107, 119,
+            3, 110, 105, 108, 104, 1, 97, 1, 109, 0, 0, 0, 1, 116, 107, 0, 1, 1,
+            104, 1, 97, 1, 109, 0, 0, 0, 1, 122, 97, 1,
+          ],
+        );
+      });
+
+      it("nested", () => {
+        // %{1 => :x, 2.0 => [], "b" => %{a: 1}}
+        const term = Type.map([
+          [integer1, atomX],
+          [float2, Type.list()],
+          [Type.bitstring("b"), mapA1],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 3, 97, 1, 119, 1, 120, 70, 64, 0, 0, 0, 0, 0, 0,
+            0, 106, 109, 0, 0, 0, 1, 98, 116, 0, 0, 0, 1, 119, 1, 97, 97, 1,
+          ],
+        );
+      });
+
+      // The order of the pairs differs from the BEAM's here, see PersistentMap.
+      it("over 32 keys", () => {
+        const term = Type.map(
+          Array.from({length: 1000}, (_, i) => [
+            Type.integer(i),
+            Type.tuple([Type.integer(i)]),
+          ]),
+        );
+
+        const bytes = encode(term);
+
+        assert.deepStrictEqual(
+          bytes.slice(0, 6),
+          Uint8Array.from([131, 116, 0, 0, 3, 232]),
+        );
+
+        assertBoxedStrictEqual(decode(bytes), term);
+      });
+    });
+
+    describe("bitstrings", () => {
+      it("empty binary", () => {
+        assertEncoded(Type.bitstring(""), [131, 109, 0, 0, 0, 0]);
+      });
+
+      it("binary created from text", () => {
+        assertEncoded(
+          Type.bitstring("abc"),
+          [131, 109, 0, 0, 0, 3, 97, 98, 99],
+        );
+      });
+
+      it("binary that isn't valid UTF-8", () => {
+        assertEncoded(
+          Bitstring.fromBytes([255, 0]),
+          [131, 109, 0, 0, 0, 2, 255, 0],
+        );
+      });
+
+      it("under 1 byte", () => {
+        assertEncoded(Type.bitstring([1, 0, 1]), [131, 77, 0, 0, 0, 1, 3, 160]);
+      });
+
+      it("bytes and leftover bits", () => {
+        assertEncoded(
+          Bitstring.fromBytes([1, 2, 6], 7),
+          [131, 77, 0, 0, 0, 3, 7, 1, 2, 6],
+        );
+      });
+
+      it("part of a binary, at a byte boundary", () => {
+        assertEncoded(
+          Bitstring.takeChunk(Type.bitstring("xabcx"), 8, 24),
+          [131, 109, 0, 0, 0, 3, 97, 98, 99],
+        );
+      });
+
+      it("part of a binary, at a bit offset, whole bytes", () => {
+        assertEncoded(
+          Bitstring.takeChunk(Bitstring.fromBytes([0xab, 0xcd, 0xef]), 4, 16),
+          [131, 109, 0, 0, 0, 2, 188, 222],
+        );
+      });
+
+      it("part of a binary, at a bit offset, with leftover bits", () => {
+        assertEncoded(
+          Bitstring.takeChunk(Bitstring.fromBytes([0xab, 0xcd, 0xef]), 4, 20),
+          [131, 77, 0, 0, 0, 3, 4, 188, 222, 240],
+        );
+      });
+    });
+
+    describe("PIDs", () => {
+      it("of another node", () => {
+        assertEncoded(
+          Type.pid("a@host", [0xffffffff, 0xfffffffe, 0xfffffffd]),
+          [
+            131, 88, 119, 6, 97, 64, 104, 111, 115, 116, 255, 255, 255, 255,
+            255, 255, 255, 254, 255, 255, 255, 253,
+          ],
+        );
+      });
+
+      it("of the client node", () => {
+        assertEncoded(Type.pid(ERTS.nodeTable.CLIENT_NODE, [1, 2, 0]), [
+          131,
+          88,
+          ...clientNodeBytes,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          2,
+          0,
+          0,
+          0,
+          0,
+        ]);
+      });
+    });
+
+    describe("ports", () => {
+      it("of another node", () => {
+        assertEncoded(
+          Type.port("a@host", [5, 1]),
+          [
+            131, 120, 119, 6, 97, 64, 104, 111, 115, 116, 0, 0, 0, 0, 0, 0, 0,
+            5, 0, 0, 0, 1,
+          ],
+        );
+      });
+
+      it("of the client node", () => {
+        assertEncoded(Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]), [
+          131,
+          120,
+          ...clientNodeBytes,
+          ...[0, 0, 0, 0, 0, 0, 0, 5],
+          ...[0, 0, 0, 0],
+        ]);
+      });
+
+      it("the largest id held as a number", () => {
+        assertEncoded(
+          Type.port("a@host", [Number.MAX_SAFE_INTEGER, 1]),
+          [
+            131, 120, 119, 6, 97, 64, 104, 111, 115, 116, 0, 31, 255, 255, 255,
+            255, 255, 255, 0, 0, 0, 1,
+          ],
+        );
+      });
+
+      it("64-bit id, held as a BigInt", () => {
+        assertEncoded(
+          Type.port("a@host", [0xfffffffffffffffen, 1]),
+          [
+            131, 120, 119, 6, 97, 64, 104, 111, 115, 116, 255, 255, 255, 255,
+            255, 255, 255, 254, 0, 0, 0, 1,
+          ],
+        );
+      });
+    });
+
+    describe("references", () => {
+      it("of another node", () => {
+        assertEncoded(
+          Type.reference("a@host", 1, [1, 2, 0xffffffff]),
+          [
+            131, 90, 0, 3, 119, 6, 97, 64, 104, 111, 115, 116, 0, 0, 0, 1, 0, 0,
+            0, 1, 0, 0, 0, 2, 255, 255, 255, 255,
+          ],
+        );
+      });
+
+      it("of the client node", () => {
+        assertEncoded(
+          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]),
+          [
+            131,
+            90,
+            ...[0, 3],
+            ...clientNodeBytes,
+            ...[0, 0, 0, 0],
+            ...[0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 1],
+          ],
+        );
+      });
+
+      it("1 id word", () => {
+        assertEncoded(
+          Type.reference("a@host", 1, [7]),
+          [
+            131, 90, 0, 1, 119, 6, 97, 64, 104, 111, 115, 116, 0, 0, 0, 1, 0, 0,
+            0, 7,
+          ],
+        );
+      });
+
+      it("5 id words", () => {
+        assertEncoded(
+          Type.reference("a@host", 1, [1, 2, 3, 4, 5]),
+          [
+            131, 90, 0, 5, 119, 6, 97, 64, 104, 111, 115, 116, 0, 0, 0, 1, 0, 0,
+            0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 5,
+          ],
+        );
+      });
+    });
+
+    describe("function captures", () => {
+      const buildCapture = (module, name, arity) =>
+        Type.functionCapture(module, name, arity, [], contextFixture());
+
+      it("Elixir function", () => {
+        assertEncoded(
+          buildCapture("Enum", "map", 2),
+          [
+            131, 113, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117,
+            109, 119, 3, 109, 97, 112, 97, 2,
+          ],
+        );
+      });
+
+      it("Erlang function", () => {
+        assertEncoded(
+          buildCapture(":lists", "map", 2),
+          [
+            131, 113, 119, 5, 108, 105, 115, 116, 115, 119, 3, 109, 97, 112, 97,
+            2,
+          ],
+        );
+      });
+
+      it("arity 255", () => {
+        assertEncoded(
+          buildCapture(":m", "f", 255),
+          [131, 113, 119, 1, 109, 119, 1, 102, 97, 255],
+        );
+      });
+    });
+
+    // The layout is the BEAM's. The uniq bytes and the node of the PID are the client's own.
+    describe("local funs", () => {
+      const initPidBytes = [88, ...clientNodeBytes, ...new Array(12).fill(0)];
+
+      // Funs of the Erlang module u.
+      const buildCompiledFun = (arity, index, env) =>
+        Type.compiledFunction(
+          Type.atom("u"),
+          "-a/2-fun-0-",
+          arity,
+          index,
+          33408613,
+          env,
+          (...args) => Type.tuple(args),
+        );
+
+      const compiledFunWithoutEnvBytes = [
+        112,
+        ...[0, 0, 0, 69], // size
+        0, // arity
+        ...[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 253, 198, 101], // new uniq
+        ...[0, 0, 0, 1], // new index
+        ...[0, 0, 0, 0], // env size
+        ...[119, 1, 117], // module
+        ...[97, 1], // index
+        ...[98, 1, 253, 198, 101], // uniq
+        ...initPidBytes,
+      ];
+
+      beforeEach(() => {
+        ERTS.funSequence.reset();
+      });
+
+      it("compiled, without env", () => {
+        assertEncoded(buildCompiledFun(0, 1, []), [
+          131,
+          ...compiledFunWithoutEnvBytes,
+        ]);
+      });
+
+      it("compiled, with env", () => {
+        const env = [integer1, atomB];
+
+        assertEncoded(buildCompiledFun(1, 0, env), [
+          131,
+          112,
+          ...[0, 0, 0, 74],
+          1,
+          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 253, 198, 101],
+          ...[0, 0, 0, 0],
+          ...[0, 0, 0, 2],
+          ...[119, 1, 117],
+          ...[97, 0],
+          ...[98, 1, 253, 198, 101],
+          ...initPidBytes,
+          ...[97, 1],
+          ...[119, 1, 98],
+        ]);
+
+        assert.deepStrictEqual(env, [integer1, atomB]);
+      });
+
+      it("in the env of another fun, with terms after it", () => {
+        const fun = buildCompiledFun(1, 2, [
+          buildCompiledFun(0, 1, []),
+          integer5,
+        ]);
+
+        assertEncoded(Type.tuple([fun, integer6]), [
+          131,
+          ...[104, 2],
+          112,
+          ...[0, 0, 0, 141],
+          1,
+          ...[0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 253, 198, 101],
+          ...[0, 0, 0, 2],
+          ...[0, 0, 0, 2],
+          ...[119, 1, 117],
+          ...[97, 2],
+          ...[98, 1, 253, 198, 101],
+          ...initPidBytes,
+          ...compiledFunWithoutEnvBytes,
+          ...[97, 5],
+          ...[97, 6],
+        ]);
+      });
+
+      it("interpreted, without env", () => {
+        const fun = Type.anonymousFunction(
+          2,
+          [],
+          contextFixture({module: "M"}),
+        );
+
+        assertEncoded(fun, [
+          131,
+          112,
+          ...[0, 0, 0, 73],
+          2,
+          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+          ...[0, 0, 0, 1],
+          ...[0, 0, 0, 0],
+          ...[119, 8, 69, 108, 105, 120, 105, 114, 46, 77],
+          ...[97, 1],
+          ...[97, 1],
+          ...initPidBytes,
+        ]);
+      });
+
+      it("interpreted, with env", () => {
+        const fun = Type.anonymousFunction(
+          0,
+          [],
+          contextFixture({module: "M", vars: {x: integer1, y: atomB}}),
+        );
+
+        assertEncoded(fun, [
+          131,
+          112,
+          ...[0, 0, 0, 78],
+          0,
+          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+          ...[0, 0, 0, 1],
+          ...[0, 0, 0, 2],
+          ...[119, 8, 69, 108, 105, 120, 105, 114, 46, 77],
+          ...[97, 1],
+          ...[97, 1],
+          ...initPidBytes,
+          ...[97, 1],
+          ...[119, 1, 98],
+        ]);
+      });
+
+      it("interpreted, with a number over 31 bits", () => {
+        ERTS.funSequence.advanceTo(2 ** 31);
+
+        const fun = Type.anonymousFunction(
+          0,
+          [],
+          contextFixture({module: "M"}),
+        );
+
+        assertEncoded(fun, [
+          131,
+          112,
+          ...[0, 0, 0, 79],
+          0,
+          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 1],
+          ...[128, 0, 0, 1],
+          ...[0, 0, 0, 0],
+          ...[119, 8, 69, 108, 105, 120, 105, 114, 46, 77],
+          ...[98, 128, 0, 0, 1],
+          ...[98, 128, 0, 0, 1],
+          ...initPidBytes,
+        ]);
+      });
+
+      it("interpreted, defined outside of any module", () => {
+        const fun = Type.anonymousFunction(0, [], Interpreter.buildContext());
+
+        assertEncoded(fun, [
+          131,
+          112,
+          ...[0, 0, 0, 68],
+          0,
+          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+          ...[0, 0, 0, 1],
+          ...[0, 0, 0, 0],
+          ...[119, 3, 110, 105, 108],
+          ...[97, 1],
+          ...[97, 1],
+          ...initPidBytes,
+        ]);
+      });
+    });
+
+    describe("native records", () => {
+      it("exported, fields in declaration order", () => {
+        const record = nativeRecordFixture([integer1, Type.tuple([integer2])], {
+          module: "my_mod",
+          name: "my_rec",
+          isExported: true,
+          fieldNames: ["y", "x"],
+        });
+
+        assertEncoded(
+          record,
+          [
+            131, 67, 0, 0, 0, 2, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+            109, 121, 95, 114, 101, 99, 119, 1, 121, 119, 1, 120, 97, 1, 104, 1,
+            97, 2,
+          ],
+        );
+      });
+
+      it("non-exported, without fields", () => {
+        const record = nativeRecordFixture([], {
+          module: "my_mod",
+          name: "my_rec",
+          isExported: false,
+          fieldNames: [],
+        });
+
+        assertEncoded(
+          record,
+          [
+            131, 67, 0, 0, 0, 0, 0, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+            109, 121, 95, 114, 101, 99,
+          ],
+        );
+      });
+    });
+
+    describe("minor version", () => {
+      const textBytes = (text) => [...Buffer.from(text, "latin1")];
+
+      const captureBytes = [
+        131,
+        113,
+        ...[100, 0, 11, ...textBytes("Elixir.Enum")],
+        ...[100, 0, 3, ...textBytes("map")],
+        ...[97, 2],
+      ];
+
+      const assertEncodedFloat = (value, text) => {
+        const padding = new Array(31 - text.length).fill(0);
+
+        assertEncoded(
+          Type.float(value),
+          [131, 99, ...textBytes(text), ...padding],
+          {minorVersion: 0},
+        );
+      };
+
+      describe("0, floats", () => {
+        it("positive", () => {
+          assertEncodedFloat(1.5, "1.50000000000000000000e+00");
+        });
+
+        it("0.0", () => {
+          assertEncodedFloat(0.0, "0.00000000000000000000e+00");
+        });
+
+        it("-0.0", () => {
+          assertEncodedFloat(-0.0, "-0.00000000000000000000e+00");
+        });
+
+        it("tie, rounded to even", () => {
+          assertEncodedFloat(
+            100000000000.0009765625,
+            "1.00000000000000976562e+11",
+          );
+        });
+
+        it("the longest text", () => {
+          assertEncodedFloat(-Number.MAX_VALUE, "-1.79769313486231570815e+308");
+        });
+
+        it("the smallest positive one", () => {
+          assertEncodedFloat(Number.MIN_VALUE, "4.94065645841246544177e-324");
+        });
+      });
+
+      it("1, float", () => {
+        assertEncoded(Type.float(1.5), [131, 70, 63, 248, 0, 0, 0, 0, 0, 0], {
+          minorVersion: 1,
+        });
+      });
+
+      [0, 1].forEach((minorVersion) => {
+        describe(`${minorVersion}, atoms`, () => {
+          const opts = {minorVersion};
+
+          it("ASCII name", () => {
+            assertEncoded(atomAbc, [131, 100, 0, 3, 97, 98, 99], opts);
+          });
+
+          it("empty name", () => {
+            assertEncoded(Type.atom(""), [131, 100, 0, 0], opts);
+          });
+
+          it("name with the last Latin-1 character", () => {
+            assertEncoded(Type.atom("éÿ"), [131, 100, 0, 2, 233, 255], opts);
+          });
+
+          it("name with the first character outside Latin-1", () => {
+            assertEncoded(
+              Type.atom("éĀ"),
+              [131, 119, 4, 195, 169, 196, 128],
+              opts,
+            );
+          });
+
+          it("name with a character outside the BMP", () => {
+            assertEncoded(
+              Type.atom("😀"),
+              [131, 119, 4, 240, 159, 152, 128],
+              opts,
+            );
+          });
+
+          it("Latin-1 name over 255 bytes in UTF-8", () => {
+            assertEncoded(
+              Type.atom("é".repeat(200)),
+              [131, 100, 0, 200, ...new Array(200).fill(233)],
+              opts,
+            );
+          });
+
+          it("other name over 255 bytes", () => {
+            assertEncoded(
+              Type.atom("ż".repeat(128)),
+              [131, 118, 1, 0, ...new Array(128).fill([197, 188]).flat()],
+              opts,
+            );
+          });
+
+          it("the same atoms twice", () => {
+            assertEncoded(
+              Type.tuple([atomA, Type.atom("ż"), atomA, Type.atom("ż")]),
+              [
+                131, 104, 4, 100, 0, 1, 97, 119, 2, 197, 188, 100, 0, 1, 97,
+                119, 2, 197, 188,
+              ],
+              opts,
+            );
+          });
+
+          it("inside a function capture", () => {
+            assertEncoded(
+              Interpreter.buildFunctionCapture(
+                Type.alias("Enum"),
+                Type.atom("map"),
+                integer2,
+              ),
+              captureBytes,
+              opts,
+            );
+          });
+
+          it("inside a PID", () => {
+            assertEncoded(
+              Type.pid("a@host", [1, 2, 3]),
+              [
+                131, 88, 100, 0, 6, 97, 64, 104, 111, 115, 116, 0, 0, 0, 1, 0,
+                0, 0, 2, 0, 0, 0, 3,
+              ],
+              opts,
+            );
+          });
+        });
+      });
+
+      it("2 is the default", () => {
+        const term = Type.tuple([Type.atom("é"), Type.float(1.5)]);
+
+        const expected = [
+          131, 104, 2, 119, 2, 195, 169, 70, 63, 248, 0, 0, 0, 0, 0, 0,
+        ];
+
+        assertEncoded(term, expected);
+        assertEncoded(term, expected, {minorVersion: 2});
+      });
+    });
+
+    describe("deterministic", () => {
+      const opts = {deterministic: true};
+
+      it("empty map", () => {
+        assertEncoded(Type.map(), [131, 116, 0, 0, 0, 0], opts);
+      });
+
+      it("atom keys, sorted by name", () => {
+        // %{b: 1, a: 2, c: 3}
+        const term = Type.map([
+          [atomB, integer1],
+          [atomA, integer2],
+          [atomC, integer3],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 3, 119, 1, 97, 97, 2, 119, 1, 98, 97, 1, 119, 1,
+            99, 97, 3,
+          ],
+          opts,
+        );
+      });
+
+      it("keys of many types", () => {
+        // %{"s" => 1, [1] => 2, %{} => 3, {1} => 4, :a => 5, 2 => 6, [] => 7}
+        const term = Type.map([
+          [Type.bitstring("s"), integer1],
+          [Type.list([integer1]), integer2],
+          [Type.map(), integer3],
+          [Type.tuple([integer1]), integer4],
+          [atomA, Type.integer(5)],
+          [integer2, Type.integer(6)],
+          [Type.list(), Type.integer(7)],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 7, 97, 2, 97, 6, 119, 1, 97, 97, 5, 104, 1, 97,
+            1, 97, 4, 116, 0, 0, 0, 0, 97, 3, 106, 97, 7, 107, 0, 1, 1, 97, 2,
+            109, 0, 0, 0, 1, 115, 97, 1,
+          ],
+          opts,
+        );
+      });
+
+      it("1 and 1.0 as keys", () => {
+        // %{1.0 => :b, 1 => :a}
+        const term = Type.map([
+          [float1, atomB],
+          [integer1, atomA],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 2, 97, 1, 119, 1, 97, 70, 63, 240, 0, 0, 0, 0, 0,
+            0, 119, 1, 98,
+          ],
+          opts,
+        );
+      });
+
+      it("0.0 and -0.0 as keys", () => {
+        // %{0.0 => :b, -0.0 => :a}
+        const term = Type.map([
+          [Type.float(0.0), atomB],
+          [Type.float(-0.0), atomA],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 2, 70, 128, 0, 0, 0, 0, 0, 0, 0, 119, 1, 97, 70,
+            0, 0, 0, 0, 0, 0, 0, 0, 119, 1, 98,
+          ],
+          opts,
+        );
+      });
+
+      it("nested maps", () => {
+        // %{b: %{d: 1, c: 2}, a: [{%{f: 3, e: 4}}]}
+        const term = Type.map([
+          [
+            atomB,
+            Type.map([
+              [Type.atom("d"), integer1],
+              [atomC, integer2],
+            ]),
+          ],
+          [
+            atomA,
+            Type.list([
+              Type.tuple([
+                Type.map([
+                  [Type.atom("f"), integer3],
+                  [Type.atom("e"), integer4],
+                ]),
+              ]),
+            ]),
+          ],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 2, 119, 1, 97, 108, 0, 0, 0, 1, 104, 1, 116, 0,
+            0, 0, 2, 119, 1, 101, 97, 4, 119, 1, 102, 97, 3, 106, 119, 1, 98,
+            116, 0, 0, 0, 2, 119, 1, 99, 97, 2, 119, 1, 100, 97, 1,
+          ],
+          opts,
+        );
+      });
+
+      it("maps as keys", () => {
+        // %{%{b: 1, a: 2} => %{d: 1, c: 2}, %{b: 1, a: 1} => 0}
+        const term = Type.map([
+          [
+            Type.map([
+              [atomB, integer1],
+              [atomA, integer2],
+            ]),
+            Type.map([
+              [Type.atom("d"), integer1],
+              [atomC, integer2],
+            ]),
+          ],
+          [
+            Type.map([
+              [atomB, integer1],
+              [atomA, integer1],
+            ]),
+            Type.integer(0),
+          ],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 2, 116, 0, 0, 0, 2, 119, 1, 97, 97, 1, 119, 1,
+            98, 97, 1, 97, 0, 116, 0, 0, 0, 2, 119, 1, 97, 97, 2, 119, 1, 98,
+            97, 1, 116, 0, 0, 0, 2, 119, 1, 99, 97, 2, 119, 1, 100, 97, 1,
+          ],
+          opts,
+        );
+      });
+
+      it("over 32 keys", () => {
+        // Map.new(40..1//-1, &{&1, &1 + 100})
+        const term = Type.map(
+          Array.from({length: 40}, (_, i) => [
+            Type.integer(40 - i),
+            Type.integer(140 - i),
+          ]),
+        );
+
+        const pairBytes = Array.from({length: 40}, (_, i) => [
+          97,
+          i + 1,
+          97,
+          i + 101,
+        ]).flat();
+
+        assertEncoded(term, [131, 116, 0, 0, 0, 40, ...pairBytes], opts);
+      });
+
+      it("leaves the map itself unchanged", () => {
+        const term = Type.map([
+          [atomB, integer1],
+          [atomA, integer2],
+        ]);
+
+        const keys = [...Type.mapKeys(term)];
+        encode(term, opts);
+
+        assert.deepStrictEqual(Type.mapKeys(term), keys);
+      });
+
+      it("with minor version 0", () => {
+        // %{b: 1.5, a: :é}
+        const term = Type.map([
+          [atomB, Type.float(1.5)],
+          [atomA, Type.atom("é")],
+        ]);
+
+        assertEncoded(
+          term,
+          [
+            131, 116, 0, 0, 0, 2, 100, 0, 1, 97, 100, 0, 1, 233, 100, 0, 1, 98,
+            99, 49, 46, 53, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48,
+            48, 48, 48, 48, 48, 48, 101, 43, 48, 48, 0, 0, 0, 0, 0,
+          ],
+          {deterministic: true, minorVersion: 0},
+        );
+      });
+    });
+
+    describe("local", () => {
+      const assertEncodedLocal = (term, expectedTermBytes) => {
+        const hash = Erlang["_local_term_hash/1"](
+          Uint8Array.from(expectedTermBytes),
+        );
+
+        const hashBytes = [24, 16, 8, 0].map((shift) => (hash >>> shift) & 255);
+
+        assertEncoded(term, [131, 121, ...hashBytes, ...expectedTermBytes], {
+          local: true,
+        });
+      };
+
+      it("own PID", () => {
+        const term = Type.pid(ERTS.nodeTable.CLIENT_NODE, [1, 2, 0]);
+
+        assertEncodedLocal(term, [88, 106, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0]);
+      });
+
+      it("own port", () => {
+        const term = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]);
+
+        assertEncodedLocal(
+          term,
+          [120, 106, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0],
+        );
+      });
+
+      it("own reference", () => {
+        const term = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2]);
+
+        assertEncodedLocal(
+          term,
+          [90, 0, 2, 106, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2],
+        );
+      });
+
+      it("identifiers of another node", () => {
+        const term = Type.tuple([
+          Type.pid("n", [1, 2, 3]),
+          Type.port("n", [5, 3]),
+          Type.reference("n", 3, [1]),
+        ]);
+
+        assertEncodedLocal(term, [
+          ...[104, 3],
+          ...[88, 119, 1, 110, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3],
+          ...[120, 119, 1, 110, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 3],
+          ...[90, 0, 1, 119, 1, 110, 0, 0, 0, 3, 0, 0, 0, 1],
+        ]);
+      });
+
+      it("identifier of the client node with another creation", () => {
+        const term = Type.pid(ERTS.nodeTable.CLIENT_NODE, [1, 2, 3]);
+
+        assertEncodedLocal(term, [
+          88,
+          ...clientNodeBytes,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          2,
+          0,
+          0,
+          0,
+          3,
+        ]);
+      });
+
+      it("atom with the name of the client node", () => {
+        assertEncodedLocal(
+          Type.atom(ERTS.nodeTable.CLIENT_NODE),
+          clientNodeBytes,
+        );
+      });
+
+      it("term longer than the initial buffer", () => {
+        const term = Type.bitstring("a".repeat(1000));
+
+        assertEncodedLocal(term, [
+          109,
+          0,
+          0,
+          3,
+          232,
+          ...new Array(1000).fill(97),
+        ]);
+      });
+
+      it("local fun, whose creator is an own PID", () => {
+        const fun = Type.compiledFunction(
+          Type.atom("u"),
+          "-a/2-fun-0-",
+          0,
+          1,
+          33408613,
+          [],
+          () => integer1,
+        );
+
+        const bytes = encode(fun, {local: true});
+        const creatorBytes = bytes.slice(-14);
+
+        assert.deepStrictEqual(
+          creatorBytes,
+          Uint8Array.from([88, 106, ...new Array(12).fill(0)]),
+        );
+
+        // The size covers everything after the tag.
+        assert.deepStrictEqual(
+          bytes.slice(6, 11),
+          Uint8Array.from([112, 0, 0, 0, bytes.length - 7]),
+        );
+      });
+
+      it("with minor version 1", () => {
+        const bytes = encode(atomX, {local: true, minorVersion: 1});
+
+        assert.deepStrictEqual(
+          bytes.slice(6),
+          Uint8Array.from([100, 0, 1, 120]),
+        );
+      });
+    });
+
+    it("raises for a value that isn't a term, like a client query", () => {
+      assert.throw(
+        () => encode(Type.list([{entity: "MyEntity"}])),
+        HologramInterpreterError,
+        'encoding {"entity":"MyEntity"} in the external term format is not yet implemented in Hologram',
+      );
+    });
+
+    it("terms that hold terms of other types", () => {
+      // {[{[], [[1, :a]]}], "x", [%{1 => {2}}]}
+      const term = Type.tuple([
+        Type.list([
+          Type.tuple([Type.list(), Type.list([Type.list([integer1, atomA])])]),
+        ]),
+        Type.bitstring("x"),
+        Type.list([Type.map([[integer1, Type.tuple([integer2])]])]),
+      ]);
+
+      assertEncoded(
+        term,
+        [
+          131, 104, 3, 108, 0, 0, 0, 1, 104, 2, 106, 108, 0, 0, 0, 1, 108, 0, 0,
+          0, 2, 97, 1, 119, 1, 97, 106, 106, 106, 109, 0, 0, 0, 1, 120, 108, 0,
+          0, 0, 1, 116, 0, 0, 0, 1, 97, 1, 104, 1, 97, 2, 106,
+        ],
+      );
+    });
+  });
+
+  describe("_local_term_hash/1", () => {
+    const localTermHash = Erlang["_local_term_hash/1"];
+    const seed = ERTS.localTermHashSeed;
+
+    afterEach(() => {
+      ERTS.localTermHashSeed = seed;
+    });
+
+    it("is the 32-bit FNV-1a hash of the seed and the bytes", () => {
+      // The published FNV-1a hash of "foobar"
+      ERTS.localTermHashSeed = 0x666f6f62;
+
+      assert.strictEqual(localTermHash(Uint8Array.from([97, 114])), 0xbf9cf968);
+    });
+
+    it("no bytes", () => {
+      ERTS.localTermHashSeed = 0;
+
+      assert.strictEqual(localTermHash(new Uint8Array()), 0x4b95f515);
+    });
+
+    it("depends on the seed", () => {
+      const bytes = Uint8Array.from([97, 1]);
+
+      ERTS.localTermHashSeed = 1;
+      const hash1 = localTermHash(bytes);
+
+      ERTS.localTermHashSeed = 2;
+      const hash2 = localTermHash(bytes);
+
+      assert.notStrictEqual(hash1, hash2);
+    });
+  });
+
   describe("_parse_datetime/2", () => {
     const parseDatetime = Erlang["_parse_datetime/2"];
 
@@ -5104,83 +6459,83 @@ describe("Erlang", () => {
     const binary_to_term = Erlang["binary_to_term/1"];
 
     describe("integers", () => {
-      it("decodes small positive integer (SMALL_INTEGER_EXT)", async () => {
+      it("decodes small positive integer (SMALL_INTEGER_EXT)", () => {
         // :erlang.term_to_binary(42) = <<131, 97, 42>>
         const binary = Bitstring.fromBytes([131, 97, 42]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.integer(42));
       });
 
-      it("decodes small positive integer (max value 255)", async () => {
+      it("decodes small positive integer (max value 255)", () => {
         // :erlang.term_to_binary(255) = <<131, 97, 255>>
         const binary = Bitstring.fromBytes([131, 97, 255]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.integer(255));
       });
 
-      it("decodes positive integer (INTEGER_EXT)", async () => {
+      it("decodes positive integer (INTEGER_EXT)", () => {
         // :erlang.term_to_binary(1000) = <<131, 98, 0, 0, 3, 232>>
         const binary = Bitstring.fromBytes([131, 98, 0, 0, 3, 232]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.integer(1000));
       });
 
-      it("decodes negative integer (INTEGER_EXT)", async () => {
+      it("decodes negative integer (INTEGER_EXT)", () => {
         // :erlang.term_to_binary(-100) = <<131, 98, 255, 255, 255, 156>>
         const binary = Bitstring.fromBytes([131, 98, 255, 255, 255, 156]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.integer(-100));
       });
 
-      it("decodes INTEGER_EXT at int32 max boundary (2^31 - 1)", async () => {
+      it("decodes INTEGER_EXT at int32 max boundary (2^31 - 1)", () => {
         // :erlang.term_to_binary(2147483647) = <<131, 98, 127, 255, 255, 255>>
         const binary = Bitstring.fromBytes([131, 98, 127, 255, 255, 255]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.integer(2147483647));
       });
 
-      it("decodes INTEGER_EXT at int32 min boundary (-2^31)", async () => {
+      it("decodes INTEGER_EXT at int32 min boundary (-2^31)", () => {
         // :erlang.term_to_binary(-2147483648) = <<131, 98, 128, 0, 0, 0>>
         const binary = Bitstring.fromBytes([131, 98, 128, 0, 0, 0]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.integer(-2147483648));
       });
 
-      it("decodes large positive integer (SMALL_BIG_EXT)", async () => {
+      it("decodes large positive integer (SMALL_BIG_EXT)", () => {
         // :erlang.term_to_binary(1000000000000) = <<131, 110, 5, 0, 0, 16, 165, 212, 232>>
         const binary = Bitstring.fromBytes([
           131, 110, 5, 0, 0, 16, 165, 212, 232,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.integer(1000000000000n));
       });
 
-      it("decodes large negative integer (SMALL_BIG_EXT)", async () => {
+      it("decodes large negative integer (SMALL_BIG_EXT)", () => {
         // :erlang.term_to_binary(-1000000000000) = <<131, 110, 5, 1, 0, 16, 165, 212, 232>>
         const binary = Bitstring.fromBytes([
           131, 110, 5, 1, 0, 16, 165, 212, 232,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.integer(-1000000000000n));
       });
 
-      it("decodes large positive integer (LARGE_BIG_EXT)", async () => {
+      it("decodes large positive integer (LARGE_BIG_EXT)", () => {
         // 2^2048 requires 257 bytes (bit 2048 is in byte 256), which requires LARGE_BIG_EXT (SMALL_BIG_EXT max is 255 bytes)
         // Format: [131, 111, length(4 bytes BE), sign(1 byte), data bytes(LE)]
         const bytes = new Uint8Array(1 + 1 + 4 + 1 + 257);
@@ -5195,67 +6550,67 @@ describe("Erlang", () => {
         bytes[263] = 1; // byte at index 7 + 256 = 263
 
         const binary = Bitstring.fromBytes(bytes);
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.integer(2n ** 2048n));
       });
 
-      it("raises ArgumentError for INTEGER_EXT boundary - value truncated", async () => {
+      it("raises ArgumentError for INTEGER_EXT boundary - value truncated", () => {
         // INTEGER_EXT (98) but only 2 bytes instead of 4
         const binary = Bitstring.fromBytes([131, 98, 0, 0]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for malformed SMALL_BIG_EXT with n exceeding data", async () => {
+      it("raises ArgumentError for malformed SMALL_BIG_EXT with n exceeding data", () => {
         // SMALL_BIG_EXT (110) with n=100 but insufficient bytes
         const binary = Bitstring.fromBytes([131, 110, 100, 0, 1, 2, 3]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for malformed LARGE_BIG_EXT with n exceeding data", async () => {
+      it("raises ArgumentError for malformed LARGE_BIG_EXT with n exceeding data", () => {
         // LARGE_BIG_EXT (111) with large n but insufficient bytes
         const binary = Bitstring.fromBytes([131, 111, 0, 0, 1, 0, 0, 1, 2, 3]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("decodes SMALL_BIG_EXT with non-{0,1} sign byte as negative", async () => {
+      it("decodes SMALL_BIG_EXT with non-{0,1} sign byte as negative", () => {
         // OTP treats any non-zero Sign byte as negative, not only 1.
         // SMALL_BIG_EXT (110), n=1, sign=2, value byte 42 -> -42.
         const binary = Bitstring.fromBytes([131, 110, 1, 2, 42]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.integer(-42));
       });
 
-      it("decodes LARGE_BIG_EXT with non-{0,1} sign byte as negative", async () => {
+      it("decodes LARGE_BIG_EXT with non-{0,1} sign byte as negative", () => {
         // OTP treats any non-zero Sign byte as negative.
         // LARGE_BIG_EXT (111), n=1, sign=255, value byte 42 -> -42.
         const binary = Bitstring.fromBytes([131, 111, 0, 0, 0, 1, 255, 42]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.integer(-42));
       });
     });
 
     describe("atoms", () => {
-      it("decodes UTF-8 atom (ATOM_UTF8_EXT)", async () => {
+      it("decodes UTF-8 atom (ATOM_UTF8_EXT)", () => {
         // élixir as UTF-8 atom using ATOM_UTF8_EXT (tag 118)
         const name = "élixir";
 
@@ -5273,30 +6628,30 @@ describe("Erlang", () => {
           ...nameBytes,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.atom(name));
       });
 
-      it("decodes UTF-8 atom (SMALL_ATOM_UTF8_EXT)", async () => {
+      it("decodes UTF-8 atom (SMALL_ATOM_UTF8_EXT)", () => {
         // :erlang.term_to_binary(:test) = <<131, 119, 4, 116, 101, 115, 116>>
         const binary = Bitstring.fromBytes([131, 119, 4, 116, 101, 115, 116]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.atom("test"));
       });
 
-      it("keeps a leading byte order mark in a UTF-8 atom", async () => {
+      it("keeps a leading byte order mark in a UTF-8 atom", () => {
         // SMALL_ATOM_UTF8_EXT (tag 119) with the name <<0xEF, 0xBB, 0xBF, "a">>
         const binary = Bitstring.fromBytes([131, 119, 4, 0xef, 0xbb, 0xbf, 97]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.atom("\uFEFFa"));
       });
 
-      it("decodes atom (ATOM_EXT)", async () => {
+      it("decodes atom (ATOM_EXT)", () => {
         // elixir as Latin-1 atom using ATOM_EXT (tag 100)
         const name = "elixir";
 
@@ -5314,12 +6669,12 @@ describe("Erlang", () => {
           ...nameBytes,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.atom(name));
       });
 
-      it("decodes small atom (SMALL_ATOM_EXT)", async () => {
+      it("decodes small atom (SMALL_ATOM_EXT)", () => {
         // elixir as Latin-1 atom using SMALL_ATOM_EXT (tag 115)
         const name = "elixir";
 
@@ -5332,43 +6687,43 @@ describe("Erlang", () => {
           ...nameBytes,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.atom(name));
       });
 
-      it("decodes longer atom", async () => {
+      it("decodes longer atom", () => {
         // :erlang.term_to_binary(:test_atom) = <<131, 119, 9, 116, 101, 115, 116, 95, 97, 116, 111, 109>>
         const binary = Bitstring.fromBytes([
           131, 119, 9, 116, 101, 115, 116, 95, 97, 116, 111, 109,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.atom("test_atom"));
       });
 
-      it("decodes true atom", async () => {
+      it("decodes true atom", () => {
         // :erlang.term_to_binary(true) = <<131, 119, 4, 116, 114, 117, 101>>
         const binary = Bitstring.fromBytes([131, 119, 4, 116, 114, 117, 101]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.atom("true"));
       });
 
-      it("decodes false atom", async () => {
+      it("decodes false atom", () => {
         // :erlang.term_to_binary(false) = <<131, 119, 5, 102, 97, 108, 115, 101>>
         const binary = Bitstring.fromBytes([
           131, 119, 5, 102, 97, 108, 115, 101,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.atom("false"));
       });
 
-      it("ATOM_EXT format with Latin-1 atoms", async () => {
+      it("ATOM_EXT format with Latin-1 atoms", () => {
         // ATOM_EXT (tag 100) with various atom names
         const testAtoms = [
           "test",
@@ -5392,13 +6747,13 @@ describe("Erlang", () => {
             ...nameBytes,
           ]);
 
-          const result = await binary_to_term(binary);
+          const result = binary_to_term(binary);
 
           assertBoxedStrictEqual(result, Type.atom(name));
         }
       });
 
-      it("SMALL_ATOM_UTF8_EXT format with UTF-8 atoms", async () => {
+      it("SMALL_ATOM_UTF8_EXT format with UTF-8 atoms", () => {
         // SMALL_ATOM_UTF8_EXT (tag 119) with multi-byte UTF-8 characters.
         // Exercises ERTS.utf8Decoder paths that the ASCII-only tests cannot.
         const testAtoms = [
@@ -5419,57 +6774,57 @@ describe("Erlang", () => {
             ...nameBytes,
           ]);
 
-          const result = await binary_to_term(binary);
+          const result = binary_to_term(binary);
 
           assertBoxedStrictEqual(result, Type.atom(name));
         }
       });
 
-      it("raises ArgumentError for malformed ATOM_EXT with length exceeding data", async () => {
+      it("raises ArgumentError for malformed ATOM_EXT with length exceeding data", () => {
         // ATOM_EXT (100) with length 100 but only 2 bytes
         const binary = Bitstring.fromBytes([131, 100, 0, 100, 65, 66]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for malformed SMALL_ATOM_UTF8_EXT with length exceeding data", async () => {
+      it("raises ArgumentError for malformed SMALL_ATOM_UTF8_EXT with length exceeding data", () => {
         // SMALL_ATOM_UTF8_EXT (119) with length 50 but only 2 bytes
         const binary = Bitstring.fromBytes([131, 119, 50, 65, 66]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for ATOM_UTF8_EXT with invalid UTF-8 bytes", async () => {
+      it("raises ArgumentError for ATOM_UTF8_EXT with invalid UTF-8 bytes", () => {
         // ATOM_UTF8_EXT (118) with length 2 and invalid UTF-8 sequence (0xC3 0x28)
         const binary = Bitstring.fromBytes([131, 118, 0, 2, 0xc3, 0x28]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for SMALL_ATOM_UTF8_EXT with invalid UTF-8 bytes", async () => {
+      it("raises ArgumentError for SMALL_ATOM_UTF8_EXT with invalid UTF-8 bytes", () => {
         // SMALL_ATOM_UTF8_EXT (119) with length 2 and invalid UTF-8 sequence (0xC3 0x28)
         const binary = Bitstring.fromBytes([131, 119, 2, 0xc3, 0x28]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for ATOM_EXT with byte length exceeding 255", async () => {
+      it("raises ArgumentError for ATOM_EXT with byte length exceeding 255", () => {
         // ATOM_EXT (100) with 256 Latin-1 bytes. OTP caps atom names at 255 chars.
         const len = 256;
 
@@ -5482,14 +6837,14 @@ describe("Erlang", () => {
 
         const binary = Bitstring.fromBytes(bytes);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for ATOM_UTF8_EXT with codepoint count exceeding 255", async () => {
+      it("raises ArgumentError for ATOM_UTF8_EXT with codepoint count exceeding 255", () => {
         // ATOM_UTF8_EXT (118) with 256 ASCII bytes (256 codepoints). OTP caps
         // UTF-8 atom names at 255 codepoints, not at byte length: 100 emoji
         // (400 bytes, 100 codepoints) is accepted by OTP, but 256 ASCII
@@ -5505,14 +6860,14 @@ describe("Erlang", () => {
 
         const binary = Bitstring.fromBytes(bytes);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("decodes ATOM_UTF8_EXT with 255 multibyte codepoints (>255 bytes)", async () => {
+      it("decodes ATOM_UTF8_EXT with 255 multibyte codepoints (>255 bytes)", () => {
         // 255 rocket emoji (4 bytes each = 1020 bytes). Exercises the
         // codepoint-vs-byte distinction: byte length > 255 is allowed when
         // codepoint count <= 255.
@@ -5529,34 +6884,34 @@ describe("Erlang", () => {
           ...nameBytes,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.atom(name));
       });
     });
 
     describe("binaries", () => {
-      it("decodes binary string (BINARY_EXT)", async () => {
+      it("decodes binary string (BINARY_EXT)", () => {
         // :erlang.term_to_binary("hello") = <<131, 109, 0, 0, 0, 5, 104, 101, 108, 108, 111>>
         const binary = Bitstring.fromBytes([
           131, 109, 0, 0, 0, 5, 104, 101, 108, 108, 111,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.bitstring("hello"));
       });
 
-      it("decodes empty binary", async () => {
+      it("decodes empty binary", () => {
         // :erlang.term_to_binary("") = <<131, 109, 0, 0, 0, 0>>
         const binary = Bitstring.fromBytes([131, 109, 0, 0, 0, 0]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.bitstring(""));
       });
 
-      it("BINARY_EXT format with various binary data", async () => {
+      it("BINARY_EXT format with various binary data", () => {
         // BINARY_EXT (tag 109) with different binary content
         const testCases = [
           new Uint8Array(0),
@@ -5581,17 +6936,17 @@ describe("Erlang", () => {
           fullBytes.set(content, 6);
 
           const binary = Bitstring.fromBytes(fullBytes);
-          const result = await binary_to_term(binary);
+          const result = binary_to_term(binary);
 
           assertBoxedStrictEqual(result, Bitstring.fromBytes(content));
         }
       });
 
-      it("raises ArgumentError for malformed BINARY_EXT with length exceeding data", async () => {
+      it("raises ArgumentError for malformed BINARY_EXT with length exceeding data", () => {
         // BINARY_EXT (109) with length 10 but only 2 bytes of data
         const binary = Bitstring.fromBytes([131, 109, 0, 0, 0, 10, 65, 66]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
@@ -5600,11 +6955,11 @@ describe("Erlang", () => {
     });
 
     describe("tuples", () => {
-      it("decodes small tuple (SMALL_TUPLE_EXT)", async () => {
+      it("decodes small tuple (SMALL_TUPLE_EXT)", () => {
         // :erlang.term_to_binary({1, 2, 3}) = <<131, 104, 3, 97, 1, 97, 2, 97, 3>>
         const binary = Bitstring.fromBytes([131, 104, 3, 97, 1, 97, 2, 97, 3]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(
           result,
@@ -5612,7 +6967,7 @@ describe("Erlang", () => {
         );
       });
 
-      it("decodes large tuple (LARGE_TUPLE_EXT)", async () => {
+      it("decodes large tuple (LARGE_TUPLE_EXT)", () => {
         // Create a tuple with 300 elements using LARGE_TUPLE_EXT (tag 105)
         const arity = 300;
 
@@ -5646,7 +7001,7 @@ describe("Erlang", () => {
         }
 
         const binary = Bitstring.fromBytes([...header, ...elementBytes]);
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assert.strictEqual(Type.isTuple(result), true);
         assert.strictEqual(Type.tupleSize(result), arity);
@@ -5655,22 +7010,22 @@ describe("Erlang", () => {
         assertBoxedStrictEqual(Type.tupleGet(result, 299), Type.integer(300)); // Verify last element
       });
 
-      it("decodes empty tuple", async () => {
+      it("decodes empty tuple", () => {
         // :erlang.term_to_binary({}) = <<131, 104, 0>>
         const binary = Bitstring.fromBytes([131, 104, 0]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.tuple([]));
       });
 
-      it("decodes nested tuple", async () => {
+      it("decodes nested tuple", () => {
         // :erlang.term_to_binary({1, {2, 3}}) = <<131, 104, 2, 97, 1, 104, 2, 97, 2, 97, 3>>
         const binary = Bitstring.fromBytes([
           131, 104, 2, 97, 1, 104, 2, 97, 2, 97, 3,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(
           result,
@@ -5681,34 +7036,34 @@ describe("Erlang", () => {
         );
       });
 
-      it("raises ArgumentError for malformed SMALL_TUPLE_EXT with arity exceeding available data", async () => {
+      it("raises ArgumentError for malformed SMALL_TUPLE_EXT with arity exceeding available data", () => {
         // SMALL_TUPLE_EXT (104) with arity 5 but only 1 element
         const binary = Bitstring.fromBytes([131, 104, 5, 97, 1]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for nested term truncation", async () => {
+      it("raises ArgumentError for nested term truncation", () => {
         // SMALL_TUPLE_EXT with 2 elements, but second element is truncated
         // [131, 104, 2, 97, 1, 97] - missing last byte
         const binary = Bitstring.fromBytes([131, 104, 2, 97, 1, 97]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for LARGE_TUPLE_EXT with zero arity but missing NIL_EXT", async () => {
+      it("raises ArgumentError for LARGE_TUPLE_EXT with zero arity but missing NIL_EXT", () => {
         // LARGE_TUPLE_EXT (105) with arity 0 - should work, but let's test malformed version
         const binary = Bitstring.fromBytes([131, 105, 0, 0, 0, 1]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
@@ -5717,20 +7072,20 @@ describe("Erlang", () => {
     });
 
     describe("lists", () => {
-      it("decodes empty list (NIL_EXT)", async () => {
+      it("decodes empty list (NIL_EXT)", () => {
         // :erlang.term_to_binary([]) = <<131, 106>>
         const binary = Bitstring.fromBytes([131, 106]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.list([]));
       });
 
-      it("decodes string list (STRING_EXT)", async () => {
+      it("decodes string list (STRING_EXT)", () => {
         // :erlang.term_to_binary([1, 2, 3]) = <<131, 107, 0, 3, 1, 2, 3>>
         const binary = Bitstring.fromBytes([131, 107, 0, 3, 1, 2, 3]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(
           result,
@@ -5738,13 +7093,13 @@ describe("Erlang", () => {
         );
       });
 
-      it("decodes proper list (LIST_EXT)", async () => {
+      it("decodes proper list (LIST_EXT)", () => {
         // :erlang.term_to_binary([100, 200, 300]) = <<131, 108, 0, 0, 0, 3, 97, 100, 98, 0, 0, 0, 200, 98, 0, 0, 1, 44, 106>>
         const binary = Bitstring.fromBytes([
           131, 108, 0, 0, 0, 3, 97, 100, 98, 0, 0, 0, 200, 98, 0, 0, 1, 44, 106,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(
           result,
@@ -5752,14 +7107,14 @@ describe("Erlang", () => {
         );
       });
 
-      it("decodes improper list (LIST_EXT)", async () => {
+      it("decodes improper list (LIST_EXT)", () => {
         // :erlang.term_to_binary([1 | [2 | [3 | 4]]]) - improper list
         // The tail is 4 instead of empty list (NIL_EXT)
         const binary = Bitstring.fromBytes([
           131, 108, 0, 0, 0, 3, 97, 1, 97, 2, 97, 3, 97, 4,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(
           result,
@@ -5772,13 +7127,13 @@ describe("Erlang", () => {
         );
       });
 
-      it("decodes LIST_EXT with proper list tail (LIST_EXT)", async () => {
+      it("decodes LIST_EXT with proper list tail (LIST_EXT)", () => {
         // LIST_EXT (108) [1 | tail] with tail = LIST_EXT [2]
         const binary = Bitstring.fromBytes([
           131, 108, 0, 0, 0, 1, 97, 1, 108, 0, 0, 0, 1, 97, 2, 106,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(
           result,
@@ -5786,13 +7141,13 @@ describe("Erlang", () => {
         );
       });
 
-      it("decodes LIST_EXT with proper list tail (STRING_EXT)", async () => {
+      it("decodes LIST_EXT with proper list tail (STRING_EXT)", () => {
         // LIST_EXT (108) [1 | tail] with tail = STRING_EXT [2, 3]
         const binary = Bitstring.fromBytes([
           131, 108, 0, 0, 0, 1, 97, 1, 107, 0, 2, 2, 3,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(
           result,
@@ -5800,13 +7155,13 @@ describe("Erlang", () => {
         );
       });
 
-      it("decodes LIST_EXT with improper list tail", async () => {
+      it("decodes LIST_EXT with improper list tail", () => {
         // LIST_EXT (108) [1 | tail] with tail = LIST_EXT [2 | 3]
         const binary = Bitstring.fromBytes([
           131, 108, 0, 0, 0, 1, 97, 1, 108, 0, 0, 0, 1, 97, 2, 97, 3,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(
           result,
@@ -5818,33 +7173,33 @@ describe("Erlang", () => {
         );
       });
 
-      it("decodes LIST_EXT with length 0 and non-list tail to the tail term", async () => {
+      it("decodes LIST_EXT with length 0 and non-list tail to the tail term", () => {
         // LIST_EXT (108) with length 0 and SMALL_INTEGER_EXT (97) 1 as tail
         // OTP collapses this to the integer 1.
         const binary = Bitstring.fromBytes([131, 108, 0, 0, 0, 0, 97, 1]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.integer(1));
       });
 
-      it("decodes LIST_EXT with length 0 and NIL_EXT tail to empty list", async () => {
+      it("decodes LIST_EXT with length 0 and NIL_EXT tail to empty list", () => {
         // LIST_EXT (108) with length 0 and NIL_EXT (106) tail
         const binary = Bitstring.fromBytes([131, 108, 0, 0, 0, 0, 106]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.list([]));
       });
 
-      it("decodes LIST_EXT with length 0 and improper-list tail to the tail term", async () => {
+      it("decodes LIST_EXT with length 0 and improper-list tail to the tail term", () => {
         // LIST_EXT (108) with length 0 and tail = LIST_EXT [1 | 2]
         // OTP collapses this to the improper list [1 | 2].
         const binary = Bitstring.fromBytes([
           131, 108, 0, 0, 0, 0, 108, 0, 0, 0, 1, 97, 1, 97, 2,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(
           result,
@@ -5852,22 +7207,22 @@ describe("Erlang", () => {
         );
       });
 
-      it("raises ArgumentError for malformed STRING_EXT with length exceeding data", async () => {
+      it("raises ArgumentError for malformed STRING_EXT with length exceeding data", () => {
         // STRING_EXT (107) with length 100 but only 2 bytes of data
         const binary = Bitstring.fromBytes([131, 107, 0, 100, 65, 66]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for malformed LIST_EXT with length exceeding data", async () => {
+      it("raises ArgumentError for malformed LIST_EXT with length exceeding data", () => {
         // LIST_EXT (108) with length 10 but no elements
         const binary = Bitstring.fromBytes([131, 108, 0, 0, 0, 10]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
@@ -5876,22 +7231,22 @@ describe("Erlang", () => {
     });
 
     describe("maps", () => {
-      it("decodes empty map", async () => {
+      it("decodes empty map", () => {
         // :erlang.term_to_binary(%{}) = <<131, 116, 0, 0, 0, 0>>
         const binary = Bitstring.fromBytes([131, 116, 0, 0, 0, 0]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.map([]));
       });
 
-      it("decodes map with atom keys", async () => {
+      it("decodes map with atom keys", () => {
         // :erlang.term_to_binary(%{a: 1, b: 2}) = <<131, 116, 0, 0, 0, 2, 119, 1, 97, 97, 1, 119, 1, 98, 97, 2>>
         const binary = Bitstring.fromBytes([
           131, 116, 0, 0, 0, 2, 119, 1, 97, 97, 1, 119, 1, 98, 97, 2,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(
           result,
@@ -5902,39 +7257,39 @@ describe("Erlang", () => {
         );
       });
 
-      it("raises ArgumentError for malformed MAP_EXT with arity exceeding data", async () => {
+      it("raises ArgumentError for malformed MAP_EXT with arity exceeding data", () => {
         // MAP_EXT (116) with arity 10 but no key-value pairs
         const binary = Bitstring.fromBytes([131, 116, 0, 0, 0, 10]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for MAP_EXT with duplicate keys", async () => {
+      it("raises ArgumentError for MAP_EXT with duplicate keys", () => {
         // MAP_EXT (116) arity=2, key1=:a value=1, key2=:a value=2 (duplicate).
         // OTP rejects MAP_EXT with non-unique keys.
         const binary = Bitstring.fromBytes([
           131, 116, 0, 0, 0, 2, 100, 0, 1, 97, 97, 1, 100, 0, 1, 97, 97, 2,
         ]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("decodes a map holding both 0.0 and -0.0 keys", async () => {
+      it("decodes a map holding both 0.0 and -0.0 keys", () => {
         // :erlang.term_to_binary(%{0.0 => 1, -0.0 => 2})
         const binary = Bitstring.fromBytes([
           131, 116, 0, 0, 0, 2, 70, 128, 0, 0, 0, 0, 0, 0, 0, 97, 2, 70, 0, 0,
           0, 0, 0, 0, 0, 0, 97, 1,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assert.equal(Type.mapSize(result), 2);
 
@@ -5949,14 +7304,14 @@ describe("Erlang", () => {
         );
       });
 
-      it('decodes a map holding both {:a, :b} and {:"a),atom(b"} keys', async () => {
+      it('decodes a map holding both {:a, :b} and {:"a),atom(b"} keys', () => {
         // :erlang.term_to_binary(%{{:a, :b} => 1, {:"a),atom(b"} => 2})
         const binary = Bitstring.fromBytes([
           131, 116, 0, 0, 0, 2, 104, 1, 119, 9, 97, 41, 44, 97, 116, 111, 109,
           40, 98, 97, 2, 104, 2, 119, 1, 97, 119, 1, 98, 97, 1,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assert.equal(Type.mapSize(result), 2);
 
@@ -5973,36 +7328,36 @@ describe("Erlang", () => {
     });
 
     describe("floats", () => {
-      it("decodes NEW_FLOAT_EXT (IEEE 754 double)", async () => {
+      it("decodes NEW_FLOAT_EXT (IEEE 754 double)", () => {
         // :erlang.term_to_binary(3.14159) with NEW_FLOAT_EXT tag
         const binary = Bitstring.fromBytes([
           131, 70, 64, 9, 33, 249, 240, 27, 134, 110,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.float(3.14159));
       });
 
-      it("decodes NEW_FLOAT_EXT for negative float", async () => {
+      it("decodes NEW_FLOAT_EXT for negative float", () => {
         // :erlang.term_to_binary(-2.5)
         const binary = Bitstring.fromBytes([131, 70, 192, 4, 0, 0, 0, 0, 0, 0]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.float(-2.5));
       });
 
-      it("decodes NEW_FLOAT_EXT for zero", async () => {
+      it("decodes NEW_FLOAT_EXT for zero", () => {
         // :erlang.term_to_binary(0.0)
         const binary = Bitstring.fromBytes([131, 70, 0, 0, 0, 0, 0, 0, 0, 0]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.float(0.0));
       });
 
-      it("decodes FLOAT_EXT (deprecated string format)", async () => {
+      it("decodes FLOAT_EXT (deprecated string format)", () => {
         // FLOAT_EXT: tag 99, followed by 31 bytes (null-terminated string).
         // Encoding 1.5 as "1.50000000000000000000e+00" (31 bytes with null padding).
         const floatStr = "1.50000000000000000000e+00";
@@ -6017,12 +7372,204 @@ describe("Erlang", () => {
         // Remaining bytes are 0 (null padding)
         const binary = Bitstring.fromBytes(bytes);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.float(1.5));
       });
 
-      it("raises ArgumentError for FLOAT_EXT with truncated data", async () => {
+      describe("FLOAT_EXT text", () => {
+        const decodeText = (text) => {
+          const bytes = new Uint8Array(33);
+          bytes[0] = 131;
+          bytes[1] = 99;
+
+          for (let i = 0; i < text.length; i++) {
+            bytes[2 + i] = text.charCodeAt(i);
+          }
+
+          return binary_to_term(Bitstring.fromBytes(bytes));
+        };
+
+        it("accepts 1.5", () => {
+          assertBoxedStrictEqual(decodeText("1.5"), Type.float(1.5));
+        });
+
+        it("accepts 1.50000000000000000000e+00", () => {
+          assertBoxedStrictEqual(
+            decodeText("1.50000000000000000000e+00"),
+            Type.float(1.5),
+          );
+        });
+
+        it("accepts -0.0", () => {
+          assertBoxedStrictEqual(decodeText("-0.0"), Type.float(-0.0));
+        });
+
+        it("accepts 1.0e5", () => {
+          assertBoxedStrictEqual(decodeText("1.0e5"), Type.float(100000.0));
+        });
+
+        it("accepts +1.5", () => {
+          assertBoxedStrictEqual(decodeText("+1.5"), Type.float(1.5));
+        });
+
+        it("accepts 1.5E+00", () => {
+          assertBoxedStrictEqual(decodeText("1.5E+00"), Type.float(1.5));
+        });
+
+        it("accepts 01.5", () => {
+          assertBoxedStrictEqual(decodeText("01.5"), Type.float(1.5));
+        });
+
+        it("ignores everything after the first NUL", () => {
+          assertBoxedStrictEqual(decodeText("1.5\0\nabc"), Type.float(1.5));
+        });
+
+        it("accepts a NUL in the last byte", () => {
+          assertBoxedStrictEqual(
+            decodeText("1.5" + "0".repeat(27) + "\0"),
+            Type.float(1.5),
+          );
+        });
+
+        it("refuses text with no NUL", () => {
+          assertBoxedError(
+            () => decodeText("1.5" + "0".repeat(28)),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses "1"', () => {
+          assertBoxedError(
+            () => decodeText("1"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses " 1.5"', () => {
+          assertBoxedError(
+            () => decodeText(" 1.5"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses "1.5x"', () => {
+          assertBoxedError(
+            () => decodeText("1.5x"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses "1.5e"', () => {
+          assertBoxedError(
+            () => decodeText("1.5e"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses ".5"', () => {
+          assertBoxedError(
+            () => decodeText(".5"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses "0x10"', () => {
+          assertBoxedError(
+            () => decodeText("0x10"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses "1.5   "', () => {
+          assertBoxedError(
+            () => decodeText("1.5   "),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses "1_0.0"', () => {
+          assertBoxedError(
+            () => decodeText("1_0.0"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses "1e5"', () => {
+          assertBoxedError(
+            () => decodeText("1e5"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses "inf"', () => {
+          assertBoxedError(
+            () => decodeText("inf"),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it('refuses "1."', () => {
+          assertBoxedError(
+            () => decodeText("1."),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        });
+
+        it("ignores what follows the NUL", () => {
+          assertBoxedStrictEqual(decodeText("1.5\0xyz"), Type.float(1.5));
+        });
+      });
+
+      it("raises ArgumentError for FLOAT_EXT with truncated data", () => {
         // Only 10 bytes after tag instead of 31
         const bytes = new Uint8Array([
           131, 99, 49, 46, 50, 51, 0, 0, 0, 0, 0, 0,
@@ -6030,65 +7577,65 @@ describe("Erlang", () => {
 
         const binary = Bitstring.fromBytes(bytes);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for NEW_FLOAT_EXT truncated", async () => {
+      it("raises ArgumentError for NEW_FLOAT_EXT truncated", () => {
         // NEW_FLOAT_EXT (70) but only 4 bytes instead of 8
         const binary = Bitstring.fromBytes([131, 70, 0, 0, 0, 0]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for NEW_FLOAT_EXT with NaN bit pattern", async () => {
+      it("raises ArgumentError for NEW_FLOAT_EXT with NaN bit pattern", () => {
         // NEW_FLOAT_EXT (70) followed by IEEE 754 quiet NaN bytes.
         // OTP rejects non-finite floats.
         const binary = Bitstring.fromBytes([
           131, 70, 127, 248, 0, 0, 0, 0, 0, 0,
         ]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for NEW_FLOAT_EXT with +Infinity bit pattern", async () => {
+      it("raises ArgumentError for NEW_FLOAT_EXT with +Infinity bit pattern", () => {
         // NEW_FLOAT_EXT (70) followed by IEEE 754 +Infinity bytes.
         const binary = Bitstring.fromBytes([
           131, 70, 127, 240, 0, 0, 0, 0, 0, 0,
         ]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for NEW_FLOAT_EXT with -Infinity bit pattern", async () => {
+      it("raises ArgumentError for NEW_FLOAT_EXT with -Infinity bit pattern", () => {
         // NEW_FLOAT_EXT (70) followed by IEEE 754 -Infinity bytes.
         const binary = Bitstring.fromBytes([
           131, 70, 255, 240, 0, 0, 0, 0, 0, 0,
         ]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for FLOAT_EXT with Infinity string", async () => {
+      it("raises ArgumentError for FLOAT_EXT with Infinity string", () => {
         // FLOAT_EXT (99) with the string "Infinity" - parseFloat returns
         // Infinity, but OTP rejects non-finite floats.
         const floatStr = "Infinity";
@@ -6102,7 +7649,7 @@ describe("Erlang", () => {
 
         const binary = Bitstring.fromBytes(bytes);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
@@ -6111,7 +7658,7 @@ describe("Erlang", () => {
     });
 
     describe("bitstrings", () => {
-      it("decodes BIT_BINARY_EXT with partial byte", async () => {
+      it("decodes BIT_BINARY_EXT with partial byte", () => {
         // Bitstring with 5 bits: <<1::5>>
         // 131 - VERSION_NUMBER
         // 77 - BIT_BINARY_EXT
@@ -6120,12 +7667,12 @@ describe("Erlang", () => {
         // 0b00001000 (8) - the byte with 5 bits set (bit pattern 00001)
         const binary = Bitstring.fromBytes([131, 77, 0, 0, 0, 1, 5, 8]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Bitstring.fromBits([0, 0, 0, 0, 1]));
       });
 
-      it("decodes BIT_BINARY_EXT with full bytes (Bits=8)", async () => {
+      it("decodes BIT_BINARY_EXT with full bytes (Bits=8)", () => {
         // BIT_BINARY_EXT with 2 bytes, 8 bits used in last byte
         // 131 - VERSION_MAGIC
         // 77 - BIT_BINARY_EXT
@@ -6134,42 +7681,42 @@ describe("Erlang", () => {
         // 255, 0 - the actual data bytes
         const binary = Bitstring.fromBytes([131, 77, 0, 0, 0, 2, 8, 255, 0]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Bitstring.fromBytes([255, 0]));
       });
 
-      it("raises ArgumentError for malformed BIT_BINARY_EXT with length exceeding data", async () => {
+      it("raises ArgumentError for malformed BIT_BINARY_EXT with length exceeding data", () => {
         // BIT_BINARY_EXT (77) with length 100 but only 2 bytes
         const binary = Bitstring.fromBytes([131, 77, 0, 0, 0, 100, 5, 65, 66]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for BIT_BINARY_EXT with Bits=0", async () => {
+      it("raises ArgumentError for BIT_BINARY_EXT with Bits=0", () => {
         // BIT_BINARY_EXT (77) with length 1, bits 0 (invalid - spec says 1-8).
         // Pins the Bits arm of the guard; the Length=0 test below pins the
         // Length arm. Without this test, removing the `bits < 1 || bits > 8`
         // check would not fail any other existing test.
         const binary = Bitstring.fromBytes([131, 77, 0, 0, 0, 1, 0, 0]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for BIT_BINARY_EXT with Length=0", async () => {
+      it("raises ArgumentError for BIT_BINARY_EXT with Length=0", () => {
         // BIT_BINARY_EXT (77) with length 0, bits 8. OTP rejects: trailing-
         // bits count is meaningless without any data byte.
         const binary = Bitstring.fromBytes([131, 77, 0, 0, 0, 0, 8]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
@@ -6178,7 +7725,7 @@ describe("Erlang", () => {
     });
 
     describe("references", () => {
-      it("decodes REFERENCE_EXT", async () => {
+      it("decodes REFERENCE_EXT", () => {
         // REFERENCE_EXT (deprecated format), node encoded as SMALL_ATOM_UTF8_EXT.
         // 131 - VERSION_NUMBER
         // 101 - REFERENCE_EXT
@@ -6192,7 +7739,7 @@ describe("Erlang", () => {
           111, 115, 116, 0, 0, 0, 42, 1,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "reference");
         assert.strictEqual(result.node, "nonode@nohost");
@@ -6200,7 +7747,7 @@ describe("Erlang", () => {
         assert.deepStrictEqual(result.idWords, [42]);
       });
 
-      it("decodes REFERENCE_EXT with SMALL_ATOM_EXT", async () => {
+      it("decodes REFERENCE_EXT with SMALL_ATOM_EXT", () => {
         // Integration test: SMALL_ATOM_EXT used as the node sub-term.
         // Validates SMALL_ATOM_EXT's newOffset is correctly propagated when the
         // atom is followed by more bytes - the standalone atom test cannot
@@ -6217,7 +7764,7 @@ describe("Erlang", () => {
           111, 115, 116, 0, 0, 1, 200, 3,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "reference");
         assert.strictEqual(result.node, "nonode@nohost");
@@ -6225,7 +7772,7 @@ describe("Erlang", () => {
         assert.deepStrictEqual(result.idWords, [456]);
       });
 
-      it("decodes NEW_REFERENCE_EXT", async () => {
+      it("decodes NEW_REFERENCE_EXT", () => {
         // NEW_REFERENCE_EXT with SMALL_ATOM_UTF8_EXT node
         // 131 - VERSION_NUMBER
         // 114 - NEW_REFERENCE_EXT
@@ -6240,7 +7787,7 @@ describe("Erlang", () => {
           104, 111, 115, 116, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "reference");
         assert.strictEqual(result.node, "nonode@nohost");
@@ -6248,7 +7795,7 @@ describe("Erlang", () => {
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
       });
 
-      it("decodes NEW_REFERENCE_EXT with ATOM_EXT", async () => {
+      it("decodes NEW_REFERENCE_EXT with ATOM_EXT", () => {
         // NEW_REFERENCE_EXT with ATOM_EXT node (deprecated format)
         // 131 - VERSION_NUMBER
         // 114 - NEW_REFERENCE_EXT
@@ -6265,7 +7812,7 @@ describe("Erlang", () => {
           111, 104, 111, 115, 116, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "reference");
         assert.strictEqual(result.node, "nonode@nohost");
@@ -6273,7 +7820,7 @@ describe("Erlang", () => {
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
       });
 
-      it("decodes NEWER_REFERENCE_EXT with SMALL_ATOM_UTF8_EXT", async () => {
+      it("decodes NEWER_REFERENCE_EXT with SMALL_ATOM_UTF8_EXT", () => {
         // NEWER_REFERENCE_EXT with SMALL_ATOM_UTF8_EXT node
         // 131 - VERSION_NUMBER
         // 90 - NEWER_REFERENCE_EXT
@@ -6288,7 +7835,7 @@ describe("Erlang", () => {
           104, 111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "reference");
         assert.strictEqual(result.node, "nonode@nohost");
@@ -6296,7 +7843,7 @@ describe("Erlang", () => {
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
       });
 
-      it("decodes NEWER_REFERENCE_EXT with ATOM_EXT", async () => {
+      it("decodes NEWER_REFERENCE_EXT with ATOM_EXT", () => {
         // NEWER_REFERENCE_EXT with ATOM_EXT node
         // 131 - VERSION_NUMBER
         // 90 - NEWER_REFERENCE_EXT
@@ -6311,7 +7858,7 @@ describe("Erlang", () => {
           104, 111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "reference");
         assert.strictEqual(result.node, "nonode@nohost");
@@ -6319,20 +7866,20 @@ describe("Erlang", () => {
         assert.deepStrictEqual(result.idWords, [1, 2, 3]);
       });
 
-      it("raises ArgumentError for malformed NEW_REFERENCE_EXT with len exceeding data", async () => {
+      it("raises ArgumentError for malformed NEW_REFERENCE_EXT with len exceeding data", () => {
         // NEW_REFERENCE_EXT (114) with len=10 but insufficient id bytes
         const binary = Bitstring.fromBytes([
           131, 114, 0, 10, 119, 4, 110, 111, 100, 101, 0, 0, 0, 1,
         ]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for NEW_REFERENCE_EXT with len exceeding OTP cap of 5", async () => {
+      it("raises ArgumentError for NEW_REFERENCE_EXT with len exceeding OTP cap of 5", () => {
         // NEW_REFERENCE_EXT (114), Len=6, Node=ATOM "n", Creation=0,
         // ID=6*4 zero bytes (OTP rejects Len > 5).
         const binary = Bitstring.fromBytes([
@@ -6340,14 +7887,14 @@ describe("Erlang", () => {
           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         ]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for NEWER_REFERENCE_EXT with len exceeding OTP cap of 5", async () => {
+      it("raises ArgumentError for NEWER_REFERENCE_EXT with len exceeding OTP cap of 5", () => {
         // NEWER_REFERENCE_EXT (90), Len=6, Node=ATOM "n", Creation=0 (4 bytes),
         // ID=6*4 zero bytes (OTP rejects Len > 5).
         const binary = Bitstring.fromBytes([
@@ -6355,53 +7902,182 @@ describe("Erlang", () => {
           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         ]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
-      it("decodes the same NEWER_REFERENCE_EXT twice into equal references", async () => {
+      it("raises ArgumentError for NEW_REFERENCE_EXT without ID words", () => {
+        // NEW_REFERENCE_EXT (114), Len=0, Node=ATOM "n", Creation=0
+        const binary = Bitstring.fromBytes([131, 114, 0, 0, 100, 0, 1, 110, 0]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for NEWER_REFERENCE_EXT without ID words", () => {
+        // NEWER_REFERENCE_EXT (90), Len=0, Node=ATOM "n", Creation=0 (4 bytes)
+        const binary = Bitstring.fromBytes([
+          131, 90, 0, 0, 100, 0, 1, 110, 0, 0, 0, 0,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("decodes the same NEWER_REFERENCE_EXT twice into equal references", () => {
         const binary = Bitstring.fromBytes([
           131, 90, 0, 3, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111,
           104, 111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
         ]);
 
-        const result1 = await binary_to_term(binary);
-        const result2 = await binary_to_term(binary);
+        const result1 = binary_to_term(binary);
+        const result2 = binary_to_term(binary);
 
         assert.isTrue(Interpreter.isStrictlyEqual(result1, result2));
       });
 
-      it("decodes NEWER_REFERENCE_EXT into a reference equal to the one the server sends", async () => {
+      it("decodes NEWER_REFERENCE_EXT into a reference equal to the one the server sends", () => {
         const binary = Bitstring.fromBytes([
           131, 90, 0, 3, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111,
           104, 111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
         const expected = Type.reference("nonode@nohost", 0, [1, 2, 3]);
 
         assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
       });
 
-      it("raises ArgumentError for NEWER_REFERENCE_EXT with a non-atom node", async () => {
+      it("raises ArgumentError for NEWER_REFERENCE_EXT with a non-atom node", () => {
         // NEWER_REFERENCE_EXT (90), Len=1, Node=SMALL_INTEGER_EXT 1 (not an
         // atom), Creation=0 (4 bytes), ID=1
         const binary = Bitstring.fromBytes([
           131, 90, 0, 1, 97, 1, 0, 0, 0, 0, 0, 0, 0, 1,
         ]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
+
+      it("raises ArgumentError for a creation over 3 in the old reference formats", () => {
+        // REFERENCE_EXT (101) and NEW_REFERENCE_EXT (114) of node n, ID word 7
+        for (const bytes of [
+          [101, 119, 1, 110, 0, 0, 0, 7, 4],
+          [101, 119, 1, 110, 0, 0, 0, 7, 255],
+          [114, 0, 1, 119, 1, 110, 4, 0, 0, 0, 7],
+          [114, 0, 1, 119, 1, 110, 255, 0, 0, 0, 7],
+        ]) {
+          assertBoxedError(
+            () => binary_to_term(Bitstring.fromBytes([131, ...bytes])),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        }
+      });
+
+      it("decodes the largest first ID word of the old formats", () => {
+        // ID word 2^18 - 1, Creation=3
+        const expected = Type.reference("n", 3, [262143]);
+
+        for (const bytes of [
+          [131, 101, 119, 1, 110, 0, 3, 255, 255, 3],
+          [131, 114, 0, 1, 119, 1, 110, 3, 0, 3, 255, 255],
+        ]) {
+          assert.deepStrictEqual(
+            binary_to_term(Bitstring.fromBytes(bytes)),
+            expected,
+          );
+        }
+      });
+
+      it("raises ArgumentError for a first ID word over 18 bits in the old formats", () => {
+        // ID word 2^18, Creation=0
+        for (const bytes of [
+          [101, 119, 1, 110, 0, 4, 0, 0, 0],
+          [114, 0, 1, 119, 1, 110, 0, 0, 4, 0, 0],
+        ]) {
+          assertBoxedError(
+            () => binary_to_term(Bitstring.fromBytes([131, ...bytes])),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        }
+      });
+
+      it("gives the node's own references 3 ID words", () => {
+        const node = [119, 15, ...Buffer.from(ERTS.nodeTable.CLIENT_NODE)];
+
+        const decode = (creation, idWords) =>
+          binary_to_term(
+            Bitstring.fromBytes([
+              ...[131, 90, 0, idWords.length, ...node, 0, 0, 0, creation],
+              ...idWords.flatMap((word) => [0, 0, 0, word]),
+            ]),
+          );
+
+        const ownReference = (idWords) =>
+          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, idWords);
+
+        assert.deepStrictEqual(decode(0, [7]), ownReference([7, 0, 0]));
+        assert.deepStrictEqual(decode(0, [7, 8]), ownReference([7, 8, 0]));
+        assert.deepStrictEqual(decode(0, [7, 8, 9]), ownReference([7, 8, 9]));
+
+        assert.deepStrictEqual(
+          decode(0, [7, 8, 9, 10, 11]),
+          ownReference([7, 8, 9]),
+        );
+
+        // The dropped words are still skipped, here in NEW_REFERENCE_EXT (114).
+        const words = [7, 8, 9, 10, 11].flatMap((word) => [0, 0, 0, word]);
+
+        assert.deepStrictEqual(
+          binary_to_term(
+            Bitstring.fromBytes([
+              ...[131, 104, 2, 114, 0, 5, ...node, 0, ...words],
+              ...[97, 1],
+            ]),
+          ),
+          Type.tuple([ownReference([7, 8, 9]), integer1]),
+        );
+
+        // Another creation means another node.
+        assert.deepStrictEqual(
+          decode(1, [7]),
+          Type.reference(ERTS.nodeTable.CLIENT_NODE, 1, [7]),
+        );
+      });
+
+      it("decodes a first ID word over 18 bits in NEWER_REFERENCE_EXT", () => {
+        const binary = Bitstring.fromBytes([
+          131, 90, 0, 1, 119, 1, 110, 0, 0, 0, 1, 0, 4, 0, 0,
+        ]);
+
+        assert.deepStrictEqual(
+          binary_to_term(binary),
+          Type.reference("n", 1, [262144]),
+        );
+      });
     });
 
     describe("PIDs", () => {
-      it("decodes PID_EXT", async () => {
+      it("decodes PID_EXT", () => {
         // PID_EXT format
         // 131 - VERSION_NUMBER
         // 103 - PID_EXT
@@ -6414,14 +8090,14 @@ describe("Erlang", () => {
           111, 115, 116, 0, 0, 0, 100, 0, 0, 0, 50, 0,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "pid");
         assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [100, 50, 0]);
       });
 
-      it("decodes NEW_PID_EXT", async () => {
+      it("decodes NEW_PID_EXT", () => {
         // NEW_PID_EXT format
         // 131 - VERSION_NUMBER
         // 88 - NEW_PID_EXT
@@ -6434,39 +8110,39 @@ describe("Erlang", () => {
           111, 115, 116, 0, 0, 0, 100, 0, 0, 0, 50, 0, 0, 0, 0,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "pid");
         assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [100, 50, 0]);
       });
-      it("decodes the same NEW_PID_EXT twice into equal PIDs", async () => {
+      it("decodes the same NEW_PID_EXT twice into equal PIDs", () => {
         const binary = Bitstring.fromBytes([
           131, 88, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
           111, 115, 116, 0, 0, 0, 100, 0, 0, 0, 50, 0, 0, 0, 0,
         ]);
 
-        const result1 = await binary_to_term(binary);
-        const result2 = await binary_to_term(binary);
+        const result1 = binary_to_term(binary);
+        const result2 = binary_to_term(binary);
 
         assert.isTrue(Interpreter.isStrictlyEqual(result1, result2));
       });
 
-      it("decodes NEW_PID_EXT into a PID equal to the one the server sends", async () => {
+      it("decodes NEW_PID_EXT into a PID equal to the one the server sends", () => {
         // NEW_PID_EXT of nonode@nohost, ID=11, Serial=222, Creation=0
         const binary = Bitstring.fromBytes([
           131, 88, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
           111, 115, 116, 0, 0, 0, 11, 0, 0, 0, 222, 0, 0, 0, 0,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
         const expected = Type.pid("nonode@nohost", [11, 222, 0]);
 
         assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
         assert.strictEqual(Interpreter.compareTerms(result, expected), 0);
       });
 
-      it("decodes PIDs of different nodes with the same serial and creation, which order by id", async () => {
+      it("decodes PIDs of different nodes with the same serial and creation, which order by id", () => {
         // NEW_PID_EXT of a@host, ID=2, Serial=5, Creation=1
         const binary1 = Bitstring.fromBytes([
           131, 88, 119, 6, 97, 64, 104, 111, 115, 116, 0, 0, 0, 2, 0, 0, 0, 5,
@@ -6479,30 +8155,104 @@ describe("Erlang", () => {
           0, 0, 0, 1,
         ]);
 
-        const pid1 = await binary_to_term(binary1);
-        const pid2 = await binary_to_term(binary2);
+        const pid1 = binary_to_term(binary1);
+        const pid2 = binary_to_term(binary2);
 
         assertBoxedTrue(Erlang["</2"](pid2, pid1));
         assertBoxedFalse(Erlang["</2"](pid1, pid2));
       });
 
-      it("raises ArgumentError for NEW_PID_EXT with a non-atom node", async () => {
+      it("decodes the largest ID and serial of the node's own PID", () => {
+        const pid = Type.pid(
+          ERTS.nodeTable.CLIENT_NODE,
+          [268435455, 4294967295, 0],
+        );
+
+        const node = [...new TextEncoder().encode(ERTS.nodeTable.CLIENT_NODE)];
+
+        // prettier-ignore
+        const binary = Bitstring.fromBytes([
+          131, 88, 119, node.length, ...node, 15, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0,
+        ]);
+
+        assert.deepStrictEqual(binary_to_term(binary), pid);
+      });
+
+      it("raises ArgumentError for PID_EXT with a too large ID of the node's own PID", () => {
+        const node = [...new TextEncoder().encode(ERTS.nodeTable.CLIENT_NODE)];
+
+        // prettier-ignore
+        const binary = Bitstring.fromBytes([
+          131, 103, 119, node.length, ...node, 16, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for NEW_PID_EXT with a too large ID of the node's own PID", () => {
+        const node = [...new TextEncoder().encode(ERTS.nodeTable.CLIENT_NODE)];
+
+        // prettier-ignore
+        const binary = Bitstring.fromBytes([
+          131, 88, 119, node.length, ...node, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("decodes an ID over 28 bits of another node's PID", () => {
+        // NEW_PID_EXT (88), Node=ATOM "n", ID=2^28, Serial=0, Creation=1
+        const binary = Bitstring.fromBytes([
+          131, 88, 100, 0, 1, 110, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+        ]);
+
+        const expected = Type.pid("n", [268435456, 0, 1]);
+
+        assert.deepStrictEqual(binary_to_term(binary), expected);
+      });
+
+      it("raises ArgumentError for NEW_PID_EXT with a non-atom node", () => {
         // NEW_PID_EXT (88), Node=SMALL_INTEGER_EXT 1 (not an atom), ID=1,
         // Serial=2, Creation=3
         const binary = Bitstring.fromBytes([
           131, 88, 97, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
         ]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
+
+      it("raises ArgumentError for PID_EXT with a creation over 3", () => {
+        // PID_EXT (103) of node n, ID=5, Serial=0
+        for (const bytes of [
+          [103, 119, 1, 110, 0, 0, 0, 5, 0, 0, 0, 0, 4],
+          [103, 119, 1, 110, 0, 0, 0, 5, 0, 0, 0, 0, 255],
+        ]) {
+          assertBoxedError(
+            () => binary_to_term(Bitstring.fromBytes([131, ...bytes])),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        }
+      });
     });
 
     describe("ports", () => {
-      it("decodes PORT_EXT", async () => {
+      it("decodes PORT_EXT", () => {
         // PORT_EXT format
         // 131 - VERSION_NUMBER
         // 102 - PORT_EXT
@@ -6515,14 +8265,14 @@ describe("Erlang", () => {
           111, 115, 116, 0, 0, 0, 5, 0,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "port");
         assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [5, 0]);
       });
 
-      it("decodes NEW_PORT_EXT", async () => {
+      it("decodes NEW_PORT_EXT", () => {
         // NEW_PORT_EXT format
         // 131 - VERSION_NUMBER
         // 89 - NEW_PORT_EXT
@@ -6535,14 +8285,14 @@ describe("Erlang", () => {
           111, 115, 116, 0, 0, 0, 5, 0, 0, 0, 0,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "port");
         assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [5, 0]);
       });
 
-      it("decodes V4_PORT_EXT", async () => {
+      it("decodes V4_PORT_EXT", () => {
         // V4_PORT_EXT format (64-bit port ID)
         // 131 - VERSION_NUMBER
         // 120 - V4_PORT_EXT
@@ -6555,26 +8305,26 @@ describe("Erlang", () => {
           111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "port");
         assert.strictEqual(result.node, "nonode@nohost");
         assert.deepStrictEqual(result.segments, [5, 0]);
       });
 
-      it("decodes a V4_PORT_EXT id over 2^53 exactly", async () => {
+      it("decodes a V4_PORT_EXT id over 2^53 exactly", () => {
         // ID = 2^53 + 1 = 0x0020000000000001, Creation = 0
         const binary = Bitstring.fromBytes([
           131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
           111, 115, 116, 0, 32, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assert.deepStrictEqual(result.segments, [9007199254740993n, 0]);
       });
 
-      it("decodes V4_PORT_EXT ids either side of 2^53 into different ports", async () => {
+      it("decodes V4_PORT_EXT ids either side of 2^53 into different ports", () => {
         // IDs 2^53 = 0x0020000000000000 and 2^53 + 1, Creation = 0
         const binary1 = Bitstring.fromBytes([
           131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
@@ -6586,41 +8336,102 @@ describe("Erlang", () => {
           111, 115, 116, 0, 32, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
         ]);
 
-        const result1 = await binary_to_term(binary1);
-        const result2 = await binary_to_term(binary2);
+        const result1 = binary_to_term(binary1);
+        const result2 = binary_to_term(binary2);
 
         assert.isFalse(Interpreter.isStrictlyEqual(result1, result2));
       });
 
-      it("decodes the same V4_PORT_EXT twice into equal ports", async () => {
+      it("decodes the same V4_PORT_EXT twice into equal ports", () => {
         const binary = Bitstring.fromBytes([
           131, 120, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111, 104,
           111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0,
         ]);
 
-        const result1 = await binary_to_term(binary);
-        const result2 = await binary_to_term(binary);
+        const result1 = binary_to_term(binary);
+        const result2 = binary_to_term(binary);
 
         assert.isTrue(Interpreter.isStrictlyEqual(result1, result2));
       });
 
-      it("raises ArgumentError for V4_PORT_EXT with a non-atom node", async () => {
+      it("raises ArgumentError for V4_PORT_EXT with a non-atom node", () => {
         // V4_PORT_EXT (120), Node=SMALL_INTEGER_EXT 1 (not an atom), ID=5
         // (8 bytes), Creation=0 (4 bytes)
         const binary = Bitstring.fromBytes([
           131, 120, 97, 1, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0,
         ]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
+
+      it("raises ArgumentError for PORT_EXT with a creation over 3", () => {
+        // PORT_EXT (102) of node n, ID=5
+        for (const bytes of [
+          [102, 119, 1, 110, 0, 0, 0, 5, 4],
+          [102, 119, 1, 110, 0, 0, 0, 5, 255],
+        ]) {
+          assertBoxedError(
+            () => binary_to_term(Bitstring.fromBytes([131, ...bytes])),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        }
+      });
+
+      it("decodes the largest ID of the node's own port", () => {
+        const node = [119, 15, ...Buffer.from(ERTS.nodeTable.CLIENT_NODE)];
+
+        // ID=2^60 - 1, Creation=0
+        const binary = Bitstring.fromBytes([
+          ...[131, 120, ...node],
+          ...[15, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0],
+        ]);
+
+        assert.deepStrictEqual(
+          binary_to_term(binary),
+          Type.port(ERTS.nodeTable.CLIENT_NODE, [0xfffffffffffffffn, 0]),
+        );
+      });
+
+      it("raises ArgumentError for V4_PORT_EXT with a too large ID of the node's own port", () => {
+        const node = [119, 15, ...Buffer.from(ERTS.nodeTable.CLIENT_NODE)];
+
+        // ID=2^60, Creation=0
+        const binary = Bitstring.fromBytes([
+          ...[131, 120, ...node],
+          ...[16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("decodes an ID over 60 bits of another node's port", () => {
+        // ID=2^60, Creation=0
+        const binary = Bitstring.fromBytes([
+          ...[131, 120, 119, 1, 110],
+          ...[16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ]);
+
+        assert.deepStrictEqual(
+          binary_to_term(binary),
+          Type.port("n", [0x1000000000000000n, 0]),
+        );
+      });
     });
 
     describe("exports (function captures)", () => {
-      it("decodes EXPORT_EXT (function capture)", async () => {
+      it("decodes EXPORT_EXT (function capture)", () => {
         // &Enum.map/2
         // :erlang.term_to_binary(&Enum.map/2) =
         // <<131, 113, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117, 109, 119, 3, 109, 97, 112, 97, 2>>
@@ -6629,51 +8440,414 @@ describe("Erlang", () => {
           119, 3, 109, 97, 112, 97, 2,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assert.strictEqual(Type.typeOf(result), "anonymous_function");
-        assert.strictEqual(result.capturedModule, "Elixir.Enum");
+        assert.strictEqual(result.capturedModule, "Enum");
         assert.strictEqual(result.capturedFunction, "map");
         assert.strictEqual(result.arity, 2);
-        assert.deepStrictEqual(result.clauses, []);
       });
 
-      it("raises ArgumentError for EXPORT_EXT with non-atom module", async () => {
+      it("decodes a capture of an Elixir function that can be called", () => {
+        // :erlang.term_to_binary(&Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1.fun_2/2)
+        const binary = Bitstring.fromBytes([
+          131, 113, 119, 60, 69, 108, 105, 120, 105, 114, 46, 72, 111, 108, 111,
+          103, 114, 97, 109, 46, 84, 101, 115, 116, 46, 70, 105, 120, 116, 117,
+          114, 101, 115, 46, 69, 120, 74, 115, 67, 111, 110, 115, 105, 115, 116,
+          101, 110, 99, 121, 46, 69, 114, 108, 97, 110, 103, 46, 77, 111, 100,
+          117, 108, 101, 49, 119, 5, 102, 117, 110, 95, 50, 97, 2,
+        ]);
+
+        const result = binary_to_term(binary);
+
+        assert.strictEqual(
+          result.capturedModule,
+          "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+        );
+
+        assert.deepStrictEqual(
+          Interpreter.callAnonymousFunction(result, [integer3, integer4]),
+          Type.integer(7),
+        );
+      });
+
+      it("decodes a capture of an Erlang function that can be called", () => {
+        // :erlang.term_to_binary(&:erlang.+/2)
+        const binary = Bitstring.fromBytes([
+          131, 113, 119, 6, 101, 114, 108, 97, 110, 103, 119, 1, 43, 97, 2,
+        ]);
+
+        const result = binary_to_term(binary);
+
+        assert.strictEqual(result.capturedModule, ":erlang");
+
+        assert.deepStrictEqual(
+          Interpreter.callAnonymousFunction(result, [integer2, integer3]),
+          integer5,
+        );
+      });
+
+      it("decodes a capture equal to the one make_fun/3 gives", () => {
+        const make_fun = Erlang["make_fun/3"];
+
+        // :erlang.term_to_binary(&Enum.map/2)
+        const elixirBinary = Bitstring.fromBytes([
+          131, 113, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117, 109,
+          119, 3, 109, 97, 112, 97, 2,
+        ]);
+
+        // :erlang.term_to_binary(&:erlang.+/2)
+        const erlangBinary = Bitstring.fromBytes([
+          131, 113, 119, 6, 101, 114, 108, 97, 110, 103, 119, 1, 43, 97, 2,
+        ]);
+
+        assertBoxedTrue(
+          Erlang["=:=/2"](
+            binary_to_term(elixirBinary),
+            make_fun(Type.alias("Enum"), Type.atom("map"), integer2),
+          ),
+        );
+
+        assertBoxedTrue(
+          Erlang["=:=/2"](
+            binary_to_term(erlangBinary),
+            make_fun(Type.atom("erlang"), Type.atom("+"), integer2),
+          ),
+        );
+      });
+
+      it("decodes EXPORT_EXT with arity encoded as INTEGER_EXT", () => {
+        // &Enum.map/2 with Arity = INTEGER_EXT 2
+        const binary = Bitstring.fromBytes([
+          131, 113, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117, 109,
+          119, 3, 109, 97, 112, 98, 0, 0, 0, 2,
+        ]);
+
+        assert.strictEqual(binary_to_term(binary).arity, 2);
+      });
+
+      it("decodes EXPORT_EXT with the maximum arity 255", () => {
+        // &Enum.map/255
+        const binary = Bitstring.fromBytes([
+          131, 113, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117, 109,
+          119, 3, 109, 97, 112, 97, 255,
+        ]);
+
+        assert.strictEqual(binary_to_term(binary).arity, 255);
+      });
+
+      it("raises ArgumentError for EXPORT_EXT with non-atom module", () => {
         // EXPORT_EXT (113), Module = SMALL_INTEGER_EXT 5 (not an atom),
         // Function = ATOM_EXT "f", Arity = SMALL_INTEGER_EXT 2
         const binary = Bitstring.fromBytes([
           131, 113, 97, 5, 100, 0, 1, 102, 97, 2,
         ]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for EXPORT_EXT with non-atom function", async () => {
+      it("raises ArgumentError for EXPORT_EXT with non-atom function", () => {
         // EXPORT_EXT (113), Module = ATOM_EXT "m", Function = SMALL_INTEGER_EXT 5,
         // Arity = SMALL_INTEGER_EXT 2
         const binary = Bitstring.fromBytes([
           131, 113, 100, 0, 1, 109, 97, 5, 97, 2,
         ]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for EXPORT_EXT with non-integer arity", async () => {
+      it("raises ArgumentError for EXPORT_EXT with non-integer arity", () => {
         // EXPORT_EXT (113), Module = ATOM_EXT "m", Function = ATOM_EXT "f",
         // Arity = ATOM_EXT "a" (not an integer)
         const binary = Bitstring.fromBytes([
           131, 113, 100, 0, 1, 109, 100, 0, 1, 102, 100, 0, 1, 97,
         ]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for EXPORT_EXT with arity over 255", () => {
+        // &Enum.map with Arity = INTEGER_EXT 256
+        const binary = Bitstring.fromBytes([
+          131, 113, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117, 109,
+          119, 3, 109, 97, 112, 98, 0, 0, 1, 0,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for EXPORT_EXT with negative arity", () => {
+        // &Enum.map with Arity = INTEGER_EXT -1
+        const binary = Bitstring.fromBytes([
+          131, 113, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117, 109,
+          119, 3, 109, 97, 112, 98, 255, 255, 255, 255,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for EXPORT_EXT with arity encoded as SMALL_BIG_EXT", () => {
+        // &Enum.map with Arity = SMALL_BIG_EXT 2
+        const binary = Bitstring.fromBytes([
+          131, 113, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117, 109,
+          119, 3, 109, 97, 112, 110, 1, 0, 2,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+    });
+
+    describe("native records", () => {
+      it("decodes RECORD_EXT of an exported record, fields in declaration order", () => {
+        // :erlang.term_to_binary(#my_mod:my_rec{y = 1, x = 2}), exported
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 2, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+          109, 121, 95, 114, 101, 99, 119, 1, 121, 119, 1, 120, 97, 1, 97, 2,
+        ]);
+
+        assertBoxedStrictEqual(
+          binary_to_term(binary),
+          nativeRecordFixture([Type.integer(1), Type.integer(2)], {
+            module: "my_mod",
+            name: "my_rec",
+            isExported: true,
+            fieldNames: ["y", "x"],
+          }),
+        );
+      });
+
+      it("decodes RECORD_EXT of a non-exported record", () => {
+        // :erlang.term_to_binary(#my_mod:my_rec{x = 1}), not exported
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 1, 0, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+          109, 121, 95, 114, 101, 99, 119, 1, 120, 97, 1,
+        ]);
+
+        assertBoxedStrictEqual(
+          binary_to_term(binary),
+          nativeRecordFixture([Type.integer(1)], {
+            module: "my_mod",
+            name: "my_rec",
+            isExported: false,
+            fieldNames: ["x"],
+          }),
+        );
+      });
+
+      it("decodes RECORD_EXT without fields", () => {
+        // :erlang.term_to_binary(#my_mod:my_rec{}), exported
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 0, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+          109, 121, 95, 114, 101, 99,
+        ]);
+
+        assertBoxedStrictEqual(
+          binary_to_term(binary),
+          nativeRecordFixture([], {
+            module: "my_mod",
+            name: "my_rec",
+            isExported: true,
+            fieldNames: [],
+          }),
+        );
+      });
+
+      it("decodes RECORD_EXT nested in a record and a tuple", () => {
+        // {#my_mod:my_rec{x = #my_mod:my_rec{x = 1}}, 5}, the inner record not exported
+        const binary = Bitstring.fromBytes([
+          131, 104, 2, 67, 0, 0, 0, 1, 1, 119, 6, 109, 121, 95, 109, 111, 100,
+          119, 6, 109, 121, 95, 114, 101, 99, 119, 1, 120, 67, 0, 0, 0, 1, 0,
+          119, 6, 109, 121, 95, 109, 111, 100, 119, 6, 109, 121, 95, 114, 101,
+          99, 119, 1, 120, 97, 1, 97, 5,
+        ]);
+
+        assertBoxedStrictEqual(
+          binary_to_term(binary),
+          Type.tuple([
+            nativeRecordFixture(
+              [
+                nativeRecordFixture([Type.integer(1)], {
+                  module: "my_mod",
+                  name: "my_rec",
+                  isExported: false,
+                  fieldNames: ["x"],
+                }),
+              ],
+              {
+                module: "my_mod",
+                name: "my_rec",
+                isExported: true,
+                fieldNames: ["x"],
+              },
+            ),
+            Type.integer(5),
+          ]),
+        );
+      });
+
+      it("decodes RECORD_EXT with Latin-1 atoms", () => {
+        // Module = SMALL_ATOM_EXT, Name and field name = ATOM_EXT
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 1, 1, 115, 1, 233, 100, 0, 1, 114, 100, 0, 1, 102,
+          97, 1,
+        ]);
+
+        assertBoxedStrictEqual(
+          binary_to_term(binary),
+          nativeRecordFixture([Type.integer(1)], {
+            module: "é",
+            name: "r",
+            isExported: true,
+            fieldNames: ["f"],
+          }),
+        );
+      });
+
+      it("decodes records of one type into records that share a definition", () => {
+        // [#my_mod:my_rec{x = 1}, #my_mod:my_rec{x = 2}]
+        const binary = Bitstring.fromBytes([
+          131, 108, 0, 0, 0, 2, 67, 0, 0, 0, 1, 1, 119, 6, 109, 121, 95, 109,
+          111, 100, 119, 6, 109, 121, 95, 114, 101, 99, 119, 1, 120, 97, 1, 67,
+          0, 0, 0, 1, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6, 109, 121,
+          95, 114, 101, 99, 119, 1, 120, 97, 2, 106,
+        ]);
+
+        const [record1, record2] = Type.listToArray(binary_to_term(binary));
+
+        assert.strictEqual(
+          Type.nativeRecordDefinitionOf(record1),
+          Type.nativeRecordDefinitionOf(record2),
+        );
+      });
+
+      it("decodes a record into one that shares its definition with a record from the server's JSON", () => {
+        const fromJson = Deserializer.deserialize(
+          '[4,{"t":"nr","m":"amy_mod","n":"amy_rec","e":"atrue","d":[["ax","i1"]]}]',
+        );
+
+        // #my_mod:my_rec{x = 2}
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 1, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+          109, 121, 95, 114, 101, 99, 119, 1, 120, 97, 2,
+        ]);
+
+        const fromEtf = binary_to_term(binary);
+
+        assert.strictEqual(
+          Type.nativeRecordDefinitionOf(fromEtf),
+          Type.nativeRecordDefinitionOf(fromJson),
+        );
+
+        assert.deepStrictEqual(Type.nativeRecordValues(fromJson), [
+          Type.integer(1),
+        ]);
+
+        assert.deepStrictEqual(Type.nativeRecordValues(fromEtf), [
+          Type.integer(2),
+        ]);
+      });
+
+      it("raises ArgumentError for RECORD_EXT with an exported byte other than 0 and 1", () => {
+        // my_mod:my_rec, exported byte = 2
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 0, 2, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+          109, 121, 95, 114, 101, 99,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for RECORD_EXT with non-atom module", () => {
+        // Module = SMALL_INTEGER_EXT 1
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 0, 1, 97, 1, 119, 6, 109, 121, 95, 114, 101, 99,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for RECORD_EXT with non-atom name", () => {
+        // Name = SMALL_INTEGER_EXT 1
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 0, 1, 119, 6, 109, 121, 95, 109, 111, 100, 97, 1,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for RECORD_EXT with non-atom field name", () => {
+        // field name = SMALL_INTEGER_EXT 1
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 1, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+          109, 121, 95, 114, 101, 99, 97, 1, 97, 1,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for RECORD_EXT with duplicate field names", () => {
+        // field names x, y, x
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 3, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+          109, 121, 95, 114, 101, 99, 119, 1, 120, 119, 1, 121, 119, 1, 120, 97,
+          1, 97, 2, 97, 3,
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("raises ArgumentError for RECORD_EXT with field count exceeding data", () => {
+        // 2 fields, 1 value
+        const binary = Bitstring.fromBytes([
+          131, 67, 0, 0, 0, 2, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+          109, 121, 95, 114, 101, 99, 119, 1, 120, 119, 1, 121, 97, 1,
+        ]);
+
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
@@ -6682,7 +8856,7 @@ describe("Erlang", () => {
     });
 
     describe("complex nested structures", () => {
-      it("decodes Code.fetch_docs/1 style tuple", async () => {
+      it("decodes Code.fetch_docs/1 style tuple", () => {
         // :erlang.term_to_binary({:docs_v1, 1, :elixir, "text/markdown", %{}, %{}, []})
         const binary = Bitstring.fromBytes([
           131, 104, 7, 119, 7, 100, 111, 99, 115, 95, 118, 49, 97, 1, 119, 6,
@@ -6691,7 +8865,7 @@ describe("Erlang", () => {
           0, 0, 106,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(
           result,
@@ -6707,7 +8881,7 @@ describe("Erlang", () => {
         );
       });
 
-      it("decodes complex nested structure", async () => {
+      it("decodes complex nested structure", () => {
         // :erlang.term_to_binary(
         //   {:docs_v1, 1, :elixir, "text/markdown",
         //    %{"en" => "Module docs"}, %{since: "1.0.0"},
@@ -6728,7 +8902,7 @@ describe("Erlang", () => {
           0, 0, 0, 0, 106,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         const expected = Type.tuple([
           Type.atom("docs_v1"),
@@ -6757,7 +8931,7 @@ describe("Erlang", () => {
     });
 
     describe("compressed terms", () => {
-      it("decodes compressed term (COMPRESSED tag 80) with repeated string", async () => {
+      it("decodes compressed term (COMPRESSED tag 80) with repeated string", () => {
         // Real Erlang-generated compressed term for String.duplicate("hello", 100)
         // Generated with: :erlang.term_to_binary(String.duplicate("hello", 100), [compressed: 9])
         // Format: 131 (version) + 80 (COMPRESSED) + uncompressed_size (4 bytes) + zlib compressed data
@@ -6767,13 +8941,13 @@ describe("Erlang", () => {
           147, 147, 63, 74, 140, 40, 2, 0, 21, 94, 209, 51,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
         const expected = Type.bitstring("hello".repeat(100));
 
         assertBoxedStrictEqual(result, expected);
       });
 
-      it("decodes compressed term with list of tuples", async () => {
+      it("decodes compressed term with list of tuples", () => {
         // Real Erlang-generated compressed term for a list of 50 identical tuples
         // Generated with: :erlang.term_to_binary(List.duplicate({:ok, 42}, 50), [compressed: 9])
         const binary = Bitstring.fromBytes([
@@ -6781,27 +8955,53 @@ describe("Erlang", () => {
           103, 202, 207, 78, 212, 26, 165, 7, 7, 157, 5, 0, 189, 136, 115, 25,
         ]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
         const expectedTuple = Type.tuple([Type.atom("ok"), Type.integer(42)]);
         const expectedList = Type.list(Array(50).fill(expectedTuple));
 
         assertBoxedStrictEqual(result, expectedList);
       });
 
-      it("raises ArgumentError for compressed term with truncated uncompressed size", async () => {
+      it("returns the term, not a promise", () => {
+        // :erlang.term_to_binary(String.duplicate("hello", 100), [compressed: 9])
+        const binary = Bitstring.fromBytes([
+          131, 80, 0, 0, 1, 249, 120, 218, 203, 101, 96, 96, 252, 146, 145, 154,
+          147, 147, 63, 74, 140, 40, 2, 0, 21, 94, 209, 51,
+        ]);
+
+        const result = binary_to_term(binary);
+
+        assert.isFalse(result instanceof Promise);
+        assert.isTrue(Type.isBinary(result));
+      });
+
+      it("ignores bytes after the compressed data", () => {
+        // The term of the first test with 3 bytes added
+        const binary = Bitstring.fromBytes([
+          131, 80, 0, 0, 1, 249, 120, 218, 203, 101, 96, 96, 252, 146, 145, 154,
+          147, 147, 63, 74, 140, 40, 2, 0, 21, 94, 209, 51, 99, 99, 99,
+        ]);
+
+        const result = binary_to_term(binary);
+        const expected = Type.bitstring("hello".repeat(100));
+
+        assertBoxedStrictEqual(result, expected);
+      });
+
+      it("raises ArgumentError for compressed term with truncated uncompressed size", () => {
         // COMPRESSED tag but missing uncompressed size bytes
         const binary = Bitstring.fromBytes(
           [131, 80, 0, 0], // Only 2 bytes of size instead of 4
         );
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for compressed term with invalid zlib data", async () => {
+      it("raises ArgumentError for compressed term with invalid zlib data", () => {
         // COMPRESSED tag with invalid compressed data
         const binary = Bitstring.fromBytes([
           131,
@@ -6815,42 +9015,59 @@ describe("Erlang", () => {
           255, // invalid zlib data
         ]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for compressed term with size mismatch", async () => {
-        // COMPRESSED tag where decompressed size doesn't match declared size
-        const binary = Bitstring.fromBytes([
-          131,
-          80,
-          0,
-          0,
-          0,
-          10, // version, COMPRESSED tag, uncompressed size = 10 (wrong!)
-          120,
-          156,
-          74,
-          180,
-          2,
-          0,
-          0,
-          121,
-          0,
-          121, // zlib data that decompresses to 2 bytes
-        ]);
+      it("raises ArgumentError for compressed term with size mismatch", () => {
+        // The term of the first test, with a size 1 byte lower and 1 byte higher than its 505 bytes
+        for (const sizeByte of [248, 250]) {
+          const binary = Bitstring.fromBytes([
+            131,
+            80,
+            0,
+            0,
+            1,
+            sizeByte,
+            120,
+            218,
+            203,
+            101,
+            96,
+            96,
+            252,
+            146,
+            145,
+            154,
+            147,
+            147,
+            63,
+            74,
+            140,
+            40,
+            2,
+            0,
+            21,
+            94,
+            209,
+            51,
+          ]);
 
-        await assertBoxedErrorAsync(
-          () => binary_to_term(binary),
-          "ArgumentError",
-          buildArgumentErrorMsg(1, "invalid external representation of a term"),
-        );
+          assertBoxedError(
+            () => binary_to_term(binary),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        }
       });
 
-      it("raises ArgumentError for nested COMPRESSED tag", async () => {
+      it("raises ArgumentError for nested COMPRESSED tag", () => {
         // SMALL_TUPLE_EXT (104) of arity 1 wrapping a real COMPRESSED-prefixed
         // payload (the same zlib stream used by the "decodes compressed term
         // (COMPRESSED tag 80) with repeated string" test). OTP accepts COMPRESSED
@@ -6860,7 +9077,30 @@ describe("Erlang", () => {
           145, 154, 147, 147, 63, 74, 140, 40, 2, 0, 21, 94, 209, 51,
         ]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("ignores bytes after the term inside the compressed data", () => {
+        // <<97, 5, 1, 2, 3>> compressed with :zlib.compress/1
+        const binary = Bitstring.fromBytes([
+          131, 80, 0, 0, 0, 5, 120, 156, 75, 100, 101, 100, 98, 6, 0, 2, 8, 0,
+          109,
+        ]);
+
+        assertBoxedStrictEqual(binary_to_term(binary), integer5);
+      });
+
+      it("raises ArgumentError for compressed data without a term", () => {
+        // <<>> compressed with :zlib.compress/1
+        const binary = Bitstring.fromBytes([
+          131, 80, 0, 0, 0, 0, 120, 156, 3, 0, 0, 0, 0, 1,
+        ]);
+
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
@@ -6868,68 +9108,293 @@ describe("Erlang", () => {
       });
     });
 
+    describe("local form", () => {
+      const clientNode = ERTS.nodeTable.CLIENT_NODE;
+      const ownPid = Type.pid(clientNode, [5, 6, 0]);
+
+      // NEW_PID_EXT with NIL_EXT in place of the node.
+      const ownPidBytes = [88, 106, 0, 0, 0, 5, 0, 0, 0, 6, 0, 0, 0, 0];
+
+      const decode = (bytes) =>
+        binary_to_term(Bitstring.fromBytes([131, ...bytes]));
+
+      // LOCAL_EXT, the hash of the term's bytes, then the term's bytes.
+      const local = (termBytes, hashOffset = 0) => {
+        const hash =
+          Erlang["_local_term_hash/1"](Uint8Array.from(termBytes)) + hashOffset;
+
+        return [
+          121,
+          ...[24, 16, 8, 0].map((shift) => (hash >>> shift) & 255),
+          ...termBytes,
+        ];
+      };
+
+      const assertRaises = (bytes) =>
+        assertBoxedError(
+          () => decode(bytes),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+
+      it("gives back what the encoder wrote", () => {
+        const term = Type.tuple([
+          ERTS.INIT_PID,
+          Type.port(clientNode, [5, 0]),
+          ERTS.uniqueReference(),
+          Type.pid(clientNode, [1, 2, 3]),
+          Type.pid("n", [1, 2, 3]),
+          Type.port("n", [5, 3]),
+          Type.reference("n", 3, [1, 2]),
+          Type.map([[atomA, Type.list([integer1, Type.bitstring("abc")])]]),
+        ]);
+
+        const bytes = Erlang["_encode_external_term/2"](term, {local: true});
+        const result = binary_to_term(Bitstring.fromBytes(bytes));
+
+        assertBoxedStrictEqual(result, term);
+      });
+
+      it("reads an omitted node in every identifier format", () => {
+        assert.deepStrictEqual(
+          decode(local([103, 106, 0, 0, 0, 5, 0, 0, 0, 6, 0])),
+          ownPid,
+        );
+
+        assert.deepStrictEqual(decode(local(ownPidBytes)), ownPid);
+
+        const port = Type.port(clientNode, [5, 0]);
+
+        assert.deepStrictEqual(decode(local([102, 106, 0, 0, 0, 5, 0])), port);
+
+        assert.deepStrictEqual(
+          decode(local([89, 106, 0, 0, 0, 5, 0, 0, 0, 0])),
+          port,
+        );
+
+        assert.deepStrictEqual(
+          decode(local([120, 106, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0])),
+          port,
+        );
+
+        const reference = Type.reference(clientNode, 0, [7, 0, 0]);
+
+        assert.deepStrictEqual(
+          decode(local([101, 106, 0, 0, 0, 7, 0])),
+          reference,
+        );
+
+        assert.deepStrictEqual(
+          decode(local([114, 0, 1, 106, 0, 0, 0, 0, 7])),
+          reference,
+        );
+
+        assert.deepStrictEqual(
+          decode(local([90, 0, 1, 106, 0, 0, 0, 0, 0, 0, 0, 7])),
+          reference,
+        );
+      });
+
+      it("ignores the creation when the node is omitted", () => {
+        assert.deepStrictEqual(
+          decode(local([88, 106, 0, 0, 0, 5, 0, 0, 0, 6, 0, 0, 0, 9])),
+          ownPid,
+        );
+      });
+
+      it("raises ArgumentError for a creation over 3 in an old format when the node is omitted", () => {
+        assertRaises(local([103, 106, 0, 0, 0, 5, 0, 0, 0, 6, 4]));
+      });
+
+      it("raises ArgumentError for a too large ID when the node is omitted", () => {
+        // PID ID=2^28, port ID=2^60
+        assertRaises(local([88, 106, 16, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0]));
+
+        assertRaises(local([120, 106, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+      });
+
+      it("ignores trailing bytes", () => {
+        assert.deepStrictEqual(decode([...local(ownPidBytes), 1, 2]), ownPid);
+      });
+
+      it("nested in a tuple, with terms around it", () => {
+        const result = decode([
+          ...[104, 4, 97, 1],
+          ...local(ownPidBytes),
+          ...local(ownPidBytes),
+          ...[97, 2],
+        ]);
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([integer1, ownPid, ownPid, integer2]),
+        );
+      });
+
+      it("as a map key and value and a list's tail", () => {
+        assertBoxedStrictEqual(
+          decode([116, 0, 0, 0, 1, ...local(ownPidBytes), ...local([97, 1])]),
+          Type.map([[ownPid, integer1]]),
+        );
+
+        // LIST_EXT of 1 item, with STRING_EXT [2] as the tail
+        assertBoxedStrictEqual(
+          decode([108, 0, 0, 0, 1, 97, 1, ...local([107, 0, 1, 2])]),
+          Type.list([integer1, integer2]),
+        );
+      });
+
+      it("inside compressed data, with bytes after it", () => {
+        const payload = Uint8Array.from([...local(ownPidBytes), 9]);
+        const stream = Erlang_Zlib["_deflate/2"](payload, 6);
+
+        const result = decode([80, 0, 0, 0, payload.length, ...stream]);
+
+        assert.deepStrictEqual(result, ownPid);
+      });
+
+      // OTP keeps track of one local form at a time.
+      it("doesn't check the hash of a local form that holds another one", () => {
+        const result = decode(local([104, 1, ...local(ownPidBytes)], 1));
+
+        assertBoxedStrictEqual(result, Type.tuple([ownPid]));
+      });
+
+      it("raises ArgumentError for an omitted node after a nested local form", () => {
+        assertRaises(local([104, 2, ...local(ownPidBytes), ...ownPidBytes]));
+      });
+
+      it("raises ArgumentError for a wrong hash", () => {
+        assertRaises(local(ownPidBytes, 1));
+        assertRaises([104, 1, ...local(ownPidBytes, 1)]);
+      });
+
+      it("raises ArgumentError when any byte of the hash or the term changed", () => {
+        const bytes = local(ownPidBytes);
+
+        for (let i = 1; i < bytes.length; i++) {
+          assertRaises(bytes.with(i, bytes[i] ^ 1));
+        }
+      });
+
+      it("raises ArgumentError for a term another page load encoded", () => {
+        const bytes = local(ownPidBytes);
+        const seed = ERTS.localTermHashSeed;
+
+        ERTS.localTermHashSeed = seed ^ 1;
+
+        try {
+          assertRaises(bytes);
+        } finally {
+          ERTS.localTermHashSeed = seed;
+        }
+      });
+
+      it("raises ArgumentError for a term the BEAM encoded", () => {
+        const seed = ERTS.localTermHashSeed;
+        ERTS.localTermHashSeed = 0;
+
+        // :erlang.term_to_binary(5, [:local]) on one node of OTP 29.2
+        try {
+          assertRaises([121, 219, 85, 54, 131, 97, 5]);
+        } finally {
+          ERTS.localTermHashSeed = seed;
+        }
+      });
+
+      it("raises ArgumentError for an omitted node outside a local form", () => {
+        assertRaises(ownPidBytes);
+        assertRaises([104, 2, ...local(ownPidBytes), ...ownPidBytes]);
+      });
+
+      it("raises ArgumentError where only an atom is accepted", () => {
+        const atom = local([119, 1, 120]);
+
+        // PID node, then module and function of a capture, then field name of a native record
+        assertRaises([88, ...atom, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 1]);
+        assertRaises([113, ...atom, 119, 1, 120, 97, 0]);
+        assertRaises([113, 119, 1, 120, ...atom, 97, 0]);
+
+        assertRaises([
+          ...[67, 0, 0, 0, 1, 0, 119, 1, 120, 119, 1, 120],
+          ...atom,
+          ...[97, 1],
+        ]);
+      });
+
+      it("raises ArgumentError for a truncated local form", () => {
+        assertRaises([121]);
+        assertRaises([121, 0, 0]);
+        assertRaises([121, 0, 0, 0, 0]);
+      });
+
+      it("raises ArgumentError for compressed data inside a local form", () => {
+        assertRaises(local([80, 0, 0, 0, 2]));
+      });
+    });
+
     describe("error handling", () => {
-      it("raises ArgumentError if argument is not a binary", async () => {
-        await assertBoxedErrorAsync(
+      it("raises ArgumentError if argument is not a binary", () => {
+        assertBoxedError(
           () => binary_to_term(Type.atom("test")),
           "ArgumentError",
           buildArgumentErrorMsg(1, "not a binary"),
         );
       });
 
-      it("raises ArgumentError if argument is a non-binary bitstring", async () => {
+      it("raises ArgumentError if argument is a non-binary bitstring", () => {
         const bits = Bitstring.fromBits([1, 0, 1]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(bits),
           "ArgumentError",
           buildArgumentErrorMsg(1, "not a binary"),
         );
       });
 
-      it("raises ArgumentError if binary has invalid version byte", async () => {
+      it("raises ArgumentError if binary has invalid version byte", () => {
         const binary = Bitstring.fromBytes([130, 97, 42]); // Wrong version
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError if binary is truncated", async () => {
+      it("raises ArgumentError if binary is truncated", () => {
         const binary = Bitstring.fromBytes([131]); // Only version byte
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("ignores trailing bytes after a valid term", async () => {
+      it("ignores trailing bytes after a valid term", () => {
         // term_to_binary(42) is <<131, 97, 42>>. OTP decodes the prefix and
         // silently discards any tail: only binary_to_term/2 with :used
         // surfaces how many bytes were actually consumed.
         const binary = Bitstring.fromBytes([131, 97, 42, 99, 99, 99]);
 
-        const result = await binary_to_term(binary);
+        const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.integer(42));
       });
 
-      it("raises ArgumentError for unsupported ETF tag (tag 50)", async () => {
+      it("raises ArgumentError for unsupported ETF tag (tag 50)", () => {
         // Tag 50 is not a valid ETF tag
         const binary = Bitstring.fromBytes([131, 50]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
 
-      it("raises ArgumentError for FUN_EXT (legacy anonymous fun, tag 117)", async () => {
+      it("raises ArgumentError for FUN_EXT (legacy anonymous fun, tag 117)", () => {
         // Well-formed FUN_EXT: NumFree=0, Pid + Module + Index + Uniq.
         // OTP itself stopped decoding FUN_EXT in OTP 23, so both runtimes
         // reject it; this test pins down the shared behaviour.
@@ -6939,7 +9404,7 @@ describe("Erlang", () => {
           97, 0, 97, 0,
         ]);
 
-        await assertBoxedErrorAsync(
+        assertBoxedError(
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
@@ -10715,6 +13180,25 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    // Client only, the BEAM has no such funs.
+    it("local function defined outside of any module", () => {
+      const fun = Type.anonymousFunction(0, [], Interpreter.buildContext());
+      const module = Type.tupleGet(Type.listToArray(fun_info(fun))[1], 1);
+
+      assert.strictEqual(module, Type.nil());
+    });
+
+    it("local function made in the same expression as a match", () => {
+      // {x = 1, fn -> 2 end}, with y = 3 bound before
+      const context = contextFixture({vars: {y: integer3}});
+      Interpreter.matchOperator(integer1, Type.variablePattern("x"), context);
+
+      const fun = Type.anonymousFunction(0, [], context);
+      const env = Type.tupleGet(Type.listToArray(fun_info(fun))[8], 1);
+
+      assert.deepStrictEqual(env, Type.list([integer3]));
+    });
+
     it("raises ArgumentError if the argument is not a fun", () => {
       assertBoxedError(
         () => fun_info(Type.atom("abc")),
@@ -13781,6 +16265,83 @@ describe("Erlang", () => {
       assert.isTrue(Interpreter.isStrictlyEqual(result, pid));
     });
 
+    it("largest numbers", () => {
+      const result = fun(charlist("<0.268435455.4294967295>"));
+
+      const expected = Type.pid(
+        ERTS.nodeTable.CLIENT_NODE,
+        [268435455, 4294967295, 0],
+      );
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("numbers that wrap around at 64 bits", () => {
+      const result = fun(
+        charlist("<0.18446744073709551627.18446744073709551838>"),
+      );
+
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("local incarnation ID that wraps around at 64 bits", () => {
+      const result = fun(charlist("<18446744073709551616.11.222>"));
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("largest numbers of a server node PID", () => {
+      ERTS.nodeTable.getLocalIncarnationId("server1", 5);
+
+      const result = fun(charlist("<1.4294967295.4294967295>"));
+      const expected = Type.pid("server1", [4294967295, 4294967295, 5]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("numbers of a server node PID that wrap around at 32 bits", () => {
+      ERTS.nodeTable.getLocalIncarnationId("server1", 5);
+
+      const result = fun(charlist("<1.4294967307.4294967518>"));
+      const expected = Type.pid("server1", [11, 222, 5]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("64 characters", () => {
+      const result = fun(charlist(`<0.11.${"0".repeat(54)}222>`));
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("too large ID", () => {
+      assertBoxedError(
+        () => fun(charlist("<0.268435456.222>")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a pid"),
+      );
+    });
+
+    it("too large serial", () => {
+      assertBoxedError(
+        () => fun(charlist("<0.11.4294967296>")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a pid"),
+      );
+    });
+
+    it("over 64 characters", () => {
+      assertBoxedError(
+        () => fun(charlist(`<0.11.${"0".repeat(55)}222>`)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a pid"),
+      );
+    });
+
     it("non-existent local incarnation ID", () => {
       assertBoxedError(
         () => fun(charlist("<999.11.222>")),
@@ -13810,6 +16371,24 @@ describe("Erlang", () => {
     it("not a list", () => {
       assertBoxedError(
         () => fun(Type.integer(123)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list"),
+      );
+    });
+
+    it("improper list", () => {
+      const list = Type.improperList([
+        Type.integer(60),
+        Type.integer(48),
+        Type.integer(46),
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(50),
+        Type.integer(62),
+      ]);
+
+      assertBoxedError(
+        () => fun(list),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a list"),
       );
@@ -13875,6 +16454,8 @@ describe("Erlang", () => {
   describe("list_to_ref/1", () => {
     const list_to_ref = Erlang["list_to_ref/1"];
 
+    const charlist = (text) => Bitstring.toCodepoints(Type.bitstring(text));
+
     beforeEach(() => {
       ERTS.nodeTable.reset();
     });
@@ -13938,9 +16519,162 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("largest numbers", () => {
+      const result = list_to_ref(
+        charlist("#Ref<0.4294967295.4294967295.4294967295>"),
+      );
+
+      const expected = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        0,
+        [4294967295, 4294967295, 4294967295],
+      );
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("largest first number after the node", () => {
+      const result = list_to_ref(charlist("#Ref<0.4294967295.2.3>"));
+
+      const expected = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        0,
+        [3, 2, 4294967295],
+      );
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("numbers that wrap around at 64 bits", () => {
+      const result = list_to_ref(charlist("#Ref<0.18446744073709551617.2.3>"));
+      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("local incarnation ID that wraps around at 64 bits", () => {
+      const result = list_to_ref(charlist("#Ref<18446744073709551616.1.2.3>"));
+      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("reads back what ref_to_list/1 writes for a reference with the largest numbers", () => {
+      const ref = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        0,
+        [4294967295, 4294967295, 4294967295],
+      );
+
+      const result = list_to_ref(Erlang["ref_to_list/1"](ref));
+
+      assert.deepStrictEqual(result, ref);
+    });
+
+    it("71 characters", () => {
+      const result = list_to_ref(charlist(`#Ref<0.1.2.${"0".repeat(58)}3>`));
+      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("too large first number after the node", () => {
+      assertBoxedError(
+        () => list_to_ref(charlist("#Ref<0.4294967296.2.3>")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a reference"),
+      );
+    });
+
+    it("too large second number after the node", () => {
+      assertBoxedError(
+        () => list_to_ref(charlist("#Ref<0.1.4294967296.3>")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a reference"),
+      );
+    });
+
+    it("too large third number after the node", () => {
+      assertBoxedError(
+        () => list_to_ref(charlist("#Ref<0.1.2.4294967296>")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a reference"),
+      );
+    });
+
+    it("over 71 characters", () => {
+      assertBoxedError(
+        () => list_to_ref(charlist(`#Ref<0.1.2.${"0".repeat(59)}3>`)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a reference"),
+      );
+    });
+
+    it("reads back what ref_to_list/1 writes for each number of ID words of another node", () => {
+      // The client's node with another creation counts as another node.
+      const nodes = [
+        [ERTS.nodeTable.CLIENT_NODE, 1],
+        ["server1", 5],
+      ];
+
+      for (const [node, creation] of nodes) {
+        for (let count = 1; count <= 5; count++) {
+          const idWords = [4294967295, 4, 3, 2, 1].slice(0, count);
+          const ref = Type.reference(node, creation, idWords);
+          const result = list_to_ref(Erlang["ref_to_list/1"](ref));
+
+          assert.deepStrictEqual(result, ref);
+        }
+      }
+    });
+
+    it("own reference with 5 ID words keeps the first 3 of them", () => {
+      const result = list_to_ref(charlist("#Ref<0.11.10.9.0.7>"));
+      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [7, 0, 9]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("own reference with 1, 2 or 4 ID words", () => {
+      for (const text of ["#Ref<0.7>", "#Ref<0.8.7>", "#Ref<0.10.9.0.7>"]) {
+        assertBoxedError(
+          () => list_to_ref(charlist(text)),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "not a textual representation of a reference",
+          ),
+        );
+      }
+    });
+
+    it("reference of a server node with 5 ID words", () => {
+      ERTS.nodeTable.getLocalIncarnationId("server1", 5);
+
+      const result = list_to_ref(charlist("#Ref<1.1.2.3.4.5>"));
+      const expected = Type.reference("server1", 5, [5, 4, 3, 2, 1]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("too many numbers", () => {
+      ERTS.nodeTable.getLocalIncarnationId("server1", 5);
+
+      for (const text of ["#Ref<0.1.2.3.4.5.6>", "#Ref<1.1.2.3.4.5.6>"]) {
+        assertBoxedError(
+          () => list_to_ref(charlist(text)),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "not a textual representation of a reference",
+          ),
+        );
+      }
+    });
+
     it("invalid textual representation of reference (missing parts)", () => {
       // prettier-ignore
-      // ~c"#Ref<0.1>"
+      // ~c"#Ref<0>"
       const list = Type.list([
         Type.integer(35),  // #
         Type.integer(82),  // R
@@ -13948,8 +16682,6 @@ describe("Erlang", () => {
         Type.integer(102), // f
         Type.integer(60),  // <
         Type.integer(48),  // 0
-        Type.integer(46),  // .
-        Type.integer(49),  // 1
         Type.integer(62),  // >
       ]);
 
@@ -18156,6 +20888,488 @@ describe("Erlang", () => {
         Type.integerToBigInt(result),
         Type.integerToBigInt(afterUs),
       );
+    });
+  });
+
+  describe("term_to_binary/1", () => {
+    const binary_to_term = Erlang["binary_to_term/1"];
+    const term_to_binary = Erlang["term_to_binary/1"];
+
+    const assertRoundTrip = (term) =>
+      assertBoxedStrictEqual(binary_to_term(term_to_binary(term)), term);
+
+    it("integer", () => {
+      const result = term_to_binary(integer1);
+
+      assertBoxedStrictEqual(result, Bitstring.fromBytes([131, 97, 1]));
+      assertRoundTrip(integer1);
+    });
+
+    it("nested data", () => {
+      // {:a, [1.0, "abc" | 2], %{b: [1, 2]}}
+      const term = Type.tuple([
+        atomA,
+        Type.improperList([float1, Type.bitstring("abc"), integer2]),
+        Type.map([[atomB, list1]]),
+      ]);
+
+      const result = term_to_binary(term);
+
+      const expected = Bitstring.fromBytes([
+        131, 104, 3, 119, 1, 97, 108, 0, 0, 0, 2, 70, 63, 240, 0, 0, 0, 0, 0, 0,
+        109, 0, 0, 0, 3, 97, 98, 99, 97, 2, 116, 0, 0, 0, 1, 119, 1, 98, 107, 0,
+        2, 1, 2,
+      ]);
+
+      assertBoxedStrictEqual(result, expected);
+      assertRoundTrip(term);
+    });
+
+    it("PID of another node", () => {
+      const term = Type.pid("a@host", [1, 2, 3]);
+      const result = term_to_binary(term);
+
+      const expected = Bitstring.fromBytes([
+        131, 88, 119, 6, 97, 64, 104, 111, 115, 116, 0, 0, 0, 1, 0, 0, 0, 2, 0,
+        0, 0, 3,
+      ]);
+
+      assertBoxedStrictEqual(result, expected);
+      assertRoundTrip(term);
+    });
+
+    it("own PID", () => {
+      assertRoundTrip(ERTS.INIT_PID);
+    });
+
+    it("port of another node, 64-bit id", () => {
+      const term = Type.port("a@host", [0xfffffffffffffffen, 1]);
+      const result = term_to_binary(term);
+
+      const expected = Bitstring.fromBytes([
+        131, 120, 119, 6, 97, 64, 104, 111, 115, 116, 255, 255, 255, 255, 255,
+        255, 255, 254, 0, 0, 0, 1,
+      ]);
+
+      assertBoxedStrictEqual(result, expected);
+      assertRoundTrip(term);
+    });
+
+    it("reference of another node", () => {
+      const term = Type.reference("a@host", 1, [1, 2, 3]);
+      const result = term_to_binary(term);
+
+      const expected = Bitstring.fromBytes([
+        131, 90, 0, 3, 119, 6, 97, 64, 104, 111, 115, 116, 0, 0, 0, 1, 0, 0, 0,
+        1, 0, 0, 0, 2, 0, 0, 0, 3,
+      ]);
+
+      assertBoxedStrictEqual(result, expected);
+      assertRoundTrip(term);
+    });
+
+    it("own reference", () => {
+      assertRoundTrip(Erlang["make_ref/0"]());
+    });
+
+    it("Elixir function capture", () => {
+      const term = Erlang["make_fun/3"](
+        Type.alias("Enum"),
+        Type.atom("map"),
+        integer2,
+      );
+
+      const result = term_to_binary(term);
+
+      const expected = Bitstring.fromBytes([
+        131, 113, 119, 11, 69, 108, 105, 120, 105, 114, 46, 69, 110, 117, 109,
+        119, 3, 109, 97, 112, 97, 2,
+      ]);
+
+      assertBoxedStrictEqual(result, expected);
+      assertRoundTrip(term);
+    });
+
+    it("Erlang function capture", () => {
+      const term = Erlang["make_fun/3"](
+        Type.atom("lists"),
+        Type.atom("map"),
+        integer2,
+      );
+
+      const result = term_to_binary(term);
+
+      const expected = Bitstring.fromBytes([
+        131, 113, 119, 5, 108, 105, 115, 116, 115, 119, 3, 109, 97, 112, 97, 2,
+      ]);
+
+      assertBoxedStrictEqual(result, expected);
+      assertRoundTrip(term);
+    });
+
+    // binary_to_term/1 doesn't decode local funs on the client yet.
+    it("local fun, laid out as fun_info/1 describes it", () => {
+      const fun = Type.anonymousFunction(
+        1,
+        [],
+        contextFixture({
+          module: "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+          vars: {x: integer5},
+        }),
+      );
+
+      const fetchInfo = (item) =>
+        Type.tupleGet(Erlang["fun_info/2"](fun, Type.atom(item)), 1);
+
+      const encodeNested = (term) => [
+        ...Bitstring.toBytes(term_to_binary(term)).slice(1),
+      ];
+
+      const index = Type.integerToNumber(fetchInfo("new_index"));
+
+      const rest = [
+        1,
+        ...Bitstring.toBytes(fetchInfo("new_uniq")),
+        ...[index >>> 24, (index >>> 16) & 255, (index >>> 8) & 255],
+        index & 255,
+        ...[0, 0, 0, 1],
+        ...encodeNested(fetchInfo("module")),
+        ...encodeNested(fetchInfo("index")),
+        ...encodeNested(fetchInfo("uniq")),
+        ...encodeNested(fetchInfo("pid")),
+        ...[97, 5],
+      ];
+
+      const expected = Bitstring.fromBytes([
+        ...[131, 112],
+        ...[0, 0, 0, rest.length + 4],
+        ...rest,
+      ]);
+
+      assertBoxedStrictEqual(term_to_binary(fun), expected);
+    });
+
+    it("native record", () => {
+      const term = nativeRecordFixture([integer1, integer2], {
+        module: "my_mod",
+        name: "my_rec",
+        isExported: true,
+        fieldNames: ["y", "x"],
+      });
+
+      const result = term_to_binary(term);
+
+      const expected = Bitstring.fromBytes([
+        131, 67, 0, 0, 0, 2, 1, 119, 6, 109, 121, 95, 109, 111, 100, 119, 6,
+        109, 121, 95, 114, 101, 99, 119, 1, 121, 119, 1, 120, 97, 1, 97, 2,
+      ]);
+
+      assertBoxedStrictEqual(result, expected);
+      assertRoundTrip(term);
+    });
+  });
+
+  describe("term_to_binary/2", () => {
+    const binary_to_term = Erlang["binary_to_term/1"];
+    const term_to_binary = Erlang["term_to_binary/2"];
+
+    const compressed = Type.atom("compressed");
+    const deterministic = Type.atom("deterministic");
+    const local = Type.atom("local");
+
+    const option = (name, value) => Type.tuple([Type.atom(name), value]);
+    const level = (value) => option("compressed", Type.integer(value));
+    const minorVersion = (value) =>
+      option("minor_version", Type.integer(value));
+
+    const assertBytes = (term, opts, expected) =>
+      assertBoxedStrictEqual(
+        term_to_binary(term, Type.list(opts)),
+        Bitstring.fromBytes(expected),
+      );
+
+    // A list with "hologram" 5 times, 71 bytes without the version byte.
+    const compressible = Type.list(
+      new Array(5).fill(Type.bitstring("hologram")),
+    );
+
+    const uncompressedBytes = Bitstring.toBytes(
+      Erlang["term_to_binary/1"](compressible),
+    );
+
+    // These are the bytes unmodified zlib gives. For this term the levels differ only in the second
+    // byte of the zlib header.
+    const compressedBytes = (secondByte) => [
+      131,
+      80,
+      0,
+      0,
+      0,
+      71,
+      120,
+      secondByte,
+      203,
+      97,
+      96,
+      96,
+      96,
+      205,
+      5,
+      18,
+      28,
+      25,
+      249,
+      57,
+      249,
+      233,
+      69,
+      137,
+      185,
+      228,
+      112,
+      178,
+      0,
+      138,
+      90,
+      19,
+      226,
+    ];
+
+    it("no options", () => {
+      assertBytes(integer1, [], [131, 97, 1]);
+    });
+
+    describe("compressed", () => {
+      it("uses level 6 by default", () => {
+        assertBytes(compressible, [compressed], compressedBytes(156));
+      });
+
+      it("gives a term that decodes back", () => {
+        const result = term_to_binary(compressible, Type.list([compressed]));
+        assertBoxedStrictEqual(binary_to_term(result), compressible);
+      });
+
+      for (const [value, secondByte] of [
+        [1, 1],
+        [2, 94],
+        [5, 94],
+        [6, 156],
+        [7, 218],
+        [9, 218],
+      ]) {
+        it(`level ${value}`, () => {
+          assertBytes(
+            compressible,
+            [level(value)],
+            compressedBytes(secondByte),
+          );
+        });
+      }
+
+      describe("on a term whose levels 7 and 9 differ", () => {
+        // 2000 bytes of "a" and "b" in a fixed pseudo-random order.
+        const chars = [];
+        let seed = 1;
+
+        for (let i = 0; i < 2000; i++) {
+          seed = (seed * 75 + 74) % 65537;
+          chars.push(97 + ((seed >> 8) % 2));
+        }
+
+        const term = Bitstring.fromBytes(chars);
+
+        // MD5 of the bytes OTP gives for the term at each level.
+        const otpMd5s = {
+          7: "eca861fa06347a18fedb126b79b71db3",
+          9: "5608eff68e3a2ff4dae5ef6694b2e4ee",
+        };
+
+        const md5 = (opts) =>
+          createHash("md5")
+            .update(Bitstring.toBytes(term_to_binary(term, Type.list(opts))))
+            .digest("hex");
+
+        it("level 7", () => {
+          assert.equal(md5([level(7)]), otpMd5s[7]);
+        });
+
+        it("level 9", () => {
+          assert.equal(md5([level(9)]), otpMd5s[9]);
+        });
+
+        it("the last of two levels wins", () => {
+          assert.equal(md5([level(7), level(9)]), otpMd5s[9]);
+        });
+      });
+
+      it("level 0 doesn't compress", () => {
+        assertBytes(compressible, [level(0)], uncompressedBytes);
+      });
+
+      it("keeps the uncompressed form when the compressed one would be larger", () => {
+        assertBytes(
+          Type.bitstring("a".repeat(14)),
+          [compressed],
+          [131, 109, 0, 0, 0, 14, ...new Array(14).fill(97)],
+        );
+      });
+
+      it("uses the compressed form when both are equally long", () => {
+        assertBytes(
+          Type.bitstring("a".repeat(15)),
+          [compressed],
+          [
+            131, 80, 0, 0, 0, 20, 120, 156, 203, 101, 96, 96, 224, 79, 68, 5, 0,
+            55, 0, 6, 44,
+          ],
+        );
+      });
+
+      it("keeps a term of a few bytes uncompressed", () => {
+        assertBytes(Type.list(), [compressed], [131, 106]);
+      });
+    });
+
+    describe("minor_version", () => {
+      const term = Type.tuple([Type.atom("é"), Type.float(1.5)]);
+
+      it("0", () => {
+        const floatText = new TextEncoder().encode(
+          "1.50000000000000000000e+00",
+        );
+
+        assertBytes(
+          term,
+          [minorVersion(0)],
+          [131, 104, 2, 100, 0, 1, 233, 99, ...floatText, 0, 0, 0, 0, 0],
+        );
+      });
+
+      it("1", () => {
+        assertBytes(
+          term,
+          [minorVersion(1)],
+          [131, 104, 2, 100, 0, 1, 233, 70, 63, 248, 0, 0, 0, 0, 0, 0],
+        );
+      });
+
+      it("2", () => {
+        assertBytes(
+          term,
+          [minorVersion(2)],
+          [131, 104, 2, 119, 2, 195, 169, 70, 63, 248, 0, 0, 0, 0, 0, 0],
+        );
+      });
+    });
+
+    it("deterministic", () => {
+      // %{1 => 1, ..., 40 => 40}, its pairs are stored in another order.
+      const numbers = Array.from({length: 40}, (_item, index) => index + 1);
+
+      const map = Type.map(
+        numbers.map((number) => [Type.integer(number), Type.integer(number)]),
+      );
+
+      const pairs = numbers.flatMap((number) => [97, number, 97, number]);
+
+      assertBytes(map, [deterministic], [131, 116, 0, 0, 0, 40, ...pairs]);
+    });
+
+    describe("local", () => {
+      it("gives the local form, which decodes back", () => {
+        const term = Type.tuple([ERTS.INIT_PID, integer1]);
+        const result = term_to_binary(term, Type.list([local]));
+
+        assert.equal(Bitstring.toBytes(result)[1], 121);
+        assertBoxedStrictEqual(binary_to_term(result), term);
+      });
+
+      it("together with compressed, decodes back", () => {
+        const term = Type.list([ERTS.INIT_PID, compressible]);
+        const result = term_to_binary(term, Type.list([local, compressed]));
+
+        assert.equal(Bitstring.toBytes(result)[1], 80);
+        assertBoxedStrictEqual(binary_to_term(result), term);
+      });
+    });
+
+    describe("repeated options", () => {
+      it("the last compression level wins", () => {
+        assertBytes(compressible, [level(1), level(9)], compressedBytes(218));
+      });
+
+      it("level 0 after compressed", () => {
+        assertBytes(compressible, [compressed, level(0)], uncompressedBytes);
+      });
+
+      it("compressed after level 0", () => {
+        assertBytes(compressible, [level(0), compressed], compressedBytes(156));
+      });
+
+      it("the last minor version wins", () => {
+        assertBytes(
+          Type.atom("é"),
+          [minorVersion(2), minorVersion(1)],
+          [131, 100, 0, 1, 233],
+        );
+      });
+    });
+
+    describe("error handling", () => {
+      const assertBadOptions = (opts, message) =>
+        assertBoxedError(
+          () => term_to_binary(integer1, opts),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, message),
+        );
+
+      for (const [name, opts] of [
+        ["unknown atom", [Type.atom("bad")]],
+        ["unknown option in a tuple", [option("bad", integer1)]],
+        ["an option that isn't an atom or a tuple", [integer1]],
+        ["a tuple of another size", [Type.tuple([compressed])]],
+        ["a flag given as a tuple", [option("local", Type.boolean(true))]],
+        ["compression level below 0", [level(-1)]],
+        ["compression level above 9", [level(10)]],
+        ["compression level over 64 bits", [level(2n ** 64n + 1n)]],
+        ["float compression level", [option("compressed", float1)]],
+        ["minor version below 0", [minorVersion(-1)]],
+        ["minor version above 2", [minorVersion(3)]],
+        ["float minor version", [option("minor_version", float1)]],
+        ["bad option before a valid one", [level(10), compressed]],
+        ["deterministic with local", [deterministic, local]],
+        ["local with deterministic", [local, deterministic]],
+      ]) {
+        it(`raises ArgumentError on ${name}`, () => {
+          assertBadOptions(Type.list(opts), "invalid option in list");
+        });
+      }
+
+      it("raises ArgumentError if the options are not a list", () => {
+        assertBadOptions(compressed, "not a list");
+      });
+
+      it("raises ArgumentError if the options are an improper list", () => {
+        assertBadOptions(
+          Type.improperList([compressed, local]),
+          "not a proper list",
+        );
+      });
+
+      it("error frame carries args and error_info", () => {
+        const opts = Type.list([Type.atom("bad")]);
+        let caught;
+
+        try {
+          term_to_binary(integer1, opts);
+        } catch (e) {
+          caught = e;
+        }
+
+        assert.deepStrictEqual(caught.stacktrace, [
+          ertsErrorFrame("term_to_binary", Type.list([integer1, opts])),
+        ]);
+      });
     });
   });
 
