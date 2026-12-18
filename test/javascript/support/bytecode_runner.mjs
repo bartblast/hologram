@@ -185,6 +185,12 @@ async function callResult(moduleProxy, name, args, isAwaited) {
   try {
     const result = moduleProxy[`${name}/${args.length}`](...args);
 
+    // Nothing awaits a promise the call wasn't expected to return, so its rejection would end the
+    // node process. Encoding it crashes the call instead.
+    if (!isAwaited && result instanceof Promise) {
+      result.catch(() => {});
+    }
+
     return {ok: encodeTerm(isAwaited ? await result : result)};
   } catch (error) {
     return thrownResult(error);
