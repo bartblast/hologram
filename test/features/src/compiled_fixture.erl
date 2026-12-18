@@ -1,8 +1,22 @@
 -module(compiled_fixture).
 
--export([multiplier/1, run/1]).
+-export([add_awaited/2, map_each/2, map_through_lambda/2, multiplier/1, run/1]).
 
 -record(order, {items, total = 0}).
+
+add_awaited(A, B) ->
+    'Elixir.HologramFeatureTests.JavaScriptInterop.AsyncPage':awaited_sum(A, B).
+
+map_each(Fun, List) ->
+    map_each(Fun, List, []).
+
+map_each(_Fun, [], Acc) ->
+    lists:reverse(Acc);
+map_each(Fun, [Item | Rest], Acc) ->
+    map_each(Fun, Rest, [Fun(Item) | Acc]).
+
+map_through_lambda(Fun, List) ->
+    lists:map(fun(Item) -> {Item, Fun(Item)} end, List).
 
 multiplier(Factor) ->
     fun(Item) -> Item * Factor end.
