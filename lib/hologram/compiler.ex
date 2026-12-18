@@ -11,7 +11,6 @@ defmodule Hologram.Compiler do
   alias Hologram.Commons.TaskUtils
   alias Hologram.Commons.Types, as: T
   alias Hologram.Compiler.Bytecode
-  alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Context
@@ -2264,6 +2263,8 @@ defmodule Hologram.Compiler do
 
     * the struct an entity type's `__struct__/0` and `__struct__/1` build holds `%ServerOnly{}` in
       each server-only attribute.
+    * the attribute list an entity type's `__attributes__/0` returns holds `%ServerOnly{}` as the
+      `:default` of each server-only attribute that declares one.
     * the defaults that an `Inspect` implementation derived with `optional:` for an entity type
       compares the fields with hold it too. A hand-written implementation that looks a default up
       with the same code counts as derived.
@@ -4648,6 +4649,9 @@ defmodule Hologram.Compiler do
         %IR.FunctionDefinition{name: :__struct__, arity: arity} = fun_def when arity in [0, 1] ->
           put_struct_values(fun_def, module, sentinels)
 
+        %IR.FunctionDefinition{name: :__attributes__, arity: 0} = fun_def ->
+          put_attribute_defaults(fun_def, sentinels)
+
         expression ->
           expression
       end)
@@ -4969,8 +4973,9 @@ defmodule Hologram.Compiler do
   # See hidden_values/2. The grant type is left out for the reason hide_server_only_defaults/2 gives.
   defp list_hidden_values(RoleGrant), do: %{}
 
+  # An entity type with an Erlang name is one too, which Reflection.entity?/1 isn't true for.
   defp list_hidden_values(module) do
-    if Reflection.entity?(module) do
+    if Reflection.has_function?(module, :__is_hologram_entity__, 0) do
       sentinels = server_only_sentinels(module)
 
       for {name, _type, opts} <- module.__attributes__(),
@@ -5352,6 +5357,45 @@ defmodule Hologram.Compiler do
   defp policy_digest([]), do: nil
 
   defp policy_digest(entity_types), do: Policy.digest(entity_types)
+
+  # The attribute list of an entity type's __attributes__/0 with the default of each server-only
+  # attribute replaced by its sentinel. An attribute without a declared default has no default to hide.
+  defp put_attribute_defaults(
+         %IR.TupleType{
+           data: [%IR.AtomType{value: name} = name_ir, type_ir, %IR.ListType{} = opts_ir]
+         } =
+           tuple,
+         sentinels
+       )
+       when is_map_key(sentinels, name) do
+    new_opts =
+      Enum.map(opts_ir.data, fn
+        %IR.TupleType{data: [%IR.AtomType{value: :default} = key, _value]} = opt ->
+          %{opt | data: [key, Map.fetch!(sentinels, name)]}
+
+        opt ->
+          opt
+      end)
+
+    %{tuple | data: [name_ir, type_ir, %{opts_ir | data: new_opts}]}
+  end
+
+  defp put_attribute_defaults(list, sentinels) when is_list(list) do
+    Enum.map(list, &put_attribute_defaults(&1, sentinels))
+  end
+
+  defp put_attribute_defaults(map, sentinels) when is_map(map) do
+    :maps.map(fn _key, value -> put_attribute_defaults(value, sentinels) end, map)
+  end
+
+  defp put_attribute_defaults(tuple, sentinels) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> put_attribute_defaults(sentinels)
+    |> List.to_tuple()
+  end
+
+  defp put_attribute_defaults(ir, _sentinels), do: ir
 
   # The grant store, when the given entity types of a data model hold it - which they do exactly
   # when it designates a user entity type.
@@ -6966,7 +7010,7 @@ defmodule Hologram.Compiler do
       |> fetch_or_put({:beam_file, module}, fn ->
         source.beam_path
         |> File.read!()
-        |> BeamFile.read()
+        |> CompiledErlang.beam_file()
       end)
       |> Bytecode.compile(Bytecode.families(),
         functions: MapSet.new(functions),

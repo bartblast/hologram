@@ -692,6 +692,60 @@ defmodule Mix.Tasks.Compile.HologramTest do
     File.write!(erlang_beam_path(), binary)
   end
 
+  # Writes the BEAM file of @erlang_module as an Elixir module whose run/1 builds a struct of the
+  # given type, with debug info, which code compiled inside the test run carries only when asked for.
+  defp write_struct_builder_beam(type) do
+    debug_info? = Code.get_compiler_option(:debug_info)
+    Code.put_compiler_option(:debug_info, true)
+
+    [{@erlang_module, binary}] =
+      try do
+        Code.compile_string("""
+        defmodule #{inspect(@erlang_module)} do
+          def run(label), do: %#{inspect(type)}{label: label}
+        end
+        """)
+      after
+        Code.put_compiler_option(:debug_info, debug_info?)
+      end
+
+    # Compiling loads the module, which the compile finds by its BEAM file instead.
+    :code.purge(@erlang_module)
+    :code.delete(@erlang_module)
+
+    File.write!(erlang_beam_path(), binary)
+  end
+
+  # Recompiles Module12 in memory with another default of its server-only token, with the BEAM files
+  # left as they are, and loads the modules from those files again after the test. The source also
+  # defines Module12's Inspect implementation. The compiler warns about the redefinitions.
+  defp redefine_token_default(default) do
+    source =
+      Module12.__info__(:compile)[:source]
+      |> File.read!()
+      |> String.replace(~s/default: "token-default"/, ~s/default: "#{default}"/)
+
+    modules = [Module12, Module.safe_concat(Inspect, Module12)]
+
+    on_exit(fn ->
+      for module <- modules do
+        :code.purge(module)
+        :code.delete(module)
+        :code.purge(module)
+        {:module, ^module} = :code.load_file(module)
+      end
+    end)
+
+    {beams, _diagnostics} = Code.with_diagnostics(fn -> Code.compile_string(source) end)
+
+    compiled_modules =
+      beams
+      |> Keyword.keys()
+      |> Enum.sort()
+
+    assert compiled_modules == Enum.sort(modules)
+  end
+
   # How many bundles are built while the given function runs, the pages', the runtime's and the
   # chunks' alike: each one built is moved into the static dir by a private function, whose local
   # calls are counted. The calls of the bundling functions do not tell: the chunks are bundled in
@@ -7768,6 +7822,19 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_built_bundles(fn -> run(opts) end) == num_pages
       assert erlang_module_callees() == [{:lists, :reverse, 1}]
       assert CallGraph.has_edge?(cache_state().call_graph, {Module1, :template, 0}, vertex)
+    end
+
+    test "rebuilds the pages reaching a module when an entity type it names gets another default",
+         %{opts: opts} do
+      call_missing_erlang_module({Module1, :template, 0})
+      num_pages = count_pages_reaching(Module1)
+
+      write_struct_builder_beam(Module12)
+      run(opts)
+
+      redefine_token_default("other-default")
+
+      assert count_built_bundles(fn -> run(opts) end) == num_pages
     end
 
     test "puts the compiled functions of a module in the pages that reach it", %{opts: opts} do
