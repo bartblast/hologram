@@ -428,6 +428,33 @@ describe("JsInterop", () => {
           assert.deepStrictEqual(fun(value), Type.list([Type.integer(1)]));
         });
 
+        // A Proxy can give any length, which is read the way map() reads it.
+        it("array whose length isn't a whole number, shallow and past the 100th level", () => {
+          const value = new Proxy([7, 8], {
+            get: (target, key) => (key === "length" ? "1.5" : target[key]),
+          });
+
+          assert.deepStrictEqual(fun(value), Type.list([Type.integer(7)]));
+
+          let deep = value;
+          let expected = Type.list([Type.integer(7)]);
+
+          for (let i = 0; i < 150; ++i) {
+            deep = [deep];
+            expected = Type.list([expected]);
+          }
+
+          assert.deepStrictEqual(fun(deep), expected);
+        });
+
+        it("array whose length is past what an array holds", () => {
+          const value = new Proxy([], {
+            get: (target, key) => (key === "length" ? Infinity : target[key]),
+          });
+
+          assert.throws(() => fun(value), RangeError, "Invalid array length");
+        });
+
         // The items of an array are read once in the walk that starts over, so the containers it
         // cuts are the ones it boxes.
         it("index getter that makes new arrays each time it's read", () => {

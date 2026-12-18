@@ -64,7 +64,7 @@ export default class JsInterop {
       // A for loop, not map() with a closure, as this runs for every array. The length is read
       // once, as map() does, so an index getter that adds items doesn't add them to the list.
       const items = [];
-      const length = source.length;
+      const length = $._arrayLength(source);
 
       for (let i = 0; i < length; ++i) {
         items.push($._boxStep(source[i], depth + 1, results, walk));
@@ -228,6 +228,18 @@ export default class JsInterop {
     return entries;
   }
 
+  // An array's length the way map() reads it, for a Proxy whose length isn't a plain count:
+  // made a whole number from 0 up, and a RangeError past what an array can hold.
+  static _arrayLength(array) {
+    const length = Math.trunc(Number(array.length));
+
+    if (!(length > 0)) return 0;
+
+    if (length > 4_294_967_295) throw new RangeError("Invalid array length");
+
+    return length;
+  }
+
   // Gives an array's items in the walk that starts over, read by index once, so the walk finds the
   // same values when it looks for the containers to cut and when it boxes them, even ones an index
   // getter makes anew each time it's read.
@@ -238,7 +250,7 @@ export default class JsInterop {
 
     if (items === undefined) {
       items = [];
-      const length = array.length;
+      const length = $._arrayLength(array);
 
       for (let i = 0; i < length; ++i) {
         items.push(array[i]);
