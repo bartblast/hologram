@@ -2448,9 +2448,12 @@ describe("BackForward", () => {
     // The browser fires popstate for a jump to a #fragment too, with an entry it made for it and
     // gave no id.
     describe("entry the browser made for a #fragment", () => {
+      const pageModule = Type.alias("Hologram.Test.Fixtures.FragmentPage");
+
       let consoleErrorStub,
         originalHistoryId,
         originalPagePath,
+        pageModuleStub,
         replaceStateStub,
         serializeSpy;
 
@@ -2465,7 +2468,9 @@ describe("BackForward", () => {
         consoleErrorStub = sinon.stub(console, "error");
         replaceStateStub = sinon.stub(history, "replaceState");
 
-        // No navigation's page is on its way, so leaving the page saves it.
+        // A page is on screen and no navigation's page is on its way, so leaving it saves it.
+        pageModuleStub = sinon.stub(Hologram, "pageModule").returns(pageModule);
+
         Hologram.isPageOnItsWay = false;
 
         // A page that is left is saved first, so a save means the handler left the page.
@@ -2474,6 +2479,7 @@ describe("BackForward", () => {
 
       afterEach(() => {
         serializeSpy.restore();
+        pageModuleStub.restore();
         replaceStateStub.restore();
         consoleErrorStub.restore();
 
