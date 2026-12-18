@@ -1,12 +1,14 @@
 # Note: These tests focus on the GenServer message handling logic and do not
-# test the actual Phoenix.CodeReloader or Mix.Tasks.Compile.Hologram integration,
-# as those require the full Hologram/Phoenix application infrastructure.
+# test the actual Mix.Tasks.Compile.Hologram integration, as it requires the full
+# Hologram/Phoenix application infrastructure. The reload_code/1 tests run the actual
+# Phoenix.CodeReloader on a temporary Mix project.
 # Some tests suppress Logger output to avoid expected error messages from
 # Phoenix.CodeReloader when testing with nil endpoints.
 
 defmodule Hologram.LiveReloadTest do
   use Hologram.Test.BasicCase, async: false
 
+  import ExUnit.CaptureIO
   import ExUnit.CaptureLog
   import Hologram.Test.Stubs
   import Mox
@@ -20,6 +22,10 @@ defmodule Hologram.LiveReloadTest do
   alias Hologram.Policy
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Test.Fixtures.Entity.Module1, as: Entity1
+
+  defmodule Endpoint do
+    use Phoenix.Endpoint, otp_app: :hologram
+  end
 
   use_module_stub :asset_manifest_cache
   use_module_stub :asset_path_registry
@@ -57,6 +63,47 @@ defmodule Hologram.LiveReloadTest do
   defp change_js(pid) do
     send(pid, {:file_event, self(), {"#{@static_dir}/assets/app.js", [:modified]}})
     assert_receive {:reload, :all}, @asset_debounce_delay + 500
+  end
+
+  defp create_dir(project_dir, name) do
+    project_dir
+    |> Path.join(name)
+    |> File.mkdir!()
+  end
+
+  # Makes a dir for a temporary project, removed when the test ends.
+  defp create_project_dir do
+    project_dir =
+      Path.join([
+        System.tmp_dir!(),
+        "hologram_live_reload_test",
+        to_string(System.unique_integer([:positive]))
+      ])
+
+    File.mkdir_p!(project_dir)
+    on_exit(fn -> File.rm_rf!(project_dir) end)
+
+    project_dir
+  end
+
+  # Runs reload_code/1 in the given temporary project. The captured output is Phoenix's warning that the
+  # project has no Mix listener.
+  defp reload_project_code(%{app: app, project_dir: project_dir}) do
+    Mix.Project.in_project(app, project_dir, fn _module ->
+      {result, _output} =
+        with_io(:stderr, fn ->
+          LiveReload.reload_code(Endpoint)
+        end)
+
+      result
+    end)
+  end
+
+  # Writes the source with a modification time the given number of seconds from now. Mix recompiles a
+  # source newer than its BEAM file and compares whole seconds, so an edit is dated ahead.
+  defp write_source(file_path, content, seconds_from_now) do
+    File.write!(file_path, content)
+    File.touch!(file_path, System.os_time(:second) + seconds_from_now)
   end
 
   defp static_dir_and_watched_dirs(project_dir) do
@@ -132,6 +179,102 @@ defmodule Hologram.LiveReloadTest do
     test "processes :renamed events for .holo files", %{state: state} do
       holo_file = Path.join([@fixtures_dir, "live_reload", "module_1.holo"])
       result = LiveReload.handle_info({:file_event, self(), {holo_file, [:renamed]}}, state)
+
+      assert {:noreply, new_state} = result
+      assert is_reference(new_state.timer_ref)
+    end
+
+    test "starts debounce timer for Erlang file changes", %{state: state} do
+      for extension <- [".erl", ".hrl", ".yrl", ".xrl"] do
+        file_path = "/app/src/my_source#{extension}"
+        result = LiveReload.handle_info({:file_event, self(), {file_path, [:modified]}}, state)
+
+        assert {:noreply, new_state} = result
+        assert is_reference(new_state.timer_ref)
+        assert_receive {:debounced_reload, ^file_path}, @debounce_delay + @timer_slack
+      end
+    end
+
+    test "puts the data model under a hold for Erlang file changes", %{state: state} do
+      for extension <- [".erl", ".hrl", ".yrl", ".xrl"] do
+        Model.release()
+        file_path = "/app/src/my_source#{extension}"
+
+        LiveReload.handle_info({:file_event, self(), {file_path, [:modified]}}, state)
+
+        assert Model.held?() == true
+      end
+    end
+
+    test "records a saved .erl file for the next pass", %{state: state} do
+      file_path = "/app/src/my_source.erl"
+
+      assert {:noreply, new_state} =
+               LiveReload.handle_info({:file_event, self(), {file_path, [:modified]}}, state)
+
+      assert new_state.saved_erlang_sources == MapSet.new([file_path])
+    end
+
+    test "records no saved header or grammar", %{state: state} do
+      for extension <- [".hrl", ".yrl", ".xrl"] do
+        file_path = "/app/src/my_source#{extension}"
+
+        assert {:noreply, new_state} =
+                 LiveReload.handle_info({:file_event, self(), {file_path, [:modified]}}, state)
+
+        assert new_state.saved_erlang_sources == MapSet.new()
+      end
+    end
+
+    test "ignores an Erlang module generated from a grammar", %{state: state} do
+      project_dir = create_project_dir()
+      create_dir(project_dir, "src")
+      create_dir(project_dir, "src/grammars")
+
+      for {grammar, module} <- [
+            {"src/my_parser.yrl", "src/my_parser.erl"},
+            {"src/grammars/my_lexer.xrl", "src/my_lexer.erl"}
+          ] do
+        project_dir
+        |> Path.join(grammar)
+        |> File.write!("")
+
+        # A broken grammar has its module's file deleted.
+        for event <- [:created, :modified, :removed] do
+          file_event = {:file_event, self(), {Path.join(project_dir, module), [event]}}
+
+          assert LiveReload.handle_info(file_event, state) == {:noreply, state}
+        end
+      end
+    end
+
+    test "ignores an Erlang module generated from a grammar in an app with brackets in its path",
+         %{state: state} do
+      app_dir = Path.join(create_project_dir(), "my_app[1]{2}")
+      File.mkdir!(app_dir)
+      create_dir(app_dir, "src")
+
+      app_dir
+      |> Path.join("src/my_parser.yrl")
+      |> File.write!("")
+
+      file_event = {:file_event, self(), {Path.join(app_dir, "src/my_parser.erl"), [:created]}}
+
+      assert LiveReload.handle_info(file_event, state) == {:noreply, state}
+    end
+
+    test "starts debounce timer for an Erlang module next to another module's grammar", %{
+      state: state
+    } do
+      project_dir = create_project_dir()
+      create_dir(project_dir, "src")
+
+      project_dir
+      |> Path.join("src/my_parser.yrl")
+      |> File.write!("")
+
+      file_path = Path.join(project_dir, "src/my_module.erl")
+      result = LiveReload.handle_info({:file_event, self(), {file_path, [:modified]}}, state)
 
       assert {:noreply, new_state} = result
       assert is_reference(new_state.timer_ref)
@@ -599,6 +742,166 @@ defmodule Hologram.LiveReloadTest do
     end
   end
 
+  describe "reload_code/1" do
+    setup do
+      app = random_atom()
+      module = random_atom()
+      project_dir = create_project_dir()
+
+      create_dir(project_dir, "src")
+
+      # Protocols aren't consolidated, since the test's VM would go on running the project's
+      # consolidated protocols, from a dir removed when the test ends.
+      project_dir
+      |> Path.join("mix.exs")
+      |> File.write!("""
+      defmodule #{inspect(random_module())} do
+        use Mix.Project
+
+        def project, do: [app: :#{app}, consolidate_protocols: false, version: "0.0.0"]
+      end
+      """)
+
+      # The header is in the source dir, not an include dir, which Mix links into the build dir and
+      # can't link again on Windows.
+      header_path = Path.join(project_dir, "src/my_header.hrl")
+      write_source(header_path, "-define(HEADER_VALUE, header_1).\n", -60)
+
+      source = fn value ->
+        """
+        -module(#{module}).
+        -export([run/0]).
+        -include("my_header.hrl").
+        run() -> {#{value}, ?HEADER_VALUE}.
+        """
+      end
+
+      source_path = Path.join(project_dir, "src/#{module}.erl")
+      write_source(source_path, source.("source_1"), -60)
+
+      code_path = :code.get_path()
+
+      on_exit(fn ->
+        :code.set_path(code_path)
+        :code.purge(module)
+        :code.delete(module)
+        Application.unload(app)
+      end)
+
+      Application.put_env(:hologram, Endpoint, code_reloader: true, server: false)
+      on_exit(fn -> Application.delete_env(:hologram, Endpoint) end)
+
+      start_supervised!(Endpoint)
+
+      project = %{app: app, project_dir: project_dir}
+      assert reload_project_code(project) == :ok
+      assert module.run() == {:source_1, :header_1}
+
+      [
+        header_path: header_path,
+        module: module,
+        project: project,
+        source: source,
+        source_path: source_path
+      ]
+    end
+
+    test "runs the new code of a changed Erlang module", %{
+      module: module,
+      project: project,
+      source: source,
+      source_path: source_path
+    } do
+      write_source(source_path, source.("source_2"), 60)
+
+      assert reload_project_code(project) == :ok
+      assert module.run() == {:source_2, :header_1}
+    end
+
+    test "recompiles an Erlang module whose header changed", %{
+      header_path: header_path,
+      module: module,
+      project: project
+    } do
+      write_source(header_path, "-define(HEADER_VALUE, header_2).\n", 60)
+
+      assert reload_project_code(project) == :ok
+      assert module.run() == {:source_1, :header_2}
+    end
+
+    test "returns the error of a broken Erlang module until it's fixed", %{
+      module: module,
+      project: project,
+      source: source,
+      source_path: source_path
+    } do
+      write_source(source_path, source.("foo("), 60)
+
+      assert {:error, lines} = reload_project_code(project)
+
+      text = Enum.map_join(lines, "\n", fn line -> Enum.map_join(line, & &1.text) end)
+      assert text =~ "syntax error before"
+
+      # The module stays broken in a pass that another file started.
+      assert {:error, _lines} = reload_project_code(project)
+
+      write_source(source_path, source.("source_2"), 60)
+
+      assert reload_project_code(project) == :ok
+      assert module.run() == {:source_2, :header_1}
+    end
+
+    test "recompiles an Erlang module saved in the second its BEAM file was written once the BEAM file is dated back",
+         %{module: module, project: project, source: source, source_path: source_path} do
+      beam_mtime =
+        module
+        |> :code.which()
+        |> List.to_string()
+        |> Mix.Utils.last_modified()
+
+      File.write!(source_path, source.("source_2"))
+      File.touch!(source_path, beam_mtime)
+
+      # Mix skips a source no newer than its BEAM file.
+      assert reload_project_code(project) == :ok
+      assert module.run() == {:source_1, :header_1}
+
+      # Mix's Erlang compiler leaves the module it compiled unloaded.
+      :code.purge(module)
+      :code.delete(module)
+
+      LiveReload.expire_erlang_beams([source_path])
+
+      assert reload_project_code(project) == :ok
+      assert module.run() == {:source_2, :header_1}
+    end
+
+    test "leaves the date of a BEAM file older than its source file", %{
+      module: module,
+      source_path: source_path
+    } do
+      beam_path =
+        module
+        |> :code.which()
+        |> List.to_string()
+
+      beam_mtime = System.os_time(:second) - 30
+      File.touch!(beam_path, beam_mtime)
+      File.touch!(source_path, beam_mtime + 10)
+
+      LiveReload.expire_erlang_beams([source_path])
+
+      assert Mix.Utils.last_modified(beam_path) == beam_mtime
+    end
+
+    test "adds the Erlang compilers to the endpoint's reloadable compilers" do
+      compilers = Endpoint.config(:reloadable_compilers)
+
+      assert Enum.filter(compilers, &(&1 in [:leex, :yecc, :erlang, :elixir, :app])) ==
+               [:leex, :yecc, :erlang, :elixir, :app]
+    end
+  end
+
   describe "document_rendered/1" do
     test "does nothing when live reload is not running" do
       wait_for_process_cleanup(LiveReload)
@@ -1011,6 +1314,78 @@ defmodule Hologram.LiveReloadTest do
       assert Path.join(app_b_dir, "lib") in result
       assert Path.join(app_b_dir, "support") in result
     end
+
+    test "Erlang dirs of umbrella apps, only those that exist" do
+      umbrella_dir = Path.join(@fixtures_dir, "umbrella")
+      app_a_dir = Path.join(umbrella_dir, "apps/app_a")
+      app_b_dir = Path.join(umbrella_dir, "apps/app_b")
+
+      result =
+        Mix.Project.in_project(:umbrella_fixture, umbrella_dir, fn _module ->
+          LiveReload.watched_dirs()
+        end)
+
+      assert Path.join(app_b_dir, "src") in result
+
+      refute Path.join(app_a_dir, "src") in result
+      refute Path.join(app_a_dir, "include") in result
+      refute Path.join(app_b_dir, "include") in result
+    end
+  end
+
+  describe "watched_dirs/0, Erlang dirs of a single-app project" do
+    setup do
+      project_dir = create_project_dir()
+
+      # The result relative to the project's dir. The dir itself is read from within it, since the
+      # temporary dir can be behind a symbolic link.
+      watched_dirs = fn config ->
+        Mix.Project.in_project(random_atom(), project_dir, config, fn _module ->
+          Enum.map(LiveReload.watched_dirs(), &Path.relative_to(&1, File.cwd!()))
+        end)
+      end
+
+      [project_dir: project_dir, watched_dirs: watched_dirs]
+    end
+
+    test "default dirs that exist", %{project_dir: project_dir, watched_dirs: watched_dirs} do
+      create_dir(project_dir, "include")
+      create_dir(project_dir, "src")
+
+      result = watched_dirs.([])
+
+      assert Enum.sort(result) == ["include", "lib", "src"]
+    end
+
+    test "default dirs that don't exist", %{watched_dirs: watched_dirs} do
+      assert watched_dirs.([]) == ["lib"]
+    end
+
+    test "custom dirs", %{project_dir: project_dir, watched_dirs: watched_dirs} do
+      for dir <- ["erl_1", "erl_2", "headers", "include", "src"] do
+        create_dir(project_dir, dir)
+      end
+
+      result = watched_dirs.(erlc_include_path: "headers", erlc_paths: ["erl_1", "erl_2"])
+
+      assert Enum.sort(result) == ["erl_1", "erl_2", "headers", "lib"]
+    end
+
+    test "dir listed in more than one option", %{
+      project_dir: project_dir,
+      watched_dirs: watched_dirs
+    } do
+      create_dir(project_dir, "src")
+
+      result =
+        watched_dirs.(
+          elixirc_paths: ["lib", "src"],
+          erlc_include_path: "src",
+          erlc_paths: ["src"]
+        )
+
+      assert result == ["lib", "src"]
+    end
   end
 
   describe "watcher_opts/1" do
@@ -1051,17 +1426,7 @@ defmodule Hologram.LiveReloadTest do
 
   describe "watcher_opts/1, the static dir" do
     setup do
-      project_dir =
-        Path.join([
-          System.tmp_dir!(),
-          "hologram_live_reload_test",
-          to_string(System.unique_integer([:positive]))
-        ])
-
-      File.mkdir_p!(project_dir)
-      on_exit(fn -> File.rm_rf!(project_dir) end)
-
-      [project_dir: project_dir]
+      [project_dir: create_project_dir()]
     end
 
     test "watched when it exists", %{project_dir: project_dir} do
@@ -1078,6 +1443,38 @@ defmodule Hologram.LiveReloadTest do
       {static_dir, dirs} = static_dir_and_watched_dirs(project_dir)
 
       refute static_dir in dirs
+    end
+  end
+
+  describe "with_erlang_compilers/1" do
+    test "Phoenix's default list" do
+      assert LiveReload.with_erlang_compilers([:phoenix_live_view, :gettext, :elixir, :app]) ==
+               [:phoenix_live_view, :gettext, :leex, :yecc, :erlang, :elixir, :app]
+    end
+
+    test "list with one of the Erlang compilers" do
+      assert LiveReload.with_erlang_compilers([:yecc, :elixir, :app]) ==
+               [:leex, :yecc, :erlang, :elixir, :app]
+    end
+
+    test "list with the app's own compiler before :elixir" do
+      assert LiveReload.with_erlang_compilers([:my_gen, :elixir, :app]) ==
+               [:my_gen, :leex, :yecc, :erlang, :elixir, :app]
+    end
+
+    test "list without :elixir" do
+      assert LiveReload.with_erlang_compilers([:gettext, :app]) ==
+               [:gettext, :leex, :yecc, :erlang, :app]
+    end
+
+    test "list with no compiler of the app's code" do
+      assert LiveReload.with_erlang_compilers([:gettext]) == [:gettext, :leex, :yecc, :erlang]
+    end
+
+    test "leaves a list with all of the Erlang compilers in its own order" do
+      compilers = [:elixir, :erlang, :yecc, :leex, :app]
+
+      assert LiveReload.with_erlang_compilers(compilers) == compilers
     end
   end
 
@@ -1190,6 +1587,45 @@ defmodule Hologram.LiveReloadTest do
       assert Enum.sort(option_keys) == [:bundles_built, :next_batch]
 
       wait_until(fn -> :sys.get_state(pid).pass == nil end)
+    end
+
+    test "a pass dates back the BEAM files of the .erl files saved since the last pass first", %{
+      pid: pid
+    } do
+      module = random_atom()
+      dir = create_project_dir()
+      source_path = Path.join(dir, "#{module}.erl")
+      File.write!(source_path, "-module(#{module}).\n")
+
+      {:ok, ^module} = :compile.file(~c"#{source_path}", outdir: ~c"#{dir}")
+
+      beam_path = Path.join(dir, "#{module}.beam")
+      {:module, ^module} = :code.load_abs(~c"#{Path.join(dir, to_string(module))}")
+
+      on_exit(fn ->
+        :code.purge(module)
+        :code.delete(module)
+      end)
+
+      mtime = System.os_time(:second)
+      File.touch!(source_path, mtime)
+      File.touch!(beam_path, mtime)
+
+      test_pid = self()
+
+      expect(LiveReloadMock, :reload, fn _file_path, _endpoint, _opts ->
+        send(test_pid, {:beam_mtime, Mix.Utils.last_modified(beam_path)})
+        :ok
+      end)
+
+      :sys.replace_state(pid, &%{&1 | saved_erlang_sources: MapSet.new([source_path])})
+      send(pid, {:debounced_reload, source_path})
+
+      assert_receive {:beam_mtime, beam_mtime}
+      assert beam_mtime == mtime - 1
+
+      wait_until(fn -> :sys.get_state(pid).pass == nil end)
+      assert :sys.get_state(pid).saved_erlang_sources == MapSet.new()
     end
 
     test "the first batch releases the data model from the hold the pass started under", %{

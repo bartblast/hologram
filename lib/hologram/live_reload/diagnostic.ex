@@ -1,10 +1,11 @@
 defmodule Hologram.LiveReload.Diagnostic do
   @moduledoc false
 
-  # Every shape read below is Elixir's rather than Hologram's, so an Elixir
+  # Every shape read below is Elixir's or Erlang's rather than Hologram's, so a
   # release rendering a diagnostic differently is read wrongly here. The tests
-  # run a diagnostic the compiler really produced through this, so such a change
-  # fails there rather than going unnoticed until somebody sees the overlay.
+  # run a diagnostic each compiler really produced through this, so such a
+  # change fails there rather than going unnoticed until somebody sees the
+  # overlay.
   #
   # TODO: when live reload compiles without Phoenix, the compiler's diagnostics
   # arrive as structs and none of this reading is needed - see the TODO in
@@ -45,6 +46,19 @@ defmodule Hologram.LiveReload.Diagnostic do
   # The gutter a source excerpt opens with, holding the line number, as in
   # "  3 │     foo()".
   @source_excerpt_regex ~r/^(\s*\d+\s*│\s?)(.*)$/u
+
+  # The gutter an Erlang source excerpt opens with, as in "%    3| run() -> 1.".
+  @erlang_source_excerpt_regex ~r/^(%\s*\d+\|\s?)(.*)$/u
+
+  # A file the Erlang compilers report on, where in it, and what went wrong, as
+  # in "src/my_mod.erl:3:14: syntax error before: '.'". The line and column are
+  # optional, since a yecc conflict names the grammar alone, and a Windows
+  # drive letter can open the path.
+  @erlang_report_regex ~r/^((?:[A-Za-z]:)?[^:\s][^:]*\.(?:erl|hrl|yrl|xrl)(?::\d+){0,2}:\s+)(.*)$/u
+
+  # The location alone, indented, which Mix prints below the banner of an
+  # Erlang diagnostic, as in "  src/my_mod.erl:3:14".
+  @erlang_location_regex ~r/^\s+(?:[A-Za-z]:)?[^:\s][^:]*\.(?:erl|hrl|yrl|xrl)(?::\d+){0,2}$/u
 
   @doc """
   Returns the raised exception, with the stacktrace it was raised through, as
@@ -98,20 +112,31 @@ defmodule Hologram.LiveReload.Diagnostic do
 
     * `:banner` - what went wrong, as in `** (CompileError) ...`, `error: ...`
       and `warning: ...`
-    * `:body` - the source the diagnostic points at
+    * `:body` - the source the diagnostic points at, and the message of an
+      Erlang report, as in `src/my_mod.erl:3:14: syntax error before: '.'`
     * `:chrome` - the scaffolding holding the rest apart: line-number gutters,
       carets and section rules
-    * `:meta` - where it points, as in `└─ lib/my_app.ex:3:5: MyApp.bar/0`
+    * `:meta` - where it points, as in `└─ lib/my_app.ex:3:5: MyApp.bar/0`,
+      and the file, line and column an Erlang report opens with
 
-  A line matching none of them reads in `:chrome`, so output in a shape
-  this doesn't know is still shown as it was written.
+  Both Elixir's diagnostics and the reports of the Erlang compilers (for
+  `.erl`, `.hrl`, `.yrl` and `.xrl` files) are read. A line matching none of
+  the shapes reads in `:chrome`, so output in a shape this doesn't know is
+  still shown as it was written.
+
+  A line that isn't valid UTF-8 is read as Latin-1, the way the Erlang
+  compilers' reports can come, while the rest of the output stays UTF-8.
   """
   @spec to_lines(String.t()) :: [[segment]]
   def to_lines(output) do
     output
-    |> strip_ansi_escapes()
     |> String.split("\n")
-    |> Enum.map(&to_segments/1)
+    |> Enum.map(fn line ->
+      line
+      |> to_utf8()
+      |> strip_ansi_escapes()
+      |> to_segments()
+    end)
   end
 
   defp segment(tone, text), do: %{tone: tone, text: text}
@@ -164,15 +189,42 @@ defmodule Hologram.LiveReload.Diagnostic do
       Regex.match?(@frame_regex, line) ->
         to_frame_segments(line)
 
+      Regex.match?(@erlang_location_regex, line) ->
+        [segment(:meta, line)]
+
       true ->
         to_source_excerpt_segments(line)
     end
   end
 
+  # An excerpt is tried ahead of a report, so a source line naming an Erlang
+  # file is still read as source.
   defp to_source_excerpt_segments(line) do
-    case Regex.run(@source_excerpt_regex, line) do
-      [_match, gutter, source] -> [segment(:chrome, gutter), segment(:body, source)]
-      nil -> [segment(:chrome, line)]
+    excerpt_match =
+      Regex.run(@source_excerpt_regex, line) || Regex.run(@erlang_source_excerpt_regex, line)
+
+    cond do
+      excerpt_match ->
+        [_match, gutter, source] = excerpt_match
+        [segment(:chrome, gutter), segment(:body, source)]
+
+      report_match = Regex.run(@erlang_report_regex, line) ->
+        [_match, location, message] = report_match
+        [segment(:meta, location), segment(:body, message)]
+
+      true ->
+        [segment(:chrome, line)]
+    end
+  end
+
+  # Read line by line: the Erlang compilers' report can come in Latin-1, which
+  # no segment could then be sent as, while Mix's banner after it is UTF-8 and
+  # would be garbled by a Latin-1 read.
+  defp to_utf8(line) do
+    if String.valid?(line) do
+      line
+    else
+      :unicode.characters_to_binary(line, :latin1)
     end
   end
 end

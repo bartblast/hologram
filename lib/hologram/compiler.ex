@@ -1958,7 +1958,6 @@ defmodule Hologram.Compiler do
         context = %Context{
           async_copy_mfas: async_sets.copy_mfas,
           async_mfas: async_sets.mfas,
-          ir_plt: ir_plt,
           module: module
         }
 
@@ -7104,7 +7103,7 @@ defmodule Hologram.Compiler do
             arity,
             visibility,
             clauses,
-            %Context{ir_plt: ir_plt, module: module}
+            %Context{module: module}
           )
         end)
 
@@ -7132,7 +7131,6 @@ defmodule Hologram.Compiler do
     context = %Context{
       async_copy_mfas: async_sets.copy_mfas,
       async_mfas: async_sets.mfas,
-      ir_plt: ir_plt,
       module: module
     }
 
