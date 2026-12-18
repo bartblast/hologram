@@ -1,6 +1,12 @@
 "use strict";
 
+import App from "./app.mjs";
+import ComponentRegistry from "./component_registry.mjs";
 import Hologram from "./hologram.mjs";
+import IdentityTracker from "./identity_tracker.mjs";
+import LiveReload from "./live_reload.mjs";
+import PageSnapshots from "./page_snapshots.mjs";
+import ScriptRegistry from "./script_registry.mjs";
 import Utils from "./utils.mjs";
 
 export default class BackForward {
@@ -34,6 +40,12 @@ export default class BackForward {
   // Whether the browser has gone back or forward and the popstate that says so has not come yet.
   // Only a browser with the Navigation API tells (see listenForEntryChange).
   static isPopstateComing = false;
+
+  // Made public to make tests easier
+  //
+  // Whether the move of the page snapshots in session storage to OPFS has started, which it does
+  // once per document (see PageSnapshots.moveSessionCopies).
+  static isSessionSnapshotMoveStarted = false;
 
   // Made public to make tests easier
   // The path the page on screen was shown under, as the address bar had it, with no query string
@@ -315,6 +327,78 @@ export default class BackForward {
     $.#refreshUntaggedEntries();
     $.untaggedEntries.delete(entryKey);
     $.#writeUntaggedEntries();
+  }
+
+  // Saves the page on screen under its history entry's id and the URL it stands under. That is the
+  // address bar's URL while the page is at it, which app code can have changed without a popstate.
+  // Otherwise the address bar shows the URL of the entry the browser went to, which is another
+  // page's, and the page is saved under its own (see pageUrl).
+  static async savePageSnapshot(forceSync = false) {
+    const {pageModule, pageParams, requestedPage, scrollPosition} =
+      Hologram.pageState();
+
+    // The document has neither mounted a page nor restored one yet, while it starts and while the
+    // entry's snapshot waits to be restored. There is no state to save, and a save would put one
+    // with no page over the entry's snapshot.
+    if (pageModule === null) {
+      return;
+    }
+
+    // The page has no entry to be saved under: the document's own, whose id isn't known (see
+    // initHistoryId), until a navigation gives the page on screen one.
+    if ($.historyId === null) {
+      return;
+    }
+
+    // A navigation's page is on its way: the page on screen is the one it went to, while the
+    // registry still holds the page it was left from. That page's state belongs under its own
+    // entry, where it was saved when it was left, and a save now would put it under the entry of
+    // the page on its way. A history restore waiting for its page is not such a case: the page
+    // being left is still on screen under its own entry, and is saved there.
+    if (Hologram.isPageOnItsWay) {
+      return;
+    }
+
+    $.refreshPageUrl();
+
+    const pageSnapshot = {
+      // The server's numbers the page is showing, which a document loaded later has no other way
+      // to get back (see DataLayer.restoreCounts).
+      carriedCounts: Hologram.dataLayer?.pageCounts() ?? [],
+      // Every chunk the tab has loaded, not only the ones this page's state needs: which of them
+      // the state needs is not known here, and a chunk too many costs a restore one cached fetch.
+      chunkDigests: Array.from(Hologram.chunkDigests).filter((digest) =>
+        ScriptRegistry.isLoaded([digest]),
+      ),
+      // The digest of every chunk file of the build the document was served from (see
+      // Hologram.Assets.ChunkRegistry), so that struct code from another build passes it over.
+      chunksDigest: Hologram.chunksDigest(),
+      componentRegistryEntries: ComponentRegistry.entries,
+      dataModelBundleDigest: Hologram.dataModelBundleDigest(),
+      // The identity the page's state was produced for. The snapshot is restored only for it: in
+      // this document while the period lasts, in another when the tag matches (see
+      // Hologram.#isSnapshotOfCurrentIdentity and Hologram.isDocumentSnapshotRestorable).
+      identityPeriod: Hologram.pageIdentityPeriod,
+      identityTag: IdentityTracker.tagFor(Hologram.pageIdentityPeriod),
+      instanceId: App.instanceId,
+      // What the fields reading lazy types last showed, for the page to show again when it is
+      // restored (see DataLayer.restoreAnswers).
+      lazyAnswers: Hologram.dataLayer?.pageAnswers() ?? [],
+      pageDigest: LiveReload.heldPageDigest(pageModule),
+      pageModule: pageModule,
+      pageParams: pageParams,
+      requestedPage: requestedPage,
+      runtimeDigest: Hologram.runtimeDigest(),
+      // A restored page is scrolled to its own position in the frame of its first render. Until
+      // then the document still holds the left page's.
+      scrollPosition: scrollPosition ?? [window.scrollX, window.scrollY],
+      subscriptionReceipts: Array.from(
+        App.subscriptionReceiptRegistry.entries.entries(),
+      ),
+      url: $.pageUrl,
+    };
+
+    await PageSnapshots.put($.historyId, $.pageUrl, pageSnapshot, forceSync);
   }
 
   // Takes over the popstates from the shell (see Hologram.UI.Runtime), once the runtime listens for

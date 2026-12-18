@@ -193,7 +193,7 @@ export default class Hologram {
 
   // The digests of the chunks this document was told of: the ones the document the server sent
   // carries and the ones requested since. A snapshot saves the loaded ones.
-  static #chunkDigests = new Set();
+  static chunkDigests = new Set();
 
   // The snapshot of the history entry this document was loaded for, found while the runtime was
   // starting and restored by run() once its chunks are in. Null when there is none to restore, and
@@ -253,12 +253,6 @@ export default class Hologram {
   // Moved only by a popstate, since only a popstate changes the entry the browser is on. The latest
   // one is the one whose page the tab should end up showing.
   static #popstateCount = 0;
-
-  // Made public to make tests easier
-  //
-  // Whether the move of the page snapshots in session storage to OPFS has started, which it does
-  // once per document (see PageSnapshots.moveSessionCopies).
-  static isSessionSnapshotMoveStarted = false;
 
   // Made public to make tests easier
   //
@@ -912,9 +906,9 @@ export default class Hologram {
       LiveReload.snapshotMatches(
         pageSnapshot,
         globalThis.Hologram.initialPageDigest,
-        $.#runtimeDigest(),
-        $.#dataModelBundleDigest(),
-        $.#chunksDigest(),
+        $.runtimeDigest(),
+        $.dataModelBundleDigest(),
+        $.chunksDigest(),
       )
     );
   }
@@ -982,7 +976,7 @@ export default class Hologram {
     let savedUrl = null;
 
     if (historyEntryId === null) {
-      const saving = $.#savePageSnapshot();
+      const saving = BackForward.savePageSnapshot();
       savedUrl = BackForward.pageUrl;
 
       await saving;
@@ -1028,7 +1022,7 @@ export default class Hologram {
         BackForward.isPageAtLocation &&
         BackForward.entryUrl() !== savedUrl
       ) {
-        $.#savePageSnapshot();
+        BackForward.savePageSnapshot();
       }
 
       // The entry's id is taken in the frame that shows the page. Until then the page being left
@@ -1067,6 +1061,16 @@ export default class Hologram {
   // The module of the page this tab shows, as the last mount or restore set it.
   static pageModule() {
     return Hologram.#pageModule;
+  }
+
+  // What the page's snapshot saves of the state kept here (see BackForward.savePageSnapshot).
+  static pageState() {
+    return {
+      pageModule: Hologram.pageModule(),
+      pageParams: Hologram.#pageParams,
+      requestedPage: Hologram.#requestedPage,
+      scrollPosition: $.#scrollPosition,
+    };
   }
 
   // The module of the page a navigation in flight is to mount, which hasn't mounted or been
@@ -1337,7 +1341,7 @@ export default class Hologram {
   // protocol implementations, and is named when a value of such a type, or the type's module, is
   // on its way to the browser.
   static requestChunks(digests) {
-    digests.forEach((digest) => $.#chunkDigests.add(digest));
+    digests.forEach((digest) => $.chunkDigests.add(digest));
 
     ScriptRegistry.request(
       digests.map((digest) => ({
@@ -1755,11 +1759,11 @@ export default class Hologram {
   }
 
   // The digest of the chunk files of the build the document was served from, sent in the boot data.
-  static #chunksDigest() {
+  static chunksDigest() {
     return globalThis.Hologram.chunksDigest ?? null;
   }
 
-  static #dataModelBundleDigest() {
+  static dataModelBundleDigest() {
     return $.#bundleDigest("hologram/data-model.js");
   }
 
@@ -2287,7 +2291,7 @@ export default class Hologram {
   // and may not finish before the document goes away. The next document moves the copy to OPFS
   // (see PageSnapshots.moveSessionCopies).
   static handleBeforeunloadEvent() {
-    $.#savePageSnapshot(true);
+    BackForward.savePageSnapshot(true);
 
     if ($.isEtsRestored) {
       $.saveEts();
@@ -2469,7 +2473,7 @@ export default class Hologram {
       popstate !== $.#popstateCount || navigation !== $.navigationCount;
 
     try {
-      await $.#savePageSnapshot();
+      await BackForward.savePageSnapshot();
 
       // An entry with no id is not one Hologram saved a page under.
       pageSnapshot =
@@ -2925,7 +2929,7 @@ export default class Hologram {
     $.trackInitialScripts();
 
     (globalThis.Hologram.initialChunkDigests ?? []).forEach((digest) =>
-      $.#chunkDigests.add(digest),
+      $.chunkDigests.add(digest),
     );
 
     Hologram.#defineLoadedScripts();
@@ -3160,9 +3164,9 @@ export default class Hologram {
       return !LiveReload.snapshotMatches(
         pageSnapshot,
         pageDigest,
-        $.#runtimeDigest(),
-        $.#dataModelBundleDigest(),
-        $.#chunksDigest(),
+        $.runtimeDigest(),
+        $.dataModelBundleDigest(),
+        $.chunksDigest(),
       );
     };
 
@@ -3186,9 +3190,9 @@ export default class Hologram {
       !LiveReload.snapshotMatches(
         pageSnapshot,
         currentPageDigest,
-        $.#runtimeDigest(),
-        $.#dataModelBundleDigest(),
-        $.#chunksDigest(),
+        $.runtimeDigest(),
+        $.dataModelBundleDigest(),
+        $.chunksDigest(),
       ) ||
       LiveReload.holdsOldPageBundle(pageSnapshot.pageModule, currentPageDigest)
     );
@@ -3630,8 +3634,8 @@ export default class Hologram {
       // connecting earlier would send an empty receipts list.
       Sse.start();
 
-      if (!$.isSessionSnapshotMoveStarted) {
-        $.isSessionSnapshotMoveStarted = true;
+      if (!BackForward.isSessionSnapshotMoveStarted) {
+        BackForward.isSessionSnapshotMoveStarted = true;
         PageSnapshots.moveSessionCopies();
       }
     });
@@ -4205,9 +4209,9 @@ export default class Hologram {
     const fits = LiveReload.snapshotMatches(
       pageSnapshot,
       LiveReload.heldPageDigest(pageSnapshot.pageModule),
-      $.#runtimeDigest(),
-      $.#dataModelBundleDigest(),
-      $.#chunksDigest(),
+      $.runtimeDigest(),
+      $.dataModelBundleDigest(),
+      $.chunksDigest(),
     );
 
     Hologram.dataLayer?.restoreAnswers(fits ? pageSnapshot.lazyAnswers : []);
@@ -4395,84 +4399,8 @@ export default class Hologram {
 
   // The digest of the runtime bundle this document runs, read from the path the asset manifest from
   // the boot data block holds for it.
-  static #runtimeDigest() {
+  static runtimeDigest() {
     return $.#bundleDigest("hologram/runtime.js");
-  }
-
-  // Saves the page on screen under its history entry's id and the URL it stands under. That is the
-  // address bar's URL while the page is at it, which app code can have changed without a popstate.
-  // Otherwise the address bar shows the URL of the entry the browser went to, which is another
-  // page's, and the page is saved under its own (see BackForward.pageUrl).
-  static async #savePageSnapshot(forceSync = false) {
-    const pageModule = $.pageModule();
-
-    // The document has neither mounted a page nor restored one yet, while it starts and while the
-    // entry's snapshot waits to be restored. There is no state to save, and a save would put one
-    // with no page over the entry's snapshot.
-    if (pageModule === null) {
-      return;
-    }
-
-    // The page has no entry to be saved under: the document's own, whose id isn't known (see
-    // BackForward.initHistoryId), until a navigation gives the page on screen one.
-    if (BackForward.historyId === null) {
-      return;
-    }
-
-    // A navigation's page is on its way: the page on screen is the one it went to, while the
-    // registry still holds the page it was left from. That page's state belongs under its own
-    // entry, where it was saved when it was left, and a save now would put it under the entry of
-    // the page on its way. A history restore waiting for its page is not such a case: the page
-    // being left is still on screen under its own entry, and is saved there.
-    if ($.isPageOnItsWay) {
-      return;
-    }
-
-    BackForward.refreshPageUrl();
-
-    const pageSnapshot = {
-      // The server's numbers the page is showing, which a document loaded later has no other way
-      // to get back (see DataLayer.restoreCounts).
-      carriedCounts: Hologram.dataLayer?.pageCounts() ?? [],
-      // Every chunk the tab has loaded, not only the ones this page's state needs: which of them
-      // the state needs is not known here, and a chunk too many costs a restore one cached fetch.
-      chunkDigests: Array.from($.#chunkDigests).filter((digest) =>
-        ScriptRegistry.isLoaded([digest]),
-      ),
-      // The digest of every chunk file of the build the document was served from (see
-      // Hologram.Assets.ChunkRegistry), so that struct code from another build passes it over.
-      chunksDigest: $.#chunksDigest(),
-      componentRegistryEntries: ComponentRegistry.entries,
-      dataModelBundleDigest: $.#dataModelBundleDigest(),
-      // The identity the page's state was produced for. The snapshot is restored only for it: in
-      // this document while the period lasts, in another when the tag matches (see
-      // #isSnapshotOfCurrentIdentity and isDocumentSnapshotRestorable).
-      identityPeriod: $.pageIdentityPeriod,
-      identityTag: IdentityTracker.tagFor($.pageIdentityPeriod),
-      instanceId: App.instanceId,
-      // What the fields reading lazy types last showed, for the page to show again when it is
-      // restored (see DataLayer.restoreAnswers).
-      lazyAnswers: Hologram.dataLayer?.pageAnswers() ?? [],
-      pageDigest: LiveReload.heldPageDigest(pageModule),
-      pageModule: pageModule,
-      pageParams: Hologram.#pageParams,
-      requestedPage: Hologram.#requestedPage,
-      runtimeDigest: $.#runtimeDigest(),
-      // A restored page is scrolled to its own position in the frame of its first render. Until
-      // then the document still holds the left page's.
-      scrollPosition: $.#scrollPosition ?? [window.scrollX, window.scrollY],
-      subscriptionReceipts: Array.from(
-        App.subscriptionReceiptRegistry.entries.entries(),
-      ),
-      url: BackForward.pageUrl,
-    };
-
-    await PageSnapshots.put(
-      BackForward.historyId,
-      BackForward.pageUrl,
-      pageSnapshot,
-      forceSync,
-    );
   }
 }
 

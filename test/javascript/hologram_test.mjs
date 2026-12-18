@@ -88,7 +88,7 @@ describe("Hologram", () => {
   beforeEach(() => {
     BackForward.isPageAtLocation = true;
     BackForward.isPopstateComing = false;
-    Hologram.isSessionSnapshotMoveStarted = true;
+    BackForward.isSessionSnapshotMoveStarted = true;
     BackForward.pageUrl = ownUrl();
 
     ScriptRegistry.failureHandler = (digest) =>
@@ -100,7 +100,7 @@ describe("Hologram", () => {
   afterEach(() => {
     BackForward.isPageAtLocation = false;
     BackForward.isPopstateComing = false;
-    Hologram.isSessionSnapshotMoveStarted = false;
+    BackForward.isSessionSnapshotMoveStarted = false;
     BackForward.pageUrl = null;
 
     ScriptRegistry.failureHandler = null;
@@ -12042,7 +12042,7 @@ describe("Hologram", () => {
           const scrollToStub = sinon.stub(window, "scrollTo");
           const sseStartStub = sinon.stub(Sse, "start");
 
-          Hologram.isSessionSnapshotMoveStarted = false;
+          BackForward.isSessionSnapshotMoveStarted = false;
           window.requestAnimationFrame = (callback) => callback();
           globalThis.Hologram.assetManifest = {};
           Hologram.dataLayer = null;
