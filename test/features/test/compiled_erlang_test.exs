@@ -42,4 +42,56 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> click(button("Run elixir_config"))
     |> assert_text(css("#result"), ":identifier")
   end
+
+  feature "compiled filename:join/2 joins a charlist and a binary", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.filename_join_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run filename join"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "compiled filename:split/1 splits a binary path", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.filename_split_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run filename split"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "compiled filelib:safe_relative_path/2 resolves parent segments", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.filelib_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run filelib"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "compiled uri_string:parse/1 parses a URI with all parts", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.uri_string_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run uri_string parts"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "compiled uri_string:parse/1 parses a URI with an IPv6 host", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.uri_string_ipv6_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run uri_string IPv6"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "compiled os:type/0 gives the browser's type", %{session: session} do
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run os type"))
+    |> assert_text(css("#result"), "{:unix, :web}")
+  end
 end
