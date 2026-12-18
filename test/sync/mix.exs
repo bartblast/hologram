@@ -15,7 +15,7 @@ defmodule HologramSyncTests.MixProject do
       {:dialyxir, "~> 1.0", only: [:dev, :test], runtime: false},
       {:hologram,
        git: "https://github.com/bartblast/hologram.git",
-       ref: "d3803fc24c74fb95f3c0f69ad8804f02943644f3"},
+       ref: "a97ff99fbe2ef3d4db9e33cbac92fc157d0a5547"},
       {:jason, "~> 1.0"},
       {:phoenix, "~> 1.7"}
     ]
