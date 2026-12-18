@@ -745,10 +745,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       source = """
       -module(calls_test_ext).
       -export([r/1, m/2, a/1, x/2, own/1, id/1]).
-      r(L) -> lists:reverse(L).
+      r(L) -> lists:reverse(L, []).
       m(X, L) -> R = lists:member(X, L), s(R), R.
       a(X) -> atom_to_list(X).
-      x(X, L) -> s(X), lists:reverse(L).
+      x(X, L) -> s(X), lists:reverse(L, []).
       own(X) -> calls_test_ext:id(X).
       id(X) -> X.
       s(X) -> X.
@@ -784,7 +784,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       calls = [
         {:ap3, [:calls_test_apply, :id, [:a]]},
-        {:ap3, [:lists, :reverse, [[1, 2]]]},
+        {:ap3, [:lists, :reverse, [[1, 2], [3]]]},
         {:ap1, [:calls_test_apply, :id, 5]},
         {:ap1, [:erlang, :atom_to_list, :abc]},
         {:ap2, [:id, :c]}

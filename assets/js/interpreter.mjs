@@ -2070,7 +2070,7 @@ export default class Interpreter {
   // call's args in the raising frame), or the bare arity when the server-side
   // args are not representable on the client. It stands in place of the port
   // function's own dispatch frame, which also lets it carry a different
-  // identity (e.g. :sets.union/2 reporting :sets.size/1). A capitalized module
+  // identity (e.g. :lists.map/2 reporting :lists.map_1/2). A capitalized module
   // names an Elixir module and becomes an alias, like in CallStack.boxFrame().
   // The error report gets the args and the attempted clauses back from
   // FunctionClauseError.blame/2, which reads the args from the raising frame

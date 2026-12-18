@@ -214,9 +214,13 @@ describe("Deserializer", () => {
         // deserialized capture gets one clause calling the named function, the way
         // :erlang.make_fun/3 builds one, so that it can be called.
         describe("capture", () => {
-          const assertCapture = (deserialized, capturedModule) => {
+          const assertCapture = (
+            deserialized,
+            capturedModule,
+            capturedFunction,
+          ) => {
             assert.equal(deserialized.capturedModule, capturedModule);
-            assert.equal(deserialized.capturedFunction, "reverse");
+            assert.equal(deserialized.capturedFunction, capturedFunction);
             assert.equal(deserialized.arity, 1);
             assert.equal(deserialized.clauses.length, 1);
 
@@ -226,12 +230,12 @@ describe("Deserializer", () => {
             );
 
             const callResult = Interpreter.callAnonymousFunction(deserialized, [
-              Type.list([Type.integer(1), Type.integer(2)]),
+              Type.list([Type.integer(2), Type.integer(1)]),
             ]);
 
             assert.deepStrictEqual(
               callResult,
-              Type.list([Type.integer(2), Type.integer(1)]),
+              Type.list([Type.integer(1), Type.integer(2)]),
             );
           };
 
@@ -245,7 +249,7 @@ describe("Deserializer", () => {
 
           const erlangTerm = Type.functionCapture(
             ":lists",
-            "reverse",
+            "sort",
             1,
             [],
             context,
@@ -253,7 +257,7 @@ describe("Deserializer", () => {
 
           it("Elixir module, top-level", () => {
             const deserialized = deserialize(serialize(elixirTerm, "server"));
-            assertCapture(deserialized, "Enum");
+            assertCapture(deserialized, "Enum", "reverse");
           });
 
           it("Elixir module, nested", () => {
@@ -261,12 +265,12 @@ describe("Deserializer", () => {
               serialize({x: elixirTerm}, "server"),
             );
 
-            assertCapture(deserialized.x, "Enum");
+            assertCapture(deserialized.x, "Enum", "reverse");
           });
 
           it("Erlang module, top-level", () => {
             const deserialized = deserialize(serialize(erlangTerm, "server"));
-            assertCapture(deserialized, ":lists");
+            assertCapture(deserialized, ":lists", "sort");
           });
 
           it("Erlang module, nested", () => {
@@ -274,7 +278,7 @@ describe("Deserializer", () => {
               serialize({x: erlangTerm}, "server"),
             );
 
-            assertCapture(deserialized.x, ":lists");
+            assertCapture(deserialized.x, ":lists", "sort");
           });
         });
 

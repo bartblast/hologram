@@ -94,4 +94,22 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> click(button("Run os type"))
     |> assert_text(css("#result"), "{:unix, :web}")
   end
+
+  feature "lists functions give the server's results, also for long lists", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.lists_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run lists"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "sets functions give the server's results for both set formats", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.sets_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run sets"))
+    |> assert_text(css("#result"), expected)
+  end
 end

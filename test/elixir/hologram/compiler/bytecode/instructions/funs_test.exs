@@ -356,15 +356,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       source = """
       -module(funs_test_safe).
       -export([s/2]).
-      s(X, L) -> F = case X of 1 -> fun(A) -> A end; _ -> fun lists:reverse/1 end, F(L).
+      s(X, L) -> F = case X of 1 -> fun(A) -> A end; _ -> fun lists:flatten/1 end, F(L).
       """
 
       binary = compile_erlang(source)
       bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
       assert Enum.any?(bodies.s, &match?({:call_fun2, {:atom, :safe}, 1, _fun}, &1))
-      assert {:move, {:literal, &:lists.reverse/1}, {:x, 0}} in bodies.s
+      assert {:move, {:literal, &:lists.flatten/1}, {:x, 0}} in bodies.s
 
-      assert_runs_like_beam(source, [{:s, [1, [1, 2]]}, {:s, [2, [1, 2]]}], tmp_dir)
+      assert_runs_like_beam(source, [{:s, [1, [1, [2]]]}, {:s, [2, [1, [2]]]}], tmp_dir)
     end
 
     test "call_fun2 with a label tag", %{tmp_dir: tmp_dir} do
@@ -459,7 +459,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       -module(funs_test_lists).
       -export([map/2, fold/2]).
       map(K, L) -> lists:map(fun(X) -> {K, X} end, L).
-      fold(K, L) -> lists:foldl(fun(X, Acc) -> [{K, X} | Acc] end, [], L).
+      fold(K, L) -> lists:foldr(fun(X, Acc) -> [{K, X} | Acc] end, [], L).
       """
 
       assert_keys(compile_erlang(source), [:make_fun3])
