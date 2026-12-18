@@ -21,28 +21,18 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":ordsets", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:ordsets, tmp_dir,
-      skipped: [
-        # every call reaches lists:filtermap/2, which the client lacks
-        filtermap: 2,
-        # every call reaches lists:usort/1, which the client lacks
-        from_list: 1,
-        # every call that doesn't raise reaches lists:usort/1, which the client lacks
-        map: 2,
-        # every call reaches lists:umerge/1, which the client lacks
-        union: 1
-      ]
-    )
+    assert_module_runs_like_beam(:ordsets, tmp_dir, other_modules: [:lists])
   end
 
   test ":orddict", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:orddict, tmp_dir, args: orddict_args())
+    assert_module_runs_like_beam(:orddict, tmp_dir, args: orddict_args(), other_modules: [:lists])
   end
 
   test ":proplists", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:proplists, tmp_dir,
+      other_modules: [:lists],
       skipped: [
-        # every call reaches sets:new/0, which the client lacks
+        # every call reaches sets:new/0, which this test's runtime doesn't load
         get_keys: 1
       ]
     )
@@ -63,26 +53,16 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":maps", %{tmp_dir: tmp_dir} do
-    run =
-      assert_module_runs_like_beam(:maps, tmp_dir,
-        args: maps_args(),
-        # sorts with the client's hand-written lists:sort/2, which compares other pairs than the
-        # BEAM, so a fun that isn't a real order, or that raises, gives another result
-        known: %{{:iterator, 2} => "#2287"}
-      )
-
-    # Only the calls with a fun are known to differ, not the ones with an order atom.
-    assert Enum.all?(run.known, fn {{:iterator, [_map, order]}, _beam, _js} ->
-             is_function(order)
-           end)
+    assert_module_runs_like_beam(:maps, tmp_dir, args: maps_args(), other_modules: [:lists])
   end
 
   test ":gb_trees", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:gb_trees, tmp_dir,
       args: gb_trees_args(),
+      other_modules: [:lists],
       skipped:
         otp_29_only(
-          # every call reaches orddict:from_list/1, which the client lacks
+          # every call reaches orddict:from_list/1, which this test's runtime doesn't load
           from_list: 1
         )
     )
@@ -91,32 +71,30 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test ":gb_sets", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:gb_sets, tmp_dir,
       args: gb_sets_args(),
+      other_modules: [:lists],
       skipped: [
-        # every call that doesn't raise reaches ordsets:from_list/1, which the client lacks
+        # every call that doesn't raise reaches ordsets:from_list/1, which this test's runtime
+        # doesn't load
         filtermap: 2,
-        # every call reaches ordsets:from_list/1, which the client lacks
+        # every call reaches ordsets:from_list/1, which this test's runtime doesn't load
         from_list: 1,
-        # every call that doesn't raise reaches ordsets:from_list/1, which the client lacks
+        # every call that doesn't raise reaches ordsets:from_list/1, which this test's runtime
+        # doesn't load
         map: 2
       ]
     )
   end
 
   test ":queue", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:queue, tmp_dir,
-      skipped: [
-        # every call that doesn't raise reaches lists:filtermap/2, which the client lacks
-        filtermap: 2
-      ]
-    )
+    assert_module_runs_like_beam(:queue, tmp_dir, other_modules: [:lists])
   end
 
   test ":unicode_util", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:unicode_util, tmp_dir)
+    assert_module_runs_like_beam(:unicode_util, tmp_dir, other_modules: [:lists])
   end
 
   test ":unicode", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:unicode, tmp_dir, other_modules: [:unicode_util])
+    assert_module_runs_like_beam(:unicode, tmp_dir, other_modules: [:lists, :unicode_util])
   end
 
   test ":string", %{tmp_dir: tmp_dir} do
@@ -209,7 +187,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
             ["e\u0301clair", "eclair"]
           ]
         },
-        other_modules: [:unicode_util]
+        other_modules: [:lists, :unicode_util]
       )
     end
   end
@@ -368,14 +346,6 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     %{
       {:intersect_with, 3} => with_maps,
-      # The first always differs, since the BEAM compares 1 and 2 first and the client 2 and 3, so the
-      # :known entry doesn't depend on the seed. The second has one pair to compare, so it raises
-      # alike.
-      {:iterator, 2} =>
-        for(
-          map <- [map, %{1 => :a, 2 => :b}],
-          do: [map, MadeFun.build(2, {{:raise, :error}})]
-        ),
       {:merge_with, 3} => with_maps,
       {:update_with, 3} => for(fun <- made_funs(1), key <- [1, 2, 3], do: [key, fun, map]),
       {:update_with, 4} => for(fun <- made_funs(1), key <- [1, 2, 3], do: [key, fun, :init, map])

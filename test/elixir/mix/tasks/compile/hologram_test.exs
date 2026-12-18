@@ -1472,8 +1472,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
     # The info of each Erlang module the walk reached is kept with the graph, its hand-ported
     # functions, found in the JavaScript sources, not among the compiled ones.
     lists_info = PLT.get!(erlang_info_plt, :lists)
-    assert {:reverse, 1} in lists_info.skipped
-    refute Map.has_key?(lists_info.compiled, {:reverse, 1})
+    assert {:reverse, 2} in lists_info.skipped
+    refute Map.has_key?(lists_info.compiled, {:reverse, 2})
 
     # The graph holds the modules the pages reach, and not the rest.
     assert Module1 in CallGraph.modules(call_graph)

@@ -447,16 +447,12 @@ describe("ActionLock", () => {
         ],
       },
       Erlang_Lists: {
-        "all@async/2": () => [truthy(["x"]), list],
-        "any@async/2": () => [truthy(["x"]), list],
         "filter@async/2": () => [truthy(["x"]), list],
         "flatmap@async/2": () => [
           callback(["x"], (context) => Type.list([context.vars.x])),
           list,
         ],
-        "foldl@async/3": () => [last(["x", "acc"]), one, list],
         "foldr@async/3": () => [last(["x", "acc"]), one, list],
-        "foreach@async/2": () => [first(["x"]), list],
         "map@async/2": () => [first(["x"]), list],
         "mapfoldl@async/3": () => [
           callback(["x", "acc"], (context) =>

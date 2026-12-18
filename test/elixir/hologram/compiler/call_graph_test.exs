@@ -562,7 +562,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         assert has_edge?(call_graph, mfa, callback_call_vertex())
       end
 
-      refute has_edge?(call_graph, {:lists, :reverse, 1}, callback_call_vertex())
+      refute has_edge?(call_graph, {:lists, :reverse, 2}, callback_call_vertex())
     end
   end
 
@@ -3611,7 +3611,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> add_edge({MyModule, :helper, 1}, {MyProtocol, :fun, 1})
         |> add_edge({MyProtocol, :fun, 1}, {MyProtocol.Atom, :fun, 1})
         |> add_edge({MyProtocol, :fun, 1}, {MyProtocol.Integer, :fun, 1})
-        |> add_edge({MyProtocol.Atom, :fun, 1}, {:lists, :foldl, 3})
+        |> add_edge({MyProtocol.Atom, :fun, 1}, {:lists, :foldr, 3})
         |> add_non_discoverable_edges()
         |> list_async_copy_mfas(async_mfas)
 
@@ -6006,7 +6006,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     result = async_ported_erlang_mfas()
 
     assert {:binary, :replace, 3} in result
-    assert {:lists, :foldl, 3} in result
+    assert {:lists, :foldr, 3} in result
     assert {:lists, :map, 2} in result
   end
 

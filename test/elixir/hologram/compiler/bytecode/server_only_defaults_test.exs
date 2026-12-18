@@ -162,13 +162,15 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
 
   # Runs each {module, function, args} call under node on the JS of the given beams, once as the
   # bytecode compiler gives it from the hidden beams and once as the IR compiler gives it with
-  # Compiler.hide_server_only_defaults/2, with the same extra JS run after the modules' JS. Returns
+  # Compiler.hide_server_only_defaults/2, with the same extra JS run after the modules' JS. Both
+  # sides get :lists from bytecode, since Kernel.struct/2 calls functions of it with no port. Returns
   # the results of both sides, with each error normalized by Exception.normalize/3, since the IR
   # side raises Elixir exceptions and the bytecode side raw Erlang errors. Nothing is loaded into
   # the VM, so the server's entity types stay loaded for the hiding of later modules.
   defp run_both(beams, calls, tmp_dir, extra_js \\ "") do
     run = compile_erlang(@run_source)
     deps_js = ir_js(@ir_deps)
+    {:lists, lists, _path} = :code.get_object_code(:lists)
     run_calls = Enum.map(calls, fn {module, name, args} -> {:run, [module, name, args]} end)
     hidden = for {_module, beam} <- beams, do: hide(beam)
 
@@ -185,12 +187,13 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
     tasks = [
       Task.async(fn ->
         run_js(run, run_calls, bytecode_dir,
-          other_modules: hidden,
+          other_modules: [lists | hidden],
           setup_js: Enum.join([deps_js, extra_js], "\n")
         )
       end),
       Task.async(fn ->
         run_js(run, run_calls, ir_dir,
+          other_modules: [lists],
           setup_js: Enum.join([deps_js, modules_ir_js, extra_js], "\n")
         )
       end)

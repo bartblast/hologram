@@ -19,7 +19,10 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTableLookupsTest do
       |> CompiledErlang.beam_path()
       |> File.read!()
 
-    js_results = run_js(binary, calls, tmp_dir, timeout: 120_000)
+    # Has functions unicode_util calls that have no port, like reverse/1.
+    {:lists, lists, _path} = :code.get_object_code(:lists)
+
+    js_results = run_js(binary, calls, tmp_dir, other_modules: [lists], timeout: 120_000)
     beam_results = run_beam(binary, calls)
 
     mismatches =

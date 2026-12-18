@@ -312,7 +312,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     end
 
     test "skipped function" do
-      refute compiled?(info(:lists, @erlang_js_dir), {:reverse, 1})
+      refute compiled?(info(:lists, @erlang_js_dir), {:reverse, 2})
     end
 
     test "function the module doesn't define" do
@@ -554,7 +554,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     test "module with ports" do
       result = hand_ported_functions(:lists, @erlang_js_dir)
 
-      assert MapSet.member?(result, {:reverse, 1})
+      assert MapSet.member?(result, {:reverse, 2})
       assert MapSet.member?(result, {:map, 2})
       refute MapSet.member?(result, {:nonexistent, 1})
     end
