@@ -268,6 +268,96 @@ defmodule Hologram.LiveReload.DiagnosticTest do
              ]
     end
 
+    test "sets an Erlang report's location apart from its message" do
+      assert to_lines("src/my_mod.erl:3:14: syntax error before: '.'") == [
+               [
+                 %{tone: :meta, text: "src/my_mod.erl:3:14: "},
+                 %{tone: :body, text: "syntax error before: '.'"}
+               ]
+             ]
+    end
+
+    test "sets an Erlang report carrying no column apart from its message" do
+      assert to_lines("include/my_mod.hrl:3: syntax error before: '.'") == [
+               [
+                 %{tone: :meta, text: "include/my_mod.hrl:3: "},
+                 %{tone: :body, text: "syntax error before: '.'"}
+               ]
+             ]
+    end
+
+    # A yecc conflict names the grammar alone.
+    test "sets an Erlang report naming only the file apart from its message" do
+      assert to_lines("src/q.yrl: Warning: conflicts: 1 shift/reduce, 0 reduce/reduce") == [
+               [
+                 %{tone: :meta, text: "src/q.yrl: "},
+                 %{tone: :body, text: "Warning: conflicts: 1 shift/reduce, 0 reduce/reduce"}
+               ]
+             ]
+    end
+
+    test "sets an Erlang report on a leex file apart from its message" do
+      assert to_lines("src/lexer.xrl:2:1: bad rule") == [
+               [%{tone: :meta, text: "src/lexer.xrl:2:1: "}, %{tone: :body, text: "bad rule"}]
+             ]
+    end
+
+    # A BEAM file is no source anybody edits, so the line is shown as written.
+    test "reads a report on a file the Erlang compilers don't take in the chrome tone" do
+      line = "ebin/my_mod.beam: Module name 'x' does not match file name 'my_mod'"
+
+      assert to_lines(line) == [[%{tone: :chrome, text: line}]]
+    end
+
+    test "sets an Erlang source excerpt's gutter apart from its source" do
+      assert to_lines("%    3| run() -> foo(.") == [
+               [%{tone: :chrome, text: "%    3| "}, %{tone: :body, text: "run() -> foo(."}]
+             ]
+    end
+
+    test "reads an Erlang caret line in the chrome tone" do
+      assert to_lines("%     |              ^") == [
+               [%{tone: :chrome, text: "%     |              ^"}]
+             ]
+    end
+
+    test "sets an Erlang report on a path opening with a drive letter apart from its message" do
+      assert to_lines("C:\\app\\src\\my_mod.erl:3:14: syntax error before: '.'") == [
+               [
+                 %{tone: :meta, text: "C:\\app\\src\\my_mod.erl:3:14: "},
+                 %{tone: :body, text: "syntax error before: '.'"}
+               ]
+             ]
+    end
+
+    test "reads the location below an Erlang diagnostic's banner in the meta tone" do
+      assert to_lines("  src/my_mod.erl:3:14") == [
+               [%{tone: :meta, text: "  src/my_mod.erl:3:14"}]
+             ]
+    end
+
+    test "reads a location naming only the file below an Erlang banner in the meta tone" do
+      assert to_lines("  src/q.yrl") == [[%{tone: :meta, text: "  src/q.yrl"}]]
+    end
+
+    test "reads output that isn't valid UTF-8 as Latin-1" do
+      assert to_lines("%    4| run() -> \"\xE9\".") == [
+               [%{tone: :chrome, text: "%    4| "}, %{tone: :body, text: "run() -> \"é\"."}]
+             ]
+    end
+
+    test "reads only the lines that aren't valid UTF-8 as Latin-1" do
+      output = "src/m.erl:3:10: function caf\xE9/0 undefined\nerror: function café/0 undefined"
+
+      assert to_lines(output) == [
+               [
+                 %{tone: :meta, text: "src/m.erl:3:10: "},
+                 %{tone: :body, text: "function café/0 undefined"}
+               ],
+               [%{tone: :banner, text: "error: function café/0 undefined"}]
+             ]
+    end
+
     test "returns one entry per line of output" do
       output = """
           error: undefined function foo/0
@@ -357,6 +447,45 @@ defmodule Hologram.LiveReload.DiagnosticTest do
       # in this diagnostic that is what was being compiled, named as an MFA.
       assert weighted != []
       assert Enum.all?(weighted, &(&1 =~ ~r"\.\w+/\d+$"))
+    end
+  end
+
+  # The same for the Erlang compiler, whose report shapes are Erlang's.
+  describe "to_lines/1 on an Erlang report the compiler really produced" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: dir} do
+      path = Path.join(dir, "my_mod.erl")
+      File.write!(path, "-module(my_mod).\n-export([run/0]).\nrun() -> foo(.\n")
+
+      output =
+        capture_io(fn ->
+          assert :error =
+                   path
+                   |> to_charlist()
+                   |> :compile.file([:report, outdir: to_charlist(dir)])
+        end)
+
+      [lines: to_lines(output), path: path]
+    end
+
+    test "sets the report's location apart from its message", %{lines: lines, path: path} do
+      assert [%{tone: :meta, text: location}, %{tone: :body, text: message}] = hd(lines)
+
+      assert location == "#{path}:3:14: "
+      assert message == "syntax error before: '.'"
+    end
+
+    test "sets the source excerpt's gutter apart from its source", %{lines: lines} do
+      assert [%{tone: :chrome, text: gutter}, %{tone: :body, text: "run() -> foo(."}] =
+               Enum.at(lines, 1)
+
+      assert gutter =~ ~r/^%\s*3\|/
+    end
+
+    test "reads the caret line in the chrome tone", %{lines: lines} do
+      assert [%{tone: :chrome, text: caret_line}] = Enum.at(lines, 2)
+      assert String.ends_with?(caret_line, "^")
     end
   end
 end
