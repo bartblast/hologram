@@ -1,0 +1,61 @@
+# The benchmark app's own scenario: the pages a run measures and the steps it takes on each.
+#
+# Each page is loaded, which times its boot render, then its steps run in order, and then its nav
+# link is clicked, which times the navigation to the next page. Steps:
+#
+#   {:click, selector} - clicks the element the CSS selector finds
+#   {:wait, action, total} - waits until the page has recorded total entries of the action, named
+#     without its colon, since it loaded. A total rather than a count since the step before, since
+#     a click runs its action before it returns, and a burst's chained ones right after.
+#
+# A scaled action is clicked a few times per load, and its per-load mean is what the report
+# takes. A burst is one click that chains its 100 actions.
+#
+# The nav links point at the next page, so a page's navigation timing is the render of the page
+# after it.
+
+# Clicks the selector the given times, each click waited on. Done is how many entries of the
+# action the page recorded before.
+clicks = fn selector, action, done, times ->
+  Enum.flat_map((done + 1)..(done + times)//1, fn total ->
+    [{:click, selector}, {:wait, action, total}]
+  end)
+end
+
+nav_link = fn path -> "nav a[href=\"#{path}\"]" end
+
+%{
+  pages: [
+    %{
+      path: "/big-list",
+      steps:
+        clicks.("#change-row", "change_row", 0, 5) ++
+          [{:click, "#start-burst"}, {:wait, "burst_row", 100}],
+      nav_link: nav_link.("/sorted-list")
+    },
+    %{
+      path: "/sorted-list",
+      steps:
+        clicks.("#sort-value", "sort_by", 0, 1) ++
+          clicks.("#sort-label", "sort_by", 1, 1) ++
+          clicks.("#sort-value", "sort_by", 2, 2) ++
+          clicks.("#next-filter", "next_filter", 0, 3),
+      nav_link: nav_link.("/deep-tree")
+    },
+    %{
+      path: "/deep-tree",
+      steps:
+        clicks.("#bump-version", "bump_version", 0, 3) ++
+          clicks.("#mark-leaf", "mark_leaf", 0, 3),
+      nav_link: nav_link.("/many-components")
+    },
+    %{
+      path: "/many-components",
+      steps:
+        clicks.("#toggle-highlight", "toggle_highlight", 0, 4) ++
+          clicks.("#bump-card", "bump_card", 0, 5) ++
+          clicks.("#counter-7", "increment", 0, 5),
+      nav_link: nav_link.("/big-list")
+    }
+  ]
+}
