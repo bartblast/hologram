@@ -68,6 +68,8 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   Other damage, like a corrupt Code chunk, can fail with a different error.
   """
   @spec read(binary) :: t
+  # The MD5 only tells BEAM files apart, as a cache key, and guards nothing.
+  # sobelow_skip ["Crypto.WeakHash"]
   def read(binary) do
     case :beam_disasm.file(binary) do
       {:beam_file, module, labeled_exports, _attributes, compile_info, code} ->

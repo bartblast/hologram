@@ -297,6 +297,8 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
     %{runs: runs, out_of_range: out_of_range(shape, fun)}
   end
 
+  # The MD5 only tells BEAM files apart, as a cache key, and guards nothing.
+  # sobelow_skip ["Crypto.WeakHash"]
   defp cached_literals(beam_md5) do
     case CompiledErlang.beam_path(:unicode_util) do
       nil ->
@@ -420,6 +422,8 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
 
   defp out_of_range(:unicode_table, _fun), do: {0, [], [], :lookup_category}
 
+  # The MD5 only tells BEAM files apart, as a cache key, and guards nothing.
+  # sobelow_skip ["Crypto.WeakHash"]
   defp read_beam! do
     path = CompiledErlang.beam_path(:unicode_util) || raise "no BEAM file for :unicode_util"
     binary = File.read!(path)
