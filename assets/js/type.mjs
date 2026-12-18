@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "./bitstring.mjs";
+import DeepWalk, {MAX_DEPTH} from "./deep_walk.mjs";
 import ERTS from "./erts.mjs";
 import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import Interpreter from "./interpreter.mjs";
@@ -352,39 +353,7 @@ export default class Type {
   // The string a term keys by in JS objects, Maps and Sets: two terms get the same string exactly
   // when they are the same map key on the BEAM.
   static encodeMapKey(term) {
-    switch (Type.typeOf(term)) {
-      case "anonymous_function":
-        return Type.#encodeAnonymousFunctionTypeMapKey(term);
-
-      case "atom":
-        return Type.#encodeAtomTypeMapKey(term);
-
-      case "float":
-        return Type.#encodeFloatTypeMapKey(term);
-
-      case "integer":
-        return Type.#encodeIntegerTypeMapKey(term);
-
-      case "bitstring":
-        return Bitstring.encodeMapKey(term);
-
-      case "list":
-      case "tuple":
-        return Type.#encodeEnumTypeMapKey(term);
-
-      case "map":
-        return Type.#encodeMapTypeMapKey(term);
-
-      case "native_record":
-        return Type.#encodeNativeRecordTypeMapKey(term);
-
-      case "pid":
-      case "port":
-        return Type.#encodeIdentifierTypeMapKey(term);
-
-      case "reference":
-        return Type.#encodeReferenceTypeMapKey(term);
-    }
+    return DeepWalk.fold(term, Type._encodeMapKeyStep);
   }
 
   static errorStruct(aliasStr, message) {
@@ -1174,6 +1143,39 @@ export default class Type {
     };
   }
 
+  // Returns the one definition kept for the given parts, which are the arguments of
+  // nativeRecordDefinition(), building it the first time they arrive. For code that builds records
+  // from the parts each of them carries, so that records of one type share a definition.
+  static sharedNativeRecordDefinition(module, name, isExported, fieldNames) {
+    let node = SHARED_NATIVE_RECORD_DEFINITIONS;
+
+    for (const key of [module, name, isExported, ...fieldNames]) {
+      let child = node.get(key);
+
+      if (child === undefined) {
+        child = new Map();
+        node.set(key, child);
+      }
+
+      node = child;
+    }
+
+    let definition = node.get(DEFINITION_KEY);
+
+    if (definition === undefined) {
+      definition = Type.nativeRecordDefinition(
+        module,
+        name,
+        isExported,
+        fieldNames,
+      );
+
+      node.set(DEFINITION_KEY, definition);
+    }
+
+    return definition;
+  }
+
   static string(value) {
     return {type: "string", value: value};
   }
@@ -1242,11 +1244,51 @@ export default class Type {
     return {type: "variable_pattern", name: name};
   }
 
+  // Not a # method, as it runs for every nested term and the es2021 bundle turns a call to a
+  // private static method into a checked one.
+  static _encodeMapKeyStep(term, depth, results) {
+    switch (Type.typeOf(term)) {
+      case "anonymous_function":
+        return Type.#encodeAnonymousFunctionTypeMapKey(term, depth, results);
+
+      case "atom":
+        return Type.#encodeAtomTypeMapKey(term);
+
+      case "float":
+        return Type.#encodeFloatTypeMapKey(term);
+
+      case "integer":
+        return Type.#encodeIntegerTypeMapKey(term);
+
+      case "bitstring":
+        return Bitstring.encodeMapKey(term);
+
+      case "list":
+      case "tuple":
+        return Type.#encodeEnumTypeMapKey(term, depth, results);
+
+      case "map":
+        return Type.#encodeMapTypeMapKey(term, depth, results);
+
+      case "native_record":
+        return Type.#encodeNativeRecordTypeMapKey(term, depth, results);
+
+      case "pid":
+      case "port":
+        return Type.#encodeIdentifierTypeMapKey(term);
+
+      case "reference":
+        return Type.#encodeReferenceTypeMapKey(term);
+    }
+  }
+
   // A fun's key follows its identity: a compiled fun's is its module, index, oldUniq, arity and env, a
   // capture's what it captures, and any other fun's is its own. The JSON parts keep whatever
   // characters the names hold from shifting one part into another.
-  static #encodeAnonymousFunctionTypeMapKey(anonymousFunction) {
+  static #encodeAnonymousFunctionTypeMapKey(anonymousFunction, depth, results) {
     if (anonymousFunction.lambda !== null) {
+      if (depth === MAX_DEPTH) return DeepWalk.cut(anonymousFunction, results);
+
       const definitionStr = JSON.stringify([
         Type.atomToString(anonymousFunction.context.module),
         anonymousFunction.index,
@@ -1254,9 +1296,7 @@ export default class Type {
         anonymousFunction.arity,
       ]);
 
-      const envStr = anonymousFunction.env
-        .map((value) => Type.encodeMapKey(value))
-        .join(",");
+      const envStr = Type.#encodeItems(anonymousFunction.env, depth, results);
 
       return "compiled_function(" + definitionStr + "," + envStr + ")";
     }
@@ -1283,24 +1323,30 @@ export default class Type {
 
   // An improper list's items end with its tail, so it is labelled apart from the proper list
   // holding the same items: [1, 2 | 3] and [1, 2, 3] are two keys.
-  static #encodeEnumTypeMapKey(term) {
+  static #encodeEnumTypeMapKey(term, depth, results) {
+    // Tuples go first, so that Type.isList(), which every walk over a list calls for each item,
+    // never sees an array here: that would slow those walks down.
     if (Type.isTuple(term)) {
-      const itemsStr = Type.tupleToArray(term)
-        .map((item) => Type.encodeMapKey(item))
-        .join(",");
+      if (depth === MAX_DEPTH) return DeepWalk.cut(term, results);
 
-      return "tuple(" + itemsStr + ")";
+      const items = Type.tupleToArray(term);
+
+      return "tuple(" + Type.#encodeItems(items, depth, results) + ")";
     }
 
-    const itemStrs = [];
-
-    for (const item of Type.listItems(term)) {
-      itemStrs.push(Type.encodeMapKey(item));
-    }
+    if (Type.isEmptyList(term)) return "list()";
+    if (depth === MAX_DEPTH) return DeepWalk.cut(term, results);
 
     const label = term.isProper === false ? "improper_list" : "list";
+    let str = label + "(";
+    let separator = "";
 
-    return label + "(" + itemStrs.join(",") + ")";
+    for (const item of Type.listItems(term)) {
+      str += separator + Type._encodeMapKeyStep(item, depth + 1, results);
+      separator = ",";
+    }
+
+    return str + ")";
   }
 
   // -0.0 and 0.0 are two keys on the BEAM, but both print as "0".
@@ -1318,24 +1364,64 @@ export default class Type {
     return `integer(${term})`;
   }
 
-  // Two equal maps iterate in the same order today, as a flat map is sorted by KeyOrder and a
-  // trie's layout depends only on its keys. Sorting the encoded entries keeps the result right
-  // should that order ever depend on how the map was built.
-  static #encodeMapTypeMapKey(map) {
-    const itemsStr = Type.mapEntries(map)
-      .map(
-        ([key, value]) =>
-          Type.encodeMapKey(key) + ":" + Type.encodeMapKey(value),
-      )
-      .sort()
-      .join(",");
+  // The text is built with +=, not join(), which would copy the nested text again at every level.
+  static #encodeItems(items, depth, results) {
+    let str = "";
 
-    return "map(" + itemsStr + ")";
+    for (let i = 0; i < items.length; ++i) {
+      if (i > 0) str += ",";
+      str += Type._encodeMapKeyStep(items[i], depth + 1, results);
+    }
+
+    return str;
+  }
+
+  // The entries whose key isn't a container go first, sorted by the key's text, as their order in
+  // the map follows the atoms' first use and the text can be kept past this page load. The ones
+  // with container keys follow in the map's order, which is the same for two equal maps: sorting
+  // their texts would compare a deeply nested key again at every level. A map of more than 32 keys
+  // with several container keys, any of which holds an atom, can still give another text in another
+  // page load.
+  static #encodeMapTypeMapKey(map, depth, results) {
+    if (depth === MAX_DEPTH) return DeepWalk.cut(map, results);
+
+    const leafKeyEntries = [];
+    let containerKeyEntriesStr = "";
+
+    for (const [key, value] of Type.mapEntries(map)) {
+      const keyStr = Type._encodeMapKeyStep(key, depth + 1, results);
+      const valueStr = Type._encodeMapKeyStep(value, depth + 1, results);
+
+      if (Type.#isContainer(key)) {
+        if (containerKeyEntriesStr !== "") containerKeyEntriesStr += ",";
+        containerKeyEntriesStr += keyStr + ":" + valueStr;
+      } else {
+        leafKeyEntries.push([keyStr, valueStr]);
+      }
+    }
+
+    // Different keys have different texts, so no two compare equal.
+    if (leafKeyEntries.length > 1) {
+      leafKeyEntries.sort((entry1, entry2) => (entry1[0] < entry2[0] ? -1 : 1));
+    }
+
+    let str = "";
+
+    for (const [keyStr, valueStr] of leafKeyEntries) {
+      if (str !== "") str += ",";
+      str += keyStr + ":" + valueStr;
+    }
+
+    if (str !== "" && containerKeyEntriesStr !== "") str += ",";
+
+    return "map(" + str + containerKeyEntriesStr + ")";
   }
 
   // The definition goes in as JSON, so whatever characters its atoms hold can't shift one part of
   // it into another. The values join like a tuple's items.
-  static #encodeNativeRecordTypeMapKey(record) {
+  static #encodeNativeRecordTypeMapKey(record, depth, results) {
+    if (depth === MAX_DEPTH) return DeepWalk.cut(record, results);
+
     const definition = record.recordDefinition;
 
     const definitionStr = JSON.stringify([
@@ -1345,9 +1431,7 @@ export default class Type {
       definition.fieldNames.map((fieldName) => fieldName.value),
     ]);
 
-    const valuesStr = record.fieldValues
-      .map((value) => Type.encodeMapKey(value))
-      .join(",");
+    const valuesStr = Type.#encodeItems(record.fieldValues, depth, results);
 
     return "native_record(" + definitionStr + "," + valuesStr + ")";
   }
@@ -1383,6 +1467,23 @@ export default class Type {
     );
   }
 
+  // Whether the term is of a kind that can hold other terms, so it can be nested deeply.
+  static #isContainer(term) {
+    switch (Type.typeOf(term)) {
+      case "anonymous_function":
+        return term.lambda !== null;
+
+      case "list":
+      case "map":
+      case "native_record":
+      case "tuple":
+        return true;
+
+      default:
+        return false;
+    }
+  }
+
   static #isInt32(integer) {
     return typeof integer === "number" && (integer | 0) === integer;
   }
@@ -1400,3 +1501,15 @@ export default class Type {
 const TRUE_ATOM = Type.atom("true");
 const FALSE_ATOM = Type.atom("false");
 const NIL_ATOM = Type.atom("nil");
+
+// Every definition sharedNativeRecordDefinition() has built, as a tree of Maps. The path to a
+// definition is the module atom, the name atom, whether the record is exported as a JS boolean,
+// then each field name atom in declaration order. The definition is under DEFINITION_KEY in the
+// path's last node, so one record's fields can be the start of another's. Atoms work as keys since
+// Type.atom() interns them. The table never shrinks, like the atom table, and it grows with
+// distinct record types, not with records.
+const SHARED_NATIVE_RECORD_DEFINITIONS = new Map();
+
+// A key no part can be, so a part that isn't an atom, like null from a broken snapshot, can't put a
+// path's node where a definition belongs.
+const DEFINITION_KEY = Symbol("definition");

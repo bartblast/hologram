@@ -21,7 +21,9 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # them, catch the JS of the function's catch block, or nil, calls what the function's code
   # calls or refers to, and error_info_formatters the formatters its literals name in an
   # error_info option, which it calls when it raises through erlang:error/3. names_modules? says
-  # whether the module is Elixir-named, which makes the alias atoms it names calls.
+  # whether the module is Elixir-named, which makes the alias atoms it names calls. tables maps
+  # each table lookup of :unicode_util compiled as a table search to its table's JS literal (see
+  # Hologram.Compiler.Bytecode.UnicodeTables).
   @type t :: %Context{
           arity: arity | nil,
           calls: MapSet.t(call),
@@ -41,7 +43,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
           location: BeamFile.location() | nil,
           module: module,
           names_modules?: boolean,
-          registers: MapSet.t(register)
+          registers: MapSet.t(register),
+          tables: %{{atom, arity} => String.t()}
         }
 
   # What compiled code calls or refers to: a function of the same module called by its JS name or
@@ -77,7 +80,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
             location: nil,
             module: nil,
             names_modules?: false,
-            registers: nil
+            registers: nil,
+            tables: %{}
 
   @doc """
   Builds the module-wide context, naming the module's functions f0, f1, ... in BEAM order.

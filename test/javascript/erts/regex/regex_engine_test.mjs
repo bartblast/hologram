@@ -3,6 +3,8 @@
 import {
   assert,
   countDecodeCalls,
+  DEEP_NESTING,
+  deepIolistFixture,
   defineRuntimeGlobals,
 } from "../../support/helpers.mjs";
 
@@ -41,6 +43,41 @@ describe("RegexEngine", () => {
       ]);
 
       assert.equal(RegexEngine.charDataToText(charData), "aébc");
+    });
+
+    it("converts deeply nested char data", () => {
+      const charData = deepIolistFixture({leaf: Type.bitstring("é")});
+
+      const expected =
+        "\u0001".repeat(DEEP_NESTING) + "é" + "\u0002".repeat(DEEP_NESTING);
+
+      assert.isTrue(RegexEngine.charDataToText(charData) === expected);
+    });
+
+    it("returns null on an invalid code point at the bottom of deeply nested char data", () => {
+      const charData = deepIolistFixture({
+        leaf: Type.list([Type.integer(0xd800)]),
+      });
+
+      assert.isNull(RegexEngine.charDataToText(charData));
+    });
+
+    it("returns null on an improper list with a tail that's not a binary", () => {
+      const charData = Type.list([
+        Type.improperList([Type.integer(97), Type.integer(98)]),
+        Type.integer(99),
+      ]);
+
+      assert.isNull(RegexEngine.charDataToText(charData));
+    });
+
+    it("returns null on an improper list with a tail that's a non-UTF-8 binary", () => {
+      const charData = Type.improperList([
+        Type.integer(97),
+        Bitstring.fromBytes([255]),
+      ]);
+
+      assert.isNull(RegexEngine.charDataToText(charData));
     });
 
     it("returns null on an invalid code point", () => {

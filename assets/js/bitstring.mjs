@@ -923,6 +923,12 @@ export default class Bitstring {
     return bitstring.leftoverBitCount;
   }
 
+  // Records that a binary isn't valid UTF-8, for a caller that already knows, so toText() doesn't
+  // decode it to find out.
+  static markNotText(bitstring) {
+    bitstring.text = false;
+  }
+
   // Reads the next bitCount bits of a match context as a bitstring term and moves past them.
   static matchBitstring(context, bitCount) {
     const offset = context.offset;

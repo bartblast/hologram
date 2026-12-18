@@ -3,6 +3,8 @@
 import {
   assert,
   contextFixture,
+  DEEP_TERM_SHAPES,
+  deepTermFixture,
   defineRuntimeGlobals,
   freshAtomName,
   nativeRecordFixture,
@@ -376,6 +378,47 @@ describe("KeyHash", () => {
             [integer(2), integer(2)],
           ]),
         );
+      });
+    });
+
+    describe("deeply nested terms", () => {
+      for (const shape of DEEP_TERM_SHAPES) {
+        it(`${shape}, equal terms`, () => {
+          assertSame(deepTermFixture(shape), deepTermFixture(shape));
+        });
+
+        it(`${shape}, terms that differ at the bottom`, () => {
+          assertDifferent(
+            deepTermFixture(shape),
+            deepTermFixture(shape, {leaf: integer(2)}),
+          );
+        });
+
+        it(`${shape}, around the 100th level`, () => {
+          for (const depth of [99, 100, 101, 102, 200, 201]) {
+            const term = deepTermFixture(shape, {depth});
+            const other = deepTermFixture(shape, {depth, leaf: integer(2)});
+
+            assertSame(term, deepTermFixture(shape, {depth}));
+            assertDifferent(term, other);
+            assertDifferent(term, deepTermFixture(shape, {depth: depth + 1}));
+          }
+        });
+      }
+
+      it("empty list at the 100th level hashes as plain recursion would hash it", () => {
+        const term = deepTermFixture("tuple", {depth: 100, leaf: list()});
+        assert.equal(KeyHash.hash(term), 663142012);
+      });
+
+      it("empty containers at the 100th level", () => {
+        const leaves = [list(), tuple([]), Type.map()];
+
+        const hashes = leaves.map((leaf) =>
+          KeyHash.hash(deepTermFixture("tuple", {depth: 100, leaf})),
+        );
+
+        assert.equal(new Set(hashes).size, 3);
       });
     });
 

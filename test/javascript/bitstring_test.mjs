@@ -8878,6 +8878,15 @@ describe("Bitstring", () => {
     });
   });
 
+  describe("markNotText()", () => {
+    it("makes toText() give false without decoding", () => {
+      const bitstring = Bitstring.fromBytes([97, 98]);
+      Bitstring.markNotText(bitstring);
+
+      assert.isFalse(Bitstring.toText(bitstring));
+    });
+  });
+
   describe("matchBitstring()", () => {
     const bitstring = Bitstring.fromBytes([0xa5, 0x3c, 0xf0]);
 

@@ -12,7 +12,9 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Context
   alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.IR
   alias Hologram.NativeRecord
   alias Hologram.Test.Differential
   alias Hologram.Test.MadeFun
@@ -198,6 +200,32 @@ defmodule Hologram.Test.BytecodeRunner do
     end
 
     results
+  end
+
+  @doc """
+  Returns the JS the IR compiler gives for the Elixir modules, one after another, for the
+  `:setup_js` option of `run_js/4`, so the compiled code can call them, or so they can be run
+  through a main module that calls them. A module is read from its BEAM file on the code path, and
+  a `{module, binary}` pair from the BEAM binary, which needs debug info. Options:
+
+    * `:transform` - a function each module's `Hologram.Compiler.IR.ModuleDefinition` goes through
+      before it's encoded, like `Hologram.Compiler.hide_server_only_defaults/2` (default: none)
+  """
+  @spec ir_js([module | {module, binary}], keyword) :: String.t()
+  def ir_js(modules, opts \\ []) do
+    transform = Keyword.get(opts, :transform, &Function.identity/1)
+
+    Enum.map_join(modules, "\n", fn
+      {module, binary} -> module_ir_js(module, binary, transform)
+      module -> module_ir_js(module, nil, transform)
+    end)
+  end
+
+  defp module_ir_js(module, beam_source, transform) do
+    module
+    |> IR.for_module(beam_source)
+    |> transform.()
+    |> Encoder.encode_ir(%Context{module: module})
   end
 
   @doc """
@@ -492,6 +520,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
     """
     import Bitstring from "#{import_url("assets/js/bitstring.mjs")}";
+    import ERTS from "#{import_url("assets/js/erts.mjs")}";
     import HologramBoxedError from "#{import_url("assets/js/errors/boxed_error.mjs")}";
     import Interpreter from "#{import_url("assets/js/interpreter.mjs")}";
     import Type from "#{import_url("assets/js/type.mjs")}";

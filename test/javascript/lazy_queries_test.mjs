@@ -1,6 +1,11 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+import {
+  assert,
+  deepTermFixture,
+  defineRuntimeGlobals,
+  sinon,
+} from "./support/helpers.mjs";
 
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
@@ -10,6 +15,7 @@ import Model from "../../assets/js/model.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Tabs from "../../assets/js/tabs.mjs";
 import Type from "../../assets/js/type.mjs";
+import Utils from "../../assets/js/utils.mjs";
 
 defineRuntimeGlobals();
 
@@ -63,7 +69,10 @@ describe("LazyQueries", () => {
 
   const putTasks = (count) => {
     for (let index = 0; index < count; index += 1) {
-      LocalDatabase.putRow(TASK, {id: `t${index}`, server_created_seq: index});
+      LocalDatabase.putRow(TASK, {
+        id: `t${index}`,
+        server_created_seq: index,
+      });
     }
   };
 
@@ -1552,6 +1561,135 @@ describe("LazyQueries", () => {
       await settle();
 
       assert.deepStrictEqual(posted()[1], [THEIR_SUBSCRIBE]);
+    });
+  });
+
+  describe("a query whose arguments nest deep", () => {
+    const DEEP_ARGS = [deepTermFixture("tuple")];
+    const DEEP_SPELLED_ARGS = Serializer.serialize(
+      Type.list(DEEP_ARGS),
+      "server",
+    );
+
+    const deepQuery = (key) => ({...query(key), args: DEEP_ARGS});
+
+    // The body text the given subscribe op of the query is sent as.
+    const subscribeText = (key) =>
+      `["subscribe",${JSON.stringify(key)},"MyApp.Board","tasks",${DEEP_SPELLED_ARGS}]`;
+
+    it("asks the session for it with the text of its arguments", async () => {
+      LazyQueries.started("token_1");
+      LazyQueries.show(new Map([["a", deepQuery("a")]]));
+      await settle();
+
+      const [[op]] = posted();
+
+      assert.equal(Utils.stringifyWellFormed(op), subscribeText("a"));
+    });
+
+    it("tells the tab leading the group the text of its arguments", () => {
+      // eslint-disable-next-line hologram/no-term-field-access -- a sinon stub, not a term
+      sinon.stub(Tabs, "leader").value(false);
+      const posting = sinon.stub(Tabs, "postShown");
+
+      LazyQueries.show(new Map([["a", deepQuery("a")]]));
+
+      const [queries] = posting.firstCall.args;
+      const [[key, cloned]] = structuredClone(queries);
+
+      assert.equal(key, "a");
+      assert.isNull(cloned.args);
+      assert.equal(cloned.spelledArgs, DEEP_SPELLED_ARGS);
+    });
+
+    it("tells the tab leading the group only the parsed arguments of a shallow one", () => {
+      // eslint-disable-next-line hologram/no-term-field-access -- a sinon stub, not a term
+      sinon.stub(Tabs, "leader").value(false);
+      const posting = sinon.stub(Tabs, "postShown");
+
+      LazyQueries.show(shown("a"));
+
+      assert.deepStrictEqual(posting.firstCall.args[0], [
+        [
+          "a",
+          {
+            args: SPELLED_ARGS,
+            field: "tasks",
+            module: "MyApp.Board",
+            size:
+              JSON.stringify(SPELLED_ARGS).length +
+              "a".length +
+              "MyApp.Board".length +
+              "tasks".length,
+          },
+        ],
+      ]);
+    });
+
+    it("tells the tab leading the group the parsed arguments when only a string holds brackets", () => {
+      // eslint-disable-next-line hologram/no-term-field-access -- a sinon stub, not a term
+      sinon.stub(Tabs, "leader").value(false);
+      const posting = sinon.stub(Tabs, "postShown");
+
+      const text = '\\"' + "[{".repeat(1_000);
+      LazyQueries.show(
+        new Map([["a", {...query("a"), args: [Type.bitstring(text)]}]]),
+      );
+
+      const [[_key, posted]] = posting.firstCall.args[0];
+
+      assert.deepStrictEqual(
+        posted.args,
+        JSON.parse(
+          Serializer.serialize(Type.list([Type.bitstring(text)]), "server"),
+        ),
+      );
+
+      assert.notProperty(posted, "spelledArgs");
+    });
+
+    it("asks the session for it in the way of another tab that keeps it open", async () => {
+      LazyQueries.started("token_1");
+
+      LazyQueries.takeTab(
+        "tab_2",
+        [
+          [
+            "a",
+            {
+              args: null,
+              field: "tasks",
+              module: "MyApp.Board",
+              size: DEEP_SPELLED_ARGS.length,
+              spelledArgs: DEEP_SPELLED_ARGS,
+            },
+          ],
+        ],
+        [],
+      );
+      await settle();
+
+      const [[op]] = posted();
+
+      assert.equal(Utils.stringifyWellFormed(op), subscribeText("a"));
+    });
+
+    it("is asked in the next way once one was refused", async () => {
+      LazyQueries.started("token_1");
+      LazyQueries.show(new Map([["a", deepQuery("a")]]));
+      LazyQueries.takeTab(
+        "tab_2",
+        [["a", {args: [1], field: "cards", module: "MyApp.Old", size: 0}]],
+        [],
+      );
+      await settle();
+
+      LazyQueries.refused("a", "stale", [LazyQueries.askedAs("a")]);
+      await settle();
+
+      assert.deepStrictEqual(posted()[1], [
+        ["subscribe", "a", "MyApp.Old", "cards", [1]],
+      ]);
     });
   });
 

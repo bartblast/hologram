@@ -1,0 +1,1129 @@
+"use strict";
+
+// The functions below are a translation of parts of zlib 1.2.11 to JavaScript, so they are an
+// altered version of it, not the original software. zlib's license notice:
+//
+// Copyright (C) 1995-2017 Jean-loup Gailly and Mark Adler
+//
+// This software is provided 'as-is', without any express or implied
+// warranty.  In no event will the authors be held liable for any damages
+// arising from the use of this software.
+//
+// Permission is granted to anyone to use this software for any purpose,
+// including commercial applications, and to alter it and redistribute it
+// freely, subject to the following restrictions:
+//
+// 1. The origin of this software must not be misrepresented; you must not
+//    claim that you wrote the original software. If you use this software
+//    in a product, an acknowledgment in the product documentation would be
+//    appreciated but is not required.
+// 2. Altered source versions must be plainly marked as such, and must not be
+//    misrepresented as being the original software.
+// 3. This notice may not be removed or altered from any source distribution.
+//
+// Jean-loup Gailly        Mark Adler
+// jloup@gzip.org          madler@alumni.caltech.edu
+
+// IMPORTANT!
+// If the given ported Erlang function calls other Erlang functions, then list such dependencies in the "Deps" comment (see :erlang./=/2 for an example).
+// Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
+
+const Erlang_Zlib = {
+  // Returns the Adler-32 checksum of the bytes, as an unsigned 32-bit number.
+  // Start _adler32/1
+  "_adler32/1": (bytes) => {
+    const BASE = 65521;
+
+    // How many bytes can be summed before b no longer fits in a signed 32-bit integer.
+    const MAX_CHUNK = 3800;
+
+    let a = 1;
+    let b = 0;
+
+    for (let start = 0; start < bytes.length; start += MAX_CHUNK) {
+      const end = Math.min(start + MAX_CHUNK, bytes.length);
+
+      for (let i = start; i < end; i++) {
+        a += bytes[i];
+        b += a;
+      }
+
+      a %= BASE;
+      b %= BASE;
+    }
+
+    return ((b << 16) | a) >>> 0;
+  },
+  // End _adler32/1
+  // Deps: []
+
+  // Compresses the bytes into a zlib stream at a level from 1 to 9, and returns it as
+  // a Uint8Array. Gives the same bytes as zlib's deflate with the default window, memory level and
+  // strategy does when it gets all the input in one call.
+  // Start _deflate/2
+  "_deflate/2": (bytes, level) => {
+    const MIN_MATCH = 3;
+    const MAX_MATCH = 258;
+
+    const HASH_SIZE = 32_768;
+    const WINDOW_SIZE = 32_768;
+
+    // zlib keeps this many bytes ahead of the current position, until the input ends.
+    const MIN_LOOKAHEAD = MAX_MATCH + MIN_MATCH + 1;
+    const MAX_DISTANCE = WINDOW_SIZE - MIN_LOOKAHEAD;
+
+    // A match of 3 bytes from farther back usually takes more bits than 3 literals, so levels 4 to 9
+    // skip it.
+    const MAX_SHORT_MATCH_DISTANCE = 4096;
+
+    // How many literals and matches a block can hold.
+    const MAX_BLOCK_ITEMS = 16_383;
+
+    // Indexed by the level - 1:
+    // - the length of the previous match from which the search is 4 times shorter
+    // - the length of the previous match from which there is no search. At levels 1 to 3, the longest
+    //   match with all its positions added to the hash chains
+    // - the match length that ends the search
+    // - how many earlier positions are tried
+    const [goodLength, maxLazyLength, niceLength, maxChainLength] = [
+      [4, 4, 8, 4],
+      [4, 5, 16, 8],
+      [4, 6, 32, 32],
+      [4, 4, 16, 16],
+      [8, 16, 32, 32],
+      [8, 16, 128, 128],
+      [8, 32, 128, 256],
+      [32, 128, 258, 1024],
+      [32, 258, 258, 4096],
+    ][level - 1];
+
+    const inputSize = bytes.length;
+
+    // The last position of each hash, and the position before each one with the same hash. zlib never
+    // matches the first byte of its window, so 0 stands for no position.
+    const heads = new Int32Array(HASH_SIZE);
+    const previous = new Int32Array(WINDOW_SIZE);
+
+    // A block's literals and matches. A literal has distance 0, and its byte in place of the length.
+    // For a match it's the length - 3.
+    const distances = new Uint16Array(MAX_BLOCK_ITEMS);
+    const lengths = new Uint8Array(MAX_BLOCK_ITEMS);
+    let itemCount = 0;
+
+    const writer = Erlang_Zlib["_deflate_writer/0"]();
+
+    let position = 0;
+    let blockStart = 0;
+    let matchStart = 0;
+
+    // zlib copies the input into a buffer of two windows, and drops the first one when it gets near
+    // the end. This is where the buffer starts. Nothing is copied here, but what zlib dropped can't
+    // be matched or stored.
+    let bufferStart = 0;
+
+    const moveBuffer = () => {
+      const offset = position - bufferStart;
+      const threshold = 2 * WINDOW_SIZE - MIN_LOOKAHEAD;
+
+      if (
+        offset > threshold ||
+        (offset === threshold && inputSize - position < MIN_LOOKAHEAD)
+      ) {
+        bufferStart += WINDOW_SIZE;
+      }
+    };
+
+    // Returns the last position with the same hash, or 0 when there is none.
+    const addPosition = (newPosition) => {
+      const hash =
+        ((bytes[newPosition] << 10) ^
+          (bytes[newPosition + 1] << 5) ^
+          bytes[newPosition + 2]) &
+        (HASH_SIZE - 1);
+
+      const head = heads[hash];
+      previous[newPosition & (WINDOW_SIZE - 1)] = head;
+      heads[hash] = newPosition;
+
+      return head;
+    };
+
+    const addCurrentPosition = () =>
+      inputSize - position >= MIN_MATCH ? addPosition(position) : 0;
+
+    const canMatch = (candidate) =>
+      candidate > bufferStart && position - candidate <= MAX_DISTANCE;
+
+    // Looks for a match longer than the given length, from the given position back. Sets matchStart
+    // and returns the new length when there is one, otherwise returns the given length.
+    const findLongerMatch = (candidate, minLength) => {
+      const maxLength = Math.min(MAX_MATCH, inputSize - position);
+      if (minLength >= maxLength) return minLength;
+
+      const enoughLength = Math.min(niceLength, maxLength);
+      const limit = Math.max(position - MAX_DISTANCE, bufferStart);
+
+      let chainLength =
+        minLength >= goodLength ? maxChainLength >> 2 : maxChainLength;
+
+      let bestLength = minLength;
+      let lastByte = bytes[position + bestLength];
+
+      do {
+        // The byte that would make the match longer is the most likely one to differ.
+        if (bytes[candidate + bestLength] === lastByte) {
+          let length = 0;
+
+          while (
+            length < maxLength &&
+            bytes[candidate + length] === bytes[position + length]
+          ) {
+            length++;
+          }
+
+          if (length > bestLength) {
+            matchStart = candidate;
+            bestLength = length;
+            if (length >= enoughLength) break;
+            lastByte = bytes[position + bestLength];
+          }
+        }
+
+        candidate = previous[candidate & (WINDOW_SIZE - 1)];
+      } while (candidate > limit && --chainLength !== 0);
+
+      return bestLength;
+    };
+
+    const addLiteral = (byte) => {
+      distances[itemCount] = 0;
+      lengths[itemCount++] = byte;
+    };
+
+    const addMatch = (distance, length) => {
+      distances[itemCount] = distance;
+      lengths[itemCount++] = length - MIN_MATCH;
+    };
+
+    const writeBlock = (isLast) => {
+      writer.writeBlock(
+        distances.subarray(0, itemCount),
+        lengths.subarray(0, itemCount),
+        blockStart >= bufferStart ? bytes.subarray(blockStart, position) : null,
+        isLast,
+      );
+
+      blockStart = position;
+      itemCount = 0;
+    };
+
+    const writeFullBlock = () => {
+      if (itemCount === MAX_BLOCK_ITEMS) writeBlock(false);
+    };
+
+    // Takes each match it finds.
+    const deflateFast = () => {
+      while (true) {
+        moveBuffer();
+        if (position === inputSize) break;
+
+        const candidate = addCurrentPosition();
+
+        const matchLength = canMatch(candidate)
+          ? findLongerMatch(candidate, MIN_MATCH - 1)
+          : 0;
+
+        if (matchLength >= MIN_MATCH) {
+          addMatch(position - matchStart, matchLength);
+
+          const end = position + matchLength;
+
+          if (matchLength <= maxLazyLength && inputSize - end >= MIN_MATCH) {
+            while (++position < end) addPosition(position);
+          }
+
+          position = end;
+        } else {
+          addLiteral(bytes[position++]);
+        }
+
+        writeFullBlock();
+      }
+    };
+
+    // Takes a match only when the next position has no longer one.
+    const deflateSlow = () => {
+      let matchLength = MIN_MATCH - 1;
+
+      // Whether the byte before the current position isn't in a block yet.
+      let hasPendingByte = false;
+
+      while (true) {
+        moveBuffer();
+        if (position === inputSize) break;
+
+        const candidate = addCurrentPosition();
+        const previousLength = matchLength;
+        const previousStart = matchStart;
+
+        matchLength = MIN_MATCH - 1;
+
+        if (previousLength < maxLazyLength && canMatch(candidate)) {
+          matchLength = findLongerMatch(candidate, previousLength);
+
+          if (
+            matchLength === MIN_MATCH &&
+            position - matchStart > MAX_SHORT_MATCH_DISTANCE
+          ) {
+            matchLength = MIN_MATCH - 1;
+          }
+        }
+
+        if (previousLength >= MIN_MATCH && matchLength <= previousLength) {
+          addMatch(position - 1 - previousStart, previousLength);
+
+          const end = position - 1 + previousLength;
+          while (++position < end) addCurrentPosition();
+
+          hasPendingByte = false;
+          matchLength = MIN_MATCH - 1;
+
+          writeFullBlock();
+        } else {
+          if (hasPendingByte) {
+            addLiteral(bytes[position - 1]);
+            writeFullBlock();
+          }
+
+          hasPendingByte = true;
+          position++;
+        }
+      }
+
+      if (hasPendingByte) addLiteral(bytes[position - 1]);
+    };
+
+    // The header: deflate with a 32 KB window, then the class of the level and the check bits.
+    writer.writeBits(0x78, 8);
+    writer.writeBits(
+      level === 1 ? 0x01 : level < 6 ? 0x5e : level === 6 ? 0x9c : 0xda,
+      8,
+    );
+
+    if (level < 4) {
+      deflateFast();
+    } else {
+      deflateSlow();
+    }
+
+    writeBlock(true);
+
+    const checksum = Erlang_Zlib["_adler32/1"](bytes);
+
+    for (const shift of [24, 16, 8, 0]) {
+      writer.writeBits((checksum >>> shift) & 255, 8);
+    }
+
+    return writer.getBytes();
+  },
+  // End _deflate/2
+  // Deps: [:zlib._adler32/1, :zlib._deflate_writer/0]
+
+  // Creates the part of _deflate/2 that encodes blocks and holds the output. Returns an object with
+  // these functions:
+  // - writeBits(value, count): writes up to 16 bits, the lowest one first
+  // - writeBlock(distances, lengths, input, isLast): writes a block in the shortest of the three
+  //   encodings. The input is the bytes of the block, or null when it can't be stored
+  // - getBytes(): returns the whole bytes written so far
+  // Start _deflate_writer/0
+  "_deflate_writer/0": () => {
+    const END_OF_BLOCK = 256;
+
+    const LITERAL_SYMBOL_COUNT = 286;
+    const DISTANCE_SYMBOL_COUNT = 30;
+
+    const MAX_CODE_LENGTH = 15;
+    const MAX_CODE_LENGTH_CODE_LENGTH = 7;
+
+    const CODE_LENGTH_ORDER = [
+      16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ];
+
+    let output = new Uint8Array(1024);
+    let outputSize = 0;
+
+    // The bits not written to the output yet, the first one lowest. Fewer than 8 between writes.
+    let bitBuffer = 0;
+    let bitCount = 0;
+
+    const reserve = (size) => {
+      if (outputSize + size <= output.length) return;
+
+      const newOutput = new Uint8Array(
+        Math.max(output.length * 2, outputSize + size),
+      );
+
+      newOutput.set(output);
+      output = newOutput;
+    };
+
+    const writeBits = (value, count) => {
+      bitBuffer |= value << bitCount;
+      bitCount += count;
+
+      while (bitCount >= 8) {
+        if (outputSize === output.length) reserve(1);
+        output[outputSize++] = bitBuffer & 255;
+        bitBuffer >>>= 8;
+        bitCount -= 8;
+      }
+    };
+
+    const alignToByte = () => {
+      if (bitCount > 0) writeBits(0, 8 - bitCount);
+    };
+
+    // Gives each symbol its code. Codes are written with their first bit lowest, so they are
+    // reversed here.
+    const buildCode = (codeLengths) => {
+      const counts = new Uint16Array(MAX_CODE_LENGTH + 1);
+      for (const codeLength of codeLengths) counts[codeLength]++;
+      counts[0] = 0;
+
+      const nextCodes = new Uint16Array(MAX_CODE_LENGTH + 1);
+
+      for (let length = 1; length <= MAX_CODE_LENGTH; length++) {
+        nextCodes[length] = (nextCodes[length - 1] + counts[length - 1]) << 1;
+      }
+
+      const codes = new Uint16Array(codeLengths.length);
+
+      for (let symbol = 0; symbol < codeLengths.length; symbol++) {
+        const codeLength = codeLengths[symbol];
+        if (codeLength === 0) continue;
+
+        const code = nextCodes[codeLength]++;
+
+        for (let bit = 0; bit < codeLength; bit++) {
+          codes[symbol] |= ((code >> bit) & 1) << (codeLength - 1 - bit);
+        }
+      }
+
+      return {codes, codeLengths};
+    };
+
+    const buildOptimalCode = (frequencies, maxCodeLength) =>
+      buildCode(
+        Erlang_Zlib["_huffman_code_lengths/2"](frequencies, maxCodeLength),
+      );
+
+    const writeSymbol = ({codes, codeLengths}, symbol) =>
+      writeBits(codes[symbol], codeLengths[symbol]);
+
+    // How many bits the symbols take, with the extra bits that follow them.
+    const countBits = (frequencies, {codeLengths}, extraBits) =>
+      frequencies.reduce(
+        (sum, frequency, symbol) =>
+          sum + frequency * (codeLengths[symbol] + extraBits[symbol]),
+        0,
+      );
+
+    // Indexed by the match length - 3.
+    const lengthSymbols = new Uint16Array(256);
+
+    // Indexed by the distance - 1 when it's below 256, and by 256 + its 8 highest bits otherwise.
+    const distanceSymbols = new Uint8Array(512);
+
+    // Indexed by the symbol. The bases are the lowest length - 3 and distance - 1.
+    const literalExtraBits = new Uint8Array(LITERAL_SYMBOL_COUNT);
+    const lengthBases = new Uint8Array(LITERAL_SYMBOL_COUNT);
+    const distanceExtraBits = new Uint8Array(DISTANCE_SYMBOL_COUNT);
+    const distanceBases = new Uint16Array(DISTANCE_SYMBOL_COUNT);
+
+    for (let i = 0, base = 0; i < 28; i++) {
+      const symbol = 257 + i;
+      const extraBits = i < 8 ? 0 : (i >> 2) - 1;
+
+      literalExtraBits[symbol] = extraBits;
+      lengthBases[symbol] = base;
+      lengthSymbols.fill(symbol, base, base + (1 << extraBits));
+      base += 1 << extraBits;
+    }
+
+    // The longest match has its own symbol.
+    lengthBases[285] = 255;
+    lengthSymbols[255] = 285;
+
+    for (let symbol = 0, base = 0; symbol < DISTANCE_SYMBOL_COUNT; symbol++) {
+      const extraBits = symbol < 4 ? 0 : (symbol >> 1) - 1;
+      const end = base + (1 << extraBits);
+
+      distanceExtraBits[symbol] = extraBits;
+      distanceBases[symbol] = base;
+
+      if (base < 256) {
+        distanceSymbols.fill(symbol, base, end);
+      } else {
+        distanceSymbols.fill(symbol, 256 + (base >> 7), 256 + (end >> 7));
+      }
+
+      base = end;
+    }
+
+    const getDistanceSymbol = (distance) =>
+      distance <= 256
+        ? distanceSymbols[distance - 1]
+        : distanceSymbols[256 + ((distance - 1) >> 7)];
+
+    const fixedLiteralLengths = new Uint8Array(288);
+    fixedLiteralLengths.fill(8, 0, 144);
+    fixedLiteralLengths.fill(9, 144, 256);
+    fixedLiteralLengths.fill(7, 256, 280);
+    fixedLiteralLengths.fill(8, 280, 288);
+
+    const fixedLiteralCode = buildCode(fixedLiteralLengths);
+
+    const fixedDistanceCode = buildCode(
+      new Uint8Array(DISTANCE_SYMBOL_COUNT).fill(5),
+    );
+
+    // The code lengths of a code up to its last used symbol.
+    const trimCodeLengths = ({codeLengths}) => {
+      let count = codeLengths.length;
+      while (codeLengths[count - 1] === 0) count--;
+
+      return codeLengths.subarray(0, count);
+    };
+
+    // Appends the symbols that describe the code lengths to the list, each as [symbol, extra value].
+    const addCodeLengthSymbols = (symbols, codeLengths) => {
+      let previousLength = -1;
+      let index = 0;
+
+      while (index < codeLengths.length) {
+        const codeLength = codeLengths[index];
+
+        // A repeat needs the code length written before it, unless the code length is 0.
+        const isWritten = codeLength === previousLength;
+        const maxCount = codeLength === 0 ? 138 : isWritten ? 6 : 7;
+        const minCount = codeLength === 0 || isWritten ? 3 : 4;
+
+        let count = 1;
+
+        while (count < maxCount && codeLengths[index + count] === codeLength) {
+          count++;
+        }
+
+        if (count < minCount) {
+          for (let i = 0; i < count; i++) symbols.push([codeLength, 0]);
+        } else if (codeLength !== 0) {
+          if (!isWritten) symbols.push([codeLength, 0]);
+          symbols.push([16, count - minCount]);
+        } else if (count <= 10) {
+          symbols.push([17, count - 3]);
+        } else {
+          symbols.push([18, count - 11]);
+        }
+
+        previousLength = codeLength;
+        index += count;
+      }
+    };
+
+    const writeItems = (distances, lengths, literalCode, distanceCode) => {
+      for (let i = 0; i < distances.length; i++) {
+        const distance = distances[i];
+
+        if (distance === 0) {
+          writeSymbol(literalCode, lengths[i]);
+          continue;
+        }
+
+        const lengthSymbol = lengthSymbols[lengths[i]];
+        writeSymbol(literalCode, lengthSymbol);
+        writeBits(
+          lengths[i] - lengthBases[lengthSymbol],
+          literalExtraBits[lengthSymbol],
+        );
+
+        const distanceSymbol = getDistanceSymbol(distance);
+        writeSymbol(distanceCode, distanceSymbol);
+        writeBits(
+          distance - 1 - distanceBases[distanceSymbol],
+          distanceExtraBits[distanceSymbol],
+        );
+      }
+
+      writeSymbol(literalCode, END_OF_BLOCK);
+    };
+
+    const writeBlock = (distances, lengths, input, isLast) => {
+      const literalFrequencies = new Array(LITERAL_SYMBOL_COUNT).fill(0);
+      const distanceFrequencies = new Array(DISTANCE_SYMBOL_COUNT).fill(0);
+
+      literalFrequencies[END_OF_BLOCK] = 1;
+
+      for (let i = 0; i < distances.length; i++) {
+        if (distances[i] === 0) {
+          literalFrequencies[lengths[i]]++;
+        } else {
+          literalFrequencies[lengthSymbols[lengths[i]]]++;
+          distanceFrequencies[getDistanceSymbol(distances[i])]++;
+        }
+      }
+
+      const literalCode = buildOptimalCode(literalFrequencies, MAX_CODE_LENGTH);
+
+      const distanceCode = buildOptimalCode(
+        distanceFrequencies,
+        MAX_CODE_LENGTH,
+      );
+
+      const literalLengths = trimCodeLengths(literalCode);
+      const distanceLengths = trimCodeLengths(distanceCode);
+
+      const codeLengthSymbols = [];
+      addCodeLengthSymbols(codeLengthSymbols, literalLengths);
+      addCodeLengthSymbols(codeLengthSymbols, distanceLengths);
+
+      const codeLengthExtraBits = new Uint8Array(19);
+      codeLengthExtraBits.set([2, 3, 7], 16);
+
+      const codeLengthFrequencies = new Array(19).fill(0);
+      for (const [symbol] of codeLengthSymbols) codeLengthFrequencies[symbol]++;
+
+      const codeLengthCode = buildOptimalCode(
+        codeLengthFrequencies,
+        MAX_CODE_LENGTH_CODE_LENGTH,
+      );
+
+      let codeLengthCount = CODE_LENGTH_ORDER.length;
+
+      while (
+        codeLengthCount > 4 &&
+        codeLengthCode.codeLengths[CODE_LENGTH_ORDER[codeLengthCount - 1]] === 0
+      ) {
+        codeLengthCount--;
+      }
+
+      // The size of a block in bytes, with its 3 bits of type.
+      const countBytes = (bits) => (bits + 3 + 7) >> 3;
+
+      const fixedSize = countBytes(
+        countBits(literalFrequencies, fixedLiteralCode, literalExtraBits) +
+          countBits(distanceFrequencies, fixedDistanceCode, distanceExtraBits),
+      );
+
+      const dynamicSize = countBytes(
+        countBits(literalFrequencies, literalCode, literalExtraBits) +
+          countBits(distanceFrequencies, distanceCode, distanceExtraBits) +
+          countBits(
+            codeLengthFrequencies,
+            codeLengthCode,
+            codeLengthExtraBits,
+          ) +
+          3 * codeLengthCount +
+          14,
+      );
+
+      writeBits(isLast ? 1 : 0, 1);
+
+      if (
+        input !== null &&
+        input.length + 4 <= Math.min(fixedSize, dynamicSize)
+      ) {
+        writeBits(0, 2);
+        alignToByte();
+        writeBits(input.length, 16);
+        writeBits(input.length ^ 0xffff, 16);
+
+        reserve(input.length);
+        output.set(input, outputSize);
+        outputSize += input.length;
+      } else if (fixedSize <= dynamicSize) {
+        writeBits(1, 2);
+        writeItems(distances, lengths, fixedLiteralCode, fixedDistanceCode);
+      } else {
+        writeBits(2, 2);
+        writeBits(literalLengths.length - 257, 5);
+        writeBits(distanceLengths.length - 1, 5);
+        writeBits(codeLengthCount - 4, 4);
+
+        for (const symbol of CODE_LENGTH_ORDER.slice(0, codeLengthCount)) {
+          writeBits(codeLengthCode.codeLengths[symbol], 3);
+        }
+
+        for (const [symbol, extraValue] of codeLengthSymbols) {
+          writeSymbol(codeLengthCode, symbol);
+          writeBits(extraValue, codeLengthExtraBits[symbol]);
+        }
+
+        writeItems(distances, lengths, literalCode, distanceCode);
+      }
+
+      if (isLast) alignToByte();
+    };
+
+    return {writeBits, writeBlock, getBytes: () => output.slice(0, outputSize)};
+  },
+  // End _deflate_writer/0
+  // Deps: [:zlib._huffman_code_lengths/2]
+
+  // Returns the code length of each symbol in the Huffman code for the given symbol frequencies, with
+  // no code longer than the given maximum. Symbols with frequency 0 get no code, but there are always
+  // at least two codes. More than one code can be optimal, and this gives the one zlib picks.
+  // Start _huffman_code_lengths/2
+  "_huffman_code_lengths/2": (frequencies, maxLength) => {
+    const symbolCount = frequencies.length;
+
+    // The nodes of the tree: the symbols, then the nodes that join two others.
+    const nodeFrequencies = new Uint32Array(symbolCount * 2);
+    const depths = new Uint8Array(symbolCount * 2);
+    const parents = new Uint16Array(symbolCount * 2);
+    const codeLengths = new Uint8Array(symbolCount * 2);
+
+    nodeFrequencies.set(frequencies);
+
+    // A heap with the least frequent node at index 1. Index 0 isn't used.
+    const heap = new Uint16Array(symbolCount + 1);
+    let heapSize = 0;
+
+    const isSmaller = (node1, node2) =>
+      nodeFrequencies[node1] < nodeFrequencies[node2] ||
+      (nodeFrequencies[node1] === nodeFrequencies[node2] &&
+        depths[node1] <= depths[node2]);
+
+    const moveDown = (index) => {
+      const node = heap[index];
+      let child = index * 2;
+
+      while (child <= heapSize) {
+        if (child < heapSize && isSmaller(heap[child + 1], heap[child])) {
+          child++;
+        }
+
+        if (isSmaller(node, heap[child])) break;
+
+        heap[index] = heap[child];
+        index = child;
+        child *= 2;
+      }
+
+      heap[index] = node;
+    };
+
+    let lastSymbol = -1;
+
+    for (let symbol = 0; symbol < symbolCount; symbol++) {
+      if (frequencies[symbol] !== 0) {
+        heap[++heapSize] = symbol;
+        lastSymbol = symbol;
+      }
+    }
+
+    while (heapSize < 2) {
+      const symbol = lastSymbol < 2 ? ++lastSymbol : 0;
+      heap[++heapSize] = symbol;
+      nodeFrequencies[symbol] = 1;
+    }
+
+    for (let index = heapSize >> 1; index >= 1; index--) moveDown(index);
+
+    // The nodes in the order they are joined, so from the least frequent one to the root.
+    const sortedNodes = [];
+    let newNode = symbolCount;
+
+    while (heapSize >= 2) {
+      const node1 = heap[1];
+      heap[1] = heap[heapSize--];
+      moveDown(1);
+
+      const node2 = heap[1];
+
+      sortedNodes.push(node1, node2);
+      nodeFrequencies[newNode] =
+        nodeFrequencies[node1] + nodeFrequencies[node2];
+      depths[newNode] = Math.max(depths[node1], depths[node2]) + 1;
+      parents[node1] = newNode;
+      parents[node2] = newNode;
+
+      heap[1] = newNode++;
+      moveDown(1);
+    }
+
+    // How many symbols have each code length.
+    const counts = new Uint16Array(maxLength + 1);
+
+    // How many nodes would be deeper than the maximum.
+    let overflow = 0;
+
+    // Parents come before their children here. The root, which isn't in the list, has length 0.
+    for (let i = sortedNodes.length - 1; i >= 0; i--) {
+      const node = sortedNodes[i];
+      let codeLength = codeLengths[parents[node]] + 1;
+
+      if (codeLength > maxLength) {
+        codeLength = maxLength;
+        overflow++;
+      }
+
+      codeLengths[node] = codeLength;
+      if (node < symbolCount) counts[codeLength]++;
+    }
+
+    if (overflow > 0) {
+      // Makes room by moving a symbol one level down, with one of the too deep ones next to it.
+      for (; overflow > 0; overflow -= 2) {
+        let codeLength = maxLength - 1;
+        while (counts[codeLength] === 0) codeLength--;
+
+        counts[codeLength]--;
+        counts[codeLength + 1] += 2;
+        counts[maxLength]--;
+      }
+
+      // Gives out the code lengths again, the longest ones to the least frequent symbols.
+      const sortedSymbols = sortedNodes.filter((node) => node < symbolCount);
+      let index = 0;
+
+      for (let codeLength = maxLength; codeLength > 0; codeLength--) {
+        for (let i = 0; i < counts[codeLength]; i++) {
+          codeLengths[sortedSymbols[index++]] = codeLength;
+        }
+      }
+    }
+
+    return codeLengths.slice(0, symbolCount);
+  },
+  // End _huffman_code_lengths/2
+  // Deps: []
+
+  // Decompresses a zlib stream that holds exactly the given number of bytes, and returns them as
+  // a Uint8Array. Throws a RangeError, like a DataView read past the end does, when the stream is
+  // malformed or truncated, or holds more or fewer bytes. Bytes after the stream are ignored.
+  // Start _inflate/2
+  "_inflate/2": (bytes, size) => {
+    const MAX_CODE_LENGTH = 15;
+    const END_OF_BLOCK = 256;
+
+    // The best a stream can do is 258 bytes in 2 bits.
+    const MAX_RATIO = 1032;
+
+    // As in OTP, a declared size up to this is allocated up front. A larger one is only trusted
+    // as far as the stream really gets, so the output grows as the bytes come.
+    const MAX_UPFRONT_SIZE = 32 * 1024 * 1024;
+
+    const CODE_LENGTH_ORDER = [
+      16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ];
+
+    // Indexed by the length symbol - 257.
+    const LENGTH_BASES = [
+      3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59,
+      67, 83, 99, 115, 131, 163, 195, 227, 258,
+    ];
+
+    const LENGTH_EXTRA_BITS = [
+      0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5,
+      5, 5, 5, 0,
+    ];
+
+    // Indexed by the distance symbol.
+    const DISTANCE_BASES = [
+      1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513,
+      769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+    ];
+
+    const DISTANCE_EXTRA_BITS = [
+      0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10,
+      11, 11, 12, 12, 13, 13,
+    ];
+
+    const fail = (reason) => {
+      throw new RangeError(`invalid zlib stream: ${reason}`);
+    };
+
+    // Checked before the output is allocated, so a corrupted size or header can't ask for
+    // gigabytes.
+    if (size > bytes.length * MAX_RATIO) fail("truncated input");
+    if (bytes.length < 2) fail("truncated input");
+
+    const method = bytes[0];
+    const flags = bytes[1];
+
+    if (((method << 8) | flags) % 31 !== 0) fail("invalid header");
+    if ((method & 15) !== 8) fail("unknown compression method");
+    if (method >> 4 > 7) fail("invalid window size");
+    if (flags & 32) fail("preset dictionary");
+
+    let output = new Uint8Array(Math.min(size, MAX_UPFRONT_SIZE));
+    let outputOffset = 0;
+
+    // Makes room for count more bytes, which the callers have already checked fit in the size.
+    const reserve = (count) => {
+      if (outputOffset + count <= output.length) return;
+
+      const grown = new Uint8Array(
+        Math.min(size, Math.max(outputOffset + count, output.length * 2)),
+      );
+
+      grown.set(output.subarray(0, outputOffset));
+      output = grown;
+    };
+
+    // The bits already taken from the input but not used yet, the next one lowest.
+    let bitBuffer = 0;
+    let bitCount = 0;
+    let offset = 2;
+
+    const readBits = (count) => {
+      while (bitCount < count) {
+        if (offset === bytes.length) fail("truncated input");
+        bitBuffer |= bytes[offset++] << bitCount;
+        bitCount += 8;
+      }
+
+      const value = bitBuffer & ((1 << count) - 1);
+      bitBuffer >>>= count;
+      bitCount -= count;
+
+      return value;
+    };
+
+    // Drops the rest of the current byte, and gives back the whole bytes read ahead.
+    const alignToByte = () => {
+      offset -= bitCount >> 3;
+      bitBuffer = 0;
+      bitCount = 0;
+    };
+
+    // Builds the decoding table of a Huffman code from the code lengths of its symbols. The table
+    // is indexed by as many input bits as the longest code has. An entry is the symbol << 4 plus
+    // its code length, or 0 when no code starts with these bits.
+    const buildTable = (codeLengths, canBeIncomplete) => {
+      const counts = new Uint16Array(MAX_CODE_LENGTH + 1);
+      for (const codeLength of codeLengths) counts[codeLength]++;
+
+      let maxLength = MAX_CODE_LENGTH;
+      while (maxLength > 0 && counts[maxLength] === 0) maxLength--;
+
+      let unusedCodes = 1;
+
+      for (let length = 1; length <= maxLength; length++) {
+        unusedCodes = unusedCodes * 2 - counts[length];
+        if (unusedCodes < 0) fail("over-subscribed code");
+      }
+
+      // zlib takes only two incomplete codes: one with no symbols and one with a single 1-bit code.
+      if (unusedCodes > 0 && !(canBeIncomplete && maxLength <= 1)) {
+        fail("incomplete code");
+      }
+
+      const table = new Uint16Array(1 << maxLength);
+
+      // Codes are stored with their first bit lowest, so they are counted up from the highest bit.
+      let code = 0;
+
+      for (let length = 1; length <= maxLength; length++) {
+        if (counts[length] === 0) continue;
+
+        for (let symbol = 0; symbol < codeLengths.length; symbol++) {
+          if (codeLengths[symbol] !== length) continue;
+
+          for (let index = code; index < table.length; index += 1 << length) {
+            table[index] = (symbol << 4) | length;
+          }
+
+          let bit = 1 << (length - 1);
+          while (code & bit) bit >>= 1;
+          code = bit === 0 ? 0 : (code & (bit - 1)) | bit;
+        }
+      }
+
+      return table;
+    };
+
+    const readSymbol = (table) => {
+      while (bitCount < MAX_CODE_LENGTH && offset < bytes.length) {
+        bitBuffer |= bytes[offset++] << bitCount;
+        bitCount += 8;
+      }
+
+      const entry = table[bitBuffer & (table.length - 1)];
+      const codeLength = entry & 15;
+
+      if (codeLength === 0) fail("invalid code");
+      if (codeLength > bitCount) fail("truncated input");
+
+      bitBuffer >>>= codeLength;
+      bitCount -= codeLength;
+
+      return entry >> 4;
+    };
+
+    const inflateStoredBlock = () => {
+      alignToByte();
+
+      const length = readBits(16);
+      if (readBits(16) !== (length ^ 0xffff)) fail("invalid stored length");
+
+      if (length > bytes.length - offset) fail("truncated input");
+      if (length > size - outputOffset) fail("too much output");
+
+      reserve(length);
+      output.set(bytes.subarray(offset, offset + length), outputOffset);
+      offset += length;
+      outputOffset += length;
+    };
+
+    const buildFixedTables = () => {
+      const codeLengths = new Uint8Array(288);
+      codeLengths.fill(8, 0, 144);
+      codeLengths.fill(9, 144, 256);
+      codeLengths.fill(7, 256, 280);
+      codeLengths.fill(8, 280, 288);
+
+      return [
+        buildTable(codeLengths, false),
+        buildTable(new Uint8Array(32).fill(5), false),
+      ];
+    };
+
+    const readDynamicTables = () => {
+      const literalCount = readBits(5) + 257;
+      const distanceCount = readBits(5) + 1;
+      const codeLengthCount = readBits(4) + 4;
+
+      if (literalCount > 286 || distanceCount > 30) fail("too many symbols");
+
+      const codeLengthLengths = new Uint8Array(19);
+
+      for (let i = 0; i < codeLengthCount; i++) {
+        codeLengthLengths[CODE_LENGTH_ORDER[i]] = readBits(3);
+      }
+
+      const codeLengthTable = buildTable(codeLengthLengths, false);
+
+      // The lengths of both codes are one sequence, so a repeat can go from one into the other.
+      const codeLengths = new Uint8Array(literalCount + distanceCount);
+      let index = 0;
+
+      while (index < codeLengths.length) {
+        const symbol = readSymbol(codeLengthTable);
+
+        if (symbol < 16) {
+          codeLengths[index++] = symbol;
+          continue;
+        }
+
+        let repeated = 0;
+        let count;
+
+        if (symbol === 16) {
+          if (index === 0) fail("no code length to repeat");
+          repeated = codeLengths[index - 1];
+          count = 3 + readBits(2);
+        } else if (symbol === 17) {
+          count = 3 + readBits(3);
+        } else {
+          count = 11 + readBits(7);
+        }
+
+        if (count > codeLengths.length - index) fail("too many code lengths");
+
+        codeLengths.fill(repeated, index, index + count);
+        index += count;
+      }
+
+      if (codeLengths[END_OF_BLOCK] === 0) fail("no end-of-block code");
+
+      return [
+        buildTable(codeLengths.subarray(0, literalCount), true),
+        buildTable(codeLengths.subarray(literalCount), true),
+      ];
+    };
+
+    const inflateCompressedBlock = ([literalTable, distanceTable]) => {
+      while (true) {
+        const symbol = readSymbol(literalTable);
+
+        if (symbol < END_OF_BLOCK) {
+          if (outputOffset === size) fail("too much output");
+          reserve(1);
+          output[outputOffset++] = symbol;
+          continue;
+        }
+
+        if (symbol === END_OF_BLOCK) return;
+
+        // The fixed codes have symbols that stand for nothing.
+        const lengthIndex = symbol - 257;
+        if (lengthIndex >= LENGTH_BASES.length) fail("invalid length");
+
+        const length =
+          LENGTH_BASES[lengthIndex] + readBits(LENGTH_EXTRA_BITS[lengthIndex]);
+
+        const distanceSymbol = readSymbol(distanceTable);
+        if (distanceSymbol >= DISTANCE_BASES.length) fail("invalid distance");
+
+        const distance =
+          DISTANCE_BASES[distanceSymbol] +
+          readBits(DISTANCE_EXTRA_BITS[distanceSymbol]);
+
+        if (distance > outputOffset) fail("distance too far back");
+        if (length > size - outputOffset) fail("too much output");
+        reserve(length);
+
+        // Byte by byte, because a match can overlap the bytes it produces.
+        for (const end = outputOffset + length; outputOffset < end;) {
+          output[outputOffset] = output[outputOffset - distance];
+          outputOffset++;
+        }
+      }
+    };
+
+    let fixedTables = null;
+    let isLastBlock = false;
+
+    while (!isLastBlock) {
+      isLastBlock = readBits(1) === 1;
+
+      switch (readBits(2)) {
+        case 0:
+          inflateStoredBlock();
+          break;
+
+        case 1:
+          fixedTables ??= buildFixedTables();
+          inflateCompressedBlock(fixedTables);
+          break;
+
+        case 2:
+          inflateCompressedBlock(readDynamicTables());
+          break;
+
+        default:
+          fail("invalid block type");
+      }
+    }
+
+    if (outputOffset !== size) fail("too little output");
+
+    alignToByte();
+
+    const checksum =
+      ((readBits(8) << 24) |
+        (readBits(8) << 16) |
+        (readBits(8) << 8) |
+        readBits(8)) >>>
+      0;
+
+    if (checksum !== Erlang_Zlib["_adler32/1"](output)) fail("wrong checksum");
+
+    return output;
+  },
+  // End _inflate/2
+  // Deps: [:zlib._adler32/1]
+};
+
+export default Erlang_Zlib;

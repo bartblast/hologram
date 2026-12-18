@@ -8,17 +8,22 @@ defmodule Hologram.Compiler.CompiledErlang do
     1. it has a hand port in the module's file in the Erlang JS dir, which is used instead,
     2. it's implemented in C, or there is no BEAM code for it: the module has no BEAM file or
        doesn't define the function,
-    3. it's one of the table lookups of `:unicode_util`, which are big and meant to be
-       hand-written,
-    4. the bytecode compiler can't compile it yet.
+    3. the bytecode compiler can't compile it yet.
+
+  The table lookups of `:unicode_util` are compiled as searches of tables built from the module
+  (see `Hologram.Compiler.Bytecode.UnicodeTables`).
 
   A function that is neither compiled nor hand-ported raises on the client when it's called.
+
+  The functions are compiled from the module's BEAM with the defaults of server-only attributes
+  hidden (see `beam_file/1`).
   """
 
   alias Hologram.Commons.TaskUtils
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.NativeRecord
 
   @compiler_modules [
@@ -34,23 +39,10 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Funs,
     Bytecode.Instructions.Moves,
     Bytecode.Instructions.Records,
+    Bytecode.ServerOnlyDefaults,
+    Bytecode.UnicodeTables,
     Bytecode.UnsupportedError,
     NativeRecord
-  ]
-
-  # gc_h_lv_lvt/3 is big too, but it's a step of the grapheme algorithm, not a lookup.
-  @table_functions [
-    case_table: 1,
-    compose_pair: 2,
-    is_control: 1,
-    is_ext_pict: 1,
-    is_extend: 1,
-    is_indic_consonant: 1,
-    is_spacing_mark: 1,
-    is_wide_cp: 1,
-    lookup_category: 1,
-    subcat_letter: 1,
-    unicode_table: 1
   ]
 
   # compiled maps each compiled function to what it calls, skipped holds every other function the
@@ -62,6 +54,21 @@ defmodule Hologram.Compiler.CompiledErlang do
           records?: boolean,
           skipped: MapSet.t({atom, arity})
         }
+
+  @doc """
+  Returns the BEAM file the functions of the module with the given BEAM binary are compiled from:
+  the binary with the defaults of server-only attributes hidden (see
+  `Hologram.Compiler.Bytecode.ServerOnlyDefaults.hide/1`), read. Both `info/2` and the JS of the
+  module are built from it, so they see the same code.
+
+  Raises `Hologram.CompileError` when the defaults can't be hidden.
+  """
+  @spec beam_file(binary) :: BeamFile.t()
+  def beam_file(binary) do
+    binary
+    |> ServerOnlyDefaults.hide()
+    |> BeamFile.read()
+  end
 
   @doc """
   Returns the absolute path of the given module's BEAM file, or nil when there is none.
@@ -97,8 +104,14 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   @doc """
   Returns the digest of everything the given module's info is built from: the path and content of
-  its BEAM file, its hand-ported functions, the compiler's own code and the Erlang/OTP version.
-  Returns `:missing` when the module has no BEAM file.
+  its BEAM file, the server-only attributes of the entity types it names, with their defaults (see
+  `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_hidden/1`), its hand-ported functions, the
+  compiler's own code and the Erlang/OTP version. Returns `:missing` when the module has no BEAM
+  file.
+
+  The entity types count because the module's BEAM file doesn't change when one of their defaults
+  does, or when an attribute becomes server-only or stops being so, but the code compiled from it
+  does.
   """
   @spec digest(module, Path.t()) :: binary | :missing
   def digest(module, erlang_js_dir) do
@@ -168,14 +181,13 @@ defmodule Hologram.Compiler.CompiledErlang do
     case read_beam(module) do
       {beam_path, binary} ->
         hand_ported = hand_ported_functions(module, erlang_js_dir)
-        beam_file = BeamFile.read(binary)
+        beam_file = beam_file(binary)
 
         compiled =
           beam_file
           |> Bytecode.list_calls()
           |> Map.reject(fn {function, calls} ->
-            calls == :unsupported or MapSet.member?(hand_ported, function) or
-              table_function?(module, function)
+            calls == :unsupported or MapSet.member?(hand_ported, function)
           end)
 
         skipped =
@@ -208,14 +220,30 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   # The path counts because the info holds it: an OTP upgrade can move a BEAM file without changing
   # it. The OTP version counts because OTP reads the BEAM file and says which functions are in C.
-  # MD5 only tells changed inputs apart here, it isn't used for security.
+  # MD5 only tells changed inputs apart here, it isn't used for security. The hidden values are
+  # listed from the original binary: a hidden one lists none. The struct keys of their entity types
+  # count too, because the rewrite hides a map that has every key of the struct, and a field added
+  # to the entity type changes that without changing the binary.
   # sobelow_skip ["Crypto.WeakHash"]
   defp build_digest(beam_path, binary, hand_ported) do
+    hidden = ServerOnlyDefaults.list_hidden(binary)
+
+    struct_keys =
+      Enum.map(hidden, fn {type, _defaults} ->
+        keys =
+          type.__struct__()
+          |> Map.keys()
+          |> Enum.sort()
+
+        {type, keys}
+      end)
+
     compiler_digests = Enum.map(@compiler_modules, & &1.module_info(:md5))
 
     otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
-    {beam_path, :erlang.md5(binary), Enum.sort(hand_ported), compiler_digests, otp_version}
+    {beam_path, :erlang.md5(binary), hidden, struct_keys, Enum.sort(hand_ported),
+     compiler_digests, otp_version}
     |> :erlang.term_to_binary(minor_version: 2)
     |> :erlang.md5()
   end
@@ -236,7 +264,4 @@ defmodule Hologram.Compiler.CompiledErlang do
       _no_beam -> nil
     end
   end
-
-  defp table_function?(module, function),
-    do: module == :unicode_util and function in @table_functions
 end

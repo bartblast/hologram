@@ -216,9 +216,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:binary, :split, 3}, {:binary, :_parse_search_opts, 1}},
     {{:binary, :split, 3}, {:binary, :compile_pattern, 1}},
     {{:binary, :split, 3}, {:binary, :match, 3}},
-    {{:elixir_aliases, :safe_concat, 1}, {:elixir_aliases, :concat, 1}},
-    {{:elixir_locals, :yank, 2}, {:maps, :remove, 2}},
-    {{:elixir_utils, :jaro_similarity, 2}, {:unicode_util, :cp, 1}},
     {{:erl_erts_errors, :_format_erlang_error, 3}, {:erl_stdlib_errors, :_is_iodata, 1}},
     {{:erl_erts_errors, :_format_erlang_error, 3}, {:erlang, :_is_valid_time_unit, 1}},
     {{:erl_erts_errors, :_format_erlang_error, 3}, {:erlang, :_parse_datetime, 2}},
@@ -268,6 +265,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_math_error, 2}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_re_error, 3}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_unicode_error, 2}},
+    {{:erlang, :_encode_external_term, 2}, {:erlang, :_fun_identity, 1}},
+    {{:erlang, :_encode_external_term, 2}, {:erlang, :_local_term_hash, 1}},
+    {{:erlang, :_encode_external_term, 2}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :_make_hash, 1}, {:erlang, :_atom_hash, 1}},
     {{:erlang, :_make_hash, 1}, {:erlang, :_make_hash2, 1}},
     {{:erlang, :_make_hash2, 1}, {:erlang, :_atom_hash, 1}},
@@ -277,6 +277,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :binary_to_existing_atom, 2}, {:erlang, :binary_to_atom, 2}},
     {{:erlang, :binary_to_integer, 1}, {:erlang, :binary_to_integer, 2}},
     {{:erlang, :binary_to_integer, 2}, {:erts_internal, :binary_to_integer, 2}},
+    {{:erlang, :binary_to_term, 1}, {:erlang, :_local_term_hash, 1}},
+    {{:erlang, :binary_to_term, 1}, {:zlib, :_inflate, 2}},
     {{:erlang, :convert_time_unit, 3}, {:erlang, :_is_valid_time_unit, 1}},
     {{:erlang, :date, 0}, {:erlang, :localtime, 0}},
     {{:erlang, :error, 1}, {:erlang, :error, 3}},
@@ -284,6 +286,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :float_to_binary, 1}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :float_to_list, 1}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :float_to_list, 2}, {:erlang, :float_to_binary, 2}},
+    {{:erlang, :fun_info, 1}, {:erlang, :_fun_identity, 1}},
     {{:erlang, :fun_info, 2}, {:erlang, :fun_info, 1}},
     {{:erlang, :integer_to_binary, 1}, {:erlang, :integer_to_binary, 2}},
     {{:erlang, :integer_to_list, 1}, {:erlang, :integer_to_list, 2}},
@@ -313,6 +316,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :split_binary, 2}, {:erlang, :byte_size, 1}},
     {{:erlang, :system_time, 0}, {:os, :system_time, 0}},
     {{:erlang, :system_time, 1}, {:os, :system_time, 1}},
+    {{:erlang, :term_to_binary, 1}, {:erlang, :_encode_external_term, 2}},
+    {{:erlang, :term_to_binary, 2}, {:erlang, :_encode_external_term, 2}},
+    {{:erlang, :term_to_binary, 2}, {:zlib, :_deflate, 2}},
     {{:erlang, :time, 0}, {:erlang, :localtime, 0}},
     {{:erlang, :time_offset, 0}, {:erlang, :monotonic_time, 0}},
     {{:erlang, :time_offset, 0}, {:os, :system_time, 0}},
@@ -386,31 +392,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{:sets, :new, 1}, {:sets, :_validate_opts, 1}},
     {{:sets, :size, 1}, {:erlang, :map_size, 1}},
     {{:sets, :to_list, 1}, {:maps, :keys, 1}},
-    {{:string, :find, 2}, {:string, :find, 3}},
-    {{:string, :find, 3}, {:unicode, :characters_to_binary, 1}},
-    {{:string, :jaro_similarity, 2}, {:string, :to_graphemes, 1}},
-    {{:string, :join, 2}, {:erlang, :error, 1}},
-    {{:string, :length, 1}, {:erlang, :error, 1}},
-    {{:string, :length, 1}, {:unicode, :characters_to_binary, 1}},
-    {{:string, :length, 1}, {:unicode_util, :gc, 1}},
-    {{:string, :replace, 3}, {:string, :replace, 4}},
-    {{:string, :replace, 4}, {:unicode, :characters_to_binary, 1}},
-    {{:string, :split, 2}, {:string, :split, 3}},
-    {{:string, :split, 3}, {:unicode, :characters_to_binary, 1}},
-    {{:string, :titlecase, 1}, {:erlang, :error, 1}},
-    {{:string, :titlecase, 1}, {:unicode_util, :cp, 1}},
-    {{:string, :to_graphemes, 1}, {:erlang, :error, 1}},
-    {{:string, :to_graphemes, 1}, {:unicode_util, :gc, 1}},
     {{:unicode, :_chardata_to_utf8_binary, 1}, {:unicode, :_flatten_chardata, 1}},
     {{:unicode, :_normalize_to_binary, 3}, {:unicode, :_read_normalization_input, 1}},
-    {{:unicode, :characters_to_binary, 1}, {:unicode, :_chardata_to_utf8_binary, 1}},
-    {{:unicode, :characters_to_binary, 1}, {:unicode, :characters_to_list, 1}},
     {{:unicode, :characters_to_binary, 2}, {:unicode, :_build_utf8, 2}},
     {{:unicode, :characters_to_binary, 2}, {:unicode, :_utf8_need, 1}},
     {{:unicode, :characters_to_binary, 2}, {:unicode, :characters_to_binary_int, 2}},
-    {{:unicode, :characters_to_binary, 3}, {:unicode, :_chardata_to_utf8_binary, 1}},
-    {{:unicode, :characters_to_binary, 3}, {:unicode, :characters_to_list, 1}},
-    {{:unicode, :characters_to_list, 1}, {:unicode, :_flatten_chardata, 1}},
     {{:unicode, :characters_to_list, 2}, {:unicode, :_build_utf8, 2}},
     {{:unicode, :characters_to_list, 2}, {:unicode, :_utf8_need, 1}},
     {{:unicode, :characters_to_list, 2}, {:unicode, :characters_to_list_int, 2}},
@@ -419,31 +405,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{:unicode, :characters_to_nfd_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
     {{:unicode, :characters_to_nfkc_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
     {{:unicode, :characters_to_nfkd_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
-    {{:unicode_util, :_cpl, 2}, {:unicode_util, :_cpl_1_cont, 1}},
-    {{:unicode_util, :_cpl, 2}, {:unicode_util, :_cpl_cont, 2}},
-    {{:unicode_util, :_cpl, 2}, {:unicode_util, :_is_cp, 1}},
-    {{:unicode_util, :_cpl, 2}, {:unicode_util, :_merge_lcr, 2}},
-    {{:unicode_util, :_cpl, 2}, {:unicode_util, :cp, 1}},
-    {{:unicode_util, :_cpl_1_cont, 1}, {:unicode_util, :_cpl_1_cont2, 1}},
-    {{:unicode_util, :_cpl_1_cont, 1}, {:unicode_util, :_cpl_cont, 2}},
-    {{:unicode_util, :_cpl_1_cont, 1}, {:unicode_util, :_is_cp, 1}},
-    {{:unicode_util, :_cpl_1_cont2, 1}, {:unicode_util, :_cpl_1_cont3, 1}},
-    {{:unicode_util, :_cpl_1_cont2, 1}, {:unicode_util, :_cpl_cont2, 2}},
-    {{:unicode_util, :_cpl_1_cont2, 1}, {:unicode_util, :_is_cp, 1}},
-    {{:unicode_util, :_cpl_1_cont3, 1}, {:unicode_util, :_cpl_cont3, 2}},
-    {{:unicode_util, :_cpl_1_cont3, 1}, {:unicode_util, :_is_cp, 1}},
-    {{:unicode_util, :_cpl_cont, 2}, {:unicode_util, :_cpl, 2}},
-    {{:unicode_util, :_cpl_cont, 2}, {:unicode_util, :_is_cp, 1}},
-    {{:unicode_util, :_cpl_cont, 2}, {:unicode_util, :_merge_lcr, 2}},
-    {{:unicode_util, :_cpl_cont, 2}, {:unicode_util, :cp, 1}},
-    {{:unicode_util, :_cpl_cont2, 2}, {:unicode_util, :_cpl_1_cont2, 1}},
-    {{:unicode_util, :_cpl_cont2, 2}, {:unicode_util, :_is_cp, 1}},
-    {{:unicode_util, :_cpl_cont3, 2}, {:unicode_util, :_cpl_1_cont3, 1}},
-    {{:unicode_util, :_cpl_cont3, 2}, {:unicode_util, :_is_cp, 1}},
-    {{:unicode_util, :cp, 1}, {:unicode_util, :_cpl, 2}},
-    {{:unicode_util, :cp, 1}, {:unicode_util, :_is_cp, 1}},
-    {{:unicode_util, :gc, 1}, {:unicode_util, :cp, 1}},
-    {{:uri_string, :parse, 1}, {:unicode, :characters_to_binary, 1}}
+    {{:uri_string, :parse, 1}, {:unicode, :characters_to_binary, 1}},
+    {{:zlib, :_deflate, 2}, {:zlib, :_adler32, 1}},
+    {{:zlib, :_deflate, 2}, {:zlib, :_deflate_writer, 0}},
+    {{:zlib, :_deflate_writer, 0}, {:zlib, :_huffman_code_lengths, 2}},
+    {{:zlib, :_inflate, 2}, {:zlib, :_adler32, 1}}
   ]
 
   # Ported Erlang functions that call callbacks. Each has an async version in its JS file, between
@@ -634,6 +600,9 @@ defmodule Hologram.Compiler.CallGraph do
       {:maps, :get, 3},
       {:maps, :is_key, 2}
     ],
+    erlang_term_printer_class: [
+      {:erlang, :float_to_binary, 2}
+    ],
     hologram_class: [
       {:maps, :get, 2},
       {:maps, :get, 3},
@@ -668,10 +637,12 @@ defmodule Hologram.Compiler.CallGraph do
     manually_ported_code_module: [
       {:code, :ensure_loaded, 1}
     ],
-    # Raised by name by the DB and Job ports, for the reason given at manually_ported_auth_module.
+    # The errors are raised by name by the DB and Job ports, for the reason given at
+    # manually_ported_auth_module.
     manually_ported_db_module: [
       {Hologram.WriteBatchTooLargeError, :message, 1},
-      {Hologram.WriteError, :message, 1}
+      {Hologram.WriteError, :message, 1},
+      {:erlang, :error, 1}
     ],
     # The entity port matches a declared format against a value by running the pattern the model
     # compiled. It reaches the engine through a module proxy, so no :re atom appears in
@@ -715,6 +686,7 @@ defmodule Hologram.Compiler.CallGraph do
       {:lists, :flatten, 1},
       {:lists, :keyfind, 3},
       {:lists, :keymember, 3},
+      {:lists, :member, 2},
       {:maps, :from_list, 1},
       {:maps, :get, 2},
       {:maps, :get, 3},
@@ -1153,11 +1125,12 @@ defmodule Hologram.Compiler.CallGraph do
 
   What the walk reached is kept in the agent, and dumped with the graph, so the walk starts from
   what the given diff (narrowed, see narrow_diff/2, and already patched in) replaced: the reached
-  functions of the edited modules, walked again; the entries of the added and edited pages and
-  broadcast callers; the reached functions of the protocol of an added or edited implementation,
-  whose dispatch edges the patch refreshed; and the runtime entries not reached yet. A removed
-  module's reached functions are forgotten. On an empty reach, every page and broadcast caller is
-  in the diff as added, which makes it a walk of the whole app.
+  functions of the removed, edited and added modules, walked again; the entries of the added and
+  edited pages and broadcast callers; the reached functions of the protocol of an added or edited
+  implementation, whose dispatch edges the patch refreshed; and the runtime entries not reached
+  yet. A removed module's reached functions that code still calls stay reached, as in a walk of a
+  graph built without the module, and the others are forgotten. On an empty reach, every page and
+  broadcast caller is in the diff as added, which makes it a walk of the whole app.
   """
   @spec build_reach(t, map, ([module] -> any)) :: [module]
   def build_reach(%{pid: pid, module_info_plt: module_info_plt} = call_graph, diff, build_modules) do
@@ -1329,6 +1302,15 @@ defmodule Hologram.Compiler.CallGraph do
   @spec list_async_mfas(t) :: MapSet.t(mfa)
   def list_async_mfas(call_graph) do
     read_graph(call_graph.pid, &list_async_mfas_in_graph/1)
+  end
+
+  @doc """
+  Returns the type the given implementation is for, from the module info PLT or, when it holds no
+  literal, from the implementation itself.
+  """
+  @spec implementation_for(module, PLT.t() | nil) :: module
+  def implementation_for(impl, module_info_plt) do
+    fact(module_info_plt, impl, :implementation_for) || impl.__impl__(:for)
   end
 
   @doc """
@@ -1863,17 +1845,43 @@ defmodule Hologram.Compiler.CallGraph do
   module outside that reach has no vertices to patch and no IR to build. Kept: every removed module;
   an edited module among the graph's modules (see modules/1); an added or edited page or broadcast
   caller, which the walk that grows the graph starts from, since a new page or a module that starts
-  broadcasting is reached by nobody else; and an added or edited implementation of a protocol the
-  graph holds, so that patch/3 refreshes the protocol's dispatch edges with it whether or not its
-  type is reached yet, since implementation candidates are read from those edges.
+  broadcasting is reached by nobody else; an added or edited implementation of a protocol the graph
+  holds, so that patch/3 refreshes the protocol's dispatch edges with it whether or not its type is
+  reached yet, since implementation candidates are read from those edges; and an added module the
+  graph already holds a vertex of that needs the module built (a function, or the module's own
+  vertex when it is a struct, a component, an exception, a page or an Ecto schema), since code that
+  is not added calls it: a module that was removed and is restored, or one written after the code
+  that calls it. That takes one pass over the graph's vertices when the diff has added modules.
+  Also kept: an edited module the graph doesn't hold whose own vertex the walk of build_reach/3
+  reached and that needs the module built now, like a module named as a value that becomes a
+  struct or a component.
   """
   @spec narrow_diff(t, %{
           added_modules: [module],
           edited_modules: [module],
           removed_modules: [module]
         }) :: %{added_modules: [module], edited_modules: [module], removed_modules: [module]}
-  def narrow_diff(%{module_info_plt: module_info_plt} = call_graph, diff) do
-    modules = modules(call_graph)
+  def narrow_diff(
+        %{pid: pid, module_info_plt: module_info_plt, erlang_info_plt: erlang_info_plt} =
+          call_graph,
+        diff
+      ) do
+    {modules, flagged_edited_modules} =
+      Agent.get(
+        pid,
+        fn %{modules: modules, reach: reach} ->
+          flagged_edited_modules =
+            for module <- diff.edited_modules,
+                MapSet.member?(reach.reached_vertices, module),
+                frontier_vertex?(module, modules, module_info_plt, erlang_info_plt),
+                into: MapSet.new() do
+              module
+            end
+
+          {modules, flagged_edited_modules}
+        end,
+        :infinity
+      )
 
     graph_module? = fn module ->
       MapSet.member?(modules, module) or flag?(module_info_plt, module, :page?) or
@@ -1881,10 +1889,22 @@ defmodule Hologram.Compiler.CallGraph do
         implementation_of_graph_protocol?(module, modules, module_info_plt)
     end
 
+    {graph_added_modules, other_added_modules} =
+      Enum.split_with(diff.added_modules, graph_module?)
+
+    kept_added_modules =
+      call_graph
+      |> list_called_modules(other_added_modules)
+      |> MapSet.union(MapSet.new(graph_added_modules))
+
     %{
       diff
-      | added_modules: Enum.filter(diff.added_modules, graph_module?),
-        edited_modules: Enum.filter(diff.edited_modules, graph_module?)
+      | added_modules: Enum.filter(diff.added_modules, &MapSet.member?(kept_added_modules, &1)),
+        edited_modules:
+          Enum.filter(
+            diff.edited_modules,
+            &(graph_module?.(&1) or MapSet.member?(flagged_edited_modules, &1))
+          )
     }
   end
 
@@ -1951,6 +1971,12 @@ defmodule Hologram.Compiler.CallGraph do
   rebuilding the graph paths of modules that have been edited,
   and adding the graph paths of modules that have been added.
 
+  The calls other modules make to a removed or edited module are kept, since those modules are not
+  rebuilt: a removed module stays a vertex while code that is not removed or edited calls it, as it
+  would in a graph built from scratch, and gets its calls again once it is added back. The dispatch
+  edges of a protocol to a removed implementation are not kept, since the protocol has none in a
+  graph built from scratch.
+
   The BEAM-built Elixir modules (see start/1) are only removed here: patch_erlang_modules/3 rebuilds
   the edited ones and the restored ones that still have an Erlang info entry, and the walk of
   build_reach/3 builds the other added ones it reaches.
@@ -1960,14 +1986,26 @@ defmodule Hologram.Compiler.CallGraph do
   @spec patch(t, PLT.t(), map) :: t
   def patch(call_graph, ir_plt, diff) do
     ir_built? = &(not MapSet.member?(call_graph.beam_elixir_modules, &1))
+    edited_modules = Enum.filter(diff.edited_modules, ir_built?)
 
-    TaskUtils.map_concurrently(diff.removed_modules, &remove_module_vertices(call_graph, &1))
+    # One phase at a time, each over every removed and edited module: building one edited module adds
+    # edges to the vertices of another, and removing those vertices after that would lose the edges.
+    # The edges from the removed and edited modules themselves are left out, since the old ones are
+    # gone or can be out of date.
+    removed_modules = MapSet.new(diff.removed_modules)
+    replaced_modules = MapSet.union(removed_modules, MapSet.new(edited_modules))
+    replaced_module_list = diff.removed_modules ++ edited_modules
 
-    rebuild_modules(
-      call_graph,
-      Enum.filter(diff.edited_modules, ir_built?),
-      &build_for_module(call_graph, ir_plt, &1)
-    )
+    kept_edges =
+      replaced_module_list
+      |> TaskUtils.map_concurrently(&remote_incoming_edges(call_graph, &1))
+      |> Enum.concat()
+      |> Enum.reject(&replaced_edge?(&1, removed_modules, replaced_modules, call_graph))
+
+    TaskUtils.map_concurrently(replaced_module_list, &remove_module_vertices(call_graph, &1))
+    TaskUtils.map_concurrently(edited_modules, &build_for_module(call_graph, ir_plt, &1))
+
+    add_edges(call_graph, kept_edges)
 
     diff.added_modules
     |> Enum.filter(ir_built?)
@@ -3185,15 +3223,6 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
-  # The four facts the traversal used to get by calling the module, each with that call as the
-  # fallback for a PLT that has no answer. A nil fact means the value could not be read from the
-  # beam (no PLT, no entry, an old dump, a function whose value is computed rather than a
-  # literal), never that the module has no such value: a page without a layout is rejected by
-  # Compiler.validate_page_modules/2 before any traversal, so calling the module is right.
-  defp implementation_for(impl, module_info_plt) do
-    fact(module_info_plt, impl, :implementation_for) || impl.__impl__(:for)
-  end
-
   # The flag comes first: implemented_protocol/2 asks the module when the PLT has no literal, which
   # only an implementation can answer.
   defp implementation_of_graph_protocol?(module, graph_modules, module_info_plt) do
@@ -3232,6 +3261,12 @@ defmodule Hologram.Compiler.CallGraph do
     end)
   end
 
+  # Like implemented_protocol/2 and implementation_for/2, a fact the traversal used to get by calling
+  # the module, with that call as the fallback for a PLT that has no answer. A nil fact means the
+  # value could not be read from the beam (no PLT, no entry, an old dump, a function whose value is
+  # computed rather than a literal), never that the module has no such value: a page without a
+  # layout is rejected by Compiler.validate_page_modules/2 before any traversal, so calling the
+  # module is right.
   defp layout_module(page_module, module_info_plt) do
     fact(module_info_plt, page_module, :layout_module) || page_module.__layout_module__()
   end
@@ -3336,6 +3371,31 @@ defmodule Hologram.Compiler.CallGraph do
     call_graph
     |> list_callers(vertices)
     |> MapSet.new(&vertex_module/1)
+  end
+
+  # The given modules the graph holds a vertex of that needs the module built (see
+  # frontier_vertex?/4), found in one pass over the graph's vertices inside the agent.
+  defp list_called_modules(_call_graph, []), do: MapSet.new()
+
+  defp list_called_modules(
+         %{pid: pid, module_info_plt: module_info_plt, erlang_info_plt: erlang_info_plt},
+         modules
+       ) do
+    module_set = MapSet.new(modules)
+
+    Agent.get(
+      pid,
+      fn %{graph: graph, modules: graph_modules} ->
+        for vertex <- Digraph.vertices(graph),
+            module = vertex_module(vertex),
+            MapSet.member?(module_set, module),
+            frontier_vertex?(vertex, graph_modules, module_info_plt, erlang_info_plt),
+            into: MapSet.new() do
+          module
+        end
+      end,
+      :infinity
+    )
   end
 
   defp list_chunk_mfas(graph, type, entries, walk) do
@@ -3620,22 +3680,24 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The entries a walk starts from after a patch with the given diff, and the reach it starts with:
-  # the reached vertices of the removed and edited modules are forgotten, those of the edited ones
-  # walked again, since the patch gave them their new calls. So are the templatables among them,
-  # which the walk finds again through those vertices, reaching the server callbacks and client
+  # the reached vertices of the removed, edited and added modules are walked again, since the patch
+  # gave them their new calls. A removed module's vertex that code still calls stays reached, and
+  # one nothing calls any more is no vertex of the graph, so the walk drops it (see walk_reach/3).
+  # An added module has reached vertices when code that is not added already called it, like a
+  # module removed and then restored. The templatables among the replaced modules are walked again
+  # too, which the walk finds again through those vertices, reaching the server callbacks and client
   # entries they may have gained. Every entry is taken out of the reach, so that it is walked with
   # its edges as they are now.
   defp reach_entries(%{reach: reach} = state, diff, module_info_plt) do
-    replaced_modules = MapSet.new(diff.removed_modules ++ diff.edited_modules)
-    edited_modules = MapSet.new(diff.edited_modules)
+    replaced_modules =
+      MapSet.new(diff.removed_modules ++ diff.edited_modules ++ diff.added_modules)
 
-    {replaced_vertices, kept_vertex_list} =
+    {reentries, kept_vertex_list} =
       Enum.split_with(
         reach.reached_vertices,
         &MapSet.member?(replaced_modules, vertex_module(&1))
       )
 
-    reentries = Enum.filter(replaced_vertices, &MapSet.member?(edited_modules, vertex_module(&1)))
     kept_vertices = MapSet.new(kept_vertex_list)
 
     runtime_entries = Enum.reject(list_runtime_entry_mfas(), &MapSet.member?(kept_vertices, &1))
@@ -3661,6 +3723,14 @@ defmodule Hologram.Compiler.CallGraph do
     }
 
     {entries, new_reach}
+  end
+
+  # Whether patch/3 drops the edge to a removed or edited module rather than keep it: an edge from a
+  # removed or edited module, or the dispatch edge of a protocol to a removed implementation.
+  defp replaced_edge?({from_vertex, to_vertex}, removed_modules, replaced_modules, call_graph) do
+    MapSet.member?(replaced_modules, vertex_module(from_vertex)) or
+      (MapSet.member?(removed_modules, vertex_module(to_vertex)) and
+         protocol_function_mfa?(from_vertex, call_graph.module_info_plt))
   end
 
   # Runs the function on the agent's graph inside the agent, so that only its result is copied out.

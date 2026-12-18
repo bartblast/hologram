@@ -1,9 +1,11 @@
 "use strict";
 
 import {
+  DEEP_NESTING,
   assert,
   assertBoxedError,
   contextFixture,
+  deepTermFixture,
   defineRuntimeGlobals,
   narrowedInclude,
 } from "../../../support/helpers.mjs";
@@ -2819,6 +2821,50 @@ describe("Elixir_Hologram_Query_Stage", () => {
           "[any: {[:messages], [{:logged_in}]}]",
         );
       });
+    });
+
+    // The check goes into lists, improper lists and tuples. Inspected, each puts its text before
+    // and after the nested value's.
+    describe("in a value nested deeper than the JS stack allows", () => {
+      const affixes = {
+        improperList: ["[", " | 1]"],
+        list: ["[", "]"],
+        tuple: ["{", "}"],
+      };
+
+      // What the value is refused as, once the check finds no actor in it.
+      const refusals = {
+        improperList: (spelled) =>
+          `invalid filter list ${spelled} for attribute :title - use either a membership list of plain values or a list of operator tuples`,
+        list: (spelled) =>
+          `invalid filter list ${spelled} for attribute :title - use either a membership list of plain values or a list of operator tuples`,
+        tuple: (spelled) =>
+          `invalid filter value ${spelled} for attribute :title`,
+      };
+
+      for (const [shape, [before, after]] of Object.entries(affixes)) {
+        it(`raises on the actor at the bottom, ${shape}`, () => {
+          const value = deepTermFixture(shape, {leaf: actor});
+
+          assertActorRefused(
+            task,
+            predicates([["title", value]]),
+            `[title: ${before.repeat(DEEP_NESTING)}{:actor}${after.repeat(DEEP_NESTING)}]`,
+          );
+        });
+
+        it(`goes on to check the value, ${shape}`, () => {
+          const value = deepTermFixture(shape);
+
+          const spelled = `${before.repeat(DEEP_NESTING)}1${after.repeat(DEEP_NESTING)}`;
+
+          assertBoxedError(
+            () => filter(task, predicates([["title", value]])),
+            "Hologram.MisuseError",
+            refusals[shape](spelled),
+          );
+        });
+      }
     });
   });
 
