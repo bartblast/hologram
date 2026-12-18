@@ -62,6 +62,75 @@ describe("BackForward", () => {
     ScriptRegistry.paths.clear();
   });
 
+  describe("findDocumentSnapshot()", () => {
+    const address = "/page-1?tab=1";
+    const pageSnapshot = {url: address};
+
+    let getStub, historyId, isBackForwardLoadStub, wasReloadedStub;
+
+    beforeEach(() => {
+      historyId = BackForward.historyId;
+      BackForward.historyId = "history-1";
+
+      getStub = sinon.stub(PageSnapshots, "get").resolves(null);
+      getStub.withArgs("history-1", address).resolves(pageSnapshot);
+
+      isBackForwardLoadStub = sinon
+        .stub(BackForward, "isBackForwardLoad")
+        .returns(false);
+
+      wasReloadedStub = sinon
+        .stub(BackForward, "wasReloadedForHistoryEntry")
+        .returns(false);
+    });
+
+    afterEach(() => {
+      wasReloadedStub.restore();
+      isBackForwardLoadStub.restore();
+      getStub.restore();
+      BackForward.historyId = historyId;
+    });
+
+    it("finds the snapshot saved under the address of the entry a Back or Forward loaded the document for", async () => {
+      isBackForwardLoadStub.returns(true);
+
+      assert.strictEqual(
+        await BackForward.findDocumentSnapshot({address}),
+        pageSnapshot,
+      );
+    });
+
+    it("finds the snapshot when the document before reloaded for a Back or Forward", async () => {
+      wasReloadedStub.returns(true);
+
+      assert.strictEqual(
+        await BackForward.findDocumentSnapshot({address}),
+        pageSnapshot,
+      );
+    });
+
+    // A reload, or a link to the URL the tab already shows, which keeps the entry and its state.
+    it("finds nothing when the document was not loaded by Back or Forward", async () => {
+      assert.isNull(await BackForward.findDocumentSnapshot({address}));
+    });
+
+    it("finds nothing when no snapshot is saved under the address", async () => {
+      isBackForwardLoadStub.returns(true);
+
+      assert.isNull(
+        await BackForward.findDocumentSnapshot({address: "/page-1?tab=2"}),
+      );
+    });
+
+    it("finds nothing when the id of the document's entry isn't known", async () => {
+      isBackForwardLoadStub.returns(true);
+      BackForward.historyId = null;
+
+      assert.isNull(await BackForward.findDocumentSnapshot({address}));
+      sinon.assert.notCalled(getStub);
+    });
+  });
+
   describe("handlePopstateEvent()", () => {
     // A snapshot is restored only for the identity it was taken for, so the tests that restore one
     // seed it with the current period. The page has had its first render, unless a test says
@@ -4042,7 +4111,7 @@ describe("BackForward", () => {
     });
 
     // A reload of the entry, or a Back or Forward to it from a later document, which restores the
-    // copy under the id (see BackForward.isDocumentSnapshotRestorable).
+    // copy under the id (see BackForward.findDocumentSnapshot).
     it("takes the id an earlier document gave the page of a listed entry, tags the entry with it, and drops the entry from the list", () => {
       listEntry("history-init-page-1");
       stubCurrentEntry("key-init-document");
@@ -4335,271 +4404,6 @@ describe("BackForward", () => {
       it("is false when nothing records it", () => {
         assert.isFalse(BackForward.isBackForwardLoad());
       });
-    });
-  });
-
-  describe("isDocumentSnapshotRestorable()", () => {
-    const errorPageModule = Type.atom("Elixir.MyApp.ErrorPage1");
-    const pageModule = Type.atom("Elixir.MyApp.Page1");
-
-    const errorPageParams = (status) =>
-      Type.map([[Type.atom("status"), Type.integer(status)]]);
-
-    const requestedPage = {pageModule: pageModule, pageParams: Type.map()};
-
-    const snapshot = (fields = {}) => ({
-      identityTag: "1.tag-1",
-      pageDigest: "page-1",
-      pageModule: pageModule,
-      pageParams: Type.map(),
-      requestedPage: null,
-      runtimeDigest: null,
-      ...fields,
-    });
-
-    const errorPageSnapshot = (status) =>
-      snapshot({
-        pageModule: errorPageModule,
-        pageParams: errorPageParams(status),
-        requestedPage: requestedPage,
-      });
-
-    // A boot data field holds a term the way the server sends it: serialized, and already parsed
-    // along with the rest of the block.
-    const serialized = (term) =>
-      JSON.parse(Serializer.serialize(term, "server"));
-
-    const serializedPage = (module, params) => ({
-      pageModule: serialized(module),
-      pageParams: serialized(params),
-    });
-
-    const fieldNames = [
-      "assetManifest",
-      "chunksDigest",
-      "csrfToken",
-      "identityTag",
-      "initialChunkDigests",
-      "initialPageDigest",
-      "instanceId",
-    ];
-
-    let originalFields;
-
-    const removeBlock = () =>
-      document
-        .querySelectorAll("#hologram-boot-data")
-        .forEach((block) => block.remove());
-
-    // Makes the document one the server answered with the given page.
-    const loadDocument = (pageFields) => {
-      removeBlock();
-
-      const block = document.createElement("script");
-      block.type = "application/json";
-      block.id = "hologram-boot-data";
-      block.textContent = JSON.stringify({pageDigest: "page-1", ...pageFields});
-      document.body.appendChild(block);
-
-      Hologram.readBootData();
-    };
-
-    const loadErrorPageDocument = (status, requestedPageModule = pageModule) =>
-      loadDocument({
-        ...serializedPage(errorPageModule, errorPageParams(status)),
-        requestedPage: serializedPage(requestedPageModule, Type.map()),
-      });
-
-    beforeEach(() => {
-      IdentityTracker.init("1.tag-1");
-
-      originalFields = Object.fromEntries(
-        fieldNames.map((name) => [name, globalThis.Hologram[name]]),
-      );
-
-      loadDocument(serializedPage(pageModule, Type.map()));
-    });
-
-    afterEach(() => {
-      clearIdentityTracker();
-      globalThis.Hologram.config.liveReload = false;
-
-      // With no block left, a read holds no boot data, so none leaks into a later test.
-      removeBlock();
-      Hologram.readBootData();
-
-      for (const name of fieldNames) {
-        globalThis.Hologram[name] = originalFields[name];
-      }
-    });
-
-    it("restores a snapshot taken for the identity the document was rendered for", () => {
-      assert.isTrue(BackForward.isDocumentSnapshotRestorable(snapshot(), true));
-    });
-
-    it("passes over a snapshot taken for another identity", () => {
-      assert.isFalse(
-        BackForward.isDocumentSnapshotRestorable(
-          snapshot({identityTag: "2.tag-2"}),
-          true,
-        ),
-      );
-    });
-
-    // Taken before snapshots were tagged, or after the identity changed under its page.
-    it("passes over a snapshot with no identity tag", () => {
-      const untagged = snapshot();
-      delete untagged.identityTag;
-
-      assert.isFalse(
-        BackForward.isDocumentSnapshotRestorable(
-          snapshot({identityTag: null}),
-          true,
-        ),
-      );
-
-      assert.isFalse(BackForward.isDocumentSnapshotRestorable(untagged, true));
-    });
-
-    // A reload, or a link to the URL the tab already shows, which keeps the entry and its state.
-    it("passes over a snapshot when the document was not loaded by Back or Forward", () => {
-      assert.isFalse(
-        BackForward.isDocumentSnapshotRestorable(snapshot(), false),
-      );
-    });
-
-    it("passes over a missing snapshot", () => {
-      assert.isFalse(BackForward.isDocumentSnapshotRestorable(null, true));
-    });
-
-    // A deploy can change any of them, and live reload doesn't run in production.
-    describe("the code it was taken with", () => {
-      const stamps = {
-        chunksDigest: "CHUNKS1",
-        dataModelBundleDigest: "MODEL1",
-        pageDigest: "page-1",
-        runtimeDigest: "RUNTIME1",
-      };
-
-      beforeEach(() => {
-        loadDocument({
-          ...serializedPage(pageModule, Type.map()),
-          assetManifest: {
-            "hologram/data-model.js": "/hologram/data-model-MODEL1.js",
-            "hologram/runtime.js": "/hologram/runtime-RUNTIME1.js",
-          },
-          chunksDigest: "CHUNKS1",
-        });
-      });
-
-      it("restores a snapshot taken with the document's code", () => {
-        assert.isTrue(
-          BackForward.isDocumentSnapshotRestorable(snapshot(stamps), true),
-        );
-      });
-
-      for (const [name, fields] of [
-        ["page bundle", {pageDigest: "page-0"}],
-        ["runtime", {runtimeDigest: "RUNTIME0"}],
-        ["data model", {dataModelBundleDigest: "MODEL0"}],
-        ["chunks digest", {chunksDigest: "CHUNKS0"}],
-      ]) {
-        it(`passes over a snapshot taken with another ${name}`, () => {
-          assert.isFalse(
-            BackForward.isDocumentSnapshotRestorable(
-              snapshot({...stamps, ...fields}),
-              true,
-            ),
-          );
-        });
-      }
-
-      it("passes over a snapshot with no stamps", () => {
-        const unstamped = snapshot();
-        delete unstamped.pageDigest;
-        delete unstamped.runtimeDigest;
-
-        assert.isFalse(
-          BackForward.isDocumentSnapshotRestorable(unstamped, true),
-        );
-      });
-    });
-
-    it("restores a snapshot taken before snapshots saved the requested page", () => {
-      const oldSnapshot = snapshot();
-      delete oldSnapshot.requestedPage;
-
-      assert.isTrue(
-        BackForward.isDocumentSnapshotRestorable(oldSnapshot, true),
-      );
-    });
-
-    it("restores an error page's snapshot into a document with that error page", () => {
-      loadErrorPageDocument(404);
-
-      assert.isTrue(
-        BackForward.isDocumentSnapshotRestorable(errorPageSnapshot(404), true),
-      );
-    });
-
-    it("passes over a page's snapshot when the document holds an error page in its place", () => {
-      loadErrorPageDocument(404);
-
-      assert.isFalse(
-        BackForward.isDocumentSnapshotRestorable(snapshot(), true),
-      );
-    });
-
-    it("passes over an error page's snapshot when the document holds the requested page", () => {
-      assert.isFalse(
-        BackForward.isDocumentSnapshotRestorable(errorPageSnapshot(404), true),
-      );
-    });
-
-    // An error page for several statuses can show something else for each.
-    it("passes over an error page's snapshot when the document has that error page under another status", () => {
-      loadErrorPageDocument(403);
-
-      assert.isFalse(
-        BackForward.isDocumentSnapshotRestorable(errorPageSnapshot(404), true),
-      );
-    });
-
-    it("passes over an error page's snapshot when the document has that error page in place of another page", () => {
-      loadErrorPageDocument(404, Type.atom("Elixir.MyApp.Page2"));
-
-      assert.isFalse(
-        BackForward.isDocumentSnapshotRestorable(errorPageSnapshot(404), true),
-      );
-    });
-
-    // A page with a route that has become an error page since, or the other way around.
-    it("passes over a snapshot of the document's page when only one of the two is of an error page", () => {
-      const routedPageSnapshot = snapshot({
-        pageModule: errorPageModule,
-        pageParams: errorPageParams(404),
-      });
-
-      loadErrorPageDocument(404);
-
-      assert.isFalse(
-        BackForward.isDocumentSnapshotRestorable(routedPageSnapshot, true),
-      );
-
-      loadDocument(serializedPage(errorPageModule, errorPageParams(404)));
-
-      assert.isFalse(
-        BackForward.isDocumentSnapshotRestorable(errorPageSnapshot(404), true),
-      );
-    });
-
-    it("passes over a snapshot in a document with no boot data", () => {
-      removeBlock();
-      Hologram.readBootData();
-
-      assert.isFalse(
-        BackForward.isDocumentSnapshotRestorable(snapshot(), true),
-      );
     });
   });
 
@@ -5016,25 +4820,104 @@ describe("BackForward", () => {
     });
   });
 
-  // A reloaded document keeps the history entries before it, so Back can arrive while the chunks
-  // of the snapshot it is about to restore are still loading.
   describe("restoreStartSnapshot()", () => {
     const digest = "DOCUMENTCHUNK";
-    const announce = () => {
-      globalThis.Hologram.pendingScripts = [
-        {define: () => null, digest: digest},
-      ];
+    const errorPageModule = Type.atom("Elixir.MyApp.ErrorPage1");
+    const pageModule = Type.atom("Elixir.MyApp.Page1");
 
-      ScriptRegistry.defineLoaded({});
+    const errorPageParams = (status) =>
+      Type.map([[Type.atom("status"), Type.integer(status)]]);
+
+    const requestedPage = {pageModule: pageModule, pageParams: Type.map()};
+
+    const snapshot = (fields = {}) => ({
+      chunkDigests: [],
+      identityTag: "1.tag-1",
+      pageDigest: "page-1",
+      pageModule: pageModule,
+      pageParams: Type.map(),
+      requestedPage: null,
+      runtimeDigest: null,
+      url: ownUrl(),
+      ...fields,
+    });
+
+    const errorPageSnapshot = (status) =>
+      snapshot({
+        pageModule: errorPageModule,
+        pageParams: errorPageParams(status),
+        requestedPage: requestedPage,
+      });
+
+    // A boot data field holds a term the way the server sends it: serialized, and already parsed
+    // along with the rest of the block.
+    const serialized = (term) =>
+      JSON.parse(Serializer.serialize(term, "server"));
+
+    const serializedPage = (module, params) => ({
+      pageModule: serialized(module),
+      pageParams: serialized(params),
+    });
+
+    const fieldNames = [
+      "assetManifest",
+      "chunksDigest",
+      "csrfToken",
+      "identityTag",
+      "initialChunkDigests",
+      "initialPageDigest",
+      "instanceId",
+    ];
+
+    let originalFields, requestChunksStub, restoreStub;
+
+    const removeBlock = () =>
+      document
+        .querySelectorAll("#hologram-boot-data")
+        .forEach((block) => block.remove());
+
+    // Makes the document one the server answered with the given page.
+    const loadDocument = (pageFields) => {
+      removeBlock();
+
+      const block = document.createElement("script");
+      block.type = "application/json";
+      block.id = "hologram-boot-data";
+      block.textContent = JSON.stringify({pageDigest: "page-1", ...pageFields});
+      document.body.appendChild(block);
+
+      Hologram.readBootData();
     };
 
-    let pageSnapshot, requestChunksStub, restoreStub;
+    const loadErrorPageDocument = (status, requestedPageModule = pageModule) =>
+      loadDocument({
+        ...serializedPage(errorPageModule, errorPageParams(status)),
+        requestedPage: serializedPage(requestedPageModule, Type.map()),
+      });
+
+    const assertPassedOver = async (pageSnapshot) => {
+      await BackForward.restoreStartSnapshot(pageSnapshot);
+
+      sinon.assert.notCalled(restoreStub);
+    };
+
+    const assertRestored = async (pageSnapshot) => {
+      await BackForward.restoreStartSnapshot(pageSnapshot);
+
+      sinon.assert.calledOnceWithExactly(restoreStub, pageSnapshot);
+    };
 
     beforeEach(() => {
-      IdentityTracker.init("1.tag");
-      pageSnapshot = {chunkDigests: [digest], url: ownUrl()};
       requestChunksStub = sinon.stub(Hologram, "requestChunks");
       restoreStub = sinon.stub(BackForward, "restoreDocumentSnapshot");
+
+      IdentityTracker.init("1.tag-1");
+
+      originalFields = Object.fromEntries(
+        fieldNames.map((name) => [name, globalThis.Hologram[name]]),
+      );
+
+      loadDocument(serializedPage(pageModule, Type.map()));
     });
 
     afterEach(() => {
@@ -5045,52 +4928,295 @@ describe("BackForward", () => {
       MountGate.require([]);
       MountGate.cancel();
       sessionStorage.clear();
-    });
 
-    it("restores the snapshot once its chunks are in", async () => {
-      const restoring = BackForward.restoreStartSnapshot(pageSnapshot);
+      clearIdentityTracker();
+      globalThis.Hologram.config.liveReload = false;
 
-      sinon.assert.notCalled(restoreStub);
+      // With no block left, a read holds no boot data, so none leaks into a later test.
+      removeBlock();
+      Hologram.readBootData();
 
-      announce();
-      await restoring;
-
-      sinon.assert.calledOnceWithExactly(restoreStub, pageSnapshot);
-    });
-
-    it("restores nothing when the identity changes while the chunks load", async () => {
-      const restoring = BackForward.restoreStartSnapshot(pageSnapshot);
-
-      IdentityTracker.observe("2.other");
-
-      announce();
-      await restoring;
-
-      sinon.assert.notCalled(restoreStub);
-    });
-
-    it("restores nothing when app code changes the URL while the chunks load", async () => {
-      const originalState = history.state;
-      const originalUrl = window.location.href;
-
-      try {
-        const restoring = BackForward.restoreStartSnapshot(pageSnapshot);
-
-        history.replaceState(originalState, "", "?filter=x");
-
-        announce();
-        await restoring;
-      } finally {
-        history.replaceState(originalState, "", originalUrl);
+      for (const name of fieldNames) {
+        globalThis.Hologram[name] = originalFields[name];
       }
-
-      sinon.assert.notCalled(restoreStub);
     });
 
     it("restores nothing when there is no snapshot", async () => {
       await BackForward.restoreStartSnapshot(null);
 
       sinon.assert.notCalled(restoreStub);
+    });
+
+    it("restores a snapshot taken for the identity the document was rendered for", async () => {
+      await assertRestored(snapshot());
+    });
+
+    it("passes over a snapshot taken for another identity", async () => {
+      await assertPassedOver(snapshot({identityTag: "2.tag-2"}));
+    });
+
+    // Taken before snapshots were tagged, or after the identity changed under its page.
+    it("passes over a snapshot with no identity tag", async () => {
+      const untagged = snapshot();
+      delete untagged.identityTag;
+
+      await assertPassedOver(snapshot({identityTag: null}));
+      await assertPassedOver(untagged);
+    });
+
+    // A deploy can change any of them, and live reload doesn't run in production.
+    describe("the code it was taken with", () => {
+      const stamps = {
+        chunksDigest: "CHUNKS1",
+        dataModelBundleDigest: "MODEL1",
+        pageDigest: "page-1",
+        runtimeDigest: "RUNTIME1",
+      };
+
+      beforeEach(() => {
+        loadDocument({
+          ...serializedPage(pageModule, Type.map()),
+          assetManifest: {
+            "hologram/data-model.js": "/hologram/data-model-MODEL1.js",
+            "hologram/runtime.js": "/hologram/runtime-RUNTIME1.js",
+          },
+          chunksDigest: "CHUNKS1",
+        });
+      });
+
+      it("restores a snapshot taken with the document's code", async () => {
+        await assertRestored(snapshot(stamps));
+      });
+
+      for (const [name, fields] of [
+        ["page bundle", {pageDigest: "page-0"}],
+        ["runtime", {runtimeDigest: "RUNTIME0"}],
+        ["data model", {dataModelBundleDigest: "MODEL0"}],
+        ["chunks digest", {chunksDigest: "CHUNKS0"}],
+      ]) {
+        it(`passes over a snapshot taken with another ${name}`, async () => {
+          await assertPassedOver(snapshot({...stamps, ...fields}));
+        });
+      }
+
+      it("passes over a snapshot with no stamps", async () => {
+        const unstamped = snapshot();
+        delete unstamped.pageDigest;
+        delete unstamped.runtimeDigest;
+
+        await assertPassedOver(unstamped);
+      });
+    });
+
+    it("restores a snapshot taken before snapshots saved the requested page", async () => {
+      const oldSnapshot = snapshot();
+      delete oldSnapshot.requestedPage;
+
+      await assertRestored(oldSnapshot);
+    });
+
+    it("restores an error page's snapshot into a document with that error page", async () => {
+      loadErrorPageDocument(404);
+
+      await assertRestored(errorPageSnapshot(404));
+    });
+
+    it("passes over a page's snapshot when the document holds an error page in its place", async () => {
+      loadErrorPageDocument(404);
+
+      await assertPassedOver(snapshot());
+    });
+
+    it("passes over an error page's snapshot when the document holds the requested page", async () => {
+      await assertPassedOver(errorPageSnapshot(404));
+    });
+
+    // An error page for several statuses can show something else for each.
+    it("passes over an error page's snapshot when the document has that error page under another status", async () => {
+      loadErrorPageDocument(403);
+
+      await assertPassedOver(errorPageSnapshot(404));
+    });
+
+    it("passes over an error page's snapshot when the document has that error page in place of another page", async () => {
+      loadErrorPageDocument(404, Type.atom("Elixir.MyApp.Page2"));
+
+      await assertPassedOver(errorPageSnapshot(404));
+    });
+
+    // A page with a route that has become an error page since, or the other way around.
+    it("passes over a snapshot of the document's page when only one of the two is of an error page", async () => {
+      const routedPageSnapshot = snapshot({
+        pageModule: errorPageModule,
+        pageParams: errorPageParams(404),
+      });
+
+      loadErrorPageDocument(404);
+
+      await assertPassedOver(routedPageSnapshot);
+
+      loadDocument(serializedPage(errorPageModule, errorPageParams(404)));
+
+      await assertPassedOver(errorPageSnapshot(404));
+    });
+
+    // The server has just answered the document with the error page.
+    it("restores an error page's snapshot where live reload runs", async () => {
+      globalThis.Hologram.config.liveReload = true;
+      loadErrorPageDocument(404);
+
+      await assertRestored(errorPageSnapshot(404));
+    });
+
+    it("passes over a snapshot in a document with no boot data", async () => {
+      removeBlock();
+      Hologram.readBootData();
+
+      await assertPassedOver(snapshot());
+    });
+
+    for (const [name, fields] of [
+      ["identity", {identityTag: "2.tag-2"}],
+      ["page", {pageModule: errorPageModule}],
+      ["code", {pageDigest: "page-0"}],
+    ]) {
+      it(`asks for no chunks of a snapshot refused for its ${name}`, async () => {
+        await BackForward.restoreStartSnapshot(
+          snapshot({chunkDigests: [digest], ...fields}),
+        );
+
+        sinon.assert.notCalled(requestChunksStub);
+        sinon.assert.notCalled(restoreStub);
+      });
+    }
+
+    // The identity changes back too, so only the end of the document's first period tells.
+    it("restores nothing when the identity has changed since the snapshot was found", async () => {
+      IdentityTracker.observe("2.tag-2");
+      IdentityTracker.observe("1.tag-1");
+
+      await BackForward.restoreStartSnapshot(
+        snapshot({chunkDigests: [digest]}),
+      );
+
+      sinon.assert.notCalled(requestChunksStub);
+      sinon.assert.notCalled(restoreStub);
+    });
+
+    it("restores nothing and asks for no chunks when a script of the document's has failed", async () => {
+      ScriptRegistry.statuses.set("page-1", "failed");
+
+      await BackForward.restoreStartSnapshot(
+        snapshot({chunkDigests: [digest]}),
+      );
+
+      sinon.assert.notCalled(requestChunksStub);
+      sinon.assert.notCalled(restoreStub);
+    });
+
+    it("restores nothing when one of the snapshot's chunks can't be had", async () => {
+      ScriptRegistry.statuses.set(digest, "failed");
+
+      await assertPassedOver(snapshot({chunkDigests: [digest]}));
+    });
+
+    // A reloaded document keeps the history entries before it, so Back can arrive while the chunks
+    // of the snapshot it is about to restore are still loading.
+    describe("while the chunks load", () => {
+      let originalState, originalUrl, pageSnapshot;
+
+      const announce = () => {
+        globalThis.Hologram.pendingScripts = [
+          {define: () => null, digest: digest},
+        ];
+
+        ScriptRegistry.defineLoaded({});
+      };
+
+      beforeEach(() => {
+        originalState = history.state;
+        originalUrl = window.location.href;
+        pageSnapshot = snapshot({chunkDigests: [digest]});
+      });
+
+      afterEach(() => {
+        history.replaceState(originalState, "", originalUrl);
+        Hologram.bootStateWaiters = [];
+      });
+
+      it("restores the snapshot only once they are in", async () => {
+        const restoring = BackForward.restoreStartSnapshot(pageSnapshot);
+
+        sinon.assert.calledOnceWithExactly(requestChunksStub, [digest]);
+        sinon.assert.notCalled(restoreStub);
+
+        announce();
+        await restoring;
+
+        sinon.assert.calledOnceWithExactly(restoreStub, pageSnapshot);
+      });
+
+      it("restores nothing when the identity changes, even when it changes back", async () => {
+        const restoring = BackForward.restoreStartSnapshot(pageSnapshot);
+
+        IdentityTracker.observe("2.tag-2");
+        IdentityTracker.observe("1.tag-1");
+
+        announce();
+        await restoring;
+
+        sinon.assert.notCalled(restoreStub);
+      });
+
+      it("restores nothing when app code changes the URL", async () => {
+        const restoring = BackForward.restoreStartSnapshot(pageSnapshot);
+
+        history.replaceState(originalState, "", "?filter=x");
+
+        announce();
+        await restoring;
+
+        sinon.assert.notCalled(restoreStub);
+      });
+
+      it("restores nothing when a script of the document's fails", async () => {
+        const restoring = BackForward.restoreStartSnapshot(pageSnapshot);
+
+        ScriptRegistry.statuses.set("page-1", "failed");
+
+        announce();
+        await restoring;
+
+        sinon.assert.notCalled(restoreStub);
+      });
+
+      // The browser can have moved on before the restore starts, and the popstate comes after.
+      it("restores the snapshot when the URL differs from the start and a Back or Forward comes to wait for the first render", async () => {
+        history.replaceState(originalState, "", "/other-page");
+
+        const restoring = BackForward.restoreStartSnapshot(pageSnapshot);
+
+        Hologram.bootStateWaiters = [() => null];
+
+        announce();
+        await restoring;
+
+        sinon.assert.calledOnceWithExactly(restoreStub, pageSnapshot);
+      });
+
+      // The address bar shows the URL of the entry the browser went to by then, and the page stays
+      // the document's own until the first render.
+      it("restores the snapshot when a Back or Forward that waits for the first render changes the URL", async () => {
+        const restoring = BackForward.restoreStartSnapshot(pageSnapshot);
+
+        history.replaceState(originalState, "", "/other-page");
+        Hologram.bootStateWaiters = [() => null];
+
+        announce();
+        await restoring;
+
+        sinon.assert.calledOnceWithExactly(restoreStub, pageSnapshot);
+      });
     });
   });
 

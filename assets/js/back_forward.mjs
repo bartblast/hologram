@@ -107,10 +107,18 @@ export default class BackForward {
     return `${window.location.pathname}${window.location.search}`;
   }
 
-  // The snapshot of the history entry the document was loaded for, when it can be restored into the
-  // document, or null. It is restored only for Back and Forward (see isDocumentSnapshotRestorable),
-  // which includes the reload a document makes for a Back or Forward it can't show itself (see
-  // #reloadEntry).
+  // The snapshot saved for the history entry the document was loaded for, or null. It is looked up
+  // only for Back and Forward, which includes the reload a document makes for a Back or Forward it
+  // can't show itself (see #reloadEntry). Whether it can be restored is checked when it is about to
+  // be (see restoreStartSnapshot).
+  //
+  // Any other load that finds the entry's id renders what the server has just sent: a reload, or
+  // a link or location.assign() to the URL the tab already shows, which Chrome makes a load of the
+  // same entry with its state kept.
+  //
+  // The snapshot is the one found under the URL the document was loaded under (see
+  // PageSnapshots.get). A Back or Forward load the server redirected has none to restore: in Chrome
+  // and Firefox it carries no id to look one up under.
   static async findDocumentSnapshot(documentEntry) {
     const isFromHistory =
       $.wasReloadedForHistoryEntry() || $.isBackForwardLoad();
@@ -119,14 +127,7 @@ export default class BackForward {
       return null;
     }
 
-    const pageSnapshot = await PageSnapshots.get(
-      $.historyId,
-      documentEntry.address,
-    );
-
-    return $.isDocumentSnapshotRestorable(pageSnapshot, isFromHistory)
-      ? pageSnapshot
-      : null;
+    return PageSnapshots.get($.historyId, documentEntry.address);
   }
 
   // Made public to make tests easier
@@ -597,42 +598,6 @@ export default class BackForward {
     );
   }
 
-  // Made public to make tests easier
-  //
-  // Whether the snapshot of the history entry a new document is loaded for can be restored into
-  // it: only when the document was loaded by Back or Forward; only for the identity the server
-  // has just rendered the document for, since a snapshot taken for another can hold another
-  // user's state; and only into the page and the code it was taken with, in every build, as a
-  // snapshot that does not fit mounts from the state the server has just rendered instead. The code
-  // is the document's: its page bundle, runtime, data model and chunks, whose digests the boot data
-  // holds, so a snapshot from before a deploy that changed any of them is passed over. The snapshot is the one
-  // found under the URL the document was loaded under (see PageSnapshots.get). A Back or Forward
-  // load the server redirected has none to restore: in Chrome and Firefox it carries no id to look
-  // one up under.
-  //
-  // Any other load that finds the entry's id renders what the server has just sent: a reload, or
-  // a link or location.assign() to the URL the tab already shows, which Chrome makes a load of the
-  // same entry with its state kept.
-  //
-  // A snapshot with no identity tag is passed over too: it was taken before snapshots were tagged,
-  // or after the identity changed under its page, and can hold anyone's state. So the first Back
-  // past a reload or an external site after an upgrade renders the page fresh, once.
-  static isDocumentSnapshotRestorable(pageSnapshot, isBackForwardLoad) {
-    return (
-      pageSnapshot !== null &&
-      isBackForwardLoad &&
-      IdentityTracker.isCurrentTag(pageSnapshot.identityTag) &&
-      $.#isSnapshotOfDocumentPage(pageSnapshot) &&
-      LiveReload.snapshotMatches(
-        pageSnapshot,
-        globalThis.Hologram.initialPageDigest,
-        Hologram.runtimeDigest(),
-        Hologram.dataModelBundleDigest(),
-        Hologram.chunksDigest(),
-      )
-    );
-  }
-
   // Whether a snapshot restore in flight waits for the chunk with the given digest.
   static isRestoreWaitingFor(digest) {
     return Array.from($.#restoresInFlight).some((digests) =>
@@ -806,7 +771,7 @@ export default class BackForward {
     Hologram.registryEpoch =
       Math.max(Hologram.domEpoch, Hologram.registryEpoch) + 1;
     // The snapshot's tag matched the identity this document was rendered for (see
-    // isDocumentSnapshotRestorable), so its state belongs to this document's first period.
+    // #isSnapshotOfCurrentIdentity), so its state belongs to this document's first period.
     Hologram.restorePageState(pageSnapshot, IdentityTracker.documentPeriod);
 
     // The mount after a restore reads no mount data, which is where a page's bundle digest is
@@ -825,9 +790,16 @@ export default class BackForward {
 
   // Made public to make tests easier
   //
+  // Restores the snapshot found for the document (see findDocumentSnapshot), when there is one and
+  // it can be restored (see #refusalOf). Otherwise the page mounts from the state the server has
+  // just rendered, which the document carries.
+  //
   // A snapshot can need more chunks than the server rendered the page with. It is restored once
-  // they are in. When one cannot be had the snapshot is passed over, and the page mounts from the
-  // state the server has just rendered, which the document carries.
+  // they are in, and passed over when one cannot be had. It is checked before they are asked for:
+  // an old snapshot's chunks can still come from the HTTP cache, and loaded they would define old
+  // struct code over the current one. And again once they are in, since the identity and the URL can
+  // have changed while they loaded. Only then is the URL asked about: until then a Back or Forward
+  // that makes it not count can still come.
   //
   // A start one of whose own scripts failed has failed, and restores nothing: its mount never
   // comes, and the epoch recorded dead for it (see Hologram.handleScriptFailure) is the one it has,
@@ -835,24 +807,23 @@ export default class BackForward {
   // the document's that failed is not fetched again for the snapshot, and after they are in, for a
   // script that failed while they loaded.
   static async restoreStartSnapshot(pageSnapshot) {
-    const isRestorable =
-      pageSnapshot !== null &&
-      !ScriptRegistry.hasFailed(Hologram.initialScriptDigests()) &&
-      (await $.#loadSnapshotChunks(pageSnapshot)) &&
-      !ScriptRegistry.hasFailed(Hologram.initialScriptDigests());
+    const hasStartFailed = () =>
+      ScriptRegistry.hasFailed(Hologram.initialScriptDigests());
 
-    // The snapshot was taken for the identity the document was rendered for, which can have
-    // changed while its chunks loaded. Its state would go in under a period that has ended. App code
-    // can have changed the URL since the snapshot was found, and it is of the page under the old one.
-    // A Back or Forward waiting for the first render (see handlePopstateEvent) has moved the address
-    // bar on already, and the snapshot is restored all the same: the page is the document's own until
-    // that popstate leaves it, and leaving it saves it over the entry's snapshot.
-    if (
-      isRestorable &&
-      (pageSnapshot.url === $.entryUrl() ||
-        Hologram.bootStateWaiters.length > 0) &&
-      IdentityTracker.isCurrent(IdentityTracker.documentPeriod)
-    ) {
+    const isRefused = (url) =>
+      $.#refusalOf(pageSnapshot, {
+        isDocumentLoad: true,
+        pageDigest: globalThis.Hologram.initialPageDigest,
+        url: url,
+      }) !== null;
+
+    if (pageSnapshot === null || hasStartFailed() || isRefused(null)) {
+      return;
+    }
+
+    const areChunksLoaded = await $.#loadSnapshotChunks(pageSnapshot);
+
+    if (areChunksLoaded && !hasStartFailed() && !isRefused(pageSnapshot.url)) {
       $.restoreDocumentSnapshot(pageSnapshot);
     }
   }
@@ -905,7 +876,7 @@ export default class BackForward {
       dataModelBundleDigest: Hologram.dataModelBundleDigest(),
       // The identity the page's state was produced for. The snapshot is restored only for it: in
       // this document while the period lasts, in another when the tag matches (see
-      // #isSnapshotOfCurrentIdentity and isDocumentSnapshotRestorable).
+      // #isSnapshotOfCurrentIdentity).
       identityPeriod: Hologram.pageIdentityPeriod,
       identityTag: IdentityTracker.tagFor(Hologram.pageIdentityPeriod),
       instanceId: App.instanceId,
@@ -1265,11 +1236,15 @@ export default class BackForward {
   // Whether the snapshot was taken for the identity the tab is in now. A snapshot this document
   // took must be of the period that lasts now: the identity must not have changed since its page
   // was put on screen, not even to change back. A snapshot another document took names a period
-  // of that document's, and is compared by the tag it was stamped with, as at boot (see
-  // isDocumentSnapshotRestorable). Popstate reaches those too: a reloaded document keeps the
+  // of that document's, and is compared by the tag it was stamped with. A document loaded by Back or
+  // Forward starts with one of those, and popstate reaches them too: a reloaded document keeps the
   // history entries the document before it pushed, and their snapshots are in storage. The tag
   // is trusted only while the document's first period lasts, the tag the server rendered it with:
   // after any change a response that left before it can have put an old tag back.
+  //
+  // Such a snapshot with no tag is passed over: it was taken before snapshots were tagged, or after
+  // the identity changed under its page, and can hold anyone's state. So the first Back past a
+  // reload or an external site after an upgrade renders the page fresh, once.
   static #isSnapshotOfCurrentIdentity(pageSnapshot) {
     const {identityPeriod, identityTag} = pageSnapshot;
 
@@ -1442,6 +1417,59 @@ export default class BackForward {
     } catch {
       // The list in memory stays.
     }
+  }
+
+  // Why the snapshot can't be restored right now, or null when it can: "address", "identity", "page"
+  // or "code", the first that holds. The target is what it would be restored into: whether the
+  // document was loaded for the snapshot's entry (isDocumentLoad), the digest of the page's bundle
+  // there (pageDigest), and the URL the snapshot was found under, or null when it isn't asked about
+  // yet (url).
+  //
+  // - "address": app code has changed the entry's URL since the snapshot was found, and it is of the
+  //   page under the old one. On a document load the URL doesn't count while a Back or Forward
+  //   waits for the first render (see handlePopstateEvent), which has moved the address bar on
+  //   already: the page is the document's own until that popstate leaves it, and leaving it saves
+  //   it over the entry's snapshot.
+  // - "identity": the snapshot was taken for another identity than the one that lasts now, and can
+  //   hold another user's state.
+  // - "page": the document the snapshot would be restored into holds another page. Asked only on a
+  //   document load: elsewhere the page's bundle is fetched when the tab lacks it.
+  // - "code": the snapshot was taken with another page bundle, runtime, data model or chunks than
+  //   it would run on, as one from before a deploy that changed any of them. Asked in every build.
+  //   Where live reload runs, an error page's snapshot is always refused, except on a document load,
+  //   which the server has just answered. The page it stands in for decided to deny the request, and
+  //   the snapshot doesn't hold which code of that page decided, so the requested page is asked for
+  //   again, which also runs its middleware with its current code.
+  static #refusalOf(pageSnapshot, {isDocumentLoad, pageDigest, url}) {
+    const isAddressSettled =
+      !isDocumentLoad || Hologram.bootStateWaiters.length === 0;
+
+    if (url !== null && isAddressSettled && $.entryUrl() !== url) {
+      return "address";
+    }
+
+    if (!$.#isSnapshotOfCurrentIdentity(pageSnapshot)) {
+      return "identity";
+    }
+
+    if (isDocumentLoad && !$.#isSnapshotOfDocumentPage(pageSnapshot)) {
+      return "page";
+    }
+
+    const isErrorPageToAskForAgain =
+      !isDocumentLoad &&
+      globalThis.Hologram.config.liveReload &&
+      Boolean(pageSnapshot.requestedPage);
+
+    const isOfCurrentCode = LiveReload.snapshotMatches(
+      pageSnapshot,
+      pageDigest,
+      Hologram.runtimeDigest(),
+      Hologram.dataModelBundleDigest(),
+      Hologram.chunksDigest(),
+    );
+
+    return isErrorPageToAskForAgain || !isOfCurrentCode ? "code" : null;
   }
 
   // Loads the document afresh in the history entry the tab is on, for a popstate the runtime

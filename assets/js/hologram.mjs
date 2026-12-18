@@ -196,8 +196,8 @@ export default class Hologram {
   static chunkDigests = new Set();
 
   // The snapshot of the history entry this document was loaded for, found while the runtime was
-  // starting and restored by run() once its chunks are in. Null when there is none to restore, and
-  // once that is settled.
+  // starting and handed by run() to the restore, which can still pass it over (see
+  // BackForward.restoreStartSnapshot). Null when there is none, and once it is handed over.
   static #documentSnapshot = null;
 
   static #isInitiated = false;
@@ -2289,7 +2289,8 @@ export default class Hologram {
     // script element that needs the nonce.
     App.loadCspNonce();
 
-    // Then, since the snapshot check below reads the page digest and the asset manifest from it.
+    // Then, since the identity, the data layer's boot and the document's own scripts below are read
+    // from it.
     $.readBootData();
 
     window.addEventListener("error", (event) => {
