@@ -5098,7 +5098,11 @@ describe("BackForward", () => {
       "replicaToken",
     ];
 
-    let ingestMountDataSpy, instanceId, originalBootFields, restoreAnswersSpy;
+    let ingestMountDataSpy,
+      instanceId,
+      originalBootFields,
+      restoreAnswersSpy,
+      restoreCountsSpy;
 
     beforeEach(() => {
       instanceId = App.instanceId;
@@ -5129,11 +5133,14 @@ describe("BackForward", () => {
 
       ingestMountDataSpy = sinon.spy();
       restoreAnswersSpy = sinon.spy();
+      restoreCountsSpy = sinon.spy();
 
       Hologram.dataLayer = {
         actorKeyChanges: () => 0,
         ingestMountData: ingestMountDataSpy,
+        isStoreRestored: false,
         restoreAnswers: restoreAnswersSpy,
+        restoreCounts: restoreCountsSpy,
       };
     });
 
@@ -5214,6 +5221,29 @@ describe("BackForward", () => {
       });
 
       sinon.assert.calledOnceWithExactly(restoreAnswersSpy, []);
+    });
+
+    // The document has only the counts of the render the server has just made, which can have asked
+    // for others than the restored state does. The ingest and the answers come first, as the ingest
+    // lets go of the counts kept.
+    it("hands the data layer the counts the snapshot saved after the document's own and the answers", () => {
+      const carriedCounts = [["App.Page/other/", 7, ["App.Task"]]];
+
+      BackForward.restoreDocumentSnapshot({...pageSnapshot, carriedCounts});
+
+      sinon.assert.calledOnceWithExactly(restoreCountsSpy, carriedCounts);
+
+      sinon.assert.callOrder(
+        ingestMountDataSpy,
+        restoreAnswersSpy,
+        restoreCountsSpy,
+      );
+    });
+
+    it("hands the data layer no counts for a snapshot an earlier build took", () => {
+      BackForward.restoreDocumentSnapshot(pageSnapshot);
+
+      sinon.assert.calledOnceWithExactly(restoreCountsSpy, undefined);
     });
 
     it("restores a page whose build has no data layer", () => {

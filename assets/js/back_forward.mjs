@@ -400,25 +400,12 @@ export default class BackForward {
       $.pagePath = window.location.pathname;
       $.markPageAtLocation();
 
-      // The snapshot was just found to be of the identity that lasts now, so the page belongs to
-      // the period that lasts now, whichever document took it.
-      Hologram.restorePageState(pageSnapshot, IdentityTracker.period);
-
       // What the document's scripts dispatched before its first mount was for its own page.
       // Emptied in the shim's array too, which the init may have yet to take over.
       Hologram.pendingJsInteropActions = [];
       globalThis.Hologram._pendingJsInteropActions?.splice(0);
 
-      // A document that hasn't mounted yet learns who it is for from its boot data. The check above
-      // means its first period still lasts: no snapshot passes it once that period has ended,
-      // before this document has saved one of its own. Before the answers and the counts, which the
-      // ingest would otherwise let go of.
-      if (Hologram.isFirstMountPending()) {
-        Hologram.ingestBootData();
-      }
-
-      $.#restoreAnswers(pageSnapshot);
-      Hologram.dataLayer?.restoreCounts(pageSnapshot.carriedCounts);
+      $.#restore(pageSnapshot);
 
       Hologram.mountWhenReady(isPageModuleRegistered);
     };
@@ -755,9 +742,6 @@ export default class BackForward {
   static restoreDocumentSnapshot(pageSnapshot) {
     Hologram.registryEpoch =
       Math.max(Hologram.domEpoch, Hologram.registryEpoch) + 1;
-    // The snapshot's tag matched the identity this document was rendered for (see
-    // #isSnapshotOfCurrentIdentity), so its state belongs to this document's first period.
-    Hologram.restorePageState(pageSnapshot, IdentityTracker.documentPeriod);
 
     // The mount after a restore reads no mount data, which is where a page's bundle digest is
     // recorded, so this document's is recorded here: the snapshot it saves on leaving is stamped
@@ -767,10 +751,7 @@ export default class BackForward {
       globalThis.Hologram.initialPageDigest,
     );
 
-    Hologram.ingestBootData();
-
-    // After the ingest, which lets go of the answers kept before it.
-    $.#restoreAnswers(pageSnapshot);
+    $.#restore(pageSnapshot);
   }
 
   // Made public to make tests easier
@@ -1498,6 +1479,26 @@ export default class BackForward {
     $.#refreshUntaggedEntries();
     $.untaggedEntries.delete(entryKey);
     $.#writeUntaggedEntries();
+  }
+
+  // Puts the state of a snapshot that was just found restorable (see #refusalOf) in place, for the
+  // mount to render. The digest of the page's bundle has to be recorded by then (see
+  // #restoreAnswers).
+  static #restore(pageSnapshot) {
+    // The snapshot is of the identity that lasts now, so the page belongs to the period that lasts
+    // now, whichever document took it.
+    Hologram.restorePageState(pageSnapshot, IdentityTracker.period);
+
+    // A document that hasn't mounted yet learns who it is for from its boot data. Its first period
+    // still lasts: no snapshot is found restorable once that period has ended, before this document
+    // has saved one of its own. Before the answers and the counts, which the ingest would otherwise
+    // let go of.
+    if (Hologram.isFirstMountPending()) {
+      Hologram.ingestBootData();
+    }
+
+    $.#restoreAnswers(pageSnapshot);
+    Hologram.dataLayer?.restoreCounts(pageSnapshot.carriedCounts);
   }
 
   // Hands the data layer the last answers the given snapshot saved (see DataLayer.restoreAnswers).
