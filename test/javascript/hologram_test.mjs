@@ -5471,22 +5471,45 @@ describe("Hologram", () => {
       it("is saved under its entry once its mount has taken in its data", async () => {
         const historyId = await showPage("/target", "on-its-way-5");
 
-        // Stopped right after the page is taken in, before it is registered for the tests after.
-        const recording = sinon
-          .stub(LiveReload, "recordPageBundle")
-          .throws(new Error("mount failed"));
+        // The page's bundle isn't recorded, so the tests after don't find its code in the tab. The
+        // mount is stopped right after the registry takes the page in, before its first render.
+        const recording = sinon.stub(LiveReload, "recordPageBundle");
+
+        Hologram.dataLayer = {
+          ingestMountData: () => {
+            throw new Error("mount failed");
+          },
+          reconnectIfFollowed: () => null,
+        };
 
         try {
           ScriptRegistry.statuses.set("on-its-way-5", "loaded");
           assert.throws(() => MountGate.settle(), "mount failed");
         } finally {
+          Hologram.dataLayer = null;
           recording.restore();
           Hologram.isMounting = false;
         }
 
-        Hologram.handleBeforeunloadEvent();
+        // The page on screen is the one that mounted.
+        pageModuleStub.restore();
 
-        assert.isNotNull(savedSnapshot(historyId, "/target"));
+        const componentRegistryEntries = ComponentRegistry.entries;
+
+        try {
+          Hologram.handleBeforeunloadEvent();
+        } finally {
+          ComponentRegistry.clear();
+        }
+
+        const snapshot = savedSnapshot(historyId, "/target");
+
+        assert.deepStrictEqual(snapshot.pageModule, module7);
+
+        assert.deepStrictEqual(
+          snapshot.componentRegistryEntries,
+          componentRegistryEntries,
+        );
       });
 
       it("leaves the page being left saved under its own entry while a restore waits for the entry's page", async () => {
