@@ -146,9 +146,7 @@ defmodule Hologram.FrameworkTest do
     setup do
       [
         opts: [
-          deferred_elixir_funs: [],
           in_progress_erlang_funs: [],
-          deferred_erlang_funs: [],
           overrides: %{}
         ]
       ]
@@ -183,7 +181,7 @@ defmodule Hologram.FrameworkTest do
         assert Map.has_key?(info, :dependencies_count)
 
         # Verify field types and constraints
-        assert info.status in [:done, :in_progress, :todo, :deferred]
+        assert info.status in [:done, :in_progress, :todo]
         assert is_integer(info.progress)
         assert info.progress >= 0 and info.progress <= 100
         assert info.method in [:auto, :manual]
@@ -196,7 +194,7 @@ defmodule Hologram.FrameworkTest do
       end)
     end
 
-    test "calculates status with precedence: done > deferred > in_progress > todo",
+    test "calculates status with precedence: done > in_progress > todo",
          %{stdlib_deps: stdlib_deps} do
       availability =
         build_availability(stdlib_deps, %{
@@ -205,27 +203,20 @@ defmodule Hologram.FrameworkTest do
         })
 
       # Test all precedence scenarios:
-      # - Kernel.hd/1: all deps done + deferred -> should be :done (highest priority)
-      # - Kernel.put_elem/3: some deps done (+/2) but not all + deferred -> should be :deferred (2nd priority)
-      # - Kernel.length/1: unported + in_progress -> should be :in_progress (3rd priority)
+      # - Kernel.hd/1: all deps done -> should be :done (highest priority)
+      # - Kernel.length/1: unported + in_progress -> should be :in_progress (2nd priority)
       # - Kernel.elem/2: some deps done (+/2) but not all (element/2) -> should be :in_progress
       # - Kernel.abs/1: unported -> should be :todo (lowest priority)
       opts = [
-        deferred_elixir_funs: [{Kernel, :hd, 1}, {Kernel, :put_elem, 3}],
         in_progress_erlang_funs: [{:erlang, :length, 1}],
-        deferred_erlang_funs: [],
         overrides: %{}
       ]
 
       result = elixir_funs_info(availability, stdlib_deps, opts)
 
-      # :done when all deps are :done, even when deferred (and progress should be 100%)
+      # :done when all deps are :done (and progress should be 100%)
       assert result[{Kernel, :hd, 1}].status == :done
       assert result[{Kernel, :hd, 1}].progress == 100
-
-      # :deferred takes precedence over :in_progress
-      assert result[{Kernel, :put_elem, 3}].status == :deferred
-      assert result[{Kernel, :put_elem, 3}].progress == 50
 
       # :in_progress when any dep is :in_progress (none :done)
       assert result[{Kernel, :length, 1}].status == :in_progress
@@ -356,28 +347,6 @@ defmodule Hologram.FrameworkTest do
       assert result_with_overrides[{Kernel, :tl, 1}].progress == 100
     end
 
-    test "overrides takes precedence over deferred_elixir_funs", %{
-      opts: opts,
-      stdlib_deps: stdlib_deps
-    } do
-      availability = build_availability(stdlib_deps)
-
-      # Mark Kernel.hd/1 as deferred
-      opts_with_deferred = Keyword.put(opts, :deferred_elixir_funs, [{Kernel, :hd, 1}])
-
-      # Without override, it should be :deferred
-      result_without_override = elixir_funs_info(availability, stdlib_deps, opts_with_deferred)
-      assert result_without_override[{Kernel, :hd, 1}].status == :deferred
-
-      # With override, it should use the override status and progress
-      opts_with_override =
-        Keyword.put(opts_with_deferred, :overrides, %{{Kernel, :hd, 1} => {:done, 100}})
-
-      result_with_override = elixir_funs_info(availability, stdlib_deps, opts_with_override)
-      assert result_with_override[{Kernel, :hd, 1}].status == :done
-      assert result_with_override[{Kernel, :hd, 1}].progress == 100
-    end
-
     test "overrides does not affect functions not in the override map", %{
       opts: opts,
       stdlib_deps: stdlib_deps
@@ -426,10 +395,7 @@ defmodule Hologram.FrameworkTest do
     setup do
       [
         opts: [
-          deferred_elixir_modules: [],
-          deferred_elixir_funs: [],
           in_progress_erlang_funs: [],
-          deferred_erlang_funs: [],
           overrides: %{}
         ]
       ]
@@ -462,11 +428,10 @@ defmodule Hologram.FrameworkTest do
         assert Map.has_key?(info, :done_fun_count)
         assert Map.has_key?(info, :in_progress_fun_count)
         assert Map.has_key?(info, :todo_fun_count)
-        assert Map.has_key?(info, :deferred_fun_count)
 
         # Verify field types and constraints
         assert is_binary(info.group)
-        assert info.status in [:done, :in_progress, :todo, :deferred]
+        assert info.status in [:done, :in_progress, :todo]
         assert is_integer(info.progress)
         assert info.progress >= 0 and info.progress <= 100
         assert is_list(info.functions)
@@ -478,16 +443,13 @@ defmodule Hologram.FrameworkTest do
         assert info.in_progress_fun_count >= 0
         assert is_integer(info.todo_fun_count)
         assert info.todo_fun_count >= 0
-        assert is_integer(info.deferred_fun_count)
-        assert info.deferred_fun_count >= 0
 
         # Verify all_fun_count matches functions list length
         assert info.all_fun_count == length(info.functions)
 
         # Verify sum of status counts equals all_fun_count
         total_counted =
-          info.done_fun_count + info.in_progress_fun_count + info.todo_fun_count +
-            info.deferred_fun_count
+          info.done_fun_count + info.in_progress_fun_count + info.todo_fun_count
 
         assert total_counted == info.all_fun_count
 
@@ -523,7 +485,7 @@ defmodule Hologram.FrameworkTest do
       assert result[ArgumentError].group == "Exceptions"
     end
 
-    test "calculates status with precedence: done > deferred > in_progress > todo",
+    test "calculates status with precedence: done > in_progress > todo",
          %{stdlib_deps: stdlib_deps} do
       availability =
         build_availability(stdlib_deps, %{
@@ -534,27 +496,19 @@ defmodule Hologram.FrameworkTest do
         })
 
       # Test precedence:
-      # - Atom: all functions done (all deps available) + deferred -> should be :done (highest priority)
-      # - List: some functions done (but not all) + deferred -> should be :deferred (2nd priority)
+      # - Atom: all functions done (all deps available) -> should be :done (highest priority)
       # - Base: any function in_progress -> should be :in_progress (Base depends on {:erlang, :==, 2})
       # - Kernel: any function done (but not all) -> should be :in_progress (Kernel.hd/1 deps are ported)
       # - Port: default case -> should be :todo
       opts = [
-        deferred_elixir_modules: [Atom, List],
-        deferred_elixir_funs: [],
         in_progress_erlang_funs: [{:erlang, :==, 2}],
-        deferred_erlang_funs: [],
         overrides: %{}
       ]
 
       result = elixir_modules_info(availability, stdlib_deps, opts)
 
-      # All functions done, even when deferred (Atom has only simple deps, all available)
+      # All functions done (Atom has only simple deps, all available)
       assert result[Atom].status == :done
-
-      # Deferred takes precedence over any function done (List.first/1 has no deps)
-      assert result[List].done_fun_count > 0
-      assert result[List].status == :deferred
 
       # Any function in progress (Base depends on {:erlang, :==, 2})
       assert result[Base].status == :in_progress
@@ -565,6 +519,16 @@ defmodule Hologram.FrameworkTest do
       # Default case should be :todo (Port doesn't depend on
       # {:erlang, :==, 2}, {:erlang, :atom_to_list, 1}, {:erlang, :atom_to_binary, 1}, or {:erlang, :hd, 1})
       assert result[Port].status == :todo
+    end
+
+    test "module with no functions is done", %{opts: opts, stdlib_deps: stdlib_deps} do
+      availability = build_availability(stdlib_deps)
+
+      result = elixir_modules_info(availability, stdlib_deps, opts)
+
+      assert result[File.Stream].functions == []
+      assert result[File.Stream].status == :done
+      assert result[File.Stream].progress == 100
     end
 
     test "ensures progress is within 0-100 range", %{
@@ -710,10 +674,7 @@ defmodule Hologram.FrameworkTest do
     setup do
       [
         opts: [
-          deferred_elixir_modules: [],
-          deferred_elixir_funs: [],
           in_progress_erlang_funs: [],
-          deferred_erlang_funs: [],
           overrides: %{}
         ]
       ]
@@ -736,37 +697,31 @@ defmodule Hologram.FrameworkTest do
       assert Map.has_key?(result, :done_fun_count)
       assert Map.has_key?(result, :in_progress_fun_count)
       assert Map.has_key?(result, :todo_fun_count)
-      assert Map.has_key?(result, :deferred_fun_count)
       assert Map.has_key?(result, :done_module_count)
       assert Map.has_key?(result, :in_progress_module_count)
       assert Map.has_key?(result, :todo_module_count)
-      assert Map.has_key?(result, :deferred_module_count)
       assert Map.has_key?(result, :progress)
 
       # Verify field types
       assert is_integer(result.done_fun_count)
       assert is_integer(result.in_progress_fun_count)
       assert is_integer(result.todo_fun_count)
-      assert is_integer(result.deferred_fun_count)
       assert is_integer(result.done_module_count)
       assert is_integer(result.in_progress_module_count)
       assert is_integer(result.todo_module_count)
-      assert is_integer(result.deferred_module_count)
       assert is_integer(result.progress)
 
       # Verify field constraints
       assert result.done_fun_count >= 0
       assert result.in_progress_fun_count >= 0
       assert result.todo_fun_count >= 0
-      assert result.deferred_fun_count >= 0
       assert result.done_module_count >= 0
       assert result.in_progress_module_count >= 0
       assert result.todo_module_count >= 0
-      assert result.deferred_module_count >= 0
       assert result.progress >= 0 and result.progress <= 100
     end
 
-    test "aggregates counts correctly and calculates progress from average of non-deferred function progresses",
+    test "aggregates counts correctly and calculates progress from average of function progresses",
          %{stdlib_deps: stdlib_deps} do
       availability =
         build_availability(stdlib_deps, %{
@@ -775,10 +730,7 @@ defmodule Hologram.FrameworkTest do
         })
 
       opts = [
-        deferred_elixir_modules: [Bitwise],
-        deferred_elixir_funs: [{Kernel, :+, 2}],
         in_progress_erlang_funs: [{:erlang, :==, 2}],
-        deferred_erlang_funs: [],
         overrides: %{}
       ]
 
@@ -788,13 +740,11 @@ defmodule Hologram.FrameworkTest do
       assert result.done_fun_count > 0, "Expected at least one done function"
       assert result.in_progress_fun_count > 0, "Expected at least one in_progress function"
       assert result.todo_fun_count > 0, "Expected at least one todo function"
-      assert result.deferred_fun_count == 1, "Expected exactly one deferred function"
 
       # Verify module counts are accurate
       assert result.done_module_count >= 0, "Expected zero or more done modules"
       assert result.in_progress_module_count > 0, "Expected at least one in_progress module"
       assert result.todo_module_count >= 0, "Expected zero or more todo modules"
-      assert result.deferred_module_count == 1, "Expected exactly one deferred module (Bitwise)"
 
       elixir_funs_info = elixir_funs_info(availability, stdlib_deps, opts)
       elixir_modules_info = elixir_modules_info(availability, stdlib_deps, opts)
@@ -803,32 +753,27 @@ defmodule Hologram.FrameworkTest do
       elixir_module_count = map_size(elixir_modules_info)
 
       total_funs =
-        result.done_fun_count + result.in_progress_fun_count + result.todo_fun_count +
-          result.deferred_fun_count
+        result.done_fun_count + result.in_progress_fun_count + result.todo_fun_count
 
       total_modules =
-        result.done_module_count + result.in_progress_module_count + result.todo_module_count +
-          result.deferred_module_count
+        result.done_module_count + result.in_progress_module_count + result.todo_module_count
 
       # Totals should match the number of Elixir functions and modules
       assert total_funs == elixir_fun_count
       assert total_modules == elixir_module_count
 
-      non_deferred_funs =
-        Enum.filter(elixir_funs_info, fn {_elixir_mfa, info} -> info.status != :deferred end)
-
       total_fun_progress =
-        Enum.reduce(non_deferred_funs, 0, fn {_elixir_mfa, info}, acc ->
+        Enum.reduce(elixir_funs_info, 0, fn {_elixir_mfa, info}, acc ->
           acc + info.progress
         end)
 
-      expected_progress = round(total_fun_progress / length(non_deferred_funs))
+      expected_progress = round(total_fun_progress / elixir_fun_count)
 
-      # Progress should be average of non-deferred function progresses
+      # Progress should be average of function progresses
       assert result.progress == expected_progress
     end
 
-    test "calculates progress using only non-deferred functions", %{
+    test "calculates progress using all functions, whatever their status", %{
       stdlib_deps: stdlib_deps
     } do
       availability = build_availability(stdlib_deps)
@@ -837,41 +782,26 @@ defmodule Hologram.FrameworkTest do
       # Get the list of all functions first
       tmp_info =
         elixir_funs_info(availability, stdlib_deps,
-          deferred_elixir_funs: [],
           in_progress_erlang_funs: [],
-          deferred_erlang_funs: [],
           overrides: %{}
         )
 
-      all_funs = Map.keys(tmp_info)
-
-      # Create overrides: set first 3 functions to specific values, rest to deferred
-      [fun1, fun2, fun3 | rest] = all_funs
-
+      # Give each third of the functions a different status and progress
       overrides =
-        rest
-        |> Map.new(fn fun -> {fun, {:deferred, 100}} end)
-        |> Map.merge(%{
-          fun1 => {:done, 90},
-          fun2 => {:todo, 30},
-          fun3 => {:in_progress, 60}
-        })
+        tmp_info
+        |> Map.keys()
+        |> Enum.with_index()
+        |> Map.new(fn {fun, index} ->
+          {fun, Enum.at([{:done, 90}, {:todo, 30}, {:in_progress, 60}], rem(index, 3))}
+        end)
 
-      opts = [
-        deferred_elixir_modules: [],
-        deferred_elixir_funs: [],
-        in_progress_erlang_funs: [],
-        deferred_erlang_funs: [],
-        overrides: overrides
-      ]
+      result =
+        elixir_overview_stats(availability, stdlib_deps,
+          in_progress_erlang_funs: [],
+          overrides: overrides
+        )
 
-      result = elixir_overview_stats(availability, stdlib_deps, opts)
-
-      # Verify deferred count
-      assert result.deferred_fun_count == length(rest)
-
-      # Expected progress is average of the 3 non-deferred functions:
-      # (90 + 30 + 60) / 3 = 60
+      # Expected progress is the average of all the functions: (90 + 30 + 60) / 3 = 60
       assert result.progress == 60
     end
   end
@@ -1145,7 +1075,7 @@ defmodule Hologram.FrameworkTest do
 
   describe "erlang_funs_info/3" do
     setup do
-      [opts: [in_progress_erlang_funs: [], deferred_erlang_funs: []]]
+      [opts: [in_progress_erlang_funs: []]]
     end
 
     test "returns correct structure with status, dependents, and dependents_count", %{
@@ -1159,17 +1089,14 @@ defmodule Hologram.FrameworkTest do
           {:lists, :reverse, 1} => :available
         })
 
-      opts = [
-        in_progress_erlang_funs: [{:erlang, :-, 2}, {:erlang, :/, 2}],
-        deferred_erlang_funs: [{:erlang, :div, 2}]
-      ]
+      opts = [in_progress_erlang_funs: [{:erlang, :-, 2}, {:erlang, :/, 2}]]
 
       result = erlang_funs_info(availability, stdlib_deps, opts)
 
       assert is_map(result)
       refute Enum.empty?(result)
 
-      # Verify we have examples of all four statuses
+      # Verify we have examples of all three statuses
       statuses =
         result
         |> Map.values()
@@ -1180,7 +1107,6 @@ defmodule Hologram.FrameworkTest do
       assert :done in statuses, "Expected at least one :done status"
       assert :in_progress in statuses, "Expected at least one :in_progress status"
       assert :todo in statuses, "Expected at least one :todo status"
-      assert :deferred in statuses, "Expected at least one :deferred status"
 
       # Check that ALL entries have the correct structure
       Enum.each(result, fn {erlang_mfa, info} ->
@@ -1197,7 +1123,7 @@ defmodule Hologram.FrameworkTest do
         assert Map.has_key?(info, :dependents_count)
 
         # Verify field types and constraints
-        assert info.status in [:done, :in_progress, :todo, :deferred]
+        assert info.status in [:done, :in_progress, :todo]
         assert is_list(info.dependents)
         assert is_integer(info.dependents_count)
         assert info.dependents_count >= 0
@@ -1221,29 +1147,12 @@ defmodule Hologram.FrameworkTest do
     } do
       availability = build_availability(stdlib_deps)
 
-      opts = [
-        in_progress_erlang_funs: [{:erlang, :+, 2}, {:erlang, :hd, 1}],
-        deferred_erlang_funs: []
-      ]
+      opts = [in_progress_erlang_funs: [{:erlang, :+, 2}, {:erlang, :hd, 1}]]
 
       result = erlang_funs_info(availability, stdlib_deps, opts)
 
       assert result[{:erlang, :+, 2}].status == :in_progress
       assert result[{:erlang, :hd, 1}].status == :in_progress
-    end
-
-    test "marks functions in deferred list as :deferred", %{stdlib_deps: stdlib_deps} do
-      availability = build_availability(stdlib_deps)
-
-      opts = [
-        in_progress_erlang_funs: [],
-        deferred_erlang_funs: [{:erlang, :+, 2}, {:erlang, :hd, 1}]
-      ]
-
-      result = erlang_funs_info(availability, stdlib_deps, opts)
-
-      assert result[{:erlang, :+, 2}].status == :deferred
-      assert result[{:erlang, :hd, 1}].status == :deferred
     end
 
     test "marks available functions as :done", %{opts: opts, stdlib_deps: stdlib_deps} do
@@ -1288,38 +1197,29 @@ defmodule Hologram.FrameworkTest do
       end)
     end
 
-    test "prioritizes status in correct order: done > in_progress > deferred > todo", %{
+    test "prioritizes status in correct order: done > in_progress > todo", %{
       stdlib_deps: stdlib_deps
     } do
       availability =
         build_availability(stdlib_deps, %{
           {:erlang, :hd, 1} => :available,
-          {:erlang, :+, 2} => :available,
           {:erlang, :tl, 1} => :partial,
           {:erlang, :*, 2} => :partial
         })
 
       # Test all precedence levels:
       # - hd/1 is available AND in in_progress -> should be :done
-      # - +/2 is available AND in deferred -> should be :done
-      # - tl/1 is partial AND in both in_progress and deferred -> should be :in_progress
-      # - -/2 is missing AND in deferred -> should be :deferred
-      # - */2 is partial and in none of the lists -> should be :todo
-      opts = [
-        in_progress_erlang_funs: [{:erlang, :hd, 1}, {:erlang, :tl, 1}],
-        deferred_erlang_funs: [{:erlang, :+, 2}, {:erlang, :-, 2}, {:erlang, :tl, 1}]
-      ]
+      # - tl/1 is partial AND in in_progress -> should be :in_progress
+      # - */2 is partial and not in in_progress -> should be :todo
+      opts = [in_progress_erlang_funs: [{:erlang, :hd, 1}, {:erlang, :tl, 1}]]
 
       result = erlang_funs_info(availability, stdlib_deps, opts)
 
-      # :done when available, whatever list it is in
+      # :done when available, even when in progress
       assert result[{:erlang, :hd, 1}].status == :done
-      assert result[{:erlang, :+, 2}].status == :done
-      # :in_progress takes precedence over deferred when not available
+      # :in_progress when not available and in progress
       assert result[{:erlang, :tl, 1}].status == :in_progress
-      # :deferred when not available and not in progress
-      assert result[{:erlang, :-, 2}].status == :deferred
-      # :todo when not available and not in any list
+      # :todo when not available and not in progress
       assert result[{:erlang, :*, 2}].status == :todo
     end
 
@@ -1348,12 +1248,7 @@ defmodule Hologram.FrameworkTest do
 
   describe "erlang_overview_stats/3" do
     setup do
-      [
-        opts: [
-          in_progress_erlang_funs: [],
-          deferred_erlang_funs: []
-        ]
-      ]
+      [opts: [in_progress_erlang_funs: []]]
     end
 
     test "returns correct structure with all count fields and progress percentage", %{
@@ -1372,24 +1267,21 @@ defmodule Hologram.FrameworkTest do
       assert Map.has_key?(result, :done_fun_count)
       assert Map.has_key?(result, :in_progress_fun_count)
       assert Map.has_key?(result, :todo_fun_count)
-      assert Map.has_key?(result, :deferred_fun_count)
       assert Map.has_key?(result, :progress)
 
       # Verify field types and constraints
       assert is_integer(result.done_fun_count)
       assert is_integer(result.in_progress_fun_count)
-      assert is_integer(result.deferred_fun_count)
       assert is_integer(result.todo_fun_count)
       assert is_integer(result.progress)
 
       assert result.done_fun_count >= 0
       assert result.in_progress_fun_count >= 0
       assert result.todo_fun_count >= 0
-      assert result.deferred_fun_count >= 0
       assert result.progress >= 0 and result.progress <= 100
     end
 
-    test "aggregates counts correctly and excludes deferred from progress calculation", %{
+    test "aggregates counts correctly and calculates progress from all functions", %{
       stdlib_deps: stdlib_deps
     } do
       availability =
@@ -1397,10 +1289,7 @@ defmodule Hologram.FrameworkTest do
           {:erlang, :hd, 1} => :available
         })
 
-      opts = [
-        in_progress_erlang_funs: [{:erlang, :+, 2}],
-        deferred_erlang_funs: [{:erlang, :div, 2}]
-      ]
+      opts = [in_progress_erlang_funs: [{:erlang, :+, 2}]]
 
       result = erlang_overview_stats(availability, stdlib_deps, opts)
 
@@ -1408,7 +1297,6 @@ defmodule Hologram.FrameworkTest do
       assert result.done_fun_count > 0, "Expected at least one done function"
       assert result.in_progress_fun_count == 1, "Expected exactly one in_progress function"
       assert result.todo_fun_count > 0, "Expected at least one todo function"
-      assert result.deferred_fun_count == 1, "Expected exactly one deferred function"
 
       # Total should match the number of unique Erlang functions
       erlang_fun_count =
@@ -1418,16 +1306,11 @@ defmodule Hologram.FrameworkTest do
         |> length()
 
       total =
-        result.done_fun_count + result.in_progress_fun_count + result.todo_fun_count +
-          result.deferred_fun_count
+        result.done_fun_count + result.in_progress_fun_count + result.todo_fun_count
 
       assert total == erlang_fun_count
 
-      # Progress should only consider done, todo, and in_progress (excluding deferred)
-      total_for_progress =
-        result.done_fun_count + result.in_progress_fun_count + result.todo_fun_count
-
-      expected_progress = round(result.done_fun_count * 100 / total_for_progress)
+      expected_progress = round(result.done_fun_count * 100 / erlang_fun_count)
       assert result.progress == expected_progress
     end
   end
