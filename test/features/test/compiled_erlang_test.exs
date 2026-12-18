@@ -28,4 +28,18 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> click(button("Run Unicode"))
     |> assert_text(css("#result"), expected)
   end
+
+  feature "compiled elixir_aliases functions run in the browser", %{session: session} do
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run elixir_aliases"))
+    |> assert_text(css("#result"), "{Foo.Bar, String.Tokenizer}")
+  end
+
+  feature "compiled elixir_config functions run in the browser", %{session: session} do
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run elixir_config"))
+    |> assert_text(css("#result"), ":identifier")
+  end
 end

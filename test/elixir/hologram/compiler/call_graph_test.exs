@@ -236,6 +236,21 @@ defmodule Hologram.Compiler.CallGraphTest do
     {String.to_atom(module), String.to_atom(fun), String.to_integer(arity)}
   end
 
+  # The client's JavaScript sources except the Erlang ports, each with its path under assets/js.
+  defp read_client_js_outside_ports do
+    js_dir = Path.dirname(@erlang_js_dir)
+
+    file_paths =
+      [js_dir, "**", "*.mjs"]
+      |> Path.join()
+      |> Path.wildcard()
+
+    for file_path <- file_paths,
+        not String.starts_with?(file_path, @erlang_js_dir <> "/") do
+      {Path.relative_to(file_path, js_dir), File.read!(file_path)}
+    end
+  end
+
   # Builds the given modules into the call graph, from reach_ir/2.
   defp reach_build(call_graph, modules, built_modules) do
     Enum.each(built_modules, &build(call_graph, reach_ir(modules, &1)))
@@ -2546,17 +2561,190 @@ defmodule Hologram.Compiler.CallGraphTest do
                [ReachTest.ImplHelper]
     end
 
-    test "a removed module's reached functions are forgotten" do
+    test "a removed module's reached functions that code still calls stay reached" do
       modules = reach_modules()
       {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
 
-      assert {ReachTest.NamedHelper, :fun, 0} in reach_state(call_graph).reached_vertices
-
+      PLT.delete(call_graph.module_info_plt, ReachTest.NamedHelper)
       diff = narrow_diff_fixture([], [], [ReachTest.NamedHelper])
       patch(call_graph, PLT.start(), diff)
 
       assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) == []
+      assert {ReachTest.NamedHelper, :fun, 0} in reach_state(call_graph).reached_vertices
+
+      {cold_call_graph, _built_modules} =
+        reach_cold(Map.delete(modules, ReachTest.NamedHelper), [ReachTest.Page, ReachTest.Caller])
+
+      assert reach_state(call_graph) == reach_state(cold_call_graph)
+    end
+
+    test "a removed module's reached functions that no code calls any more are forgotten" do
+      modules =
+        reach_modules()
+        |> Map.put(ReachTest.Named, {%{component?: true}, [{:template, 0, []}]})
+        |> Map.delete(ReachTest.NamedHelper)
+
+      {call_graph, _built_modules} =
+        reach_cold(reach_modules(), [ReachTest.Page, ReachTest.Caller])
+
+      assert {ReachTest.NamedHelper, :fun, 0} in reach_state(call_graph).reached_vertices
+
+      PLT.delete(call_graph.module_info_plt, ReachTest.NamedHelper)
+      ir_plt = PLT.put(PLT.start(), ReachTest.Named, reach_ir(modules, ReachTest.Named))
+      diff = narrow_diff_fixture([], [ReachTest.Named], [ReachTest.NamedHelper])
+      patch(call_graph, ir_plt, diff)
+
+      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) == []
       refute {ReachTest.NamedHelper, :fun, 0} in reach_state(call_graph).reached_vertices
+    end
+
+    test "a module removed and then restored is built and reached again" do
+      modules = reach_modules()
+      {helper_info, _functions} = modules[ReachTest.NamedHelper]
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      PLT.delete(call_graph.module_info_plt, ReachTest.NamedHelper)
+      removal_diff = narrow_diff_fixture([], [], [ReachTest.NamedHelper])
+      patch(call_graph, PLT.start(), removal_diff)
+      build_reach(call_graph, removal_diff, &reach_build(call_graph, modules, &1))
+
+      PLT.put(call_graph.module_info_plt, ReachTest.NamedHelper, helper_info)
+
+      ir_plt =
+        PLT.put(PLT.start(), ReachTest.NamedHelper, reach_ir(modules, ReachTest.NamedHelper))
+
+      diff = narrow_diff(call_graph, narrow_diff_fixture([ReachTest.NamedHelper], [], []))
+      assert diff.added_modules == [ReachTest.NamedHelper]
+
+      patch(call_graph, ir_plt, diff)
+
+      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) == []
+      assert ReachTest.NamedHelper in modules(call_graph)
+
+      assert {ReachTest.NamedHelper, :fun, 0} in list_page_mfas(
+               get_graph(call_graph),
+               ReachTest.Page,
+               PLT.start(),
+               call_graph.module_info_plt
+             )
+
+      {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      assert reach_state(call_graph) == reach_state(cold_call_graph)
+      assert get_graph(call_graph) == get_graph(cold_call_graph)
+    end
+
+    test "a module added after the code that calls it is built and its calls are followed" do
+      {page_info, old_page_functions} = reach_modules()[ReachTest.Page]
+
+      page_functions =
+        Enum.map(old_page_functions, fn
+          {:template, 0, callees} -> {:template, 0, [{ReachTest.New, :fun, 0} | callees]}
+          function -> function
+        end)
+
+      modules =
+        Map.merge(reach_modules(), %{
+          ReachTest.New => {%{}, [{:fun, 0, [{ReachTest.Late, :fun, 0}]}]},
+          ReachTest.Page => {page_info, page_functions}
+        })
+
+      {call_graph, built_modules} =
+        reach_cold(Map.delete(modules, ReachTest.New), [ReachTest.Page, ReachTest.Caller])
+
+      refute ReachTest.New in built_modules
+      refute ReachTest.Late in built_modules
+
+      PLT.put(call_graph.module_info_plt, ReachTest.New, elem(modules[ReachTest.New], 0))
+      ir_plt = PLT.put(PLT.start(), ReachTest.New, reach_ir(modules, ReachTest.New))
+
+      diff = narrow_diff(call_graph, narrow_diff_fixture([ReachTest.New], [], []))
+      assert diff.added_modules == [ReachTest.New]
+
+      patch(call_graph, ir_plt, diff)
+
+      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) ==
+               [ReachTest.Late]
+
+      {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      assert reach_state(call_graph) == reach_state(cold_call_graph)
+      assert get_graph(call_graph) == get_graph(cold_call_graph)
+    end
+
+    test "a reached module named as a value that becomes a component is built" do
+      modules =
+        Map.put(
+          reach_modules(),
+          ReachTest.Plain,
+          {%{component?: true}, [{:template, 0, [{ReachTest.Late, :fun, 0}]}]}
+        )
+
+      {call_graph, built_modules} =
+        reach_cold(reach_modules(), [ReachTest.Page, ReachTest.Caller])
+
+      refute ReachTest.Plain in built_modules
+
+      PLT.put(call_graph.module_info_plt, ReachTest.Plain, elem(modules[ReachTest.Plain], 0))
+      ir_plt = PLT.put(PLT.start(), ReachTest.Plain, reach_ir(modules, ReachTest.Plain))
+
+      diff = narrow_diff(call_graph, narrow_diff_fixture([], [ReachTest.Plain], []))
+      assert diff.edited_modules == [ReachTest.Plain]
+
+      patch(call_graph, ir_plt, diff)
+
+      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) ==
+               [ReachTest.Late]
+
+      {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      assert reach_state(call_graph) == reach_state(cold_call_graph)
+      assert get_graph(call_graph) == get_graph(cold_call_graph)
+    end
+
+    test "a reached module named as a value that becomes a struct is built" do
+      modules =
+        Map.put(
+          reach_modules(),
+          ReachTest.Plain,
+          {%{struct?: true}, [{:__struct__, 0, []}, {:__struct__, 1, []}]}
+        )
+
+      {call_graph, _built_modules} =
+        reach_cold(reach_modules(), [ReachTest.Page, ReachTest.Caller])
+
+      PLT.put(call_graph.module_info_plt, ReachTest.Plain, elem(modules[ReachTest.Plain], 0))
+      ir_plt = PLT.put(PLT.start(), ReachTest.Plain, reach_ir(modules, ReachTest.Plain))
+
+      diff = narrow_diff(call_graph, narrow_diff_fixture([], [ReachTest.Plain], []))
+      assert diff.edited_modules == [ReachTest.Plain]
+
+      patch(call_graph, ir_plt, diff)
+
+      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) == []
+      assert ReachTest.Plain in modules(call_graph)
+
+      {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      assert reach_state(call_graph) == reach_state(cold_call_graph)
+      assert get_graph(call_graph) == get_graph(cold_call_graph)
+    end
+
+    test "a reached module named as a value that stays a plain module is not built" do
+      modules =
+        Map.put(reach_modules(), ReachTest.Plain, {%{}, [{:fun, 0, [{ReachTest.Late, :fun, 0}]}]})
+
+      {call_graph, _built_modules} =
+        reach_cold(reach_modules(), [ReachTest.Page, ReachTest.Caller])
+
+      diff = narrow_diff(call_graph, narrow_diff_fixture([], [ReachTest.Plain], []))
+      assert diff.edited_modules == []
+
+      ir_plt = PLT.put(PLT.start(), ReachTest.Plain, reach_ir(modules, ReachTest.Plain))
+      patch(call_graph, ir_plt, diff)
+
+      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) == []
+      refute ReachTest.Plain in modules(call_graph)
     end
 
     test "the reach survives a dump and a load" do
@@ -4673,23 +4861,60 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  test "list_runtime_entry_mfas/0" do
-    result = list_runtime_entry_mfas()
+  describe "list_runtime_entry_mfas/0" do
+    test "returns the MFAs used by the client runtime, pages, components and encoded terms" do
+      result = list_runtime_entry_mfas()
 
-    assert {:erlang, :error, 1} in result
-    assert {String.Chars, :to_string, 1} in result
+      assert {:erlang, :error, 1} in result
+      assert {String.Chars, :to_string, 1} in result
 
-    assert {Hologram.Router.Helpers, :page_path, 1} in result
+      assert {Hologram.Router.Helpers, :page_path, 1} in result
 
-    assert {:re, :import, 1} in result
+      assert {:re, :import, 1} in result
 
-    # The regex engine the model and the entity port reach through a module proxy, which no
-    # client-reachable code names for the compiler to follow.
-    assert {:re, :compile, 2} in result
-    assert {:re, :run, 3} in result
+      # The regex engine the model and the entity port reach through a module proxy, which no
+      # client-reachable code names for the compiler to follow.
+      assert {:re, :compile, 2} in result
+      assert {:re, :run, 3} in result
 
-    refute {:unicode, :characters_to_binary, 1} in result
-    refute {Hologram.Router.Helpers, :asset_path, 1} in result
+      refute {:unicode, :characters_to_binary, 1} in result
+      refute {Hologram.Router.Helpers, :asset_path, 1} in result
+    end
+
+    # The runtime ships only the Erlang ports the compiler knows are used, and it can't see the
+    # calls the hand-written client code makes through the globals.
+    test "includes every Erlang function the hand-written client code calls" do
+      entry_mfas =
+        MapSet.new(list_runtime_entry_mfas(), fn {module, function, arity} ->
+          "#{module}.#{function}/#{arity}"
+        end)
+
+      calls =
+        for {path, js} <- read_client_js_outside_ports(),
+            [_call, module, function] <-
+              Regex.scan(~r/\bErlang(?:_(\w+))?\["([^"]+\/\d+)"\]/, js) do
+          erlang_module = if module == "", do: "erlang", else: String.downcase(module)
+
+          {path, "#{erlang_module}.#{function}"}
+        end
+
+      assert {"elixir/io.mjs", "erlang.iolist_to_binary/1"} in calls
+      assert {"elixir/hologram/db.mjs", "erlang.error/1"} in calls
+
+      assert Enum.reject(calls, fn {_path, mfa} -> MapSet.member?(entry_mfas, mfa) end) == []
+    end
+  end
+
+  # esbuild puts an imported module whole into the bundle, with all it imports, so one import of a
+  # port module ships every port in it to every app.
+  test "no client code outside the Erlang ports imports a port module" do
+    importing_paths =
+      for {path, js} <- read_client_js_outside_ports(),
+          js =~ ~r/(?:\bfrom|\bimport)\s*\(?\s*["'][^"']*\/erlang\/[^"']+["']/ do
+        path
+      end
+
+    assert importing_paths == []
   end
 
   describe "list_runtime_mfas/1" do
@@ -5454,6 +5679,28 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert narrow_diff(call_graph, diff) == narrow_diff_fixture([], [], [])
     end
 
+    test "keeps an added module a function of the graph calls", %{call_graph: call_graph} do
+      add_edge(call_graph, {NarrowDiff.Held, :fun, 0}, {NarrowDiff.Other, :fun, 0})
+      diff = narrow_diff_fixture([NarrowDiff.Other], [], [])
+
+      assert narrow_diff(call_graph, diff) == diff
+    end
+
+    test "drops an added module the graph names only as a value", %{call_graph: call_graph} do
+      add_edge(call_graph, {NarrowDiff.Held, :fun, 0}, NarrowDiff.Other)
+      diff = narrow_diff_fixture([NarrowDiff.Other], [], [])
+
+      assert narrow_diff(call_graph, diff) == narrow_diff_fixture([], [], [])
+    end
+
+    test "keeps an added struct the graph names as a value", %{call_graph: call_graph} do
+      PLT.put(call_graph.module_info_plt, NarrowDiff.Struct, %{struct?: true})
+      add_edge(call_graph, {NarrowDiff.Held, :fun, 0}, NarrowDiff.Struct)
+      diff = narrow_diff_fixture([NarrowDiff.Struct], [], [])
+
+      assert narrow_diff(call_graph, diff) == diff
+    end
+
     test "keeps the order of the given lists", %{call_graph: call_graph} do
       diff =
         narrow_diff_fixture(
@@ -5626,17 +5873,79 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       patch(call_graph, ir_plt, diff)
 
+      # The calls of the modules that are not removed stay, as in a graph built without the removed
+      # modules, and the calls of the removed modules go.
       assert sorted_vertices(call_graph) == [
+               :module_2,
                :module_6,
                {:module_1, :fun_a, :arity_a},
                {:module_1, :fun_e, :arity_e},
+               {:module_2, :fun_b, :arity_b},
+               {:module_3, :fun_f, :arity_f},
                {:module_4, :fun_g, :arity_g},
                {:module_5, :fun_h, :arity_h}
              ]
 
-      assert edges(call_graph) == [
+      assert sorted_edges(call_graph) == [
+               {{:module_1, :fun_a, :arity_a}, {:module_2, :fun_b, :arity_b}},
+               {{:module_1, :fun_e, :arity_e}, {:module_3, :fun_f, :arity_f}},
+               {{:module_4, :fun_g, :arity_g}, :module_2},
                {{:module_5, :fun_h, :arity_h}, :module_6}
              ]
+    end
+
+    test "keeps the calls to a removed module of a module that is not edited", %{
+      empty_call_graph: call_graph
+    } do
+      build(call_graph, IR.for_module(Module9))
+      add_edge(call_graph, {:module_1, :fun_a, :arity_a}, {Module9, :my_fun_1, 0})
+
+      diff = %{added_modules: [], removed_modules: [Module9], edited_modules: []}
+      patch(call_graph, PLT.start(), diff)
+
+      assert has_edge?(call_graph, {:module_1, :fun_a, :arity_a}, {Module9, :my_fun_1, 0})
+      refute has_edge?(call_graph, {Module9, :my_fun_1, 0}, {Module9, :my_fun_2, 0})
+      refute Module9 in modules(call_graph)
+    end
+
+    test "keeps an Erlang function's call to a removed module", %{empty_call_graph: call_graph} do
+      build(call_graph, IR.for_module(Module9))
+      add_edge(call_graph, {:erlang, :apply, 3}, {Module9, :my_fun_1, 0})
+
+      diff = %{added_modules: [], removed_modules: [Module9], edited_modules: []}
+      patch(call_graph, PLT.start(), diff)
+
+      assert has_edge?(call_graph, {:erlang, :apply, 3}, {Module9, :my_fun_1, 0})
+    end
+
+    test "drops the call to a removed module that an edited module no longer makes", %{
+      empty_call_graph: call_graph
+    } do
+      ir_plt = PLT.put(PLT.start(), Module9, IR.for_module(Module9))
+
+      build(call_graph, IR.for_module(Module9))
+      add_edge(call_graph, {Module9, :my_fun_1, 0}, {:module_1, :fun_a, :arity_a})
+
+      diff = %{added_modules: [], removed_modules: [:module_1], edited_modules: [Module9]}
+      patch(call_graph, ir_plt, diff)
+
+      refute has_vertex?(call_graph, {:module_1, :fun_a, :arity_a})
+    end
+
+    test "drops a protocol's dispatch edges to a removed implementation", %{
+      empty_call_graph: call_graph
+    } do
+      impl_module = StringCharsModule12
+
+      call_graph
+      |> build(IR.for_module(impl_module))
+      |> add_edge({String.Chars, :to_string, 1}, {impl_module, :__impl__, 1})
+      |> add_edge({String.Chars, :to_string, 1}, {impl_module, :to_string, 1})
+
+      diff = %{added_modules: [], removed_modules: [impl_module], edited_modules: []}
+      patch(call_graph, PLT.start(), diff)
+
+      assert module_vertices(call_graph, impl_module) == []
     end
 
     test "adds protocol dispatch edges when an added module is a protocol implementation", %{

@@ -11,16 +11,16 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.NativeRecord
 
   # The state the instruction families get while one function of a module is compiled.
-  # functions and the constants are module-wide; the other fields belong to the current function.
-  # functions maps each compiled function to its JS name. constants maps each interned term to its
-  # JS name and encoding, and constant_order lists the terms newest first. location is the
-  # {file, line} of the last line instruction, or nil, and head_location the line of the function
-  # head (its func_info), or nil. registers holds the registers the function
-  # uses, locals the other function-local JS variables, labels the labels a jump can target,
-  # jumps? whether the function jumps to one of them, catch the JS of the function's catch
-  # block, or nil, and calls what the function's code calls or refers to. tables maps each table
-  # lookup of :unicode_util compiled as a table search to its table's JS literal (see
-  # Hologram.Compiler.Bytecode.UnicodeTables).
+  # functions, the constants and lambdas are module-wide; the other fields belong to the current
+  # function. functions maps each compiled function to its JS name. constants maps each interned
+  # term to its JS name and encoding, and constant_order lists the terms newest first. lambdas maps
+  # each lambda the compiled functions make a fun of to its JS. location is the {file, line} of the
+  # last line instruction, or nil, and head_location the line of the function head (its func_info),
+  # or nil. registers holds the registers the function uses, locals the other function-local JS
+  # variables, labels the labels a jump can target, jumps? whether the function jumps to one of
+  # them, catch the JS of the function's catch block, or nil, and calls what the function's code
+  # calls or refers to. tables maps each table lookup of :unicode_util compiled as a table search
+  # to its table's JS literal (see Hologram.Compiler.Bytecode.UnicodeTables).
   @type t :: %Context{
           arity: arity | nil,
           calls: MapSet.t(call),
@@ -34,6 +34,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           head_location: BeamFile.location() | nil,
           jumps?: boolean,
           labels: MapSet.t(pos_integer),
+          lambdas: %{lambda => String.t()},
           locals: MapSet.t(String.t()),
           location: BeamFile.location() | nil,
           module: module,
@@ -45,6 +46,10 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # made into a lambda, a function reached through a module proxy, a fun or function only known at
   # run time, or the native record definitions of a module.
   @type call :: {:local, {atom, arity}} | mfa | :callback | {:records, module}
+
+  # A function funs are made of: its name, its arity with the env values counted in, and the index
+  # and old uniq erlc gave it.
+  @type lambda :: {atom, arity, non_neg_integer, non_neg_integer}
 
   @type register :: {:x | :y | :fr, non_neg_integer}
 
@@ -62,6 +67,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
             head_location: nil,
             jumps?: false,
             labels: nil,
+            lambdas: %{},
             locals: nil,
             location: nil,
             module: nil,
@@ -200,6 +206,14 @@ defmodule Hologram.Compiler.Bytecode.Context do
   @spec put_call(t, call) :: t
   def put_call(%Context{calls: calls} = context, call) do
     %{context | calls: MapSet.put(calls, call)}
+  end
+
+  @doc """
+  Records a lambda the compiled functions make a fun of, with the JS that gives it.
+  """
+  @spec put_lambda(t, lambda, String.t()) :: t
+  def put_lambda(%Context{lambdas: lambdas} = context, lambda, js) do
+    %{context | lambdas: Map.put(lambdas, lambda, js)}
   end
 
   @doc """

@@ -61,8 +61,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module11
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module12
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module13
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module14
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module15
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module16
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module2
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module3
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module4
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module5
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module7
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module8
@@ -71,7 +75,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.IncrementalBuild
 
   # The module is most of the lib suite's serial phase, so CI runs it in a job of its own, split
-  # across two jobs on the slow tiers (see lib_compile_task_tests in .github/workflows/ci.yml).
+  # across two jobs on every tier (see lib_compile_task_tests in .github/workflows/ci.yml).
   @moduletag :compile_task
 
   @lib_js_dir Path.join([Reflection.root_dir(), "assets", "js"])
@@ -686,6 +690,60 @@ defmodule Mix.Tasks.Compile.HologramTest do
       """)
 
     File.write!(erlang_beam_path(), binary)
+  end
+
+  # Writes the BEAM file of @erlang_module as an Elixir module whose run/1 builds a struct of the
+  # given type, with debug info, which code compiled inside the test run carries only when asked for.
+  defp write_struct_builder_beam(type) do
+    debug_info? = Code.get_compiler_option(:debug_info)
+    Code.put_compiler_option(:debug_info, true)
+
+    [{@erlang_module, binary}] =
+      try do
+        Code.compile_string("""
+        defmodule #{inspect(@erlang_module)} do
+          def run(label), do: %#{inspect(type)}{label: label}
+        end
+        """)
+      after
+        Code.put_compiler_option(:debug_info, debug_info?)
+      end
+
+    # Compiling loads the module, which the compile finds by its BEAM file instead.
+    :code.purge(@erlang_module)
+    :code.delete(@erlang_module)
+
+    File.write!(erlang_beam_path(), binary)
+  end
+
+  # Recompiles Module12 in memory with another default of its server-only token, with the BEAM files
+  # left as they are, and loads the modules from those files again after the test. The source also
+  # defines Module12's Inspect implementation. The compiler warns about the redefinitions.
+  defp redefine_token_default(default) do
+    source =
+      Module12.__info__(:compile)[:source]
+      |> File.read!()
+      |> String.replace(~s/default: "token-default"/, ~s/default: "#{default}"/)
+
+    modules = [Module12, Module.safe_concat(Inspect, Module12)]
+
+    on_exit(fn ->
+      for module <- modules do
+        :code.purge(module)
+        :code.delete(module)
+        :code.purge(module)
+        {:module, ^module} = :code.load_file(module)
+      end
+    end)
+
+    {beams, _diagnostics} = Code.with_diagnostics(fn -> Code.compile_string(source) end)
+
+    compiled_modules =
+      beams
+      |> Keyword.keys()
+      |> Enum.sort()
+
+    assert compiled_modules == Enum.sort(modules)
   end
 
   # How many bundles are built while the given function runs, the pages', the runtime's and the
@@ -1374,16 +1432,20 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test_runtime_bundle(opts)
   end
 
-  # Takes the module out of the kept call graph, its reach and the IR PLT, as a compile whose diff
-  # removed it would, while its beam stays: the next compile that walks to it builds it again.
+  # Takes the module out of the kept call graph, its reach and the IR PLT, while its beam stays: the
+  # next compile that walks to it builds it again. A compile whose diff removed the module would keep
+  # the calls other modules make to it, and with them its vertices in the reach, so those vertices are
+  # taken out too, as if no code called it. The walk runs with a module info PLT without the module,
+  # as that compile's has none.
   defp take_out_of_graph(module) do
     %{call_graph: kept_call_graph, ir_plt: ir_plt, module_infos: module_infos} = cache_state()
 
-    module_info_plt = PLT.start(items: Map.to_list(module_infos))
+    module_info_plt = PLT.start(items: Map.to_list(Map.delete(module_infos, module)))
     call_graph = %{kept_call_graph | module_info_plt: module_info_plt}
     diff = %{added_modules: [], edited_modules: [], removed_modules: [module]}
 
     CallGraph.patch(call_graph, ir_plt, diff)
+    CallGraph.remove_vertices(call_graph, CallGraph.module_vertices(call_graph, module))
     assert CallGraph.build_reach(call_graph, diff, fn _modules -> :ok end) == []
     PLT.delete(ir_plt, module)
 
@@ -1831,14 +1893,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
          def text, do: "dropped"
        end
        """},
-      {IncrementalBuild.SplitHelper,
-       """
-       defmodule Hologram.Test.IncrementalBuild.SplitHelper do
-         def text_1, do: "split 1"
-
-         def text_2, do: "split 2"
-       end
-       """},
+      {IncrementalBuild.SplitHelper, split_helper_source()},
       {IncrementalBuild.AddedHelper, added_helper_source("added")},
       {IncrementalBuild.Struct1,
        """
@@ -1871,10 +1926,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
        end
        """},
       {IncrementalBuild.Shared, shared_source("shared")},
+      # It calls and captures a module the steps write only later.
       {IncrementalBuild.Page1,
        page_source(
          "Page1",
-         "{IncrementalBuild.DroppedHelper.text()}{IncrementalBuild.SplitHelper.text_1()}<IncrementalBuild.Shared />"
+         "{IncrementalBuild.DroppedHelper.text()}{IncrementalBuild.SplitHelper.text_1()}{IncrementalBuild.LateHelper.text()}{Enum.map_join([1], &IncrementalBuild.LateHelper.suffix/1)}<IncrementalBuild.Shared />"
        )},
       {IncrementalBuild.Page2,
        page_source(
@@ -1884,14 +1940,23 @@ defmodule Mix.Tasks.Compile.HologramTest do
     ]
   end
 
-  # The edits of the incremental build test, in order. They keep clear of a module deleted and put
-  # back (#1800) and of a new struct type (#1945), which have open bugs.
+  # The modules the steps of the incremental build test write for the first time, which the sources
+  # before any edit don't have.
+  defp incremental_late_modules do
+    [IncrementalBuild.LateCallee, IncrementalBuild.LateHelper]
+  end
+
+  # The edits of the incremental build test, in order. They keep clear of a new struct type (#1945),
+  # which has an open bug.
   defp incremental_steps do
     [
       drop_calls: fn ->
         edit_incremental_source(
           IncrementalBuild.Page1,
-          page_source("Page1", "<IncrementalBuild.Shared />")
+          page_source(
+            "Page1",
+            "{IncrementalBuild.LateHelper.text()}{Enum.map_join([1], &IncrementalBuild.LateHelper.suffix/1)}<IncrementalBuild.Shared />"
+          )
         )
       end,
       remove_module: fn ->
@@ -1917,6 +1982,30 @@ defmodule Mix.Tasks.Compile.HologramTest do
           IncrementalBuild.BroadcastComponent,
           broadcast_component_source("edited")
         )
+      end,
+      # A module only Page2 calls by then.
+      remove_called_module: fn ->
+        delete_incremental_beam(IncrementalBuild.SplitHelper)
+        write_incremental_manifest()
+      end,
+      # The removed module back, and a module only Page1 has called from the start, which calls a
+      # module nothing else reaches, so that each page is rebuilt for one of them.
+      restore_module: fn ->
+        edit_incremental_source(IncrementalBuild.SplitHelper, split_helper_source())
+
+        edit_incremental_source(IncrementalBuild.LateCallee, """
+        defmodule Hologram.Test.IncrementalBuild.LateCallee do
+          def text, do: "late callee"
+        end
+        """)
+
+        edit_incremental_source(IncrementalBuild.LateHelper, """
+        defmodule Hologram.Test.IncrementalBuild.LateHelper do
+          def text, do: Hologram.Test.IncrementalBuild.LateCallee.text()
+
+          def suffix(_value), do: "!"
+        end
+        """)
       end
     ]
   end
@@ -1948,6 +2037,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       alias Hologram.Test.IncrementalBuild
 
+      @compile {:no_warn_undefined, Hologram.Test.IncrementalBuild.LateHelper}
+
       route "/hologram-test-incremental-build-#{String.downcase(name)}"
 
       layout IncrementalBuild.Layout
@@ -1967,6 +2058,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
       def template do
         ~HOLO"#{markup}"
       end
+    end
+    """
+  end
+
+  defp split_helper_source do
+    """
+    defmodule Hologram.Test.IncrementalBuild.SplitHelper do
+      def text_1, do: "split 1"
+
+      def text_2, do: "split 2"
     end
     """
   end
@@ -2015,8 +2116,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
     )
   end
 
-  # Puts the sources of the fake app back as they are before any edit.
+  # Puts the sources of the fake app back as they are before any edit, without the modules the steps
+  # write for the first time.
   defp write_incremental_sources do
+    Enum.each(incremental_late_modules(), &delete_incremental_beam/1)
+
     Enum.each(incremental_sources(), fn {module, code} ->
       edit_incremental_source(module, code)
     end)
@@ -4174,7 +4278,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   describe "kept compile state" do
-    # On the slow tiers CI runs these tests in a job apart from the module's other tests (see
+    # CI runs these tests in a job apart from the module's other tests (see
     # lib_compile_task_tests in .github/workflows/ci.yml).
     @describetag :kept_compile_state
 
@@ -4949,6 +5053,86 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert Module2 in CallGraph.modules(call_graph)
       assert CallGraph.has_vertex?(call_graph, {Module2, :template, 0})
       assert PLT.member?(ir_plt, Module2)
+    end
+
+    test "a module a page calls, removed and restored, is in the page's bundle again", %{
+      opts: opts
+    } do
+      # Loaded, so that its beam can be found and put back.
+      Code.ensure_loaded!(Module4)
+      run(opts)
+      first_js = page_bundle_js(Module3)
+
+      {_module_info, put_beam_back} = compile_without_beam(Module4, opts)
+      removed_js = page_bundle_js(Module3)
+      put_beam_back.()
+
+      refute removed_js == first_js
+      assert count_built_bundles(fn -> run(opts) end) == 1
+      assert page_bundle_js(Module3) == first_js
+      assert_data_layer_pages_match_cold(opts)
+    end
+
+    test "a module a page calls, compiled for the first time, is in the page's bundle", %{
+      opts: opts
+    } do
+      Code.ensure_loaded!(Module4)
+      beam_path = :code.which(Module4)
+      bytecode = File.read!(beam_path)
+
+      # No compile kept has ever built the module.
+      start_cold(opts)
+      remove_beam(Module4)
+      run(opts)
+      refute Map.has_key?(cache_state().module_infos, Module4)
+
+      File.write!(beam_path, bytecode)
+      report_compiled(Module4)
+
+      assert count_built_bundles(fn -> run(opts) end) == 1
+      added_js = page_bundle_js(Module3)
+      assert_data_layer_pages_match_cold(opts)
+      assert page_bundle_js(Module3) == added_js
+    end
+
+    test "an implementation for a built-in type, removed and restored, is in the bundle of a page calling its protocol again",
+         %{opts: opts} do
+      # The test env consolidates protocols, but a compile without the beam of an implementation
+      # doesn't consolidate the protocol again, so its beam stays as it was, as an unconsolidated
+      # protocol's does.
+      impl = Module.safe_concat(Module14, Integer)
+      Code.ensure_loaded!(impl)
+      run(opts)
+      first_js = page_bundle_js(Module15)
+
+      {_module_info, put_beam_back} = compile_without_beam(impl, opts)
+      removed_js = page_bundle_js(Module15)
+      put_beam_back.()
+
+      refute removed_js == first_js
+      assert count_built_bundles(fn -> run(opts) end) == 1
+      assert page_bundle_js(Module15) == first_js
+    end
+
+    test "a new implementation for a struct type rebuilds no page", %{opts: opts} do
+      impl = Module.safe_concat(Module14, Module16)
+      Code.ensure_loaded!(impl)
+
+      {_module_info, put_beam_back} = compile_without_beam(impl, opts)
+      refute Map.has_key?(cache_state().module_infos, impl)
+      put_beam_back.()
+
+      {record_built, recorded_built} = record_calls()
+      run(Keyword.put(opts, :bundles_built, record_built))
+
+      assert Map.has_key?(cache_state().module_infos, impl)
+
+      built_pages =
+        recorded_built.()
+        |> List.flatten()
+        |> Enum.reject(&(&1 in [:runtime, :data_model, :chunks]))
+
+      assert built_pages == []
     end
 
     test "a run with no changes rebuilds no page", %{opts: opts} do
@@ -7640,6 +7824,19 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert CallGraph.has_edge?(cache_state().call_graph, {Module1, :template, 0}, vertex)
     end
 
+    test "rebuilds the pages reaching a module when an entity type it names gets another default",
+         %{opts: opts} do
+      call_missing_erlang_module({Module1, :template, 0})
+      num_pages = count_pages_reaching(Module1)
+
+      write_struct_builder_beam(Module12)
+      run(opts)
+
+      redefine_token_default("other-default")
+
+      assert count_built_bundles(fn -> run(opts) end) == num_pages
+    end
+
     test "puts the compiled functions of a module in the pages that reach it", %{opts: opts} do
       call_missing_erlang_module({Module1, :template, 0})
       write_erlang_beam("run(X) -> helper(X).\nhelper(X) -> {X, 1}.")
@@ -8370,6 +8567,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
         File.rm_rf!(@incremental_app_dir)
 
         Enum.each(incremental_sources(), fn {module, _code} -> unload(module) end)
+        Enum.each(incremental_late_modules(), &unload/1)
         Cache.reset()
       end)
 
@@ -8454,7 +8652,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
                  {:chunk, [IncrementalBuild.Struct1]},
                  {:page, IncrementalBuild.Page1},
                  {:page, IncrementalBuild.Page2}
-               ]
+               ],
+               remove_called_module: [{:page, IncrementalBuild.Page2}],
+               restore_module: [{:page, IncrementalBuild.Page1}, {:page, IncrementalBuild.Page2}]
              ]
 
       incremental_records = running_vm_records ++ [restarted_vm_record] ++ new_vm_records

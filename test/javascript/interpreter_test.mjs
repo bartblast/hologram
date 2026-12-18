@@ -15,6 +15,9 @@ import {
   buildUndefinedFunctionErrorMsg,
   buildWithClauseErrorMsg,
   contextFixture,
+  DEEP_NESTING,
+  DEEP_TERM_SHAPES,
+  deepTermFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
   sinon,
@@ -49,6 +52,426 @@ function compiledFunFixture(env = [Type.atom("a"), Type.atom("b")]) {
     env,
     (...args) => Type.tuple(args),
   );
+}
+
+// A term whose every level holds the level below twice, so it has 2^300 paths to the leaf.
+function doublingTermFixture(leaf) {
+  let term = leaf;
+
+  for (let i = 0; i < 300; ++i) {
+    term = Type.tuple([term, term]);
+  }
+
+  return term;
+}
+
+// Nests maps of 33 keys as the given position ("key" or "value") of each other.
+function nestedBigMapsFixture(position, depth, leaf) {
+  let term = leaf;
+
+  for (let i = 0; i < depth; ++i) {
+    term = Type.map(
+      Array.from({length: 33}, (_, j) => {
+        const isHolder = j === 0;
+
+        return [
+          Type.tuple([
+            Type.integer(j),
+            isHolder && position === "key" ? term : Type.integer(0),
+          ]),
+          isHolder && position === "value" ? term : Type.integer(0),
+        ];
+      }),
+    );
+  }
+
+  return term;
+}
+
+// The tests isEqual() and isStrictlyEqual() share for deeply nested terms.
+function defineDeepEqualityTests(isEqual) {
+  for (const shape of DEEP_TERM_SHAPES) {
+    it(`${shape}, deeply nested terms`, () => {
+      const term = deepTermFixture(shape);
+
+      assert.isTrue(isEqual(term, deepTermFixture(shape)));
+
+      assert.isFalse(
+        isEqual(term, deepTermFixture(shape, {leaf: Type.integer(2)})),
+      );
+    });
+
+    it(`${shape}, around the 100th level`, () => {
+      for (const depth of [99, 100, 101, 102, 200, 201]) {
+        const term = deepTermFixture(shape, {depth});
+
+        assert.isTrue(isEqual(term, deepTermFixture(shape, {depth})));
+
+        assert.isFalse(
+          isEqual(term, deepTermFixture(shape, {depth, leaf: Type.integer(2)})),
+        );
+      }
+    });
+  }
+
+  it("finds a difference on either side of a deeply nested term", () => {
+    const build = (first, deep, last) =>
+      Type.tuple([
+        Type.tuple([Type.integer(first)]),
+        deepTermFixture("tuple", {depth: 350, leaf: Type.integer(deep)}),
+        Type.tuple([Type.integer(last)]),
+      ]);
+
+    assert.isTrue(isEqual(build(1, 1, 1), build(1, 1, 1)));
+    assert.isFalse(isEqual(build(1, 1, 1), build(2, 1, 1)));
+    assert.isFalse(isEqual(build(1, 1, 1), build(1, 2, 1)));
+    assert.isFalse(isEqual(build(1, 1, 1), build(1, 1, 2)));
+  });
+
+  // Going through all the pairs would take 2^300 steps
+  it("stops at the first difference of terms that hold the same nested term many times", () => {
+    const build = doublingTermFixture;
+
+    assert.isFalse(isEqual(build(Type.integer(1)), build(Type.integer(2))));
+
+    // The difference comes after a deep equal pair and before the pairs of equal terms
+    const buildTuple = (value) =>
+      Type.tuple([
+        deepTermFixture("tuple", {depth: 150}),
+        Type.tuple([Type.integer(value)]),
+        build(Type.integer(1)),
+      ]);
+
+    assert.isFalse(isEqual(buildTuple(1), buildTuple(2)));
+  });
+
+  it("maps of more than 32 keys holding deeply nested values", () => {
+    const build = (leaf) =>
+      nestedBigMapsFixture("value", 1_000, Type.integer(leaf));
+
+    const term = build(1);
+
+    assert.isTrue(isEqual(term, build(1)));
+    assert.isFalse(isEqual(term, build(2)));
+  });
+
+  it("isn't affected by an earlier check that threw", () => {
+    // The getter raises after the deep pair before it was put off
+    const faultyTerm = {
+      get type() {
+        throw new Error("my_message");
+      },
+    };
+
+    const build = (last) =>
+      Type.tuple([
+        deepTermFixture("tuple", {depth: 150, leaf: Type.integer(last)}),
+        last === 1 ? faultyTerm : Type.atom("a"),
+      ]);
+
+    assert.throws(() => isEqual(build(1), build(2)), "my_message");
+
+    assert.isTrue(
+      isEqual(Type.tuple([Type.atom("a")]), Type.tuple([Type.atom("a")])),
+    );
+  });
+}
+
+// The tests compareTerms() and compareTermsExactly() share for deeply nested terms.
+function defineDeepComparisonTests(compare) {
+  const assertBefore = (term1, term2) => {
+    assert.equal(compare(term1, term2), -1);
+    assert.equal(compare(term2, term1), 1);
+  };
+
+  for (const shape of DEEP_TERM_SHAPES) {
+    it(`${shape}, deeply nested terms`, () => {
+      const term = deepTermFixture(shape);
+
+      assert.equal(compare(term, deepTermFixture(shape)), 0);
+      assertBefore(term, deepTermFixture(shape, {leaf: Type.integer(2)}));
+    });
+
+    it(`${shape}, around the 100th level`, () => {
+      for (const depth of [99, 100, 101, 102, 200, 201]) {
+        const term = deepTermFixture(shape, {depth});
+
+        assert.equal(compare(term, deepTermFixture(shape, {depth})), 0);
+
+        assertBefore(
+          term,
+          deepTermFixture(shape, {depth, leaf: Type.integer(2)}),
+        );
+      }
+    });
+  }
+
+  it("decides by the first difference, however deep it is", () => {
+    const nest = (value) =>
+      deepTermFixture("tuple", {depth: 150, leaf: Type.integer(value)});
+
+    assertBefore(
+      Type.tuple([nest(1), Type.integer(2)]),
+      Type.tuple([nest(2), Type.integer(1)]),
+    );
+
+    assertBefore(
+      Type.tuple([Type.integer(1), nest(2)]),
+      Type.tuple([Type.integer(2), nest(1)]),
+    );
+
+    assertBefore(
+      Type.tuple([nest(1), Type.integer(1)]),
+      Type.tuple([nest(1), Type.integer(2)]),
+    );
+  });
+
+  it("compares map keys before map values, however deep the keys are", () => {
+    const build = (size, deepKeyLeaf, value) =>
+      Type.map(
+        Array.from({length: size}, (_, i) => [
+          Type.tuple([
+            Type.integer(i),
+            deepTermFixture("tuple", {
+              depth: 150,
+              leaf: Type.integer(i === 0 ? deepKeyLeaf : 0),
+            }),
+          ]),
+          Type.integer(value),
+        ]),
+      );
+
+    for (const size of [1, 3, 33]) {
+      assertBefore(build(size, 1, 2), build(size, 2, 1));
+      assertBefore(build(size, 1, 1), build(size, 1, 2));
+    }
+  });
+
+  // Going through all the pairs would take 2^300 steps
+  it("stops at the first difference of terms that hold the same nested term many times", () => {
+    assertBefore(
+      doublingTermFixture(Type.integer(1)),
+      doublingTermFixture(Type.integer(2)),
+    );
+  });
+
+  it("maps of more than 32 keys holding deeply nested values", () => {
+    const build = (leaf) =>
+      nestedBigMapsFixture("value", 1_000, Type.integer(leaf));
+
+    const term = build(1);
+
+    assert.equal(compare(term, build(1)), 0);
+    assertBefore(term, build(2));
+  });
+
+  // Comparing a pair of keys twice at each level would take 2^120 steps
+  it("maps of more than 32 keys nested as keys of each other", () => {
+    const build = (leaf) =>
+      nestedBigMapsFixture("key", 120, Type.integer(leaf));
+
+    const term = build(1);
+
+    assert.equal(compare(term, build(1)), 0);
+    assertBefore(term, build(2));
+  });
+
+  it("maps with container keys around the levels where their order is put off", () => {
+    for (const size of [3, 33]) {
+      for (const depth of [49, 50, 51, 52, 98, 99, 100, 101]) {
+        const build = (lastValue) =>
+          deepTermFixture("tuple", {
+            depth,
+            leaf: Type.map(
+              Array.from({length: size}, (_, i) => [
+                Type.tuple([Type.integer(i)]),
+                Type.integer(i === size - 1 ? lastValue : 0),
+              ]),
+            ),
+          });
+
+        assert.equal(compare(build(1), build(1)), 0);
+        assertBefore(build(1), build(2));
+      }
+    }
+  });
+
+  it("isn't affected by an earlier comparison that threw", () => {
+    const faultyTerm = {
+      get type() {
+        throw new Error("my_message");
+      },
+    };
+
+    const deepTerm = (leaf) =>
+      deepTermFixture("tuple", {depth: 150, leaf: Type.integer(leaf)});
+
+    assert.throws(
+      () =>
+        compare(
+          Type.tuple([deepTerm(1), faultyTerm]),
+          Type.tuple([deepTerm(2), Type.atom("a")]),
+        ),
+      "my_message",
+    );
+
+    assert.equal(compare(deepTerm(1), deepTerm(1)), 0);
+    assertBefore(deepTerm(1), deepTerm(2));
+  });
+}
+
+// A compiled fun of arity 1 restored before its code was there.
+function pendingFunFixture(module) {
+  return Type.compiledFunction(
+    Type.atom(module),
+    "-my_fun/0-fun-0-",
+    1,
+    0,
+    12345,
+    [Type.atom("a"), Type.atom("b")],
+    Interpreter.PENDING_LAMBDA,
+  );
+}
+
+// Registers a lambda that returns its arg and env values in a tuple.
+function defineLambdaFixture(module, index, oldUniq) {
+  Interpreter.defineCompiledLambda(
+    module,
+    `-my_fun/0-fun-${index}-`,
+    3,
+    index,
+    oldUniq,
+    (...args) => Type.tuple(args),
+  );
+}
+
+// The calls of compiled funs whose lambda is pending, for each function that calls funs.
+// tailCall says whether the call hides the caller's frame once the fun counts as called.
+function testPendingLambda(call, {tailCall}) {
+  describe("compiled fun with a pending lambda", () => {
+    const args = [Type.integer(1)];
+
+    const buildFrame = (functionName) => ({
+      module: "my_module",
+      moduleIsAtom: true,
+      function: functionName,
+      arityOrArgs: 1,
+      file: null,
+      line: null,
+      errorInfo: null,
+      hidden: false,
+    });
+
+    const boxedFrame = (functionName) =>
+      Type.tuple([
+        Type.atom("my_module"),
+        Type.atom(functionName),
+        Type.integer(1),
+        Type.list(),
+      ]);
+
+    const raise = (fun, callArgs) => {
+      try {
+        call(fun, callArgs);
+      } catch (error) {
+        return error;
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    // The caller's frame is kept when the call fails before the fun counts as called.
+    const keptFrames = [boxedFrame("my_fun"), boxedFrame("my_outer_fun")];
+
+    const assertUndef = (fun) => {
+      const error = raise(fun, args);
+      const callerFrames = tailCall ? keptFrames.slice(1) : keptFrames;
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(error.value, Type.atom("undef"));
+
+      assert.deepStrictEqual(
+        Interpreter.boxStacktrace(error),
+        Type.list([
+          Type.tuple([fun, Type.list(args), Type.list()]),
+          ...callerFrames,
+        ]),
+      );
+    };
+
+    beforeEach(() => {
+      CallStack.reset();
+      CallStack.push(buildFrame("my_outer_fun"));
+      CallStack.push(buildFrame("my_fun"));
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("runs the lambda registered since, with the env", () => {
+      const fun = pendingFunFixture("pending_lambda_test_registered");
+      defineLambdaFixture("pending_lambda_test_registered", 0, 12345);
+
+      assert.deepStrictEqual(
+        call(fun, args),
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+
+    it("raises badarity for the wrong number of args, whether the code is there or not", () => {
+      defineLambdaFixture("pending_lambda_test_registered", 0, 12345);
+      defineLambdaFixture("pending_lambda_test_other_version", 0, 54321);
+
+      for (const module of [
+        "pending_lambda_test_registered",
+        "pending_lambda_test_other_version",
+        "pending_lambda_test_no_module",
+      ]) {
+        const fun = pendingFunFixture(module);
+        const error = raise(fun, []);
+
+        assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          error.value,
+          Type.tuple([Type.atom("badarity"), Type.tuple([fun, Type.list([])])]),
+        );
+
+        assert.deepStrictEqual(
+          Interpreter.boxStacktrace(error),
+          Type.list(keptFrames),
+        );
+      }
+    });
+
+    it("raises badfun when only another version of the module is there", () => {
+      const fun = pendingFunFixture("pending_lambda_test_other_version");
+      defineLambdaFixture("pending_lambda_test_other_version", 0, 54321);
+
+      const error = raise(fun, args);
+
+      assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        error.value,
+        Type.tuple([Type.atom("badfun"), fun]),
+      );
+
+      assert.deepStrictEqual(
+        Interpreter.boxStacktrace(error),
+        Type.list(keptFrames),
+      );
+    });
+
+    it("raises undef when the module isn't there", () => {
+      assertUndef(pendingFunFixture("pending_lambda_test_no_module"));
+    });
+
+    it("raises undef when the module's version is there but not the lambda", () => {
+      defineLambdaFixture("pending_lambda_test_other_lambda", 1, 12345);
+
+      assertUndef(pendingFunFixture("pending_lambda_test_other_lambda"));
+    });
+  });
 }
 
 describe("Interpreter", () => {
@@ -1893,6 +2316,16 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(callResult, Type.integer(5));
     });
 
+    it("keeps the full name of an Elixir module whose name starts with a colon", () => {
+      const result = Interpreter.buildFunctionCapture(
+        Type.atom("Elixir.:foo"),
+        Type.atom("bar"),
+        0,
+      );
+
+      assert.equal(result.capturedModule, ":Elixir.:foo");
+    });
+
     it("raises UndefinedFunctionError when the captured function is not exported", () => {
       const result = Interpreter.buildFunctionCapture(
         Type.alias("Kernel"),
@@ -1905,6 +2338,12 @@ describe("Interpreter", () => {
         "UndefinedFunctionError",
         "function Kernel.not_a_function/1 is undefined or private",
       );
+    });
+  });
+
+  describe("asyncCallAnonymousFunction() pending lambda", () => {
+    testPendingLambda(Interpreter.asyncCallAnonymousFunction, {
+      tailCall: false,
     });
   });
 
@@ -1972,6 +2411,34 @@ describe("Interpreter", () => {
         "BadArityError",
         buildBadArityErrorMsg(fun, args),
       );
+    });
+
+    testPendingLambda(Interpreter.callAnonymousFunction, {tailCall: false});
+
+    it("raises UndefinedFunctionError naming the fun when a compiled fun has no code", () => {
+      const fun = pendingFunFixture("pending_lambda_test_no_module");
+
+      let error;
+
+      try {
+        Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
+      } catch (caught) {
+        error = caught;
+      }
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.equal(error.type, "UndefinedFunctionError");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.equal(error.text, "undefined function");
+
+      for (const key of ["module", "function", "arity", "reason"]) {
+        assert.deepStrictEqual(
+          Type.mapGet(error.struct, Type.atom(key)),
+          Type.nil(),
+        );
+      }
+
+      assert.include(error.message, `${Interpreter.inspect(fun)}(1)`);
     });
   });
 
@@ -2674,6 +3141,59 @@ describe("Interpreter", () => {
 
         assert.isFalse(CallStack.peek().hidden);
       }
+    });
+
+    testPendingLambda(Interpreter.callFunLast, {tailCall: true});
+  });
+
+  describe("canCallFun()", () => {
+    const args = [Type.integer(1)];
+
+    it("accepts a fun of the arity of the args", () => {
+      assert.isTrue(Interpreter.canCallFun(compiledFunFixture(), args));
+    });
+
+    it("rejects a term that isn't a fun", () => {
+      assert.isFalse(Interpreter.canCallFun(Type.atom("foo"), args));
+    });
+
+    it("rejects a fun of another arity", () => {
+      assert.isFalse(Interpreter.canCallFun(compiledFunFixture(), []));
+    });
+
+    it("sets a pending lambda registered by now", () => {
+      const fun = pendingFunFixture("can_call_fun_test_registered");
+
+      assert.isTrue(Interpreter.canCallFun(fun, args));
+      assert.strictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
+
+      defineLambdaFixture("can_call_fun_test_registered", 0, 12345);
+
+      assert.isTrue(Interpreter.canCallFun(fun, args));
+
+      assert.strictEqual(
+        fun.lambda,
+        Interpreter.compiledLambda("can_call_fun_test_registered", 0, 12345)
+          .lambda,
+      );
+    });
+
+    it("rejects a fun of another version of a module", () => {
+      const fun = pendingFunFixture("can_call_fun_test_versions");
+
+      // The old uniq of this version ends with the fun's.
+      defineLambdaFixture("can_call_fun_test_versions", 0, 912345);
+
+      assert.isFalse(Interpreter.canCallFun(fun, args));
+      assert.strictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
+    });
+
+    it("accepts a fun of a version registered next to another one", () => {
+      const fun = pendingFunFixture("can_call_fun_test_two_versions");
+      defineLambdaFixture("can_call_fun_test_two_versions", 0, 54321);
+      defineLambdaFixture("can_call_fun_test_two_versions", 1, 12345);
+
+      assert.isTrue(Interpreter.canCallFun(fun, args));
     });
   });
 
@@ -3430,7 +3950,7 @@ describe("Interpreter", () => {
         assert.equal(result, -1);
       });
 
-      it("keys of a lower type that only one map has decide without being ordered", () => {
+      it("keys of a lower type that only one map has decide", () => {
         const result = Interpreter.compareTerms(
           Type.map([
             [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
@@ -3609,6 +4129,72 @@ describe("Interpreter", () => {
         );
 
         assert.equal(result, -1);
+      });
+
+      it("values decide in the order of atom key names", () => {
+        // The atoms are first used here, in the reverse order of their names
+        const key1 = Type.atom("zz_key_order");
+        const key2 = Type.atom("aa_key_order");
+
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [key1, Type.integer(1)],
+            [key2, Type.integer(2)],
+          ]),
+          Type.map([
+            [key1, Type.integer(2)],
+            [key2, Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("values decide in exact key order, integer keys before float keys", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.integer(2), Type.integer(1)],
+            [Type.float(1.5), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.integer(2), Type.integer(2)],
+            [Type.float(1.5), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("values decide in exact key order in maps of more than 32 keys", () => {
+        const build = (value1, value2) =>
+          Type.map([
+            ...Array.from({length: 33}, (_, i) => [
+              Type.tuple([Type.integer(i)]),
+              Type.integer(0),
+            ]),
+            [Type.integer(2), Type.integer(value1)],
+            [Type.float(1.5), Type.integer(value2)],
+          ]);
+
+        assert.equal(Interpreter.compareTerms(build(1, 2), build(2, 1)), -1);
+        assert.equal(Interpreter.compareTerms(build(2, 1), build(1, 2)), 1);
+      });
+
+      it("keys compare exactly in maps of more than 32 keys", () => {
+        const build = (key) =>
+          Type.map([
+            ...Array.from({length: 33}, (_, i) => [
+              Type.tuple([Type.integer(i)]),
+              Type.integer(0),
+            ]),
+            [key, Type.integer(0)],
+          ]);
+
+        const map1 = build(Type.integer(1));
+        const map2 = build(Type.float(1.0));
+
+        assert.equal(Interpreter.compareTerms(map1, map2), -1);
+        assert.equal(Interpreter.compareTerms(map2, map1), 1);
       });
 
       it("values compare loosely", () => {
@@ -4296,6 +4882,28 @@ describe("Interpreter", () => {
         assert.equal(compare(record2, record1), 1);
       });
     });
+
+    describe("deeply nested terms", () => {
+      defineDeepComparisonTests(Interpreter.compareTerms);
+
+      it("compares numbers by value and map keys exactly", () => {
+        const build = (shape, leaf) =>
+          deepTermFixture(shape, {depth: 150, leaf});
+
+        for (const shape of ["tuple", "mapValue"]) {
+          const term1 = build(shape, Type.integer(1));
+          const term2 = build(shape, Type.float(1.0));
+
+          assert.equal(Interpreter.compareTerms(term1, term2), 0);
+        }
+
+        const map1 = build("mapKey", Type.integer(1));
+        const map2 = build("mapKey", Type.float(1.0));
+
+        assert.equal(Interpreter.compareTerms(map1, map2), -1);
+        assert.equal(Interpreter.compareTerms(map2, map1), 1);
+      });
+    });
   });
 
   describe("compareTermsExactly()", () => {
@@ -4333,6 +4941,57 @@ describe("Interpreter", () => {
       );
 
       assert.equal(result, -1);
+    });
+
+    describe("deeply nested terms", () => {
+      defineDeepComparisonTests(Interpreter.compareTermsExactly);
+
+      it("compares numbers exactly", () => {
+        const term1 = deepTermFixture("tuple", {leaf: Type.integer(1)});
+        const term2 = deepTermFixture("tuple", {leaf: Type.float(1.0)});
+
+        assert.equal(Interpreter.compareTermsExactly(term1, term2), -1);
+        assert.equal(Interpreter.compareTermsExactly(term2, term1), 1);
+      });
+    });
+  });
+
+  describe("compiledLambda()", () => {
+    const lambda = () => Type.atom("result");
+
+    beforeEach(() => {
+      Interpreter.defineCompiledLambda(
+        "compiled_lambda_test",
+        "-f/1-fun-0-",
+        2,
+        3,
+        123,
+        lambda,
+      );
+    });
+
+    it("registered lambda", () => {
+      const entry = Interpreter.compiledLambda("compiled_lambda_test", 3, 123);
+
+      assert.deepStrictEqual(entry, {
+        name: "-f/1-fun-0-",
+        totalArity: 2,
+        lambda: lambda,
+      });
+    });
+
+    it("unknown module", () => {
+      assert.isNull(
+        Interpreter.compiledLambda("compiled_lambda_test_other", 3, 123),
+      );
+    });
+
+    it("unknown index", () => {
+      assert.isNull(Interpreter.compiledLambda("compiled_lambda_test", 4, 123));
+    });
+
+    it("unknown old uniq", () => {
+      assert.isNull(Interpreter.compiledLambda("compiled_lambda_test", 3, 124));
     });
   });
 
@@ -6952,6 +7611,45 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("defineCompiledLambda()", () => {
+    const define = (index, oldUniq, lambda) =>
+      Interpreter.defineCompiledLambda(
+        "define_compiled_lambda_test",
+        "-f/1-fun-0-",
+        1,
+        index,
+        oldUniq,
+        lambda,
+      );
+
+    const registered = (index, oldUniq) =>
+      Interpreter.compiledLambda("define_compiled_lambda_test", index, oldUniq)
+        .lambda;
+
+    it("defining a lambda again replaces it", () => {
+      const lambda = () => Type.atom("new");
+
+      define(0, 1, () => Type.atom("old"));
+      define(0, 1, lambda);
+
+      assert.strictEqual(registered(0, 1), lambda);
+    });
+
+    it("keeps the lambdas of one module and of its versions separate", () => {
+      const lambda1 = () => Type.atom("a");
+      const lambda2 = () => Type.atom("b");
+      const lambda3 = () => Type.atom("c");
+
+      define(1, 1, lambda1);
+      define(2, 1, lambda2);
+      define(1, 2, lambda3);
+
+      assert.strictEqual(registered(1, 1), lambda1);
+      assert.strictEqual(registered(2, 1), lambda2);
+      assert.strictEqual(registered(1, 2), lambda3);
+    });
+  });
+
   describe("defineElixirFunction()", () => {
     afterEach(() => {
       ERTS.moduleMetadata = {};
@@ -9459,6 +10157,207 @@ describe("Interpreter", () => {
       });
     });
 
+    describe("deeply nested terms", () => {
+      // Each shape wraps a term and puts the given text before and after the term's own text.
+      const shapes = {
+        improperList: {
+          after: " | 1]",
+          before: "[",
+          wrap: (term) => Type.improperList([term, Type.integer(1)]),
+        },
+        // The tuple keeps the tail from being the rest of the list
+        improperListTail: {
+          after: "}]",
+          before: "[1 | {",
+          wrap: (term) =>
+            Type.improperList([Type.integer(1), Type.tuple([term])]),
+        },
+        keywordList: {
+          after: ", b: 1]",
+          before: "[a: ",
+          wrap: (term) =>
+            Type.keywordList([
+              [Type.atom("a"), term],
+              [Type.atom("b"), Type.integer(1)],
+            ]),
+        },
+        list: {
+          after: ", 1]",
+          before: "[",
+          wrap: (term) => Type.list([term, Type.integer(1)]),
+        },
+        mapKey: {
+          after: " => 1}",
+          before: "%{",
+          wrap: (term) => Type.map([[term, Type.integer(1)]]),
+        },
+        mapValue: {
+          after: "}",
+          before: "%{a: ",
+          wrap: (term) => Type.map([[Type.atom("a"), term]]),
+        },
+        tuple: {
+          after: ", 3}",
+          before: "{2, ",
+          wrap: (term) => Type.tuple([Type.integer(2), term, Type.integer(3)]),
+        },
+      };
+
+      const mix = Object.values(shapes);
+
+      const build = (wrappers, depth, leaf, leafText) => {
+        const after = [];
+        const before = [];
+        let term = leaf;
+
+        for (let i = 0; i < depth; ++i) {
+          const wrapper = wrappers[i % wrappers.length];
+
+          after.push(wrapper.after);
+          before.push(wrapper.before);
+          term = wrapper.wrap(term);
+        }
+
+        return {
+          term,
+          expected: before.reverse().join("") + leafText + after.join(""),
+        };
+      };
+
+      for (const [name, wrappers] of [
+        ...Object.entries(shapes).map(([name, shape]) => [name, [shape]]),
+        ["mix", mix],
+      ]) {
+        it(name, () => {
+          const {term, expected} = build(
+            wrappers,
+            DEEP_NESTING,
+            Type.integer(5),
+            "5",
+          );
+
+          // Not assert.equal(), as a failure would print both texts
+          assert.isTrue(Interpreter.inspect(term) === expected);
+        });
+
+        it(`${name}, around the 100th level`, () => {
+          for (const depth of [99, 100, 101, 102, 200, 201]) {
+            const {term, expected} = build(
+              wrappers,
+              depth,
+              Type.integer(5),
+              "5",
+            );
+
+            assert.equal(Interpreter.inspect(term), expected);
+          }
+        });
+      }
+
+      it("every kind of term around the 100th level", () => {
+        const leaves = [
+          [Type.list(), "[]"],
+          [Type.tuple([]), "{}"],
+          [Type.map(), "%{}"],
+          [Type.list([Type.integer(97)]), '~c"a"'],
+          [Type.range(1, 5, 2), "1..5//2"],
+          [Type.bitstring("a"), '"a"'],
+          [Type.float(1.5), "1.5"],
+          [nativeRecordFixture(), "#nr:point{x = 1,y = 2}"],
+          [
+            Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
+            "&MyModule.my_fun/2",
+          ],
+          [{entity: "MyApp.Task"}, '{"entity":"MyApp.Task"}'],
+        ];
+
+        for (const [leaf, leafText] of leaves) {
+          for (const depth of [99, 100, 101, 200]) {
+            const {term, expected} = build(
+              [shapes.tuple],
+              depth,
+              leaf,
+              leafText,
+            );
+
+            assert.equal(Interpreter.inspect(term), expected);
+          }
+        }
+      });
+
+      // The field is never shown, so its malformed range must not be inspected.
+      it("range with a field it doesn't show, beside a deep term", () => {
+        const hidden = deepTermFixture("tuple", {
+          depth: 98,
+          leaf: Type.map([[Type.atom("__struct__"), Type.alias("Range")]]),
+        });
+
+        const range = Type.mapPut(
+          Type.range(1, 5, 2),
+          Type.atom("extra"),
+          hidden,
+        );
+        const deep = deepTermFixture("tuple", {depth: 150});
+
+        assert.equal(
+          Interpreter.inspect(Type.tuple([deep, range])),
+          `{${"{".repeat(150)}1${"}".repeat(150)}, 1..5//2}`,
+        );
+      });
+
+      it("range with a step it doesn't show, beside a deep term", () => {
+        const hidden = deepTermFixture("tuple", {
+          depth: 98,
+          leaf: Type.map([[Type.atom("__struct__"), Type.alias("Range")]]),
+        });
+
+        const range = Type.mapPut(
+          Type.range(1, 5, 1),
+          Type.atom("step"),
+          hidden,
+        );
+        const deep = deepTermFixture("tuple", {depth: 150});
+
+        assert.equal(
+          Interpreter.inspect(Type.tuple([deep, range])),
+          `{${"{".repeat(150)}1${"}".repeat(150)}, 1..5}`,
+        );
+      });
+
+      it("the same nested term in several places", () => {
+        const {term, expected} = build(mix, 250, Type.integer(5), "5");
+
+        const result = Interpreter.inspect(
+          Type.list([term, Type.tuple([term]), term]),
+        );
+
+        assert.equal(result, `[${expected}, {${expected}}, ${expected}]`);
+      });
+
+      it("opts reach the nested terms", () => {
+        const leaf = Type.map([
+          [Type.atom("__exception__"), Type.integer(1)],
+          [Type.atom("__struct__"), Type.integer(2)],
+        ]);
+
+        const opts = Type.keywordList([
+          [
+            Type.atom("custom_options"),
+            Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
+          ],
+        ]);
+
+        const {term, expected} = build(
+          mix,
+          250,
+          leaf,
+          "%{__exception__: 1, __struct__: 2}",
+        );
+
+        assert.equal(Interpreter.inspect(term, opts), expected);
+      });
+    });
+
     // A query term is the value that reaches this - the query stages build it as a plain object.
     describe("value with no boxed type", () => {
       it("plain object", () => {
@@ -9779,6 +10678,17 @@ describe("Interpreter", () => {
             compiledFunFixture([Type.integer(2)]),
           ),
         );
+      });
+    });
+
+    describe("deeply nested terms", () => {
+      defineDeepEqualityTests(Interpreter.isEqual);
+
+      it("compares numbers by value", () => {
+        const term1 = deepTermFixture("tuple", {leaf: Type.integer(1)});
+        const term2 = deepTermFixture("tuple", {leaf: Type.float(1.0)});
+
+        assert.isTrue(Interpreter.isEqual(term1, term2));
       });
     });
   });
@@ -10720,6 +11630,17 @@ describe("Interpreter", () => {
 
     it("equal but not strictly equal", () => {
       assert.isFalse(isStrictlyEqual(Type.integer(1), Type.float(1.0)));
+    });
+
+    describe("deeply nested terms", () => {
+      defineDeepEqualityTests(isStrictlyEqual);
+
+      it("compares numbers exactly", () => {
+        const term1 = deepTermFixture("tuple", {leaf: Type.integer(1)});
+        const term2 = deepTermFixture("tuple", {leaf: Type.float(1.0)});
+
+        assert.isFalse(isStrictlyEqual(term1, term2));
+      });
     });
   });
 
@@ -17287,7 +18208,17 @@ describe("Interpreter", () => {
       );
     });
 
-    it("raises badarity for a fun", () => {
+    it("raises badfun for a fun of the arity of the args", () => {
+      const fun = compiledFunFixture();
+
+      assert.deepStrictEqual(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        raise(fun, [Type.integer(1)]).value,
+        Type.tuple([Type.atom("badfun"), fun]),
+      );
+    });
+
+    it("raises badarity for a fun of another arity", () => {
       const fun = compiledFunFixture();
       const args = [Type.integer(1), Type.integer(2)];
 

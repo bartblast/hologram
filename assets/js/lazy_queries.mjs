@@ -10,6 +10,7 @@ import Serializer from "./serializer.mjs";
 import SyncStream from "./sync_stream.mjs";
 import Tabs from "./tabs.mjs";
 import Type from "./type.mjs";
+import Utils from "./utils.mjs";
 
 // The answers of a server, or of a proxy before it, that couldn't take a request just then: a
 // request timeout, too many requests, and no such route, which a node running the app's older code
@@ -18,6 +19,11 @@ const BUSY_STATUSES = new Set([404, 408, 429]);
 
 // The answer to a request too big to take.
 const TOO_BIG_STATUS = 413;
+
+// The most levels of arrays and objects the arguments of a query nest that go to the server and
+// to other tabs as parsed JSON. Deeper ones go as their text, since the native walks of a parsed
+// value, JSON.stringify and the structured clone of a message, overflow the stack on them.
+const MAX_PARSED_ARGS_NESTING = 1_000;
 
 // What this tab asks of its sync session: the lazy queries it keeps open, kept subscribed, and the
 // rows of lazy types it holds, presented for the session to verify.
@@ -130,8 +136,10 @@ export default class LazyQueries {
   static #sending = false;
 
   // The queries on this tab's screen, by key, each with what a subscribe names it by: {args, field,
-  // module, size}, with null args for arguments that can't be sent. With it the query's term, the
-  // window it reads (see #windowOf), and the cids of the components that showed it last.
+  // module, size, spelledArgs}, with the arguments' serialized text as spelledArgs and parsed as
+  // args, null args for ones nested too deep (see MAX_PARSED_ARGS_NESTING), and both null for ones
+  // that can't be sent. With it the query's term, the window it reads (see #windowOf), and the cids
+  // of the components that showed it last.
   static #shown = new Map();
 
   // The derived fields told to have a query too big to send, as "<module> <field>": a key holds the
@@ -262,7 +270,10 @@ export default class LazyQueries {
   // rebuild seq is that of the place the tab held, 0 for none. Answers whether the tab is a new one.
   static takeTab(tab, queries, records, anew = false, rebuildSeq = 0) {
     const before = $.#others.get(tab);
-    const after = new Map(queries);
+
+    const after = new Map(
+      queries.map(([key, query]) => [key, $.#withSpelledArgs(query)]),
+    );
 
     $.#others.set(tab, after);
 
@@ -570,9 +581,10 @@ export default class LazyQueries {
     $.#refused.get(key)?.delete($.#askedAs(query));
   }
 
-  // What tells one way of asking a query from another.
-  static #askedAs({args, field, module}) {
-    return JSON.stringify([module, field, args]);
+  // What tells one way of asking a query from another, as JSON.stringify writes [module, field,
+  // args], with no walk of the arguments.
+  static #askedAs({field, module, spelledArgs}) {
+    return `[${JSON.stringify(module)},${JSON.stringify(field)},${spelledArgs}]`;
   }
 
   // Closes the ones of the given queries that no tab keeps open any more. The answer of one a page
@@ -677,6 +689,37 @@ export default class LazyQueries {
     return rows;
   }
 
+  // Whether the given JSON text nests arrays and objects more than MAX_PARSED_ARGS_NESTING levels.
+  static #isNestedDeep(text) {
+    let depth = 0;
+
+    for (let index = 0; index < text.length; ++index) {
+      switch (text.charCodeAt(index)) {
+        // A quote, whose string is skipped up to its closing quote, past each escaped character.
+        case 34:
+          while (++index < text.length && text.charCodeAt(index) !== 34) {
+            if (text.charCodeAt(index) === 92) ++index;
+          }
+
+          break;
+
+        // [ and {
+        case 91:
+        case 123:
+          if (++depth > MAX_PARSED_ARGS_NESTING) return true;
+          break;
+
+        // ] and }
+        case 93:
+        case 125:
+          --depth;
+          break;
+      }
+    }
+
+    return false;
+  }
+
   // Whether this tab itself keeps the given lazy query open.
   static #isOwn(key) {
     return $.#shown.has(key) || $.#recent.has(key);
@@ -712,7 +755,8 @@ export default class LazyQueries {
 
     return (
       queries.find(
-        (query) => query.args !== null && !refused?.has($.#askedAs(query)),
+        (query) =>
+          query.spelledArgs !== null && !refused?.has($.#askedAs(query)),
       ) ?? null
     );
   }
@@ -738,7 +782,7 @@ export default class LazyQueries {
     const recent = [...queries].filter(
       ([key, query]) =>
         !$.#shown.has(key) &&
-        query.args !== null &&
+        query.spelledArgs !== null &&
         (LocalDatabase.isQueryAnswered(key) ||
           LocalDatabase.liveCount(key) !== null) &&
         !answered.some(([_key, longer]) => $.#covers(longer, query)),
@@ -845,14 +889,15 @@ export default class LazyQueries {
       if (size > $.MAX_QUERY_LENGTH) {
         $.#tellTooBig({field, module});
 
-        return {args: null, field, module, size: 0, term, window: null};
+        return $.#unsent({field, module, term});
       }
 
       return {
-        args: JSON.parse(spelledArgs),
+        args: $.#isNestedDeep(spelledArgs) ? null : JSON.parse(spelledArgs),
         field,
         module,
         size,
+        spelledArgs,
         term,
         window: $.#windowOf(term),
       };
@@ -862,7 +907,7 @@ export default class LazyQueries {
         error,
       );
 
-      return {args: null, field, module, size: 0, term, window: null};
+      return $.#unsent({field, module, term});
     }
   }
 
@@ -955,7 +1000,7 @@ export default class LazyQueries {
     }
 
     for (const [key, query] of wanted) {
-      const {args, field, module, size} = query;
+      const {args, field, module, size, spelledArgs} = query;
 
       length += size;
 
@@ -970,7 +1015,13 @@ export default class LazyQueries {
 
       $.#unsure.delete(key);
       subscribed.set(key, query);
-      ops.push(["subscribe", key, module, field, args]);
+      ops.push([
+        "subscribe",
+        key,
+        module,
+        field,
+        args ?? Utils.rawJson(spelledArgs),
+      ]);
     }
 
     return ops.length === 0 ? null : {ops, page, released, subscribed};
@@ -1063,10 +1114,12 @@ export default class LazyQueries {
 
     Tabs.postShown(
       [...$.#shown, ...$.#recent]
-        .filter(([_key, query]) => query.args !== null)
-        .map(([key, {args, field, module, size}]) => [
+        .filter(([_key, query]) => query.spelledArgs !== null)
+        .map(([key, {args, field, module, size, spelledArgs}]) => [
           key,
-          {args, field, module, size},
+          args === null
+            ? {args, field, module, size, spelledArgs}
+            : {args, field, module, size},
         ]),
       LocalDatabase.records(
         LocalDatabase.carriedLazyRows().map(([type, id]) => `${type} ${id}`),
@@ -1092,6 +1145,19 @@ export default class LazyQueries {
     }
   }
 
+  // What a subscribe names a query whose arguments can't be sent by.
+  static #unsent({field, module, term}) {
+    return {
+      args: null,
+      field,
+      module,
+      size: 0,
+      spelledArgs: null,
+      term,
+      window: null,
+    };
+  }
+
   // The window the given term reads a set of rows by, as {query, take}: the spelling of the query
   // with no end to its window, which tells one query's windows from another's, and how many rows the
   // window takes. Null for a term that reads no set.
@@ -1102,6 +1168,19 @@ export default class LazyQueries {
           take: term.take === null ? Infinity : Number(term.take),
         }
       : null;
+  }
+
+  // The given query another tab keeps open, as a message has it, with the text of its arguments.
+  // One of a tab of an earlier build, or with arguments nested no deeper than
+  // MAX_PARSED_ARGS_NESTING, comes with only the parsed ones.
+  static #withSpelledArgs(query) {
+    if (query.spelledArgs !== undefined) {
+      return query;
+    }
+
+    const spelledArgs = query.args === null ? null : JSON.stringify(query.args);
+
+    return {...query, spelledArgs};
   }
 }
 

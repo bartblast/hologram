@@ -3,6 +3,9 @@
 import {
   assert,
   contextFixture,
+  DEEP_NESTING,
+  DEEP_TERM_SHAPES,
+  deepTermFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
 } from "./support/helpers.mjs";
@@ -475,6 +478,198 @@ describe("Deserializer", () => {
         });
       });
 
+      describe("compiled function", () => {
+        beforeEach(() => {
+          ERTS.funSequence.reset();
+        });
+
+        // The lambda registry can't be emptied, so each test uses a module of its own.
+        let moduleCounter = 0;
+
+        const uniqueModule = () =>
+          `deserializer_test_module_${++moduleCounter}`;
+
+        // Registers a lambda of the module that returns its arg and env values in a tuple.
+        const defineLambda = (module, index = 0) =>
+          Interpreter.defineCompiledLambda(
+            module,
+            `-my_fun/0-fun-${index}-`,
+            3,
+            index,
+            12345,
+            (...args) => Type.tuple(args),
+          );
+
+        // A compiled fun of arity 1 of a registered lambda, made the way make_fun3 makes one.
+        const buildFun = (
+          module,
+          env = [
+            Type.tuple([Type.atom("a"), Type.integer(1)]),
+            Type.integer(2),
+          ],
+          index = 0,
+        ) =>
+          Type.compiledFunction(
+            Type.atom(module),
+            `-my_fun/0-fun-${index}-`,
+            1,
+            index,
+            12345,
+            env,
+            Interpreter.compiledLambda(module, index, 12345).lambda,
+          );
+
+        const expectedCallResult = Type.tuple([
+          Type.atom("x"),
+          Type.tuple([Type.atom("a"), Type.integer(1)]),
+          Type.integer(2),
+        ]);
+
+        // Starts the fun sequence over, as a page load does, and reads the saved term.
+        const restore = (term) => {
+          const serialized = serialize(term, "client");
+          ERTS.funSequence.reset();
+
+          return deserialize(serialized);
+        };
+
+        it("is called with its env after a restore", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const restored = restore(buildFun(module));
+
+          assert.deepStrictEqual(
+            Interpreter.callAnonymousFunction(restored, [Type.atom("x")]),
+            expectedCallResult,
+          );
+        });
+
+        it("keeps its module, name, arity, index, old uniq, env and lambda", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const fun = buildFun(module);
+          const restored = restore(fun);
+
+          assert.deepStrictEqual(restored, {...fun, uniq: restored.uniq});
+          assert.strictEqual(restored.context.module, fun.context.module);
+          assert.strictEqual(restored.lambda, fun.lambda);
+        });
+
+        it("is equal to the fun before the save and found as its map key", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const fun = buildFun(module);
+          const restored = restore(fun);
+
+          assert.isTrue(Interpreter.isStrictlyEqual(restored, fun));
+          assert.equal(Interpreter.compareTerms(restored, fun), 0);
+
+          const map = Type.map([[fun, Type.atom("value")]]);
+
+          assert.deepStrictEqual(
+            Type.mapGet(map, restored),
+            Type.atom("value"),
+          );
+        });
+
+        it("gets the saved uniq added to the sequence's current value", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const fun = buildFun(module);
+          const serialized = serialize(fun, "client");
+
+          ERTS.funSequence.advanceTo(100);
+
+          const restored = deserialize(serialized);
+
+          assert.equal(restored.uniq, 100 + fun.uniq);
+          assert.equal(ERTS.funSequence.current(), 100 + fun.uniq);
+        });
+
+        it("orders a fun made after the restore after the restored one", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const restored = restore(buildFun(module));
+          const made = buildFun(module);
+
+          assert.isTrue(made.uniq > restored.uniq);
+        });
+
+        it("restores copies of one fun as one fun", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const fun = buildFun(module);
+          const [restored1, restored2] = restore([fun, fun]);
+
+          assert.strictEqual(restored1, restored2);
+        });
+
+        it("restores a copy inside another fun's env as that fun", () => {
+          const module = uniqueModule();
+          defineLambda(module, 0);
+          defineLambda(module, 1);
+
+          const inner = buildFun(module, [], 1);
+          const outer = buildFun(module, [inner, Type.integer(2)], 0);
+          const [restoredInner, restoredOuter] = restore([inner, outer]);
+
+          assert.strictEqual(restoredOuter.env[0], restoredInner);
+        });
+
+        it("gets a pending lambda when its lambda isn't registered, and runs once it is", () => {
+          const module = uniqueModule();
+
+          const pending = Type.compiledFunction(
+            Type.atom(module),
+            "-my_fun/0-fun-0-",
+            1,
+            0,
+            12345,
+            [Type.tuple([Type.atom("a"), Type.integer(1)]), Type.integer(2)],
+            Interpreter.PENDING_LAMBDA,
+          );
+
+          const restored = restore(pending);
+
+          assert.strictEqual(restored.lambda, Interpreter.PENDING_LAMBDA);
+          assert.isFalse(Object.isFrozen(restored));
+
+          defineLambda(module);
+
+          assert.deepStrictEqual(
+            Interpreter.callAnonymousFunction(restored, [Type.atom("x")]),
+            expectedCallResult,
+          );
+        });
+
+        it("can be saved again while its lambda is pending", () => {
+          const module = uniqueModule();
+
+          const pending = Type.compiledFunction(
+            Type.atom(module),
+            "-my_fun/0-fun-0-",
+            1,
+            0,
+            12345,
+            [Type.integer(2)],
+            Interpreter.PENDING_LAMBDA,
+          );
+
+          const restored = restore(restore(pending));
+
+          assert.strictEqual(restored.lambda, Interpreter.PENDING_LAMBDA);
+          assert.isTrue(Interpreter.isStrictlyEqual(restored, pending));
+          assert.equal(restored.arity, 1);
+          assert.deepStrictEqual(restored.env, [Type.integer(2)]);
+        });
+      });
+
       describe("integer", () => {
         const term = Type.integer(90071992547409919007199254740991n);
 
@@ -908,6 +1103,18 @@ describe("Deserializer", () => {
         });
       });
 
+      it("object with an own __proto__ property", () => {
+        const result = deserialize('[4,{"__proto__":{"a":"i1"},"b":"i2"}]');
+
+        assert.deepStrictEqual(Object.keys(result), ["__proto__", "b"]);
+        assert.strictEqual(Object.getPrototypeOf(result), Object.prototype);
+
+        assert.deepStrictEqual(
+          Object.getOwnPropertyDescriptor(result, "__proto__"),
+          {configurable: true, enumerable: true, value: {a: 1}, writable: true},
+        );
+      });
+
       describe("string", () => {
         const term = 'a"bc';
 
@@ -985,8 +1192,160 @@ describe("Deserializer", () => {
         });
       });
 
+      it("already-parsed array, left unchanged", () => {
+        const serialized = [4, {a: "sabc", b: {t: "t", d: ["i1"]}}];
+        const copy = structuredClone(serialized);
+
+        deserialize(serialized);
+
+        assert.deepStrictEqual(serialized, copy);
+      });
+
       it("already-parsed array, version 3", () => {
         assert.equal(deserialize([3, "sabc"]), "abc");
+      });
+    });
+
+    describe("deeply nested terms", () => {
+      // Funs written whole are covered below, as they get a new uniq.
+      const shapes = DEEP_TERM_SHAPES.filter(
+        (shape) => shape !== "compiledFun" && shape !== "mix",
+      );
+
+      for (const shape of shapes) {
+        it(shape, () => {
+          const result = deserialize(serialize(deepTermFixture(shape)));
+
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(result, deepTermFixture(shape)),
+          );
+        });
+
+        it(`${shape}, around the 100th level`, () => {
+          for (const depth of [49, 50, 51, 99, 100, 101, 200]) {
+            const term = deepTermFixture(shape, {depth});
+
+            assert.deepStrictEqual(deserialize(serialize(term)), term);
+          }
+        });
+      }
+
+      it("mix", () => {
+        const build = (leaf) => {
+          let term = leaf;
+
+          for (let i = 0; i < DEEP_NESTING; ++i) {
+            term = deepTermFixture(shapes[i % shapes.length], {
+              depth: 1,
+              leaf: term,
+            });
+          }
+
+          return term;
+        };
+
+        const result = deserialize(serialize(build(Type.integer(1))));
+
+        assert.isTrue(
+          Interpreter.isStrictlyEqual(result, build(Type.integer(1))),
+        );
+
+        assert.isFalse(
+          Interpreter.isStrictlyEqual(result, build(Type.integer(2))),
+        );
+      });
+
+      it("already-parsed array", () => {
+        const term = deepTermFixture("tuple");
+        const result = deserialize(JSON.parse(serialize(term)));
+
+        assert.isTrue(Interpreter.isStrictlyEqual(result, term));
+      });
+
+      it("plain object", () => {
+        let term = {b: 1.5};
+
+        for (let i = 0; i < DEEP_NESTING; ++i) {
+          term = {a: term};
+        }
+
+        let result = deserialize(serialize(term));
+
+        for (let i = 0; i < DEEP_NESTING; ++i) {
+          result = result.a;
+        }
+
+        assert.deepStrictEqual(result, {b: 1.5});
+      });
+
+      it("reference", () => {
+        for (const depth of [99, 100, 101, 102]) {
+          const leaf = Type.reference("nonode@nohost", 0, [3, 2, 1]);
+          const term = deepTermFixture("tuple", {depth, leaf});
+
+          assert.deepStrictEqual(deserialize(serialize(term)), term);
+        }
+      });
+
+      // Each fun adds two levels: itself and its env. So the 100th level is in the 51st fun.
+      it("compiled fun", () => {
+        for (const depth of [1, 50, 51, 52, 250]) {
+          const fun = deepTermFixture("compiledFun", {depth});
+          const serialized = serialize(fun, "client");
+          const base = ERTS.funSequence.current();
+
+          let original = fun;
+          let result = deserialize(serialized);
+
+          for (let i = 0; i < depth; ++i) {
+            assert.equal(result.uniq, base + original.uniq);
+            assert.equal(result.name, "-f/1-fun-0-");
+            assert.equal(result.env.length, 1);
+
+            original = original.env[0];
+            result = result.env[0];
+          }
+
+          assert.equal(result, Type.integer(1));
+        }
+      });
+
+      // The walk of a deep value can read the same fun twice.
+      it("copies of one fun come back as one fun with one new uniq", () => {
+        const fun = Type.anonymousFunction(0, [], contextFixture());
+
+        const term = [
+          fun,
+          deepTermFixture("tuple", {depth: 250, leaf: fun}),
+          fun,
+        ];
+
+        const serialized = serialize(term, "client");
+        const base = ERTS.funSequence.current();
+        const [first, deep, last] = deserialize(serialized);
+
+        let nested = deep;
+
+        for (let i = 0; i < 250; ++i) {
+          nested = nested[0];
+        }
+
+        assert.equal(first.uniq, base + fun.uniq);
+        assert.strictEqual(nested, first);
+        assert.strictEqual(last, first);
+        assert.equal(ERTS.funSequence.current(), base + fun.uniq);
+      });
+
+      // An object like this isn't a collection the serializer wrote, and only its "d" is read.
+      it("a collection's other properties aren't read", () => {
+        const expression = "uglobalThis.isDeserializerTestRun = true";
+
+        const build = (depth) =>
+          `${'{"t":"t","d":['.repeat(depth)}{"t":"t","d":[],"x":${'{"a":'.repeat(250)}"${expression}"${"}".repeat(250)}}${"]}".repeat(depth)}`;
+
+        deserialize(`[4,${build(150)}]`);
+
+        assert.isUndefined(globalThis.isDeserializerTestRun);
       });
     });
 

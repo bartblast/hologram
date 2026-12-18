@@ -470,20 +470,29 @@ defmodule Mix.Tasks.Compile.Hologram do
       # module infos hold no Erlang module, so the diff of the beams has none of these.
       changed_erlang_modules = Compiler.list_changed_erlang_modules(call_graph)
 
+      # The graph holds the modules the pages, the runtime and the broadcast callers reach, no more
+      # (see Hologram.Compiler.build_reach!/3), so only the modules of the diff it holds or must
+      # come to hold are patched. On a build into an empty build dir those are the pages and the
+      # broadcast callers, from which the walk grows the graph. Narrowed before the walk below,
+      # which takes its added modules, and before the patch, since it reads the vertices that code
+      # calling an added module already has.
+      graph_diff = CallGraph.narrow_diff(call_graph, ir_diff)
+
       # Before the patch, while the removed and edited modules still have their vertices and their
       # callers: every way a page's bundle depends on a module is a path to that module, so the
-      # pages whose bundles can change are the ones these modules reach back to. Added modules get no
-      # walk of their own, since a new module is mostly reached through an edited one, except the
-      # entity types: a module that names one before it exists is rebuilt without an edit. The modules
-      # that depend on a changed entity type's struct need none, since each has an edge to the type,
-      # its derived Inspect implementation included.
-      # TODO: an unedited caller can reach an added module too: one that was deleted and restored, or
-      # one an Erlang function named before it existed. The pages reaching it are missed (#1800).
+      # pages whose bundles can change are the ones these modules reach back to. That includes the
+      # added modules the graph keeps, since code that isn't added can already call one, like a
+      # module removed and then restored. An added module nothing names needs no walk, since it is
+      # only reachable through an edited one. The entity types do need one: a module that names one
+      # before it exists is rebuilt without an edit. The modules that depend on a changed entity
+      # type's struct need none, since each has an edge to the type, its derived Inspect
+      # implementation included.
       reaching_modules =
         CallGraph.list_modules_reaching(
           call_graph,
           module_digests_diff.removed_modules ++
             module_digests_diff.edited_modules ++
+            graph_diff.added_modules ++
             changed_entity_types ++
             changed_erlang_modules
         )
@@ -505,12 +514,6 @@ defmodule Mix.Tasks.Compile.Hologram do
           cache.ir_plt,
           ir_diff.removed_modules ++ ir_diff.edited_modules
         )
-
-      # The graph holds the modules the pages, the runtime and the broadcast callers reach, no more
-      # (see Hologram.Compiler.build_reach!/3), so only the modules of the diff it holds or must
-      # come to hold are patched. On a build into an empty build dir those are the pages and the
-      # broadcast callers, from which the walk grows the graph.
-      graph_diff = CallGraph.narrow_diff(call_graph, ir_diff)
 
       Compiler.build_missing_ir!(ir_plt, graph_diff.edited_modules ++ graph_diff.added_modules)
 
@@ -616,7 +619,10 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # The modules whose JavaScript can differ from what the kept bundles hold, which the bundle
       # keep checks below read.
-      bundle_reaching_modules = MapSet.union(reaching_modules, copy_changed_modules)
+      bundle_reaching_modules =
+        reaching_modules
+        |> MapSet.union(copy_changed_modules)
+        |> MapSet.union(built_in_impl_protocols(new_impls, new_module_info_plt))
 
       runtime_kept? = runtime_kept?(cache.runtime, graph_unchanged?, module_digests_diff)
 
@@ -1716,6 +1722,20 @@ defmodule Mix.Tasks.Compile.Hologram do
     new_impls
     |> MapSet.new(&CallGraph.implemented_protocol(&1, module_info_plt))
     |> MapSet.union(reaching_modules)
+  end
+
+  # The protocols of the new implementations for built-in types (see list_new_impls/4). The walk
+  # reaching the changed modules stops at protocol functions, so it finds no page for a new
+  # implementation, and with unconsolidated protocols no beam of the protocol moves either. A page's
+  # bundle holds the implementations for built-in types of the protocols it calls, so the pages that
+  # call the protocol are rebuilt. The ones for struct types are in the chunks, which are compared
+  # by their functions.
+  defp built_in_impl_protocols(new_impls, module_info_plt) do
+    built_in_types = CallGraph.built_in_protocol_types()
+
+    new_impls
+    |> Enum.filter(&(CallGraph.implementation_for(&1, module_info_plt) in built_in_types))
+    |> MapSet.new(&CallGraph.implemented_protocol(&1, module_info_plt))
   end
 
   # The data layer is kept whole when the edit touches nothing it reads: no page's reach to list

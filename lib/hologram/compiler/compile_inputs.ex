@@ -1,8 +1,10 @@
 defmodule Hologram.Compiler.CompileInputs do
   @moduledoc """
   What a compile with nothing changed is decided by, recorded in the build dir when a compile
-  finishes with every page built, so that the first compile in the next VM can tell before it loads
-  anything that it has nothing to do (see `Mix.Tasks.Compile.Hologram`).
+  finishes with every page built, so that the first compile in the next VM can tell that it has
+  nothing to do (see `Mix.Tasks.Compile.Hologram`). It loads no module for that, except the entity
+  types named by an Elixir-compiled module whose JS is built from its BEAM file: their server-only
+  attributes are part of that module's digest.
 
   For the modules: the Elixir compile manifest of every loaded application that has one, digested.
   The Elixir compiler rewrites an application's manifest whenever it compiles a module of it and
