@@ -83,6 +83,10 @@ export default class ERTS {
     granularity: "grapheme",
   });
 
+  // Ties what term_to_binary/2 writes with the local option to this page load, see
+  // :erlang._local_term_hash/1.
+  static localTermHashSeed = Utils.randomUint32();
+
   // Where each module's code lives, keyed by module name - the application that
   // owns it and its source file, which stacktrace frames render. Filled per
   // bundle, so the runtime and each page contribute their own modules, and left

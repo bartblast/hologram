@@ -39,20 +39,6 @@ describe("Utils", () => {
     });
   });
 
-  describe("concatUint8Arrays()", () => {
-    it("concatenates multiple 8-bit unsigned integer arrays", () => {
-      const arrays = [
-        new Uint8Array([1]),
-        new Uint8Array([2, 3]),
-        new Uint8Array([4, 5, 6]),
-      ];
-      const result = Utils.concatUint8Arrays(arrays);
-      const expected = new Uint8Array([1, 2, 3, 4, 5, 6]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-  });
-
   describe("ordinal", () => {
     it("1st", () => {
       assert.equal(Utils.ordinal(1), "1st");

@@ -34,6 +34,7 @@ import Erlang_Re from "../../../assets/js/erlang/re.mjs";
 import Erlang_Sets from "../../../assets/js/erlang/sets.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Uri_String from "../../../assets/js/erlang/uri_string.mjs";
+import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Hologram from "../../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
@@ -1166,6 +1167,7 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Sets", Erlang_Sets);
   defineGlobalModule("Erlang_Unicode", Erlang_Unicode);
   defineGlobalModule("Erlang_Uri_String", Erlang_Uri_String);
+  defineGlobalModule("Erlang_Zlib", Erlang_Zlib);
 
   defineGlobalModule(
     "Elixir_ArithmeticError",

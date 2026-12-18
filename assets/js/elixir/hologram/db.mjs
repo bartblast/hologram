@@ -5,7 +5,6 @@ import Bitstring from "../../bitstring.mjs";
 import Clock from "../../clock.mjs";
 import Config from "../../config.mjs";
 import Elixir_Hologram_Entity, {typeValid} from "./entity.mjs";
-import Erlang from "../../erlang/erlang.mjs";
 import Elixir_Hologram_Query_Stage from "./query/stage.mjs";
 // A cycle - auth.mjs takes currentBatch from here - and a safe one: neither module calls the
 // other while it is being evaluated, so both bindings are in place by the time a verb runs.

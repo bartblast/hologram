@@ -363,9 +363,11 @@ export default class Interpreter {
 
     const moduleStr = Type.atomToString(module);
 
-    const capturedModule = moduleStr.startsWith("Elixir.")
-      ? Interpreter.moduleExName(module)
-      : `:${moduleStr}`;
+    // A name like Elixir.:foo keeps its full spelling, since :foo would mean the atom :foo.
+    const capturedModule =
+      moduleStr.startsWith("Elixir.") && !moduleStr.startsWith("Elixir.:")
+        ? Interpreter.moduleExName(module)
+        : `:${moduleStr}`;
 
     return Type.functionCapture(
       capturedModule,
@@ -3367,8 +3369,6 @@ export default class Interpreter {
   // both walked in key order. Keys always compare exactly, so 1 precedes 1.0
   // and a map with key 1 precedes one with key 1.0. Values compare exactly
   // only when the map is itself (part of) a key.
-  // Inside a small map used as a key, the BEAM walks atom keys in atom table
-  // order, while here they come in text order.
   static #compareMaps(map1, map2, depth, exact) {
     const size1 = Type.mapSize(map1);
     const size2 = Type.mapSize(map2);
