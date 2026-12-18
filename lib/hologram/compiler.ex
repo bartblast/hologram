@@ -1261,7 +1261,8 @@ defmodule Hologram.Compiler do
   ## Options
 
     * `:compiled_erlang_plt` - a PLT that keeps the JS of the Erlang modules compiled for one build,
-      shared by its bundles (default: none, which compiles them for each bundle).
+      shared by its bundles, which all have the same async sets (default: none, which compiles
+      them for each bundle).
     * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/2`), which say
       which functions are compiled from a BEAM file; without it none is (default: none).
     * `:js_dir` - the directory of Hologram's JavaScript sources, which the page script imports
@@ -1329,7 +1330,8 @@ defmodule Hologram.Compiler do
   ## Options
 
     * `:compiled_erlang_plt` - a PLT that keeps the JS of the Erlang modules compiled for one build,
-      shared by its bundles (default: none, which compiles them for each bundle).
+      shared by its bundles, which all have the same async sets (default: none, which compiles
+      them for each bundle).
     * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/2`), which say
       which functions are compiled from a BEAM file; without it none is (default: none).
     * `:js_dir` - the directory of Hologram's JavaScript sources, which the runtime script imports
@@ -1388,7 +1390,7 @@ defmodule Hologram.Compiler do
 
     erlang_function_defs =
       runtime_mfas
-      |> render_erlang_function_defs(Path.join(js_dir, "erlang"), opts)
+      |> render_erlang_function_defs(Path.join(js_dir, "erlang"), async_sets, opts)
       |> render_block()
 
     elixir_function_defs =
@@ -7032,9 +7034,17 @@ defmodule Hologram.Compiler do
   end
 
   # The JS of the given functions of an Erlang module and the local functions they call, compiled
-  # from the module's BEAM file, with the module's native records. A build passes a PLT to keep the
-  # read BEAM files and the JS in, since many bundles hold the same functions.
-  defp render_compiled_erlang_module({module, source, functions}, compiled_erlang_plt) do
+  # from the module's BEAM file, with the module's native records, the ones in the given async set
+  # compiled in waiting mode and the ones in the given copy set followed by their waiting copies. The
+  # whole copy set is given rather than a page's, since a page's copy can call a local function the
+  # page holds only because another bundle owns it. A build passes a PLT to keep the read BEAM files
+  # and the JS in, since many bundles hold the same functions. The async sets aren't part of the JS's
+  # key, because they're fixed for one build, the PLT's lifetime.
+  defp render_compiled_erlang_module(
+         {module, source, functions},
+         async_sets,
+         compiled_erlang_plt
+       ) do
     fetch_or_put(compiled_erlang_plt, {:js, module, Enum.sort(functions)}, fn ->
       compiled_erlang_plt
       |> fetch_or_put({:beam_file, module}, fn ->
@@ -7043,6 +7053,8 @@ defmodule Hologram.Compiler do
         |> CompiledErlang.beam_file()
       end)
       |> Bytecode.compile(Bytecode.families(),
+        async_mfas: async_sets.mfas,
+        copy_mfas: async_sets.copy_mfas,
         functions: MapSet.new(functions),
         skip: source.skipped
       )
@@ -7258,7 +7270,7 @@ defmodule Hologram.Compiler do
 
     erlang_function_defs =
       mfas
-      |> render_erlang_function_defs(Path.join(js_dir, "erlang"), opts)
+      |> render_erlang_function_defs(Path.join(js_dir, "erlang"), async_sets, opts)
       |> render_block()
 
     copy_mfas = Keyword.get(opts, :copy_mfas, async_sets.copy_mfas)
@@ -7296,9 +7308,10 @@ defmodule Hologram.Compiler do
     |> Jason.encode!()
   end
 
-  # The functions compiled from a BEAM file are rendered after the others, by module. Without an
+  # The functions compiled from a BEAM file are rendered after the others, by module, the ones in the
+  # async set as async functions and the ones in the copy set with their waiting copies. Without an
   # Erlang info PLT nothing is compiled.
-  defp render_erlang_function_defs(mfas, erlang_js_dir, opts) do
+  defp render_erlang_function_defs(mfas, erlang_js_dir, async_sets, opts) do
     # Read here, so that the tasks below don't each copy all the options.
     compiled_erlang_plt = opts[:compiled_erlang_plt]
 
@@ -7319,7 +7332,7 @@ defmodule Hologram.Compiler do
     compiled_defs =
       TaskUtils.map_concurrently(
         compiled_modules,
-        &render_compiled_erlang_module(&1, compiled_erlang_plt)
+        &render_compiled_erlang_module(&1, async_sets, compiled_erlang_plt)
       )
 
     Enum.join(other_defs ++ compiled_defs, "\n\n")

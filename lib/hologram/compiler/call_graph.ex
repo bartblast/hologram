@@ -618,6 +618,8 @@ defmodule Hologram.Compiler.CallGraph do
       {Exception, :message, 1},
       {Exception, :normalize, 3},
       {Macro, :inspect_atom, 3},
+      # Interpreter.applySync, the apply/3 of compiled code outside waiting code.
+      {:erlang, :apply, 3},
       {:erlang, :error, 1},
       {:erlang, :float_to_binary, 2},
       {:erlang, :hd, 1},
@@ -898,7 +900,8 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # :erlang.apply/3 is not added to the call graph because the encoder
-  # translates it to Interpreter.callNamedFunction() instead of Erlang["apply/3"]().
+  # translates it to Interpreter.callNamedFunction() (asyncCallNamedFunction() in waiting code)
+  # instead of Erlang["apply/3"]().
   def build(
         call_graph,
         %IR.RemoteFunctionCall{
@@ -919,7 +922,8 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # :erlang.apply/3 is not added to the call graph because the encoder
-  # translates it to Interpreter.callNamedFunction() instead of Erlang["apply/3"]().
+  # translates it to Interpreter.callNamedFunction() (asyncCallNamedFunction() in waiting code)
+  # instead of Erlang["apply/3"]().
   def build(
         call_graph,
         %IR.RemoteFunctionCall{
@@ -1237,14 +1241,20 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Returns the MFAs that get a waiting copy: the Elixir functions the given async MFAs (see
-  `list_async_mfas/1`) reach, so the ones code that waits can call, that can end up calling a
-  callback (they reach `callback_call_vertex/0`), except the async MFAs themselves, which wait
-  already, and the manually ported functions, which have no compiled body. A function that calls no
-  callback, directly or through what it calls, never gets a promise to wait for, so its plain
-  version serves waiting code. Protocol functions lead to their implementations, so a reached
-  protocol's implementations are listed too. Module vertices aren't followed, as in
+  Returns the MFAs that get a waiting copy: the Elixir functions and the Erlang functions compiled
+  from a BEAM file (by the call graph's Erlang info PLT, see `CompiledErlang.compiled?/2`) the given
+  async MFAs (see `list_async_mfas/1`) reach, so the ones code that waits can call, that can end up
+  calling a callback (they reach `callback_call_vertex/0`), except the async MFAs themselves, which
+  wait already, and the manually ported Elixir functions, which have no compiled body. A function
+  that calls no callback, directly or through what it calls, never gets a promise to wait for, so
+  its plain version serves waiting code. Protocol functions lead to their implementations, so a
+  reached protocol's implementations are listed too. Module vertices aren't followed, as in
   `list_async_mfas/1`.
+
+  A hand-ported Erlang function gets no copy, and one without an async version (see
+  `async_ported_erlang_mfas/0`) stops the walk both ways: waiting code calls it the plain way, so it
+  neither waits for a callback it calls nor calls a copy. Without an Erlang info PLT no Erlang
+  function is compiled, so none is in the set.
 
   Code that builds errors and structs gets no copy and doesn't pass a callback call on to its
   callers: the functions of exception modules (by the module info PLT's `exception?` flag) and of
@@ -1257,9 +1267,16 @@ defmodule Hologram.Compiler.CallGraph do
   """
   @spec list_async_copy_mfas(t, MapSet.t(mfa)) :: MapSet.t(mfa)
   def list_async_copy_mfas(call_graph, async_mfas) do
+    compiled_erlang_mfas = list_compiled_erlang_mfas(call_graph.erlang_info_plt)
+
     read_graph(
       call_graph.pid,
-      &list_async_copy_mfas_in_graph(&1, async_mfas, call_graph.module_info_plt)
+      &list_async_copy_mfas_in_graph(
+        &1,
+        async_mfas,
+        compiled_erlang_mfas,
+        call_graph.module_info_plt
+      )
     )
   end
 
@@ -1288,10 +1305,13 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Returns a MapSet of Elixir MFAs that transitively call `Task.await/1`.
+  Returns a MapSet of the MFAs that transitively call `Task.await/1`: Elixir functions and the
+  Erlang functions compiled from a BEAM file (by the call graph's Erlang info PLT, see
+  `CompiledErlang.compiled?/2`).
 
-  An Erlang function awaits nothing on the client, hand-ported or compiled, so it's never in the
-  set, and neither is a function that reaches `Task.await/1` only through one.
+  A hand-ported Erlang function awaits nothing on the client, so it's never in the set, and neither
+  is a function that reaches `Task.await/1` only through one. Without an Erlang info PLT no Erlang
+  function is compiled, so none is in the set.
 
   Must be called on the original call graph before `remove_manually_ported_mfas/1`
   strips the `Task.await/1` vertex.
@@ -1301,7 +1321,9 @@ defmodule Hologram.Compiler.CallGraph do
   """
   @spec list_async_mfas(t) :: MapSet.t(mfa)
   def list_async_mfas(call_graph) do
-    read_graph(call_graph.pid, &list_async_mfas_in_graph/1)
+    compiled_erlang_mfas = list_compiled_erlang_mfas(call_graph.erlang_info_plt)
+
+    read_graph(call_graph.pid, &list_async_mfas_in_graph(&1, compiled_erlang_mfas))
   end
 
   @doc """
@@ -3278,17 +3300,21 @@ defmodule Hologram.Compiler.CallGraph do
   defp literal_ir?(%IR.StringType{}), do: true
   defp literal_ir?(_ir), do: false
 
-  # Only the name of a module and the module info PLT are read, so the walk can't raise inside the
-  # agent: an Erlang module has no Elixir function to copy.
-  defp list_async_copy_mfas_in_graph(graph, async_mfas, module_info_plt) do
+  # Only the name of a module, the given sets and the module info PLT are read, so the walk can't
+  # raise inside the agent.
+  defp list_async_copy_mfas_in_graph(graph, async_mfas, compiled_erlang_mfas, module_info_plt) do
     manually_ported_mfas = MapSet.new(@manually_ported_elixir_mfas)
 
-    async_ported_erlang_mfas = MapSet.new(@async_ported_erlang_mfas)
+    # A compiled Erlang function has a waiting copy like an Elixir function, and an async-ported one
+    # an async version, so waiting code calls either one's waiting version.
+    waiting_erlang_mfas =
+      @async_ported_erlang_mfas
+      |> MapSet.new()
+      |> MapSet.union(compiled_erlang_mfas)
 
-    # An Erlang function without an async version is called the plain way even from waiting code,
-    # so a callback it calls can't be waited for: its callers need no copy for it. Error and struct
-    # building code calls no callback from the app (see no_copy_mfa?/2), so its callers need no copy
-    # for it either.
+    # Any other Erlang function is called the plain way even from waiting code, so a callback it
+    # calls can't be waited for: its callers need no copy for it. Error and struct building code
+    # calls no callback from the app (see no_copy_mfa?/2), so its callers need no copy for it either.
     opaque_vertex? = fn
       @callback_call_vertex ->
         false
@@ -3297,7 +3323,7 @@ defmodule Hologram.Compiler.CallGraph do
         if Reflection.alias?(module) do
           no_copy_mfa?(mfa, module_info_plt)
         else
-          not MapSet.member?(async_ported_erlang_mfas, mfa)
+          not MapSet.member?(waiting_erlang_mfas, mfa)
         end
 
       vertex ->
@@ -3312,7 +3338,7 @@ defmodule Hologram.Compiler.CallGraph do
     # Nor does such an Erlang function call a copy itself, so what only it reaches needs none.
     copy_opaque_vertex? = fn
       {module, _function, _arity} = mfa ->
-        not Reflection.alias?(module) and not MapSet.member?(async_ported_erlang_mfas, mfa)
+        not Reflection.alias?(module) and not MapSet.member?(waiting_erlang_mfas, mfa)
 
       vertex ->
         is_atom(vertex)
@@ -3321,15 +3347,29 @@ defmodule Hologram.Compiler.CallGraph do
     graph
     |> Digraph.reachable(MapSet.to_list(async_mfas), opaque_vertex?: copy_opaque_vertex?)
     |> Enum.filter(fn
-      {module, _function, _arity} = mfa ->
-        Reflection.alias?(module) and MapSet.member?(callback_callers, mfa) and
-          not MapSet.member?(async_mfas, mfa) and not MapSet.member?(manually_ported_mfas, mfa) and
-          not no_copy_mfa?(mfa, module_info_plt)
+      {_module, _function, _arity} = mfa ->
+        copyable_mfa?(mfa, compiled_erlang_mfas, manually_ported_mfas, module_info_plt) and
+          MapSet.member?(callback_callers, mfa) and not MapSet.member?(async_mfas, mfa)
 
       _vertex ->
         false
     end)
     |> MapSet.new()
+  end
+
+  # Whether the function can have a waiting copy: a compiled Erlang function, or an Elixir function
+  # that isn't manually ported and doesn't build errors or structs (see no_copy_mfa?/2).
+  defp copyable_mfa?(
+         {module, _function, _arity} = mfa,
+         compiled_erlang_mfas,
+         manually_ported_mfas,
+         module_info_plt
+       ) do
+    if Reflection.alias?(module) do
+      not MapSet.member?(manually_ported_mfas, mfa) and not no_copy_mfa?(mfa, module_info_plt)
+    else
+      MapSet.member?(compiled_erlang_mfas, mfa)
+    end
   end
 
   # Whether the Elixir function builds errors or structs, so it gets no waiting copy (see
@@ -3349,22 +3389,43 @@ defmodule Hologram.Compiler.CallGraph do
     flag?(module_info_plt, module, :exception?)
   end
 
-  # An Erlang function runs as plain synchronous JavaScript, so one that reaches Task.await/1 through
-  # an Elixir function doesn't await it, and its own callers have nothing to await.
-  # TODO: let compiled Erlang functions await (#2519).
-  defp list_async_mfas_in_graph(graph) do
-    no_await_vertex? = fn vertex ->
-      module = vertex_module(vertex)
-      is_atom(vertex) or not Reflection.alias?(module)
+  # A hand-ported Erlang function runs as plain synchronous JavaScript, so one that reaches
+  # Task.await/1 through an Elixir function doesn't await it, and its own callers have nothing to
+  # await. A compiled Erlang function is compiled in waiting mode when it's in the set, so it awaits
+  # like an Elixir function does.
+  defp list_async_mfas_in_graph(graph, compiled_erlang_mfas) do
+    no_await_vertex? = fn
+      {module, _function, _arity} = mfa ->
+        not Reflection.alias?(module) and not MapSet.member?(compiled_erlang_mfas, mfa)
+
+      vertex ->
+        is_atom(vertex)
     end
 
     graph
     |> Digraph.reaching([{Task, :await, 1}], opaque_vertex?: no_await_vertex?)
-    # Excludes bare module atom vertices and Erlang MFAs, which the walk returns but stops at.
+    # Excludes bare module atom vertices and hand-ported Erlang MFAs, which the walk returns but
+    # stops at.
     # No Reflection.module?/1 guard needed in the filter (unlike reachable_mfas/2) because
     # the result is only used for MapSet.member? lookups against already-included MFAs.
     |> Enum.reject(no_await_vertex?)
     |> MapSet.new()
+  end
+
+  # The Erlang MFAs compiled from a BEAM file, by the given Erlang info PLT (see
+  # CompiledErlang.compiled?/2), read once before a walk rather than per visited vertex, which would
+  # copy the module's whole info out of the PLT each time.
+  # The :erlang module is left out: Encoder.encode_waiting_remote_call/4 calls its functions the
+  # plain way (rule 4), so a compiled :erlang function in the async or copy set would be awaited or
+  # get a waiting copy that no caller reaches.
+  defp list_compiled_erlang_mfas(nil), do: MapSet.new()
+
+  defp list_compiled_erlang_mfas(erlang_info_plt) do
+    for {module, info} <- PLT.get_all(erlang_info_plt),
+        module != :erlang,
+        {function, arity} <- Map.keys(info.compiled),
+        into: MapSet.new(),
+        do: {module, function, arity}
   end
 
   defp list_caller_modules(call_graph, vertices) do

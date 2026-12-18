@@ -250,7 +250,9 @@ export default class Type {
   // function, called with the fun's args followed by env. env is never mutated. newUniq is the
   // module's MD5 as a binary term, or null when it isn't known (a fun built by hand). oldIndex is
   // the old index a decoded fun was encoded with, which fun_info reports as its index, and null on
-  // any other fun, whose index serves as both.
+  // any other fun, whose index serves as both. asyncLambda is the lambda's waiting copy, called the
+  // same way by waiting code, or null when the fun was made outside waiting code or its function
+  // has no waiting copy.
   // The context is built directly, since Interpreter.buildContext() turns any module into an
   // Elixir alias.
   static compiledFunction(
@@ -263,6 +265,7 @@ export default class Type {
     lambda,
     newUniq = null,
     oldIndex = null,
+    asyncLambda = null,
   ) {
     return {
       type: "anonymous_function",
@@ -275,6 +278,7 @@ export default class Type {
       name: name,
       // Kept so code that doesn't know compiled funs yet keeps working.
       uniq: ERTS.funSequence.next(),
+      asyncLambda: asyncLambda,
       env: env,
       index: index,
       lambda: lambda,

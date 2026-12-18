@@ -483,6 +483,7 @@ describe("Type", () => {
         context: {module: module, stacktrace: null, vars: {}},
         name: "-my_fun/1-fun-0-",
         uniq: 1,
+        asyncLambda: null,
         env: env,
         index: 2,
         lambda: lambda,
@@ -525,6 +526,26 @@ describe("Type", () => {
       );
 
       assert.strictEqual(result.oldIndex, 9);
+    });
+
+    it("with an async lambda", () => {
+      const asyncLambda = async (x, y, z) => Type.tuple([x, y, z]);
+
+      const result = Type.compiledFunction(
+        module,
+        "-my_fun/1-fun-0-",
+        1,
+        2,
+        12345,
+        env,
+        lambda,
+        null,
+        null,
+        asyncLambda,
+      );
+
+      assert.strictEqual(result.asyncLambda, asyncLambda);
+      assert.strictEqual(result.lambda, lambda);
     });
   });
 

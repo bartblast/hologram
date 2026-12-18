@@ -64,6 +64,12 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
       <button $click="async_new"> Async new </button>
     </p>
     <p>
+      <button $click="async_compiled_erlang"> Async compiled Erlang </button>
+    </p>
+    <p>
+      <button $click="async_compiled_erlang_fun"> Async fun made in compiled Erlang </button>
+    </p>
+    <p>
       <button $click="async_orelse"> Async orelse </button>
     </p>
     <p>
@@ -89,6 +95,21 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
     </p>
     <p>
       <button $click="callback_enum_map_over_map"> Callback Enum.map over map </button>
+    </p>
+    <p>
+      <button $click="callback_compiled_erlang_apply"> Callback compiled Erlang apply </button>
+    </p>
+    <p>
+      <button $click="callback_compiled_erlang_fun_last"> Callback compiled Erlang fun last </button>
+    </p>
+    <p>
+      <button $click="callback_compiled_erlang_lambda"> Callback compiled Erlang lambda </button>
+    </p>
+    <p>
+      <button $click="callback_compiled_erlang_local"> Callback compiled Erlang local </button>
+    </p>
+    <p>
+      <button $click="callback_compiled_erlang_remote"> Callback compiled Erlang remote </button>
     </p>
     <p>
       <button $click="callback_enum_reduce"> Callback Enum.reduce </button>
@@ -262,6 +283,21 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
     put_state(component, :result, {result, is_integer(result)})
   end
 
+  # The compiled Erlang function awaits through this page's awaited_sum/2.
+  def action(:async_compiled_erlang, _params, component) do
+    result = :compiled_fixture.add_awaited(19, 23)
+
+    put_state(component, :result, {result, is_integer(result)})
+  end
+
+  # The compiled Erlang function returns a lambda that awaits through this page's awaited_sum/2.
+  def action(:async_compiled_erlang_fun, _params, component) do
+    add = :compiled_fixture.awaited_adder(19)
+    result = add.(23)
+
+    put_state(component, :result, {result, is_integer(result)})
+  end
+
   # The operator is written out as a call, since `or` in a function body compiles to a case.
   # Its left operand is itself a call that awaits.
   def action(:async_orelse, _params, component) do
@@ -309,6 +345,41 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
   # A map goes through the Enumerable protocol's implementation for maps.
   def action(:callback_enum_map_over_map, _params, component) do
     result = Enum.map(%{a: 1, b: 2}, fn {key, value} -> {key, await_sum(value, 10)} end)
+
+    put_state(component, :result, result)
+  end
+
+  # The compiled Erlang function applies its own map_each/2, named at run time, to the callback.
+  def action(:callback_compiled_erlang_apply, _params, component) do
+    result = :compiled_fixture.apply_map(:map_each, fn x -> await_sum(x, 10) end, [10, 20])
+
+    put_state(component, :result, result)
+  end
+
+  # The compiled Erlang function calls the callback, then returns what calling it again returns.
+  def action(:callback_compiled_erlang_fun_last, _params, component) do
+    result = :compiled_fixture.apply_twice(fn x -> await_sum(x, 10) end, 1)
+
+    put_state(component, :result, result)
+  end
+
+  # The compiled Erlang function hands the callback to lists:map/2 inside its own lambda.
+  def action(:callback_compiled_erlang_lambda, _params, component) do
+    result = :compiled_fixture.map_through_lambda(fn x -> await_sum(x, 10) end, [1, 2])
+
+    put_state(component, :result, result)
+  end
+
+  # The compiled Erlang function calls the callback from its own recursive helper.
+  def action(:callback_compiled_erlang_local, _params, component) do
+    result = :compiled_fixture.map_each(fn x -> await_sum(x, 10) end, [10, 20, 30])
+
+    put_state(component, :result, result)
+  end
+
+  # The compiled Erlang function passes the callback on to a compiled function of another module.
+  def action(:callback_compiled_erlang_remote, _params, component) do
+    result = :compiled_fixture_caller.map_each_tagged(fn x -> await_sum(x, 10) end, [10, 20, 30])
 
     put_state(component, :result, result)
   end
@@ -383,10 +454,14 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
     await_sum(x, 10)
   end
 
-  defp await_sum(a, b) do
+  def awaited_sum(a, b) do
     :helpers
     |> JS.call(:asyncSum, [a, b])
     |> Task.await()
+  end
+
+  defp await_sum(a, b) do
+    awaited_sum(a, b)
   end
 
   defp twice(fun, x) do

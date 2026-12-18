@@ -495,7 +495,13 @@ describe("ActionLock", () => {
     });
 
     const helpers = {
+      asyncApply: () => [
+        Type.alias("Aaa.Bbb"),
+        Type.atom("my_fun"),
+        Type.list([one]),
+      ],
       asyncCallAnonymousFunction: () => [first(["x"]), [one]],
+      asyncCallFunLast: () => [first(["x"]), [one]],
       asyncCallNamedFunction: () => [
         Type.alias("Aaa.Bbb"),
         Type.atom("my_fun"),
