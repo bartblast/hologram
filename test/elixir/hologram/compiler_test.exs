@@ -4999,6 +4999,62 @@ defmodule Hologram.CompilerTest do
     end
 
     @tag :tmp_dir
+    test "holds the waiting copies of the functions in the copy set in a page script", %{
+      ir_plt: ir_plt,
+      mfas: mfas,
+      module: module
+    } do
+      async_sets = %{@async_sets | copy_mfas: MapSet.new([{module, :run, 1}])}
+      opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir]
+
+      js = build_page_js(mfas, ir_plt, PLT.start(), async_sets, opts)
+
+      assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
+      refute js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "helper", 1,/
+    end
+
+    # The page's copy set leaves helper/1 out, as it does when another bundle owns helper/1, but the
+    # page's copy of run/1 calls helper/1's copy in the page's own output.
+    @tag :tmp_dir
+    test "holds the waiting copy of a local function another bundle owns in a page script", %{
+      ir_plt: ir_plt,
+      mfas: mfas,
+      module: module
+    } do
+      async_sets = %{
+        @async_sets
+        | copy_mfas: MapSet.new([{module, :helper, 1}, {module, :run, 1}])
+      }
+
+      opts = [
+        copy_mfas: MapSet.new([{module, :run, 1}]),
+        erlang_info_plt: erlang_info_plt([module]),
+        js_dir: @js_dir
+      ]
+
+      js = build_page_js(mfas, ir_plt, PLT.start(), async_sets, opts)
+
+      assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
+
+      assert js =~
+               ~s/Interpreter.defineErlangFunctionCopy("#{module}", "helper", 1, async (x0) => {/
+    end
+
+    @tag :tmp_dir
+    test "holds the waiting copies of the functions in the copy set in the runtime script", %{
+      ir_plt: ir_plt,
+      mfas: mfas,
+      module: module
+    } do
+      async_sets = %{@async_sets | copy_mfas: MapSet.new([{module, :run, 1}])}
+      opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir, subsystems: []]
+
+      js = build_runtime_js(mfas, ir_plt, PLT.start(), async_sets, [], opts)
+
+      assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
+    end
+
+    @tag :tmp_dir
     test "is built into the call graph from its BEAM file", %{
       ir_plt: ir_plt,
       module: module,

@@ -3017,7 +3017,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result == MapSet.new([{MyModule, :mapper, 2}])
     end
 
-    test "doesn't list what only an Erlang function with no async version calls" do
+    test "doesn't list Erlang functions or what only an Erlang function calls without an Erlang info PLT" do
       async_mfas = MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
 
       result =
@@ -3026,6 +3026,88 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> add_edge({MyModule, :action, 3}, {:my_module, :run, 1})
         |> add_edge({:my_module, :run, 1}, {MyModule, :helper, 1})
         |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
+
+    test "lists a compiled Erlang function that reaches a callback call" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      erlang_info_plt =
+        PLT.put(PLT.start(), :my_module, erlang_info(%{{:caller, 1} => [], {:plain, 1} => []}))
+
+      result =
+        [erlang_info_plt: erlang_info_plt]
+        |> start()
+        |> add_edge({MyModule, :action, 3}, {:my_module, :caller, 1})
+        |> add_edge({:my_module, :caller, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {:my_module, :plain, 1})
+        |> add_edge({:my_module, :plain, 1}, {:my_module, :helper, 0})
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{:my_module, :caller, 1}])
+    end
+
+    test "doesn't list a compiled Erlang function in the async set" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}, {:my_module, :caller, 1}])
+
+      erlang_info_plt = PLT.put(PLT.start(), :my_module, erlang_info(%{{:caller, 1} => []}))
+
+      result =
+        [erlang_info_plt: erlang_info_plt]
+        |> start()
+        |> add_edge({MyModule, :action, 3}, {:my_module, :caller, 1})
+        |> add_edge({:my_module, :caller, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
+
+    test "lists what a compiled Erlang function calls" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      erlang_info_plt = PLT.put(PLT.start(), :my_module, erlang_info(%{{:run, 1} => []}))
+
+      result =
+        [erlang_info_plt: erlang_info_plt]
+        |> start()
+        |> add_edge({MyModule, :action, 3}, {:my_module, :run, 1})
+        |> add_edge({:my_module, :run, 1}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{:my_module, :run, 1}, {MyModule, :helper, 1}])
+    end
+
+    test "lists what a compiled Erlang function in the async set calls" do
+      async_mfas = MapSet.new([{:my_module, :run, 1}])
+
+      erlang_info_plt = PLT.put(PLT.start(), :my_module, erlang_info(%{{:run, 1} => []}))
+
+      result =
+        [erlang_info_plt: erlang_info_plt]
+        |> start()
+        |> add_edge({:my_module, :run, 1}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyModule, :helper, 1}])
+    end
+
+    test "doesn't list a hand-ported Erlang function without an async version or what only it calls" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      erlang_info_plt = PLT.put(PLT.start(), :my_module, erlang_info(%{{:compiled, 1} => []}))
+
+      result =
+        [erlang_info_plt: erlang_info_plt]
+        |> start()
+        |> add_edge({MyModule, :action, 3}, {:my_module, :hand_ported, 1})
+        |> add_edge({:my_module, :hand_ported, 1}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :port_caller, 1})
+        |> add_edge({MyModule, :port_caller, 1}, {:my_module, :hand_ported, 1})
         |> list_async_copy_mfas(async_mfas)
 
       assert result == MapSet.new()
@@ -3120,7 +3202,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result == MapSet.new([{MyModule, :neighbour, 1}])
     end
 
-    test "doesn't list Erlang functions" do
+    test "doesn't list hand-ported Erlang functions" do
       async_mfas = MapSet.new([{MyModule, :action, 3}])
 
       result =
