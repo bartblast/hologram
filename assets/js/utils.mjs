@@ -1,5 +1,12 @@
 "use strict";
 
+// JSON text that stringifyWellFormed/1 writes as it is (see rawJson/1).
+class RawJson {
+  constructor(json) {
+    this.json = json;
+  }
+}
+
 export default class Utils {
   // The digits an entity id is written in, in ASCII order, so that ids of one width sort as strings
   // in the order of the numbers they write.
@@ -9,9 +16,20 @@ export default class Utils {
   // 2^128 - 1 in base62, the largest number 22 of its digits may write that 16 bytes hold.
   static #MAX_ENTITY_ID = "7n42DGM5Tflk9n8mt7Fhc7";
 
-  // What stringifyWellFormed/1 writes in place of -0, and how JSON spells it, quotes included.
+  // What stringifyWellFormed/1 writes in place of -0, and how JSON spells it, quotes included,
+  // where it isn't an object key.
   static #NEGATIVE_ZERO_MARKER = "\uD800-0";
-  static #NEGATIVE_ZERO_MARKER_JSON = '"\\ud800-0"';
+  static #NEGATIVE_ZERO_MARKER_JSON_REGEX = /"\\ud800-0"(?!:)/g;
+
+  // What stringifyWellFormed/1 writes in place of the text of rawJson/1, before its index. Only a
+  // value is put back, not an object key, which isn't made well-formed and so can spell it.
+  static #RAW_JSON_MARKER = "\uD800raw";
+  static #RAW_JSON_MARKER_JSON_REGEX = /"\\ud800raw(\d+)"(?!:)/g;
+
+  // An escaped surrogate pair or surrogate in JSON text, one whose backslash isn't itself escaped.
+  // A pair is matched whole, so a surrogate matched alone is a lone one.
+  static #ESCAPED_SURROGATE_REGEX =
+    /(?<=(?:^|[^\\])(?:\\\\)*)(?:\\ud[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2}|\\ud[89a-f][0-9a-f]{2})/gi;
 
   // The millisecond and counter of the last UUIDv7 bytes uuidv7/0 or entityId/0 were built on.
   static #uuidv7LastMs = -1;
@@ -76,16 +94,6 @@ export default class Utils {
     );
   }
 
-  static concatUint8Arrays(arrays) {
-    return arrays.reduce((acc, arr) => {
-      const mergedArr = new Uint8Array(acc.length + arr.length);
-      mergedArr.set(acc);
-      mergedArr.set(arr, acc.length);
-
-      return mergedArr;
-    }, new Uint8Array());
-  }
-
   static ordinal(number) {
     const enOrdinalRules = new Intl.PluralRules("en-US", {type: "ordinal"});
 
@@ -116,6 +124,14 @@ export default class Utils {
     return (Math.random() * 0x100000000) >>> 0;
   }
 
+  // JSON text, like a serialized term, that stringifyWellFormed/1 writes as it is, with no walk of
+  // what it nests. Its lone surrogates are written as U+FFFD, as those of a value are, and so are
+  // those of its object keys, which the server refuses the body over. So it must come from
+  // JSON.stringify, which escapes each of them and nothing that is half of a pair.
+  static rawJson(text) {
+    return new RawJson(text);
+  }
+
   static async runAsyncTask(task) {
     return new Promise((resolve) => {
       setTimeout(() => {
@@ -140,12 +156,20 @@ export default class Utils {
   // its bytes already are. Only values are read: a key here is a name from the model.
   // JSON.stringify writes -0 as 0, which the server reads as the integer 0, so -0 goes out as
   // -0.0. The replacer swaps it for a marker string holding a lone surrogate, which JSON writes
-  // escaped, and the marker is then put back as -0.0. No user string can spell it: each one is
-  // made well-formed first, and a backslash a user string holds comes out doubled.
+  // escaped, and the marker is then put back as -0.0. No user string value can spell it: each one
+  // is made well-formed first, and a backslash a user string holds comes out doubled. An object key
+  // isn't made well-formed, so a marker followed by a colon is a key and stays. The text of
+  // rawJson/1 goes in the same way, after the -0 markers are put back.
   static stringifyWellFormed(value) {
     let hasNegativeZero = false;
+    const rawTexts = [];
 
-    const json = JSON.stringify(value, (_key, item) => {
+    let json = JSON.stringify(value, (_key, item) => {
+      if (item instanceof RawJson) {
+        rawTexts.push(item.json);
+        return Utils.#RAW_JSON_MARKER + (rawTexts.length - 1);
+      }
+
       if (typeof item === "bigint") {
         return item.toString();
       }
@@ -158,9 +182,19 @@ export default class Utils {
       return typeof item === "string" ? item.toWellFormed() : item;
     });
 
-    return hasNegativeZero
-      ? json.replaceAll(Utils.#NEGATIVE_ZERO_MARKER_JSON, "-0.0")
-      : json;
+    if (hasNegativeZero) {
+      json = json.replace(Utils.#NEGATIVE_ZERO_MARKER_JSON_REGEX, "-0.0");
+    }
+
+    if (rawTexts.length > 0) {
+      json = json.replace(Utils.#RAW_JSON_MARKER_JSON_REGEX, (_marker, index) =>
+        rawTexts[index].replace(Utils.#ESCAPED_SURROGATE_REGEX, (escape) =>
+          escape.length === 6 ? "\uFFFD" : escape,
+        ),
+      );
+    }
+
+    return json;
   }
 
   // Keeps the first of the items the comparator considers equal. The comparator can be

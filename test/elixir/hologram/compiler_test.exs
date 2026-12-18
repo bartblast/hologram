@@ -4777,15 +4777,15 @@ defmodule Hologram.CompilerTest do
       mfas = [
         # implemented in C
         {:erlang, :process_info, 2},
-        # a table lookup
-        {:unicode_util, :is_wide_cp, 1},
+        # implemented in C, in a module with no port file
+        {:ets, :info, 1},
         # uses an instruction that can't be compiled yet
         {module, :wait, 0},
         # not defined by its module
         {module, :undefined, 0}
       ]
 
-      result = render.(mfas, [:erlang, :unicode_util, module], ir_plt)
+      result = render.(mfas, [:erlang, :ets, module], ir_plt)
 
       for {stub_module, function, arity} <- mfas do
         assert result =~

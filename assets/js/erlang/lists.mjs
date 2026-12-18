@@ -14,10 +14,11 @@ import Type from "../type.mjs";
 
 const Erlang_Lists = {
   // Mirrors the server's private do_flatten/2, threading the flattened
-  // continuation through the recursion the way the Erlang clauses do: nested
+  // continuation through the walk the way the Erlang clauses do: nested
   // lists are flattened innermost-first from the right, so the rightmost
   // improper cell fails first, with the continuation built so far as the
-  // second arg.
+  // second arg. The walk doesn't recurse, as a list can nest deeper than
+  // the JS stack allows.
   // Start _do_flatten/2
   "_do_flatten/2": (term, tail) => {
     if (!Type.isList(term)) {
@@ -27,28 +28,41 @@ const Erlang_Lists = {
       ]);
     }
 
-    const data = Type.listToArray(term);
+    // The lists that are still open around the current one, the innermost last,
+    // each with the number of its items that are left.
+    const pending = [];
 
-    if (!Type.isProperList(term)) {
-      Interpreter.raiseFunctionClauseError("lists", "do_flatten", 2, [
-        data.at(-1),
-        tail,
-      ]);
-    }
-
+    let items = [term];
+    let itemsLeft = 1;
     let result = tail;
 
-    for (let i = data.length - 1; i >= 0; i--) {
-      const elem = data[i];
+    while (true) {
+      while (itemsLeft > 0) {
+        const item = items[--itemsLeft];
 
-      if (Type.isList(elem)) {
-        result = Erlang_Lists["_do_flatten/2"](elem, result);
-      } else {
-        result = Type.cons(elem, result);
+        if (Type.isList(item)) {
+          pending.push({items, itemsLeft});
+
+          items = Type.listToArray(item);
+          itemsLeft = items.length;
+
+          if (!Type.isProperList(item)) {
+            Interpreter.raiseFunctionClauseError("lists", "do_flatten", 2, [
+              items.at(-1),
+              result,
+            ]);
+          }
+        } else {
+          result = Type.cons(item, result);
+        }
       }
-    }
 
-    return result;
+      if (pending.length === 0) {
+        return result;
+      }
+
+      ({items, itemsLeft} = pending.pop());
+    }
   },
   // End _do_flatten/2
   // Deps: []

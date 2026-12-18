@@ -282,6 +282,13 @@ defmodule Hologram.Runtime.DeserializerTest do
       assert deserialize(4, data) == (&:lists.reverse/1)
     end
 
+    test "capture of a function of an Elixir module whose name repeats the Elixir prefix" do
+      module = :"Elixir.Elixir.Hologram.Test.Fixtures.DoublePrefixed"
+      data = "cElixir.Hologram.Test.Fixtures.DoublePrefixed#{@delimiter}run#{@delimiter}0"
+
+      assert deserialize(4, data) == Function.capture(module, :run, 0)
+    end
+
     test "integer" do
       assert deserialize(4, "i123") == 123
     end
