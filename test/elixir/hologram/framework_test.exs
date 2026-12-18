@@ -1487,6 +1487,12 @@ defmodule Hologram.FrameworkTest do
     end
   end
 
+  describe "stdlib_macro_deps/0" do
+    test "maps a macro to what its expansion calls" do
+      assert %{{Kernel, :is_nil, 1} => [{Kernel, :==, 2}]} = stdlib_macro_deps()
+    end
+  end
+
   # An availability map with every Erlang function of the given stdlib deps, missing unless given.
   defp build_availability(stdlib_deps, given_availability \\ %{}) do
     for {_module, funs} <- stdlib_deps,

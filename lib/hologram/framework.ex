@@ -155,6 +155,280 @@ defmodule Hologram.Framework do
      ]}
   ]
 
+  @stdlib_macro_deps %{
+    {Agent, :__using__, 1} => [],
+    {Application, :__using__, 1} => [],
+    {Application, :compile_env, 2} => [{Application, :compile_env, 3}],
+    {Application, :compile_env, 3} => [{Application, :compile_env, 4}],
+    {Application, :compile_env!, 2} => [{Application, :compile_env!, 3}],
+    {Bitwise, :__using__, 1} => [],
+    {Config, :config_env, 0} => [{Config, :__env__!, 0}],
+    {Config, :config_target, 0} => [{Config, :__target__!, 0}],
+    {Config, :import_config, 1} => [{Config, :__import__!, 1}],
+    {DynamicSupervisor, :__using__, 1} => [],
+    {GenServer, :__before_compile__, 1} => [],
+    {GenServer, :__using__, 1} => [],
+    {Inspect, :__deriving__, 2} => [],
+    {Inspect.Algebra, :is_doc, 1} => [
+      {Kernel, :==, 2},
+      {Kernel, :and, 2},
+      {Kernel, :elem, 2},
+      {Kernel, :in, 2},
+      {Kernel, :is_binary, 1},
+      {Kernel, :is_list, 1},
+      {Kernel, :is_tuple, 1},
+      {Kernel, :or, 2}
+    ],
+    {Integer, :is_even, 1} => [
+      {Bitwise, :&&&, 2},
+      {Kernel, :==, 2},
+      {Kernel, :and, 2},
+      {Kernel, :is_integer, 1}
+    ],
+    {Integer, :is_odd, 1} => [
+      {Bitwise, :&&&, 2},
+      {Kernel, :==, 2},
+      {Kernel, :and, 2},
+      {Kernel, :is_integer, 1}
+    ],
+    {Kernel, :!, 1} => [{Kernel, :in, 2}],
+    {Kernel, :&&, 2} => [{Kernel, :in, 2}, {Kernel.SpecialForms, :case, 2}],
+    {Kernel, :.., 0} => [
+      {Kernel.SpecialForms, :%, 2},
+      {Kernel.SpecialForms, :%{}, 1},
+      {Range, :new, 3}
+    ],
+    {Kernel, :.., 2} => [
+      {Kernel.SpecialForms, :%, 2},
+      {Kernel.SpecialForms, :%{}, 1},
+      {Range, :new, 2},
+      {:erlang, :>, 2},
+      {:erlang, :map_get, 2}
+    ],
+    {Kernel, :..//, 3} => [
+      {Kernel.SpecialForms, :%, 2},
+      {Kernel.SpecialForms, :%{}, 1},
+      {Range, :new, 3}
+    ],
+    {Kernel, :<>, 2} => [{Kernel.SpecialForms, :unquote_splicing, 1}],
+    {Kernel, :@, 1} => [],
+    {Kernel, :alias!, 1} => [],
+    {Kernel, :and, 2} => [{:erlang, :error, 1}],
+    {Kernel, :binding, 0} => [{Kernel, :binding, 1}],
+    {Kernel, :binding, 1} => [],
+    {Kernel, :dbg, 0} => [{Kernel, :dbg, 2}],
+    {Kernel, :dbg, 1} => [{Kernel, :dbg, 2}],
+    {Kernel, :dbg, 2} => [{Kernel, :binding, 0}],
+    {Kernel, :def, 1} => [{Kernel, :def, 2}],
+    {Kernel, :def, 2} => [],
+    {Kernel, :defdelegate, 2} => [],
+    {Kernel, :defexception, 1} => [],
+    {Kernel, :defguard, 1} => [],
+    {Kernel, :defguardp, 1} => [],
+    {Kernel, :defimpl, 2} => [{Kernel, :defimpl, 3}],
+    {Kernel, :defimpl, 3} => [],
+    {Kernel, :defmacro, 1} => [{Kernel, :defmacro, 2}],
+    {Kernel, :defmacro, 2} => [],
+    {Kernel, :defmacrop, 1} => [{Kernel, :defmacrop, 2}],
+    {Kernel, :defmacrop, 2} => [],
+    {Kernel, :defmodule, 2} => [],
+    {Kernel, :defoverridable, 1} => [],
+    {Kernel, :defp, 1} => [{Kernel, :defp, 2}],
+    {Kernel, :defp, 2} => [],
+    {Kernel, :defprotocol, 2} => [],
+    {Kernel, :defstruct, 1} => [],
+    {Kernel, :destructure, 2} => [{Kernel.SpecialForms, :=, 2}, {Kernel.Utils, :destructure, 2}],
+    {Kernel, :get_and_update_in, 2} => [
+      {Access, :get_and_update, 3},
+      {Kernel.SpecialForms, :fn, 1},
+      {Map, :get_and_update!, 3}
+    ],
+    {Kernel, :get_in, 1} => [
+      {Kernel.SpecialForms, :%{}, 1},
+      {Kernel.SpecialForms, :case, 2},
+      {:erlang, :error, 1}
+    ],
+    {Kernel, :if, 2} => [{Kernel, :in, 2}, {Kernel.SpecialForms, :case, 2}],
+    {Kernel, :in, 2} => [
+      {Enum, :member, 2},
+      {Kernel, :-, 2},
+      {Kernel.SpecialForms, :=, 2},
+      {:erlang, :<, 2},
+      {:erlang, :"=:=", 2},
+      {:erlang, :"=<", 2},
+      {:erlang, :>, 2},
+      {:erlang, :>=, 2},
+      {:erlang, :is_integer, 1},
+      {:erlang, :rem, 2},
+      {:lists, :foldl, 3},
+      {:lists, :map, 2},
+      {:lists, :member, 2}
+    ],
+    {Kernel, :is_exception, 1} => [
+      {Kernel, :==, 2},
+      {Kernel, :and, 2},
+      {Kernel, :is_atom, 1},
+      {Kernel, :is_map, 1},
+      {Kernel.SpecialForms, :%, 2},
+      {:erlang, :is_map_key, 2},
+      {:erlang, :map_get, 2}
+    ],
+    {Kernel, :is_exception, 2} => [
+      {Kernel, :==, 2},
+      {Kernel, :and, 2},
+      {Kernel, :is_atom, 1},
+      {Kernel, :is_map, 1},
+      {Kernel, :or, 2},
+      {Kernel, :raise, 1},
+      {Kernel.SpecialForms, :%, 2},
+      {Kernel.SpecialForms, :^, 1},
+      {Kernel.SpecialForms, :case, 2},
+      {:erlang, :is_map_key, 2},
+      {:erlang, :map_get, 2}
+    ],
+    {Kernel, :is_nil, 1} => [{Kernel, :==, 2}],
+    {Kernel, :is_non_struct_map, 1} => [
+      {Kernel, :and, 2},
+      {Kernel, :is_atom, 1},
+      {Kernel, :is_map, 1},
+      {Kernel, :not, 1},
+      {Kernel.SpecialForms, :%, 2},
+      {Kernel.SpecialForms, :%{}, 1},
+      {:erlang, :is_map_key, 2},
+      {:erlang, :map_get, 2}
+    ],
+    {Kernel, :is_struct, 1} => [
+      {Kernel, :and, 2},
+      {Kernel, :is_atom, 1},
+      {Kernel, :is_map, 1},
+      {Kernel.SpecialForms, :%, 2},
+      {:erlang, :is_map_key, 2},
+      {:erlang, :map_get, 2}
+    ],
+    {Kernel, :is_struct, 2} => [
+      {Kernel, :==, 2},
+      {Kernel, :and, 2},
+      {Kernel, :is_atom, 1},
+      {Kernel, :is_map, 1},
+      {Kernel, :or, 2},
+      {Kernel, :raise, 1},
+      {Kernel.SpecialForms, :%{}, 1},
+      {Kernel.SpecialForms, :^, 1},
+      {:erlang, :is_map_key, 2},
+      {:erlang, :map_get, 2}
+    ],
+    {Kernel, :match?, 2} => [{Kernel.SpecialForms, :case, 2}],
+    {Kernel, :or, 2} => [
+      {Kernel.SpecialForms, :case, 2},
+      {:erlang, :error, 1}
+    ],
+    {Kernel, :pop_in, 1} => [
+      {Access, :get_and_update, 3},
+      {Access, :pop, 2},
+      {Kernel.SpecialForms, :case, 2},
+      {Map, :get_and_update!, 3}
+    ],
+    {Kernel, :put_in, 2} => [
+      {Kernel.SpecialForms, :fn, 1},
+      {Map, :update!, 3},
+      {:erlang, :element, 2}
+    ],
+    {Kernel, :raise, 1} => [
+      {Kernel.Utils, :raise, 1},
+      {RuntimeError, :exception, 1},
+      {:erlang, :error, 3}
+    ],
+    {Kernel, :raise, 2} => [{:erlang, :error, 1}],
+    {Kernel, :reraise, 2} => [
+      {Kernel.Utils, :raise, 1},
+      {RuntimeError, :exception, 1},
+      {:erlang, :raise, 3}
+    ],
+    {Kernel, :reraise, 3} => [{:erlang, :raise, 3}],
+    {Kernel, :sigil_C, 2} => [],
+    {Kernel, :sigil_D, 2} => [
+      {Kernel.SpecialForms, :%, 2},
+      {Kernel.SpecialForms, :unquote_splicing, 1}
+    ],
+    {Kernel, :sigil_N, 2} => [
+      {Kernel.SpecialForms, :%, 2},
+      {Kernel.SpecialForms, :unquote_splicing, 1}
+    ],
+    {Kernel, :sigil_R, 2} => [{Regex, :compile!, 2}],
+    {Kernel, :sigil_S, 2} => [],
+    {Kernel, :sigil_T, 2} => [
+      {Kernel.SpecialForms, :%, 2},
+      {Kernel.SpecialForms, :unquote_splicing, 1}
+    ],
+    {Kernel, :sigil_U, 2} => [
+      {Kernel.SpecialForms, :%, 2},
+      {Kernel.SpecialForms, :unquote_splicing, 1}
+    ],
+    {Kernel, :sigil_W, 2} => [
+      {String, :split, 1},
+      {String, :to_atom, 1},
+      {String, :to_charlist, 1},
+      {:lists, :map, 2}
+    ],
+    {Kernel, :sigil_c, 2} => [{List, :to_charlist, 1}],
+    {Kernel, :sigil_r, 2} => [{Regex, :compile!, 2}],
+    {Kernel, :sigil_s, 2} => [{Kernel.SpecialForms, :<<>>, 1}],
+    {Kernel, :sigil_w, 2} => [
+      {String, :split, 1},
+      {String, :to_atom, 1},
+      {String, :to_charlist, 1},
+      {:lists, :map, 2}
+    ],
+    {Kernel, :tap, 2} => [{Kernel.SpecialForms, :=, 2}],
+    {Kernel, :then, 2} => [{Kernel.SpecialForms, :., 2}],
+    {Kernel, :to_char_list, 1} => [{Kernel, :to_charlist, 1}],
+    {Kernel, :to_charlist, 1} => [{List.Chars, :to_charlist, 1}],
+    {Kernel, :to_string, 1} => [{String.Chars, :to_string, 1}],
+    {Kernel, :unless, 2} => [{Kernel, :if, 2}],
+    {Kernel, :update_in, 2} => [
+      {Kernel.SpecialForms, :., 2},
+      {Kernel.SpecialForms, :fn, 1},
+      {Map, :update!, 3},
+      {:erlang, :element, 2}
+    ],
+    {Kernel, :use, 1} => [{Kernel, :use, 2}],
+    {Kernel, :use, 2} => [
+      {Kernel.SpecialForms, :., 2},
+      {Kernel.SpecialForms, :require, 1},
+      {Kernel.SpecialForms, :unquote_splicing, 1}
+    ],
+    {Kernel, :var!, 1} => [{Kernel, :var!, 2}],
+    {Kernel, :var!, 2} => [],
+    {Kernel, :|>, 2} => [],
+    {Kernel, :||, 2} => [{Kernel, :in, 2}, {Kernel.SpecialForms, :case, 2}],
+    {Protocol, :def, 1} => [],
+    {Protocol, :derive, 2} => [{Protocol, :derive, 3}],
+    {Protocol, :derive, 3} => [],
+    {Record, :defrecord, 2} => [{Record, :defrecord, 3}],
+    {Record, :defrecord, 3} => [],
+    {Record, :defrecordp, 2} => [{Record, :defrecordp, 3}],
+    {Record, :defrecordp, 3} => [],
+    {Record, :is_record, 1} => [
+      {Kernel, :>, 2},
+      {Kernel, :and, 2},
+      {Kernel, :elem, 2},
+      {Kernel, :is_atom, 1},
+      {Kernel, :is_tuple, 1},
+      {Kernel, :tuple_size, 1}
+    ],
+    {Record, :is_record, 2} => [
+      {Kernel, :==, 2},
+      {Kernel, :>, 2},
+      {Kernel, :and, 2},
+      {Kernel, :elem, 2},
+      {Kernel, :is_atom, 1},
+      {Kernel, :is_tuple, 1},
+      {Kernel, :tuple_size, 1}
+    ],
+    {Supervisor, :__using__, 1} => [],
+    {Task, :__using__, 1} => []
+  }
+
   @doc """
   Builds a call graph for Elixir standard library with macro dependencies.
 
@@ -625,6 +899,22 @@ defmodule Hologram.Framework do
       |> Enum.map(fn {fun, arity} -> {module, fun, arity} end)
     end)
   end
+
+  @doc """
+  Returns the hand-written macro dependencies of the Elixir standard library: the functions and macros
+  that the code each macro expands to calls, which the call graph can't see.
+
+  ## Returns
+
+  A map where keys are MFA tuples and values are lists of MFA tuples they depend on.
+
+  ## Example
+
+      iex> stdlib_macro_deps()
+      %{{Kernel, :is_nil, 1} => [{Kernel, :==, 2}], ...}
+  """
+  @spec stdlib_macro_deps :: %{mfa => [mfa]}
+  def stdlib_macro_deps, do: @stdlib_macro_deps
 
   # sobelow_skip ["DOS.BinToAtom"]
   defp aggregate_counts_by_status(items_info, item_type, status_fetcher) do
