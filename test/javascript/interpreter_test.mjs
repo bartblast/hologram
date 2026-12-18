@@ -8487,6 +8487,215 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(CallStack.snapshot(), []);
       });
     });
+
+    describe("waiting copy defined in a script", () => {
+      const defineCopy = () =>
+        Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun_i", 0, () =>
+          Type.atom("copy"),
+        );
+
+      const definePlain = () =>
+        Interpreter.defineErlangFunction("aaa_bbb", "my_fun_i", 0, () =>
+          Type.atom("plain"),
+        );
+
+      afterEach(() => {
+        Interpreter.definingScriptDigest = null;
+      });
+
+      it("is dropped once a live reload released every script that defined it", () => {
+        Interpreter.definingScriptDigest = "erlang_page_a_digest";
+        definePlain();
+        defineCopy();
+
+        Interpreter.releaseScriptCopies("erlang_page_a_digest");
+
+        Interpreter.definingScriptDigest = "erlang_page_b_digest";
+        definePlain();
+
+        assert.isFalse("my_fun_i@async/0" in globalThis.Erlang_Aaa_Bbb);
+      });
+
+      it("is defined again by a script after being dropped", () => {
+        Interpreter.definingScriptDigest = "erlang_page_c_digest";
+        defineCopy();
+
+        Interpreter.releaseScriptCopies("erlang_page_c_digest");
+        definePlain();
+
+        Interpreter.definingScriptDigest = "erlang_page_d_digest";
+        defineCopy();
+
+        Interpreter.definingScriptDigest = "erlang_page_e_digest";
+        definePlain();
+
+        assert.deepStrictEqual(
+          globalThis.Erlang_Aaa_Bbb["my_fun_i@async/0"](),
+          Type.atom("copy"),
+        );
+      });
+
+      it("is kept while a script that defined it isn't released", () => {
+        Interpreter.definingScriptDigest = "erlang_page_f_digest";
+        defineCopy();
+
+        Interpreter.definingScriptDigest = "erlang_page_g_digest";
+        defineCopy();
+
+        Interpreter.releaseScriptCopies("erlang_page_g_digest");
+
+        Interpreter.definingScriptDigest = "erlang_page_h_digest";
+        definePlain();
+
+        assert.deepStrictEqual(
+          globalThis.Erlang_Aaa_Bbb["my_fun_i@async/0"](),
+          Type.atom("copy"),
+        );
+      });
+
+      it("is kept when defined outside a script", () => {
+        defineCopy();
+        definePlain();
+
+        assert.deepStrictEqual(
+          globalThis.Erlang_Aaa_Bbb["my_fun_i@async/0"](),
+          Type.atom("copy"),
+        );
+      });
+    });
+
+    it("keeps an async twin no script defined", async () => {
+      Interpreter.defineAsyncErlangFunction(
+        "aaa_bbb",
+        "my_fun_a",
+        2,
+        async () => Type.atom("async"),
+      );
+
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun_a", 2, () =>
+        Type.atom("expr_a"),
+      );
+
+      assert.deepStrictEqual(
+        await globalThis.Erlang_Aaa_Bbb["my_fun_a@async/2"](),
+        Type.atom("async"),
+      );
+    });
+  });
+
+  describe("defineErlangFunctionCopy()", () => {
+    beforeEach(() => {
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun_a", 1, () =>
+        Type.atom("plain"),
+      );
+
+      Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun_a", 1, async () =>
+        Type.atom("copy"),
+      );
+    });
+
+    afterEach(() => {
+      delete globalThis.Erlang_Aaa_Bbb;
+      delete globalThis.Erlang_Ddd;
+    });
+
+    it("initiates the module global var if it is not initiated yet", () => {
+      assert.isUndefined(globalThis.Erlang_Ddd);
+
+      Interpreter.defineErlangFunctionCopy("ddd", "my_fun_d", 3, async () =>
+        Type.atom("ok"),
+      );
+
+      assert.isDefined(globalThis.Erlang_Ddd);
+      assert.isDefined(globalThis.Erlang_Ddd["my_fun_d@async/3"]);
+    });
+
+    it("defines the copy under the async key, next to the function", async () => {
+      assert.deepStrictEqual(
+        await globalThis.Erlang_Aaa_Bbb["my_fun_a@async/1"](Type.integer(1)),
+        Type.atom("copy"),
+      );
+
+      assert.deepStrictEqual(
+        globalThis.Erlang_Aaa_Bbb["my_fun_a/1"](Type.integer(1)),
+        Type.atom("plain"),
+      );
+    });
+
+    it("returns the registered wrapper", () => {
+      const result = Interpreter.defineErlangFunctionCopy(
+        "aaa_bbb",
+        "my_fun_b",
+        0,
+        async () => Type.atom("copy"),
+      );
+
+      assert.strictEqual(result, globalThis.Erlang_Aaa_Bbb["my_fun_b@async/0"]);
+    });
+
+    it("doesn't export the copy", () => {
+      assert.deepStrictEqual(
+        globalThis.Erlang_Aaa_Bbb.__exports__,
+        new Set(["my_fun_a/1"]),
+      );
+    });
+
+    it("returns a local copy's wrapper without putting it on the module proxy", async () => {
+      const wrapper = Interpreter.defineErlangFunctionCopy(
+        "aaa_bbb",
+        "my_fun_c",
+        0,
+        async () => Type.atom("copy"),
+        false,
+      );
+
+      assert.deepStrictEqual(await wrapper(), Type.atom("copy"));
+      assert.isFalse("my_fun_c@async/0" in globalThis.Erlang_Aaa_Bbb);
+      assert.isFalse(globalThis.Erlang_Aaa_Bbb.__exports__.has("my_fun_c/0"));
+    });
+
+    it("pushes the function's own frame until the copy's promise settles", async () => {
+      CallStack.reset();
+      globalThis.Hologram.config = {stacktraces: true};
+
+      let framesDuringCall;
+
+      Interpreter.defineErlangFunctionCopy(
+        "aaa_bbb",
+        "my_fun_e",
+        2,
+        async () => {
+          await Promise.resolve();
+          framesDuringCall = CallStack.snapshot();
+          return Type.atom("ok");
+        },
+      );
+
+      try {
+        await globalThis.Erlang_Aaa_Bbb["my_fun_e@async/2"](
+          Type.integer(1),
+          Type.integer(2),
+        );
+
+        assert.deepStrictEqual(framesDuringCall, [
+          {
+            module: "aaa_bbb",
+            moduleIsAtom: true,
+            function: "my_fun_e",
+            arityOrArgs: 2,
+            file: null,
+            line: null,
+            errorInfo: null,
+            hidden: false,
+          },
+        ]);
+
+        assert.deepStrictEqual(CallStack.snapshot(), []);
+      } finally {
+        globalThis.Hologram.config = {stacktraces: false};
+        CallStack.reset();
+      }
+    });
   });
 
   describe("defineFunctionClauseHeads()", () => {
@@ -20229,6 +20438,60 @@ describe("Interpreter", () => {
   // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/with_test.exs
   // and a related feature test in test/features/test/control_flow/with_test.exs.
   // Always update all three together.
+  describe("waitingFunction()", () => {
+    beforeEach(() => {
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun_a", 1, () =>
+        Type.atom("plain_a"),
+      );
+
+      Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun_a", 1, async () =>
+        Type.atom("copy_a"),
+      );
+
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun_b", 1, () =>
+        Type.atom("plain_b"),
+      );
+    });
+
+    afterEach(() => {
+      delete globalThis.Erlang_Aaa_Bbb;
+    });
+
+    it("returns the copy when the module has one", () => {
+      const result = Interpreter.waitingFunction(
+        globalThis.Erlang_Aaa_Bbb,
+        "my_fun_a",
+        1,
+      );
+
+      assert.strictEqual(result, globalThis.Erlang_Aaa_Bbb["my_fun_a@async/1"]);
+    });
+
+    it("returns the function itself when the module has no copy", () => {
+      const result = Interpreter.waitingFunction(
+        globalThis.Erlang_Aaa_Bbb,
+        "my_fun_b",
+        1,
+      );
+
+      assert.strictEqual(result, globalThis.Erlang_Aaa_Bbb["my_fun_b/1"]);
+    });
+
+    it("returns a function raising UndefinedFunctionError for a missing function", () => {
+      const fun = Interpreter.waitingFunction(
+        globalThis.Erlang_Aaa_Bbb,
+        "my_fun_c",
+        1,
+      );
+
+      assertBoxedError(
+        () => fun(Type.integer(1)),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.atom("aaa_bbb"), "my_fun_c", 1),
+      );
+    });
+  });
+
   describe("with()", () => {
     let context, body;
 

@@ -1014,22 +1014,7 @@ export default class Interpreter {
       ERTS.moduleMetadata[moduleExName]?.file ?? null,
     );
 
-    const moduleProxy = globalThis[moduleJsName];
-    const key = `${functionName}@async/${arity}`;
-
-    moduleProxy[key] = copy;
-
-    if (!Interpreter.#copyScripts.has(moduleProxy)) {
-      Interpreter.#copyScripts.set(moduleProxy, new Map());
-    }
-
-    const scriptsByKey = Interpreter.#copyScripts.get(moduleProxy);
-
-    if (!scriptsByKey.has(key)) {
-      scriptsByKey.set(key, new Set());
-    }
-
-    scriptsByKey.get(key).add(Interpreter.definingScriptDigest);
+    Interpreter.#putCopy(globalThis[moduleJsName], functionName, arity, copy);
   }
 
   // Lets plain definitions replace again the waiting copies the script with the given digest
@@ -1065,9 +1050,60 @@ export default class Interpreter {
       jsFunction,
     );
 
+    const moduleProxy = globalThis[moduleJsName];
+
     if (isExported) {
-      globalThis[moduleJsName][functionArityStr] = wrapper;
-      globalThis[moduleJsName].__exports__.add(functionArityStr);
+      moduleProxy[functionArityStr] = wrapper;
+      moduleProxy.__exports__.add(functionArityStr);
+    }
+
+    // A compiled function's waiting copy that only released scripts defined can be stale, as the
+    // function may have changed or left the copy set, so waiting code calls the function itself
+    // again (see waitingFunction()). A key no script defined, like a port's async twin, stays.
+    const copyKey = `${functionName}@async/${arity}`;
+    const scripts = Interpreter.#copyScripts.get(moduleProxy)?.get(copyKey);
+
+    if (scripts && !Interpreter.#isCopyHeld(scripts)) {
+      scripts.clear();
+      delete moduleProxy[copyKey];
+    }
+
+    return wrapper;
+  }
+
+  // Registers the waiting copy of a compiled Erlang function, whose calls wait for what they call
+  // (see Hologram.Compiler.CallGraph.list_async_copy_mfas/2), and returns its frame-tracking
+  // wrapper. An exported copy is keyed "<fun>@async/<arity>" next to the function, where
+  // waitingFunction() finds it, and isn't exported, so apply/3 and function_exported?/3 see only
+  // the function, as on the server. A local copy (isExported false) is called through the
+  // returned wrapper. Frames name the function itself.
+  static defineErlangFunctionCopy(
+    moduleExName,
+    functionName,
+    arity,
+    jsFunction,
+    isExported = true,
+  ) {
+    const moduleJsName = Interpreter.moduleJsName(moduleExName);
+
+    Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
+
+    const wrapper = Interpreter.#buildFrameTrackingWrapper(
+      moduleExName,
+      true,
+      functionName,
+      arity,
+      null,
+      jsFunction,
+    );
+
+    if (isExported) {
+      Interpreter.#putCopy(
+        globalThis[moduleJsName],
+        functionName,
+        arity,
+        wrapper,
+      );
     }
 
     return wrapper;
@@ -2391,6 +2427,17 @@ export default class Interpreter {
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncWith().
+  // Returns the function waiting code calls for an Erlang function that may have a waiting copy:
+  // the copy when the module has one, else the function itself, or the function that raises
+  // UndefinedFunctionError when it's called for a missing one.
+  static waitingFunction(moduleProxy, functionName, arity) {
+    const copyKey = `${functionName}@async/${arity}`;
+
+    return copyKey in moduleProxy
+      ? moduleProxy[copyKey]
+      : moduleProxy[`${functionName}/${arity}`];
+  }
+
   static with(body, clauses, elseClauses, context) {
     const originalContext = context;
 
@@ -3956,6 +4003,19 @@ export default class Interpreter {
 
   // Whether the left side of a dot operator names a module. nil, true and false don't, so mod.fun
   // raises badmap on them, as compiled Elixir does.
+  // Whether a script whose page may still call a waiting copy defined it, given the digests of the
+  // scripts that defined the copy: one that a live reload hasn't released (see
+  // releaseScriptCopies()).
+  static #isCopyHeld(scripts) {
+    for (const script of scripts) {
+      if (!Interpreter.#releasedScripts.has(script)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   static #isDotOperatorModule(term) {
     return Type.isAtom(term) && !Type.isNil(term) && !Type.isBoolean(term);
   }
@@ -4394,6 +4454,26 @@ export default class Interpreter {
     return 0;
   }
 
+  // Puts a waiting copy on the module proxy under "<fun>@async/<arity>" and remembers the script
+  // that defined it (see #copyScripts).
+  static #putCopy(moduleProxy, functionName, arity, copy) {
+    const key = `${functionName}@async/${arity}`;
+
+    moduleProxy[key] = copy;
+
+    if (!Interpreter.#copyScripts.has(moduleProxy)) {
+      Interpreter.#copyScripts.set(moduleProxy, new Map());
+    }
+
+    const scriptsByKey = Interpreter.#copyScripts.get(moduleProxy);
+
+    if (!scriptsByKey.has(key)) {
+      scriptsByKey.set(key, new Set());
+    }
+
+    scriptsByKey.get(key).add(Interpreter.definingScriptDigest);
+  }
+
   static #raiseCondClauseError() {
     Interpreter.#raiseFieldBearingError("CondClauseError", []);
   }
@@ -4507,10 +4587,8 @@ export default class Interpreter {
     const scripts = Interpreter.#copyScripts.get(moduleProxy)?.get(key);
 
     if (scripts) {
-      for (const script of scripts) {
-        if (!Interpreter.#releasedScripts.has(script)) {
-          return;
-        }
+      if (Interpreter.#isCopyHeld(scripts)) {
+        return;
       }
 
       scripts.clear();
