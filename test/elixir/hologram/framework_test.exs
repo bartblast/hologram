@@ -34,6 +34,7 @@ defmodule Hologram.FrameworkTest do
   # a test's setup and body share its 60 s limit, while setup_all has none.
   setup_all do
     [
+      client_runtime_status: client_runtime_status(@erlang_js_dir),
       erlang_funs_availability: erlang_funs_availability(@erlang_js_dir, stdlib_macro_deps()),
       erlang_funs_availability_with_removed_ports:
         erlang_funs_availability(
@@ -139,6 +140,58 @@ defmodule Hologram.FrameworkTest do
 
       assert {:erlang, :error, 1} in reachable_from_is_even,
              "Expected Integer.is_even/1 to transitively reach :erlang.error/1 through Kernel.and/2"
+    end
+  end
+
+  describe "client_runtime_status/1" do
+    test "returns the status with all its keys", %{client_runtime_status: {status, _warnings}} do
+      keys =
+        status
+        |> Map.keys()
+        |> Enum.sort()
+
+      assert keys == [
+               :elixir_funs_info,
+               :elixir_modules_info,
+               :elixir_overview_stats,
+               :erlang_funs_info,
+               :erlang_overview_stats,
+               :module_groups
+             ]
+
+      assert status.module_groups == elixir_stdlib_module_groups()
+      assert %{status: _status, dependencies: _deps} = status.elixir_funs_info[{Kernel, :hd, 1}]
+      assert %{group: "Core"} = status.elixir_modules_info[Kernel]
+      assert %{done_module_count: _count} = status.elixir_overview_stats
+      assert %{dependents: _dependents} = status.erlang_funs_info[{:erlang, :hd, 1}]
+      assert %{done_fun_count: _count} = status.erlang_overview_stats
+    end
+
+    test "sorts the dependencies and dependents", %{client_runtime_status: {status, _warnings}} do
+      for {_mfa, %{dependencies: dependencies}} <- status.elixir_funs_info do
+        assert dependencies == Enum.sort(dependencies)
+      end
+
+      for {_mfa, %{dependents: dependents}} <- status.erlang_funs_info do
+        assert dependents == Enum.sort(dependents)
+      end
+    end
+
+    test "uses the hand-written macro deps", %{client_runtime_status: {status, _warnings}} do
+      # Without them no macro has the calls of the code it expands to.
+      assert status.elixir_funs_info[{Kernel, :is_nil, 1}].dependencies == [{:erlang, :==, 2}]
+    end
+
+    test "uses the hand-written labels", %{client_runtime_status: {status, _warnings}} do
+      # Without the override it would be done, as a special form has no Erlang dependencies.
+      assert %{status: :todo, progress: 0, dependencies: []} =
+               status.elixir_funs_info[{Kernel.SpecialForms, :receive, 1}]
+
+      assert status.erlang_funs_info[{:erlang, :exit, 2}].status == :in_progress
+    end
+
+    test "returns the warnings about the labels", %{client_runtime_status: {_status, warnings}} do
+      assert warnings == []
     end
   end
 

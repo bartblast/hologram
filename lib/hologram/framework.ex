@@ -464,6 +464,61 @@ defmodule Hologram.Framework do
   end
 
   @doc """
+  Builds the whole client runtime status of the Elixir standard library and the Erlang functions it
+  depends on, on the running Elixir and Erlang/OTP versions, with the hand-written macro dependencies
+  and labels (see `stdlib_macro_deps/0` and `stdlib_status_opts/0`).
+
+  ## Parameters
+
+  - `erlang_js_dir` - Path to the directory containing manually ported Erlang functions JavaScript files in the Hologram library
+
+  ## Returns
+
+  A `{status, warnings}` tuple. The status is a map with the results of `elixir_stdlib_module_groups/0`,
+  `elixir_funs_info/3`, `elixir_modules_info/3`, `elixir_overview_stats/3`, `erlang_funs_info/3` and
+  `erlang_overview_stats/3`, with the `dependencies` and `dependents` lists sorted. The warnings come
+  from `stdlib_status_warnings/3`.
+
+  ## Example
+
+      iex> {status, warnings} = client_runtime_status("assets/js/erlang")
+      iex> status.elixir_funs_info[{Process, :sleep, 1}].status
+      :todo
+      iex> warnings
+      []
+  """
+  @spec client_runtime_status(Path.t()) ::
+          {%{
+             module_groups: [{String.t(), [module]}],
+             elixir_funs_info: %{mfa => map},
+             elixir_modules_info: %{module => map},
+             elixir_overview_stats: map,
+             erlang_funs_info: %{mfa => map},
+             erlang_overview_stats: map
+           }, [String.t()]}
+  def client_runtime_status(erlang_js_dir) do
+    macro_deps = stdlib_macro_deps()
+    opts = stdlib_status_opts()
+
+    stdlib_deps = elixir_stdlib_erlang_deps(macro_deps)
+    availability = erlang_funs_availability(erlang_js_dir, macro_deps)
+
+    elixir_funs_info = elixir_funs_info(availability, stdlib_deps, opts)
+    erlang_funs_info = erlang_funs_info(availability, stdlib_deps, opts)
+
+    status = %{
+      module_groups: elixir_stdlib_module_groups(),
+      elixir_funs_info: sort_list_values(elixir_funs_info, :dependencies),
+      elixir_modules_info: elixir_modules_info(availability, stdlib_deps, opts),
+      elixir_overview_stats: elixir_overview_stats(availability, stdlib_deps, opts),
+      erlang_funs_info: sort_list_values(erlang_funs_info, :dependents),
+      erlang_overview_stats: erlang_overview_stats(availability, stdlib_deps, opts)
+    }
+
+    {status, stdlib_status_warnings(availability, stdlib_deps, opts)}
+  end
+
+  @doc """
   Aggregates information about Elixir standard library functions and macros.
 
   ## Parameters
@@ -1209,6 +1264,11 @@ defmodule Hologram.Framework do
       {override_status, override_progress} -> {override_status, override_progress}
       nil -> {calculated_status, calculated_progress}
     end
+  end
+
+  # The lists come in a different order on each run, which would make equal statuses differ.
+  defp sort_list_values(funs_info, key) do
+    Map.new(funs_info, fn {mfa, info} -> {mfa, Map.update!(info, key, &Enum.sort/1)} end)
   end
 
   # Builds the call graph of the Elixir standard library with the macro edges, without the
