@@ -275,10 +275,12 @@ export default class JsInterop {
       return boxed;
     }
 
+    // Each value's queue is built last first, so pop() takes them in order: shift() moves the rest
+    // of a long queue each time.
     if (walk.reusable === null && walk.registered !== null) {
       walk.reusable = new Map();
 
-      for (let i = 0; i < walk.registered.length; i += 2) {
+      for (let i = walk.registered.length - 2; i >= 0; i -= 2) {
         const registeredValue = walk.registered[i];
 
         if (!walk.reusable.has(registeredValue)) {
@@ -292,7 +294,7 @@ export default class JsInterop {
     const reusable = walk.reusable?.get(value);
 
     return reusable !== undefined && reusable.length > 0
-      ? reusable.shift()
+      ? reusable.pop()
       : register(value);
   }
 }

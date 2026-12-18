@@ -498,6 +498,24 @@ describe("JsInterop", () => {
           }
         });
 
+        // Taking each registration from the front of the queue moves the rest of it each time,
+        // which takes far longer than the timeout.
+        it("takes many registrations of one promise in linear time", function () {
+          this.timeout(3_000);
+
+          const promise = Promise.resolve(1);
+          const count = 250_000;
+          const value = [
+            ...Array(count).fill(promise),
+            deepValue("mix", DEEP_NESTING, 1),
+          ];
+          const before = ERTS.promiseRegistry.promises.size;
+
+          fun(value);
+
+          assert.equal(ERTS.promiseRegistry.promises.size, before + count);
+        });
+
         // The walk gives the result of a container at every 100th level by the container, so a
         // container in two places is boxed again for the second one.
         it("gives each place of a container shared past the 100th level its own promise", () => {
