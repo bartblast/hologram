@@ -129,9 +129,9 @@ export default class KeyOrder {
 
   // A capture is the same key as another capture of the same function, and a
   // compiled fun as another compiled fun with the same module, index, oldUniq,
-  // arity, newUniq and env. Any other fun is the same key only as itself. Captures come
-  // first, then compiled funs, then other funs. That isn't the BEAM's order, it
-  // only has to agree with which funs are the same key.
+  // arity, newUniq and env. Any other fun is the same key only as itself.
+  // Captures come first, then compiled funs, then other funs. That isn't the
+  // BEAM's order, it only has to agree with which funs are the same key.
   static #compareFuns(fun1, fun2) {
     const kindRank1 = KeyOrder.#funKindRank(fun1);
     const kindRank2 = KeyOrder.#funKindRank(fun2);

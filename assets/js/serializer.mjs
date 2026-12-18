@@ -200,8 +200,8 @@ export default class Serializer {
   // A compiled fun sent to the client is written by name, since its lambda is only defined inside
   // its module's code: the deserializer looks the lambda up again. The name is null for a fun whose
   // code the page doesn't hold (see Interpreter.resolveCompiledFun()). The arity, index, old uniq
-  // and uniq are raw numbers, and so is the old index, or null (see Type.compiledFunction()). The new uniq is a term (a binary, or null). The env array is written
-  // raw, its items as terms.
+  // and uniq are raw numbers, and so is the old index, or null (see Type.compiledFunction()). The
+  // new uniq is a term (a binary, or null). The env array is written raw, its items as terms.
   static #serializeBoxedFunction(term, destination, rawHolders, payloads) {
     if (destination === "client") {
       if (term.lambda === null) {
