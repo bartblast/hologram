@@ -381,6 +381,29 @@ defmodule Hologram.Test.DifferentialTest do
     refute MapSet.member?(kept.exports, {:keysearch, 3})
   end
 
+  test "a module run loads the other modules given as binaries on the BEAM too", %{
+    tmp_dir: tmp_dir
+  } do
+    helper_binary =
+      compile_erlang(
+        "-module(differential_test_helper).\n-export([answer/0]).\nanswer() -> 42.",
+        [
+          :debug_info
+        ]
+      )
+
+    main_binary =
+      compile_erlang(
+        "-module(differential_test_main).\n-export([run/0]).\nrun() -> differential_test_helper:answer().",
+        [:debug_info]
+      )
+
+    run = run_module(main_binary, tmp_dir, other_modules: [helper_binary])
+
+    assert run.passed > 0
+    assert run.different == []
+  end
+
   test "a module run skips a function whose args need an unsupported type", %{tmp_dir: tmp_dir} do
     run = run_module(run_binary(), tmp_dir, only: [{:id, 1}, {:ignore_pid, 1}])
 

@@ -19,7 +19,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # or nil. registers holds the registers the function uses, locals the other function-local JS
   # variables, labels the labels a jump can target, jumps? whether the function jumps to one of
   # them, catch the JS of the function's catch block, or nil, and calls what the function's code
-  # calls or refers to.
+  # calls or refers to. tables maps each table lookup of :unicode_util compiled as a table search
+  # to its table's JS literal (see Hologram.Compiler.Bytecode.UnicodeTables).
   @type t :: %Context{
           arity: arity | nil,
           calls: MapSet.t(call),
@@ -37,7 +38,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
           locals: MapSet.t(String.t()),
           location: BeamFile.location() | nil,
           module: module,
-          registers: MapSet.t(register)
+          registers: MapSet.t(register),
+          tables: %{{atom, arity} => String.t()}
         }
 
   # What compiled code calls or refers to: a function of the same module called by its JS name or
@@ -69,7 +71,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
             locals: nil,
             location: nil,
             module: nil,
-            registers: nil
+            registers: nil,
+            tables: %{}
 
   @doc """
   Builds the module-wide context, naming the module's functions f0, f1, ... in BEAM order.
