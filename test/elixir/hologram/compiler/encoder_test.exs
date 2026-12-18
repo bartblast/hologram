@@ -3001,6 +3001,55 @@ defmodule Hologram.Compiler.EncoderTest do
     assert encode_ir(%IR.FloatType{value: 1.23}) == "Type.float(1.23)"
   end
 
+  describe "encode_waiting_remote_call/4" do
+    test "awaits a function in the async set the plain way" do
+      async_mfas = MapSet.new([{Aaa.Bbb, :my_fun, 1}])
+
+      assert encode_waiting_remote_call("Ref", {Aaa.Bbb, :my_fun, 1}, "x", async_mfas) ==
+               ~s'(await Ref["my_fun/1"](x))'
+    end
+
+    test "awaits an Erlang function in the async set the plain way" do
+      async_mfas = MapSet.new([{:aaa_bbb, :my_fun, 1}])
+
+      assert encode_waiting_remote_call("Ref", {:aaa_bbb, :my_fun, 1}, "x", async_mfas) ==
+               ~s'(await Ref["my_fun/1"](x))'
+    end
+
+    test "awaits the waiting version of an Elixir function" do
+      assert encode_waiting_remote_call("Ref", {Aaa.Bbb, :my_fun, 2}, "x, y", MapSet.new()) ==
+               ~s'(await Ref["my_fun@async/2"](x, y))'
+    end
+
+    test "awaits the waiting version of an Erlang function with an async port" do
+      assert encode_waiting_remote_call("Ref", {:lists, :map, 2}, "x, y", MapSet.new()) ==
+               ~s'(await Ref["map@async/2"](x, y))'
+    end
+
+    test "awaits an Erlang function outside the :erlang module through what the interpreter finds" do
+      assert encode_waiting_remote_call("Ref", {:lists, :reverse, 1}, "x", MapSet.new()) ==
+               ~s'(await Interpreter.waitingFunction(Ref, "reverse", 1)(x))'
+    end
+
+    test "calls a manually ported Elixir function the plain way" do
+      assert encode_waiting_remote_call("Ref", {Kernel, :inspect, 1}, "x", MapSet.new()) ==
+               ~s'Ref["inspect/1"](x)'
+    end
+
+    test "calls an :erlang function without an async port the plain way" do
+      assert encode_waiting_remote_call("Erlang", {:erlang, :+, 2}, "x, y", MapSet.new()) ==
+               ~s'Erlang["+/2"](x, y)'
+    end
+
+    test "escapes the function name" do
+      assert encode_waiting_remote_call("Ref", {:aaa_bbb, :"a\"b", 0}, "", MapSet.new()) ==
+               ~S'(await Interpreter.waitingFunction(Ref, "a\"b", 0)())'
+
+      assert encode_waiting_remote_call("Ref", {Aaa.Bbb, :"a\"b", 0}, "", MapSet.new()) ==
+               ~S'(await Ref["a\"b@async/0"]())'
+    end
+  end
+
   describe "function clause" do
     # (x, y) do
     #  :expr_1
@@ -4924,7 +4973,7 @@ defmodule Hologram.Compiler.EncoderTest do
                ~s'(await (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["map@async/2"](context.vars.x, context.vars.y))'
     end
 
-    test "waiting code calls an Erlang function that has no async version the plain way" do
+    test "waiting code calls an Erlang function that has no async version through what the interpreter finds" do
       # :lists.reverse(x)
       ir = %IR.RemoteFunctionCall{
         module: %IR.AtomType{value: :lists},
@@ -4933,6 +4982,44 @@ defmodule Hologram.Compiler.EncoderTest do
       }
 
       assert encode_ir(ir, %Context{async?: true}) ==
+               ~s'(await Interpreter.waitingFunction((globalThis.Erlang_Lists ?? Interpreter.missingModule("lists")), "reverse", 1)(context.vars.x))'
+    end
+
+    test "waiting code calls an :erlang function that has no async version the plain way" do
+      # :erlang.atom_to_binary(x)
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :atom_to_binary,
+        args: [%IR.Variable{name: :x}]
+      }
+
+      assert encode_ir(ir, %Context{async?: true}) ==
+               ~s'Erlang["atom_to_binary/1"](context.vars.x)'
+    end
+
+    test "waiting code awaits an Erlang function in the async set" do
+      # :aaa_bbb.my_fun(x)
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :aaa_bbb},
+        function: :my_fun,
+        args: [%IR.Variable{name: :x}]
+      }
+
+      context = %Context{async?: true, async_mfas: MapSet.new([{:aaa_bbb, :my_fun, 1}])}
+
+      assert encode_ir(ir, context) ==
+               ~s'(await (globalThis.Erlang_Aaa_Bbb ?? Interpreter.missingModule("aaa_bbb"))["my_fun/1"](context.vars.x))'
+    end
+
+    test "code that doesn't wait calls an Erlang function that has no async version the plain way" do
+      # :lists.reverse(x)
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :lists},
+        function: :reverse,
+        args: [%IR.Variable{name: :x}]
+      }
+
+      assert encode_ir(ir) ==
                ~s'(globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["reverse/1"](context.vars.x)'
     end
 

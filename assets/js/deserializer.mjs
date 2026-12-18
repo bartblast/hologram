@@ -25,10 +25,11 @@ export default class Deserializer {
   // funs' order among themselves, and the sequence moves past the largest one, so funs made later
   // get larger numbers. Copies of one fun within the serialized value come back as one fun.
   //
-  // A fun of a compiled Erlang module is written by name, and its lambda is the one its module's code
-  // registered. Saved state is read before the page's own code is defined, so when the lambda isn't
-  // registered yet the fun gets Interpreter.PENDING_LAMBDA, which a call looks up again. A fun whose
-  // code never comes raises on a call, as on the BEAM (see Interpreter.canCallFun()).
+  // A fun of a compiled Erlang module is written by name, and its lambda is the one its module's
+  // code registered (see Interpreter.resolveCompiledFun()). Saved state is read before the page's
+  // own code is defined, so when the lambda isn't registered yet the fun keeps
+  // Interpreter.PENDING_LAMBDA, which a call looks up again. A fun whose code never comes raises on
+  // a call, as on the BEAM (see Interpreter.canCallFun()).
   static deserialize(serialized) {
     const [version, data] =
       typeof serialized === "string" ? JSON.parse(serialized) : serialized;
@@ -165,23 +166,21 @@ export default class Deserializer {
       return restored;
     }
 
-    const module = read(obj.m);
-    const entry = Interpreter.compiledLambda(
-      Type.atomToString(module),
-      obj.i,
-      obj.o,
-    );
-
     const fun = Type.compiledFunction(
-      module,
+      read(obj.m),
       read(obj.n),
       obj.a - env.length,
       obj.i,
       obj.o,
       env,
-      entry === null ? Interpreter.PENDING_LAMBDA : entry.lambda,
+      Interpreter.PENDING_LAMBDA,
+      // A payload written before the new uniq was added has none.
+      obj.q === undefined ? null : read(obj.q),
+      // A payload written before the old index was added has none.
+      obj.x ?? null,
     );
 
+    Interpreter.resolveCompiledFun(fun);
     fun.uniq = obj.u;
 
     return $.#restoreFunction(fun, state);

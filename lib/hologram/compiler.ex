@@ -142,6 +142,12 @@ defmodule Hologram.Compiler do
         Hologram.Job,
         Hologram.Query.Stage
       ]
+    },
+    scheduler: %{
+      class: "Scheduler",
+      file: "erts/scheduler.mjs",
+      handle: "scheduler",
+      ported_modules: []
     }
   ]
 
@@ -388,20 +394,23 @@ defmodule Hologram.Compiler do
   @doc """
   Returns what every bundle depends on besides the modules it carries, apart from Hologram's own
   modules (see `build_bundle_inputs/2`): the client stack traces setting (bundles built with it on
-  register module metadata and app versions), the version of esbuild, and the mtime and size of each
-  of Hologram's JavaScript sources under the `:js_dir` opt (esbuild copies them into every bundle).
+  register module metadata and app versions), the pausable execution setting (the runtime bundle
+  ships the scheduler only with it on), the version of esbuild, and the mtime and size of each of
+  Hologram's JavaScript sources under the `:js_dir` opt (esbuild copies them into every bundle).
 
   The JavaScript sources are compared by mtime and size rather than by content: they belong to a
   dependency, which changes with an upgrade or a fetch, never within a second of a compile.
   """
   @spec build_bundle_inputs(T.opts()) :: %{
           client_stacktraces?: boolean,
+          pausable_execution?: boolean,
           esbuild_version: String.t(),
           js_sources: [{String.t(), integer, non_neg_integer}]
         }
   def build_bundle_inputs(opts) do
     %{
       client_stacktraces?: Hologram.client_stacktraces?(),
+      pausable_execution?: Hologram.pausable_execution?(),
       esbuild_version: Esbuild.version(),
       js_sources: list_js_sources(opts[:js_dir])
     }
@@ -417,6 +426,7 @@ defmodule Hologram.Compiler do
   """
   @spec build_bundle_inputs(PLT.t(), T.opts()) :: %{
           client_stacktraces?: boolean,
+          pausable_execution?: boolean,
           esbuild_version: String.t(),
           hologram_modules: [{module, integer}],
           js_sources: [{String.t(), integer, non_neg_integer}]
@@ -1251,7 +1261,8 @@ defmodule Hologram.Compiler do
   ## Options
 
     * `:compiled_erlang_plt` - a PLT that keeps the JS of the Erlang modules compiled for one build,
-      shared by its bundles (default: none, which compiles them for each bundle).
+      shared by its bundles, which all have the same async sets (default: none, which compiles
+      them for each bundle).
     * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/2`), which say
       which functions are compiled from a BEAM file; without it none is (default: none).
     * `:js_dir` - the directory of Hologram's JavaScript sources, which the page script imports
@@ -1319,7 +1330,8 @@ defmodule Hologram.Compiler do
   ## Options
 
     * `:compiled_erlang_plt` - a PLT that keeps the JS of the Erlang modules compiled for one build,
-      shared by its bundles (default: none, which compiles them for each bundle).
+      shared by its bundles, which all have the same async sets (default: none, which compiles
+      them for each bundle).
     * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/2`), which say
       which functions are compiled from a BEAM file; without it none is (default: none).
     * `:js_dir` - the directory of Hologram's JavaScript sources, which the runtime script imports
@@ -1378,7 +1390,7 @@ defmodule Hologram.Compiler do
 
     erlang_function_defs =
       runtime_mfas
-      |> render_erlang_function_defs(Path.join(js_dir, "erlang"), opts)
+      |> render_erlang_function_defs(Path.join(js_dir, "erlang"), async_sets, opts)
       |> render_block()
 
     elixir_function_defs =
@@ -3088,16 +3100,29 @@ defmodule Hologram.Compiler do
 
   @doc """
   Brings the given Erlang modules of the call graph, the ones `list_changed_erlang_modules/1` found,
-  in line with their BEAM files as they are now (see `CallGraph.patch_erlang_modules/2`).
+  in line with their BEAM files as they are now, the BEAM-built Elixir modules among them with their
+  definition IR, built into the given IR PLT first when it doesn't hold it (see
+  `CallGraph.patch_erlang_modules/3`).
   """
-  @spec patch_erlang_modules!(CallGraph.t(), [module]) :: CallGraph.t()
-  def patch_erlang_modules!(call_graph, modules) do
+  @spec patch_erlang_modules!(CallGraph.t(), PLT.t(), [module]) :: CallGraph.t()
+  def patch_erlang_modules!(call_graph, ir_plt, modules) do
     infos =
       modules
       |> TaskUtils.map_concurrently(&{&1, CompiledErlang.info(&1, call_graph.erlang_js_dir)})
       |> Map.new()
 
-    CallGraph.patch_erlang_modules(call_graph, infos)
+    # The compile builds the IR of the edited modules the graph holds, but not of a BEAM-built module
+    # whose BEAM file is back after it was deleted: the graph no longer holds it, yet it keeps its
+    # entry, so it's changed here. One whose BEAM file is gone has no IR to build.
+    ir_modules =
+      for {module, info} <- infos,
+          info.digest != :missing,
+          MapSet.member?(call_graph.beam_elixir_modules, module),
+          do: module
+
+    build_missing_ir!(ir_plt, ir_modules)
+
+    CallGraph.patch_erlang_modules(call_graph, ir_plt, infos)
   end
 
   @doc """
@@ -3941,34 +3966,40 @@ defmodule Hologram.Compiler do
       "like {#{inspect(name)}, item.id} for the items of a loop"
   end
 
-  # Builds an Erlang module into the call graph from its info, then puts the info into the graph's
-  # Erlang info PLT, in that order since the walk never asks again for a module with an entry.
-  defp build_erlang_graph_module!(call_graph, module) do
+  # Builds a module into the call graph from its info, with its definition IR from the IR PLT when
+  # it's a BEAM-built Elixir module, then puts the info into the graph's Erlang info PLT, in that
+  # order since the walk never asks again for a module with an entry.
+  defp build_erlang_graph_module!(call_graph, ir_plt, module) do
     info = CompiledErlang.info(module, call_graph.erlang_js_dir)
+    module_def = CallGraph.beam_module_def(call_graph, ir_plt, module)
 
-    CallGraph.build_erlang_module(call_graph, module, info)
+    CallGraph.build_beam_module(call_graph, module, info, module_def)
     PLT.put(call_graph.erlang_info_plt, module, info)
   end
 
-  # Builds the given modules into the call graph: the Elixir ones from their IR, built into the IR PLT
-  # first, the Erlang ones from their BEAM files.
+  # Builds the given modules into the call graph: the Elixir ones from their IR, the Erlang ones and
+  # the call graph's BEAM-built Elixir modules from their BEAM files. The IR of every Elixir module is
+  # built into the IR PLT first, since a BEAM-built one takes its dynamic calls from it.
   defp build_graph_modules!(call_graph, ir_plt, modules) do
-    {erlang_modules, elixir_modules} = Enum.split_with(modules, &built_from_beam?/1)
+    {beam_modules, ir_modules} = Enum.split_with(modules, &built_from_beam?(&1, call_graph))
 
-    build_missing_ir!(ir_plt, elixir_modules)
+    build_missing_ir!(ir_plt, Enum.filter(modules, &Reflection.alias?/1))
+
+    TaskUtils.map_concurrently(ir_modules, &CallGraph.build_for_module(call_graph, ir_plt, &1))
 
     TaskUtils.map_concurrently(
-      elixir_modules,
-      &CallGraph.build_for_module(call_graph, ir_plt, &1)
+      beam_modules,
+      &build_erlang_graph_module!(call_graph, ir_plt, &1)
     )
-
-    TaskUtils.map_concurrently(erlang_modules, &build_erlang_graph_module!(call_graph, &1))
   end
 
-  # Whether the module is built into the call graph and rendered from its BEAM file, like every Erlang
-  # module, rather than from its IR. Only the name counts: a module defined in Elixir under a name
-  # without the Elixir prefix (defmodule :foo) has no IR in the IR PLT, so it's an Erlang one here.
-  defp built_from_beam?(module), do: not Reflection.alias?(module)
+  # Whether the module is built into the call graph from its BEAM file, like every Erlang module and
+  # the call graph's BEAM-built Elixir modules, rather than from its IR. A module defined in Elixir
+  # under a name without the Elixir prefix (defmodule :foo) has no IR in the IR PLT, so it's an
+  # Erlang one here.
+  defp built_from_beam?(module, call_graph) do
+    not Reflection.alias?(module) or MapSet.member?(call_graph.beam_elixir_modules, module)
+  end
 
   # The digest of a bundle: the content hash esbuild put behind the given name in its file name.
   defp bundle_digest(bundle_file_name, output_name) do
@@ -4481,10 +4512,11 @@ defmodule Hologram.Compiler do
     end)
   end
 
-  # The MFAs of the modules built into the call graph from their BEAM files, so that everything the
-  # graph follows the calls of is rendered.
+  # The MFAs of the Erlang modules, which are rendered from their BEAM files. Only the name counts, as
+  # in built_from_beam?/2: a module defined in Elixir under a name without the Elixir prefix
+  # (defmodule :foo) has no IR in the IR PLT, so it's an Erlang one here.
   defp filter_erlang_mfas(mfas) do
-    Enum.filter(mfas, fn {module, _function, _arity} -> built_from_beam?(module) end)
+    Enum.filter(mfas, fn {module, _function, _arity} -> not Reflection.alias?(module) end)
   end
 
   defp fingerprint_js_input(path, started_at) do
@@ -7002,9 +7034,17 @@ defmodule Hologram.Compiler do
   end
 
   # The JS of the given functions of an Erlang module and the local functions they call, compiled
-  # from the module's BEAM file, with the module's native records. A build passes a PLT to keep the
-  # read BEAM files and the JS in, since many bundles hold the same functions.
-  defp render_compiled_erlang_module({module, source, functions}, compiled_erlang_plt) do
+  # from the module's BEAM file, with the module's native records, the ones in the given async set
+  # compiled in waiting mode and the ones in the given copy set followed by their waiting copies. The
+  # whole copy set is given rather than a page's, since a page's copy can call a local function the
+  # page holds only because another bundle owns it. A build passes a PLT to keep the read BEAM files
+  # and the JS in, since many bundles hold the same functions. The async sets aren't part of the JS's
+  # key, because they're fixed for one build, the PLT's lifetime.
+  defp render_compiled_erlang_module(
+         {module, source, functions},
+         async_sets,
+         compiled_erlang_plt
+       ) do
     fetch_or_put(compiled_erlang_plt, {:js, module, Enum.sort(functions)}, fn ->
       compiled_erlang_plt
       |> fetch_or_put({:beam_file, module}, fn ->
@@ -7013,6 +7053,8 @@ defmodule Hologram.Compiler do
         |> CompiledErlang.beam_file()
       end)
       |> Bytecode.compile(Bytecode.families(),
+        async_mfas: async_sets.mfas,
+        copy_mfas: async_sets.copy_mfas,
         functions: MapSet.new(functions),
         skip: source.skipped
       )
@@ -7228,7 +7270,7 @@ defmodule Hologram.Compiler do
 
     erlang_function_defs =
       mfas
-      |> render_erlang_function_defs(Path.join(js_dir, "erlang"), opts)
+      |> render_erlang_function_defs(Path.join(js_dir, "erlang"), async_sets, opts)
       |> render_block()
 
     copy_mfas = Keyword.get(opts, :copy_mfas, async_sets.copy_mfas)
@@ -7266,9 +7308,10 @@ defmodule Hologram.Compiler do
     |> Jason.encode!()
   end
 
-  # The functions compiled from a BEAM file are rendered after the others, by module. Without an
+  # The functions compiled from a BEAM file are rendered after the others, by module, the ones in the
+  # async set as async functions and the ones in the copy set with their waiting copies. Without an
   # Erlang info PLT nothing is compiled.
-  defp render_erlang_function_defs(mfas, erlang_js_dir, opts) do
+  defp render_erlang_function_defs(mfas, erlang_js_dir, async_sets, opts) do
     # Read here, so that the tasks below don't each copy all the options.
     compiled_erlang_plt = opts[:compiled_erlang_plt]
 
@@ -7289,7 +7332,7 @@ defmodule Hologram.Compiler do
     compiled_defs =
       TaskUtils.map_concurrently(
         compiled_modules,
-        &render_compiled_erlang_module(&1, compiled_erlang_plt)
+        &render_compiled_erlang_module(&1, async_sets, compiled_erlang_plt)
       )
 
     Enum.join(other_defs ++ compiled_defs, "\n\n")

@@ -291,6 +291,13 @@ defmodule Hologram.Compiler.Bytecode.BeamFileTest do
       end
     end
 
+    test "md5" do
+      binary = compile_erlang(@fixture)
+      {:ok, {:beam_file_fixture, md5}} = :beam_lib.md5(binary)
+
+      assert read(binary).md5 == md5
+    end
+
     test "binary that isn't a BEAM file" do
       assert_raise ArgumentError, ~s'invalid BEAM file: {:not_a_beam_file, "abc"}', fn ->
         read("abc")

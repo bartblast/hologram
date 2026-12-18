@@ -594,6 +594,22 @@ defmodule Hologram.Test.BytecodeRunnerTest do
            ) == [{:crash, "unformattable thrown value"}, {:ok, :a}]
   end
 
+  test "a rejected promise a call wasn't expected to return crashes its call only", %{
+    tmp_dir: tmp_dir
+  } do
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {
+      if (x0.value === "bad") return Promise.reject(new Error("rejected"));
+      return x0;
+    });
+    """
+
+    assert [{:crash, _text}, {:ok, :a}] =
+             run_js(compile_erlang(@identity_source), [{:id, [:bad]}, {:id, [:a]}], tmp_dir,
+               setup_js: setup_js
+             )
+  end
+
   test "assert_runs_like_beam/4 flunks on a function_clause error that names no function", %{
     tmp_dir: tmp_dir
   } do

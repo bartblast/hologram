@@ -25,7 +25,7 @@ and id words as raw JSON numbers.
 Unreleased: a tuple is a plain JavaScript array, so a plain JavaScript array is written as a tuple
 ({"t":"t","d":[...]}), also inside a fun or plain object sent to the client.
 Unreleased: a fun of a compiled Erlang module sent to the client is written with the "cf" tag, as
-its module, name, total arity, index, old uniq, uniq and env, without its code.
+its module, name, total arity, index, old index, old uniq, new uniq, uniq and env, without its code.
 */
 
 // The levels after which a value is taken for one that goes on without end. This only catches a value
@@ -191,10 +191,7 @@ export default class Serializer {
 
         return value.lambda === null
           ? $.#objectChildren(value, walk)
-          : [value.context.module, value.name, ...value.env].map(
-              (item, index) =>
-                $._jsonForm(item, index < 2 ? "" : index - 2, walk),
-            );
+          : $.#compiledFunctionChildren(value, walk);
 
       case "list":
         return Type.listToArray(value).map((item, index) =>
@@ -324,8 +321,10 @@ export default class Serializer {
   }
 
   // A compiled fun is written by name, since its lambda is only defined inside its module's code: the
-  // deserializer looks the lambda up again. The arity, index, old uniq and uniq are raw numbers, and
-  // the env is a JSON array of terms.
+  // deserializer looks the lambda up again. The name is null for a fun whose code the page doesn't
+  // hold (see Interpreter.resolveCompiledFun()). The arity, index, old uniq and uniq are raw numbers,
+  // and so is the old index, or null (see Type.compiledFunction()). The new uniq is a term (a
+  // binary), or null, and the env is a JSON array of terms.
   static #writeCompiledFunction(fun, depth, results, walk) {
     if (depth === MAX_DEPTH) return DeepWalk.cut(fun, results);
 
@@ -334,13 +333,40 @@ export default class Serializer {
 
     const module = writeNested(fun.context.module, "m");
     const name = writeNested(fun.name, "n");
+
+    const newUniq =
+      fun.newUniq === null ? "null" : writeNested(fun.newUniq, "q");
+
     const arity = $.#writeReferenceField(fun.arity + fun.env.length, walk);
     const index = $.#writeReferenceField(fun.index, walk);
+
+    const oldIndex =
+      fun.oldIndex === null
+        ? "null"
+        : $.#writeReferenceField(fun.oldIndex, walk);
+
     const oldUniq = $.#writeReferenceField(fun.oldUniq, walk);
     const uniq = $.#writeReferenceField(fun.uniq, walk);
     const env = fun.env.map((item, i) => writeNested(item, i));
 
-    return `{"t":"cf","m":${module},"n":${name},"a":${arity},"i":${index},"o":${oldUniq},"u":${uniq},"e":[${env.join(",")}]}`;
+    return `{"t":"cf","m":${module},"n":${name},"a":${arity},"i":${index},"x":${oldIndex},"o":${oldUniq},"q":${newUniq},"u":${uniq},"e":[${env.join(",")}]}`;
+  }
+
+  // The values #writeCompiledFunction() writes as terms: the module, the name, the new uniq when
+  // there is one, then the env items.
+  static #compiledFunctionChildren(fun, walk) {
+    const children = [
+      $._jsonForm(fun.context.module, "", walk),
+      $._jsonForm(fun.name, "", walk),
+    ];
+
+    if (fun.newUniq !== null) children.push($._jsonForm(fun.newUniq, "", walk));
+
+    fun.env.forEach((item, index) =>
+      children.push($._jsonForm(item, index, walk)),
+    );
+
+    return children;
   }
 
   // Writes a list or a tuple.

@@ -4407,6 +4407,166 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_term, [binary]}
     end
 
+    # === local funs ===
+
+    test "decodes NEW_FUN_EXT of a fun with no env" do
+      binary = new_fun_binary("erlang_test_fun_no_env", 1)
+      fun = :erlang.binary_to_term(binary)
+
+      assert :erlang.fun_info(fun) == [
+               pid: pid("0.0.0"),
+               module: :erlang_test_fun_no_env,
+               new_index: 0,
+               new_uniq: :binary.copy(<<1>>, 16),
+               index: 0,
+               uniq: 123,
+               name: [],
+               arity: 1,
+               env: [],
+               type: :local
+             ]
+
+      assert inspect(fun) == "#Function<0.123/1 in :erlang_test_fun_no_env>"
+    end
+
+    test "decodes NEW_FUN_EXT of a fun with env" do
+      env = [1, :a, "x"]
+      binary = new_fun_binary("erlang_test_fun_env", 2, index: 2, arity: 2, env: env)
+      fun = :erlang.binary_to_term(binary)
+
+      assert :erlang.fun_info(fun, :env) == {:env, env}
+      assert :erlang.fun_info(fun, :arity) == {:arity, 2}
+      assert inspect(fun) == "#Function<2.123/2 in :erlang_test_fun_env>"
+    end
+
+    test "decodes NEW_FUN_EXT with a wrong size" do
+      binary = new_fun_binary("erlang_test_fun_wrong_size", 3, size: 0)
+
+      fun = :erlang.binary_to_term(binary)
+
+      assert :erlang.fun_info(fun, :module) ==
+               {:module, :erlang_test_fun_wrong_size}
+    end
+
+    test "decodes NEW_FUN_EXT with the new index 2^32 - 1 as -1" do
+      binary =
+        new_fun_binary("erlang_test_fun_max_index", 4,
+          index: 0xFFFFFFFF,
+          old_index: <<98, -1::signed-32>>
+        )
+
+      fun = :erlang.binary_to_term(binary)
+
+      assert :erlang.fun_info(fun, :new_index) == {:new_index, -1}
+      assert :erlang.fun_info(fun, :index) == {:index, -1}
+    end
+
+    test "decodes NEW_FUN_EXT with an old index other than the new index" do
+      binary = new_fun_binary("erlang_test_fun_old_index", 5, index: 3, old_index: <<97, 9>>)
+      fun = :erlang.binary_to_term(binary)
+
+      assert :erlang.fun_info(fun, :new_index) == {:new_index, 3}
+      assert :erlang.fun_info(fun, :index) == {:index, 9}
+      assert inspect(fun) == "#Function<3.123/1 in :erlang_test_fun_old_index>"
+
+      # From the arity through the old uniq, since the pid's node and so the size differ.
+      length = 1 + 16 + 4 + 4 + 2 + byte_size("erlang_test_fun_old_index") + 2 + 2
+
+      assert binary_part(:erlang.term_to_binary(fun), 6, length) == binary_part(binary, 6, length)
+    end
+
+    test "decodes NEW_FUN_EXT with the pid as PID_EXT" do
+      pid = <<103, 119, 13, "nonode@nohost", 0::32, 0::32, 0>>
+      binary = new_fun_binary("erlang_test_fun_old_pid", 6, pid: pid)
+
+      fun = :erlang.binary_to_term(binary)
+
+      assert :erlang.fun_info(fun, :module) ==
+               {:module, :erlang_test_fun_old_pid}
+    end
+
+    test "calling a fun decoded from NEW_FUN_EXT whose module isn't there raises UndefinedFunctionError" do
+      binary = new_fun_binary("erlang_test_fun_call", 7)
+      fun = :erlang.binary_to_term(binary)
+
+      assert_raise UndefinedFunctionError, fn -> fun.(1) end
+    end
+
+    test "funs decoded from NEW_FUN_EXT are == when only their new uniqs differ, and not ===" do
+      binary = new_fun_binary("erlang_test_fun_equality", 8, env: [1])
+      other_version_binary = new_fun_binary("erlang_test_fun_equality", 9, env: [1])
+
+      fun = :erlang.binary_to_term(binary)
+      other_version_fun = :erlang.binary_to_term(other_version_binary)
+
+      assert fun == :erlang.binary_to_term(binary)
+      assert fun === :erlang.binary_to_term(binary)
+      assert fun == other_version_fun
+      refute fun === other_version_fun
+      assert map_size(%{fun => 1, other_version_fun => 2}) == 2
+    end
+
+    # OTP 28 decodes these.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "raises ArgumentError for NEW_FUN_EXT with the old index as SMALL_BIG_EXT" do
+        binary = new_fun_binary("erlang_test_fun_big_old_index", 10, old_index: <<110, 1, 0, 0>>)
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
+
+      test "raises ArgumentError for NEW_FUN_EXT with the old uniq as SMALL_BIG_EXT" do
+        binary = new_fun_binary("erlang_test_fun_big_old_uniq", 11, old_uniq: <<110, 1, 0, 123>>)
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
+    end
+
+    test "raises ArgumentError for NEW_FUN_EXT with over 255 free vars" do
+      binary = new_fun_binary("erlang_test_fun_num_free", 12, num_free: 256)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for NEW_FUN_EXT with a module that isn't an atom" do
+      binary = new_fun_binary("erlang_test_fun_bad_module", 13, module: <<97, 5>>)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for NEW_FUN_EXT with the old index as a float" do
+      binary =
+        new_fun_binary("erlang_test_fun_float_old_index", 14, old_index: <<70, 0::64>>)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for NEW_FUN_EXT with an atom as the pid" do
+      binary = new_fun_binary("erlang_test_fun_atom_pid", 15, pid: <<119, 1, ?x>>)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for truncated NEW_FUN_EXT" do
+      binary = new_fun_binary("erlang_test_fun_truncated", 16, env: [1])
+      truncated = binary_part(binary, 0, byte_size(binary) - 1)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [truncated]}
+    end
+
     # === native records ===
 
     # OTP 28 has no native records.
@@ -12063,6 +12223,30 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       <<131, 90, length(id_words)::16, 119, byte_size(node_name), node_name::binary, creation::32,
         words::binary>>
     )
+  end
+
+  # Builds the NEW_FUN_EXT bytes of a fun of the module, which isn't loaded, with each of the 16 new
+  # uniq bytes equal to new_uniq_byte. The BEAM keeps what it decodes for a module, new uniq and
+  # index, so each test gives its own module and new uniq. The old index, old uniq, pid and module
+  # options take the bytes of their terms.
+  defp new_fun_binary(module_name, new_uniq_byte, opts \\ []) do
+    index = Keyword.get(opts, :index, 0)
+    env = Keyword.get(opts, :env, [])
+    module = Keyword.get(opts, :module, <<119, byte_size(module_name), module_name::binary>>)
+    pid = Keyword.get(opts, :pid, <<88, 119, 13, "nonode@nohost", 0::32, 0::32, 0::32>>)
+
+    env_bytes =
+      for term <- env, <<131, bytes::binary>> <- [:erlang.term_to_binary(term)], into: <<>> do
+        bytes
+      end
+
+    rest =
+      <<Keyword.get(opts, :arity, 1), :binary.copy(<<new_uniq_byte>>, 16)::binary, index::32,
+        Keyword.get(opts, :num_free, length(env))::32, module::binary,
+        Keyword.get(opts, :old_index, <<97, index>>)::binary,
+        Keyword.get(opts, :old_uniq, <<97, 123>>)::binary, pid::binary, env_bytes::binary>>
+
+    <<131, 112, Keyword.get(opts, :size, byte_size(rest) + 4)::32, rest::binary>>
   end
 
   # Elixir warns about a direct call, since phash/2 is deprecated. The default range of 2^32 gives the
