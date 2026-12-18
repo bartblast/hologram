@@ -57,6 +57,7 @@ export default class Serializer {
       // What each toJSON() returned, by the object and then the key it was called with.
       jsonForms: null,
       // The values read from the JavaScript objects and arrays, once the walk is known to be deep.
+      nestedKeys: new Map(),
       nestedValues: new Map(),
     };
 
@@ -226,15 +227,28 @@ export default class Serializer {
     );
   }
 
+  // Returns the keys of a JavaScript object, the ones #nestedValues() read its values under.
+  static #nestedKeys(object, walk) {
+    $.#nestedValues(object, walk);
+
+    return walk.nestedKeys.get(object);
+  }
+
   // Returns the values a JavaScript object or array holds, read only once in a deep walk: a getter
-  // or a proxy can give a new object each time, and the walk knows the objects by identity.
+  // or a proxy can give a new object each time, and the walk knows the objects by identity. An
+  // object's keys are kept with its values, as a getter can also change them.
   static #nestedValues(holder, walk) {
     let values = walk.nestedValues.get(holder);
 
     if (values === undefined) {
-      values = Array.isArray(holder)
-        ? Array.from(holder)
-        : Object.values(holder);
+      if (Array.isArray(holder)) {
+        values = Array.from(holder);
+      } else {
+        const keys = Object.keys(holder);
+
+        values = keys.map((key) => holder[key]);
+        walk.nestedKeys.set(holder, keys);
+      }
 
       walk.nestedValues.set(holder, values);
     }
@@ -243,7 +257,7 @@ export default class Serializer {
   }
 
   static #objectChildren(object, walk) {
-    const keys = Object.keys(object);
+    const keys = $.#nestedKeys(object, walk);
 
     return $.#nestedValues(object, walk).map((value, index) =>
       $._jsonForm(value, keys[index], walk),
@@ -421,7 +435,9 @@ export default class Serializer {
   static #writeObject(object, depth, results, walk) {
     if (depth === MAX_DEPTH) return DeepWalk.cut(object, results);
 
-    const keys = Object.keys(object);
+    const keys =
+      results === null ? Object.keys(object) : $.#nestedKeys(object, walk);
+
     const values = results === null ? null : $.#nestedValues(object, walk);
 
     let text = "{";

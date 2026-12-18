@@ -1296,6 +1296,26 @@ describe("Serializer", () => {
         assert.equal(serialize(term), expected);
       });
 
+      // The object is at the 100th level, so the first run cuts it before its getter runs.
+      it("getter that changes its object's keys, at the 100th level", () => {
+        const wrap = (leaf) => {
+          let term = leaf;
+          for (let i = 0; i < 100; ++i) term = [term];
+          return term;
+        };
+
+        const leaf = {
+          get a() {
+            delete this.a;
+            this.c = 3;
+            return 1;
+          },
+          b: 2,
+        };
+
+        assert.equal(serialize(wrap(leaf)), serialize(wrap({a: 1, b: 2})));
+      });
+
       // The walk must ask toJSON() for the same key each time, or it doesn't know the result.
       it("new containers given by toJSON() in every kind of container", () => {
         const wrappers = {
