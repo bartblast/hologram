@@ -198,14 +198,16 @@ jobs:
       # split is by tag rather than with --partitions, which sorts the test files and deals them
       # out in turn: the module's job would then also get every Nth other file.
       #
-      # --partitions deals out whole files, so it can't split the module itself. The two slowest
-      # tiers split it by tag instead, into the kept compile state tests (tagged
-      # :kept_compile_state) and the rest, about 54% and 46% of the time. Each half pays for its
-      # own setup_all compile. The other two tiers take about 9.5 minutes in one job, under the
-      # slowest other jobs of a run, and every job takes a slot of the 40-job limit, so they
-      # stay whole. Split another tier when its job becomes the slowest of a run.
+      # --partitions deals out whole files, so it can't split the module itself. Every tier
+      # splits it by tag instead, into the kept compile state tests (tagged :kept_compile_state)
+      # and the rest. Each part pays for its own setup_all compile. In one job the module took
+      # about 10 to 20 minutes on Ubuntu with Elixir 1.20.5 and was often the slowest job of a
+      # run, while a part of a split tier takes about 5 to 14 minutes. Every job takes a slot of
+      # the 40-job limit. When a part becomes the slowest job of a run, tag another big describe
+      # (for example "data layer") and run it as a third part on that tier. The other tests part
+      # is the one that grows.
       #
-      # A split tier must list both parts: a missing one runs its tests in no job and nothing
+      # Every tier must list both parts: a missing one runs its tests in no job and nothing
       # fails. The other tests part excludes the tag, so a new describe lands there.
       #
       # The module's file is named in the test step rather than selected with
@@ -228,13 +230,23 @@ jobs:
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "28.5"
-            part: all tests
-            filter: ""
+            part: kept compile state
+            filter: "--only kept_compile_state"
+          - os: ubuntu-latest
+            elixir: "1.20.5"
+            otp: "28.5"
+            part: other tests
+            filter: "--exclude kept_compile_state"
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "29.2"
-            part: all tests
-            filter: ""
+            part: kept compile state
+            filter: "--only kept_compile_state"
+          - os: ubuntu-latest
+            elixir: "1.20.5"
+            otp: "29.2"
+            part: other tests
+            filter: "--exclude kept_compile_state"
           - os: windows-2022
             elixir: "1.20.5"
             otp: "29.2"
