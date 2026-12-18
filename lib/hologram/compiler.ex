@@ -3088,16 +3088,29 @@ defmodule Hologram.Compiler do
 
   @doc """
   Brings the given Erlang modules of the call graph, the ones `list_changed_erlang_modules/1` found,
-  in line with their BEAM files as they are now (see `CallGraph.patch_erlang_modules/2`).
+  in line with their BEAM files as they are now, the BEAM-built Elixir modules among them with their
+  definition IR, built into the given IR PLT first when it doesn't hold it (see
+  `CallGraph.patch_erlang_modules/3`).
   """
-  @spec patch_erlang_modules!(CallGraph.t(), [module]) :: CallGraph.t()
-  def patch_erlang_modules!(call_graph, modules) do
+  @spec patch_erlang_modules!(CallGraph.t(), PLT.t(), [module]) :: CallGraph.t()
+  def patch_erlang_modules!(call_graph, ir_plt, modules) do
     infos =
       modules
       |> TaskUtils.map_concurrently(&{&1, CompiledErlang.info(&1, call_graph.erlang_js_dir)})
       |> Map.new()
 
-    CallGraph.patch_erlang_modules(call_graph, infos)
+    # The compile builds the IR of the edited modules the graph holds, but not of a BEAM-built module
+    # whose BEAM file is back after it was deleted: the graph no longer holds it, yet it keeps its
+    # entry, so it's changed here. One whose BEAM file is gone has no IR to build.
+    ir_modules =
+      for {module, info} <- infos,
+          info.digest != :missing,
+          MapSet.member?(call_graph.beam_elixir_modules, module),
+          do: module
+
+    build_missing_ir!(ir_plt, ir_modules)
+
+    CallGraph.patch_erlang_modules(call_graph, ir_plt, infos)
   end
 
   @doc """
@@ -3941,34 +3954,40 @@ defmodule Hologram.Compiler do
       "like {#{inspect(name)}, item.id} for the items of a loop"
   end
 
-  # Builds an Erlang module into the call graph from its info, then puts the info into the graph's
-  # Erlang info PLT, in that order since the walk never asks again for a module with an entry.
-  defp build_erlang_graph_module!(call_graph, module) do
+  # Builds a module into the call graph from its info, with its definition IR from the IR PLT when
+  # it's a BEAM-built Elixir module, then puts the info into the graph's Erlang info PLT, in that
+  # order since the walk never asks again for a module with an entry.
+  defp build_erlang_graph_module!(call_graph, ir_plt, module) do
     info = CompiledErlang.info(module, call_graph.erlang_js_dir)
+    module_def = CallGraph.beam_module_def(call_graph, ir_plt, module)
 
-    CallGraph.build_beam_module(call_graph, module, info, nil)
+    CallGraph.build_beam_module(call_graph, module, info, module_def)
     PLT.put(call_graph.erlang_info_plt, module, info)
   end
 
-  # Builds the given modules into the call graph: the Elixir ones from their IR, built into the IR PLT
-  # first, the Erlang ones from their BEAM files.
+  # Builds the given modules into the call graph: the Elixir ones from their IR, the Erlang ones and
+  # the call graph's BEAM-built Elixir modules from their BEAM files. The IR of every Elixir module is
+  # built into the IR PLT first, since a BEAM-built one takes its dynamic calls from it.
   defp build_graph_modules!(call_graph, ir_plt, modules) do
-    {erlang_modules, elixir_modules} = Enum.split_with(modules, &built_from_beam?/1)
+    {beam_modules, ir_modules} = Enum.split_with(modules, &built_from_beam?(&1, call_graph))
 
-    build_missing_ir!(ir_plt, elixir_modules)
+    build_missing_ir!(ir_plt, Enum.filter(modules, &Reflection.alias?/1))
+
+    TaskUtils.map_concurrently(ir_modules, &CallGraph.build_for_module(call_graph, ir_plt, &1))
 
     TaskUtils.map_concurrently(
-      elixir_modules,
-      &CallGraph.build_for_module(call_graph, ir_plt, &1)
+      beam_modules,
+      &build_erlang_graph_module!(call_graph, ir_plt, &1)
     )
-
-    TaskUtils.map_concurrently(erlang_modules, &build_erlang_graph_module!(call_graph, &1))
   end
 
-  # Whether the module is built into the call graph and rendered from its BEAM file, like every Erlang
-  # module, rather than from its IR. Only the name counts: a module defined in Elixir under a name
-  # without the Elixir prefix (defmodule :foo) has no IR in the IR PLT, so it's an Erlang one here.
-  defp built_from_beam?(module), do: not Reflection.alias?(module)
+  # Whether the module is built into the call graph from its BEAM file, like every Erlang module and
+  # the call graph's BEAM-built Elixir modules, rather than from its IR. A module defined in Elixir
+  # under a name without the Elixir prefix (defmodule :foo) has no IR in the IR PLT, so it's an
+  # Erlang one here.
+  defp built_from_beam?(module, call_graph) do
+    not Reflection.alias?(module) or MapSet.member?(call_graph.beam_elixir_modules, module)
+  end
 
   # The digest of a bundle: the content hash esbuild put behind the given name in its file name.
   defp bundle_digest(bundle_file_name, output_name) do
@@ -4481,10 +4500,11 @@ defmodule Hologram.Compiler do
     end)
   end
 
-  # The MFAs of the modules built into the call graph from their BEAM files, so that everything the
-  # graph follows the calls of is rendered.
+  # The MFAs of the Erlang modules, which are rendered from their BEAM files. Only the name counts, as
+  # in built_from_beam?/2: a module defined in Elixir under a name without the Elixir prefix
+  # (defmodule :foo) has no IR in the IR PLT, so it's an Erlang one here.
   defp filter_erlang_mfas(mfas) do
-    Enum.filter(mfas, fn {module, _function, _arity} -> built_from_beam?(module) end)
+    Enum.filter(mfas, fn {module, _function, _arity} -> not Reflection.alias?(module) end)
   end
 
   defp fingerprint_js_input(path, started_at) do

@@ -7786,7 +7786,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       write_erlang_beam("run(X) -> erlang:hd(X).")
 
       # What a compile that fails there leaves in the cache: the patched graph and no module infos.
-      Compiler.patch_erlang_modules!(kept_call_graph(), [@erlang_module])
+      Compiler.patch_erlang_modules!(kept_call_graph(), PLT.start(), [@erlang_module])
       Cache.clear_module_infos()
 
       assert count_built_bundles(fn -> run(opts) end) == num_pages
