@@ -1460,6 +1460,11 @@ export function narrowedInclude(query, name, narrow) {
   };
 }
 
+// The path and query string the address bar shows.
+export function ownUrl() {
+  return `${window.location.pathname}${window.location.search}`;
+}
+
 export function putAction(component, action) {
   return Erlang_Maps["put/3"](Type.atom("next_action"), action, component);
 }
