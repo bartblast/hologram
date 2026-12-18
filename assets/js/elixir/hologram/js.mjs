@@ -144,18 +144,24 @@ function unboxCut(term, results, walk) {
   return DeepWalk.cut(term, results);
 }
 
+// Makes the JS function a fun unboxes to. It's made here, not in unboxStep(), so it doesn't keep
+// the walk alive, as JS code can hold on to it long after the walk is over.
+function unboxFun(term, callerModule) {
+  return (...jsArgs) => {
+    const boxedArgs = jsArgs.slice(0, term.arity).map(box);
+    const result = Interpreter.callAnonymousFunction(term, boxedArgs);
+
+    return unbox(result, callerModule);
+  };
+}
+
 // Unboxes a term nested the given number of levels deep in what unbox() was given. It's the step of
 // DeepWalk.fold(), so running it twice on a term must give the same JS value: an atom resolves to
 // the same binding, and a fun becomes a new JS function, which is as good as the first.
 function unboxStep(term, depth, results, walk) {
   switch (Type.typeOf(term)) {
     case "anonymous_function":
-      return (...jsArgs) => {
-        const boxedArgs = jsArgs.slice(0, term.arity).map(box);
-        const result = Interpreter.callAnonymousFunction(term, boxedArgs);
-
-        return unbox(result, walk.callerModule);
-      };
+      return unboxFun(term, walk.callerModule);
 
     case "atom": {
       const name = Type.atomToString(term);
