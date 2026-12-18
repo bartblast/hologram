@@ -3157,7 +3157,9 @@ export default class Renderer {
   // Whether the value holds a query, anywhere inside it. Besides the struct a query the server built
   // arrives as, a query is the plain object the ported query stages build, which has no boxed type.
   static #holdsQuery(value) {
-    // An explicit stack, as a value can be nested deeper than the JS stack allows
+    // An explicit stack, as a value can be nested deeper than the JS stack allows. The nested terms
+    // go on it last first, so they're searched first to last, as the recursion did: a query comes
+    // up before a term after it that holds the same term in many places, which takes long to search.
     const stack = [value];
 
     while (stack.length > 0) {
@@ -3168,17 +3170,21 @@ export default class Renderer {
       }
 
       if (Type.isTuple(term)) {
-        for (const item of Type.tupleToArray(term)) stack.push(item);
+        $.#pushReversed(stack, Type.tupleToArray(term));
       } else if (Type.isNativeRecord(term)) {
-        for (const item of Type.nativeRecordValues(term)) stack.push(item);
+        $.#pushReversed(stack, Type.nativeRecordValues(term));
       } else if (Type.isList(term)) {
-        for (const item of Type.listItems(term)) stack.push(item);
+        $.#pushReversed(stack, Array.from(Type.listItems(term)));
       } else if (Type.isMap(term)) {
-        for (const [key, item] of Type.mapEntries(term)) stack.push(key, item);
+        $.#pushReversed(stack, Type.mapEntries(term).flat());
       }
     }
 
     return false;
+  }
+
+  static #pushReversed(stack, items) {
+    for (let i = items.length - 1; i >= 0; --i) stack.push(items[i]);
   }
 
   // Based on Hologram.Component.Derived's query?/2

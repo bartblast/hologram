@@ -1550,6 +1550,18 @@ describe("Renderer derived fields", () => {
         });
       }
 
+      // The term after the query holds the same term through 2^24 paths, so searching it first
+      // takes far longer than the timeout.
+      it("finds a query before a term that holds a shared term in many places", function () {
+        this.timeout(1_000);
+
+        let shared = Type.integer(1);
+
+        for (let i = 0; i < 24; ++i) shared = Type.tuple([shared, shared]);
+
+        assertRefused("MyApp.LazyArgFirst", Type.tuple([ripeRows(), shared]));
+      });
+
       it("passes plain values", () => {
         defineNarrowed("MyApp.LazyArgPlain");
 
