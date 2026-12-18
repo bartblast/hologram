@@ -1386,21 +1386,15 @@ defmodule Hologram.Compiler do
       |> render_js_bindings_registration_call()
       |> render_block()
 
-    erlang_function_defs =
-      runtime_mfas
-      |> render_erlang_function_defs(Path.join(js_dir, "erlang"), opts)
-      |> render_block()
-
-    elixir_function_defs =
-      runtime_mfas
-      |> render_elixir_function_defs(
+    function_defs =
+      render_function_defs(
+        runtime_mfas,
         ir_plt,
         encode_plt,
         async_sets,
         async_sets.copy_mfas,
-        opts[:module_info_plt]
+        opts
       )
-      |> render_block()
 
     module_metadata_registration =
       runtime_mfas
@@ -1426,7 +1420,7 @@ defmodule Hologram.Compiler do
 
     globalThis.Hologram.config = #{client_config()};#{sync_constants_js}
 
-    ERTS.appVersions = #{render_app_versions(app_versions)};#{module_metadata_registration}#{js_bindings_registration_call}#{erlang_function_defs}#{elixir_function_defs}#{manually_ported_clause_heads}#{subsystem_handles}
+    ERTS.appVersions = #{render_app_versions(app_versions)};#{module_metadata_registration}#{js_bindings_registration_call}#{function_defs}#{manually_ported_clause_heads}#{subsystem_handles}
 
     Hologram.run();
 
@@ -1913,6 +1907,29 @@ defmodule Hologram.Compiler do
       removed_modules: removed_modules,
       edited_modules: edited_modules
     }
+  end
+
+  @doc """
+  Returns the names of the given protocol's implementations for built-in types that a bundle with the
+  given reachable modules leaves out, so the protocol's dispatcher in the bundle must not name them.
+  The names of the built-in types the protocol has no implementation for are among them. An
+  implementation for a struct type never is: it's loaded in a chunk of its own, and the dispatcher has
+  to name it by then. Which protocol a module implements is answered from the given module info PLT
+  (nil to ask the modules).
+
+  They are names, not modules, because no atom is made for an implementation that doesn't exist.
+  """
+  @spec dropped_protocol_impls(module, Enumerable.t(module), PLT.t() | nil) ::
+          MapSet.t(String.t())
+  def dropped_protocol_impls(protocol, reachable_modules, module_info_plt) do
+    included_impl_names =
+      reachable_modules
+      |> included_protocol_implementations(protocol, module_info_plt)
+      |> MapSet.new(&Atom.to_string/1)
+
+    CallGraph.built_in_protocol_types()
+    |> MapSet.new(&"#{protocol}.#{Reflection.module_name(&1)}")
+    |> MapSet.difference(included_impl_names)
   end
 
   @doc """
@@ -4293,6 +4310,17 @@ defmodule Hologram.Compiler do
     end
   end
 
+  # The implementations to prune from the dispatcher of a module compiled from its BEAM file: none
+  # when it isn't a protocol. A module with an Erlang name has none either: Elixir consolidates no
+  # protocol with such a name, so its dispatcher names no implementation.
+  defp dropped_impls_to_prune(module, reachable_modules, module_info_plt) do
+    if Reflection.alias?(module) and Reflection.protocol?(module, module_info_plt) do
+      dropped_protocol_impls(module, reachable_modules, module_info_plt)
+    else
+      MapSet.new()
+    end
+  end
+
   # The encodings are made with the app-wide copy set, the given context's, and the bundle's copy
   # set, the given one, picks the version with the copy for the functions it holds.
   defp encode_module_function_defs(fun_arities, module, ir_plt, encode_plt, context, copy_mfas) do
@@ -4905,36 +4933,28 @@ defmodule Hologram.Compiler do
   end
 
   defp included_protocol_implementations(reachable_modules, protocol, module_info_plt) do
-    reachable_modules
-    |> Enum.filter(&(Reflection.protocol_implementation(&1, module_info_plt) == protocol))
-    |> MapSet.new()
+    Enum.filter(
+      reachable_modules,
+      &(Reflection.protocol_implementation(&1, module_info_plt) == protocol)
+    )
   end
 
-  # Only a clause naming the protocol's implementation for a built-in type can be dropped, when
-  # that implementation is not in the bundle. An implementation is named after its protocol and its
-  # type, so the ones for the built-in types are known without asking any module.
+  # Only a clause naming a dropped implementation goes (see dropped_protocol_impls/3).
   defp keep_protocol_dispatcher_function_def?(
          %IR.FunctionDefinition{name: function, arity: 1, clause: clause},
-         built_in_impl_names,
-         included_impls
+         dropped_impls
        )
        when function in [:impl_for, :struct_impl_for] do
     case clause do
       %IR.FunctionClause{body: %IR.Block{expressions: [%IR.AtomType{value: value}]}} ->
-        not MapSet.member?(built_in_impl_names, Atom.to_string(value)) or
-          MapSet.member?(included_impls, value)
+        not MapSet.member?(dropped_impls, Atom.to_string(value))
 
       _clause ->
         true
     end
   end
 
-  defp keep_protocol_dispatcher_function_def?(
-         _function_def,
-         _built_in_impl_names,
-         _included_impls
-       ),
-       do: true
+  defp keep_protocol_dispatcher_function_def?(_function_def, _dropped_impls), do: true
 
   # nil when the page must be rebuilt, its kept state otherwise.
   defp keepable_page_state(
@@ -5121,6 +5141,23 @@ defmodule Hologram.Compiler do
     |> Enum.sort()
   end
 
+  # The Elixir modules whose code a bundle with the given MFAs ships, rendered from their IR or
+  # compiled from their BEAM files, which none is until filter_erlang_mfas/1 lets Elixir modules
+  # through. The Erlang modules are left out, since none of them is a protocol implementation, and
+  # asking whether one is reads its BEAM file.
+  defp list_shipped_elixir_modules(mfas, compiled_modules, ir_plt) do
+    compiled_elixir_modules =
+      for {module, _source, _functions} <- compiled_modules,
+          Reflection.alias?(module),
+          into: MapSet.new(),
+          do: module
+
+    mfas
+    |> filter_elixir_mfas(ir_plt)
+    |> MapSet.new(fn {module, _function, _arity} -> module end)
+    |> MapSet.union(compiled_elixir_modules)
+  end
+
   # The hash a data model bundle is named by: 8 characters of the base32 alphabet, like the hash
   # esbuild names the other bundles by, which is what the asset path registry reads a bundle's hash
   # as.
@@ -5164,7 +5201,8 @@ defmodule Hologram.Compiler do
   # name it, or dispatch would fall through to Any or raise Protocol.UndefinedError with the
   # implementation loaded. A clause for a built-in type stays only when its implementation ships
   # in the same bundle, so dispatch on a built-in type the bundle has no implementation for falls
-  # through to the catch-all clause.
+  # through to the catch-all clause. A protocol compiled from its BEAM file is pruned by the same
+  # implementations, in render_compiled_erlang_module/2.
   defp maybe_prune_protocol_dispatcher_function_defs(
          function_defs,
          module,
@@ -5172,21 +5210,9 @@ defmodule Hologram.Compiler do
          module_info_plt
        ) do
     if Reflection.protocol?(module, module_info_plt) do
-      # As names, not as modules: a protocol has no implementation for most built-in types, and
-      # no atom is made for one that does not exist.
-      built_in_impl_names =
-        MapSet.new(
-          CallGraph.built_in_protocol_types(),
-          &"#{module}.#{Reflection.module_name(&1)}"
-        )
+      dropped_impls = dropped_protocol_impls(module, reachable_modules, module_info_plt)
 
-      included_impls =
-        included_protocol_implementations(reachable_modules, module, module_info_plt)
-
-      Enum.filter(
-        function_defs,
-        &keep_protocol_dispatcher_function_def?(&1, built_in_impl_names, included_impls)
-      )
+      Enum.filter(function_defs, &keep_protocol_dispatcher_function_def?(&1, dropped_impls))
     else
       function_defs
     end
@@ -7033,14 +7059,21 @@ defmodule Hologram.Compiler do
 
   # The JS of the given functions of an Erlang module and the local functions they call, compiled
   # from the module's BEAM file, with the module's native records. A build passes a PLT to keep the
-  # read BEAM files and the JS in, since many bundles hold the same functions.
-  defp render_compiled_erlang_module({module, source, functions}, compiled_erlang_plt) do
-    fetch_or_put(compiled_erlang_plt, {:js, module, Enum.sort(functions)}, fn ->
+  # read BEAM files and the JS in, since many bundles hold the same functions. A protocol's
+  # dispatcher names no implementation among the given dropped ones, which differ from bundle to
+  # bundle, so they are a part of the keys.
+  defp render_compiled_erlang_module(
+         {module, source, functions, dropped_impls},
+         compiled_erlang_plt
+       ) do
+    dropped_key = Enum.sort(dropped_impls)
+
+    fetch_or_put(compiled_erlang_plt, {:js, module, Enum.sort(functions), dropped_key}, fn ->
       compiled_erlang_plt
-      |> fetch_or_put({:beam_file, module}, fn ->
+      |> fetch_or_put({:beam_file, module, dropped_key}, fn ->
         source.beam_path
         |> File.read!()
-        |> CompiledErlang.beam_file()
+        |> CompiledErlang.beam_file(dropped_impls)
       end)
       |> Bytecode.compile(Bytecode.families(),
         functions: MapSet.new(functions),
@@ -7058,21 +7091,17 @@ defmodule Hologram.Compiler do
   # list_page_copy_mfas/3).
   defp render_elixir_function_defs(
          mfas,
+         reachable_modules,
          ir_plt,
          encode_plt,
          async_sets,
          copy_mfas,
          module_info_plt
        ) do
-    mfas_by_module =
-      mfas
-      |> filter_elixir_mfas(ir_plt)
-      |> group_mfas_by_module()
-      |> Enum.sort()
-
-    reachable_modules = MapSet.new(mfas_by_module, fn {module, _module_mfas} -> module end)
-
-    mfas_by_module
+    mfas
+    |> filter_elixir_mfas(ir_plt)
+    |> group_mfas_by_module()
+    |> Enum.sort()
     |> TaskUtils.map_concurrently(fn {module, module_mfas} ->
       render_module_function_defs(
         module,
@@ -7144,10 +7173,12 @@ defmodule Hologram.Compiler do
 
   # A protocol's dispatcher functions are selected against the whole reachable set, in
   # maybe_prune_protocol_dispatcher_function_defs/4, so their JavaScript depends on the entry
-  # file being built and cannot be keyed by MFA alone. Every other module's functions encode
-  # the same wherever they are reached from, so each is encoded once per compile in the common
-  # case, and never differently. The module info PLT answers whether a module is a protocol and
-  # which protocol a module implements, so no module is asked, or loaded, once per entry file.
+  # file being built and cannot be keyed by MFA alone. The same goes for a protocol compiled from
+  # its BEAM file, whose JavaScript is keyed by the dropped implementations too (see
+  # render_compiled_erlang_module/2). Every other module's functions encode the same wherever they
+  # are reached from, so each is encoded once per compile in the common case, and never
+  # differently. The module info PLT answers whether a module is a protocol and which protocol a
+  # module implements, so no module is asked, or loaded, once per entry file.
   defp render_module_function_defs(
          module,
          module_mfas,
@@ -7240,7 +7271,6 @@ defmodule Hologram.Compiler do
   # registers, the `runtime_js_binding_modules:` opt), and the definitions, each a block of its
   # own: the modules' stack trace metadata, the JS bindings, the Erlang and the Elixir functions.
   defp render_script_parts(mfas, ir_plt, encode_plt, async_sets, opts) do
-    js_dir = Keyword.fetch!(opts, :js_dir)
     runtime_js_binding_modules = Keyword.get(opts, :runtime_js_binding_modules, MapSet.new())
 
     %{imports: imports, bindings: bindings} =
@@ -7256,23 +7286,10 @@ defmodule Hologram.Compiler do
       |> render_js_bindings_registration_call()
       |> render_block()
 
-    erlang_function_defs =
-      mfas
-      |> render_erlang_function_defs(Path.join(js_dir, "erlang"), opts)
-      |> render_block()
-
     copy_mfas = Keyword.get(opts, :copy_mfas, async_sets.copy_mfas)
 
-    elixir_function_defs =
-      mfas
-      |> render_elixir_function_defs(
-        ir_plt,
-        encode_plt,
-        async_sets,
-        copy_mfas,
-        opts[:module_info_plt]
-      )
-      |> render_block()
+    function_defs =
+      render_function_defs(mfas, ir_plt, encode_plt, async_sets, copy_mfas, opts)
 
     module_metadata_registration =
       mfas
@@ -7280,9 +7297,7 @@ defmodule Hologram.Compiler do
       |> render_block()
 
     %{
-      defs:
-        module_metadata_registration <>
-          js_bindings_registration_call <> erlang_function_defs <> elixir_function_defs,
+      defs: module_metadata_registration <> js_bindings_registration_call <> function_defs,
       import_statements: import_statements
     }
   end
@@ -7296,14 +7311,16 @@ defmodule Hologram.Compiler do
     |> Jason.encode!()
   end
 
-  # The functions compiled from a BEAM file are rendered after the others, by module. Without an
-  # Erlang info PLT nothing is compiled.
-  defp render_erlang_function_defs(mfas, erlang_js_dir, opts) do
+  # The given compiled modules are the ones list_compiled_erlang_modules/2 lists for the given MFAs.
+  # Their functions are rendered after the others, by module.
+  defp render_erlang_function_defs(erlang_mfas, compiled_modules, reachable_modules, opts) do
     # Read here, so that the tasks below don't each copy all the options.
     compiled_erlang_plt = opts[:compiled_erlang_plt]
 
-    erlang_mfas = filter_erlang_mfas(mfas)
-    compiled_modules = list_compiled_erlang_modules(erlang_mfas, opts[:erlang_info_plt])
+    erlang_js_dir =
+      opts
+      |> Keyword.fetch!(:js_dir)
+      |> Path.join("erlang")
 
     compiled_mfas =
       for {module, _source, functions} <- compiled_modules,
@@ -7316,13 +7333,49 @@ defmodule Hologram.Compiler do
       |> Enum.reject(&(CallGraph.records_vertex?(&1) or MapSet.member?(compiled_mfas, &1)))
       |> render_not_compiled_erlang_functions(erlang_js_dir)
 
+    # TODO(#2297): No test reaches the pruning of a protocol here until Elixir modules are compiled
+    # from bytecode. Add a test with a protocol compiled from bytecode into two bundles that ship
+    # different implementations of it and share a compiled Erlang PLT, then remove this TODO.
     compiled_defs =
-      TaskUtils.map_concurrently(
-        compiled_modules,
-        &render_compiled_erlang_module(&1, compiled_erlang_plt)
-      )
+      compiled_modules
+      |> Enum.map(fn {module, source, functions} ->
+        dropped_impls =
+          dropped_impls_to_prune(module, reachable_modules, opts[:module_info_plt])
+
+        {module, source, functions, dropped_impls}
+      end)
+      |> TaskUtils.map_concurrently(&render_compiled_erlang_module(&1, compiled_erlang_plt))
 
     Enum.join(other_defs ++ compiled_defs, "\n\n")
+  end
+
+  # The definitions of the Erlang functions among the given MFAs, then of the Elixir ones, each a
+  # block of its own. Both compilers prune protocol dispatchers by the same reachable modules, so
+  # they keep the same implementations. Without an Erlang info PLT nothing is compiled from a BEAM
+  # file.
+  defp render_function_defs(mfas, ir_plt, encode_plt, async_sets, copy_mfas, opts) do
+    erlang_mfas = filter_erlang_mfas(mfas)
+    compiled_modules = list_compiled_erlang_modules(erlang_mfas, opts[:erlang_info_plt])
+    reachable_modules = list_shipped_elixir_modules(mfas, compiled_modules, ir_plt)
+
+    erlang_function_defs =
+      erlang_mfas
+      |> render_erlang_function_defs(compiled_modules, reachable_modules, opts)
+      |> render_block()
+
+    elixir_function_defs =
+      mfas
+      |> render_elixir_function_defs(
+        reachable_modules,
+        ir_plt,
+        encode_plt,
+        async_sets,
+        copy_mfas,
+        opts[:module_info_plt]
+      )
+      |> render_block()
+
+    erlang_function_defs <> elixir_function_defs
   end
 
   defp render_js_bindings_registration_call(bindings) when bindings == %{}, do: ""
