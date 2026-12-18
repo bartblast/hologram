@@ -206,6 +206,13 @@ describe("Utils", () => {
       );
     });
 
+    it("keeps an escaped surrogate pair in the text of rawJson()", () => {
+      assert.equal(
+        Utils.stringifyWellFormed(Utils.rawJson('["\\ud83d\\ude00\\udc00"]')),
+        '["\\ud83d\\ude00\uFFFD"]',
+      );
+    });
+
     it("keeps an escaped backslash before u in the text of rawJson()", () => {
       const text = JSON.stringify(["\\ud800", "\\\uD800"]);
 

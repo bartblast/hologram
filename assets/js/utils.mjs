@@ -26,9 +26,10 @@ export default class Utils {
   static #RAW_JSON_MARKER = "\uD800raw";
   static #RAW_JSON_MARKER_JSON_REGEX = /"\\ud800raw(\d+)"(?!:)/g;
 
-  // An escaped lone surrogate in JSON text, one whose backslash isn't itself escaped.
-  static #ESCAPED_LONE_SURROGATE_REGEX =
-    /(?<=(?:^|[^\\])(?:\\\\)*)\\ud[89a-f][0-9a-f]{2}/gi;
+  // An escaped surrogate pair or surrogate in JSON text, one whose backslash isn't itself escaped.
+  // A pair is matched whole, so a surrogate matched alone is a lone one.
+  static #ESCAPED_SURROGATE_REGEX =
+    /(?<=(?:^|[^\\])(?:\\\\)*)(?:\\ud[89ab][0-9a-f]{2}\\ud[c-f][0-9a-f]{2}|\\ud[89a-f][0-9a-f]{2})/gi;
 
   // The millisecond and counter of the last UUIDv7 bytes uuidv7/0 or entityId/0 were built on.
   static #uuidv7LastMs = -1;
@@ -197,7 +198,9 @@ export default class Utils {
 
     if (rawTexts.length > 0) {
       json = json.replace(Utils.#RAW_JSON_MARKER_JSON_REGEX, (_marker, index) =>
-        rawTexts[index].replace(Utils.#ESCAPED_LONE_SURROGATE_REGEX, "\uFFFD"),
+        rawTexts[index].replace(Utils.#ESCAPED_SURROGATE_REGEX, (escape) =>
+          escape.length === 6 ? "\uFFFD" : escape,
+        ),
       );
     }
 
