@@ -10313,7 +10313,10 @@ describe("Hologram", () => {
       });
 
       it("saves nothing for the page it leaves", async () => {
-        // A page is on screen, so only the missing id keeps it from being saved.
+        // A page is on screen and none is on its way, so only the missing id keeps it from being
+        // saved.
+        sinon.stub(Hologram, "loadingPageModule").returns(null);
+
         sinon
           .stub(Hologram, "pageModule")
           .returns(Type.atom("Elixir.Hologram.Test.Fixtures.PageLeft"));
@@ -10322,6 +10325,7 @@ describe("Hologram", () => {
           await Hologram.handlePopstateEvent({state: "history-other-entry"});
         } finally {
           Hologram.pageModule.restore();
+          Hologram.loadingPageModule.restore();
         }
 
         const snapshotKeys = Object.keys(sessionStorage).filter((key) =>

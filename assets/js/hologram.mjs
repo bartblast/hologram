@@ -2990,9 +2990,9 @@ export default class Hologram {
     // page mounted: what was on screen then was the page left before it. So one with none is an
     // entry whose snapshot could not be read back, one that was left with no id known or before its
     // page mounted, or one that app code made or put under another URL, for which the page was not
-    // saved. Nothing else describes
-    // its page, and the state the document was loaded with belongs to whichever page and user the
-    // tab started out with, so the browser loads the entry afresh (see #reloadEntry).
+    // saved. Nothing else describes its page, and the state the document was loaded with belongs to
+    // whichever page and user the tab started out with, so the browser loads the entry afresh (see
+    // #reloadEntry).
     if (pageSnapshot === null) {
       $.#reloadEntry(event.isFoundByAddress);
 
