@@ -29,6 +29,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
     {env_js, env_context} = Enum.map_reduce(env, module_context, &Context.operand(&2, &1))
     {dst, dst_context} = Context.operand(env_context, dst)
     {lambda_js, lambda_context} = lambda(dst_context, mfa)
+    async_lambda_js = async_lambda_js(lambda_context, mfa)
 
     new_context =
       Context.put_lambda(lambda_context, {name, total_arity, index, old_uniq}, lambda_js)
@@ -40,7 +41,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
 
     js =
       "#{dst} = Type.compiledFunction(#{module_js}, #{name_js}, #{total_arity - length(env)}, " <>
-        "#{index}, #{old_uniq}, [#{Enum.join(env_js, ", ")}], #{lambda_js});"
+        "#{index}, #{old_uniq}, [#{Enum.join(env_js, ", ")}], #{lambda_js}#{async_lambda_js});"
 
     {js, new_context}
   end
@@ -84,6 +85,30 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
 
     {"Interpreter.#{function}(#{fun}, [#{Enum.join(args, ", ")}])",
      Context.put_call(args_context, :callback)}
+  end
+
+  # A fun made in waiting code carries the waiting version of its lambda, which a waiting fun call
+  # runs: the lambda's copy, or for a function left out of the output, its waiting version looked
+  # up at call time. A lambda in the output without a copy has none to carry: its function is in the
+  # async set, or never waits. The registered lambda stays the plain one either way, so a fun made
+  # in plain code or restored from its saved form can't wait.
+  defp async_lambda_js(%Context{mode: :plain}, _mfa), do: ""
+
+  defp async_lambda_js(context, {module, name, arity}) do
+    if Map.has_key?(context.functions, {name, arity}) do
+      case Context.copy_function(context, {name, arity}) do
+        nil -> ""
+        copy -> ", #{copy}"
+      end
+    else
+      name_js =
+        name
+        |> Atom.to_string()
+        |> Encoder.encode_as_string()
+      class = Encoder.encode_as_class_name(module)
+
+      ", (...args) => Interpreter.waitingFunction(#{class}, #{name_js}, #{arity})(...args)"
+    end
   end
 
   # A function left out of the output (implemented in C or skipped) has no JS name, so its proxy

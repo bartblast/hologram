@@ -538,14 +538,88 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                ~s/\nx0 = (await Erlang["apply@async\/2"](x0, x1));\n/
     end
 
+    test "awaits a local function's waiting copy" do
+      js =
+        compile_waiting([{:call, 1, {:m, :g, 1}}, {:call_only, 1, {:m, :g, 1}}], [],
+          copy_mfas: MapSet.new([{:m, :g, 1}])
+        )
+
+      assert js =~
+               "async (x0) => {\nx0 = (await w1(x0));\n" <>
+                 "Interpreter.markTailCall();\nreturn (await w1(x0));\n});\n"
+
+      assert js =~
+               ~s/const w1 = Interpreter.defineErlangFunctionCopy("m", "g", 1, async (x0) => {\n/ <>
+                 ~s/return x0;\n});\n/
+    end
+
+    test "plain code calls a local function's plain version, not its copy" do
+      js =
+        :m
+        |> beam_file([
+          function(:f, 1, 2, [{:call, 1, {:m, :g, 1}}, :return]),
+          function(:g, 1, 4, [:return])
+        ])
+        |> Bytecode.compile(@families, copy_mfas: MapSet.new([{:m, :g, 1}]))
+
+      assert js =~ ~s/Interpreter.defineErlangFunction("m", "f", 1, (x0) => {\nx0 = f1(x0);\n/
+    end
+
+    test "a copy calls a local copy, a local async function and a plain local the right way" do
+      body = [
+        {:call, 1, {:m, :g, 1}},
+        {:call, 1, {:m, :h, 1}},
+        {:call, 1, {:m, :k, 1}},
+        {:call_only, 1, {:m, :f, 1}}
+      ]
+
+      js =
+        :m
+        |> beam_file([
+          function(:f, 1, 2, body),
+          function(:g, 1, 4, [:return]),
+          function(:h, 1, 6, [:return]),
+          function(:k, 1, 8, [:return])
+        ])
+        |> Bytecode.compile(@families,
+          async_mfas: MapSet.new([{:m, :h, 1}]),
+          copy_mfas: MapSet.new([{:m, :f, 1}, {:m, :g, 1}])
+        )
+
+      assert js =~
+               ~s/const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {\n/ <>
+                 ~s/let label = 2;\nbody: for (;;) {\nswitch (label) {\ncase 2:\n/ <>
+                 ~s/x0 = f1(x0);\nx0 = f2(x0);\nx0 = f3(x0);\n{label = 2; continue body;}\n/
+
+      assert js =~
+               ~s/const w0 = Interpreter.defineErlangFunctionCopy("m", "f", 1, async (x0) => {\n/ <>
+                 ~s/let label = 2;\nbody: for (;;) {\nswitch (label) {\ncase 2:\n/ <>
+                 ~s/x0 = (await w1(x0));\nx0 = (await f2(x0));\nx0 = f3(x0);\n/ <>
+                 ~s/{label = 2; continue body;}\n/
+    end
+
     test "every call instruction records the same calls as in plain mode" do
-      beam_file = beam_file(:m, [function(:f, 1, 2, [:return]), function(:g, 1, 4, [:return])])
-      module_context = Context.new(beam_file, MapSet.new([{:m, :g, 1}, {:aaa, :bbb, 1}]))
-      [f, _g] = beam_file.functions
+      beam_file =
+        beam_file(:m, [
+          function(:f, 1, 2, [:return]),
+          function(:g, 1, 4, [:return]),
+          function(:h, 1, 6, [:return])
+        ])
+
+      module_context =
+        Context.new(
+          beam_file,
+          MapSet.new([{:m, :g, 1}, {:aaa, :bbb, 1}]),
+          MapSet.new([{:m, :h, 1}])
+        )
+
+      [f, _g, _h] = beam_file.functions
 
       for instruction <- [
             {:call, 1, {:m, :g, 1}},
             {:call_only, 1, {:m, :g, 1}},
+            {:call, 1, {:m, :h, 1}},
+            {:call_only, 1, {:m, :h, 1}},
             {:call_ext, 1, {:extfunc, :aaa, :bbb, 1}},
             {:call_ext, 1, {:extfunc, :lists, :reverse, 1}},
             {:call_ext_only, 1, {:extfunc, :"Elixir.Aaa.Bbb", :ccc, 1}},

@@ -179,8 +179,8 @@ function hideStubsFromFunctionExported(stubbedKeys) {
   };
 }
 
-// A function compiled as async returns a promise, which is awaited. Any other function's result
-// isn't, so a promise it returns crashes the call.
+// A function compiled as async, or a waiting copy (named f@async), returns a promise, which is
+// awaited. Any other function's result isn't, so a promise it returns crashes the call.
 async function callResult(moduleProxy, name, args, isAwaited) {
   try {
     const result = moduleProxy[`${name}/${args.length}`](...args);

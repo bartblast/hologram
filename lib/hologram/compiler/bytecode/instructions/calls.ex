@@ -253,13 +253,25 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     do: Enum.map_reduce(operands, context, &Context.operand(&2, &1))
 
   # A local function left out of the output (implemented in C or skipped) has no JS name, so it's
-  # called through the module proxy, like an external function. In waiting mode, only a function
-  # of the async set is awaited: any other compiled function never returns a promise.
+  # called through the module proxy, like an external function. In waiting mode, a function of the
+  # async set is awaited, and so is the waiting copy of a function that has one in the output. Any
+  # other compiled function never returns a promise, so its plain version is called unawaited.
   defp local_target(context, {module, name, arity} = mfa) do
     if Map.has_key?(context.functions, {name, arity}) do
       {args, args_context} = args(context, arity)
-      call = "#{Context.local_function(context, mfa)}(#{args})"
-      call = if Context.async?(context, mfa), do: Context.maybe_await(context, call), else: call
+      copy = if context.mode == :waiting, do: Context.copy_function(context, {name, arity})
+
+      call =
+        cond do
+          Context.async?(context, mfa) ->
+            Context.maybe_await(context, "#{Context.local_function(context, mfa)}(#{args})")
+
+          copy != nil ->
+            "(await #{copy}(#{args}))"
+
+          true ->
+            "#{Context.local_function(context, mfa)}(#{args})"
+        end
 
       {call, Context.put_call(args_context, {:local, {name, arity}})}
     else

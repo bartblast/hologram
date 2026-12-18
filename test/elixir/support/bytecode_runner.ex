@@ -111,10 +111,12 @@ defmodule Hologram.Test.BytecodeRunner do
   the timeout kills node and raises. Options:
 
     * `:families` - the instruction families to compile with (default: the real ones)
-    * `:functions`, `:skip`, `:async_mfas` - the options of `Hologram.Compiler.Bytecode.compile/3`
-      for the main module (default: compile all functions, skip none, none async). The result of
-      a call to a function of the async set is awaited, so it gives the value the function waits
-      for. Any other function returning a promise crashes its call
+    * `:functions`, `:skip`, `:async_mfas`, `:copy_mfas` - the options of
+      `Hologram.Compiler.Bytecode.compile/3` for the main module (default: compile all functions,
+      skip none, none async, no copies). A call whose function name ends in `@async`, like
+      `{:"f@async", [1]}`, calls the waiting copy of f. The result of a call to a function of the
+      async set or to a copy is awaited, so it gives the value the function waits for. Any other
+      function returning a promise crashes its call
     * `:other_modules` - BEAM binaries of modules the main module calls, compiled with the same
       families and put before the main module's JS (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
@@ -161,7 +163,11 @@ defmodule Hologram.Test.BytecodeRunner do
     beam_files = [beam_file | other_beam_files]
 
     main_js =
-      Bytecode.compile(beam_file, families, Keyword.take(opts, [:functions, :skip, :async_mfas]))
+      Bytecode.compile(
+        beam_file,
+        families,
+        Keyword.take(opts, [:functions, :skip, :async_mfas, :copy_mfas])
+      )
 
     other_js = Enum.map(other_beam_files, &Bytecode.compile(&1, families))
     module_js = Enum.join([main_js | other_js], "\n")
@@ -522,7 +528,11 @@ defmodule Hologram.Test.BytecodeRunner do
     calls_js =
       Enum.map_join(calls, ",\n", fn {name, args} ->
         args_js = Enum.map_join(args, ", ", &arg_js(&1, js_args?))
-        awaited? = MapSet.member?(async_mfas, {module, name, length(args)})
+
+        awaited? =
+          MapSet.member?(async_mfas, {module, name, length(args)}) or
+            String.ends_with?(Atom.to_string(name), "@async")
+
         "  [#{Jason.encode!(Atom.to_string(name))}, [#{args_js}], #{awaited?}]"
       end)
 

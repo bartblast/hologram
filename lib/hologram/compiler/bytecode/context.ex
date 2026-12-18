@@ -10,21 +10,24 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.Compiler.Encoder
   alias Hologram.NativeRecord
 
-  # The state the instruction families get while one function of a module is compiled.
-  # functions, async_mfas, the constants and lambdas are module-wide; the other fields belong to the
+  # The state the instruction families get while one function of a module is compiled. functions,
+  # async_mfas, copy_mfas, the constants and lambdas are module-wide; the other fields belong to the
   # current function. async_mfas holds the functions of the build that wait for what they call (the
-  # async set), which are compiled as async JS functions. mode is :waiting for the code of such a
-  # function, which awaits what may wait, and :plain otherwise. functions maps each compiled
-  # function to its JS name. constants maps each interned term to its JS name and encoding, and
-  # constant_order lists the terms newest first. lambdas maps each lambda the compiled functions
-  # make a fun of to its JS. location is the {file, line} of the last line instruction, or nil, and
-  # head_location the line of the function head (its func_info), or nil. registers holds the
-  # registers the function uses, locals the other function-local JS variables, labels the labels a
-  # jump can target, jumps? whether the function jumps to one of them, catch the JS of the
-  # function's catch block, or nil, and calls what the function's code calls or refers to.
+  # async set), which are compiled as async JS functions. copy_mfas holds the functions of the build
+  # that get a waiting copy besides their plain version (the copy set). mode is :waiting for the
+  # code of a function of the async set or of a waiting copy, which awaits what may wait, and :plain
+  # otherwise. functions maps each compiled function to its JS name. constants maps each interned
+  # term to its JS name and encoding, and constant_order lists the terms newest first. lambdas maps
+  # each lambda the compiled functions make a fun of to its JS. location is the {file, line} of the
+  # last line instruction, or nil, and head_location the line of the function head (its func_info),
+  # or nil. registers holds the registers the function uses, locals the other function-local JS
+  # variables, labels the labels a jump can target, jumps? whether the function jumps to one of
+  # them, catch the JS of the function's catch block, or nil, and calls what the function's code
+  # calls or refers to.
   @type t :: %Context{
           arity: arity | nil,
           async_mfas: MapSet.t(mfa),
+          copy_mfas: MapSet.t(mfa),
           calls: MapSet.t(call),
           catch: String.t() | nil,
           constant_order: [term],
@@ -61,6 +64,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # won't unify with the opaque MapSet.t() in the type (see Hologram.Compiler.IR).
   defstruct arity: nil,
             async_mfas: nil,
+            copy_mfas: nil,
             calls: nil,
             catch: nil,
             constant_order: [],
@@ -81,13 +85,17 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   @doc """
   Builds the module-wide context, naming the module's functions f0, f1, ... in BEAM order, with the
-  build's async set.
+  build's async set and copy set.
 
   Functions the BEAM implements in C (BIFs, whose BEAM code is a stub) get no name: they stay
   hand-written.
   """
-  @spec new(BeamFile.t(), MapSet.t(mfa)) :: t
-  def new(%BeamFile{module: module, functions: functions}, async_mfas \\ MapSet.new()) do
+  @spec new(BeamFile.t(), MapSet.t(mfa), MapSet.t(mfa)) :: t
+  def new(
+        %BeamFile{module: module, functions: functions},
+        async_mfas \\ MapSet.new(),
+        copy_mfas \\ MapSet.new()
+      ) do
     function_names =
       functions
       |> Enum.reject(&:erlang.is_builtin(module, &1.name, &1.arity))
@@ -96,6 +104,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
     %Context{
       async_mfas: async_mfas,
+      copy_mfas: copy_mfas,
       calls: MapSet.new(),
       functions: function_names,
       labels: MapSet.new(),
@@ -138,6 +147,27 @@ defmodule Hologram.Compiler.Bytecode.Context do
   """
   @spec async?(t, mfa) :: boolean
   def async?(%Context{async_mfas: async_mfas}, mfa), do: MapSet.member?(async_mfas, mfa)
+
+  @doc """
+  Returns the JS name of the waiting copy of a function of the module, wN for the function named
+  fN, or nil when the output has no copy of it: the function is left out of the output, isn't in
+  the copy set, or is in the async set, where its only version already waits.
+  """
+  @spec copy_function(t, {atom, arity}) :: String.t() | nil
+  def copy_function(%Context{functions: functions, module: module} = context, function) do
+    {name, arity} = function
+
+    case functions do
+      %{^function => "f" <> index} ->
+        mfa = {module, name, arity}
+
+        if MapSet.member?(context.copy_mfas, mfa) and not async?(context, mfa),
+          do: "w" <> index
+
+      _no_function ->
+        nil
+    end
+  end
 
   @doc """
   Returns the JS of a call, awaited when the current function is compiled in waiting mode, for
