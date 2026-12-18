@@ -1,6 +1,7 @@
 defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Compiler.Bytecode.UnicodeTables
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.CompiledErlang
@@ -150,6 +151,107 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
       assert_raise ArgumentError, "the copy's name must have 12 bytes, got: :short", fn ->
         exported_copy(binary, :short)
       end
+    end
+  end
+
+  describe "function_js/3" do
+    test "a unary lookup" do
+      assert function_js({:is_wide_cp, 1}, "{L}", "f3") == {
+               "let f3Table;\n",
+               "return ERTS.unicodeTables.lookup(f3Table ??= ERTS.unicodeTables.decode({L}), x0);\n"
+             }
+    end
+
+    test "compose_pair/2" do
+      assert function_js({:compose_pair, 2}, "{L}", "f12") == {
+               "let f12Table;\n",
+               "return ERTS.unicodeTables.compose(f12Table ??= ERTS.unicodeTables.decode({L}), " <>
+                 "x0, x1);\n"
+             }
+    end
+
+    test "raises for a function that isn't a table lookup" do
+      assert_raise ArgumentError,
+                   "{:subcat_letter, 1} isn't a table lookup of :unicode_util",
+                   fn ->
+                     function_js({:subcat_letter, 1}, "{L}", "f3")
+                   end
+    end
+  end
+
+  describe "literal/1" do
+    test "a table of constant values" do
+      table = %{runs: [{0, false}, {10, true}, {15, false}], out_of_range: false}
+
+      assert literal(table) == ~S|{k:["false","true"],s:[0,10,5],v:[0,1,0],o:[0]}|
+    end
+
+    test "relative integers are holes with their offsets after the skeleton index" do
+      table = %{
+        runs: [
+          {0, {{:relative, 0}, {:relative, 0}}},
+          {65, {{:relative, 0}, {:relative, 32}}},
+          {91, {3, [{0, {:relative, -10}}, {230, {:relative, 7}}], [], {:other, :control}}}
+        ],
+        out_of_range: {{:relative, 0}, {:relative, 0}}
+      }
+
+      assert literal(table) ==
+               ~S|{k:["{@,@}","{3,[{0,@},{230,@}],[],{other,control}}"],s:[0,65,26],| <>
+                 ~S|v:[0,0,0,0,0,32,1,-10,7],o:[0,0,0]}|
+    end
+
+    test "an out-of-range value no run has gets its own skeleton" do
+      table = %{runs: [{0, true}], out_of_range: {0, [], [], :lookup_category}}
+
+      assert literal(table) == ~S|{k:["true","{0,[],[],lookup_category}"],s:[0],v:[0],o:[1]}|
+    end
+
+    test "quotes atoms that aren't bare, escaping backslashes and quotes" do
+      table = %{
+        runs: [{0, {:"Quoted atom", :"it's", :"a\\b", :noBreak, :x@y, :""}}],
+        out_of_range: false
+      }
+
+      assert literal(table) ==
+               ~S|{k:["{'Quoted atom','it\\'s','a\\\\b',noBreak,x@y,''}","false"],| <>
+                 ~S|s:[0],v:[0],o:[1]}|
+    end
+
+    test "compose_pair/2's pairs with the first code points as differences, then the flags" do
+      table = %{
+        pairs: [{0x41, 0x300, 0xC0}, {0x41, 0x301, 0xC1}, {0x45, 0x301, 0xC9}],
+        hangul: %{lv: true, lvt: false},
+        out_of_range: false
+      }
+
+      assert literal(table) == "{p:[65,768,192,0,769,193,4,769,201],h:[true,false]}"
+    end
+  end
+
+  describe "literals/1" do
+    test "the literal of each table of :unicode_util", %{binary: binary, tables: tables} do
+      expected = Map.new(tables, fn {function, table} -> {function, literal(table)} end)
+
+      assert literals(BeamFile.read(binary)) == expected
+    end
+
+    test "none for :unicode_util without the table lookups", %{binary: binary} do
+      beam_file = BeamFile.read(binary)
+      functions = Enum.reject(beam_file.functions, &Map.has_key?(tables(), {&1.name, &1.arity}))
+
+      assert literals(%{beam_file | functions: functions}) == %{}
+    end
+
+    test "none for another module with a function named like a table lookup" do
+      binary =
+        compile_erlang("""
+        -module(unicode_tables_test_other).
+        -export([case_table/1]).
+        case_table(X) -> X.
+        """)
+
+      assert literals(BeamFile.read(binary)) == %{}
     end
   end
 

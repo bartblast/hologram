@@ -14,6 +14,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
+  # The table lookups of :unicode_util. subcat_letter/1 isn't one: it compiles from its bytecode.
   @table_functions [
     case_table: 1,
     compose_pair: 2,
@@ -24,7 +25,6 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     is_spacing_mark: 1,
     is_wide_cp: 1,
     lookup_category: 1,
-    subcat_letter: 1,
     unicode_table: 1
   ]
 
@@ -493,7 +493,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert compiled?(info, {:halt, 0})
     end
 
-    test "only the table lookups and the ported functions of :unicode_util are skipped" do
+    test "only the ported functions of :unicode_util are skipped" do
       info = info(:unicode_util, @erlang_js_dir)
       hand_ported = hand_ported_functions(:unicode_util, @erlang_js_dir)
 
@@ -503,41 +503,22 @@ defmodule Hologram.Compiler.CompiledErlangTest do
         |> MapSet.new()
         |> MapSet.union(info.skipped)
 
-      expected =
-        @table_functions
-        |> MapSet.new()
-        |> MapSet.union(hand_ported)
-        |> MapSet.intersection(defined_functions)
-
-      undefined_table_functions =
-        Enum.reject(@table_functions, &MapSet.member?(defined_functions, &1))
-
-      # is_spacing_mark/1 is new in OTP 29.2.
-      assert undefined_table_functions in [[], [is_spacing_mark: 1]]
-      assert info.skipped == expected
-      assert MapSet.member?(info.skipped, {:lookup_category, 1})
+      assert info.skipped == MapSet.intersection(hand_ported, defined_functions)
       assert compiled?(info, {:gc_h_lv_lvt, 3})
     end
 
-    @tag :tmp_dir
-    test "a function named like a table lookup is compiled in another module", %{
-      tmp_dir: tmp_dir
-    } do
-      module = :compiled_erlang_test_table
+    test "the table lookups of :unicode_util are compiled and call nothing" do
+      info = info(:unicode_util, @erlang_js_dir)
 
-      write_beam(
-        """
-        -module(compiled_erlang_test_table).
-        -export([case_table/1]).
-        case_table(X) -> X.
-        """,
-        module,
-        tmp_dir
-      )
+      table_functions =
+        Enum.filter(@table_functions, &(MapSet.member?(info.skipped, &1) or compiled?(info, &1)))
 
-      info = info(module, @erlang_js_dir)
+      # is_spacing_mark/1 is new in OTP 29.2.
+      assert (@table_functions -- table_functions) in [[], [is_spacing_mark: 1]]
 
-      assert compiled?(info, {:case_table, 1})
+      for function <- table_functions do
+        assert info.compiled[function] == MapSet.new()
+      end
     end
 
     test "functions the compiler can't compile yet are skipped" do

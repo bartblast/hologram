@@ -114,21 +114,100 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
   end
 
   @doc """
+  Returns the JS of a table lookup compiled as a table search: the declaration of the variable that
+  holds the decoded table, which goes next to the function in the module's IIFE, and the body of
+  the function, which decodes the given literal on its first call. The variable is named after the
+  function's JS name.
+  """
+  @spec function_js({atom, arity}, String.t(), String.t()) :: {String.t(), String.t()}
+  def function_js({_name, arity} = function, literal, js_name) do
+    unless Map.has_key?(@shapes, function) do
+      raise ArgumentError, "#{inspect(function)} isn't a table lookup of :unicode_util"
+    end
+
+    table_name = "#{js_name}Table"
+    table_js = "#{table_name} ??= ERTS.unicodeTables.decode(#{literal})"
+
+    body_js =
+      case arity do
+        1 -> "return ERTS.unicodeTables.lookup(#{table_js}, x0);\n"
+        2 -> "return ERTS.unicodeTables.compose(#{table_js}, x0, x1);\n"
+      end
+
+    {"let #{table_name};\n", body_js}
+  end
+
+  @doc """
+  Returns the JS literal of the given table, in the format the module comment of
+  `assets/js/erts/unicode_tables.mjs` specifies.
+  """
+  @spec literal(runs_table | compose_table) :: String.t()
+  # The pairs are sorted, so the first code points' differences are never negative.
+  def literal(%{pairs: pairs, hangul: %{lv: lv, lvt: lvt}}) do
+    {pair_numbers, _last_first} =
+      Enum.flat_map_reduce(pairs, 0, fn {first, second, composed}, previous_first ->
+        {[first - previous_first, second, composed], first}
+      end)
+
+    "{p:#{numbers_js(pair_numbers)},h:[#{lv},#{lvt}]}"
+  end
+
+  # Skeletons are numbered in the order they first appear, the out-of-range one after the runs'.
+  def literal(%{runs: runs, out_of_range: out_of_range}) do
+    run_skeletons = Enum.map(runs, fn {_start, template} -> skeleton(template) end)
+    {out_of_range_text, out_of_range_offsets} = skeleton(out_of_range)
+
+    texts =
+      run_skeletons
+      |> Enum.map(fn {text, _offsets} -> text end)
+      |> Enum.concat([out_of_range_text])
+      |> Enum.uniq()
+
+    indexes =
+      texts
+      |> Enum.with_index()
+      |> Map.new()
+
+    {starts, _last_start} =
+      Enum.map_reduce(runs, 0, fn {start, _template}, previous -> {start - previous, start} end)
+
+    values =
+      Enum.flat_map(run_skeletons, fn {text, offsets} -> [indexes[text] | offsets] end)
+
+    out_of_range_value = [indexes[out_of_range_text] | out_of_range_offsets]
+
+    "{k:#{Jason.encode!(texts)},s:#{numbers_js(starts)},v:#{numbers_js(values)}," <>
+      "o:#{numbers_js(out_of_range_value)}}"
+  end
+
+  @doc """
+  Returns the JS literal of each table (see `tables/0` and `literal/1`), by function, or an empty
+  map when the given module isn't `:unicode_util` or defines none of the table lookups.
+
+  The literals are cached like the tables, since a function can be compiled more than once.
+  """
+  @spec literals(BeamFile.t()) :: %{{atom, arity} => String.t()}
+  def literals(%BeamFile{module: :unicode_util, functions: functions}) do
+    if Enum.any?(functions, &Map.has_key?(@shapes, {&1.name, &1.arity})) do
+      cached_literals()
+    else
+      %{}
+    end
+  end
+
+  def literals(%BeamFile{}), do: %{}
+
+  @doc """
   Returns the tables of the `:unicode_util` the bytecode compiler compiles, the one whose BEAM file
   `Hologram.Compiler.CompiledErlang.beam_path/1` finds (see `build/1`).
 
-  The tables are cached by the BEAM file's content, so they are built once per file.
+  The tables are cached by the BEAM file's content and this module's code, so they are built once
+  per file.
   """
   @spec tables() :: tables
   def tables do
-    path = CompiledErlang.beam_path(:unicode_util) || raise "no BEAM file for :unicode_util"
-    binary = File.read!(path)
-    key = {__MODULE__, :erlang.md5(binary)}
-
-    case :persistent_term.get(key, nil) do
-      nil -> :global.trans({@lock_id, self()}, fn -> cached_or_build(key, binary) end, [node()])
-      tables -> tables
-    end
+    {binary, md5} = read_beam!()
+    cached_tables(binary, md5)
   end
 
   # Loading fails while an old version of the copy exists, which a build killed before unloading
@@ -212,6 +291,25 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
     %{runs: runs, out_of_range: out_of_range(shape, fun)}
   end
 
+  defp cached_literals do
+    {binary, md5} = read_beam!()
+    key = {__MODULE__, :literals, md5, __MODULE__.module_info(:md5)}
+
+    case :persistent_term.get(key, nil) do
+      nil ->
+        literals =
+          binary
+          |> cached_tables(md5)
+          |> Map.new(fn {function, table} -> {function, literal(table)} end)
+
+        :persistent_term.put(key, literals)
+        literals
+
+      literals ->
+        literals
+    end
+  end
+
   # Rechecked under the lock, since another process may have built the tables while this one waited.
   defp cached_or_build(key, binary) do
     case :persistent_term.get(key, nil) do
@@ -222,6 +320,15 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
 
       tables ->
         tables
+    end
+  end
+
+  defp cached_tables(binary, md5) do
+    key = {__MODULE__, :tables, md5, __MODULE__.module_info(:md5)}
+
+    case :persistent_term.get(key, nil) do
+      nil -> :global.trans({@lock_id, self()}, fn -> cached_or_build(key, binary) end, [node()])
+      tables -> tables
     end
   end
 
@@ -272,6 +379,8 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
          b in @hangul_t_first..@hangul_t_last)
   end
 
+  defp numbers_js(numbers), do: "[#{Enum.join(numbers, ",")}]"
+
   defp out_of_range(:boolean, _fun), do: false
 
   defp out_of_range(:case, _fun), do: {{:relative, 0}, {:relative, 0}}
@@ -292,6 +401,12 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
   defp out_of_range(:extend, _fun), do: false
 
   defp out_of_range(:unicode_table, _fun), do: {0, [], [], :lookup_category}
+
+  defp read_beam! do
+    path = CompiledErlang.beam_path(:unicode_util) || raise "no BEAM file for :unicode_util"
+    binary = File.read!(path)
+    {binary, :erlang.md5(binary)}
+  end
 
   # The atom chunk starts with the atom count, then each atom's length and name, the module name
   # first. A negative count means the lengths are compact-encoded (OTP 28+ compilers), otherwise
@@ -342,6 +457,35 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
             ])
         end
     end
+  end
+
+  # The text of a value template with "@" for each relative integer, and the holes' offsets in
+  # the order they appear.
+  defp skeleton({:relative, offset}), do: {"@", [offset]}
+
+  defp skeleton(integer) when is_integer(integer), do: {Integer.to_string(integer), []}
+
+  defp skeleton(atom) when is_atom(atom) do
+    text = Atom.to_string(atom)
+
+    if text =~ ~r/\A[a-z][A-Za-z0-9_@]*\z/ do
+      {text, []}
+    else
+      {"'" <> String.replace(text, ["\\", "'"], &("\\" <> &1)) <> "'", []}
+    end
+  end
+
+  defp skeleton(tuple) when is_tuple(tuple), do: items_skeleton(Tuple.to_list(tuple), "{", "}")
+
+  defp skeleton(list) when is_list(list), do: items_skeleton(list, "[", "]")
+
+  defp items_skeleton(items, opening, closing) do
+    {texts, offsets} =
+      items
+      |> Enum.map(&skeleton/1)
+      |> Enum.unzip()
+
+    {opening <> Enum.join(texts, ",") <> closing, Enum.concat(offsets)}
   end
 
   defp sorted_uniq(list) do
