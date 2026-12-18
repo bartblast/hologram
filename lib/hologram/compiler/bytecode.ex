@@ -5,13 +5,14 @@ defmodule Hologram.Compiler.Bytecode do
   The output is an IIFE that declares the module's constants once, registers the module's native
   record definitions with `Interpreter.defineNativeRecord`, then registers every compiled function
   with `Interpreter.defineErlangFunction`, local functions with `isExported` false, which leaves
-  them off the module proxy, as compiled code calls them by their JS names. Each
-  function takes its arguments as the registers `x0`, `x1`, ... and declares every other register
-  and local it uses at its top. Registers hold terms, and also binary match contexts and match
-  positions, which aren't terms and never reach user code. A function without labels, jumps or a
-  catch block is straight code. Any other function runs a labeled loop around a switch on
-  `label`, one case per label, consecutive cases falling through like BEAM code, wrapped in `try`
-  when it has a catch block.
+  them off the module proxy, as compiled code calls them by their JS names. Last, it registers
+  each lambda the compiled functions make a fun of with `Interpreter.defineCompiledLambda`, so a
+  fun restored from its saved form finds its code. Each function takes its arguments as the
+  registers `x0`, `x1`, ... and declares every other register and local it uses at its top.
+  Registers hold terms, and also binary match contexts and match positions, which aren't terms and
+  never reach user code. A function without labels, jumps or a catch block is straight code. Any
+  other function runs a labeled loop around a switch on `label`, one case per label, consecutive
+  cases falling through like BEAM code, wrapped in `try` when it has a catch block.
 
   The layout handles labels and line instructions itself, and first turns each tail fun call
   (call_fun or call_fun2 followed by deallocate and return) into the pseudo-instruction
@@ -103,6 +104,7 @@ defmodule Hologram.Compiler.Bytecode do
       constants_js(context),
       Enum.map(beam_file.records, &record_js(&1, beam_file.module)),
       functions_js,
+      lambdas_js(context),
       "})();\n"
     ])
   end
@@ -344,6 +346,23 @@ defmodule Hologram.Compiler.Bytecode do
       defaults,
       "]);\n"
     ]
+  end
+
+  # Sorted by index, then name, so the output is stable.
+  defp lambdas_js(context) do
+    context.lambdas
+    |> Enum.sort_by(fn {{name, _arity, index, _old_uniq}, _js} -> {index, name} end)
+    |> Enum.map(fn {{name, arity, index, old_uniq}, js} ->
+      [
+        "Interpreter.defineCompiledLambda(",
+        encode_atom(context.module),
+        ", ",
+        encode_atom(name),
+        ", #{arity}, #{index}, #{old_uniq}, ",
+        js,
+        ");\n"
+      ]
+    end)
   end
 
   defp default_js(:none), do: "undefined"

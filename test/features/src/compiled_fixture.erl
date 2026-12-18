@@ -1,8 +1,11 @@
 -module(compiled_fixture).
 
--export([run/1]).
+-export([multiplier/1, run/1]).
 
 -record(order, {items, total = 0}).
+
+multiplier(Factor) ->
+    fun(Item) -> Item * Factor end.
 
 run(Items) ->
     Factor = length(Items),

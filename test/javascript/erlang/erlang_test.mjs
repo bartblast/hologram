@@ -135,6 +135,31 @@ function wrapPort(functionName, arity) {
   );
 }
 
+// A compiled fun of arity 1 restored before its code was there.
+function pendingFunFixture(module) {
+  return Type.compiledFunction(
+    Type.atom(module),
+    "-my_fun/0-fun-0-",
+    1,
+    0,
+    12345,
+    [Type.atom("a")],
+    Interpreter.PENDING_LAMBDA,
+  );
+}
+
+// Registers a lambda that returns its arg and env value in a tuple.
+function defineLambdaFixture(module, oldUniq) {
+  Interpreter.defineCompiledLambda(
+    module,
+    "-my_fun/0-fun-0-",
+    2,
+    0,
+    oldUniq,
+    (...args) => Type.tuple(args),
+  );
+}
+
 // Runs the function from an empty call stack with frame tracking on, and
 // returns what it raised.
 function raiseWithFrames(fun) {
@@ -3238,6 +3263,74 @@ describe("Erlang", () => {
           );
         }
       });
+
+      it("keeps the caller a tail call hid when only another version of the fun's module is there", () => {
+        const fun = pendingFunFixture("apply_test_other_version");
+        defineLambdaFixture("apply_test_other_version", 54321);
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(buildFrame("my_module", "my_outer_fun"));
+          CallStack.push(buildFrame("my_module", "my_fun", true));
+          wrapPort("apply", 2)(fun, Type.list([Type.integer(1)]));
+        });
+
+        assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          error.value,
+          Type.tuple([Type.atom("badfun"), fun]),
+        );
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["my_fun", "my_outer_fun"],
+        );
+      });
+
+      it("shows the fun in place of the caller a tail call hid when the fun's code isn't there", () => {
+        const fun = pendingFunFixture("apply_test_no_module");
+        const args = Type.list([Type.integer(1)]);
+
+        const error = raiseWithFrames(() => {
+          CallStack.push(buildFrame("my_module", "my_outer_fun"));
+          CallStack.push(buildFrame("my_module", "my_fun", true));
+          wrapPort("apply", 2)(fun, args);
+        });
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.deepStrictEqual(error.value, Type.atom("undef"));
+
+        assert.deepStrictEqual(
+          Type.listHead(Interpreter.boxStacktrace(error)),
+          Type.tuple([fun, args, Type.list()]),
+        );
+
+        assert.deepStrictEqual(
+          error.stacktrace.slice(1).map((frame) => frame.function),
+          ["my_outer_fun"],
+        );
+      });
+    });
+
+    // Client-only, with no Elixir consistency twin - on the server a fun has no pending code.
+    it("calls a compiled fun whose code is registered after it was restored", () => {
+      const fun = pendingFunFixture("apply_test_registered");
+      defineLambdaFixture("apply_test_registered", 12345);
+
+      assert.deepStrictEqual(
+        apply(fun, Type.list([Type.integer(1)])),
+        Type.tuple([Type.integer(1), Type.atom("a")]),
+      );
+    });
+
+    // Client-only, like the test above.
+    it("raises BadArityError when a compiled fun without code gets the wrong number of args", () => {
+      const fun = pendingFunFixture("apply_test_no_module");
+
+      assertBoxedError(
+        () => apply(fun, Type.list()),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, []),
+      );
     });
   });
 
@@ -3288,6 +3381,55 @@ describe("Erlang", () => {
         "BadArityError",
         buildBadArityErrorMsg(fun, Type.listToArray(oneArg)),
       );
+    });
+
+    it("calls a compiled fun whose code is registered after it was restored", async () => {
+      const fun = pendingFunFixture("apply_async_test_registered");
+      defineLambdaFixture("apply_async_test_registered", 12345);
+
+      assert.deepStrictEqual(
+        await apply(fun, Type.list([Type.integer(1)])),
+        Type.tuple([Type.integer(1), Type.atom("a")]),
+      );
+    });
+
+    it("raises BadFunctionError when only another version of the fun's module is there", async () => {
+      const fun = pendingFunFixture("apply_async_test_other_version");
+      defineLambdaFixture("apply_async_test_other_version", 54321);
+
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+      CallStack.push(callerFrame);
+
+      try {
+        await assertBoxedErrorAsync(
+          () => apply(fun, Type.list([Type.integer(1)])),
+          "BadFunctionError",
+          buildBadFunctionErrorMsg(fun),
+        );
+      } finally {
+        CallStack.reset();
+      }
+
+      assert.isFalse(callerFrame.hidden);
+    });
+
+    it("raises UndefinedFunctionError when the fun's code isn't there", async () => {
+      const fun = pendingFunFixture("apply_async_test_no_module");
+
+      const callerFrame = buildFrame("my_module", "my_fun", true);
+      CallStack.push(callerFrame);
+
+      try {
+        await assertBoxedErrorAsync(
+          () => apply(fun, Type.list([Type.integer(1)])),
+          "UndefinedFunctionError",
+          "undefined function",
+        );
+      } finally {
+        CallStack.reset();
+      }
+
+      assert.isTrue(callerFrame.hidden);
     });
 
     it("shows no frame of its own while the fun runs", async () => {
