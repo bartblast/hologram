@@ -2278,6 +2278,61 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert has_edge?(call_graph, {:base64, :decode_binary, 6}, {:base64, :format_error, 2})
     end
+
+    test "adds an edge to each module a function names by its alias atom",
+         %{empty_call_graph: call_graph} do
+      info = erlang_info(%{{:run, 0} => [{:module, Module1}, {:module, Module2}]})
+
+      build_erlang_module(call_graph, Module3, info)
+
+      result =
+        call_graph
+        |> edges()
+        |> Enum.sort()
+
+      assert result == [{{Module3, :run, 0}, Module1}, {{Module3, :run, 0}, Module2}]
+    end
+
+    test "adds no edge to the modules the reflection functions name",
+         %{empty_call_graph: call_graph} do
+      calls = [{:module, Module1}]
+
+      info =
+        erlang_info(%{
+          {:__info__, 1} => calls,
+          {:module_info, 0} => calls,
+          {:module_info, 1} => calls,
+          {:behaviour_info, 1} => calls
+        })
+
+      build_erlang_module(call_graph, Module3, info)
+
+      assert edges(call_graph) == []
+    end
+
+    test "adds no edge to the modules a consolidated protocol's metadata functions name",
+         %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(String.Chars, @erlang_js_dir)
+      metadata_functions = [__protocol__: 1, impl_for: 1]
+
+      for function <- metadata_functions do
+        assert Enum.any?(info.compiled[function], &match?({:module, _module}, &1))
+      end
+
+      build_erlang_module(call_graph, String.Chars, info)
+
+      from_vertices =
+        for {function, arity} <- metadata_functions, do: {String.Chars, function, arity}
+
+      module_edges =
+        call_graph
+        |> edges()
+        |> Enum.filter(fn {from_vertex, to_vertex} ->
+          from_vertex in from_vertices and is_atom(to_vertex)
+        end)
+
+      assert module_edges == []
+    end
   end
 
   describe "build_reach/3" do

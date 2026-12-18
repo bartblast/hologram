@@ -44,7 +44,10 @@ defmodule Hologram.Compiler.Bytecode do
        through a module proxy, each fun call and each native record definition they name by its
        module, since `list_calls/2` returns only what is recorded (`Context.constant/2` records
        what a constant holds). `list_calls/2` adds the formatter each error_info option in the
-       function's constants names to the calls of a function that calls `erlang:error/3`.
+       function's constants names to the calls of a function that calls `erlang:error/3`. An
+       atom operand a family reads itself instead of through `Context.operand/2`, like a
+       select_val value, goes through `Context.put_alias/2`, which records the Elixir module an
+       Elixir-named module's code names by its alias atom.
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile

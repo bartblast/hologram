@@ -1017,6 +1017,10 @@ defmodule Hologram.Compiler.CallGraph do
 
   A function that uses the native records of an Erlang module has an edge to that module's records
   vertex (see `records_vertex/1`), and so has every function of a module that defines some.
+
+  A function that names an Elixir module by its alias atom has an edge to that module's vertex,
+  as in the IR build, except a protocol metadata function (see `protocol_metadata_mfa?/2`) and a
+  function listing the module's own facts (`__info__/1`, `module_info/0,1`, `behaviour_info/1`).
   """
   # WARNING: a change in what this adds to the graph needs a bump of @dump_version (see the warning
   # there), or a kept graph dump keeps what the previous code added.
@@ -1026,8 +1030,12 @@ defmodule Hologram.Compiler.CallGraph do
 
     edges =
       for {{function, arity}, calls} <- info.compiled,
-          target <- own_records_targets ++ Enum.flat_map(calls, &erlang_call_targets(&1, module)) do
-        {{module, function, arity}, target}
+          from_vertex = {module, function, arity},
+          names_modules? = names_modules?(from_vertex, call_graph.module_info_plt),
+          target <-
+            own_records_targets ++
+              Enum.flat_map(calls, &erlang_call_targets(&1, module, names_modules?)) do
+        {from_vertex, target}
       end
 
     add_edges(call_graph, edges)
@@ -2644,15 +2652,32 @@ defmodule Hologram.Compiler.CallGraph do
   # The vertices a compiled function of the given Erlang module has an edge to for one of the calls
   # its info lists. Only an Erlang module is compiled with its native records, so the records of an
   # Elixir-named one get no vertex.
-  defp erlang_call_targets({:local, {function, arity}}, module), do: [{module, function, arity}]
+  # names_modules? says whether the calling function's alias atoms count (see names_modules?/2).
+  defp erlang_call_targets({:local, {function, arity}}, module, _names_modules?),
+    do: [{module, function, arity}]
 
-  defp erlang_call_targets(:callback, _module), do: [@callback_call_vertex]
+  defp erlang_call_targets(:callback, _module, _names_modules?), do: [@callback_call_vertex]
 
-  defp erlang_call_targets({:records, records_module}, _module) do
+  defp erlang_call_targets({:records, records_module}, _module, _names_modules?) do
     if Reflection.alias?(records_module), do: [], else: [records_vertex(records_module)]
   end
 
-  defp erlang_call_targets({_module, _function, _arity} = mfa, _from_module), do: [mfa]
+  defp erlang_call_targets({:module, named_module}, _module, true), do: [named_module]
+
+  defp erlang_call_targets({:module, _named_module}, _module, false), do: []
+
+  defp erlang_call_targets({_module, _function, _arity} = mfa, _from_module, _names_modules?),
+    do: [mfa]
+
+  # Whether the alias atoms a compiled function names give it edges to those modules. A protocol
+  # metadata function names what dispatch needs, and the reflection functions every module gets
+  # list the module's own facts, like its struct's defaults, not modules its code uses.
+  defp names_modules?({_module, function, arity}, _module_info_plt)
+       when {function, arity} in [__info__: 1, module_info: 0, module_info: 1, behaviour_info: 1],
+       do: false
+
+  defp names_modules?(vertex, module_info_plt),
+    do: !protocol_metadata_mfa?(vertex, module_info_plt)
 
   # A page with statuses is an error page and a page with a route is not. A page the PLT has neither
   # for is asked.

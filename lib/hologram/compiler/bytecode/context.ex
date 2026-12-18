@@ -20,7 +20,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # variables, labels the labels a jump can target, jumps? whether the function jumps to one of
   # them, catch the JS of the function's catch block, or nil, calls what the function's code
   # calls or refers to, and error_info_formatters the formatters its literals name in an
-  # error_info option, which it calls when it raises through erlang:error/3.
+  # error_info option, which it calls when it raises through erlang:error/3. names_modules? says
+  # whether the module is Elixir-named, which makes the alias atoms it names calls.
   @type t :: %Context{
           arity: arity | nil,
           calls: MapSet.t(call),
@@ -39,13 +40,16 @@ defmodule Hologram.Compiler.Bytecode.Context do
           locals: MapSet.t(String.t()),
           location: BeamFile.location() | nil,
           module: module,
+          names_modules?: boolean,
           registers: MapSet.t(register)
         }
 
   # What compiled code calls or refers to: a function of the same module called by its JS name or
   # made into a lambda, a function reached through a module proxy, a fun or function only known at
-  # run time, or the native record definitions of a module.
-  @type call :: {:local, {atom, arity}} | mfa | :callback | {:records, module}
+  # run time, the native record definitions of a module, or an Elixir module its code names by its
+  # alias atom.
+  @type call ::
+          {:local, {atom, arity}} | mfa | :callback | {:records, module} | {:module, module}
 
   # A function funs are made of: its name, its arity with the env values counted in, and the index
   # and old uniq erlc gave it.
@@ -72,6 +76,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
             locals: nil,
             location: nil,
             module: nil,
+            names_modules?: false,
             registers: nil
 
   @doc """
@@ -95,6 +100,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
       labels: MapSet.new(),
       locals: MapSet.new(),
       module: module,
+      names_modules?: alias?(module),
       registers: MapSet.new()
     }
   end
@@ -163,8 +169,9 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   @doc """
   Returns the JS name of the constant holding the given term, interning the term on its first
-  use. Every use records the external funs and the native records the term holds as calls of the
-  current function, since the module's functions share its constants.
+  use. Every use records the external funs, the native records and the alias atoms (see
+  `put_alias/2`) the term holds as calls of the current function, since the module's functions
+  share its constants.
 
   Raises `Hologram.Compiler.Bytecode.UnsupportedError` naming the term and the function when the
   term can't be encoded.
@@ -209,6 +216,22 @@ defmodule Hologram.Compiler.Bytecode.Context do
   def put_call(%Context{calls: calls} = context, call) do
     %{context | calls: MapSet.put(calls, call)}
   end
+
+  @doc """
+  Records the given atom as a module the current function names when it is an Elixir alias other
+  than the module's own, and the module is Elixir-named. Erlang modules record none, so their
+  infos stay as they are.
+  """
+  @spec put_alias(t, atom) :: t
+  def put_alias(%Context{module: module, names_modules?: true} = context, atom) do
+    if atom != module and alias?(atom) do
+      put_call(context, {:module, atom})
+    else
+      context
+    end
+  end
+
+  def put_alias(context, _atom), do: context
 
   @doc """
   Records a lambda the compiled functions make a fun of, with the JS that gives it.
@@ -354,7 +377,17 @@ defmodule Hologram.Compiler.Bytecode.Context do
     end
   end
 
+  defp put_term_calls(term, context) when is_atom(term), do: put_alias(context, term)
+
   defp put_term_calls(_term, context), do: context
+
+  # Hologram.Reflection.alias?/1, kept here because an info's digest covers the compiler's own
+  # modules only (see Hologram.Compiler.CompiledErlang.compiler_modules/0).
+  defp alias?(atom) do
+    atom
+    |> Atom.to_string()
+    |> String.starts_with?("Elixir.")
+  end
 
   defp error_info_formatter(error_info, default_module) do
     module = Map.get(error_info, :module, default_module)
