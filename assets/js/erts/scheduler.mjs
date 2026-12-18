@@ -42,6 +42,14 @@ import Type from "../type.mjs";
 // the running process, or the root process outside the loop. reset() starts the counter and the
 // table over and makes a new root process.
 //
+// A process receives the way the BEAM does, with a cursor (the save pointer) into its mailbox.
+// peekMessage() gives the message at the cursor, nextMessage() moves the cursor past it,
+// removeMessage() takes it out of the mailbox and resetReceive() moves the cursor back to the first
+// message. A block that finds no matching message returns Scheduler.waitForMessage(next), and the
+// process waits until send() gives it a new message. The cursor stays where it was, so the receive
+// looks only at the new messages. Every receive ends with removeMessage() or resetReceive() (or an
+// error that resets the cursor too), so the next receive starts at the first message.
+//
 // spawn() and resume() called outside a running loop schedule one run() on a microtask. Inside a
 // running loop they only queue, and the running loop takes the process.
 //
@@ -121,6 +129,22 @@ function failProcess(process, error) {
   process.error = error;
 }
 
+// Drops the first live message of the process's mailbox. Like the run queue, the dropped entries are
+// taken out of the array once they are more than half of it.
+function removeFirstMessage(process) {
+  const mailbox = process.mailbox;
+  mailbox[process.mailboxHead] = undefined;
+  ++process.mailboxHead;
+
+  if (process.mailboxHead === mailbox.length) {
+    mailbox.length = 0;
+    process.mailboxHead = 0;
+  } else if (process.mailboxHead * 2 > mailbox.length) {
+    mailbox.splice(0, process.mailboxHead);
+    process.mailboxHead = 0;
+  }
+}
+
 function takeFromQueue() {
   const process = queue[queueHead];
   queue[queueHead] = undefined;
@@ -167,6 +191,18 @@ export default class Scheduler {
     return processTable.get(number) ?? null;
   }
 
+  // For receive: moves the current process's receive cursor to the next message (loop_rec_end).
+  static nextMessage() {
+    ++Scheduler.current().receiveIndex;
+  }
+
+  // For receive: the message at the current process's receive cursor, or undefined when the cursor
+  // is past the last message (loop_rec).
+  static peekMessage() {
+    const process = Scheduler.current();
+    return process.mailbox[process.mailboxHead + process.receiveIndex];
+  }
+
   // Made public to make tests easier
   // The PID of the spawned process with the given number.
   static pidFor(number) {
@@ -174,6 +210,19 @@ export default class Scheduler {
     const serial = Math.floor(number / PID_ID_LIMIT);
 
     return Type.pid(NodeTable.CLIENT_NODE, [id, serial, 0]);
+  }
+
+  // For receive: takes the message at the current process's receive cursor out of its mailbox and
+  // moves the cursor back to the first message (remove_message). The cursor has to be at a message.
+  static removeMessage() {
+    const process = Scheduler.current();
+
+    if (process.receiveIndex === 0) {
+      removeFirstMessage(process);
+    } else {
+      process.mailbox.splice(process.mailboxHead + process.receiveIndex, 1);
+      process.receiveIndex = 0;
+    }
   }
 
   static reset() {
@@ -197,6 +246,11 @@ export default class Scheduler {
     process.next = next;
 
     return null;
+  }
+
+  // For receive: moves the current process's receive cursor back to the first message (timeout).
+  static resetReceive() {
+    Scheduler.current().receiveIndex = 0;
   }
 
   // Makes a waiting process runnable again, with values to load into x[0..] when it runs.
@@ -301,6 +355,25 @@ export default class Scheduler {
     }
   }
 
+  // Appends the message to the mailbox of the process with the given PID, and wakes the process when
+  // it waits for a message. The message is dropped when no live local process has the PID, the way
+  // the BEAM drops a message sent to a dead process. Terms are immutable, so the message isn't
+  // copied.
+  static send(pid, message) {
+    const process = Scheduler.lookup(pid);
+
+    if (process === null) {
+      return;
+    }
+
+    process.mailbox.push(message);
+
+    if (process.waitingForMessage) {
+      process.waitingForMessage = false;
+      Scheduler.resume(process);
+    }
+  }
+
   // Starts a process that runs entry with args in x[0..], and returns it.
   static spawn(entry, args) {
     const number = nextProcessNumber++;
@@ -310,5 +383,22 @@ export default class Scheduler {
     enqueue(process);
 
     return process;
+  }
+
+  // For receive: makes the running process wait for a new message, with next as the block to run
+  // when one arrives. The block returns what this returns. The receive cursor stays where it is, so
+  // the receive looks only at the messages that arrive from now on. The root process can't wait.
+  static waitForMessage(next) {
+    const process = state.process;
+
+    if (process === null) {
+      throw new HologramInterpreterError(
+        "the root process can't wait for a message",
+      );
+    }
+
+    process.waitingForMessage = true;
+
+    return Scheduler.pause(next);
   }
 }

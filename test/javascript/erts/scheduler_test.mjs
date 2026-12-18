@@ -32,6 +32,36 @@ function clientPid(id, serial = 0) {
   return Type.pid(NodeTable.CLIENT_NODE, [id, serial, 0]);
 }
 
+// The messages in the process's mailbox that haven't been removed, oldest first.
+function liveMessages(process) {
+  return process.mailbox.slice(process.mailboxHead);
+}
+
+// Returns a block that receives the first message the predicate accepts and returns it, waiting for
+// a new message when none matches. Each message it looks at is pushed to seen.
+function receiver(predicate, seen = []) {
+  function loop() {
+    const message = Scheduler.peekMessage();
+
+    if (message === undefined) {
+      return Scheduler.waitForMessage(loop);
+    }
+
+    seen.push(message);
+
+    if (predicate(message)) {
+      Scheduler.removeMessage();
+      x[0] = message;
+      return state.stack.pop();
+    }
+
+    Scheduler.nextMessage();
+    return loop;
+  }
+
+  return loop;
+}
+
 describe("Scheduler", () => {
   let consoleErrorStub;
 
@@ -591,6 +621,261 @@ describe("Scheduler", () => {
         HologramInterpreterError,
         "can't resume a process that is failed, not waiting",
       );
+    });
+  });
+
+  describe("mailboxes and receive", () => {
+    const a = Type.atom("a");
+    const b = Type.atom("b");
+    const c = Type.atom("c");
+    const d = Type.atom("d");
+
+    it("keeps the messages sent to a process in send order", () => {
+      const process = Scheduler.spawn(pauser, []);
+
+      Scheduler.send(process.pid, a);
+      Scheduler.send(process.pid, b);
+      Scheduler.send(process.pid, c);
+
+      assert.deepStrictEqual(liveMessages(process), [a, b, c]);
+    });
+
+    it("sends the message itself, not a copy", () => {
+      const message = Type.list([Type.integer(1)]);
+
+      Scheduler.send(ERTS.INIT_PID, message);
+
+      assert.strictEqual(Scheduler.peekMessage(), message);
+    });
+
+    it("peekMessage() gives undefined for an empty mailbox", () => {
+      assert.isUndefined(Scheduler.peekMessage());
+    });
+
+    it("peekMessage() gives undefined when the cursor is past the last message", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.nextMessage();
+
+      assert.isUndefined(Scheduler.peekMessage());
+    });
+
+    it("nextMessage() moves the cursor to the next message", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.send(ERTS.INIT_PID, b);
+
+      assert.strictEqual(Scheduler.peekMessage(), a);
+
+      Scheduler.nextMessage();
+
+      assert.strictEqual(Scheduler.peekMessage(), b);
+    });
+
+    it("resetReceive() moves the cursor back to the first message", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.send(ERTS.INIT_PID, b);
+      Scheduler.nextMessage();
+      Scheduler.nextMessage();
+
+      Scheduler.resetReceive();
+
+      assert.strictEqual(Scheduler.current().receiveIndex, 0);
+      assert.strictEqual(Scheduler.peekMessage(), a);
+    });
+
+    it("removeMessage() at the first message removes it", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.send(ERTS.INIT_PID, b);
+
+      Scheduler.removeMessage();
+
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [b]);
+      assert.strictEqual(Scheduler.peekMessage(), b);
+    });
+
+    it("removeMessage() past the first message removes it and moves the cursor back to the first message", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.send(ERTS.INIT_PID, b);
+      Scheduler.send(ERTS.INIT_PID, c);
+      Scheduler.nextMessage();
+
+      Scheduler.removeMessage();
+
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a, c]);
+      assert.strictEqual(Scheduler.current().receiveIndex, 0);
+      assert.strictEqual(Scheduler.peekMessage(), a);
+    });
+
+    it("receives a message sent after the mailbox was emptied", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.removeMessage();
+
+      Scheduler.send(ERTS.INIT_PID, b);
+
+      assert.strictEqual(Scheduler.peekMessage(), b);
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [b]);
+    });
+
+    it("keeps the mailbox in order past the compaction of removed first messages", () => {
+      const root = Scheduler.current();
+
+      for (let i = 0; i < 10; ++i) {
+        Scheduler.send(ERTS.INIT_PID, Type.integer(i));
+      }
+
+      for (let i = 0; i < 100; ++i) {
+        Scheduler.send(ERTS.INIT_PID, Type.integer(i + 10));
+
+        assert.deepStrictEqual(Scheduler.peekMessage(), Type.integer(i));
+
+        Scheduler.removeMessage();
+
+        assert.isAtMost(root.mailbox.length, 22);
+      }
+
+      assert.deepStrictEqual(
+        liveMessages(root),
+        Array.from({length: 10}, (_, i) => Type.integer(i + 100)),
+      );
+    });
+
+    it("receives selectively, leaving the other messages in order and the cursor at the first one", () => {
+      let rest = null;
+      let receiveIndex = null;
+
+      function inspector() {
+        const process = Scheduler.current();
+        rest = liveMessages(process);
+        receiveIndex = process.receiveIndex;
+        return state.stack.pop();
+      }
+
+      function entry() {
+        state.stack.push(inspector);
+        return receiver((message) => message === c);
+      }
+
+      const process = Scheduler.spawn(entry, []);
+
+      Scheduler.send(process.pid, a);
+      Scheduler.send(process.pid, b);
+      Scheduler.send(process.pid, c);
+      Scheduler.send(process.pid, d);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, c);
+      assert.deepStrictEqual(rest, [a, b, d]);
+      assert.strictEqual(receiveIndex, 0);
+    });
+
+    it("waits for a matching message while other processes run, and looks only at the new message when woken", () => {
+      const log = [];
+      const seen = [];
+
+      function sender() {
+        log.push("sender");
+        Scheduler.send(receiving.pid, b);
+        return state.stack.pop();
+      }
+
+      const receiving = Scheduler.spawn(
+        receiver((message) => message === b, seen),
+        [],
+      );
+
+      Scheduler.send(receiving.pid, a);
+      Scheduler.spawn(sender, []);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(log, ["sender"]);
+      assert.deepStrictEqual(seen, [a, b]);
+      assert.strictEqual(receiving.status, "done");
+      assert.strictEqual(receiving.result, b);
+    });
+
+    it("waits in the waiting status until a message arrives", () => {
+      const process = Scheduler.spawn(
+        receiver(() => true),
+        [],
+      );
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "waiting");
+      assert.isTrue(process.waitingForMessage);
+
+      Scheduler.send(process.pid, a);
+
+      assert.strictEqual(process.status, "runnable");
+      assert.isFalse(process.waitingForMessage);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, a);
+    });
+
+    it("resumes a waiting process once for two messages sent before it runs", () => {
+      const seen = [];
+
+      const process = Scheduler.spawn(
+        receiver((message) => message === c, seen),
+        [],
+      );
+
+      Scheduler.run();
+
+      const resumeSpy = sinon.spy(Scheduler, "resume");
+
+      Scheduler.send(process.pid, b);
+      Scheduler.send(process.pid, c);
+
+      Scheduler.run();
+
+      sinon.assert.calledOnce(resumeSpy);
+      assert.deepStrictEqual(seen, [b, c]);
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, c);
+    });
+
+    it("drops a message sent to a process that ended", () => {
+      const process = Scheduler.spawn(identity, []);
+
+      Scheduler.run();
+
+      assert.doesNotThrow(() => Scheduler.send(process.pid, a));
+      assert.isNull(process.mailbox);
+    });
+
+    it("drops a message sent to a PID no process has had", () => {
+      assert.doesNotThrow(() => Scheduler.send(clientPid(5), a));
+    });
+
+    it("drops a message sent to a PID of another node", () => {
+      const process = Scheduler.spawn(pauser, []);
+
+      Scheduler.send(Type.pid("my_node@my_host", [1, 0, 0]), a);
+
+      assert.deepStrictEqual(liveMessages(process), []);
+    });
+
+    it("collects the messages sent to the root process in its mailbox", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.send(clientPid(0), b);
+
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a, b]);
+    });
+
+    it("waitForMessage() throws for the root process", () => {
+      assert.throws(
+        () => Scheduler.waitForMessage(identity),
+        HologramInterpreterError,
+        "the root process can't wait for a message",
+      );
+
+      assert.isFalse(Scheduler.current().waitingForMessage);
     });
   });
 
