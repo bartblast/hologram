@@ -158,6 +158,26 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # filename picks its path rules by os:type/0, which is win32 on a Windows BEAM and {:unix, :web} on
   # the client.
   @tag :skip_on_windows
+  test ":filename", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:filename, tmp_dir,
+      args: filename_args(),
+      known: %{
+        # reads the home folder, the environment and the OS of the machine the BEAM runs on
+        {:basedir, 2} => "by design",
+        # reads the home folder, the environment and the OS of the machine the BEAM runs on
+        {:basedir, 3} => "by design"
+      },
+      other_modules: [:lists, :os, :string, :unicode, :unicode_util],
+      skipped: [
+        # every call that doesn't raise reaches file:get_cwd/0, which the client lacks (#1532)
+        absname: 1
+      ]
+    )
+  end
+
+  # filename picks its path rules by os:type/0, which is win32 on a Windows BEAM and {:unix, :web} on
+  # the client.
+  @tag :skip_on_windows
   test ":filelib", %{tmp_dir: tmp_dir} do
     # The run calls each function on the BEAM too, even a skipped one, and these create the directories
     # they're given.
@@ -325,6 +345,85 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         for(path <- paths ++ charlists ++ [:a, 123], cwd <- cwds, do: [path, cwd]) ++
           [["nonexistent_path", ""], [~c"nonexistent_path", ~c""], ["a", 123]]
     }
+  end
+
+  # Drawn paths rarely have separators, dots or a matching extension.
+  defp filename_args do
+    binaries = [
+      "",
+      ".",
+      "..",
+      "/",
+      "///",
+      ".hidden",
+      ".hidden.txt",
+      "/foo/.hidden",
+      "file.",
+      "file..txt",
+      "file.tar.gz",
+      "path.dir/file",
+      "path//to//file.txt",
+      "/path/to/./dir/../",
+      "a:/msdev/include",
+      "文件.txt",
+      <<"path/to/", 255, 254, ".txt">>
+    ]
+
+    charlists = [~c"", ~c"/", ~c"///", ~c"/path/to/file.txt", ~c"path.dir//.hidden", ~c"文件.txt"]
+
+    others = [
+      :"path/to/file.txt",
+      [~c"path/to/", ?f, "ile", :".txt"],
+      [97 | :b],
+      [97 | 98],
+      123,
+      <<5::size(3)>>
+    ]
+
+    paths = binaries ++ charlists ++ others
+
+    extensions = [
+      "",
+      ".txt",
+      ~c".txt",
+      :".txt",
+      "txt",
+      ".tar.gz",
+      ".hidden",
+      <<255, 254, ".txt">>
+    ]
+
+    names = ["", "/", "local", "/local", "../local", ~c"local", ~c"/local", :local, <<255>>]
+
+    one_path = [
+      basename: 1,
+      dirname: 1,
+      extension: 1,
+      flatten: 1,
+      nativename: 1,
+      pathtype: 1,
+      rootname: 1,
+      split: 1,
+      validate: 1
+    ]
+
+    one_path
+    |> args_of(Enum.map(paths, &[&1]))
+    |> Map.merge(
+      args_of([basename: 2, rootname: 2], for(path <- paths, ext <- extensions, do: [path, ext]))
+    )
+    |> Map.merge(
+      args_of(
+        [absname: 2, absname_join: 2, append: 2, join: 2],
+        for(path <- paths, name <- names, do: [path, name])
+      )
+    )
+    |> Map.put(
+      {:join, 1},
+      Enum.map(paths, &[[&1]]) ++
+        [[["usr", "local", "/tmp", "file"]], [["", "", ""]], [[[["a"]], "b"]], [[:home, "user"]]] ++
+        [[[~c"usr", ~c"local"]], [["usr", <<255>>, "bin"]], [[]]]
+    )
   end
 
   # Drawn tuples rarely all have the key position, and drawn lists are rarely of equal length, which
