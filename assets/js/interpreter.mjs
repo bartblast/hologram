@@ -165,6 +165,16 @@ export default class Interpreter {
     (module, fun, args) => {
       Interpreter.prepareApply(module, fun, args);
 
+      // apply/3 has no waiting copy, so one called through apply/3 is applied here again, to call
+      // the waiting version of the function it's given.
+      if (
+        Type.atomToString(module) === "erlang" &&
+        Type.atomToString(fun) === "apply" &&
+        Type.listLength(args) === 3
+      ) {
+        return Interpreter.asyncApply(...Type.listToArray(args));
+      }
+
       const context = Interpreter.buildContext({module: Type.nil()});
 
       return Interpreter.asyncCallNamedFunction(module, fun, args, context);

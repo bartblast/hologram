@@ -392,6 +392,29 @@ describe("Interpreter", () => {
       );
     });
 
+    it("calls the waiting copy of a function it's given through apply/3", async () => {
+      applyPort();
+
+      Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun", 1, async (x) =>
+        Type.tuple([Type.atom("copy"), x]),
+      );
+
+      const result = await Interpreter.asyncApply(
+        Type.atom("erlang"),
+        Type.atom("apply"),
+        Type.list([
+          Type.atom("aaa_bbb"),
+          Type.atom("my_fun"),
+          Type.list([Type.integer(1)]),
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("copy"), Type.integer(1)]),
+      );
+    });
+
     it("shows no frame of its own while the function runs", async () => {
       let framesDuringCall;
 
