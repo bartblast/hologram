@@ -2056,7 +2056,7 @@ A `$click` binding fires on a plain click, but not on a modified one - the modif
 
 The `$click_outside` event fires when a click lands anywhere outside the bound element and its descendants - the gesture behind dismissible UI like dropdowns, popovers, modals, and menus. A click on the element or inside it does nothing. It is usually rendered only while the element is open, behind a conditional, so it listens for outside clicks just then.
 
-Unless it's delayed or debounced, its action runs before the clicked element's own action. The params of the clicked element still hold the values from before it. Compute a value that depends on the current state, like a toggled flag, in the action and not in the binding.
+Its action runs before the clicked element's own action, unless it has a delay or its component is still running an action that awaits a `Task`. The params of the clicked element still hold the values from before it. Compute a value that depends on the current state, like a toggled flag, in the action and not in the binding.
 
 Take care with a control that opens a picker inside the part of the page that the `$click_outside` action removes. A file input still opens its file dialog, but its `$change` action never runs. A `<select>` can close before the user picks an option. To avoid both, bind `$click_outside` to an element that contains the opening button and the removed part, so that a click on the control isn't an outside click.
 
