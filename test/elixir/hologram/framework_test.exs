@@ -190,6 +190,16 @@ defmodule Hologram.FrameworkTest do
       assert status.erlang_funs_info[{:erlang, :exit, 2}].status == :in_progress
     end
 
+    test "has the method of each Erlang function", %{client_runtime_status: {status, _warnings}} do
+      for {_mfa, %{method: method}} <- status.erlang_funs_info do
+        assert method in [:auto, :manual]
+      end
+
+      assert status.erlang_funs_info[{:elixir_aliases, :concat, 1}].method == :auto
+      assert status.erlang_funs_info[{:lists, :keyfind, 3}].method == :manual
+      assert %{method: :manual, status: :todo} = status.erlang_funs_info[{:ets, :lookup, 2}]
+    end
+
     test "returns the warnings about the labels", %{client_runtime_status: {_status, warnings}} do
       assert warnings == []
     end
@@ -1296,6 +1306,48 @@ defmodule Hologram.FrameworkTest do
         |> Map.delete({:erlang, :hd, 1})
 
       assert_raise KeyError, fn -> erlang_funs_info(availability, stdlib_deps, opts) end
+    end
+  end
+
+  describe "erlang_funs_methods/2" do
+    test "returns :manual for a function ported by hand" do
+      mfa = {:lists, :keyfind, 3}
+
+      assert erlang_funs_methods([mfa], @erlang_js_dir) == %{mfa => :manual}
+    end
+
+    test "returns :auto for a compiled function" do
+      mfa = {:elixir_aliases, :concat, 1}
+
+      assert erlang_funs_methods([mfa], @erlang_js_dir) == %{mfa => :auto}
+    end
+
+    test "returns :auto for a compiled function that calls a missing one", %{
+      erlang_funs_availability: availability
+    } do
+      mfa = {:elixir_config, :get, 2}
+
+      assert availability[mfa] == :partial
+      assert erlang_funs_methods([mfa], @erlang_js_dir) == %{mfa => :auto}
+    end
+
+    test "returns :manual for a function neither ported by hand nor compiled", %{
+      erlang_funs_availability: availability
+    } do
+      mfa = {:ets, :lookup, 2}
+
+      assert availability[mfa] == :missing
+      assert erlang_funs_methods([mfa], @erlang_js_dir) == %{mfa => :manual}
+    end
+
+    test "returns the method of each function of the same and of different modules" do
+      mfas = [{:lists, :keyfind, 3}, {:elixir_config, :get, 2}, {:elixir_config, :get, 1}]
+
+      assert erlang_funs_methods(mfas, @erlang_js_dir) == %{
+               {:lists, :keyfind, 3} => :manual,
+               {:elixir_config, :get, 2} => :auto,
+               {:elixir_config, :get, 1} => :auto
+             }
     end
   end
 

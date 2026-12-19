@@ -478,8 +478,8 @@ defmodule Hologram.Framework do
 
   A `{status, warnings}` tuple. The status is a map with the results of `elixir_stdlib_module_groups/0`,
   `elixir_funs_info/3`, `elixir_modules_info/3`, `elixir_overview_stats/3`, `erlang_funs_info/3` and
-  `erlang_overview_stats/3`, with the `dependencies` and `dependents` lists sorted. The warnings come
-  from `stdlib_status_warnings/3`.
+  `erlang_overview_stats/3`, with the `dependencies` and `dependents` lists sorted. Each Erlang function
+  also has its `method` from `erlang_funs_methods/2`. The warnings come from `stdlib_status_warnings/3`.
 
   ## Example
 
@@ -495,7 +495,14 @@ defmodule Hologram.Framework do
              elixir_funs_info: %{mfa => map},
              elixir_modules_info: %{module => map},
              elixir_overview_stats: map,
-             erlang_funs_info: %{mfa => map},
+             erlang_funs_info: %{
+               mfa => %{
+                 status: :done | :in_progress | :todo,
+                 method: :auto | :manual,
+                 dependents: [mfa],
+                 dependents_count: non_neg_integer()
+               }
+             },
              erlang_overview_stats: map
            }, [String.t()]}
   def client_runtime_status(erlang_js_dir) do
@@ -506,7 +513,11 @@ defmodule Hologram.Framework do
     availability = erlang_funs_availability(erlang_js_dir, macro_deps)
 
     elixir_funs_info = elixir_funs_info(availability, stdlib_deps, opts)
-    erlang_funs_info = erlang_funs_info(availability, stdlib_deps, opts)
+
+    erlang_funs_info =
+      availability
+      |> erlang_funs_info(stdlib_deps, opts)
+      |> put_erlang_funs_methods(erlang_js_dir)
 
     status = %{
       module_groups: elixir_stdlib_module_groups(),
@@ -902,6 +913,43 @@ defmodule Hologram.Framework do
   end
 
   @doc """
+  Returns how each of the given Erlang functions gets to the client, on the running Elixir and
+  Erlang/OTP versions. The method of a function is:
+
+  - `:auto` - when it is compiled from its BEAM file, even when some function it calls is missing
+    (see `erlang_funs_availability/2`),
+  - `:manual` - when it is ported by hand, or neither ported nor compiled, as porting it by hand is
+    the only way left for it.
+
+  ## Parameters
+
+  - `mfas` - List of Erlang MFA tuples
+  - `erlang_js_dir` - Path to the directory containing manually ported Erlang functions JavaScript files in the Hologram library
+
+  ## Example
+
+      iex> erlang_funs_methods([{:elixir_aliases, :concat, 1}, {:lists, :keyfind, 3}], "assets/js/erlang")
+      %{{:elixir_aliases, :concat, 1} => :auto, {:lists, :keyfind, 3} => :manual}
+  """
+  @spec erlang_funs_methods([mfa], Path.t()) :: %{mfa => :auto | :manual}
+  def erlang_funs_methods(mfas, erlang_js_dir) do
+    infos =
+      mfas
+      |> Enum.map(fn {module, _fun, _arity} -> module end)
+      |> Enum.uniq()
+      |> TaskUtils.map_concurrently(&{&1, CompiledErlang.info(&1, erlang_js_dir)})
+      |> Map.new()
+
+    Map.new(mfas, fn {module, fun, arity} = mfa ->
+      if CompiledErlang.compiled?(infos[module], {fun, arity}) do
+        {mfa, :auto}
+      else
+        {mfa, :manual}
+      end
+    end)
+  end
+
+  @doc """
   Returns overview statistics of Erlang functions porting status.
 
   ## Parameters
@@ -1245,6 +1293,17 @@ defmodule Hologram.Framework do
   end
 
   defp non_stdlib_elixir_mfa?(_non_mfa), do: false
+
+  defp put_erlang_funs_methods(erlang_funs_info, erlang_js_dir) do
+    methods =
+      erlang_funs_info
+      |> Map.keys()
+      |> erlang_funs_methods(erlang_js_dir)
+
+    Map.new(erlang_funs_info, fn {mfa, info} ->
+      {mfa, Map.put(info, :method, methods[mfa])}
+    end)
+  end
 
   defp reachable_erlang_mfas(graph, source_mfa) do
     graph
