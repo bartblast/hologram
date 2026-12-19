@@ -113,7 +113,7 @@ const RECORDER_SCRIPT = `(() => {
     lastPointerDownAt: null,
     lastPushAt: 0,
     lastWriteAt: 0,
-    pathChangedAt: null,
+    navigatedAt: null,
     pointerEvents: [],
     syncedAt: null,
     waiters: new Set(),
@@ -318,14 +318,14 @@ const RECORDER_SCRIPT = `(() => {
   };
 
   // The render that showed the page a click navigated to: the first that follows no action after
-  // the URL changed to the link's since the click. The page being left can still render after the
-  // click, until the runtime has the next page and changes the URL.
+  // the history moved to the link's URL since the click. The page being left can still render after
+  // the click, until the runtime has the next page and pushes its entry.
   bench.navigationRender = (path, clickAt) =>
-    currentPath() === path && bench.pathChangedAt > clickAt
+    currentPath() === path && bench.navigatedAt > clickAt
       ? timings.find(
           (entry, index) =>
             entry.kind === "render" &&
-            entry.at > bench.pathChangedAt &&
+            entry.at > bench.navigatedAt &&
             timings[index - 1]?.kind !== "action",
         )
       : undefined;
@@ -354,7 +354,7 @@ const RECORDER_SCRIPT = `(() => {
       indexedDbWritesWaiting: bench.writes,
       lastEntries: timings.slice(-5).map(({at, kind, name}) => [kind, name, ago(at)]),
       path: currentPath(),
-      pathChangedAgo: ago(bench.pathChangedAt),
+      navigatedAgo: ago(bench.navigatedAt),
       pointerEvents: bench.pointerEvents.map(({at, target, type}) => [
         type,
         target.outerHTML?.slice(0, 120) ?? target.nodeName,
@@ -364,6 +364,8 @@ const RECORDER_SCRIPT = `(() => {
     };
   };
 
+  // A link to the page's own URL pushes an entry too, which leaves the URL as it was. Replacing an
+  // entry is a navigation only when it changes the URL.
   for (const method of ["pushState", "replaceState"]) {
     const native = history[method];
 
@@ -371,8 +373,8 @@ const RECORDER_SCRIPT = `(() => {
       const pathBefore = currentPath();
       const result = native.apply(this, args);
 
-      if (currentPath() !== pathBefore) {
-        bench.pathChangedAt = performance.now();
+      if (method === "pushState" || currentPath() !== pathBefore) {
+        bench.navigatedAt = performance.now();
       }
 
       return result;
