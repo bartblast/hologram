@@ -587,19 +587,26 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   defp convert_time_unit_args do
+    # The client's clocks tick in nanoseconds. A BEAM's clocks can tick in another unit, like on
+    # Windows, and then the results differ.
+    clock_units =
+      Enum.filter(
+        [:native, :perf_counter],
+        &(:erlang.convert_time_unit(1, :second, &1) == 1_000_000_000)
+      )
+
     units = [
       :second,
       :millisecond,
       :microsecond,
       :nanosecond,
-      :native,
-      :perf_counter,
       :seconds,
       :milli_seconds,
       :micro_seconds,
       :nano_seconds,
       1,
       7
+      | clock_units
     ]
 
     valid =
