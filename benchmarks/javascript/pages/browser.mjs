@@ -741,7 +741,7 @@ function removeProfile(userDataDir) {
 // Loads the URL in a new browser context, waits until it has loaded and gone quiet, and returns
 // the page with the requests it made. The init script, when given, runs in each of the page's
 // documents before its own scripts. Throws when the load fails, the document answers with an
-// error status, or the page throws or logs a console error. The page keeps collecting errors
+// error status, the page ends up at another URL, or it throws or logs a console error. The page keeps collecting errors
 // until it's closed, see checkErrors.
 async function loadPage(cdp, url, initScript = null) {
   const {host, origin} = new URL(url);
@@ -752,6 +752,7 @@ async function loadPage(cdp, url, initScript = null) {
   const page = {
     browserContextId,
     documentStatus: null,
+    documentUrl: null,
     errors: [],
     inFlight: new Set(),
     lastActivity: performance.now(),
@@ -820,6 +821,11 @@ async function loadPage(cdp, url, initScript = null) {
         throw new Error(`loading ${url} failed: ${errorText}`);
       }
     });
+
+    // Like a login page, which one side alone could redirect to. The document's URL has no fragment.
+    if (page.documentUrl !== url.split("#")[0]) {
+      throw new Error(`${url} led to another page, ${page.documentUrl}`);
+    }
 
     return page;
   } catch (error) {
@@ -1019,6 +1025,7 @@ function receivePageEvent(page, method, params) {
     case "Page.frameNavigated":
       if (!params.frame.parentId) {
         page.documentShownAt = performance.now();
+        page.documentUrl = params.frame.url;
       }
       break;
 
