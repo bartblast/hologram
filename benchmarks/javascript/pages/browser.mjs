@@ -622,16 +622,24 @@ async function launchChrome(userDataDir, hosts) {
 
     chrome.on("exit", (code) => fail(`Chrome exited with ${code}`));
 
-    chrome.stderr.on("data", (data) => {
+    // Chrome can print more later, and taking the exit listeners off again then would take the one
+    // that close waits with.
+    const onOutput = (data) => {
       stderr += data;
       const match = stderr.match(/DevTools listening on (ws:\/\/\S+)/);
 
       if (match) {
         clearTimeout(timer);
         chrome.removeAllListeners("exit");
+        chrome.stderr.off("data", onOutput);
+
+        // Read on, so a full pipe never stops Chrome.
+        chrome.stderr.resume();
         resolve(match[1]);
       }
-    });
+    };
+
+    chrome.stderr.on("data", onOutput);
   });
 
   let cdp;
