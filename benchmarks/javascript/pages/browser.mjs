@@ -1207,7 +1207,7 @@ async function waitSynced(cdp, page) {
 }
 
 // Waits until the server has answered every request of the page, so what the steps wrote is saved
-// before the page is left: a write sent late would be lost with the page, and one still being saved
+// before the document is left: a write sent late would be lost with the page, and one still being saved
 // would run under the next load. Writes go one after another, so none may have started for a while.
 //
 // Throws when one of the document's writes wasn't confirmed: the page only warns about it, and what
@@ -1371,6 +1371,8 @@ async function timedLoad(cdp, side, timedPage) {
         }
 
         case "reload": {
+          await waitRequestsEnd(cdp, page);
+
           addDocumentSamples(
             samples,
             await readTimings(cdp, page),
