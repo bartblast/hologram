@@ -112,4 +112,40 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> click(button("Run sets"))
     |> assert_text(css("#result"), expected)
   end
+
+  feature "maps functions give the server's results", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.maps_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run maps"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "maps functions give the server's results for large maps", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.large_maps_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run large maps"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "binary replace functions give the server's results", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.binary_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run binary"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "erlang functions give the server's results", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.erlang_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run erlang"))
+    |> assert_text(css("#result"), expected)
+  end
 end
