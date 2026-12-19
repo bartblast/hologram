@@ -1496,6 +1496,23 @@ function addSample(samples, kind, name, ms) {
   sample.times.push(ms);
 }
 
+// Adds the kind of each of a load's samples to those of the page's loads before it. Throws when a
+// name stood for another kind in one of them, like an action on one side and the render of an
+// action on the other, since comparing those would say nothing.
+function addKinds(kinds, samples, timedPage) {
+  for (const [name, {kind}] of samples) {
+    const known = kinds.get(name) ?? kind;
+
+    if (known !== kind) {
+      throw new Error(
+        `the measurement name ${name} is used for both ${known} and ${kind} times in the loads of ${timedPage.path}`,
+      );
+    }
+
+    kinds.set(name, kind);
+  }
+}
+
 // Adds to what the steps waited for the given number of the action's entries that follow the first
 // recorded ones, each as its place among the action's entries in the document, counted from 1.
 function addWaitedFor(waitedFor, action, recorded, total) {
@@ -1543,7 +1560,7 @@ function addDocumentSamples(samples, entries, waitedFor, oneRun) {
 }
 
 // Loads the page on the side with the timing recorder on, runs its steps, then clicks its nav
-// link, and returns the load's samples, as [name, times] pairs in the order they first came, and
+// link, and returns the load's samples, each name's kind and times in the order they first came, and
 // how long its repeat steps took.
 async function timedLoad(cdp, side, timedPage) {
   const url = new URL(timedPage.path, side.url).href;
@@ -1800,10 +1817,7 @@ async function timedLoad(cdp, side, timedPage) {
 
     await closePage(cdp, page);
 
-    return {
-      repeatMs,
-      samples: [...samples].map(([name, {times}]) => [name, times]),
-    };
+    return {repeatMs, samples};
   } catch (error) {
     throw await closeFailedPage(cdp, page, error);
   }
@@ -1864,6 +1878,8 @@ async function measureTimings(cdp, spec) {
     path: timedPage.path,
   }));
 
+  const kinds = spec.timed.map(() => new Map());
+
   for (const pass of [0, 1, 2]) {
     const times = pass === 0 ? spec.warmup : spec.runs;
 
@@ -1880,11 +1896,15 @@ async function measureTimings(cdp, spec) {
         for (const side of sides) {
           const result = await timedLoad(cdp, side, timedPage);
           repeatMs += result.repeatMs;
+          addKinds(kinds[index], result.samples, timedPage);
 
           if (pass > 0) {
             pages[index].loads.push({
               pass,
-              samples: result.samples,
+              samples: [...result.samples].map(([name, {times: taken}]) => [
+                name,
+                taken,
+              ]),
               side: side.name,
             });
           }
