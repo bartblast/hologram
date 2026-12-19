@@ -54,7 +54,7 @@ Add the Hologram package to your dependencies list in `mix.exs`:
 {:hologram, "~> 0.13"},
 ```
 
-If your `mix.exs` has `lazy_html` with `only: :test`, which Phoenix 1.8 adds to new apps, remove the `only: :test` part. Hologram needs `lazy_html` in every environment, and `mix deps.get` fails with a "Dependencies have diverged" error otherwise:
+If your `mix.exs` has `lazy_html` with `only: :test`, which Phoenix 1.8 or newer adds to new apps, remove the `only: :test` part. Hologram needs `lazy_html` in every environment, and `mix deps.get` fails with a "Dependencies have diverged" error otherwise:
 
 ```elixir
 {:lazy_html, ">= 0.1.0"},
