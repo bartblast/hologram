@@ -20,6 +20,10 @@ defmodule Hologram.Compiler.UnicodeDifferences do
 
   @max_code_point 0x10FFFF
 
+  # The last code point of plane 3. The planes after it are nearly all unassigned or private use, and
+  # a server whose Unicode is newer has some new characters before them.
+  @plane_3_last 0x3FFFF
+
   # The questions a browser can answer, which need entries for the listed characters only.
   @browser_questions [
     :canonical,
@@ -49,6 +53,20 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   @type ranges :: [{non_neg_integer, non_neg_integer}]
 
   @typedoc """
+  What tells the Unicode version of each source of a server's answers:
+
+  - `otp` - the version of `:unicode_util`
+  - `elixir` - the version of Elixir's `String`
+  - `regex_newer?` - whether the PCRE2 of `:re`, which doesn't tell its version, has a character that
+    is unassigned in the list
+  """
+  @type server_versions :: %{
+          otp: {non_neg_integer, non_neg_integer},
+          elixir: {non_neg_integer, non_neg_integer, non_neg_integer},
+          regex_newer?: boolean
+        }
+
+  @typedoc """
   The characters to answer from the server, by string question, and the pairs under `compose`.
   """
   @type strings :: %{atom => ranges | [{non_neg_integer, non_neg_integer}]}
@@ -69,6 +87,36 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   """
   @spec list() :: t
   def list, do: parse(@list_text)
+
+  @doc """
+  Returns the warning to print when a source of the server's answers has a newer Unicode version than
+  the list, or `nil` when none has. The client could then answer differently than the server about
+  the characters the list doesn't know. Only the major and minor versions count.
+  """
+  @spec outdated_warning(server_versions) :: String.t() | nil
+  def outdated_warning(versions) do
+    list_version = list().unicode_version
+
+    newer_sources =
+      for {name, version} <- [{"Erlang/OTP", versions.otp}, {"Elixir", versions.elixir}],
+          major_minor(version) > list_version,
+          do: "#{name} has Unicode #{format_version(version)}"
+
+    regex_sources =
+      if versions.regex_newer?,
+        do: ["the regex engine of Erlang/OTP has characters from a newer version"],
+        else: []
+
+    case newer_sources ++ regex_sources do
+      [] ->
+        nil
+
+      sources ->
+        "warning: this version of Hologram supports Unicode up to " <>
+          "#{format_version(list_version)}, but #{Enum.join(sources, " and ")} - update Hologram, " <>
+          "or the browser may treat some characters differently than the server"
+    end
+  end
 
   @doc """
   Parses the text of a list. An entry is a line with its name, followed by indented lines with its
@@ -96,6 +144,24 @@ defmodule Hologram.Compiler.UnicodeDifferences do
       unicode_version: {String.to_integer(major), String.to_integer(minor)},
       unassigned: parse_ranges(entries, "unassigned"),
       strings: Map.put(strings, :compose, pairs)
+    }
+  end
+
+  @doc """
+  Returns the Unicode versions of the running server, for `outdated_warning/1`.
+  """
+  @spec server_versions() :: server_versions
+  def server_versions, do: server_versions(list().unassigned)
+
+  @doc """
+  Returns the Unicode versions of the running server, given the unassigned characters of the list.
+  """
+  @spec server_versions(ranges) :: server_versions
+  def server_versions(unassigned) do
+    %{
+      otp: :unicode_util.spec_version(),
+      elixir: String.Unicode.version(),
+      regex_newer?: regex_newer?(unassigned)
     }
   end
 
@@ -229,6 +295,13 @@ defmodule Hologram.Compiler.UnicodeDifferences do
     "{p:[#{items}],h:[#{lv?},#{lvt?}]}"
   end
 
+  defp format_version(version) do
+    {major, minor} = major_minor(version)
+    "#{major}.#{minor}"
+  end
+
+  defp major_minor(version), do: {elem(version, 0), elem(version, 1)}
+
   # The characters that only :unicode_util lacks.
   defp own_unassigned_fields(category_runs, unassigned) do
     own_runs =
@@ -275,6 +348,18 @@ defmodule Hologram.Compiler.UnicodeDifferences do
     runs
     |> clip(Map.get(listed, question, []))
     |> Enum.map(fn {first, last, answer} -> {first, last, answer_text(answer, first)} end)
+  end
+
+  # Whether the regex engine has any of the given unassigned characters.
+  defp regex_newer?(unassigned) do
+    code_points =
+      for {first, last} <- unassigned,
+          first <= @plane_3_last,
+          code_point <- first..min(last, @plane_3_last),
+          into: <<>>,
+          do: <<code_point::utf8>>
+
+    :re.run(code_points, "\\P{Cn}", [:unicode, :report_errors, {:capture, :none}]) == :match
   end
 
   defp unassigned_ranges(category_runs) do

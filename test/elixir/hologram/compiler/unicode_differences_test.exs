@@ -95,6 +95,71 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     end
   end
 
+  describe "outdated_warning/1" do
+    setup do
+      {major, minor} = list().unicode_version
+
+      versions = %{
+        otp: {major, minor},
+        elixir: {major, minor, 0},
+        regex_newer?: false
+      }
+
+      [list_version: "#{major}.#{minor}", major: major, minor: minor, versions: versions]
+    end
+
+    test "is nil for the list's version", %{versions: versions} do
+      assert outdated_warning(versions) == nil
+    end
+
+    test "is nil for older versions", %{major: major, versions: versions} do
+      assert outdated_warning(%{versions | otp: {major - 1, 9}, elixir: {major - 1, 9, 0}}) == nil
+    end
+
+    test "is nil for a newer patch version", %{major: major, minor: minor, versions: versions} do
+      assert outdated_warning(%{versions | elixir: {major, minor, 1}}) == nil
+    end
+
+    test "names Erlang/OTP when its version is newer", context do
+      %{list_version: list_version, major: major, versions: versions} = context
+
+      assert outdated_warning(%{versions | otp: {major + 1, 0}}) ==
+               "warning: this version of Hologram supports Unicode up to #{list_version}, " <>
+                 "but Erlang/OTP has Unicode #{major + 1}.0 - update Hologram, " <>
+                 "or the browser may treat some characters differently than the server"
+    end
+
+    test "names Elixir when its version is newer", context do
+      %{list_version: list_version, major: major, minor: minor, versions: versions} = context
+
+      assert outdated_warning(%{versions | elixir: {major, minor + 1, 0}}) ==
+               "warning: this version of Hologram supports Unicode up to #{list_version}, " <>
+                 "but Elixir has Unicode #{major}.#{minor + 1} - update Hologram, " <>
+                 "or the browser may treat some characters differently than the server"
+    end
+
+    test "names the regex engine when it has newer characters", context do
+      %{list_version: list_version, versions: versions} = context
+
+      assert outdated_warning(%{versions | regex_newer?: true}) ==
+               "warning: this version of Hologram supports Unicode up to #{list_version}, " <>
+                 "but the regex engine of Erlang/OTP has characters from a newer version " <>
+                 "- update Hologram, " <>
+                 "or the browser may treat some characters differently than the server"
+    end
+
+    test "names every newer source", %{major: major, versions: versions} do
+      warning = outdated_warning(%{versions | otp: {major + 1, 0}, elixir: {major + 1, 0, 0}})
+
+      assert warning =~
+               "but Erlang/OTP has Unicode #{major + 1}.0 and Elixir has Unicode #{major + 1}.0 -"
+    end
+
+    test "is nil for the running server" do
+      assert outdated_warning(server_versions()) == nil
+    end
+  end
+
   describe "parse/1" do
     test "reads the entries" do
       text = """
@@ -133,6 +198,30 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     test "reads Windows line endings" do
       assert parse("unicode_version\r\n  17.0\r\n\r\nunassigned\r\n  0378\r\n").unassigned ==
                [{0x0378, 0x0378}]
+    end
+  end
+
+  describe "server_versions/0" do
+    test "has the versions of the running server" do
+      assert server_versions() == %{
+               otp: :unicode_util.spec_version(),
+               elixir: String.Unicode.version(),
+               regex_newer?: false
+             }
+    end
+  end
+
+  describe "server_versions/1" do
+    test "tells that the regex engine has a character that's unassigned in the list" do
+      # U+0378 and U+0379 are unassigned in PCRE2, U+037A isn't.
+      refute server_versions([{0x0378, 0x0379}]).regex_newer?
+      assert server_versions([{0x0378, 0x037A}]).regex_newer?
+    end
+
+    test "checks the characters up to plane 3 only" do
+      # U+E0001 is assigned.
+      refute server_versions([{0x3FFFF, 0xE0001}]).regex_newer?
+      refute server_versions([{0xE0001, 0xE0001}]).regex_newer?
     end
   end
 
