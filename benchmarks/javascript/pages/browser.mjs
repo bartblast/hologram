@@ -206,8 +206,10 @@ const RECORDER_SCRIPT = `(() => {
   // every run, each with the action, its entries recorded before the run and how many it waited for.
   // The steps run in the page, with events made here, since driving each from outside takes several round trips.
   // The runtime times an action and its render itself, so how the event came doesn't count. The
-  // page gets a turn between runs, for what it has waiting. An element is located once, since
-  // that makes the browser lay out the page.
+  // page gets a turn between runs, for what it has waiting. An element is located again only when
+  // another one is now the first shown that matches, or it stopped matching or being shown itself,
+  // since locating makes the browser lay out the page. For the same reason a change of size alone
+  // goes unnoticed.
   bench.repeat = async (times, steps, timeoutMs) => {
     const startAt = performance.now();
     const located = new Map();
@@ -216,14 +218,19 @@ const RECORDER_SCRIPT = `(() => {
     let mouse = null;
 
     const locate = (selector) => {
-      if (!located.get(selector)?.element.isConnected) {
+      const isShown = (element) => element.matches(selector) && element.checkVisibility();
+      const first = [...document.querySelectorAll(selector)].find(isShown);
+      const last = located.get(selector);
+
+      // The first one shown isn't always the one located, which also has to have a size.
+      if (!last?.element.isConnected || last.first !== first || !isShown(last.element)) {
         const location = bench.locate(selector);
 
         if (location === null) {
           throw new Error("nothing shown matches " + selector);
         }
 
-        located.set(selector, location);
+        located.set(selector, {...location, first});
       }
 
       return located.get(selector);
