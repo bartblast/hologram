@@ -1,5 +1,7 @@
 "use strict";
 
+import Erlang_Erts_Internal from "../erlang/erts_internal.mjs";
+import HologramBoxedError from "../errors/boxed_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -8,6 +10,52 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Maps = {
+  // Walks an iterator of any kind: the :none atom, a {key, value, iterator}
+  // tuple, or the [path | map] improper list, where the path is an integer or,
+  // in an ordered iterator, the list of the keys. Returns the [key, value] pairs
+  // up to the end or up to the first part that isn't an iterator, and whether
+  // the iterator is valid to the end. The result is a JS object, not a term.
+  // Start _iterator_entries/1
+  "_iterator_entries/1": (iterator) => {
+    const entries = [];
+    let current = iterator;
+
+    while (true) {
+      if (Type.isTuple(current) && Type.tupleSize(current) === 3) {
+        entries.push([Type.tupleGet(current, 0), Type.tupleGet(current, 1)]);
+        current = Type.tupleGet(current, 2);
+        continue;
+      }
+
+      if (Type.isAtom(current) && Type.atomToString(current) === "none") {
+        return {entries, isValid: true};
+      }
+
+      if (!Type.isImproperList(current) || Type.listLength(current) !== 2) {
+        return {entries, isValid: false};
+      }
+
+      const [path, map] = Type.listToArray(current);
+
+      try {
+        current = Erlang_Erts_Internal["map_next/3"](
+          path,
+          map,
+          Type.atom("iterator"),
+        );
+      } catch (error) {
+        // A path or map that map_next/3 rejects
+        if (error instanceof HologramBoxedError) {
+          return {entries, isValid: false};
+        }
+
+        throw error;
+      }
+    }
+  },
+  // End _iterator_entries/1
+  // Deps: [:erts_internal.map_next/3]
+
   // Start find/2
   "find/2": (key, map) => {
     if (!Type.isMap(map)) {
@@ -354,29 +402,36 @@ const Erlang_Maps = {
   // End keys/1
   // Deps: []
 
-  // TODO: implement iterators
+  // OTP walks the iterator as it goes, so the fun runs on the entries before a
+  // broken part, and only then the badmap error is raised.
+  // A key list that names a missing key is rejected whole, before the fun runs,
+  // where OTP rejects only the batch of about 100 keys that the key is in.
   // Start map/2
   "map/2": (fun, mapOrIterator) => {
     if (!Type.isAnonymousFunction(fun) || fun.arity !== 2) {
       Interpreter.raiseBifError("badarg", "maps", "map", [fun, mapOrIterator]);
     }
 
-    if (!Type.isMap(mapOrIterator)) {
+    const {entries, isValid} = Type.isMap(mapOrIterator)
+      ? {entries: Type.mapEntries(mapOrIterator), isValid: true}
+      : Erlang_Maps["_iterator_entries/1"](mapOrIterator);
+
+    const mappedEntries = entries.map(([key, value]) => [
+      key,
+      Interpreter.callAnonymousFunctionSync(fun, [key, value]),
+    ]);
+
+    if (!isValid) {
       Interpreter.raiseBifError(["badmap", mapOrIterator], "maps", "map", [
         fun,
         mapOrIterator,
       ]);
     }
 
-    return Type.map(
-      Type.mapEntries(mapOrIterator).map(([key, value]) => [
-        key,
-        Interpreter.callAnonymousFunctionSync(fun, [key, value]),
-      ]),
-    );
+    return Type.map(mappedEntries);
   },
   // End map/2
-  // Deps: []
+  // Deps: [:maps._iterator_entries/1]
 
   // Start async map/2
   "map@async/2": async (fun, mapOrIterator) => {
@@ -384,23 +439,27 @@ const Erlang_Maps = {
       Interpreter.raiseBifError("badarg", "maps", "map", [fun, mapOrIterator]);
     }
 
-    if (!Type.isMap(mapOrIterator)) {
+    const {entries, isValid} = Type.isMap(mapOrIterator)
+      ? {entries: Type.mapEntries(mapOrIterator), isValid: true}
+      : Erlang_Maps["_iterator_entries/1"](mapOrIterator);
+
+    const mappedEntries = [];
+
+    for (const [key, value] of entries) {
+      mappedEntries.push([
+        key,
+        await Interpreter.asyncCallAnonymousFunction(fun, [key, value]),
+      ]);
+    }
+
+    if (!isValid) {
       Interpreter.raiseBifError(["badmap", mapOrIterator], "maps", "map", [
         fun,
         mapOrIterator,
       ]);
     }
 
-    const entries = [];
-
-    for (const [key, value] of Type.mapEntries(mapOrIterator)) {
-      entries.push([
-        key,
-        await Interpreter.asyncCallAnonymousFunction(fun, [key, value]),
-      ]);
-    }
-
-    return Type.map(entries);
+    return Type.map(mappedEntries);
   },
   // End async map/2
 

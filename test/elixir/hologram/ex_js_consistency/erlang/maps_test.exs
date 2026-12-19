@@ -601,6 +601,58 @@ defmodule Hologram.ExJsConsistency.Erlang.MapsTest do
       assert :maps.map(fun, %{a: 1, b: 2, c: 3}) == %{a: 10, b: 20, c: 30}
     end
 
+    test "maps an iterator", %{fun: fun} do
+      assert :maps.map(fun, :maps.iterator(%{a: 1, b: 2})) == %{a: 10, b: 20}
+    end
+
+    test "maps an ordered iterator", %{fun: fun} do
+      assert :maps.map(fun, [[:b, :a] | %{a: 1, b: 2}]) == %{a: 10, b: 20}
+    end
+
+    test "maps the none iterator", %{fun: fun} do
+      assert :maps.map(fun, :none) == %{}
+    end
+
+    test "maps a chain of key, value and next iterator tuples", %{fun: fun} do
+      assert :maps.map(fun, {:a, 1, {:b, 2, :none}}) == %{a: 10, b: 20}
+    end
+
+    test "maps a chain that ends with an iterator of a map", %{fun: fun} do
+      assert :maps.map(fun, {:a, 1, :maps.iterator(%{b: 2})}) == %{a: 10, b: 20}
+    end
+
+    test "raises BadMapError if an ordered iterator names a missing key", %{fun: fun} do
+      iterator = [[:a, :c] | %{a: 1, b: 2}]
+
+      assert_error BadMapError, build_bad_map_error_msg(iterator), fn ->
+        :maps.map(fun, iterator)
+      end
+    end
+
+    test "raises BadMapError after calling the fun on the entries before the broken part of a chain" do
+      iterator = {1, 1, {2, 2, :abc}}
+
+      fun = fn key, value ->
+        send(self(), {:called, key})
+        value
+      end
+
+      assert_error BadMapError, build_bad_map_error_msg(iterator), fn ->
+        :maps.map(fun, iterator)
+      end
+
+      assert_received {:called, 1}
+      assert_received {:called, 2}
+    end
+
+    test "raises the error of the fun if it raises before the broken part of a chain" do
+      fun = fn _key, _value -> raise ArgumentError, "my message" end
+
+      assert_error ArgumentError, "my message", fn ->
+        :maps.map(fun, {:a, 1, :abc})
+      end
+    end
+
     test "raises ArgumentError if the first argument is not an anonymous function" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a fun that takes two arguments"),

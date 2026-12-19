@@ -23,6 +23,7 @@ import {
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -41,6 +42,13 @@ const mapA1B2 = freeze(
   ]),
 );
 
+const mapA10B20 = freeze(
+  Type.map([
+    [atomA, Type.integer(10)],
+    [atomB, Type.integer(20)],
+  ]),
+);
+
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/maps_test.exs
 // Always update both together.
@@ -54,6 +62,14 @@ function ertsErrorFrame(functionName, args) {
     line: null,
     errorInfo: Type.map([[Type.atom("module"), Type.atom("erl_erts_errors")]]),
   };
+}
+
+// Builds {key1, value1, {key2, value2, tail}} from the pairs and the tail.
+function iteratorChain(pairs, tail) {
+  return pairs.reduceRight(
+    (next, [key, value]) => Type.tuple([key, value, next]),
+    tail,
+  );
 }
 
 function mapsErrorFrame(functionName, args) {
@@ -1346,6 +1362,89 @@ describe("Erlang_Maps", () => {
       );
     });
 
+    it("maps an iterator", () => {
+      const iterator = Type.improperList([Type.integer(0), mapA1B2]);
+
+      assert.deepStrictEqual(map(fun, iterator), mapA10B20);
+    });
+
+    it("maps an ordered iterator", () => {
+      const iterator = Type.improperList([Type.list([atomB, atomA]), mapA1B2]);
+
+      assert.deepStrictEqual(map(fun, iterator), mapA10B20);
+    });
+
+    it("maps the none iterator", () => {
+      assert.deepStrictEqual(map(fun, Type.atom("none")), Type.map());
+    });
+
+    it("maps a chain of key, value and next iterator tuples", () => {
+      const iterator = iteratorChain(
+        [
+          [atomA, integer1],
+          [atomB, integer2],
+        ],
+        Type.atom("none"),
+      );
+
+      assert.deepStrictEqual(map(fun, iterator), mapA10B20);
+    });
+
+    it("maps a chain that ends with an iterator of a map", () => {
+      const iterator = iteratorChain(
+        [[atomA, integer1]],
+        Type.improperList([Type.integer(0), Type.map([[atomB, integer2]])]),
+      );
+
+      assert.deepStrictEqual(map(fun, iterator), mapA10B20);
+    });
+
+    it("raises BadMapError if an ordered iterator names a missing key", () => {
+      const iterator = Type.improperList([Type.list([atomA, atomC]), mapA1B2]);
+
+      assertBoxedError(
+        () => map(fun, iterator),
+        "BadMapError",
+        buildBadMapErrorMsg(iterator),
+      );
+    });
+
+    it("raises BadMapError after calling the fun on the entries before the broken part of a chain", () => {
+      const calls = [];
+
+      const fun = syncFunFixture(["key", "value"], (context) => {
+        calls.push(context.vars.key);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        return context.vars.value;
+      });
+
+      const iterator = iteratorChain(
+        [
+          [Type.integer(1), integer1],
+          [Type.integer(2), integer2],
+        ],
+        atomAbc,
+      );
+
+      assertBoxedError(
+        () => map(fun, iterator),
+        "BadMapError",
+        buildBadMapErrorMsg(iterator),
+      );
+
+      assert.deepStrictEqual(calls, [Type.integer(1), Type.integer(2)]);
+    });
+
+    it("raises the error of the fun if it raises before the broken part of a chain", () => {
+      const fun = syncFunFixture(["key", "value"], (_context) =>
+        Interpreter.raiseArgumentError("my message"),
+      );
+
+      const iterator = iteratorChain([[atomA, integer1]], atomAbc);
+
+      assertBoxedError(() => map(fun, iterator), "ArgumentError", "my message");
+    });
+
     it("raises ArgumentError if the first argument is not an anonymous function", () => {
       assertBoxedError(
         () => map(Type.atom("abc"), Type.map()),
@@ -1465,6 +1564,103 @@ describe("Erlang_Maps", () => {
       assert.deepStrictEqual(
         calls,
         callsInOrder([Type.integer(1), Type.integer(2), Type.integer(3)]),
+      );
+    });
+
+    it("maps an iterator", async () => {
+      const fun = asyncFunFixture(["key", "value"], body);
+
+      const iterator = Type.improperList([Type.integer(0), mapA1B2]);
+
+      assert.deepStrictEqual(await map(fun, iterator), mapA10B20);
+    });
+
+    it("maps an ordered iterator", async () => {
+      const fun = asyncFunFixture(["key", "value"], body);
+
+      const iterator = Type.improperList([Type.list([atomB, atomA]), mapA1B2]);
+
+      assert.deepStrictEqual(await map(fun, iterator), mapA10B20);
+    });
+
+    it("maps the none iterator", async () => {
+      const fun = asyncFunFixture(["key", "value"], body);
+
+      assert.deepStrictEqual(await map(fun, Type.atom("none")), Type.map());
+    });
+
+    it("maps a chain of key, value and next iterator tuples", async () => {
+      const fun = asyncFunFixture(["key", "value"], body);
+
+      const iterator = iteratorChain(
+        [
+          [atomA, integer1],
+          [atomB, integer2],
+        ],
+        Type.atom("none"),
+      );
+
+      assert.deepStrictEqual(await map(fun, iterator), mapA10B20);
+    });
+
+    it("maps a chain that ends with an iterator of a map", async () => {
+      const fun = asyncFunFixture(["key", "value"], body);
+
+      const iterator = iteratorChain(
+        [[atomA, integer1]],
+        Type.improperList([Type.integer(0), Type.map([[atomB, integer2]])]),
+      );
+
+      assert.deepStrictEqual(await map(fun, iterator), mapA10B20);
+    });
+
+    it("raises BadMapError if an ordered iterator names a missing key", async () => {
+      const fun = asyncFunFixture(["key", "value"], body);
+
+      const iterator = Type.improperList([Type.list([atomA, atomC]), mapA1B2]);
+
+      await assertBoxedErrorAsync(
+        () => map(fun, iterator),
+        "BadMapError",
+        buildBadMapErrorMsg(iterator),
+      );
+    });
+
+    it("raises BadMapError after calling the fun on the entries before the broken part of a chain", async () => {
+      const calls = [];
+      const fun = asyncFunFixture(["key", "value"], body, calls);
+
+      const iterator = iteratorChain(
+        [
+          [Type.integer(1), integer1],
+          [Type.integer(2), integer2],
+        ],
+        atomAbc,
+      );
+
+      await assertBoxedErrorAsync(
+        () => map(fun, iterator),
+        "BadMapError",
+        buildBadMapErrorMsg(iterator),
+      );
+
+      assert.deepStrictEqual(
+        calls,
+        callsInOrder([Type.integer(1), Type.integer(2)]),
+      );
+    });
+
+    it("raises the error of the fun if it raises before the broken part of a chain", async () => {
+      const fun = asyncFunFixture(["key", "value"], (_context) =>
+        Interpreter.raiseArgumentError("my message"),
+      );
+
+      const iterator = iteratorChain([[atomA, integer1]], atomAbc);
+
+      await assertBoxedErrorAsync(
+        () => map(fun, iterator),
+        "ArgumentError",
+        "my message",
       );
     });
 
