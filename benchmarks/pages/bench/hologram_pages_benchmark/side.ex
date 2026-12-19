@@ -52,6 +52,22 @@ defmodule HologramPagesBenchmark.Side do
   def app_excludes, do: @app_excludes
 
   @doc """
+  Returns the commit the app at the given path is at, as a short sha, and whether the app's folder
+  has uncommitted changes, untracked files included. Returns nil when the folder isn't in Git.
+  """
+  @spec app_version(String.t()) :: %{changed?: boolean, sha: String.t()} | nil
+  def app_version(app_path) do
+    case System.cmd("git", ["rev-parse", "--short", "HEAD"], cd: app_path, stderr_to_stdout: true) do
+      {sha, 0} ->
+        {changes, 0} = System.cmd("git", ["status", "--porcelain", "--", "."], cd: app_path)
+        %{changed?: changes != "", sha: String.trim(sha)}
+
+      _error ->
+        nil
+    end
+  end
+
+  @doc """
   Copies the app at the source path to the destination, which must not exist yet, leaving out what
   app_excludes/0 lists, appending rsync's output to the log, and returns :ok.
   """

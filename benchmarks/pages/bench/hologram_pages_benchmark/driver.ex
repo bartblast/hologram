@@ -55,6 +55,10 @@ defmodule HologramPagesBenchmark.Driver do
     scenario_name = opts[:scenario] || default_scenario(opts[:app])
     scenario_path = Scenario.path(scenario_name)
     scenario = Scenario.load(scenario_path)
+
+    # Read before the builds copy the app, since its folder may change during a run.
+    app_version = Side.app_version(app_source)
+
     bench_path = Path.expand("tmp/bench")
 
     new_sides =
@@ -94,6 +98,7 @@ defmodule HologramPagesBenchmark.Driver do
       if !opts[:dry_run] do
         run = %{
           app: app_source,
+          app_version: app_version,
           date: Date.utc_today(),
           runs: opts[:runs],
           scenario: scenario_name,

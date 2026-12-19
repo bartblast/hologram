@@ -91,6 +91,7 @@ defmodule HologramPagesBenchmark.ReportTest do
 
   @run %{
     app: "/apps/pages",
+    app_version: %{changed?: false, sha: "abc1234"},
     browser: %{
       "chrome" => "Chrome/159.0",
       "node" => "v24.13.0",
@@ -274,6 +275,10 @@ defmodule HologramPagesBenchmark.ReportTest do
       assert report =~ "4. Node: v24.13.0"
     end
 
+    test "names the commit the app was copied from", %{report: report} do
+      assert report =~ "5. App copied from: abc1234, no uncommitted changes\n"
+    end
+
     test "the timing table has a row per measurement with both sides and the verdict", %{
       report: report
     } do
@@ -302,6 +307,18 @@ defmodule HologramPagesBenchmark.ReportTest do
       assert report =~
                "loaded once per side to warm up, then 2 times per side in each of two passes"
     end
+  end
+
+  test "render/1 says that the app had uncommitted changes" do
+    report = Report.render(%{@run | app_version: %{changed?: true, sha: "abc1234"}})
+
+    assert report =~ "5. App copied from: abc1234, with uncommitted changes\n"
+  end
+
+  test "render/1 says that the app isn't in Git" do
+    report = Report.render(%{@run | app_version: nil})
+
+    assert report =~ "5. App copied from: a folder not in Git\n"
   end
 
   test "render/1 lists a page over the size limit by less than the ratio shows" do

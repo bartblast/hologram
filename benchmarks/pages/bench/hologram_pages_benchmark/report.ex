@@ -13,6 +13,7 @@ defmodule HologramPagesBenchmark.Report do
 
   @type run :: %{
           app: String.t(),
+          app_version: %{changed?: boolean, sha: String.t()} | nil,
           browser: map,
           date: Date.t(),
           load_average: String.t(),
@@ -173,6 +174,12 @@ defmodule HologramPagesBenchmark.Report do
     |> Enum.sum()
   end
 
+  defp format_app_version(nil), do: "a folder not in Git"
+
+  defp format_app_version(%{changed?: true, sha: sha}), do: "#{sha}, with uncommitted changes"
+
+  defp format_app_version(%{sha: sha}), do: "#{sha}, no uncommitted changes"
+
   # An integer with a comma between each group of three digits.
   defp format_bytes(bytes) do
     bytes
@@ -233,6 +240,7 @@ defmodule HologramPagesBenchmark.Report do
           "2. Load average before measuring: #{run.load_average}",
           "3. Chrome: #{run.browser["chrome"]}",
           "4. Node: #{run.browser["node"]}",
+          "5. App copied from: #{format_app_version(run.app_version)}",
           "",
           "Each side fetched its deps fresh, so deps other than Hologram may be on newer patch " <>
             "versions than the app's lock has, and may differ between the sides."

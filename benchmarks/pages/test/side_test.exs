@@ -77,6 +77,63 @@ defmodule HologramPagesBenchmark.SideTest do
     end
   end
 
+  describe "app_version/1" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: tmp_dir} do
+      app_path = Path.join(tmp_dir, "app")
+      app_file = Path.join(app_path, "mix.exs")
+
+      File.mkdir_p!(app_path)
+      File.write!(app_file, "app")
+
+      %{app_file: app_file, app_path: app_path}
+    end
+
+    test "gives the short sha of an app without changes, whatever changed outside it", %{
+      app_path: app_path,
+      tmp_dir: tmp_dir
+    } do
+      sha = commit_all!(tmp_dir)
+
+      tmp_dir
+      |> Path.join("outside.txt")
+      |> File.write!("new")
+
+      assert Side.app_version(app_path) == %{changed?: false, sha: sha}
+    end
+
+    test "says that a committed file changed", %{
+      app_file: app_file,
+      app_path: app_path,
+      tmp_dir: tmp_dir
+    } do
+      sha = commit_all!(tmp_dir)
+      File.write!(app_file, "changed")
+
+      assert Side.app_version(app_path) == %{changed?: true, sha: sha}
+    end
+
+    test "counts an untracked file as a change", %{app_path: app_path, tmp_dir: tmp_dir} do
+      sha = commit_all!(tmp_dir)
+
+      app_path
+      |> Path.join("new.ex")
+      |> File.write!("new")
+
+      assert Side.app_version(app_path) == %{changed?: true, sha: sha}
+    end
+
+    test "returns nil outside Git", %{app_path: app_path, tmp_dir: tmp_dir} do
+      # The test's folder is inside this repo, so a broken .git file stops Git's search there.
+      tmp_dir
+      |> Path.join(".git")
+      |> File.write!("not a repo")
+
+      assert Side.app_version(app_path) == nil
+    end
+  end
+
   describe "copy_app!/3" do
     @describetag :tmp_dir
 
@@ -126,5 +183,31 @@ defmodule HologramPagesBenchmark.SideTest do
 
       assert copied == Enum.sort(kept)
     end
+  end
+
+  # Makes the folder a Git repo with everything in it committed, and returns the short sha.
+  defp commit_all!(dir) do
+    git!(dir, ["init", "--quiet"])
+    git!(dir, ["add", "."])
+
+    git!(dir, [
+      "-c",
+      "user.name=test",
+      "-c",
+      "user.email=test@example.com",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "--quiet",
+      "--no-verify",
+      "--message=test"
+    ])
+
+    git!(dir, ["rev-parse", "--short", "HEAD"])
+  end
+
+  defp git!(dir, args) do
+    {output, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
+    String.trim(output)
   end
 end

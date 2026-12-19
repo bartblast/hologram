@@ -15,6 +15,8 @@ mix run --no-start bench.exs <ref_a> <ref_b> [options]
 
 A ref is anything Git takes for a commit, like a branch, a tag or a sha. `WORKTREE` stands for the working tree as it is, uncommitted changes included. Side a is the baseline and side b is compared against it.
 
+This folder's app uses Hologram's data layer, which came in v0.13.0, so it doesn't build against older refs.
+
 Options:
 
 1. `--app PATH` measures the Hologram app at the path instead of this folder's app.
@@ -28,7 +30,7 @@ It needs:
 1. Postgres on localhost with the `postgres`/`postgres` user, for this folder's app. Each side's server gets a database of its own, `hologram_pages_benchmark_a` and `hologram_pages_benchmark_b`, which a run drops at its start and the server creates and seeds when it boots.
 2. Network access, since every build is from scratch and downloads its deps and tools.
 3. Ports 4100 and 4101 free, for side a's and side b's servers, and port 4099, which a run holds so that no other can start.
-4. Google Chrome, at `/Applications/Google Chrome.app` or the path in `CHROME_PATH`.
+4. Google Chrome, at `/Applications/Google Chrome.app` or the path in `CHROME_PATH`. It must be recent enough to take `urlPatterns` in the DevTools protocol's `Network.setBlockedURLs`, which the run blocks other origins with. Chrome 159 is.
 
 Only one run at a time can go on a machine, dry runs and other clones of the repo included, since runs share the ports and the databases. A second one stops with an error before it changes anything. Port 4099 frees itself when a run ends, however it ends. A run started right after another was killed first waits for what that one started to stop.
 
@@ -66,7 +68,7 @@ A full run of this folder's app takes a little over two hours: with the defaults
 
 ## Reading the report
 
-The setup table names each side's ref, commit, Elixir and OTP, and how long its build took. Under it are the machine, its load average before measuring, and the Chrome and Node versions.
+The setup table names each side's ref, commit, Elixir and OTP, and how long its build took. Under it are the machine, its load average before measuring, the Chrome and Node versions, and the commit the app was copied from, with whether its folder had uncommitted changes. Two reports compare only when they measured the same app.
 
 The sizes table gives per page the sum of the Brotli sizes (quality 11) of its bundles on each side, in bytes, and side b's sum over side a's. A ratio above 1 means side b ships more. The line under it names the page with the largest ratio, and the next ones list the pages where side b's sum is more than 2 times side a's, by the exact bytes, since a ratio just over 2 shows as 2.00. The files list after it gives each bundle a page loads per side, as served, gzipped (level 9) and Brotli compressed. File names carry a digest of their content, so they differ between the sides when the content does.
 
@@ -78,10 +80,16 @@ A "slower" is a reason to look again, not yet a finding. Confirm it with a rerun
 
 ### An example
 
-[`results/2026-12-19-pages-50af1d9-9ccc7d9.md`](results/2026-12-19-pages-50af1d9-9ccc7d9.md) is the report of a full run of this folder's app. Both its refs have the same library code, so it shows how much the numbers move by themselves. It still calls 3 of 111 measurements slower: the `navigation` of `/animation` (1.06) and of `/featured` (1.12), and the `next_filter` of `/catalog` (1.03, 0.36 against 0.38 ms). The library can't have caused any of them, since it's the same on both sides, so they are false alarms. Expect a few like them in any run. They weren't rerun with the sides swapped.
+[`results/2026-12-19-pages-50af1d9-9ccc7d9.md`](results/2026-12-19-pages-50af1d9-9ccc7d9.md) is the report of a full run of this folder's app. Both its refs have the same library code, so it shows how much the numbers move by themselves. It still calls 3 of 111 measurements slower: the `navigation` of `/animation` (1.06) and of `/featured` (1.12), and the `next_filter` of `/catalog` (1.03, 0.36 against 0.38 ms). The library can't have caused any of them, since it's the same on both sides, so they are false alarms. The two `navigation` ones come partly from how the run clicked: the report is from before nav links were clicked at a random moment of the frame. It's also from before reports named the app's commit. Expect a false alarm now and then in any run. These weren't rerun with the sides swapped.
 
 Git ignores the other reports in `results/`. To commit one on purpose, add it with `git add -f`.
 
 ## Scenarios
 
 A scenario file says how to build and measure one app: its pages, the steps to take on each timed one and its nav link, its build steps, its `prepare` and its database. `bench/hologram_pages_benchmark/scenario.ex` lists the keys and `scenarios/pages.exs` the steps. This folder's app and the Hologram website ship theirs, `pages.exs` and `hologram_website.exs`. To measure another app, write a scenario for it.
+
+The website stops its compile when its client runtime reference cache was made from another Hologram commit than its `mix.lock` holds. To measure it anyway, set the site's own switch for the run:
+
+```
+SKIP_CLIENT_RUNTIME_REFERENCE_CACHE_CHECK=true mix run --no-start bench.exs <ref_a> <ref_b> --app <path to the website>
+```
