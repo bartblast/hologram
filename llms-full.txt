@@ -51,7 +51,13 @@ Hologram itself doesn't need `Node.js` or `npm`. You need them only if your app 
 Add the Hologram package to your dependencies list in `mix.exs`:
 
 ```elixir
-{:hologram, "~> 0.12"},
+{:hologram, "~> 0.13"},
+```
+
+If your `mix.exs` has `lazy_html` with `only: :test`, which Phoenix 1.8 or newer adds to new apps, remove the `only: :test` part. Hologram needs `lazy_html` in every environment, and `mix deps.get` fails with a "Dependencies have diverged" error otherwise:
+
+```elixir
+{:lazy_html, ">= 0.1.0"},
 ```
 
 #### 2. Fetch Dependencies
