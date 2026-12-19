@@ -10,7 +10,7 @@ defmodule Hologram.Test.StdlibSources do
 
   @doc """
   Returns the dir with the sources, downloading them first when the dir doesn't exist yet. Of
-  OTP's sources only `lib/stdlib/test` is kept. Options:
+  OTP's sources only `lib/stdlib/test` is kept, and symlinks are left out. Options:
 
     * `:dir` - the dir the sources go to (default: one per kind and version in the project's tmp
       dir)
@@ -83,19 +83,26 @@ defmodule Hologram.Test.StdlibSources do
 
   defp extract!(kind, tarball_path, extract_dir) do
     tarball = String.to_charlist(tarball_path)
-    opts = [:compressed, {:cwd, String.to_charlist(extract_dir)} | file_opts(kind, tarball)]
+    {:ok, entries} = :erl_tar.table(tarball, [:compressed, :verbose])
 
-    :ok = :erl_tar.extract(tarball, opts)
+    # OTP 28 refuses to extract a symlink whose target starts with "..", like OTP's tty.cover.
+    files =
+      for {name, type, _size, _mtime, _mode, _uid, _gid} <- entries,
+          type != :symlink,
+          keep?(kind, to_string(name)),
+          do: name
+
+    :ok =
+      :erl_tar.extract(tarball, [
+        :compressed,
+        cwd: String.to_charlist(extract_dir),
+        files: files
+      ])
   end
 
   # Elixir's test helper reads files outside the test dir, so its whole tree is kept.
-  defp file_opts(:elixir, _tarball), do: []
-
-  defp file_opts(:otp, tarball) do
-    {:ok, names} = :erl_tar.table(tarball, [:compressed])
-
-    [files: Enum.filter(names, &(to_string(&1) =~ ~r"^[^/]+/lib/stdlib/test/"))]
-  end
+  defp keep?(:elixir, _name), do: true
+  defp keep?(:otp, name), do: name =~ ~r"^[^/]+/lib/stdlib/test/"
 
   defp url(:elixir, version),
     do: "https://github.com/elixir-lang/elixir/archive/refs/tags/v#{version}.tar.gz"

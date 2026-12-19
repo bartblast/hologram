@@ -9,11 +9,15 @@ defmodule Hologram.Test.StdlibSourcesTest do
   setup %{tmp_dir: tmp_dir} do
     tarball_path = Path.join(tmp_dir, "fixture.tar.gz")
 
+    link_path = Path.join(tmp_dir, "link")
+    File.ln_s!("../../../lib/kernel/test/tty.cover", link_path)
+
     files = [
       {~c"top-1.2.3/README.md", "readme"},
       {~c"top-1.2.3/lib/stdlib/src/lists.erl", "source"},
       {~c"top-1.2.3/lib/stdlib/test/lists_SUITE.erl", "suite"},
-      {~c"top-1.2.3/lib/stdlib/test/lists_SUITE_data/data.txt", "data"}
+      {~c"top-1.2.3/lib/stdlib/test/lists_SUITE_data/data.txt", "data"},
+      {~c"top-1.2.3/lib/stdlib/test/tty.cover", String.to_charlist(link_path)}
     ]
 
     tarball_path
@@ -41,6 +45,15 @@ defmodule Hologram.Test.StdlibSourcesTest do
       suite_path = Path.join(dir, "lib/stdlib/test/lists_SUITE.erl")
 
       assert File.read!(suite_path) == "suite"
+    end
+
+    # OTP 28 raises on the symlink when it's extracted, while OTP 29 creates it.
+    test "leaves symlinks out", %{dir: dir, url: url} do
+      fetch!(:otp, dir: dir, url: url)
+
+      link_path = Path.join(dir, "lib/stdlib/test/tty.cover")
+
+      assert File.read_link(link_path) == {:error, :enoent}
     end
 
     test "keeps the whole tree of Elixir", %{dir: dir, url: url} do
