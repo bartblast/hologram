@@ -120,8 +120,9 @@ defmodule HologramPagesBenchmark.Driver do
 
       :ok
     after
-      Enum.each(servers, fn {_side, server} -> Server.stop(server) end)
-      IO.puts("Stopped both servers.")
+      # Both are asked to stop, whatever came of the first, and one that didn't has said so itself.
+      results = Enum.map(servers, fn {_side, server} -> Server.stop(server) end)
+      if Enum.all?(results, &(&1 == :ok)), do: IO.puts("Stopped both servers.")
     end
   end
 

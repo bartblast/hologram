@@ -82,8 +82,9 @@ defmodule HologramPagesBenchmark.Server do
 
   @doc """
   Stops the server and everything in its process group, and returns :ok once its keeper has exited.
+  Returns :timeout, with a warning printed, when the keeper is still there after 15 seconds.
   """
-  @spec stop(t) :: :ok
+  @spec stop(t) :: :ok | :timeout
   def stop(server) do
     if Port.info(server.port), do: Port.close(server.port)
 
@@ -108,6 +109,7 @@ defmodule HologramPagesBenchmark.Server do
 
       System.monotonic_time(:millisecond) > deadline ->
         IO.puts(:stderr, "the server keeper #{os_pid} didn't exit, stop it by hand")
+        :timeout
 
       true ->
         Process.sleep(100)
