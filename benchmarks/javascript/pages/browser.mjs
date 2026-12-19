@@ -756,7 +756,7 @@ async function loadPage(cdp, url, initScript = null) {
 
   const page = {
     browserContextId,
-    documentStatus: null,
+    documentLoaderId: null,
     documentUrl: null,
     errors: [],
     inFlight: new Set(),
@@ -839,7 +839,7 @@ async function loadPage(cdp, url, initScript = null) {
 // Starts a document load with the given function, like a navigation or a reload, and waits until
 // it has loaded and gone quiet. Throws as loadPage does.
 async function loadDocument(cdp, page, start) {
-  page.documentStatus = null;
+  page.documentLoaderId = null;
   page.loaded = false;
 
   await start();
@@ -860,8 +860,12 @@ async function loadDocument(cdp, page, start) {
     await sleep(50);
   }
 
-  if (page.documentStatus === null || page.documentStatus >= 400) {
-    throw new Error(`${page.url} answered with status ${page.documentStatus}`);
+  // A page can replace its first document during the load, like by reloading itself, so the one it
+  // ended at counts. The request that loads a document has the id of the document's loader.
+  const status = page.requests.get(page.documentLoaderId)?.status ?? null;
+
+  if (status === null || status >= 400) {
+    throw new Error(`${page.url} answered with status ${status}`);
   }
 
   checkErrors(page);
@@ -1008,10 +1012,6 @@ function receivePageEvent(page, method, params) {
           (name) => name.toLowerCase() === "hologram-page-data",
         );
       }
-
-      if (params.type === "Document" && page.documentStatus === null) {
-        page.documentStatus = params.response.status;
-      }
       break;
     }
 
@@ -1037,6 +1037,7 @@ function receivePageEvent(page, method, params) {
     case "Page.frameNavigated":
       if (!params.frame.parentId) {
         page.documentShownAt = performance.now();
+        page.documentLoaderId = params.frame.loaderId;
         page.mainFrameId = params.frame.id;
         page.documentUrl = params.frame.url;
 
