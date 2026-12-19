@@ -1521,8 +1521,6 @@ async function timedLoad(cdp, side, timedPage) {
         case "wait": {
           const [action, total] = args;
 
-          addWaitedFor(waitedFor, action, 0, total);
-
           await evaluate(
             cdp,
             page,
@@ -1532,6 +1530,8 @@ async function timedLoad(cdp, side, timedPage) {
               ${JSON.stringify(`no ${total} ${action} entries were recorded`)},
             )`,
           );
+
+          addWaitedFor(waitedFor, action, 0, total);
           break;
         }
 
