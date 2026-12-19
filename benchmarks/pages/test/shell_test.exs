@@ -45,6 +45,15 @@ defmodule HologramPagesBenchmark.ShellTest do
       assert {"PATH", "/asdf/shims:/usr/bin"} in Shell.env()
     end
 
+    test "unsets the tool versions set for the driver's shell under asdf" do
+      put_env([{"ASDF_DATA_DIR", "/asdf"}])
+      env = Shell.env()
+
+      for tool <- ["ELIXIR", "ERLANG", "NODEJS"] do
+        assert {"ASDF_#{tool}_VERSION", nil} in env
+      end
+    end
+
     test "unsets HOLOGRAM_ENV, which Hologram takes over MIX_ENV" do
       assert {"HOLOGRAM_ENV", nil} in Shell.env([{"MIX_ENV", "prod"}])
     end

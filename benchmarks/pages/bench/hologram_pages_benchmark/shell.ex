@@ -14,13 +14,17 @@ defmodule HologramPagesBenchmark.Shell do
   # Each side's app builds with the Elixir and OTP its own .tool-versions names (the website pins
   # its own), so its commands must reach the version manager's shims. asdf, which runs the driver,
   # puts the driver's own Erlang and Elixir install folders ahead of the shims on PATH and pins
-  # their versions in the environment, so those are taken out of what the commands get. Without asdf
+  # their versions in the environment, so those are taken out of what the commands get. So are the
+  # versions set by hand for the driver's shell, which asdf takes over .tool-versions. Without asdf
   # nothing is taken out, since the driver's own install may be the only one on PATH.
 
   @asdf_pins [
+    "ASDF_ELIXIR_VERSION",
+    "ASDF_ERLANG_VERSION",
     "ASDF_INSTALL_PATH",
     "ASDF_INSTALL_TYPE",
     "ASDF_INSTALL_VERSION",
+    "ASDF_NODEJS_VERSION",
     "MIX_ARCHIVES",
     "MIX_HOME"
   ]
