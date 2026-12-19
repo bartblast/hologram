@@ -56,9 +56,6 @@ defmodule HologramPagesBenchmark.Driver do
     scenario_path = Scenario.path(scenario_name)
     scenario = Scenario.load(scenario_path)
 
-    # Read before the builds copy the app, since its folder may change during a run.
-    app_version = Side.app_version(app_source)
-
     bench_path = Path.expand("tmp/bench")
 
     new_sides =
@@ -73,13 +70,17 @@ defmodule HologramPagesBenchmark.Driver do
       Browser.remove_profile!(bench_path)
     end)
 
+    # Both sides build from one copy, since the app's folder may change during a run.
+    app_version = Side.app_version(app_source)
+    app_copy = copy_app!(app_source, bench_path)
+
     sides =
       Enum.map(new_sides, fn side ->
         IO.puts(
           "#{side.name}: building #{side.ref} (#{short(side.sha)}), log #{Side.build_log(side)}"
         )
 
-        side = Side.build!(side, repo_path, app_source, scenario)
+        side = Side.build!(side, repo_path, app_copy, scenario)
 
         IO.puts(
           "#{side.name}: built in #{side.build_ms} ms with Elixir #{side.elixir}, OTP #{side.otp}"
@@ -121,6 +122,19 @@ defmodule HologramPagesBenchmark.Driver do
   """
   @spec database_name(String.t(), Side.t()) :: String.t()
   def database_name(database, side), do: "#{database}_#{side.name}"
+
+  # Copies the app into the bench folder, in place of an earlier run's copy, and returns its path.
+  defp copy_app!(app_source, bench_path) do
+    app_copy = Path.join(bench_path, "app")
+    log = Path.join(bench_path, "app-copy.log")
+
+    File.rm_rf!(app_copy)
+    File.rm_rf!(log)
+
+    :ok = Side.copy_app!(app_source, app_copy, log)
+
+    app_copy
+  end
 
   # The benchmark app's default scenario, or for an outside app the one named like its folder.
   defp default_scenario(nil), do: "pages"
