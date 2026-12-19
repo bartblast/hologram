@@ -1007,12 +1007,12 @@ defmodule Hologram.Compiler.CallGraph do
   (see list_client_protocols/4) reach. Returns those entry vertices by type (see
   list_chunk_entries/2), the client protocols and the modules it asked to build, in the order asked.
 
-  The graph build_reach/3 leaves holds what the pages and the runtime reach, so a struct type no
-  page names, its implementations, and what only they call, are not in it. The walk
-  starts from every entry vertex with every such type reachable, follows edges with the rules of
-  reachable_mfas/5, and runs in rounds like build_reach/3: `build_modules` is called with the
-  modules a round needs built, and the next round walks the graph again. When a round asks for no
-  module, the graph holds everything a chunk can hold.
+  A graph build_reach/3 grew from nothing holds what the pages and the runtime reach, so a struct
+  type no page names, its implementations, and what only they call, are not in it until this walk
+  builds them. The walk starts from every entry vertex with every such type reachable, follows
+  edges with the rules of reachable_mfas/5, and runs in rounds like build_reach/3: `build_modules`
+  is called with the modules a round needs built, and the next round walks the graph again. When a
+  round asks for no module, the graph holds everything a chunk can hold.
 
   A protocol whose functions only chunk code calls is no client protocol and has no entries of its
   own: the walk follows its functions to every implementation (the `:opaque_protocols` option of
@@ -1819,20 +1819,22 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Narrows a module digests diff to the modules the graph holds or must come to hold. The graph is
-  built for the modules the pages, the runtime and the broadcast callers reach, so an added or edited
-  module outside that reach has no vertices to patch and no IR to build. Kept: every removed module;
-  an edited module among the graph's modules (see modules/1); an added or edited page or broadcast
-  caller, which the walk that grows the graph starts from, since a new page or a module that starts
-  broadcasting is reached by nobody else; an added or edited implementation of a protocol the graph
-  holds, so that patch/3 refreshes the protocol's dispatch edges with it whether or not its type is
-  reached yet, since implementation candidates are read from those edges; and an added module the
-  graph already holds a vertex of that needs the module built (a function, or the module's own
-  vertex when it is a struct, a component, an exception, a page or an Ecto schema), since code that
-  is not added calls it: a module that was removed and is restored, or one written after the code
-  that calls it. That takes one pass over the graph's vertices when the diff has added modules.
-  Also kept: an edited module the graph doesn't hold whose own vertex the walk of build_reach/3
-  reached and that needs the module built now, like a module named as a value that becomes a
-  struct or a component.
+  built for the modules the pages, the runtime and the broadcast callers reach, and for the struct
+  types, which the chunks' walk builds (see build_chunk_reach/4), so an added or edited module
+  outside those has no vertices to patch and no IR to build. Kept: every removed module; an edited
+  module among the graph's modules (see modules/1); an added or edited page or broadcast caller,
+  which the walk that grows the graph starts from, since a new page or a module that starts
+  broadcasting is reached by nobody else; an added or edited struct type, exceptions included,
+  which the graph holds once the chunks' walk built it, whatever names it; an added or edited
+  implementation of a protocol the graph holds, so that patch/3 refreshes the protocol's dispatch
+  edges with it whether or not its type is reached yet, since implementation candidates are read
+  from those edges; and an added module the graph already holds a vertex of that needs the module
+  built (a function, or the module's own vertex when it is a component, a page or an Ecto schema),
+  since code that is not added calls it: a module that was removed and is restored, or one written
+  after the code that calls it. That takes one pass over the graph's vertices when the diff has
+  added modules. Also kept: an edited module the graph doesn't hold whose own vertex the walk of
+  build_reach/3 reached and that needs the module built now, like a module named as a value that
+  becomes a component.
   """
   @spec narrow_diff(t, %{
           added_modules: [module],
@@ -1864,6 +1866,7 @@ defmodule Hologram.Compiler.CallGraph do
     graph_module? = fn module ->
       MapSet.member?(modules, module) or flag?(module_info_plt, module, :page?) or
         flag?(module_info_plt, module, :broadcast_caller?) or
+        flag?(module_info_plt, module, :struct?) or
         implementation_of_graph_protocol?(module, modules, module_info_plt)
     end
 

@@ -1895,6 +1895,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
        """},
       {IncrementalBuild.SplitHelper, split_helper_source()},
       {IncrementalBuild.AddedHelper, added_helper_source("added")},
+      # Nothing names it. A step makes it a struct.
+      {IncrementalBuild.Plain,
+       """
+       defmodule Hologram.Test.IncrementalBuild.Plain do
+         def text, do: "plain"
+       end
+       """},
       {IncrementalBuild.Struct1,
        """
        defmodule Hologram.Test.IncrementalBuild.Struct1 do
@@ -1943,11 +1950,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # The modules the steps of the incremental build test write for the first time, which the sources
   # before any edit don't have.
   defp incremental_late_modules do
-    [IncrementalBuild.LateCallee, IncrementalBuild.LateHelper]
+    [IncrementalBuild.LateCallee, IncrementalBuild.LateHelper, IncrementalBuild.QuotaError]
   end
 
-  # The edits of the incremental build test, in order. They keep clear of a new struct type (#1945),
-  # which has an open bug.
+  # The edits of the incremental build test, in order.
   defp incremental_steps do
     [
       drop_calls: fn ->
@@ -2004,6 +2010,23 @@ defmodule Mix.Tasks.Compile.HologramTest do
           def text, do: Hologram.Test.IncrementalBuild.LateCallee.text()
 
           def suffix(_value), do: "!"
+        end
+        """)
+      end,
+      # A new exception and a module that becomes a struct, which nothing names, so that only their
+      # chunks hold them.
+      add_struct_types: fn ->
+        edit_incremental_source(IncrementalBuild.QuotaError, """
+        defmodule Hologram.Test.IncrementalBuild.QuotaError do
+          defexception [:limit]
+
+          def message(error), do: "quota of \#{error.limit} exceeded"
+        end
+        """)
+
+        edit_incremental_source(IncrementalBuild.Plain, """
+        defmodule Hologram.Test.IncrementalBuild.Plain do
+          defstruct [:text]
         end
         """)
       end
@@ -8700,7 +8723,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
                  {:page, IncrementalBuild.Page2}
                ],
                remove_called_module: [{:page, IncrementalBuild.Page2}],
-               restore_module: [{:page, IncrementalBuild.Page1}, {:page, IncrementalBuild.Page2}]
+               restore_module: [{:page, IncrementalBuild.Page1}, {:page, IncrementalBuild.Page2}],
+               add_struct_types: [
+                 {:chunk, [IncrementalBuild.Plain]},
+                 {:chunk, [IncrementalBuild.QuotaError]}
+               ]
              ]
 
       incremental_records = running_vm_records ++ [restarted_vm_record] ++ new_vm_records

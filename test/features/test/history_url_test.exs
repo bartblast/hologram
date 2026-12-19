@@ -153,4 +153,53 @@ defmodule HologramFeatureTests.HistoryUrlTest do
     |> assert_same_page_load()
     |> assert_script_result("return globalThis.__mountedBeforeBack;", false)
   end
+
+  # The other page's bundle is held back, so the page is on screen before it mounts, while the
+  # runtime still holds the counter page it was left from. Back is pressed in that stretch.
+  feature "Forward after a Back made while a page first loads shows that page", %{
+    session: session
+  } do
+    session
+    |> visit(CounterPage)
+    |> click(button("Increment"))
+    |> assert_count(1)
+    |> set_cookie(SlowPageBundle.cookie(), "4000")
+    |> click(link("Other page link"))
+    |> assert_text("History URL / Other Page")
+    |> go_back()
+    |> assert_page(CounterPage)
+    |> assert_count(1)
+    |> set_cookie(SlowPageBundle.cookie(), "0")
+    |> go_forward()
+    |> assert_text("History URL / Other Page")
+    |> refute_has(css("#count"))
+  end
+
+  # The other page's bundle is held back, so the page is on screen before it mounts, while the
+  # runtime still holds the counter page it was left from. The app is left in that stretch, and its
+  # session runs Chrome with the back/forward cache turned off, so going back past the external
+  # page loads a new document for the counter page, in which Forward is an in-document navigation.
+  @sessions [[capabilities: capabilities_without_back_forward_cache()]]
+  feature "Forward to a page left while it first loads shows that page in a later document", %{
+    session: session
+  } do
+    session
+    |> visit(CounterPage)
+    |> click(button("Increment"))
+    |> assert_count(1)
+    |> set_cookie(SlowPageBundle.cookie(), "4000")
+    |> click(link("Other page link"))
+    |> assert_text("History URL / Other Page")
+    |> visit("/external")
+    |> assert_text("External Page")
+    |> set_cookie(SlowPageBundle.cookie(), "0")
+    |> mark_document()
+    |> execute_script("history.go(-2);")
+    |> wait_for_unmarked_document()
+    |> assert_page(CounterPage)
+    |> assert_count(1)
+    |> go_forward()
+    |> assert_text("History URL / Other Page")
+    |> refute_has(css("#count"))
+  end
 end

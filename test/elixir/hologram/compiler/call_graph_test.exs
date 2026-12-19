@@ -6183,10 +6183,26 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert narrow_diff(call_graph, diff) == narrow_diff_fixture([], [], [])
     end
 
-    test "keeps an added struct the graph names as a value", %{call_graph: call_graph} do
+    test "keeps an added component the graph names as a value", %{call_graph: call_graph} do
+      PLT.put(call_graph.module_info_plt, NarrowDiff.Component, %{component?: true})
+      add_edge(call_graph, {NarrowDiff.Held, :fun, 0}, NarrowDiff.Component)
+      diff = narrow_diff_fixture([NarrowDiff.Component], [], [])
+
+      assert narrow_diff(call_graph, diff) == diff
+    end
+
+    test "keeps an added struct nothing names", %{call_graph: call_graph} do
       PLT.put(call_graph.module_info_plt, NarrowDiff.Struct, %{struct?: true})
-      add_edge(call_graph, {NarrowDiff.Held, :fun, 0}, NarrowDiff.Struct)
       diff = narrow_diff_fixture([NarrowDiff.Struct], [], [])
+
+      assert narrow_diff(call_graph, diff) == diff
+    end
+
+    test "keeps an edited module the graph does not hold that is now a struct", %{
+      call_graph: call_graph
+    } do
+      PLT.put(call_graph.module_info_plt, NarrowDiff.Struct, %{struct?: true})
+      diff = narrow_diff_fixture([], [NarrowDiff.Struct], [])
 
       assert narrow_diff(call_graph, diff) == diff
     end

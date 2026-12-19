@@ -3568,7 +3568,8 @@ describe("Sse", () => {
       sinon.stub(Hologram, "requestedPageModule").returns(requestedPageModule);
 
       const loadingPageModule = Type.atom("Elixir.MyApp.Page3");
-      sinon.stub(Hologram, "loadingPageModule").returns(loadingPageModule);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      sinon.stub(Hologram, "loadingPageModule").value(loadingPageModule);
 
       const handleReloadStub = sinon.stub(LiveReload, "handleReload");
 
