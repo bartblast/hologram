@@ -1,0 +1,74 @@
+# Compiles an ExUnit test file without running it. Hologram.Test.StdlibSuite runs this script in an
+# OS process of its own:
+#
+#   elixir stdlib_compile.exs <test file> <beam dir>
+#
+# The beam dir gets the BEAM files, and a "modules" file with the list of the modules, as an Erlang
+# term. They are in the order they were compiled, with the ones the tracer misses at the end.
+
+defmodule Hologram.Test.StdlibCompileTracer do
+  @moduledoc false
+
+  # Collects every compiled module, also the ones of the files a test file requires, which
+  # Code.compile_file/1 doesn't return.
+
+  use Agent
+
+  @spec compiled_modules() :: [{module, binary}]
+  def compiled_modules do
+    __MODULE__
+    |> Agent.get(& &1)
+    |> Enum.reverse()
+  end
+
+  @spec start_link() :: Agent.on_start()
+  def start_link, do: Agent.start_link(fn -> [] end, name: __MODULE__)
+
+  @spec trace(tuple | atom, Macro.Env.t()) :: :ok
+  def trace({:on_module, binary, _none}, env),
+    do: Agent.update(__MODULE__, &[{env.module, binary} | &1])
+
+  def trace(_event, _env), do: :ok
+end
+
+alias Hologram.Test.StdlibCompileTracer
+
+[path, beam_dir] = System.argv()
+
+# A test helper calls ExUnit.start/1, which would run the tests when this script ends. Set after
+# the start, since loading the application sets the option to its default.
+{:ok, _apps} = Application.ensure_all_started(:ex_unit)
+Application.put_env(:ex_unit, :autorun, false)
+
+{:ok, _pid} = StdlibCompileTracer.start_link()
+Code.put_compiler_option(:tracers, [StdlibCompileTracer])
+
+helper_path =
+  path
+  |> Path.dirname()
+  |> Path.join("test_helper.exs")
+
+# Required, so a test file that requires its helper itself doesn't compile it again.
+if File.exists?(helper_path), do: Code.require_file(helper_path)
+
+file_modules = Code.compile_file(path)
+traced_modules = StdlibCompileTracer.compiled_modules()
+
+# The tracer misses modules the test file creates with Code.eval_string/1 and the like.
+missed_modules =
+  Enum.reject(file_modules, fn {module, _binary} ->
+    List.keymember?(traced_modules, module, 0)
+  end)
+
+modules =
+  for {module, binary} <- traced_modules ++ missed_modules do
+    beam_dir
+    |> Path.join("#{module}.beam")
+    |> File.write!(binary)
+
+    module
+  end
+
+beam_dir
+|> Path.join("modules")
+|> File.write!(:erlang.term_to_binary(modules))
