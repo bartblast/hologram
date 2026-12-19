@@ -101,8 +101,8 @@ const KEY_CODES = {
 // Runs in a timed load's every document before the page's own scripts. It gives the runtime the
 // array its timing recorder pushes to, and keeps what the steps wait on in
 // globalThis.__pagesBenchmark: when the sync stream first said the browser holds everything, the
-// IndexedDB writes in progress, when the last one ended and how many were aborted, whether the
-// runtime's database was opened, the last pointerdown, how many times each action ran, and waiters the pushes
+// runtime's IndexedDB writes in progress, when the last one ended and how many failed, whether its
+// database was opened, the last pointerdown, how many times each action ran, and waiters the pushes
 // and those events wake. For a navigation that fails it also keeps the last pointer events and the
 // file operations in progress, since the runtime saves the page being left to a file before it
 // shows the next one.
@@ -457,12 +457,14 @@ const RECORDER_SCRIPT = `(() => {
     }
   };
 
+  // An app can have databases of its own, which say nothing about what the runtime saved.
+  const isRuntimeDatabase = (name) => String(name).startsWith("hologram.");
   const open = IDBFactory.prototype.open;
 
   IDBFactory.prototype.open = function (...args) {
     const request = open.apply(this, args);
 
-    if (String(args[0]).startsWith("hologram.")) {
+    if (isRuntimeDatabase(args[0])) {
       request.addEventListener("success", () => {
         bench.databaseOpened = true;
       });
@@ -474,24 +476,34 @@ const RECORDER_SCRIPT = `(() => {
   const transaction = IDBDatabase.prototype.transaction;
 
   IDBDatabase.prototype.transaction = function (stores, mode, ...rest) {
-    const tx = transaction.call(this, stores, mode, ...rest);
-
-    if (mode === "readwrite") {
-      bench.writes++;
-      bench.lastWriteAt = performance.now();
-
-      const end = () => {
-        bench.writes--;
-        bench.lastWriteAt = performance.now();
-        bench.notify();
-      };
-
-      tx.addEventListener("complete", end);
-      tx.addEventListener("abort", () => {
-        bench.abortedWrites++;
-        end();
-      });
+    if (mode !== "readwrite" || !isRuntimeDatabase(this.name)) {
+      return transaction.call(this, stores, mode, ...rest);
     }
+
+    let tx;
+
+    try {
+      tx = transaction.call(this, stores, mode, ...rest);
+    } catch (error) {
+      // What it would have written is lost, as with an aborted one.
+      bench.abortedWrites++;
+      throw error;
+    }
+
+    bench.writes++;
+    bench.lastWriteAt = performance.now();
+
+    const end = () => {
+      bench.writes--;
+      bench.lastWriteAt = performance.now();
+      bench.notify();
+    };
+
+    tx.addEventListener("complete", end);
+    tx.addEventListener("abort", () => {
+      bench.abortedWrites++;
+      end();
+    });
 
     return tx;
   };
@@ -1276,7 +1288,7 @@ async function waitSynced(cdp, page) {
       }
 
       if (bench.abortedWrites > 0) {
-        throw new Error("IndexedDB aborted " + bench.abortedWrites + " of the page's writes");
+        throw new Error("IndexedDB aborted or refused " + bench.abortedWrites + " of the runtime's writes");
       }
 
       return bench.syncedAt;
