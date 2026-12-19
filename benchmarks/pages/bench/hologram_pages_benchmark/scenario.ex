@@ -10,7 +10,8 @@ defmodule HologramPagesBenchmark.Scenario do
   #     optionally lists the measurements its steps can take only once per load and that are too
   #     small to judge by one run, like an action that a page runs once. They're reported without a
   #     verdict. A load that takes one any other number of times fails the run, so no other
-  #     measurement loses its verdict by mistake
+  #     measurement loses its verdict by mistake. The browser part's own, like the first load, can't
+  #     be listed
   #   build - the mix tasks that build the app after mix deps.get, in order, each as its arguments,
   #     run with MIX_ENV=prod. Optional, just compile by default
   #   prepare - a function given the path of a side's copy of the app, which adjusts the copy for a
@@ -20,6 +21,9 @@ defmodule HologramPagesBenchmark.Scenario do
   #     At most 61 bytes, since Postgres cuts a name to 63 and would then drop another database
 
   @default_build [["compile"]]
+
+  # The measurements the browser part takes itself, once per load.
+  @browser_measurements ["boot render", "first load", "navigation"]
 
   # What Postgres keeps of a name, less the side's suffix.
   @max_database_bytes 61
@@ -142,6 +146,12 @@ defmodule HologramPagesBenchmark.Scenario do
     )
 
     check!(
+      Enum.all?(one_run, &(&1 not in @browser_measurements)),
+      path,
+      "has a measurement the browser part takes itself in one_run of page #{page.path}"
+    )
+
+    check!(
       one_run == [] or timed?(page),
       path,
       "has one_run on page #{page.path}, which isn't timed"
@@ -218,7 +228,7 @@ defmodule HologramPagesBenchmark.Scenario do
 
   # A name a step gives its measurement mustn't be one the browser part gives its own.
   defp measurement_name?(name) do
-    text?(name) and name not in ["boot render", "first load", "navigation"] and
+    text?(name) and name not in @browser_measurements and
       not String.ends_with?(name, " render")
   end
 

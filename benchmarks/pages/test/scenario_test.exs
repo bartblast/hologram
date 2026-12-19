@@ -239,6 +239,20 @@ defmodule HologramPagesBenchmark.ScenarioTest do
     end
   end
 
+  test "raises when one_run names a measurement the browser part takes itself", %{
+    tmp_dir: tmp_dir
+  } do
+    for name <- ["boot render", "first load", "navigation"] do
+      path =
+        write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/a", steps: [], one_run: ["#{name}"]}]}|)
+
+      assert_raise ArgumentError,
+                   "the scenario at #{path} has a measurement the browser part takes itself " <>
+                     "in one_run of page /a",
+                   fn -> Scenario.load(path) end
+    end
+  end
+
   test "raises when a page that isn't timed has one_run", %{tmp_dir: tmp_dir} do
     path = write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/a", one_run: ["play_video"]}]}|)
 
