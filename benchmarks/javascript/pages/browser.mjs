@@ -1781,6 +1781,9 @@ async function recordsTimings(cdp, side, timedPage) {
       },
     );
 
+    // One can come after the boot render too.
+    checkErrors(page);
+
     await closePage(cdp, page);
     return records;
   } catch (error) {
