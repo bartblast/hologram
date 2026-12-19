@@ -443,10 +443,15 @@ export function createEntity(entity, entityType) {
     "relationship_ops",
   );
 
-  // A recorded delete changes nothing: a new row has no links to remove.
-  const links = edgeEntries(entity, entityType, relationshipOps).filter(
-    (edge) => edge.op === "add_relationship",
+  // A recorded delete changes nothing: a new row has no links to remove. It's dropped before its
+  // target is read, so an invalid id on one isn't refused, as on the server.
+  const addedOps = Type.map(
+    Object.values(relationshipOps.data).filter(
+      ([_key, op]) => op.value === "add",
+    ),
   );
+
+  const links = edgeEntries(entity, entityType, addedOps);
 
   const stamp = Clock.stamp();
   const entry = writeEntry(entity, entityType, stamp);

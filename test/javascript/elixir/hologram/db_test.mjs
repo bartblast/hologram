@@ -456,6 +456,26 @@ describe("Elixir_Hologram_DB", () => {
       assert.equal(Clock.last(), 0);
     });
 
+    it("skips a recorded delete whose target isn't an entity id", () => {
+      const entity = addRelationship(
+        struct(TASK, {done: false, title: "alpha"}),
+        Type.atom("tags"),
+        Type.bitstring(TAG_1),
+      );
+
+      create(
+        deleteRelationship(entity, Type.atom("tags"), Type.bitstring("nope")),
+      );
+
+      assert.deepStrictEqual(
+        Batches.current().writes.map((write) => [write.op, write.target_id]),
+        [
+          ["create", undefined],
+          ["add_relationship", TAG_1],
+        ],
+      );
+    });
+
     it("shows the links in a read on the next line, and answers a row with none recorded", () => {
       LocalDatabase.putRow(TAG, {id: TAG_1, name: "urgent"});
       LocalDatabase.putRow(TAG, {id: TAG_2, name: "later"});
