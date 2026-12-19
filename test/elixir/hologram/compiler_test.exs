@@ -1702,6 +1702,7 @@ defmodule Hologram.CompilerTest do
                class: "DataLayer",
                file: "data_layer.mjs",
                handle: "dataLayer",
+               owner: "Hologram",
                ported_modules: [
                  Hologram.Auth,
                  Hologram.DB,
@@ -1714,6 +1715,7 @@ defmodule Hologram.CompilerTest do
                class: "Scheduler",
                file: "erts/scheduler.mjs",
                handle: "scheduler",
+               owner: "ERTS",
                ported_modules: []
              }
            ]
@@ -7105,7 +7107,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "\n\nHologram.dataLayer = DataLayer;\nHologram.scheduler = Scheduler;\n\nHologram.run();\n\n"
+               "\n\nHologram.dataLayer = DataLayer;\nERTS.scheduler = Scheduler;\n\nHologram.run();\n\n"
              )
     end
 

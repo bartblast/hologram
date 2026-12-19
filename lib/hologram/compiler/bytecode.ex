@@ -47,16 +47,19 @@ defmodule Hologram.Compiler.Bytecode do
        through a module proxy, each fun call and each native record definition they name by its
        module, since `list_calls/2` returns only what is recorded (`Context.constant/2` records
        what a constant holds). `list_calls/2` adds the formatter each error_info option in the
-       function's constants names to the calls of a function that calls `erlang:error/3`. An
-       atom operand a family reads itself instead of through `Context.operand/2`, like a
-       select_val value, goes through `Context.put_alias/2`, which records the Elixir module an
-       Elixir-named module's code names by its alias atom.
+       function's constants names to the calls of a function that calls `erlang:error/3`, and
+       the function each `erlang:spawn/3` call names (see
+       `Hologram.Compiler.Bytecode.SpawnTargets`). An atom operand a family reads itself instead
+       of through `Context.operand/2`, like a select_val value, goes through
+       `Context.put_alias/2`, which records the Elixir module an Elixir-named module's code names
+       by its alias atom.
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Bytecode.SpawnTargets
   alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
@@ -144,7 +147,10 @@ defmodule Hologram.Compiler.Bytecode do
 
   @doc """
   Returns what each function of the given module calls (see `t:Context.call/0`), or `:unsupported`
-  for a function holding an instruction or a literal that can't be compiled yet.
+  for a function holding an instruction or a literal that can't be compiled yet. A function that
+  calls `erlang:spawn/3` with the module, the function and the args list written out also calls the
+  function it spawns, when the instructions show it (see `Hologram.Compiler.Bytecode.SpawnTargets`),
+  and one that calls `erlang:error/3` the formatters its error_info options name.
 
   Functions the BEAM implements in C are left out, as in `compile/2`. Any error other
   than `Hologram.Compiler.Bytecode.UnsupportedError` is a bug in the compiler and is raised.
@@ -256,22 +262,37 @@ defmodule Hologram.Compiler.Bytecode do
       else: :plain
   end
 
-  # Waiting mode calls the same functions, so the calls are those of plain mode. erlang:error/3
-  # calls the formatter its error_info option names when the error is formatted, so a function
-  # calling it calls the formatters its literals name.
+  # Waiting mode calls the same functions, so the calls are those of plain mode.
   defp function_calls(function, module_context, exports, table) do
     {_js, context} = compile_function(function, module_context, exports, table, :plain)
 
     calls =
-      if MapSet.member?(context.calls, {:erlang, :error, 3}) do
-        MapSet.union(context.calls, context.error_info_formatters)
-      else
-        context.calls
-      end
+      context.calls
+      |> MapSet.union(error_info_formatters(context))
+      |> MapSet.union(spawn_targets(function, context))
 
     {{{function.name, function.arity}, calls}, context}
   rescue
     UnsupportedError -> {{{function.name, function.arity}, :unsupported}, module_context}
+  end
+
+  # erlang:error/3 calls the formatter its error_info option names when the error is formatted, so
+  # a function calling it calls the formatters its literals name.
+  defp error_info_formatters(context) do
+    if MapSet.member?(context.calls, {:erlang, :error, 3}),
+      do: context.error_info_formatters,
+      else: MapSet.new()
+  end
+
+  # The function a spawn/3 call names runs in the new process.
+  defp spawn_targets(function, context) do
+    if MapSet.member?(context.calls, {:erlang, :spawn, 3}) do
+      function.body
+      |> SpawnTargets.list()
+      |> MapSet.new()
+    else
+      MapSet.new()
+    end
   end
 
   # The copy is compiled in waiting mode, after the plain function, whose constants it shares.

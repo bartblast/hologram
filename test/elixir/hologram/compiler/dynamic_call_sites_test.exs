@@ -66,6 +66,13 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert %IR.Variable{name: :fields} = param_ir
     end
 
+    test "spawn/3 with the module, the function and the argument list written out, next to a direct call" do
+      assert call_arg_kinds(:spawn_call_after_local_call) == [
+               [:literal, :other],
+               [{:param, 0}, :other]
+             ]
+    end
+
     test "a local call is not a call of another module's function of the same name" do
       assert :local_call
              |> clause(Module3)
@@ -153,6 +160,17 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
 
     test "__schema__/2 call" do
       assert list(clause(:schema_call_with_2_args)) == [{:__schema__, 2, {:param, 0}}]
+    end
+
+    test "spawn/3 with a function name and an argument list written out" do
+      assert list(clause(:spawn_with_function_name)) == [{:__schema__, 1, {:param, 0}}]
+    end
+
+    test "spawn/3 with a function name and a variable argument list" do
+      assert list(clause(:spawn_with_function_name_and_variable_args)) == [
+               {:__schema__, 1, {:param, 0}},
+               {:__schema__, 2, {:param, 0}}
+             ]
     end
 
     # A struct's struct functions load with the struct type's chunks, so a call of one is not

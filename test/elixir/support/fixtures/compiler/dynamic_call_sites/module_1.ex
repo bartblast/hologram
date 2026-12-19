@@ -40,5 +40,10 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module1 do
 
   def schema_call_with_2_args(module, field), do: module.__schema__(:type, field)
 
+  def spawn_with_function_name(module), do: spawn(module, :__schema__, [:fields])
+
+  def spawn_with_function_name_and_variable_args(module, args),
+    do: spawn(module, :__schema__, args)
+
   def struct_call_with_fields(module, fields), do: module.__struct__(fields)
 end

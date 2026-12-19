@@ -5735,6 +5735,39 @@ const Erlang = {
   // End round/1
   // Deps: []
 
+  // Start self/0
+  "self/0": () => {
+    return Interpreter.scheduler().current().pid;
+  },
+  // End self/0
+  // Deps: []
+
+  // Start send/2
+  "send/2": (dest, message) => {
+    const scheduler = Interpreter.scheduler();
+
+    if (Type.isPid(dest)) {
+      scheduler.send(dest, message);
+      return message;
+    }
+
+    // The client has no live ports, aliases or registered names, and the BEAM drops a message sent
+    // to a dead port or alias, or to a {name, node} tuple whose name isn't registered.
+    if (
+      Type.isReference(dest) ||
+      Type.isPort(dest) ||
+      (Type.isTuple(dest) &&
+        Type.tupleSize(dest) === 2 &&
+        Type.tupleToArray(dest).every(Type.isAtom))
+    ) {
+      return message;
+    }
+
+    Interpreter.raiseBifError("badarg", "erlang", "send", [dest, message]);
+  },
+  // End send/2
+  // Deps: []
+
   // Start setelement/3
   "setelement/3": (index, tuple, value) => {
     const raiseBadarg = () => {
@@ -5767,6 +5800,58 @@ const Erlang = {
     return Type.tuple(data);
   },
   // End setelement/3
+  // Deps: []
+
+  // Start spawn/1
+  "spawn/1": (fun) => {
+    const scheduler = Interpreter.scheduler();
+
+    // The BEAM takes a {module, function} tuple too, and the process fails with badfun.
+    if (
+      !Type.isAnonymousFunction(fun) &&
+      !(
+        Type.isTuple(fun) &&
+        Type.tupleSize(fun) === 2 &&
+        Type.tupleToArray(fun).every(Type.isAtom)
+      )
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "spawn", [fun]);
+    }
+
+    const entry = () => {
+      const result = Interpreter.callAnonymousFunctionSync(fun, []);
+      scheduler.state.x[0] = result;
+
+      return scheduler.state.stack.pop();
+    };
+
+    return scheduler.spawn(entry, []).pid;
+  },
+  // End spawn/1
+  // Deps: []
+
+  // Start spawn/3
+  "spawn/3": (module, fun, args) => {
+    const scheduler = Interpreter.scheduler();
+
+    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
+      Interpreter.raiseBifError("badarg", "erlang", "spawn", [
+        module,
+        fun,
+        args,
+      ]);
+    }
+
+    const entry = () => {
+      const result = Interpreter.applySync(module, fun, args);
+      scheduler.state.x[0] = result;
+
+      return scheduler.state.stack.pop();
+    };
+
+    return scheduler.spawn(entry, []).pid;
+  },
+  // End spawn/3
   // Deps: []
 
   // Start split_binary/2

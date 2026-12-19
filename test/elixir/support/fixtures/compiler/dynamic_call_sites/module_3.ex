@@ -24,5 +24,9 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
 
   def remote_call(fields), do: __MODULE__.target(Module2, fields)
 
+  def spawn_call_after_local_call(module) do
+    {target(Module2, []), spawn(__MODULE__, :target, [module, []])}
+  end
+
   def target(module, fields), do: {module, fields}
 end
