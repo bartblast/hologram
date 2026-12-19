@@ -1818,7 +1818,8 @@ export default class Hologram {
     throw defineError;
   }
 
-  static #defineManuallyPortedFunctions() {
+  // Made public to make tests easier
+  static defineManuallyPortedFunctions() {
     Interpreter.defineManuallyPortedFunction(
       "Application",
       "get_env/3",
@@ -2546,7 +2547,7 @@ export default class Hologram {
     App.maybeLoadInstanceId();
     Client.connect(false);
 
-    Hologram.#defineManuallyPortedFunctions();
+    Hologram.defineManuallyPortedFunctions();
     Hologram.dataLayer?.defineManuallyPortedFunctions();
 
     // virtualDocument stays null here: the first render() mirrors itself onto the server's DOM,

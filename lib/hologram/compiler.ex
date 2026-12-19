@@ -3277,6 +3277,34 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Renders the clause heads of the manually ported Elixir functions, from the IR of the functions the
+  ports stand in for. The clauses of a port aren't encoded, so without the heads its raise sites have
+  no attempted clauses to report. The heads of the ports an optional subsystem defines are rendered
+  only when it's among the given ones, since without it those ports are never defined.
+  """
+  @spec render_manually_ported_clause_heads(PLT.t(), [map]) :: String.t()
+  def render_manually_ported_clause_heads(ir_plt, subsystems) do
+    shipped_modules = Enum.flat_map(subsystems, & &1.ported_modules)
+
+    optional_modules =
+      Enum.flat_map(@optional_runtime_subsystems, fn {_key, subsystem} ->
+        subsystem.ported_modules
+      end)
+
+    CallGraph.manually_ported_elixir_mfas()
+    |> Enum.reject(fn {module, _function, _arity} ->
+      module in optional_modules and module not in shipped_modules
+    end)
+    |> Enum.map(fn {module, function, _arity} -> {module, function} end)
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.flat_map(fn {module, function} ->
+      render_manually_ported_clause_heads(ir_plt, module, function)
+    end)
+    |> Enum.join("\n")
+  end
+
+  @doc """
   Renders, as a JSON object keyed by label, the client's model entry of every entity type a build
   bakes whatever the pages reach, out of the given ones - those declaring a rule or a role, the
   types their rules read through relationships, and the grant store when the model has one - and of
@@ -7130,32 +7158,6 @@ defmodule Hologram.Compiler do
       )
     end)
     |> Enum.join("\n\n")
-  end
-
-  # A manually ported function's clauses aren't encoded, so its raise sites have
-  # no attempted clauses to report. Their heads are registered separately, from
-  # the IR of the Elixir function the port stands in for. The heads of the ports
-  # an optional subsystem defines are registered only when it ships, since
-  # without it those ports are never defined.
-  defp render_manually_ported_clause_heads(ir_plt, subsystems) do
-    shipped_modules = Enum.flat_map(subsystems, & &1.ported_modules)
-
-    optional_modules =
-      Enum.flat_map(@optional_runtime_subsystems, fn {_key, subsystem} ->
-        subsystem.ported_modules
-      end)
-
-    CallGraph.manually_ported_elixir_mfas()
-    |> Enum.reject(fn {module, _function, _arity} ->
-      module in optional_modules and module not in shipped_modules
-    end)
-    |> Enum.map(fn {module, function, _arity} -> {module, function} end)
-    |> Enum.uniq()
-    |> Enum.sort()
-    |> Enum.flat_map(fn {module, function} ->
-      render_manually_ported_clause_heads(ir_plt, module, function)
-    end)
-    |> Enum.join("\n")
   end
 
   # A raise reports the arity the function was defined with, which a default

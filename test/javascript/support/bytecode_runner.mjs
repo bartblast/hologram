@@ -181,7 +181,7 @@ function hideStubsFromFunctionExported(stubbedKeys) {
 
 // A function compiled as async, or a waiting copy (named f@async), returns a promise, which is
 // awaited. Any other function's result isn't, so a promise it returns crashes the call.
-async function callResult(moduleProxy, name, args, isAwaited) {
+export async function callResult(moduleProxy, name, args, isAwaited) {
   try {
     const result = moduleProxy[`${name}/${args.length}`](...args);
 
@@ -286,7 +286,7 @@ export async function runCalls(module, calls) {
 
 // A result can hold a value JSON can't serialize, like a BigInt in a malformed term, so such a
 // result crashes its call only, leaving the later calls running.
-function resultJson(result) {
+export function resultJson(result) {
   try {
     return JSON.stringify(result);
   } catch (error) {
