@@ -23,7 +23,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @result_marker "BYTECODE_RUNNER_RESULT "
 
-  @default_js_timeout 30_000
+  @default_timeout 30_000
 
   @js_term_types %{
     "anonymous_function" => :anonymous_function,
@@ -108,7 +108,7 @@ defmodule Hologram.Test.BytecodeRunner do
   `Hologram.Test.MadeFun.build/2`, also inside a list, tuple or map, or `{:js, expression}` for
   pids, ports, refs and other local funs. Pids, ports, refs and funs come back as
   `{:js_term, type, inspect_text}`. A failed node run raises with node's output, and a run past
-  the timeout kills node and raises. Options:
+  the timeout kills node and raises. Each call starts with an empty mailbox. Options:
 
     * `:families` - the instruction families to compile with (default: the real ones)
     * `:functions`, `:skip`, `:async_mfas`, `:copy_mfas` - the options of
@@ -142,15 +142,8 @@ defmodule Hologram.Test.BytecodeRunner do
   @spec run_js_with_stacktrace(binary | BeamFile.t(), [call], Path.t(), keyword) ::
           [js_result_with_stacktrace]
   def run_js_with_stacktrace(binary_or_beam_file, calls, tmp_dir, opts \\ []) do
-    timeout = Keyword.get(opts, :timeout, @default_js_timeout)
-
-    # Checked before node starts, since a bad timeout would leave node running. The upper bound is
-    # the longest wait receive ... after allows.
-    if !is_integer(timeout) or timeout <= 0 or timeout > 4_294_967_295 do
-      raise ArgumentError,
-            ":timeout must be a positive number of milliseconds up to 4294967295, " <>
-              "got: #{inspect(timeout)}"
-    end
+    # Checked before node starts, since a bad timeout would leave node running.
+    timeout = timeout!(opts)
 
     families = Keyword.get(opts, :families, @families)
     beam_file = without_module_info(beam_file(binary_or_beam_file))
@@ -243,10 +236,13 @@ defmodule Hologram.Test.BytecodeRunner do
   @doc """
   Loads the BEAM binary and applies each call, returning one result per call: `{:ok, term}` or
   `{:error, kind, reason}`. A module already loaded with this code, like an OTP module from its
-  own BEAM file, isn't loaded again. Options:
+  own BEAM file, isn't loaded again. Each call runs in its own process, so it starts with an empty
+  mailbox, and an exit signal that ends it comes back as `{:error, :exit, reason}`. A call past the
+  timeout, or killed, raises. Options:
 
     * `:other_modules` - BEAM binaries of modules the main module calls, loaded before it
       (default: none)
+    * `:timeout` - the milliseconds each call may take (default: 30 000)
   """
   @spec run_beam(binary, [{atom, [term]}], keyword) :: [result]
   def run_beam(binary, calls, opts \\ []) do
@@ -257,22 +253,148 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @doc """
   Like `run_beam/3`, with the stacktrace in each error result: `{:error, kind, reason, stacktrace}`.
+  The stacktrace of an exit signal is empty.
   """
   @spec run_beam_with_stacktrace(binary, [{atom, [term]}], keyword) :: [result_with_stacktrace]
   def run_beam_with_stacktrace(binary, calls, opts \\ []) do
+    timeout = timeout!(opts)
+
     opts
     |> Keyword.get(:other_modules, [])
     |> Enum.each(&load_beam/1)
 
     module = load_beam(binary)
 
-    Enum.map(calls, fn {name, args} ->
-      try do
-        {:ok, apply(module, name, args)}
-      catch
-        kind, reason -> {:error, kind, reason, __STACKTRACE__}
+    Enum.map(calls, fn {name, args} = call ->
+      case run_beam_call(module, call, timeout: timeout) do
+        {:ok, result} ->
+          result
+
+        :beam_limit ->
+          raise "#{Exception.format_mfa(module, name, args)} didn't finish on the BEAM in " <>
+                  "#{timeout} ms or was killed"
       end
     end)
+  end
+
+  @doc """
+  Applies the call to the loaded module in a process of its own, so it starts with an empty mailbox
+  and leaves no message in the caller's. Returns `{:ok, result}`, with the result as in
+  `run_beam_with_stacktrace/3`, or `:beam_limit` when the call ran past a limit or was killed.
+  Options:
+
+    * `:timeout` - the milliseconds the call may take (default: 30 000)
+    * `:max_heap_words` - the words the process's heap may grow to (default: no limit)
+  """
+  @spec run_beam_call(module, {atom, [term]}, keyword) ::
+          {:ok, result_with_stacktrace} | :beam_limit
+  # The worker waits for the go-ahead until its guard is up, so it never runs without one, and
+  # exits when it never gets one, like when the caller dies before the guard starts. That exit
+  # holds the ref, so a call that never started counts as past the limit, not as its own exit.
+  # The worker times its own run, so a result the caller reads late still counts as past the limit
+  # when the run took longer, like when the caller paused after the go-ahead.
+  def run_beam_call(module, {name, args}, opts \\ []) do
+    timeout = timeout!(opts)
+    parent = self()
+    ref = make_ref()
+
+    {pid, monitor} =
+      :erlang.spawn_opt(
+        fn ->
+          receive do
+            ^ref ->
+              started_at = System.monotonic_time(:millisecond)
+              result = apply_call(module, name, args)
+              send(parent, {ref, result, System.monotonic_time(:millisecond) - started_at})
+          after
+            timeout -> exit({ref, :not_started})
+          end
+        end,
+        [:monitor | heap_limit_opts(opts[:max_heap_words])]
+      )
+
+    guard = guard_worker(parent, pid)
+    send(pid, ref)
+
+    try do
+      await_beam_call(pid, monitor, ref, timeout)
+    after
+      Process.exit(guard, :kill)
+    end
+  end
+
+  defp heap_limit_opts(nil), do: []
+
+  defp heap_limit_opts(words),
+    do: [max_heap_size: %{size: words, kill: true, error_logger: false}]
+
+  # Kills the worker when the caller exits before the time limit, like a test killed at its
+  # timeout, since the worker isn't linked to it.
+  defp guard_worker(caller, worker) do
+    spawn(fn ->
+      caller_monitor = Process.monitor(caller)
+
+      receive do
+        {:DOWN, ^caller_monitor, :process, ^caller, _reason} -> Process.exit(worker, :kill)
+      end
+    end)
+  end
+
+  defp await_beam_call(pid, monitor, ref, timeout) do
+    receive do
+      {^ref, _result, run_time} when run_time > timeout ->
+        Process.demonitor(monitor, [:flush])
+        :beam_limit
+
+      {^ref, result, _run_time} ->
+        Process.demonitor(monitor, [:flush])
+        {:ok, result}
+
+      {:DOWN, ^monitor, :process, ^pid, :killed} ->
+        :beam_limit
+
+      {:DOWN, ^monitor, :process, ^pid, {^ref, :not_started}} ->
+        :beam_limit
+
+      # An exit signal, like from exit(self(), reason), which the call can't catch.
+      {:DOWN, ^monitor, :process, ^pid, reason} ->
+        {:ok, {:error, :exit, reason, []}}
+    after
+      timeout ->
+        Process.exit(pid, :kill)
+
+        receive do
+          {:DOWN, ^monitor, :process, ^pid, _reason} -> :ok
+        end
+
+        # The result can arrive between the timeout and the kill.
+        receive do
+          {^ref, _result, _run_time} -> :ok
+        after
+          0 -> :ok
+        end
+
+        :beam_limit
+    end
+  end
+
+  defp apply_call(module, name, args) do
+    {:ok, apply(module, name, args)}
+  catch
+    kind, reason -> {:error, kind, reason, __STACKTRACE__}
+  end
+
+  # The upper bound is the longest wait receive ... after allows.
+  defp timeout!(opts) do
+    timeout = Keyword.get(opts, :timeout, @default_timeout)
+
+    if !is_integer(timeout) or timeout <= 0 or timeout > 4_294_967_295 do
+      raise ArgumentError,
+            ":timeout must be a positive number of milliseconds up to 4294967295, " <>
+              "got: #{inspect(timeout)}"
+    end
+
+    timeout
   end
 
   @doc """
@@ -281,7 +403,7 @@ defmodule Hologram.Test.BytecodeRunner do
   values, or errors with the same kind, reason and error_info map of the top stacktrace frame, and
   a function_clause error raised by the same function. A call that reached a function missing on
   the client fails too, so a test can't pass without running its calls. Takes the options of
-  `run_js/4`, and passes `:other_modules` to `run_beam/3` too. Also:
+  `run_js/4`, and passes `:other_modules` and `:timeout` to `run_beam/3` too. Also:
 
     * `:beam_results` - a map of calls to the values they return, `{:ok, term}`, that stand in
       for the BEAM's, for calls whose results differ between the BEAM's JITs (default: none)
@@ -293,7 +415,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
     beam_results =
       binary
-      |> run_beam_with_stacktrace(calls, Keyword.take(opts, [:other_modules]))
+      |> run_beam_with_stacktrace(calls, Keyword.take(opts, [:other_modules, :timeout]))
       |> Enum.zip_with(calls, fn beam_result, call -> Map.get(overrides, call, beam_result) end)
 
     js_results = run_js_with_stacktrace(binary, calls, tmp_dir, opts)
@@ -539,12 +661,14 @@ defmodule Hologram.Test.BytecodeRunner do
     import ERTS from "#{import_url("assets/js/erts.mjs")}";
     import HologramBoxedError from "#{import_url("assets/js/errors/boxed_error.mjs")}";
     import Interpreter from "#{import_url("assets/js/interpreter.mjs")}";
+    import Scheduler from "#{import_url("assets/js/erts/scheduler.mjs")}";
     import Type from "#{import_url("assets/js/type.mjs")}";
     import {defineRuntimeGlobals} from "#{import_url("test/javascript/support/runtime_globals.mjs")}";
     import {installMissingImportStubs, runCalls} from "#{import_url("test/javascript/support/bytecode_runner.mjs")}";
 
     defineRuntimeGlobals();
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
+    ERTS.scheduler = Scheduler;
 
     #{module_js}
     #{setup_js}
