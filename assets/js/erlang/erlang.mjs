@@ -615,6 +615,18 @@ const Erlang = {
   // End _fun_identity/1
   // Deps: []
 
+  // Start _is_valid_node_info_opts/1
+  "_is_valid_node_info_opts/1": (opts) =>
+    Type.isMap(opts) &&
+    Type.mapEntries(opts).every(
+      ([key, value]) =>
+        Type.isAtom(key) &&
+        ["connection_id", "node_type"].includes(Type.atomToString(key)) &&
+        Type.isBoolean(value),
+    ),
+  // End _is_valid_node_info_opts/1
+  // Deps: []
+
   // Start _is_valid_time_unit/1
   "_is_valid_time_unit/1": (unit) => {
     const validAtomUnits = [
@@ -1315,6 +1327,25 @@ const Erlang = {
   // End _md5_hash_blocks/2
   // Deps: []
 
+  // Returns the reason monitor_node/2 and monitor_node/3 raise for the given node and flag, or null
+  // when they're valid. The client has no distribution, so any other node is an error. The client's
+  // own node never goes down, so there's nothing to monitor.
+  // Start _monitor_node_error/2
+  "_monitor_node_error/2": (node, flag) => {
+    if (!Type.isAtom(node)) {
+      return "badarg";
+    }
+
+    // The BEAM checks the node before the flag.
+    if (Type.atomToString(node) !== ERTS.nodeTable.CLIENT_NODE) {
+      return "notalive";
+    }
+
+    return Type.isBoolean(flag) ? null : "badarg";
+  },
+  // End _monitor_node_error/2
+  // Deps: []
+
   // Mirrors the ERTS time_to_parts/2 shape check plus the IN_RANGE bounds
   // that univ_to_seconds, univ_to_local and local_to_univ apply. Returns
   // [year, month, day, hour, minute, second] as BigInts, or null when the
@@ -1387,6 +1418,43 @@ const Erlang = {
     return [year, month, day, hour, minute, second];
   },
   // End _parse_datetime/2
+  // Deps: []
+
+  // Returns the names of the nodes of the given type or list of types, without duplicates and with
+  // the client's own node last, or null when the term is neither. The client never connects to other
+  // nodes, so there are no visible, hidden or connected ones.
+  // Start _select_nodes/1
+  "_select_nodes/1": (nodeTypes) => {
+    if (!Type.isAtom(nodeTypes) && !Type.isProperList(nodeTypes)) {
+      return null;
+    }
+
+    const types = Type.isAtom(nodeTypes)
+      ? [nodeTypes]
+      : Type.listToArray(nodeTypes);
+
+    const validNames = ["connected", "hidden", "known", "this", "visible"];
+    const names = new Set();
+
+    for (const type of types) {
+      const name = Type.isAtom(type) ? Type.atomToString(type) : null;
+
+      if (!validNames.includes(name)) {
+        return null;
+      }
+
+      names.add(name);
+    }
+
+    const nodes = names.has("known") ? ERTS.nodeTable.getKnownNodes() : [];
+
+    if (names.has("known") || names.has("this")) {
+      nodes.push(ERTS.nodeTable.CLIENT_NODE);
+    }
+
+    return nodes;
+  },
+  // End _select_nodes/1
   // Deps: []
 
   // Start */2
@@ -3476,6 +3544,82 @@ const Erlang = {
   // End delete_element/2
   // Deps: []
 
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_get_data/1
+  "dist_ctrl_get_data/1": (handle) => {
+    Interpreter.raiseBifError("notsup", "erlang", "dist_ctrl_get_data", [
+      handle,
+    ]);
+  },
+  // End dist_ctrl_get_data/1
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_get_data_notification/1
+  "dist_ctrl_get_data_notification/1": (handle) => {
+    Interpreter.raiseBifError(
+      "notsup",
+      "erlang",
+      "dist_ctrl_get_data_notification",
+      [handle],
+    );
+  },
+  // End dist_ctrl_get_data_notification/1
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_get_opt/2
+  "dist_ctrl_get_opt/2": (handle, opt) => {
+    Interpreter.raiseBifError("notsup", "erlang", "dist_ctrl_get_opt", [
+      handle,
+      opt,
+    ]);
+  },
+  // End dist_ctrl_get_opt/2
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_input_handler/2
+  "dist_ctrl_input_handler/2": (handle, pid) => {
+    Interpreter.raiseBifError("notsup", "erlang", "dist_ctrl_input_handler", [
+      handle,
+      pid,
+    ]);
+  },
+  // End dist_ctrl_input_handler/2
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_put_data/2
+  "dist_ctrl_put_data/2": (handle, data) => {
+    Interpreter.raiseBifError("badarg", "erlang", "dist_ctrl_put_data", [
+      handle,
+      data,
+    ]);
+  },
+  // End dist_ctrl_put_data/2
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_set_opt/3
+  "dist_ctrl_set_opt/3": (handle, opt, value) => {
+    Interpreter.raiseBifError("notsup", "erlang", "dist_ctrl_set_opt", [
+      handle,
+      opt,
+      value,
+    ]);
+  },
+  // End dist_ctrl_set_opt/3
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_get_stat/1
+  "dist_get_stat/1": (handle) => {
+    Interpreter.raiseBifError("badarg", "erlang", "dist_get_stat", [handle]);
+  },
+  // End dist_get_stat/1
+  // Deps: []
+
   // Start div/2
   "div/2": (integer1, integer2) => {
     if (
@@ -4336,6 +4480,15 @@ const Erlang = {
   },
   // End iolist_to_binary/1
   // Deps: [:erlang.list_to_binary/1]
+
+  // OTP's version is Erlang code that compares the node name with nonode@nohost, so compiled it would
+  // return true for the client's node name.
+  // Start is_alive/0
+  "is_alive/0": () => {
+    return Type.boolean(false);
+  },
+  // End is_alive/0
+  // Deps: []
 
   // Start is_atom/1
   "is_atom/1": (term) => {
@@ -5430,6 +5583,57 @@ const Erlang = {
   // End min/2
   // Deps: []
 
+  // Start monitor_node/2
+  "monitor_node/2": (node, flag) => {
+    const errorReason = Erlang["_monitor_node_error/2"](node, flag);
+
+    if (errorReason !== null) {
+      Interpreter.raiseBifError(errorReason, "erlang", "monitor_node", [
+        node,
+        flag,
+      ]);
+    }
+
+    return Type.boolean(true);
+  },
+  // End monitor_node/2
+  // Deps: [:erlang._monitor_node_error/2]
+
+  // Start monitor_node/3
+  "monitor_node/3": (node, flag, opts) => {
+    const args = [node, flag, opts];
+
+    // The BEAM checks the options before the node and the flag.
+    const areOptsValid =
+      Type.isProperList(opts) &&
+      Type.listToArray(opts).every(
+        (opt) =>
+          Type.isAtom(opt) &&
+          Type.atomToString(opt) === "allow_passive_connect",
+      );
+
+    if (!areOptsValid) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "monitor_node",
+        args,
+        "erl_erts_errors",
+        "badopt",
+      );
+    }
+
+    const errorReason = Erlang["_monitor_node_error/2"](node, flag);
+
+    if (errorReason !== null) {
+      Interpreter.raiseBifError(errorReason, "erlang", "monitor_node", args);
+    }
+
+    return Type.boolean(true);
+  },
+  // End monitor_node/3
+  // Deps: [:erlang._monitor_node_error/2]
+
   // Start monotonic_time/0
   // See: docs/erlang_time_functions_porting_strategy.md
   "monotonic_time/0": () => {
@@ -5479,6 +5683,77 @@ const Erlang = {
   },
   // End node/0
   // Deps: []
+
+  // Start node/1
+  "node/1": (term) => {
+    if (!Type.isPid(term) && !Type.isPort(term) && !Type.isReference(term)) {
+      Interpreter.raiseBifError("badarg", "erlang", "node", [term]);
+    }
+
+    return Type.atom(term.node);
+  },
+  // End node/1
+  // Deps: []
+
+  // The client never connects to other nodes.
+  // Start nodes/0
+  "nodes/0": () => {
+    return Type.list();
+  },
+  // End nodes/0
+  // Deps: []
+
+  // Start nodes/1
+  "nodes/1": (nodeTypes) => {
+    const nodes = Erlang["_select_nodes/1"](nodeTypes);
+
+    if (nodes === null) {
+      Interpreter.raiseBifError("badarg", "erlang", "nodes", [nodeTypes]);
+    }
+
+    return Type.list(nodes.map((node) => Type.atom(node)));
+  },
+  // End nodes/1
+  // Deps: [:erlang._select_nodes/1]
+
+  // The client never connects to other nodes, so no node has a connection ID.
+  // Start nodes/2
+  "nodes/2": (nodeTypes, opts) => {
+    const nodes = Erlang["_select_nodes/1"](nodeTypes);
+
+    if (nodes === null || !Erlang["_is_valid_node_info_opts/1"](opts)) {
+      Interpreter.raiseBifError("badarg", "erlang", "nodes", [nodeTypes, opts]);
+    }
+
+    const isRequested = (key) => {
+      const value = Type.mapGet(opts, Type.atom(key));
+      return value !== undefined && Type.isTrue(value);
+    };
+
+    const hasConnectionId = isRequested("connection_id");
+    const hasNodeType = isRequested("node_type");
+
+    return Type.list(
+      nodes.map((node) => {
+        const info = [];
+
+        if (hasConnectionId) {
+          info.push([Type.atom("connection_id"), Type.atom("undefined")]);
+        }
+
+        if (hasNodeType) {
+          const nodeType =
+            node === ERTS.nodeTable.CLIENT_NODE ? "this" : "known";
+
+          info.push([Type.atom("node_type"), Type.atom(nodeType)]);
+        }
+
+        return Type.tuple([Type.atom(node), Type.map(info)]);
+      }),
+    );
+  },
+  // End nodes/2
+  // Deps: [:erlang._is_valid_node_info_opts/1, :erlang._select_nodes/1]
 
   // Start not/1
   "not/1": (term) => {
@@ -5768,6 +6043,28 @@ const Erlang = {
   // End send/2
   // Deps: []
 
+  // OTP's version is Erlang code whose guard compares the node with nonode@nohost, so compiled it
+  // would accept the client's node name. Both names are refused here.
+  // Start set_cookie/2
+  "set_cookie/2": (node, cookie) => {
+    if (
+      !Type.isAtom(node) ||
+      ["nonode@nohost", ERTS.nodeTable.CLIENT_NODE].includes(
+        Type.atomToString(node),
+      ) ||
+      !Type.isAtom(cookie)
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "set_cookie", [
+        node,
+        cookie,
+      ]);
+    }
+
+    Erlang["error/1"](Type.atom("distribution_not_started"));
+  },
+  // End set_cookie/2
+  // Deps: [:erlang.error/1]
+
   // Start setelement/3
   "setelement/3": (index, tuple, value) => {
     const raiseBadarg = () => {
@@ -5800,6 +6097,14 @@ const Erlang = {
     return Type.tuple(data);
   },
   // End setelement/3
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing that could change the node's name.
+  // Start setnode/2
+  "setnode/2": (node, creation) => {
+    Interpreter.raiseBifError("badarg", "erlang", "setnode", [node, creation]);
+  },
+  // End setnode/2
   // Deps: []
 
   // Start spawn/1

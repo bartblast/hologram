@@ -8,6 +8,7 @@ import {
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -264,6 +265,38 @@ describe("Erlang_Erts_Internal", () => {
       const result = cmpTerm(Type.charlist("a"), Type.bitstring("a"));
 
       assert.deepStrictEqual(result, Type.integer(-1));
+    });
+  });
+
+  describe("create_dist_channel/3", () => {
+    const createDistChannel = Erlang_Erts_Internal["create_dist_channel/3"];
+
+    it("plausible args", () => {
+      const result = createDistChannel(
+        Type.atom("a@host"),
+        Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 1, 0]),
+        Type.tuple([Type.integer(0), Type.integer(1)]),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("args of wrong types", () => {
+      const result = createDistChannel(
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+  });
+
+  describe("get_creation/0", () => {
+    it("returns undefined", () => {
+      const result = Erlang_Erts_Internal["get_creation/0"]();
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
     });
   });
 

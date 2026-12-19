@@ -165,6 +165,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
+  describe "create_dist_channel/3" do
+    test "plausible args" do
+      assert :erts_internal.create_dist_channel(:a@host, self(), {0, 1}) == :badarg
+    end
+
+    test "args of wrong types" do
+      assert :erts_internal.create_dist_channel(1, 2, 3) == :badarg
+    end
+  end
+
+  describe "get_creation/0" do
+    test "returns undefined" do
+      assert :erts_internal.get_creation() == :undefined
+    end
+  end
+
   describe "list_to_integer/2" do
     test "whole string" do
       assert :erts_internal.list_to_integer(~c"123", 10) == {123, []}
