@@ -1625,6 +1625,12 @@ async function timedLoad(cdp, side, timedPage) {
       });
 
       addSample(samples, "navigation", "navigation", navigationMs);
+
+      // The navigation or the page it shows may write too, and the page's own actions can start
+      // only after its render, so the quiet time counts from here.
+      page.step = "the end of its navigation";
+      page.lastActivity = performance.now();
+      await waitRequestsEnd(cdp, page);
     } else {
       addDocumentSamples(
         samples,
