@@ -11,11 +11,12 @@ defmodule HologramPagesBenchmark.RunLockTest do
     {socket, port}
   end
 
-  defp free_port do
-    {socket, port} = listen()
-    :gen_tcp.close(socket)
+  # All of them are held until the last one is picked, so no two are the same.
+  defp free_ports(count) do
+    listeners = Enum.map(1..count, fn _index -> listen() end)
+    Enum.each(listeners, fn {socket, _port} -> :gen_tcp.close(socket) end)
 
-    port
+    Enum.map(listeners, fn {_socket, port} -> port end)
   end
 
   defp claim!(lock_port, server_ports, await \\ fn -> :ok end) do
@@ -24,9 +25,9 @@ defmodule HologramPagesBenchmark.RunLockTest do
 
   describe "claim!/4" do
     test "clears what earlier runs left and holds the lock" do
-      lock_port = free_port()
+      [lock_port, server_port] = free_ports(2)
 
-      assert claim!(lock_port, [free_port()]) == :ok
+      assert claim!(lock_port, [server_port]) == :ok
       assert_received :cleared
 
       assert_raise RuntimeError, ~r/another run of the pages benchmark is in progress/, fn ->
@@ -36,13 +37,14 @@ defmodule HologramPagesBenchmark.RunLockTest do
 
     test "waits for a killed run before checking the server ports" do
       {server_socket, server_port} = listen()
+      [lock_port] = free_ports(1)
 
       await = fn ->
         refute_received :cleared
         :gen_tcp.close(server_socket)
       end
 
-      assert claim!(free_port(), [server_port], await) == :ok
+      assert claim!(lock_port, [server_port], await) == :ok
       assert_received :cleared
     end
 
@@ -58,9 +60,10 @@ defmodule HologramPagesBenchmark.RunLockTest do
 
     test "raises before clearing anything when a server port is taken" do
       {_socket, server_port} = listen()
+      [lock_port, free_port] = free_ports(2)
 
       assert_raise RuntimeError, ~r/port #{server_port} is taken/, fn ->
-        claim!(free_port(), [free_port(), server_port])
+        claim!(lock_port, [free_port, server_port])
       end
 
       refute_received :cleared
