@@ -15,9 +15,13 @@ defmodule HologramPagesBenchmark.Scenario do
   #   prepare - a function given the path of a side's copy of the app, which adjusts the copy for a
   #     local prod run. Optional
   #   database - the name of the app's database, when it has one. Each side's server then gets its
-  #     own, the name with the side appended, through BENCH_DATABASE, and a run drops both first
+  #     own, the name with _a or _b appended, through BENCH_DATABASE, and a run drops both first.
+  #     At most 61 bytes, since Postgres cuts a name to 63 and would then drop another database
 
   @default_build [["compile"]]
+
+  # What Postgres keeps of a name, less the side's suffix.
+  @max_database_bytes 61
 
   @type step ::
           {:click, String.t()}
@@ -97,9 +101,9 @@ defmodule HologramPagesBenchmark.Scenario do
     )
 
     check!(
-      is_binary(Map.get(scenario, :database, "")),
+      not Map.has_key?(scenario, :database) or database_name?(scenario.database),
       path,
-      "needs database as a string"
+      "needs database as a string of 1 to #{@max_database_bytes} bytes"
     )
   end
 
@@ -208,6 +212,8 @@ defmodule HologramPagesBenchmark.Scenario do
     |> Enum.take_while(&(not match?({:mouse_down, _selector}, &1)))
     |> Enum.all?(&(&1 != :mouse_up))
   end
+
+  defp database_name?(name), do: text?(name) and byte_size(name) <= @max_database_bytes
 
   # A name a step gives its measurement mustn't be one the browser part gives its own.
   defp measurement_name?(name) do

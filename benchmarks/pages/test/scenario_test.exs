@@ -298,8 +298,31 @@ defmodule HologramPagesBenchmark.ScenarioTest do
   test "raises when database isn't a string", %{tmp_dir: tmp_dir} do
     path = write_scenario!(tmp_dir, ~s|%{pages: [], database: :db}|)
 
-    assert_raise ArgumentError, "the scenario at #{path} needs database as a string", fn ->
+    assert_raise ArgumentError,
+                 "the scenario at #{path} needs database as a string of 1 to 61 bytes",
+                 fn -> Scenario.load(path) end
+  end
+
+  test "raises when the database name is empty", %{tmp_dir: tmp_dir} do
+    path = write_scenario!(tmp_dir, ~s|%{pages: [], database: ""}|)
+
+    assert_raise ArgumentError, ~r/needs database as a string of 1 to 61 bytes/, fn ->
       Scenario.load(path)
+    end
+  end
+
+  test "takes a database name only as long as Postgres keeps with a side's suffix", %{
+    tmp_dir: tmp_dir
+  } do
+    longest = String.duplicate("d", 61)
+    path = write_scenario!(tmp_dir, ~s|%{pages: [], database: "#{longest}"}|)
+
+    assert Scenario.load(path).database == longest
+
+    too_long_path = write_scenario!(tmp_dir, ~s|%{pages: [], database: "#{longest}d"}|)
+
+    assert_raise ArgumentError, ~r/needs database as a string of 1 to 61 bytes/, fn ->
+      Scenario.load(too_long_path)
     end
   end
 end
