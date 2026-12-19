@@ -36,7 +36,9 @@ import Erlang_Uri_String from "../../../assets/js/erlang/uri_string.mjs";
 import Hologram from "../../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
+import IdentityTracker from "../../../assets/js/identity_tracker.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import PageSnapshots from "../../../assets/js/page_snapshots.mjs";
 import RegexParseError from "../../../assets/js/erts/regex/regex_parse_error.mjs";
 import RegexParser from "../../../assets/js/erts/regex/regex_parser.mjs";
 import Renderer from "../../../assets/js/renderer.mjs";
@@ -429,6 +431,15 @@ export async function catchAsync(callable) {
   }
 
   return null;
+}
+
+// Undoes IdentityTracker.init(), so that a test that started the tracker leaves no period behind
+// for the next one.
+export function clearIdentityTracker() {
+  IdentityTracker.documentPeriod = null;
+  IdentityTracker.period = null;
+  IdentityTracker.periods = new Set();
+  IdentityTracker.tag = null;
 }
 
 // The real ScriptEvaluator.compile, which defineRuntimeGlobals replaces with compileInTestRealm.
@@ -1448,6 +1459,72 @@ export function inspectJs(term) {
   return term;
 }
 
+// jsdom has no OPFS. A directory held in memory: a read finds the files the test put in it,
+// and a write commits when it closes, or, with commits held, when the test settles it.
+export function installOpfs({holdCommits = false} = {}) {
+  const opfs = {
+    commits: [],
+    files: new Map(),
+    heldCommits: [],
+    writables: [],
+  };
+
+  const directory = {
+    getFileHandle: async (name, {create = false} = {}) => {
+      if (!create && !opfs.files.has(name)) {
+        throw new DOMException("File not found", "NotFoundError");
+      }
+
+      return {
+        createWritable: async () => {
+          let content;
+
+          const writable = {
+            close: () => {
+              const commit = () => {
+                opfs.files.set(name, content);
+                opfs.commits.push(writable);
+              };
+
+              if (!holdCommits) {
+                commit();
+                return Promise.resolve();
+              }
+
+              return new Promise((resolve, reject) => {
+                opfs.heldCommits.push({
+                  fail: () => reject(new Error("OPFS write failed")),
+                  name: name,
+                  succeed: () => {
+                    commit();
+                    resolve();
+                  },
+                  writable: writable,
+                });
+              });
+            },
+            write: async (data) => {
+              content = data;
+            },
+          };
+
+          opfs.writables.push(writable);
+
+          return writable;
+        },
+        getFile: async () => ({text: async () => opfs.files.get(name)}),
+      };
+    },
+  };
+
+  Object.defineProperty(navigator, "storage", {
+    configurable: true,
+    value: {getDirectory: async () => directory},
+  });
+
+  return opfs;
+}
+
 // The given query with the given relationship included, its sub-term narrowed by the given function
 // over the plain term - a sub-term built directly, as an executor may receive one, which an include
 // written in a query never builds.
@@ -1458,6 +1535,11 @@ export function narrowedInclude(query, name, narrow) {
     ...term,
     include: {...term.include, [name]: narrow(term.include[name])},
   };
+}
+
+// The path and query string the address bar shows.
+export function ownUrl() {
+  return `${window.location.pathname}${window.location.search}`;
 }
 
 export function putAction(component, action) {
@@ -1526,6 +1608,11 @@ export function registerWebApis() {
 // Hands the data layer to the runtime, as the runtime entry file of an app with a data model does.
 export function setDataLayer() {
   Hologram.dataLayer = DataLayer;
+}
+
+// What the snapshot of the given entry is kept under when its page is under the address bar's URL.
+export function snapshotKeyOf(historyId) {
+  return PageSnapshots.key(historyId, ownUrl());
 }
 
 export function syncFunFixture(paramNames, body) {

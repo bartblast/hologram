@@ -199,7 +199,7 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - With params: `<Link to={MyPage, id: 123}>text</Link>`.
 - `Link`, `put_page` and `put_redirect` put route params in the path and the page's other params in the query string, sorted by name. A query param that is `nil`, `""` or equal to its default is left out. Pass values in the param's type (`page: 2`, **not** `page: "2"`). Links don't cast before comparing with the default, so `page: "01"` writes `?page=01`. Building the URL raises for a missing, `nil` or `""` route param or required query param, an undeclared param, and a value that isn't an atom, number or string.
 - Programmatic navigation from actions: `put_page(component, MyPage)` or `put_page(component, MyPage, id: 123)`.
-- Hologram prefetches pages on `$pointer_down` for near-instant transitions.
+- Hologram prefetches pages on `$pointer_down` for near-instant transitions. Only a press with the main mouse button or the first finger, with no modifier key held, prefetches. A right-click, a middle-click or a Shift+click doesn't.
 - Navigating to a page loads it fresh from the server. Back/forward restores a page as the user left it, except after a login or logout: then the page renders fresh and its middleware runs. It also renders fresh after a deploy that changed the page's code, the runtime, the data model or any struct, once the tab has loaded the new code. A page is restored only under the URL it was left at, query string included. Moving between entries your own JavaScript pushes for the page on screen leaves it as is. Coming back to one from another page restores the state saved under its URL, or renders fresh. Jumps to a `#fragment` are left to the browser.
 
 ## Forms
