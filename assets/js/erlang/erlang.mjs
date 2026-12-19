@@ -2042,7 +2042,16 @@ const Erlang = {
       );
     }
 
-    return Type.atom(Bitstring.toText(binary));
+    const text = Bitstring.toText(binary);
+
+    if (text === false) {
+      Interpreter.raiseBifError("badarg", "erlang", "binary_to_atom", [
+        binary,
+        encoding,
+      ]);
+    }
+
+    return Type.atom(text);
   },
   // End binary_to_atom/2
   // Deps: []

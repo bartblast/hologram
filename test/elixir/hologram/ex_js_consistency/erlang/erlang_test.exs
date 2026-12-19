@@ -2717,6 +2717,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_atom, [:abc, :utf8]}
     end
 
+    test "raises ArgumentError if the first argument is not valid UTF-8" do
+      for binary <- [<<255>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid UTF8 encoding"),
+                     {:erlang, :binary_to_atom, [binary, :utf8]}
+      end
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(1)
 
@@ -2739,7 +2747,29 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   # Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
   # The client version works exactly the same as binary_to_atom/2.
-  # test "binary_to_existing_atom/2"
+  # The tests cover only the errors both versions raise.
+  describe "binary_to_existing_atom/2" do
+    test "raises ArgumentError if the first argument is not valid UTF-8" do
+      for binary <- [<<255>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid UTF8 encoding"),
+                     {:erlang, :binary_to_existing_atom, [binary, :utf8]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :erlang.binary_to_existing_atom(<<255>>, :utf8)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :binary_to_existing_atom, [<<255>>, :utf8],
+                [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
 
   describe "binary_to_float/1" do
     test "positive float without sign in decimal notation" do

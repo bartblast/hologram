@@ -5715,6 +5715,23 @@ describe("Erlang", () => {
       );
     });
 
+    it("raises ArgumentError if the first argument is not valid UTF-8", () => {
+      const invalidBytes = [
+        [0xff],
+        [0xc0, 0x80],
+        [0xed, 0xa0, 0x80],
+        [0x61, 0xc3],
+      ];
+
+      for (const bytes of invalidBytes) {
+        assertBoxedError(
+          () => binary_to_atom(Bitstring.fromBytes(bytes), encoding),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
+        );
+      }
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -5746,15 +5763,52 @@ describe("Erlang", () => {
   });
 
   describe("binary_to_existing_atom/2", () => {
+    const binary_to_existing_atom = Erlang["binary_to_existing_atom/2"];
+    const encoding = Type.atom("utf8");
+
     it("delegates to binary_to_atom/2", () => {
       const randomStr = `${Math.random()}`;
       const binary = Type.bitstring(randomStr);
-      const encoding = Type.atom("utf8");
 
-      const result = Erlang["binary_to_existing_atom/2"](binary, encoding);
+      const result = binary_to_existing_atom(binary, encoding);
       const expected = Erlang["binary_to_atom/2"](binary, encoding);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("raises ArgumentError if the first argument is not valid UTF-8", () => {
+      const invalidBytes = [
+        [0xff],
+        [0xc0, 0x80],
+        [0xed, 0xa0, 0x80],
+        [0x61, 0xc3],
+      ];
+
+      for (const bytes of invalidBytes) {
+        assertBoxedError(
+          () => binary_to_existing_atom(Bitstring.fromBytes(bytes), encoding),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
+        );
+      }
+    });
+
+    it("error frame carries args and error_info", () => {
+      const binary = Bitstring.fromBytes([0xff]);
+      let caught;
+
+      try {
+        binary_to_existing_atom(binary, encoding);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "binary_to_existing_atom",
+          Type.list([binary, encoding]),
+        ),
+      ]);
     });
   });
 
