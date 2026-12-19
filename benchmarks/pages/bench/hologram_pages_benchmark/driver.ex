@@ -217,6 +217,9 @@ defmodule HologramPagesBenchmark.Driver do
 
   # Starts both sides' servers, stopping the first when the second fails to start.
   defp serve!(sides, scenario) do
+    # Not the home page, which an app may not have.
+    %{path: page_path} = List.first(scenario.pages, %{path: "/"})
+
     sides
     |> Enum.zip(@server_ports)
     |> Enum.reduce([], fn {side, port}, started ->
@@ -228,7 +231,7 @@ defmodule HologramPagesBenchmark.Driver do
       log = Path.join(side.log_dir, "#{side.name}-server.log")
 
       try do
-        [{side, Server.start!(side.app_path, port, log, env)} | started]
+        [{side, Server.start!(side.app_path, port, page_path, log, env)} | started]
       rescue
         error ->
           Enum.each(started, fn {_side, server} -> Server.stop(server) end)

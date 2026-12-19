@@ -45,11 +45,11 @@ defmodule HologramPagesBenchmark.Server do
 
   @doc """
   Starts the app at the given path with mix phx.server in prod on the given port, logging to the
-  given file, with the given environment additions. Returns the server once its home page answers.
-  Raises when the port is taken, the server exits or it doesn't answer within 60 seconds.
+  given file, with the given environment additions. Returns the server once its page at the given path
+  answers. Raises when the port is taken, the server exits or it doesn't answer within 60 seconds.
   """
-  @spec start!(String.t(), pos_integer, String.t(), [{String.t(), String.t()}]) :: t
-  def start!(app_path, port_number, log, extra_env) do
+  @spec start!(String.t(), pos_integer, String.t(), String.t(), [{String.t(), String.t()}]) :: t
+  def start!(app_path, port_number, page_path, log, extra_env) do
     url = "http://127.0.0.1:#{port_number}"
 
     # A server left from an earlier run would answer the readiness poll for this one.
@@ -72,7 +72,7 @@ defmodule HologramPagesBenchmark.Server do
     deadline = System.monotonic_time(:millisecond) + @boot_timeout_ms
 
     try do
-      await_ready!(server, deadline)
+      await_ready!(server, page_path, deadline)
     rescue
       error ->
         stop(server)
@@ -115,7 +115,7 @@ defmodule HologramPagesBenchmark.Server do
     end
   end
 
-  defp await_ready!(server, deadline) do
+  defp await_ready!(server, page_path, deadline) do
     port = server.port
 
     receive do
@@ -126,7 +126,12 @@ defmodule HologramPagesBenchmark.Server do
       0 -> :ok
     end
 
-    case :httpc.request(:get, {server.url <> "/", []}, [autoredirect: false, timeout: 2_000], []) do
+    page_url =
+      server.url
+      |> URI.merge(page_path)
+      |> URI.to_string()
+
+    case :httpc.request(:get, {page_url, []}, [autoredirect: false, timeout: 2_000], []) do
       {:ok, {{_version, status, _reason}, _headers, _body}} when status in 200..399 ->
         server
 
@@ -138,7 +143,7 @@ defmodule HologramPagesBenchmark.Server do
         end
 
         Process.sleep(@poll_interval_ms)
-        await_ready!(server, deadline)
+        await_ready!(server, page_path, deadline)
     end
   end
 end
