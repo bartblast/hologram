@@ -1204,11 +1204,13 @@ async function measureSizes(cdp, sides, paths) {
 }
 
 // Evaluates the expression in the page, awaiting it when it's a promise, and returns its value.
-async function evaluate(cdp, page, expression) {
+// Throws when the page doesn't answer within the timeout.
+async function evaluate(cdp, page, expression, timeoutMs = COMMAND_TIMEOUT_MS) {
   const {exceptionDetails, result} = await cdp.send(
     "Runtime.evaluate",
     {awaitPromise: true, expression, returnByValue: true},
     page.sessionId,
+    timeoutMs,
   );
 
   if (exceptionDetails) {
@@ -1300,8 +1302,8 @@ async function pressKey(cdp, page, key) {
   );
 }
 
-async function readTimings(cdp, page) {
-  return evaluate(cdp, page, "globalThis.Hologram.timings");
+async function readTimings(cdp, page, timeoutMs = COMMAND_TIMEOUT_MS) {
+  return evaluate(cdp, page, "globalThis.Hologram.timings", timeoutMs);
 }
 
 // Waits for the document's boot render, the first render it records, and returns its entry.
@@ -1395,7 +1397,11 @@ async function readFinalTimings(cdp, page) {
 
   for (;;) {
     await waitRequestsEnd(cdp, page, deadline);
-    const entries = await readTimings(cdp, page);
+    const entries = await readTimings(
+      cdp,
+      page,
+      Math.max(deadline - performance.now(), 0),
+    );
 
     const isEveryWriteConfirmed = [...page.requests.values()].every(
       (request) => !request.isWrite || request.isConfirmed,
