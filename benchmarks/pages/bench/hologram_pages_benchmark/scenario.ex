@@ -19,6 +19,7 @@ defmodule HologramPagesBenchmark.Scenario do
   #     original. Optional
   #   database - the name of the app's database, when it has one. Each side's server then gets its
   #     own, the name with _a or _b appended, through BENCH_DATABASE, and a run drops both first.
+  #     The app must use the Postgres on localhost with the postgres user, where the run drops them.
   #     At most 61 bytes, since Postgres cuts a name to 63 and would then drop another database
 
   @default_build [["compile"]]
