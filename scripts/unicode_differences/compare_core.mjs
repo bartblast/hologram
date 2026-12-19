@@ -3,6 +3,7 @@
 // Finds the characters for which the client classes don't give the server's answer. It imports
 // nothing from Node, so it can run in any browser.
 
+import IdentifierUnicode from "../../assets/js/erts/unicode/identifier_unicode.mjs";
 import RegexUnicode from "../../assets/js/erts/unicode/regex_unicode.mjs";
 import StringUnicode from "../../assets/js/erts/unicode/string_unicode.mjs";
 
@@ -20,6 +21,43 @@ const HANGUL_LVT_FIRSTS = [
 ];
 
 const HANGUL_LVT_SECONDS = [0x11a7, 0x11a8, 0x11c2, 0x11c3];
+
+// Takes the server's answers about identifiers, with its runs as [first, last, class, scripts] and
+// its normalizations as [from, to], and the client literals {identifiers}. Returns the sorted ranges
+// of the characters with another class, normalization or scripts. The scripts are compared only for
+// the characters in the runs.
+export function compareIdentifiers({runs, normalizations}, literals) {
+  const client = new IdentifierUnicode(literals);
+  const classes = new Map();
+  const normalized = new Map(normalizations);
+  const differences = {classes: [], normalizations: [], scripts: []};
+
+  for (const [first, last, characterClass, scripts] of runs) {
+    const scriptsText = JSON.stringify(scripts);
+
+    for (let codePoint = first; codePoint <= last; codePoint++) {
+      classes.set(codePoint, characterClass);
+
+      if (JSON.stringify(client.scripts(codePoint)) !== scriptsText) {
+        addToRanges(differences.scripts, codePoint);
+      }
+    }
+  }
+
+  for (let codePoint = 0; codePoint <= MAX_CODE_POINT; codePoint++) {
+    if (client.classOf(codePoint) !== (classes.get(codePoint) ?? null)) {
+      addToRanges(differences.classes, codePoint);
+    }
+
+    if (
+      client.normalize(codePoint) !== (normalized.get(codePoint) ?? codePoint)
+    ) {
+      addToRanges(differences.normalizations, codePoint);
+    }
+  }
+
+  return differences;
+}
 
 // Takes the server's ranges of characters by regex property, and the client literals
 // {unassigned, regex}. Returns, by property, the sorted ranges of the characters that have the

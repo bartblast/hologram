@@ -6,8 +6,9 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   # unassigned, and the server's answers for the characters some supported browser gets wrong.
   #
   # unicode_differences.txt lists those characters, without the answers, which come from the running
-  # OTP. scripts/unicode_differences/update_list.exs writes it.
+  # OTP and Elixir. scripts/unicode_differences/update_list.exs writes it.
 
+  alias Hologram.Compiler.IdentifierUnicode
   alias Hologram.Compiler.RegexUnicode
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeRuns
@@ -84,13 +85,57 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   - `regex` - the characters that have some regex property in a browser but not on one of those
     servers, or the other way round, and the unassigned characters with other properties than most
     unassigned ones have
+  - `identifiers` - the characters whose scripts some browser answers differently than one of those
+    servers
   """
   @type t :: %{
           unicode_version: {non_neg_integer, non_neg_integer},
           unassigned: ranges,
           strings: strings,
-          regex: ranges
+          regex: ranges,
+          identifiers: ranges
         }
+
+  @doc """
+  Returns the JS literal with the server's answers to questions about the characters of an
+  identifier, which the module comment of assets/js/erts/unicode/identifier_unicode.mjs describes.
+  """
+  @spec identifiers_literal() :: String.t()
+  def identifiers_literal do
+    identifiers_literal(IdentifierUnicode.answers(), list().identifiers)
+  end
+
+  @doc """
+  Builds the literal of `identifiers_literal/0` from the given answers of
+  `Hologram.Compiler.IdentifierUnicode.answers/1` and the listed characters.
+  """
+  @spec identifiers_literal(IdentifierUnicode.answers(), ranges) :: String.t()
+  def identifiers_literal(answers, listed) do
+    classes =
+      answers.runs
+      |> Enum.map(fn {first, last, class, _scripts} -> {first, last, Atom.to_string(class)} end)
+      |> UnicodeRuns.literal()
+
+    scripts =
+      answers.runs
+      |> Enum.map(fn {first, last, _class, scripts} ->
+        {first, last, Enum.join(scripts || [], ",")}
+      end)
+      |> clip(listed)
+      |> UnicodeRuns.literal()
+
+    normalizations =
+      Enum.map_join(answers.normalizations, ",", fn {from, to} -> "[#{from},#{to}]" end)
+
+    fields = [
+      "classes:#{classes}",
+      "names:#{Jason.encode!(answers.names)}",
+      "normalizations:[#{normalizations}]",
+      "scripts:#{scripts}"
+    ]
+
+    "{#{Enum.join(fields, ",")}}"
+  end
 
   @doc """
   Returns the checked-in list.
@@ -154,7 +199,8 @@ defmodule Hologram.Compiler.UnicodeDifferences do
       unicode_version: {String.to_integer(major), String.to_integer(minor)},
       unassigned: parse_ranges(entries, "unassigned"),
       strings: Map.put(strings, :compose, pairs),
-      regex: parse_ranges(entries, "regex")
+      regex: parse_ranges(entries, "regex"),
+      identifiers: parse_ranges(entries, "identifiers")
     }
   end
 

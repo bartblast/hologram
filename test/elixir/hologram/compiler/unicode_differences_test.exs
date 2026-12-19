@@ -2,6 +2,7 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Compiler.UnicodeDifferences
 
+  alias Hologram.Compiler.IdentifierUnicode
   alias Hologram.Compiler.RegexUnicode
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeRuns
@@ -35,16 +36,47 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     |> Jason.encode!()
   end
 
+  describe "identifiers_literal/0" do
+    test "is the literal of the server's answers for the listed characters" do
+      assert identifiers_literal() ==
+               identifiers_literal(IdentifierUnicode.answers(), list().identifiers)
+    end
+  end
+
+  describe "identifiers_literal/2" do
+    test "has every class, and the scripts of the listed characters only" do
+      answers = %{
+        runs: [
+          {200, 209, :start, ["Latin", "Han with Bopomofo"]},
+          {210, 219, :atom, nil},
+          {230, 239, :continue, ["Latin"]}
+        ],
+        normalizations: [{181, 956}, {182, 957}],
+        names: ["Latin", "Han with Bopomofo"]
+      }
+
+      classes =
+        UnicodeRuns.literal([{200, 209, "start"}, {210, 219, "atom"}, {230, 239, "continue"}])
+
+      scripts =
+        UnicodeRuns.literal([{208, 209, "Latin,Han with Bopomofo"}, {210, 211, ""}])
+
+      assert identifiers_literal(answers, [{208, 211}, {220, 225}]) ==
+               ~s'{classes:#{classes},names:["Latin","Han with Bopomofo"],' <>
+                 "normalizations:[[181,956],[182,957]],scripts:#{scripts}}"
+    end
+  end
+
   describe "list/0" do
     test "has sorted ranges that don't touch" do
-      %{unassigned: unassigned, strings: strings, regex: regex} = list()
+      %{unassigned: unassigned, strings: strings, regex: regex, identifiers: identifiers} = list()
 
       question_ranges =
         strings
         |> Map.delete(:compose)
         |> Map.values()
 
-      for ranges <- [unassigned, regex | question_ranges] do
+      for ranges <- [unassigned, regex, identifiers | question_ranges] do
         assert ranges != []
 
         Enum.reduce(ranges, -2, fn {first, last}, previous_last ->
@@ -73,6 +105,36 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
 
     # The list is made with several browsers' Unicode data. Here the one of this Node is checked.
     # Node's timeout is below ExUnit's own one, so that a Node that hangs gets killed.
+    test "give the server's answer to every identifier question for every character", %{
+      tmp_dir: tmp_dir
+    } do
+      %{runs: runs, normalizations: normalizations} = IdentifierUnicode.answers()
+
+      identifiers_json =
+        Jason.encode!(%{
+          runs: Enum.map(runs, &Tuple.to_list/1),
+          normalizations: Enum.map(normalizations, &Tuple.to_list/1)
+        })
+
+      input_path = Path.join(tmp_dir, "input.mjs")
+
+      File.write!(input_path, """
+      export default {
+        answers: {identifiers: #{identifiers_json}},
+        literals: {identifiers: #{identifiers_literal()}},
+      };
+      """)
+
+      {output, status} =
+        NodeRunner.run([@comparer_path, input_path], tmp_dir, "comparing the answers", 30_000)
+
+      assert {status, output} == {0, output}
+
+      assert Jason.decode!(output) == %{
+               "identifiers" => %{"classes" => [], "normalizations" => [], "scripts" => []}
+             }
+    end
+
     test "give the server's answer to every string question for every character", %{
       tmp_dir: tmp_dir
     } do
@@ -206,6 +268,9 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
 
       regex
         00B7 0300-030E
+
+      identifiers
+        02BC 0CE6-0CEF
       """
 
       parsed = parse(text)
@@ -215,6 +280,7 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
       assert parsed.strings.category == [{0x0295, 0x0295}]
       assert parsed.strings.compose == [{0x105D2, 0x0307}, {0x113C2, 0x113B8}]
       assert parsed.regex == [{0x00B7, 0x00B7}, {0x0300, 0x030E}]
+      assert parsed.identifiers == [{0x02BC, 0x02BC}, {0x0CE6, 0x0CEF}]
     end
 
     test "gives missing entries no items" do
@@ -224,6 +290,7 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
       assert parsed.strings.category == []
       assert parsed.strings.compose == []
       assert parsed.regex == []
+      assert parsed.identifiers == []
     end
 
     test "reads Windows line endings" do

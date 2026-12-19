@@ -4,6 +4,7 @@
 // {k, r, v}, with the numbers in r and v in base 36:
 //   - k: the different value texts. A text is a word, or a comma-separated list of decimal
 //     integers, where "@n" stands for the code point plus n. An empty text is an empty list.
+//     A class can give its texts another meaning, which its own comment describes.
 //   - r: the runs, sorted and separated by spaces, each as "gap.length". The gap is the difference
 //     between the run's first code point and the last one of the previous run (0 for the first
 //     run). The length is left out, with its dot, when the run has one character.

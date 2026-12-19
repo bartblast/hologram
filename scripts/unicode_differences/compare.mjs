@@ -12,9 +12,17 @@
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 
-import {compareRegex, compareStrings} from "./compare_core.mjs";
+import {
+  compareIdentifiers,
+  compareRegex,
+  compareStrings,
+} from "./compare_core.mjs";
 
-const COMPARERS = {regex: compareRegex, strings: compareStrings};
+const COMPARERS = {
+  identifiers: compareIdentifiers,
+  regex: compareRegex,
+  strings: compareStrings,
+};
 
 const {default: input} = await import(pathToFileURL(resolve(process.argv[2])));
 
