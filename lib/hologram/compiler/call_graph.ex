@@ -379,10 +379,7 @@ defmodule Hologram.Compiler.CallGraph do
     {:lists, :map, 2},
     {:lists, :mapfoldl, 3},
     {:lists, :sort, 2},
-    {:maps, :fold, 3},
-    {:maps, :intersect_with, 3},
     {:maps, :map, 2},
-    {:maps, :merge_with, 3},
     {:sets, :filter, 2}
   ]
 

@@ -30,7 +30,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   test ":proplists", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:proplists, tmp_dir,
-      other_modules: [:lists],
+      other_modules: [:lists, :maps],
       skipped: [
         # every call reaches sets:new/0, which this test's runtime doesn't load
         get_keys: 1
@@ -44,12 +44,42 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test ":sets", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:sets, tmp_dir,
       args: sets_args(),
-      other_modules: [:lists, :proplists]
+      other_modules: [:lists, :maps, :proplists]
     )
   end
 
   test ":maps", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:maps, tmp_dir, args: maps_args(), other_modules: [:lists])
+  end
+
+  # Walks the iterators to the end, which the :maps test doesn't do, since it calls each function on its
+  # own. The BEAM gives 150 entries in more than one batch.
+  test "ordered map iterators", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(ordered_map_iterators).
+    -export([walk/2, walk_by_fun/1]).
+
+    walk(Map, Order) -> entries(maps:next(maps:iterator(Map, Order))).
+
+    walk_by_fun(Map) -> walk(Map, fun(A, B) -> {A rem 10, A} =< {B rem 10, B} end).
+
+    entries({Key, Value, Iterator}) -> [{Key, Value} | entries(maps:next(Iterator))];
+    entries(none) -> [].
+    """
+
+    maps = [%{}, %{3 => :c, 1 => :a, 12 => :b}, Map.new(1..150, &{&1, -&1})]
+
+    calls =
+      for(map <- maps, order <- [:ordered, :reversed], do: {:walk, [map, order]}) ++
+        for(map <- maps, do: {:walk_by_fun, [map]})
+
+    other_modules =
+      Enum.map([:lists, :maps], fn module ->
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
+      end)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, other_modules: other_modules)
   end
 
   # Only the functions OTP writes in Erlang that replaced hand-written ports run here.
@@ -763,9 +793,55 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           args <- [[fun, map, other], [fun, other, map]],
           do: args
 
+    # What the functions check before they call the fun.
+    bad_with_maps = [
+      [:abc, map, map],
+      [&:lists.map/2, map, map],
+      [&:lists.foldl/3, :abc, map],
+      [&:lists.foldl/3, map, :abc],
+      [:abc, :abc, :abc]
+    ]
+
+    iterators = [
+      :none,
+      [0 | map],
+      [0 | %{}],
+      [[1, 2, 3] | map],
+      [[3, 1, 2] | map],
+      # names a missing key
+      [[1, 4] | map],
+      {1, :a, {2, :b, [0 | %{3 => :c}]}},
+      {1, :a, {2, :b, [[3] | map]}},
+      {1, :a, {2, :b, :none}},
+      # broken at the end
+      {1, :a, {2, :b, :abc}},
+      {1, 2, 3},
+      [1 | 2],
+      :abc
+    ]
+
     %{
-      {:intersect_with, 3} => with_maps,
-      {:merge_with, 3} => with_maps,
+      {:fold, 3} =>
+        [[:abc, 0, map], [&:lists.map/2, 0, map], [:abc, 0, :abc]] ++
+          for(fun <- made_funs(3), term <- [map | iterators], do: [fun, :acc, term]),
+      {:get, 3} => [[2, map, :default], [4, map, :default], [2, :abc, :default]],
+      {:intersect, 2} => [
+        [map, %{2 => :d}],
+        [%{2 => :d}, map],
+        [map, %{0 => :d, 1 => :e, 3 => :f, 4 => :g}],
+        [map, %{4 => :d}],
+        [map, %{}],
+        [map, :abc],
+        [:abc, map],
+        [:abc, :abc]
+      ],
+      {:intersect_with, 3} => with_maps ++ bad_with_maps,
+      {:is_iterator_valid, 1} => Enum.map(iterators, &[&1]),
+      {:iterator, 1} => [[map], [:abc]],
+      {:map, 2} => for(fun <- made_funs(2), term <- [map | iterators], do: [fun, term]),
+      {:merge_with, 3} => with_maps ++ bad_with_maps,
+      {:next, 1} => Enum.map(iterators, &[&1]),
+      {:to_list, 1} => Enum.map([map | iterators], &[&1]),
       {:update_with, 3} => for(fun <- made_funs(1), key <- [1, 2, 3], do: [key, fun, map]),
       {:update_with, 4} => for(fun <- made_funs(1), key <- [1, 2, 3], do: [key, fun, :init, map])
     }

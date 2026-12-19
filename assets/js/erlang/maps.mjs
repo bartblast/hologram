@@ -9,6 +9,10 @@ import Type from "../type.mjs";
 // If the given ported Erlang function calls other Erlang functions, then list such dependencies in the "Deps" comment (see :erlang./=/2 for an example).
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
+// OTP writes map/2 in Erlang, so it could be compiled from bytecode instead. Its port stays because the compiled version
+// overflows the JS stack on maps of a few thousand entries, until compiled code can pause (#2304). The other functions
+// ported here are C functions, all but the helper _iterator_entries/1.
+
 const Erlang_Maps = {
   // Walks an iterator of any kind: the :none atom, a {key, value, iterator}
   // tuple, or the [path | map] improper list, where the path is an integer or,
@@ -73,66 +77,6 @@ const Erlang_Maps = {
   // End find/2
   // Deps: []
 
-  // TODO: implement iterators
-  // Start fold/3
-  "fold/3": (fun, initialAcc, map) => {
-    if (!Type.isAnonymousFunction(fun) || fun.arity !== 3) {
-      Interpreter.raiseBifError("badarg", "maps", "fold", [
-        fun,
-        initialAcc,
-        map,
-      ]);
-    }
-
-    if (!Type.isMap(map)) {
-      Interpreter.raiseBifError(["badmap", map], "maps", "fold", [
-        fun,
-        initialAcc,
-        map,
-      ]);
-    }
-
-    return Type.mapEntries(map).reduce(
-      (acc, [key, value]) =>
-        Interpreter.callAnonymousFunctionSync(fun, [key, value, acc]),
-      initialAcc,
-    );
-  },
-  // End fold/3
-  // Deps: []
-
-  // Start async fold/3
-  "fold@async/3": async (fun, initialAcc, map) => {
-    if (!Type.isAnonymousFunction(fun) || fun.arity !== 3) {
-      Interpreter.raiseBifError("badarg", "maps", "fold", [
-        fun,
-        initialAcc,
-        map,
-      ]);
-    }
-
-    if (!Type.isMap(map)) {
-      Interpreter.raiseBifError(["badmap", map], "maps", "fold", [
-        fun,
-        initialAcc,
-        map,
-      ]);
-    }
-
-    let acc = initialAcc;
-
-    for (const [key, value] of Type.mapEntries(map)) {
-      acc = await Interpreter.asyncCallAnonymousFunction(fun, [
-        key,
-        value,
-        acc,
-      ]);
-    }
-
-    return acc;
-  },
-  // End async fold/3
-
   // Start from_keys/2
   "from_keys/2": (keys, value) => {
     if (!Type.isProperList(keys)) {
@@ -196,174 +140,6 @@ const Erlang_Maps = {
   // End get/2
   // Deps: []
 
-  // Start get/3
-  "get/3": (key, map, defaultValue) => {
-    if (!Type.isMap(map)) {
-      Interpreter.raiseFramelessError(["badmap", map]);
-    }
-
-    const value = Type.mapGet(map, key);
-
-    if (value !== undefined) {
-      return value;
-    }
-
-    return defaultValue;
-  },
-  // End get/3
-  // Deps: []
-
-  // Start intersect/2
-  "intersect/2": (map1, map2) => {
-    if (!Type.isMap(map1)) {
-      Interpreter.raiseBifError(["badmap", map1], "maps", "intersect", [
-        map1,
-        map2,
-      ]);
-    }
-
-    if (!Type.isMap(map2)) {
-      Interpreter.raiseBifError(["badmap", map2], "maps", "intersect", [
-        map1,
-        map2,
-      ]);
-    }
-
-    const pairs = [];
-
-    for (const [key, _value1] of Type.mapEntries(map1)) {
-      const value2 = Type.mapGet(map2, key);
-
-      if (value2 !== undefined) {
-        pairs.push([key, value2]);
-      }
-    }
-
-    return Type.map(pairs);
-  },
-  // End intersect/2
-  // Deps: []
-
-  // Start intersect_with/3
-  "intersect_with/3": (fun, map1, map2) => {
-    if (!Type.isAnonymousFunction(fun) || fun.arity !== 3) {
-      Interpreter.raiseBifError("badarg", "maps", "intersect_with", [
-        fun,
-        map1,
-        map2,
-      ]);
-    }
-
-    if (!Type.isMap(map1)) {
-      Interpreter.raiseBifError(["badmap", map1], "maps", "intersect_with", [
-        fun,
-        map1,
-        map2,
-      ]);
-    }
-
-    if (!Type.isMap(map2)) {
-      Interpreter.raiseBifError(["badmap", map2], "maps", "intersect_with", [
-        fun,
-        map1,
-        map2,
-      ]);
-    }
-
-    const pairs = [];
-
-    for (const [key, value1] of Type.mapEntries(map1)) {
-      const value2 = Type.mapGet(map2, key);
-
-      if (value2 !== undefined) {
-        pairs.push([
-          key,
-          Interpreter.callAnonymousFunctionSync(fun, [key, value1, value2]),
-        ]);
-      }
-    }
-
-    return Type.map(pairs);
-  },
-  // End intersect_with/3
-  // Deps: []
-
-  // Start async intersect_with/3
-  "intersect_with@async/3": async (fun, map1, map2) => {
-    if (!Type.isAnonymousFunction(fun) || fun.arity !== 3) {
-      Interpreter.raiseBifError("badarg", "maps", "intersect_with", [
-        fun,
-        map1,
-        map2,
-      ]);
-    }
-
-    if (!Type.isMap(map1)) {
-      Interpreter.raiseBifError(["badmap", map1], "maps", "intersect_with", [
-        fun,
-        map1,
-        map2,
-      ]);
-    }
-
-    if (!Type.isMap(map2)) {
-      Interpreter.raiseBifError(["badmap", map2], "maps", "intersect_with", [
-        fun,
-        map1,
-        map2,
-      ]);
-    }
-
-    const pairs = [];
-
-    for (const [key, value1] of Type.mapEntries(map1)) {
-      const value2 = Type.mapGet(map2, key);
-
-      if (value2 !== undefined) {
-        pairs.push([
-          key,
-          await Interpreter.asyncCallAnonymousFunction(fun, [
-            key,
-            value1,
-            value2,
-          ]),
-        ]);
-      }
-    }
-
-    return Type.map(pairs);
-  },
-  // End async intersect_with/3
-
-  // Doc-hidden OTP internal (-doc false), exported for :erl_stdlib_errors.
-  // Covers the iterator shapes the client can produce: the :none atom,
-  // {key, value, iterator} tuples (validated recursively, unlike the shallow
-  // shape check next/1 uses), and the [path | map] improper list form.
-  // Start is_iterator_valid/1
-  "is_iterator_valid/1": (iterator) => {
-    let current = iterator;
-
-    while (Type.isTuple(current) && Type.tupleSize(current) === 3) {
-      current = Type.tupleGet(current, 2);
-    }
-
-    if (Type.isAtom(current) && Type.atomToString(current) === "none") {
-      return Type.boolean(true);
-    }
-
-    if (!Type.isImproperList(current)) {
-      return Type.boolean(false);
-    }
-
-    const items = Type.listToArray(current);
-
-    return Type.boolean(
-      items.length === 2 && Type.isInteger(items[0]) && Type.isMap(items[1]),
-    );
-  },
-  // End is_iterator_valid/1
-  // Deps: []
-
   // The BEAM implements this function with the is_map_key BIF, so its errors
   // report the :erlang.is_map_key/2 identity with erts error_info.
   // Start is_key/2
@@ -378,17 +154,6 @@ const Erlang_Maps = {
     return Type.boolean(Type.mapHas(map, key));
   },
   // End is_key/2
-  // Deps: []
-
-  // Start iterator/1
-  "iterator/1": (map) => {
-    if (!Type.isMap(map)) {
-      Interpreter.raiseBifError(["badmap", map], "maps", "iterator", [map]);
-    }
-
-    return Type.improperList([Type.integer(0), map]);
-  },
-  // End iterator/1
   // Deps: []
 
   // Start keys/1
@@ -484,138 +249,6 @@ const Erlang_Maps = {
   // End merge/2
   // Deps: []
 
-  // Start merge_with/3
-  "merge_with/3": (combiner, map1, map2) => {
-    if (!Type.isAnonymousFunction(combiner) || combiner.arity !== 3) {
-      Interpreter.raiseBifError("badarg", "maps", "merge_with", [
-        combiner,
-        map1,
-        map2,
-      ]);
-    }
-
-    if (!Type.isMap(map1)) {
-      Interpreter.raiseBifError(["badmap", map1], "maps", "merge_with", [
-        combiner,
-        map1,
-        map2,
-      ]);
-    }
-
-    if (!Type.isMap(map2)) {
-      Interpreter.raiseBifError(["badmap", map2], "maps", "merge_with", [
-        combiner,
-        map1,
-        map2,
-      ]);
-    }
-
-    const pairs = [];
-
-    for (const [key, value2] of Type.mapEntries(map2)) {
-      const value1 = Type.mapGet(map1, key);
-
-      const newValue =
-        value1 !== undefined
-          ? Interpreter.callAnonymousFunctionSync(combiner, [
-              key,
-              value1,
-              value2,
-            ])
-          : value2;
-
-      pairs.push([key, newValue]);
-    }
-
-    return Type.mapMerge(map1, Type.map(pairs));
-  },
-  // End merge_with/3
-  // Deps: []
-
-  // Start async merge_with/3
-  "merge_with@async/3": async (combiner, map1, map2) => {
-    if (!Type.isAnonymousFunction(combiner) || combiner.arity !== 3) {
-      Interpreter.raiseBifError("badarg", "maps", "merge_with", [
-        combiner,
-        map1,
-        map2,
-      ]);
-    }
-
-    if (!Type.isMap(map1)) {
-      Interpreter.raiseBifError(["badmap", map1], "maps", "merge_with", [
-        combiner,
-        map1,
-        map2,
-      ]);
-    }
-
-    if (!Type.isMap(map2)) {
-      Interpreter.raiseBifError(["badmap", map2], "maps", "merge_with", [
-        combiner,
-        map1,
-        map2,
-      ]);
-    }
-
-    const pairs = [];
-
-    for (const [key, value2] of Type.mapEntries(map2)) {
-      const value1 = Type.mapGet(map1, key);
-
-      const newValue =
-        value1 !== undefined
-          ? await Interpreter.asyncCallAnonymousFunction(combiner, [
-              key,
-              value1,
-              value2,
-            ])
-          : value2;
-
-      pairs.push([key, newValue]);
-    }
-
-    return Type.mapMerge(map1, Type.map(pairs));
-  },
-  // End async merge_with/3
-
-  // Start next/1
-  "next/1": (iterator) => {
-    // Accepts what maps:next/1 accepts, without validating tuple tails: any
-    // {key, value, iterator} tuple, a [path | map] improper list, or :none -
-    // unlike the recursive is_iterator_valid/1.
-    const items = Type.isImproperList(iterator)
-      ? Type.listToArray(iterator)
-      : null;
-
-    const isIteratorShaped =
-      (Type.isTuple(iterator) && Type.tupleSize(iterator) === 3) ||
-      (items !== null &&
-        items.length === 2 &&
-        Type.isInteger(items[0]) &&
-        Type.isMap(items[1])) ||
-      (Type.isAtom(iterator) && Type.atomToString(iterator) === "none");
-
-    if (!isIteratorShaped) {
-      Interpreter.raiseBifError("badarg", "maps", "next", [iterator]);
-    }
-
-    if (Type.isTuple(iterator)) {
-      return iterator;
-    }
-
-    if (items !== null) {
-      return Type.mapEntries(items[1]).reduceRight(
-        (acc, [key, value]) => Type.tuple([key, value, acc]),
-        Type.atom("none"),
-      );
-    }
-
-    return Type.atom("none");
-  },
-  // End next/1
-  // Deps: []
-
   // Start put/3
   "put/3": (key, value, map) => {
     if (!Type.isMap(map)) {
@@ -660,24 +293,6 @@ const Erlang_Maps = {
   },
   // End take/2
   // Deps: [:maps.remove/2]
-
-  // TODO: implement iterators
-  // Start to_list/1
-  "to_list/1": (mapOrIterator) => {
-    if (!Type.isMap(mapOrIterator)) {
-      Interpreter.raiseBifError(["badmap", mapOrIterator], "maps", "to_list", [
-        mapOrIterator,
-      ]);
-    }
-
-    return Type.list(
-      Type.mapEntries(mapOrIterator).map(([key, value]) =>
-        Type.tuple([key, value]),
-      ),
-    );
-  },
-  // End to_list/1
-  // Deps: []
 
   // Start update/3
   "update/3": (key, value, map) => {

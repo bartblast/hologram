@@ -111,7 +111,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     in_list([_, F], Args) -> apply(F, Args).
     in_improper_list([_ | F], Args) -> apply(F, Args).
     in_tuple({_, {F}}, Args) -> apply(F, Args).
-    in_map(Map, Args) -> [{F, G}] = maps:to_list(Map), {apply(F, Args), apply(G, Args)}.
+    in_map(Map, Args) -> [F] = maps:keys(Map), [G] = maps:values(Map), {apply(F, Args), apply(G, Args)}.
     nested(F, Args) -> apply(apply(F, []), Args).
     """
 
