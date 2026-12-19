@@ -10,6 +10,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   @moduletag :tmp_dir
 
+  @clock_units [:native, :perf_counter]
+
   # Each module's :skipped list names the exported functions the run may skip, one per line and
   # sorted, so that a PR making a function compile removes its line. A function is skipped too when
   # no call passes, like one whose every call reaches a function the client lacks, or when the only
@@ -84,6 +86,25 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   # Only the functions OTP writes in Erlang that replaced hand-written ports run here.
   test ":erlang", %{tmp_dir: tmp_dir} do
+    # The client's clocks tick in nanoseconds. The clocks of some BEAMs tick in another unit, like on
+    # Windows, and there a conversion from or to a clock's unit gives another result.
+    known_time_units =
+      if Enum.all?(@clock_units, &(:erlang.convert_time_unit(1, :second, &1) == 1_000_000_000)) do
+        %{}
+      else
+        %{{:convert_time_unit, 3} => "by design"}
+      end
+
+    known =
+      Map.merge(known_time_units, %{
+        # the client makes the atoms that don't exist yet
+        {:binary_to_existing_atom, 1} => "#2571",
+        # the BEAM looks only at the low byte of an element, the client at the whole integer
+        {:list_to_integer, 1} => "by design",
+        # the BEAM looks only at the low byte of an element, the client at the whole integer
+        {:list_to_integer, 2} => "by design"
+      })
+
     run =
       assert_module_runs_like_beam(:erlang, tmp_dir,
         args: erlang_args(),
@@ -99,21 +120,18 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           list_to_integer: 2,
           localtime_to_universaltime: 1
         ],
-        known: %{
-          # the client makes the atoms that don't exist yet
-          {:binary_to_existing_atom, 1} => "#2571",
-          # the BEAM looks only at the low byte of an element, the client at the whole integer
-          {:list_to_integer, 1} => "by design",
-          # the BEAM looks only at the low byte of an element, the client at the whole integer
-          {:list_to_integer, 2} => "by design"
-        }
+        known: known
       )
 
-    # Only missing atoms and elements above a byte are known to differ.
+    # Only missing atoms, clock units and elements above a byte are known to differ.
     assert Enum.all?(run.known, fn
              {{:binary_to_existing_atom, [binary]}, beam_result, js_result} ->
                beam_result == {:error, :error, :badarg} and match?({:ok, _atom}, js_result) and
                  Atom.to_string(elem(js_result, 1)) == binary
+
+             {{:convert_time_unit, [_time, from, to]}, beam_result, js_result} ->
+               (from in @clock_units or to in @clock_units) and
+                 match?({:ok, _integer}, beam_result) and match?({:ok, _integer}, js_result)
 
              {{:list_to_integer, [list | _base]}, beam_result, js_result} ->
                match?({:ok, _integer}, beam_result) and js_result == {:error, :error, :badarg} and
@@ -587,26 +605,19 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   defp convert_time_unit_args do
-    # The client's clocks tick in nanoseconds. A BEAM's clocks can tick in another unit, like on
-    # Windows, and then the results differ.
-    clock_units =
-      Enum.filter(
-        [:native, :perf_counter],
-        &(:erlang.convert_time_unit(1, :second, &1) == 1_000_000_000)
-      )
-
     units = [
       :second,
       :millisecond,
       :microsecond,
       :nanosecond,
+      :native,
+      :perf_counter,
       :seconds,
       :milli_seconds,
       :micro_seconds,
       :nano_seconds,
       1,
       7
-      | clock_units
     ]
 
     valid =
