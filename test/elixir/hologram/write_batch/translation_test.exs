@@ -3672,6 +3672,26 @@ defmodule Hologram.WriteBatch.TranslationTest do
     assert info.positions == [0, 2, 0, 1]
   end
 
+  test "keeps a link of an old create in its call when a row of another type made after it has the same id" do
+    given = [street: {:name, [:stage]}, task_id: {:name, [:id]}]
+    ops = move_stage_then([delete_relationship(:place)], [], given)
+
+    peers = %{op: :add_relationship, entity_type: Task, name: :peers, opts: [], type: [Task]}
+    steps = steps(ops, place_model([add_label_relationship(:task, []), peers]))
+
+    write = create(%{"stage" => "Main"})
+
+    assert {:ok, %{"writes" => [_task, %{"entity_id" => place_id}]}, _info} =
+             translate(batch([write]), steps)
+
+    link = joined_link("peers", place_id)
+
+    assert {:ok, %{"writes" => [_task, ^link, %{"entity_id" => ^place_id}]}, info} =
+             translate(batch([write, link]), steps)
+
+    assert info.leads == %{}
+  end
+
   test "leaves the reference of rows naming each other to a later write setting it when the update would beat it" do
     place = %{
       op: :add_relationship,

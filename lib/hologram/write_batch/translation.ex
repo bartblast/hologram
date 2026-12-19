@@ -1819,7 +1819,7 @@ defmodule Hologram.WriteBatch.Translation do
 
     walked
     |> order_made_rows(types)
-    |> order_create_links(call_starts)
+    |> order_create_links(call_starts, types)
     |> move_awaited_creates(call_starts, types)
   end
 
@@ -1946,7 +1946,7 @@ defmodule Hologram.WriteBatch.Translation do
   # The links of a create's call come right after it, whether a reference widened since became them or the
   # batch sent them: before the rows made for the create, the updates setting what they name, and the links
   # a fill gave it, none of which they can join.
-  defp order_create_links(walked, call_starts) do
+  defp order_create_links(walked, call_starts, types) do
     writes =
       walked.writes
       |> Enum.chunk_by(fn {_entry, key} -> elem(call_starts, arrival(key)) end)
@@ -1958,7 +1958,7 @@ defmodule Hologram.WriteBatch.Translation do
             call
 
           {before, [create | others]} ->
-            Enum.concat(before, [create | put_links_first(others, create)])
+            Enum.concat(before, [create | put_links_first(others, create, walked, types)])
         end
       end)
 
@@ -1966,19 +1966,25 @@ defmodule Hologram.WriteBatch.Translation do
   end
 
   # A link to a row made after the create stays behind that row, as a call of its own.
-  defp put_links_first(others, {created, _key}) do
-    made = for {%{"op" => "create"} = entry, key} <- others, is_tuple(key), do: entry["entity_id"]
+  defp put_links_first(others, {created, _key}, walked, types) do
+    made = for {%{"op" => "create"} = entry, key} <- others, is_tuple(key), do: row(entry)
 
     {joined, left} =
       others
       |> Enum.map(fn {entry, key} = write ->
-        if joined_edge?(entry, created) and entry["target_id"] in made,
+        if joined_edge?(entry, created) and names_any?(write, made, walked, types),
           do: {lead_call(entry), key},
           else: write
       end)
       |> Enum.split_with(fn {entry, _key} -> joined_edge?(entry, created) end)
 
     joined ++ left
+  end
+
+  defp names_any?(write, rows, walked, types) do
+    write
+    |> references(walked, types)
+    |> Enum.any?(&(&1.row in rows))
   end
 
   defp joined_edge?(%{"op" => op} = entry, created) when op in @edge_ops,
