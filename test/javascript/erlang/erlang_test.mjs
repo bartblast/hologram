@@ -12749,6 +12749,68 @@ describe("Erlang", () => {
     });
   });
 
+  describe("list_to_bitstring/1", () => {
+    const list_to_bitstring = Erlang["list_to_bitstring/1"];
+
+    it("empty list", () => {
+      assert.deepStrictEqual(
+        list_to_bitstring(Type.list()),
+        Type.bitstring(""),
+      );
+    });
+
+    it("nested list of integers and binaries", () => {
+      const result = list_to_bitstring(
+        Type.list([
+          Type.integer(1),
+          Type.list([Bitstring.fromBytes([2, 3]), Type.integer(4)]),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 2, 3, 4]));
+    });
+
+    it("bitstrings with leftover bits", () => {
+      const result = list_to_bitstring(
+        Type.list([
+          Type.bitstring([1, 0, 1]),
+          Type.integer(255),
+          Type.bitstring([0, 1]),
+        ]),
+      );
+
+      assertBoxedStrictEqual(
+        result,
+        Type.bitstring([1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1]),
+      );
+    });
+
+    it("improper list with a bitstring tail", () => {
+      const result = list_to_bitstring(
+        Type.improperList([Type.integer(255), Type.bitstring([1, 0])]),
+      );
+
+      assertBoxedStrictEqual(
+        result,
+        Type.bitstring([1, 1, 1, 1, 1, 1, 1, 1, 1, 0]),
+      );
+    });
+
+    it("raises ArgumentError for a term that is not a bitstring list", () => {
+      const terms = [
+        Type.atom("abc"),
+        Type.bitstring("abc"),
+        Type.list([Type.integer(256)]),
+        Type.list([Type.atom("abc")]),
+        Type.improperList([Type.integer(1), Type.integer(2)]),
+      ];
+
+      for (const term of terms) {
+        assert.throw(() => list_to_bitstring(term), HologramBoxedError);
+      }
+    });
+  });
+
   // Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
   // The client version works exactly the same as list_to_atom/1.
   describe("list_to_existing_atom/1", () => {

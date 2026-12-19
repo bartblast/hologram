@@ -842,18 +842,21 @@ defmodule Mix.Tasks.Compile.Hologram do
       bytecode_elixir_modules =
         MapSet.reject(eligible_elixir_modules, &is_map_key(unsupported_functions, &1))
 
-      # What the go/no-go report quotes as the build's coverage.
-      Mix.Project.build_path()
-      |> Path.join("hologram_bytecode_elixir.txt")
-      |> File.write!(
-        BytecodeElixir.report(
-          shipped_mfas,
-          bytecode_elixir_modules,
-          unsupported_functions,
-          call_graph.bytecode_elixir_plt,
-          new_module_info_plt
+      # What the go/no-go report quotes as the build's coverage. A compile that left the graph as it
+      # was, like the one a server start runs, would report less: it adds no edges and renders no page.
+      if not graph_unchanged? do
+        Mix.Project.build_path()
+        |> Path.join("hologram_bytecode_elixir.txt")
+        |> File.write!(
+          BytecodeElixir.report(
+            shipped_mfas,
+            bytecode_elixir_modules,
+            unsupported_functions,
+            call_graph.bytecode_elixir_plt,
+            new_module_info_plt
+          )
         )
-      )
+      end
 
       # The modules each page reaches: as its last built state recorded them, or as this compile
       # lists them for a page that has no state.

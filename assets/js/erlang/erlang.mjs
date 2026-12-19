@@ -3846,6 +3846,64 @@ const Erlang = {
   // End list_to_binary/1
   // Deps: []
 
+  // Start list_to_bitstring/1
+  "list_to_bitstring/1": (ioList) => {
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "list_to_bitstring", [
+        ioList,
+      ]);
+    };
+
+    if (!Type.isList(ioList)) {
+      raiseBadarg();
+    }
+
+    const chunks = [];
+
+    const collect = (list) => {
+      const isProper = Type.isProperList(list);
+      let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
+
+      for (const item of Type.listItems(list)) {
+        // An improper list's tail is never a list, so only a bitstring is allowed there.
+        if (headsLeft-- === 0) {
+          if (Type.isBitstring(item)) {
+            chunks.push(item);
+          } else {
+            raiseBadarg();
+          }
+        } else if (Type.isInteger(item)) {
+          const value = Type.integerToBigInt(item);
+
+          if (value < 0n || value > 255n) {
+            raiseBadarg();
+          }
+
+          const segment = Type.bitstringSegment(item, {
+            type: "integer",
+            size: Type.integer(8),
+            unit: 1n,
+            endianness: "big",
+          });
+
+          chunks.push(Bitstring.fromSegmentWithIntegerValue(segment));
+        } else if (Type.isBitstring(item)) {
+          chunks.push(item);
+        } else if (Type.isList(item)) {
+          collect(item);
+        } else {
+          raiseBadarg();
+        }
+      }
+    };
+
+    collect(ioList);
+
+    return Bitstring.concat(chunks);
+  },
+  // End list_to_bitstring/1
+  // Deps: []
+
   // Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
   // The client version works exactly the same as list_to_atom/1.
   // Start list_to_existing_atom/1
