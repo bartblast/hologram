@@ -884,8 +884,16 @@ function receivePageEvent(page, method, params) {
 
       // The page's event stream stays open for as long as the page does, so waiting for it to
       // finish would never end. A video downloads as it plays, which takes as long as the video.
-      if (params.type !== "EventSource" && params.type !== "Media") {
+      // A request to another origin is blocked, and one for an embedded frame is never reported as
+      // finished. A redirect keeps its request's id, so one that leaves the origin stops counting.
+      if (
+        params.type !== "EventSource" &&
+        params.type !== "Media" &&
+        new URL(params.request.url).origin === new URL(page.url).origin
+      ) {
         page.inFlight.add(params.requestId);
+      } else {
+        page.inFlight.delete(params.requestId);
       }
 
       page.lastActivity = performance.now();
