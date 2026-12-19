@@ -101,14 +101,16 @@ const KEY_CODES = {
 // Runs in a timed load's every document before the page's own scripts. It gives the runtime the
 // array its timing recorder pushes to, and keeps what the steps wait on in
 // globalThis.__pagesBenchmark: when the sync stream first said the browser holds everything, the
-// IndexedDB writes in progress, when the last one ended and how many were aborted, the last pointerdown, how many times
-// each action ran, and waiters the pushes and those events wake. For a navigation that fails it
-// also keeps the last pointer events and the file operations in progress, since the runtime saves
-// the page being left to a file before it shows the next one.
+// IndexedDB writes in progress, when the last one ended and how many were aborted, whether the
+// runtime's database was opened, the last pointerdown, how many times each action ran, and waiters the pushes
+// and those events wake. For a navigation that fails it also keeps the last pointer events and the
+// file operations in progress, since the runtime saves the page being left to a file before it
+// shows the next one.
 const RECORDER_SCRIPT = `(() => {
   const bench = {
     abortedWrites: 0,
     counts: new Map(),
+    databaseOpened: false,
     fileOperations: new Map(),
     lastPointerDownAt: null,
     lastPushAt: 0,
@@ -446,6 +448,20 @@ const RECORDER_SCRIPT = `(() => {
         }
       });
     }
+  };
+
+  const open = IDBFactory.prototype.open;
+
+  IDBFactory.prototype.open = function (...args) {
+    const request = open.apply(this, args);
+
+    if (String(args[0]).startsWith("hologram.")) {
+      request.addEventListener("success", () => {
+        bench.databaseOpened = true;
+      });
+    }
+
+    return request;
   };
 
   const transaction = IDBDatabase.prototype.transaction;
@@ -1245,6 +1261,12 @@ async function waitSynced(cdp, page) {
         ${SYNC_TIMEOUT_MS},
         "the IndexedDB writes didn't end",
       );
+
+      // The runtime carries on from memory then, and a reload would fill the browser again instead
+      // of reading back what it saved.
+      if (!bench.databaseOpened) {
+        throw new Error("the runtime opened no IndexedDB database, so it saves nothing in the browser");
+      }
 
       if (bench.abortedWrites > 0) {
         throw new Error("IndexedDB aborted " + bench.abortedWrites + " of the page's writes");
