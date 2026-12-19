@@ -415,7 +415,7 @@ defmodule Hologram.Test.DifferentialTest do
 
         answer() -> 42.
 
-        wait() -> receive _Message -> ok after 0 -> ok end.
+        wait() -> receive _Message -> ok after 1 -> ok end.
         """,
         [:debug_info]
       )
