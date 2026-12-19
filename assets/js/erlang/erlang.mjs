@@ -6044,12 +6044,14 @@ const Erlang = {
   // Deps: []
 
   // OTP's version is Erlang code whose guard compares the node with nonode@nohost, so compiled it
-  // would accept the client's node name.
+  // would accept the client's node name. Both names are refused here.
   // Start set_cookie/2
   "set_cookie/2": (node, cookie) => {
     if (
       !Type.isAtom(node) ||
-      Type.atomToString(node) === ERTS.nodeTable.CLIENT_NODE ||
+      ["nonode@nohost", ERTS.nodeTable.CLIENT_NODE].includes(
+        Type.atomToString(node),
+      ) ||
       !Type.isAtom(cookie)
     ) {
       Interpreter.raiseBifError("badarg", "erlang", "set_cookie", [

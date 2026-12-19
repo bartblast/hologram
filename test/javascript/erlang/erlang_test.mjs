@@ -22669,6 +22669,18 @@ describe("Erlang", () => {
       );
     });
 
+    // On the server it's the local node's name, so the "local node" test there covers it
+    it("nonode@nohost", () => {
+      assertBoxedError(
+        () => set_cookie(Type.atom("nonode@nohost"), cookie),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the node name is not part of a distributed system",
+        ),
+      );
+    });
+
     it("another node", () => {
       assertBoxedError(
         () => set_cookie(Type.atom("a@host"), cookie),

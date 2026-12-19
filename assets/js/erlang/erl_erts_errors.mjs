@@ -133,9 +133,13 @@ const Erlang_Erl_Erts_Errors = {
 
     const mustBeBoolean = (term) => (Type.isBoolean(term) ? "" : "bad_boolean");
 
+    // OTP refuses only nonode@nohost, the name of a node without distribution. The client's own name
+    // means the same here.
     const mustBeLiveNode = (term) =>
       Type.isAtom(term) &&
-      Type.atomToString(term) === ERTS.nodeTable.CLIENT_NODE
+      ["nonode@nohost", ERTS.nodeTable.CLIENT_NODE].includes(
+        Type.atomToString(term),
+      )
         ? "not_live_node"
         : mustBeAtom(term);
 

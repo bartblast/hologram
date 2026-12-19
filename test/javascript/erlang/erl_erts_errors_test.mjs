@@ -2749,6 +2749,26 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    // On the server it's the local node's name, so the "local node" test there covers it
+    it("erlang set_cookie/2: nonode@nohost", () => {
+      const stacktrace = erlangStacktrace(
+        "set_cookie",
+        Type.list([Type.atom("nonode@nohost"), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("the node name is not part of a distributed system"),
+          ],
+        ]),
+      );
+    });
+
     it("erlang setelement delegates to the element clause", () => {
       const stacktrace = erlangStacktrace(
         "setelement",
