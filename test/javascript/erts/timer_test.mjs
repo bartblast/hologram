@@ -1,0 +1,172 @@
+"use strict";
+
+import {assert, defineRuntimeGlobals, sinon} from "../support/helpers.mjs";
+
+import Timer from "../../../assets/js/erts/timer.mjs";
+
+defineRuntimeGlobals();
+
+const MAX_DELAY = 2 ** 31 - 1;
+
+describe("Timer", () => {
+  let clock, onExpire;
+
+  beforeEach(() => {
+    clock = sinon.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+
+    onExpire = sinon.spy();
+  });
+
+  afterEach(() => {
+    sinon.restore();
+    clock.restore();
+  });
+
+  // Takes performance.now() off the fake clock, so a test sets its value on its own.
+  function stubNow(value) {
+    clock.restore();
+    clock = sinon.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
+
+    return sinon.stub(performance, "now").returns(value);
+  }
+
+  describe("expiring", () => {
+    it("expires after the deadline and not before", () => {
+      clock.tick(100);
+      new Timer(150, onExpire);
+
+      clock.tick(49);
+      sinon.assert.notCalled(onExpire);
+
+      clock.tick(2);
+      sinon.assert.calledOnceWithExactly(onExpire);
+    });
+
+    it("expires once", () => {
+      new Timer(10, onExpire);
+      clock.tick(1_000);
+
+      sinon.assert.calledOnce(onExpire);
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("expires for a deadline in the past, but not before the constructor returns", () => {
+      clock.tick(100);
+      new Timer(50, onExpire);
+      sinon.assert.notCalled(onExpire);
+
+      clock.tick(1);
+      sinon.assert.calledOnce(onExpire);
+    });
+
+    it("waits again when the JS timeout fires before the deadline", () => {
+      const now = stubNow(0);
+      new Timer(10, onExpire);
+
+      // The JS timeout fires, but the clock the deadline is in is behind.
+      now.returns(9.5);
+      clock.tick(11);
+      sinon.assert.notCalled(onExpire);
+      assert.strictEqual(clock.countTimers(), 1);
+
+      now.returns(10);
+      clock.tick(2);
+      sinon.assert.calledOnce(onExpire);
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("expires for a deadline longer away than the longest JS timeout", () => {
+      const deadline = 2 * MAX_DELAY + 1_000;
+      new Timer(deadline, onExpire);
+
+      clock.tick(deadline - 1);
+      sinon.assert.notCalled(onExpire);
+
+      clock.tick(2);
+      sinon.assert.calledOnce(onExpire);
+    });
+  });
+
+  describe("cancel()", () => {
+    it("before the deadline", () => {
+      const timer = new Timer(10, onExpire);
+      timer.cancel();
+
+      assert.strictEqual(clock.countTimers(), 0);
+      assert.isNull(timer.onExpire);
+
+      clock.tick(1_000);
+      sinon.assert.notCalled(onExpire);
+    });
+
+    it("after a JS timeout that fired before the deadline", () => {
+      const timer = new Timer(MAX_DELAY + 1_000, onExpire);
+      clock.tick(MAX_DELAY);
+      timer.cancel();
+
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("after the timer expired", () => {
+      const timer = new Timer(10, onExpire);
+      clock.tick(11);
+      timer.cancel();
+
+      clock.tick(1_000);
+      sinon.assert.calledOnce(onExpire);
+    });
+
+    it("twice", () => {
+      const timer = new Timer(10, onExpire);
+      timer.cancel();
+      timer.cancel();
+
+      clock.tick(1_000);
+      sinon.assert.notCalled(onExpire);
+    });
+  });
+
+  describe("timeLeft()", () => {
+    it("gives the milliseconds until the deadline", () => {
+      const timer = new Timer(10, onExpire);
+      assert.strictEqual(timer.timeLeft(), 10);
+
+      clock.tick(4);
+      assert.strictEqual(timer.timeLeft(), 6);
+    });
+
+    it("rounds up", () => {
+      const now = stubNow(0);
+      const timer = new Timer(10, onExpire);
+
+      now.returns(8.9);
+      assert.strictEqual(timer.timeLeft(), 2);
+
+      now.returns(9.9);
+      assert.strictEqual(timer.timeLeft(), 1);
+    });
+
+    it("doesn't round a floating-point error up to a whole millisecond", () => {
+      const now = 28.3;
+      const deadline = now + 100;
+      assert.isAbove(deadline - now, 100);
+
+      stubNow(now);
+      const timer = new Timer(deadline, onExpire);
+
+      assert.strictEqual(timer.timeLeft(), 100);
+    });
+
+    it("gives 0 at the deadline and past it", () => {
+      const timer = new Timer(10, onExpire);
+
+      clock.tick(10);
+      assert.strictEqual(timer.timeLeft(), 0);
+
+      clock.tick(5);
+      assert.strictEqual(timer.timeLeft(), 0);
+    });
+  });
+});

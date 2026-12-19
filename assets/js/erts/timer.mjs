@@ -1,0 +1,71 @@
+"use strict";
+
+// One wait on the browser's event loop, with a JS timeout of its own. It knows nothing about
+// processes: the scheduler (erts/scheduler.mjs) builds receive timeouts and message timers on it.
+//
+// The deadline is in performance.now() milliseconds, the clock Erlang's monotonic time is built on.
+//
+// A timer never expires before its deadline, but it can expire late. The JS timeout runs when the
+// main thread is free, and browsers slow timeouts down in background tabs.
+//
+// Fields:
+// - deadline: the time it expires at.
+// - onExpire: the function to call when it expires. Null once it has expired or been cancelled.
+// - timeoutId: the ID of the pending JS timeout. Null once it has expired or been cancelled.
+
+// The longest delay setTimeout takes. It runs the callback at once for a longer one.
+const MAX_DELAY = 2 ** 31 - 1;
+
+// The deadline is usually performance.now() plus a whole number of milliseconds, and the time left
+// computed back from it can be off by a floating-point rounding error. This is more than that error,
+// and less than any clock step that matters.
+const ROUNDING_ERROR = 1e-6;
+
+export default class Timer {
+  constructor(deadline, onExpire) {
+    this.deadline = deadline;
+    this.onExpire = onExpire;
+    this.timeoutId = null;
+
+    this.schedule();
+  }
+
+  // Makes the timer never expire. Does nothing when it has expired or been cancelled already.
+  cancel() {
+    clearTimeout(this.timeoutId);
+    this.timeoutId = null;
+    this.onExpire = null;
+  }
+
+  // Runs when the JS timeout fires, which can be before the deadline: when the delay was capped, or
+  // when the clock is coarse.
+  handleTimeout() {
+    if (performance.now() < this.deadline) {
+      this.schedule();
+      return;
+    }
+
+    const onExpire = this.onExpire;
+    this.timeoutId = null;
+    this.onExpire = null;
+
+    onExpire();
+  }
+
+  // The extra millisecond matches the BEAM, which rounds a timeout up to its next clock tick. It
+  // also covers Node and Firefox, where a JS timeout can fire up to 1 ms early by performance.now().
+  schedule() {
+    const delay = Math.ceil(this.deadline - performance.now()) + 1;
+
+    this.timeoutId = setTimeout(
+      () => this.handleTimeout(),
+      Math.min(delay, MAX_DELAY),
+    );
+  }
+
+  // The whole milliseconds left until the deadline, rounded up. 0 once the deadline has passed.
+  timeLeft() {
+    const timeLeft = this.deadline - performance.now();
+    return Math.max(Math.ceil(timeLeft - ROUNDING_ERROR), 0);
+  }
+}
