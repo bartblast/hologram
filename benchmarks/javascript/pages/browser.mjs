@@ -1084,9 +1084,11 @@ function describeValue(value) {
   return value.value ?? value.description ?? value.type;
 }
 
-// The Hologram bundles the page loaded from its own origin, in the order it asked for them.
+// The Hologram bundles the page loaded from its own origin, in the order it asked for them. One whose
+// load failed, like one the page canceled, doesn't count, unless another request loaded it.
 function hologramBundleUrls(page, origin) {
   const urls = [...page.requests.values()]
+    .filter((request) => request.failure === null)
     .map((request) => new URL(request.url))
     .filter(
       (url) =>
