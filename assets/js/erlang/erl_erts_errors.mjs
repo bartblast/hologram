@@ -590,17 +590,51 @@ const Erlang_Erl_Erts_Errors = {
         return args?.length === 1 ? ["not_pid"] : [];
 
       case "nodes": {
-        if (args?.length !== 1) {
+        if (args?.length !== 1 && args?.length !== 2) {
           return [];
         }
 
-        if (Type.isAtom(args[0])) {
-          return ["not a valid node type"];
+        const [nodeTypes, opts] = args;
+
+        let nodeTypesError =
+          "not a valid node type or list of valid node types";
+
+        if (Type.isAtom(nodeTypes)) {
+          nodeTypesError = "not a valid node type";
+        } else if (Type.isList(nodeTypes)) {
+          nodeTypesError = "not a list of valid node types";
         }
 
-        return Type.isList(args[0])
-          ? ["not a list of valid node types"]
-          : ["not a valid node type or list of valid node types"];
+        if (args.length === 1) {
+          return [nodeTypesError];
+        }
+
+        const isImproper = Type.isImproperList(nodeTypes);
+
+        const typesToCheck = isImproper
+          ? Type.list(Type.listToArray(nodeTypes).slice(0, -1))
+          : nodeTypes;
+
+        if (Erlang["_select_nodes/1"](typesToCheck) !== null) {
+          // OTP's formatter checks the items one by one and crashes on the tail of an improper
+          // list, so there's no text for either argument then.
+          if (isImproper) {
+            return [];
+          }
+
+          nodeTypesError = "";
+        }
+
+        if (!Type.isMap(opts)) {
+          return [nodeTypesError, "not_map"];
+        }
+
+        return [
+          nodeTypesError,
+          Erlang["_is_valid_node_info_opts/1"](opts)
+            ? ""
+            : "invalid options in map",
+        ];
       }
 
       case "phash":
@@ -739,7 +773,7 @@ const Erlang_Erl_Erts_Errors = {
     }
   },
   // End _format_erlang_error/3
-  // Deps: [:erl_stdlib_errors._is_iodata/1, :erlang._is_valid_time_unit/1, :erlang._parse_datetime/2, :erlang.md5_init/0]
+  // Deps: [:erl_stdlib_errors._is_iodata/1, :erlang._is_valid_node_info_opts/1, :erlang._is_valid_time_unit/1, :erlang._parse_datetime/2, :erlang._select_nodes/1, :erlang.md5_init/0]
 
   // Mirrors OTP's private format_error_map/3, which the three OTP error
   // modules define identically - the client keeps the one implementation in

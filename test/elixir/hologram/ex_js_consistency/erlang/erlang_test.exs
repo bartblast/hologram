@@ -10252,6 +10252,180 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  # always `hologram_client`. Other tests leave nodes behind on the server, so there the known nodes
+  # are checked by membership.
+  describe "nodes/2" do
+    test "empty options" do
+      assert :erlang.nodes(:this, %{}) == [{:nonode@nohost, %{}}]
+    end
+
+    test "connection_id" do
+      assert :erlang.nodes(:this, %{connection_id: true}) == [
+               {:nonode@nohost, %{connection_id: :undefined}}
+             ]
+    end
+
+    test "node_type" do
+      assert :erlang.nodes(:this, %{node_type: true}) == [{:nonode@nohost, %{node_type: :this}}]
+    end
+
+    test "both options" do
+      assert :erlang.nodes(:this, %{connection_id: true, node_type: true}) == [
+               {:nonode@nohost, %{connection_id: :undefined, node_type: :this}}
+             ]
+    end
+
+    test "options set to false" do
+      assert :erlang.nodes(:this, %{connection_id: false, node_type: false}) == [
+               {:nonode@nohost, %{}}
+             ]
+    end
+
+    test "known, with a PID of another node" do
+      pid = build_pid(:a@host, 11, 222, 1)
+      nodes = :erlang.nodes(:known, %{connection_id: true, node_type: true})
+
+      assert {:a@host, %{connection_id: :undefined, node_type: :known}} in nodes
+
+      assert List.last(nodes) ==
+               {:nonode@nohost, %{connection_id: :undefined, node_type: :this}}
+
+      assert :erlang.node(pid) == :a@host
+    end
+
+    test "type with no nodes" do
+      assert :erlang.nodes(:visible, %{node_type: true}) == []
+    end
+
+    test "list of types" do
+      assert :erlang.nodes([:visible, :this], %{node_type: true}) == [
+               {:nonode@nohost, %{node_type: :this}}
+             ]
+    end
+
+    test "invalid type" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid node type"),
+                   {:erlang, :nodes, [:abc, %{}]}
+    end
+
+    test "list with an invalid type" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[:this, :abc], %{}]}
+    end
+
+    test "list with an item that isn't an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[1], %{}]}
+    end
+
+    test "types not an atom or a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "not a valid node type or list of valid node types"
+                   ),
+                   {:erlang, :nodes, [1, %{}]}
+    end
+
+    test "improper list of valid types" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :nodes, [[:this | :known], %{}]}
+    end
+
+    test "improper list with an invalid tail" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :nodes, [[:this | :abc], %{}]}
+    end
+
+    test "improper list of valid types, options not a map" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :nodes, [[:this | :known], 1]}
+    end
+
+    test "improper list with an invalid type before the tail" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[:abc | :this], %{}]}
+    end
+
+    test "improper list with an invalid type before the tail, options not a map" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a list of valid node types"},
+                     {2, "not a map"}
+                   ]),
+                   {:erlang, :nodes, [[:abc | :this], 1]}
+    end
+
+    test "options not a map" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a map"),
+                   {:erlang, :nodes, [:this, 1]}
+    end
+
+    test "unknown option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid options in map"),
+                   {:erlang, :nodes, [:this, %{abc: true}]}
+    end
+
+    test "unknown option next to a valid one" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid options in map"),
+                   {:erlang, :nodes, [:this, %{abc: true, node_type: true}]}
+    end
+
+    test "option key not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid options in map"),
+                   {:erlang, :nodes, [:this, %{1 => true}]}
+    end
+
+    test "option value not a boolean" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid options in map"),
+                   {:erlang, :nodes, [:this, %{node_type: 1}]}
+    end
+
+    test "invalid type, options not a map" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a valid node type"},
+                     {2, "not a map"}
+                   ]),
+                   {:erlang, :nodes, [:abc, 1]}
+    end
+
+    test "list with an invalid type, unknown option" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a list of valid node types"},
+                     {2, "invalid options in map"}
+                   ]),
+                   {:erlang, :nodes, [[:abc], %{abc: true}]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.nodes(arg, %{})
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :nodes, [:abc, %{}], @erts_info}
+    end
+  end
+
   describe "not/1" do
     test "true" do
       assert :erlang.not(true) == false

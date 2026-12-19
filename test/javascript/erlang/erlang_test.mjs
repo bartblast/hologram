@@ -19794,6 +19794,331 @@ describe("Erlang", () => {
     });
   });
 
+  // On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  // always `hologram_client`. Other tests leave nodes behind on the server, so there the known nodes
+  // are checked by membership.
+  describe("nodes/2", () => {
+    const nodes = Erlang["nodes/2"];
+
+    const connectionId = Type.atom("connection_id");
+    const localNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+    const nodeType = Type.atom("node_type");
+    const undefinedAtom = Type.atom("undefined");
+
+    beforeEach(() => {
+      ERTS.nodeTable.reset();
+    });
+
+    it("empty options", () => {
+      assert.deepStrictEqual(
+        nodes(Type.atom("this"), Type.map()),
+        Type.list([Type.tuple([localNode, Type.map()])]),
+      );
+    });
+
+    it("connection_id", () => {
+      assert.deepStrictEqual(
+        nodes(
+          Type.atom("this"),
+          Type.map([[connectionId, Type.boolean(true)]]),
+        ),
+        Type.list([
+          Type.tuple([localNode, Type.map([[connectionId, undefinedAtom]])]),
+        ]),
+      );
+    });
+
+    it("node_type", () => {
+      assert.deepStrictEqual(
+        nodes(Type.atom("this"), Type.map([[nodeType, Type.boolean(true)]])),
+        Type.list([
+          Type.tuple([localNode, Type.map([[nodeType, Type.atom("this")]])]),
+        ]),
+      );
+    });
+
+    it("both options", () => {
+      assert.deepStrictEqual(
+        nodes(
+          Type.atom("this"),
+          Type.map([
+            [connectionId, Type.boolean(true)],
+            [nodeType, Type.boolean(true)],
+          ]),
+        ),
+        Type.list([
+          Type.tuple([
+            localNode,
+            Type.map([
+              [connectionId, undefinedAtom],
+              [nodeType, Type.atom("this")],
+            ]),
+          ]),
+        ]),
+      );
+    });
+
+    it("options set to false", () => {
+      assert.deepStrictEqual(
+        nodes(
+          Type.atom("this"),
+          Type.map([
+            [connectionId, Type.boolean(false)],
+            [nodeType, Type.boolean(false)],
+          ]),
+        ),
+        Type.list([Type.tuple([localNode, Type.map()])]),
+      );
+    });
+
+    it("known, with a PID of another node", () => {
+      Type.pid("a@host", [11, 222, 1]);
+
+      assert.deepStrictEqual(
+        nodes(
+          Type.atom("known"),
+          Type.map([
+            [connectionId, Type.boolean(true)],
+            [nodeType, Type.boolean(true)],
+          ]),
+        ),
+        Type.list([
+          Type.tuple([
+            Type.atom("a@host"),
+            Type.map([
+              [connectionId, undefinedAtom],
+              [nodeType, Type.atom("known")],
+            ]),
+          ]),
+          Type.tuple([
+            localNode,
+            Type.map([
+              [connectionId, undefinedAtom],
+              [nodeType, Type.atom("this")],
+            ]),
+          ]),
+        ]),
+      );
+    });
+
+    it("type with no nodes", () => {
+      assert.deepStrictEqual(
+        nodes(Type.atom("visible"), Type.map([[nodeType, Type.boolean(true)]])),
+        Type.list(),
+      );
+    });
+
+    it("list of types", () => {
+      assert.deepStrictEqual(
+        nodes(
+          Type.list([Type.atom("visible"), Type.atom("this")]),
+          Type.map([[nodeType, Type.boolean(true)]]),
+        ),
+        Type.list([
+          Type.tuple([localNode, Type.map([[nodeType, Type.atom("this")]])]),
+        ]),
+      );
+    });
+
+    it("invalid type", () => {
+      assertBoxedError(
+        () => nodes(Type.atom("abc"), Type.map()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid node type"),
+      );
+    });
+
+    it("list with an invalid type", () => {
+      assertBoxedError(
+        () =>
+          nodes(Type.list([Type.atom("this"), Type.atom("abc")]), Type.map()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list of valid node types"),
+      );
+    });
+
+    it("list with an item that isn't an atom", () => {
+      assertBoxedError(
+        () => nodes(Type.list([Type.integer(1)]), Type.map()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list of valid node types"),
+      );
+    });
+
+    it("types not an atom or a list", () => {
+      assertBoxedError(
+        () => nodes(Type.integer(1), Type.map()),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "not a valid node type or list of valid node types",
+        ),
+      );
+    });
+
+    it("improper list of valid types", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.improperList([Type.atom("this"), Type.atom("known")]),
+            Type.map(),
+          ),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("improper list with an invalid tail", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.improperList([Type.atom("this"), Type.atom("abc")]),
+            Type.map(),
+          ),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("improper list of valid types, options not a map", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.improperList([Type.atom("this"), Type.atom("known")]),
+            Type.integer(1),
+          ),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("improper list with an invalid type before the tail", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.improperList([Type.atom("abc"), Type.atom("this")]),
+            Type.map(),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list of valid node types"),
+      );
+    });
+
+    it("improper list with an invalid type before the tail, options not a map", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.improperList([Type.atom("abc"), Type.atom("this")]),
+            Type.integer(1),
+          ),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a list of valid node types"],
+          [2, "not a map"],
+        ]),
+      );
+    });
+
+    it("options not a map", () => {
+      assertBoxedError(
+        () => nodes(Type.atom("this"), Type.integer(1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a map"),
+      );
+    });
+
+    it("unknown option", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.atom("this"),
+            Type.map([[Type.atom("abc"), Type.boolean(true)]]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid options in map"),
+      );
+    });
+
+    it("unknown option next to a valid one", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.atom("this"),
+            Type.map([
+              [Type.atom("abc"), Type.boolean(true)],
+              [Type.atom("node_type"), Type.boolean(true)],
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid options in map"),
+      );
+    });
+
+    it("option key not an atom", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.atom("this"),
+            Type.map([[Type.integer(1), Type.boolean(true)]]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid options in map"),
+      );
+    });
+
+    it("option value not a boolean", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.atom("this"),
+            Type.map([[Type.atom("node_type"), Type.integer(1)]]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid options in map"),
+      );
+    });
+
+    it("invalid type, options not a map", () => {
+      assertBoxedError(
+        () => nodes(Type.atom("abc"), Type.integer(1)),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a valid node type"],
+          [2, "not a map"],
+        ]),
+      );
+    });
+
+    it("list with an invalid type, unknown option", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.list([Type.atom("abc")]),
+            Type.map([[Type.atom("abc"), Type.boolean(true)]]),
+          ),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a list of valid node types"],
+          [2, "invalid options in map"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        nodes(Type.atom("abc"), Type.map());
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("nodes", Type.list([Type.atom("abc"), Type.map()])),
+      ]);
+    });
+  });
+
   describe("not/1", () => {
     const not = Erlang["not/1"];
 

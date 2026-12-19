@@ -615,6 +615,18 @@ const Erlang = {
   // End _fun_identity/1
   // Deps: []
 
+  // Start _is_valid_node_info_opts/1
+  "_is_valid_node_info_opts/1": (opts) =>
+    Type.isMap(opts) &&
+    Type.mapEntries(opts).every(
+      ([key, value]) =>
+        Type.isAtom(key) &&
+        ["connection_id", "node_type"].includes(Type.atomToString(key)) &&
+        Type.isBoolean(value),
+    ),
+  // End _is_valid_node_info_opts/1
+  // Deps: []
+
   // Start _is_valid_time_unit/1
   "_is_valid_time_unit/1": (unit) => {
     const validAtomUnits = [
@@ -5557,6 +5569,45 @@ const Erlang = {
   },
   // End nodes/1
   // Deps: [:erlang._select_nodes/1]
+
+  // The client never connects to other nodes, so no node has a connection ID.
+  // Start nodes/2
+  "nodes/2": (nodeTypes, opts) => {
+    const nodes = Erlang["_select_nodes/1"](nodeTypes);
+
+    if (nodes === null || !Erlang["_is_valid_node_info_opts/1"](opts)) {
+      Interpreter.raiseBifError("badarg", "erlang", "nodes", [nodeTypes, opts]);
+    }
+
+    const isRequested = (key) => {
+      const value = Type.mapGet(opts, Type.atom(key));
+      return value !== undefined && Type.isTrue(value);
+    };
+
+    const hasConnectionId = isRequested("connection_id");
+    const hasNodeType = isRequested("node_type");
+
+    return Type.list(
+      nodes.map((node) => {
+        const info = [];
+
+        if (hasConnectionId) {
+          info.push([Type.atom("connection_id"), Type.atom("undefined")]);
+        }
+
+        if (hasNodeType) {
+          const nodeType =
+            node === ERTS.nodeTable.CLIENT_NODE ? "this" : "known";
+
+          info.push([Type.atom("node_type"), Type.atom(nodeType)]);
+        }
+
+        return Type.tuple([Type.atom(node), Type.map(info)]);
+      }),
+    );
+  },
+  // End nodes/2
+  // Deps: [:erlang._is_valid_node_info_opts/1, :erlang._select_nodes/1]
 
   // Start not/1
   "not/1": (term) => {

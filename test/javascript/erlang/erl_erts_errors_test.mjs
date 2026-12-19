@@ -1995,6 +1995,280 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang nodes/2: invalid type", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([Type.atom("abc"), Type.map()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a valid node type")]]),
+      );
+    });
+
+    it("erlang nodes/2: list with an invalid type", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([
+          Type.list([Type.atom("this"), Type.atom("abc")]),
+          Type.map(),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a list of valid node types")],
+        ]),
+      );
+    });
+
+    it("erlang nodes/2: list with an item that isn't an atom", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([Type.list([Type.integer(1)]), Type.map()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a list of valid node types")],
+        ]),
+      );
+    });
+
+    it("erlang nodes/2: types not an atom or a list", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([Type.integer(1), Type.map()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("not a valid node type or list of valid node types"),
+          ],
+        ]),
+      );
+    });
+
+    // Client-only, with no Elixir consistency twin - OTP raises a FunctionClauseError here.
+    it("erlang nodes/2: improper list of valid types", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([
+          Type.improperList([Type.atom("this"), Type.atom("known")]),
+          Type.map(),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    // Client-only, with no Elixir consistency twin - OTP raises a FunctionClauseError here.
+    it("erlang nodes/2: improper list with an invalid tail", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([
+          Type.improperList([Type.atom("this"), Type.atom("abc")]),
+          Type.map(),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    // Client-only, with no Elixir consistency twin - OTP raises a FunctionClauseError here.
+    it("erlang nodes/2: improper list of valid types, options not a map", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([
+          Type.improperList([Type.atom("this"), Type.atom("known")]),
+          Type.integer(1),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang nodes/2: improper list with an invalid type before the tail", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([
+          Type.improperList([Type.atom("abc"), Type.atom("this")]),
+          Type.map(),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a list of valid node types")],
+        ]),
+      );
+    });
+
+    it("erlang nodes/2: improper list with an invalid type before the tail, options not a map", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([
+          Type.improperList([Type.atom("abc"), Type.atom("this")]),
+          Type.integer(1),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a list of valid node types")],
+          [Type.integer(2), Type.bitstring("not a map")],
+        ]),
+      );
+    });
+
+    it("erlang nodes/2: options not a map", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([Type.atom("this"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a map")]]),
+      );
+    });
+
+    it("erlang nodes/2: unknown option", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([
+          Type.atom("this"),
+          Type.map([[Type.atom("abc"), Type.boolean(true)]]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid options in map")]]),
+      );
+    });
+
+    it("erlang nodes/2: unknown option next to a valid one", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([
+          Type.atom("this"),
+          Type.map([
+            [Type.atom("abc"), Type.boolean(true)],
+            [Type.atom("node_type"), Type.boolean(true)],
+          ]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid options in map")]]),
+      );
+    });
+
+    it("erlang nodes/2: option key not an atom", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([
+          Type.atom("this"),
+          Type.map([[Type.integer(1), Type.boolean(true)]]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid options in map")]]),
+      );
+    });
+
+    it("erlang nodes/2: option value not a boolean", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([
+          Type.atom("this"),
+          Type.map([[Type.atom("node_type"), Type.integer(1)]]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid options in map")]]),
+      );
+    });
+
+    it("erlang nodes/2: invalid type, options not a map", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([Type.atom("abc"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a valid node type")],
+          [Type.integer(2), Type.bitstring("not a map")],
+        ]),
+      );
+    });
+
+    it("erlang nodes/2: list with an invalid type, unknown option", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([
+          Type.list([Type.atom("abc")]),
+          Type.map([[Type.atom("abc"), Type.boolean(true)]]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a list of valid node types")],
+          [Type.integer(2), Type.bitstring("invalid options in map")],
+        ]),
+      );
+    });
+
     it("erlang phash: arity instead of args", () => {
       const stacktrace = erlangStacktrace("phash", Type.integer(2));
 

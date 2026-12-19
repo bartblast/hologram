@@ -878,6 +878,109 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang nodes/2: invalid type" do
+      stacktrace = [{:erlang, :nodes, [:abc, %{}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a valid node type"}
+    end
+
+    test "erlang nodes/2: list with an invalid type" do
+      stacktrace = [{:erlang, :nodes, [[:this, :abc], %{}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list of valid node types"
+             }
+    end
+
+    test "erlang nodes/2: list with an item that isn't an atom" do
+      stacktrace = [{:erlang, :nodes, [[1], %{}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list of valid node types"
+             }
+    end
+
+    test "erlang nodes/2: types not an atom or a list" do
+      stacktrace = [{:erlang, :nodes, [1, %{}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid node type or list of valid node types"
+             }
+    end
+
+    test "erlang nodes/2: improper list with an invalid type before the tail" do
+      stacktrace = [{:erlang, :nodes, [[:abc | :this], %{}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list of valid node types"
+             }
+    end
+
+    test "erlang nodes/2: improper list with an invalid type before the tail, options not a map" do
+      stacktrace = [{:erlang, :nodes, [[:abc | :this], 1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list of valid node types",
+               2 => "not a map"
+             }
+    end
+
+    test "erlang nodes/2: options not a map" do
+      stacktrace = [{:erlang, :nodes, [:this, 1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a map"}
+    end
+
+    test "erlang nodes/2: unknown option" do
+      stacktrace = [{:erlang, :nodes, [:this, %{abc: true}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid options in map"
+             }
+    end
+
+    test "erlang nodes/2: unknown option next to a valid one" do
+      stacktrace = [{:erlang, :nodes, [:this, %{abc: true, node_type: true}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid options in map"
+             }
+    end
+
+    test "erlang nodes/2: option key not an atom" do
+      stacktrace = [{:erlang, :nodes, [:this, %{1 => true}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid options in map"
+             }
+    end
+
+    test "erlang nodes/2: option value not a boolean" do
+      stacktrace = [{:erlang, :nodes, [:this, %{node_type: 1}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid options in map"
+             }
+    end
+
+    test "erlang nodes/2: invalid type, options not a map" do
+      stacktrace = [{:erlang, :nodes, [:abc, 1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid node type",
+               2 => "not a map"
+             }
+    end
+
+    test "erlang nodes/2: list with an invalid type, unknown option" do
+      stacktrace = [{:erlang, :nodes, [[:abc], %{abc: true}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list of valid node types",
+               2 => "invalid options in map"
+             }
+    end
+
     test "erlang phash: arity instead of args" do
       stacktrace = [{:erlang, :phash, 2, @error_info}]
 
