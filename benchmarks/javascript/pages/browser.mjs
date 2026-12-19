@@ -1304,7 +1304,35 @@ async function waitSynced(cdp, page) {
 // the write left undone would change what the next loads of the side do.
 async function waitRequestsEnd(cdp, page) {
   const deadline = performance.now() + WAIT_TIMEOUT_MS;
+  const writeUrl = new URL("/hologram/write", page.url);
+  const confirmed = new Set();
+  let checkedAt;
 
+  // Reading the answers takes time, and a write that starts meanwhile needs the same wait and check.
+  do {
+    await waitRequestsQuiet(page, deadline);
+    checkedAt = page.lastActivity;
+
+    for (const [requestId, request] of [...page.requests]) {
+      const {origin, pathname} = new URL(request.url);
+
+      if (
+        confirmed.has(requestId) ||
+        request.startedAt < page.documentStartedAt ||
+        origin !== writeUrl.origin ||
+        pathname !== writeUrl.pathname
+      ) {
+        continue;
+      }
+
+      await checkWriteConfirmed(cdp, page, requestId, request);
+      confirmed.add(requestId);
+    }
+  } while (page.lastActivity !== checkedAt);
+}
+
+// Waits until no request of the page is in progress and none has started or ended for a while.
+async function waitRequestsQuiet(page, deadline) {
   while (
     page.inFlight.size > 0 ||
     performance.now() - page.lastActivity < SETTLE_MS
@@ -1319,38 +1347,27 @@ async function waitRequestsEnd(cdp, page) {
 
     await sleep(50);
   }
+}
 
-  const writeUrl = new URL("/hologram/write", page.url);
+// Throws unless the server's answer to the write request, which has ended, confirms the write.
+async function checkWriteConfirmed(cdp, page, requestId, request) {
+  let answer = request.failure ?? `status ${request.status}`;
 
-  for (const [requestId, request] of page.requests) {
-    const {origin, pathname} = new URL(request.url);
+  if (request.failure === null && request.status === 200) {
+    const {base64Encoded, body} = await cdp.send(
+      "Network.getResponseBody",
+      {requestId},
+      page.sessionId,
+    );
 
-    if (
-      request.startedAt < page.documentStartedAt ||
-      origin !== writeUrl.origin ||
-      pathname !== writeUrl.pathname
-    ) {
-      continue;
+    answer = base64Encoded ? Buffer.from(body, "base64").toString() : body;
+
+    if (JSON.parse(answer).status === "confirmed") {
+      return;
     }
-
-    let answer = request.failure ?? `status ${request.status}`;
-
-    if (request.failure === null && request.status === 200) {
-      const {base64Encoded, body} = await cdp.send(
-        "Network.getResponseBody",
-        {requestId},
-        page.sessionId,
-      );
-
-      answer = base64Encoded ? Buffer.from(body, "base64").toString() : body;
-
-      if (JSON.parse(answer).status === "confirmed") {
-        continue;
-      }
-    }
-
-    throw new Error(`${page.url}: a write wasn't confirmed: ${answer}`);
   }
+
+  throw new Error(`${page.url}: a write wasn't confirmed: ${answer}`);
 }
 
 // Adds a time to the samples under its measurement name. The kind says what was measured, like an
