@@ -201,6 +201,60 @@ function ertsErrorFrame(functionName, args) {
 }
 
 describe("Erlang", () => {
+  describe("_convert_native_time/2", () => {
+    const convertNativeTime = Erlang["_convert_native_time/2"];
+
+    const units = [
+      ["nanosecond", 1_234_567_890_123n],
+      ["nano_seconds", 1_234_567_890_123n],
+      ["native", 1_234_567_890_123n],
+      ["perf_counter", 1_234_567_890_123n],
+      ["microsecond", 1_234_567_890n],
+      ["micro_seconds", 1_234_567_890n],
+      ["millisecond", 1_234_567n],
+      ["milli_seconds", 1_234_567n],
+      ["second", 1_234n],
+      ["seconds", 1_234n],
+    ];
+
+    for (const [unit, expected] of units) {
+      it(`converts to the ${unit} unit`, () => {
+        assertBoxedStrictEqual(
+          convertNativeTime(Type.integer(1_234_567_890_123n), Type.atom(unit)),
+          Type.integer(expected),
+        );
+      });
+    }
+
+    it("converts to an integer unit, in parts per second", () => {
+      assertBoxedStrictEqual(
+        convertNativeTime(Type.integer(1_999_999_999n), Type.integer(60)),
+        Type.integer(119),
+      );
+    });
+
+    it("rounds a negative time down", () => {
+      assertBoxedStrictEqual(
+        convertNativeTime(Type.integer(-1_500_000_000n), Type.atom("second")),
+        Type.integer(-2),
+      );
+    });
+
+    it("keeps a negative time that is a whole number of units", () => {
+      assertBoxedStrictEqual(
+        convertNativeTime(Type.integer(-2_000_000_000n), Type.atom("second")),
+        Type.integer(-2),
+      );
+    });
+
+    it("zero", () => {
+      assertBoxedStrictEqual(
+        convertNativeTime(Type.integer(0), Type.atom("second")),
+        Type.integer(0),
+      );
+    });
+  });
+
   // The expected bytes are what :erlang.term_to_binary/1,2 gives on OTP 29.2.
   describe("_encode_external_term/2", () => {
     const decode = (bytes) =>
@@ -8793,21 +8847,22 @@ describe("Erlang", () => {
       it("decodes NEW_FUN_EXT of a fun with no env", () => {
         const fun = binary_to_term(newFunBinary("erlang_test_fun_no_env", 1));
 
-        assertBoxedStrictEqual(
-          Erlang["fun_info/1"](fun),
-          Type.keywordList([
-            [Type.atom("pid"), ERTS.INIT_PID],
-            [Type.atom("module"), Type.atom("erlang_test_fun_no_env")],
-            [Type.atom("new_index"), integer0],
-            [Type.atom("new_uniq"), newUniq(1)],
-            [Type.atom("index"), integer0],
-            [Type.atom("uniq"), integer123],
-            [Type.atom("name"), Type.list()],
-            [Type.atom("arity"), integer1],
-            [Type.atom("env"), Type.list()],
-            [Type.atom("type"), Type.atom("local")],
-          ]),
-        );
+        const expectedInfo = {
+          pid: ERTS.INIT_PID,
+          module: Type.atom("erlang_test_fun_no_env"),
+          new_index: integer0,
+          new_uniq: newUniq(1),
+          index: integer0,
+          uniq: integer123,
+          name: Type.list(),
+          arity: integer1,
+          env: Type.list(),
+          type: Type.atom("local"),
+        };
+
+        for (const [item, expected] of Object.entries(expectedInfo)) {
+          assertBoxedStrictEqual(funInfoItem(fun, item), expected);
+        }
 
         assert.strictEqual(
           Interpreter.inspect(fun),
@@ -13558,8 +13613,46 @@ describe("Erlang", () => {
     });
   });
 
-  describe("fun_info/1", () => {
-    const fun_info = Erlang["fun_info/1"];
+  describe("fun_info/2", () => {
+    const fun_info = Erlang["fun_info/2"];
+
+    const items = [
+      "pid",
+      "module",
+      "new_index",
+      "new_uniq",
+      "index",
+      "uniq",
+      "name",
+      "arity",
+      "env",
+      "type",
+    ];
+
+    const assertItems = (fun, expected) => {
+      assert.hasAllKeys(expected, items);
+
+      for (const item of items) {
+        assertBoxedStrictEqual(
+          fun_info(fun, Type.atom(item)),
+          Type.tuple([Type.atom(item), expected[item]]),
+        );
+      }
+    };
+
+    const assertExternalItems = (fun, module, name, arity) =>
+      assertItems(fun, {
+        pid: Type.atom("undefined"),
+        module,
+        new_index: Type.atom("undefined"),
+        new_uniq: Type.atom("undefined"),
+        index: Type.atom("undefined"),
+        uniq: Type.atom("undefined"),
+        name: Type.atom(name),
+        arity: Type.integer(arity),
+        env: Type.list(),
+        type: Type.atom("external"),
+      });
 
     beforeEach(() => {
       ERTS.funSequence.reset();
@@ -13574,20 +13667,12 @@ describe("Erlang", () => {
         contextFixture(),
       );
 
-      const result = fun_info(fun);
-
-      const expected = Type.list([
-        Type.tuple([
-          Type.atom("module"),
-          Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
-        ]),
-        Type.tuple([Type.atom("name"), Type.atom("fun_0")]),
-        Type.tuple([Type.atom("arity"), Type.integer(0)]),
-        Type.tuple([Type.atom("env"), Type.list()]),
-        Type.tuple([Type.atom("type"), Type.atom("external")]),
-      ]);
-
-      assert.deepStrictEqual(result, expected);
+      assertExternalItems(
+        fun,
+        Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
+        "fun_0",
+        0,
+      );
     });
 
     it("external function, arity 1", () => {
@@ -13599,20 +13684,12 @@ describe("Erlang", () => {
         contextFixture(),
       );
 
-      const result = fun_info(fun);
-
-      const expected = Type.list([
-        Type.tuple([
-          Type.atom("module"),
-          Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
-        ]),
-        Type.tuple([Type.atom("name"), Type.atom("fun_1")]),
-        Type.tuple([Type.atom("arity"), Type.integer(1)]),
-        Type.tuple([Type.atom("env"), Type.list()]),
-        Type.tuple([Type.atom("type"), Type.atom("external")]),
-      ]);
-
-      assert.deepStrictEqual(result, expected);
+      assertExternalItems(
+        fun,
+        Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
+        "fun_1",
+        1,
+      );
     });
 
     it("external function, arity 2", () => {
@@ -13624,20 +13701,12 @@ describe("Erlang", () => {
         contextFixture(),
       );
 
-      const result = fun_info(fun);
-
-      const expected = Type.list([
-        Type.tuple([
-          Type.atom("module"),
-          Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
-        ]),
-        Type.tuple([Type.atom("name"), Type.atom("fun_2")]),
-        Type.tuple([Type.atom("arity"), Type.integer(2)]),
-        Type.tuple([Type.atom("env"), Type.list()]),
-        Type.tuple([Type.atom("type"), Type.atom("external")]),
-      ]);
-
-      assert.deepStrictEqual(result, expected);
+      assertExternalItems(
+        fun,
+        Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
+        "fun_2",
+        2,
+      );
     });
 
     it("external function, Erlang module", () => {
@@ -13649,17 +13718,7 @@ describe("Erlang", () => {
         contextFixture(),
       );
 
-      const result = fun_info(fun);
-
-      const expected = Type.list([
-        Type.tuple([Type.atom("module"), Type.atom("erlang")]),
-        Type.tuple([Type.atom("name"), Type.atom("abs")]),
-        Type.tuple([Type.atom("arity"), Type.integer(1)]),
-        Type.tuple([Type.atom("env"), Type.list()]),
-        Type.tuple([Type.atom("type"), Type.atom("external")]),
-      ]);
-
-      assert.deepStrictEqual(result, expected);
+      assertExternalItems(fun, Type.atom("erlang"), "abs", 1);
     });
 
     it("local function, arity 0, empty env", () => {
@@ -13675,41 +13734,30 @@ describe("Erlang", () => {
         contextFixture({
           module: "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         }),
-        "-test fun_info/1 local function, arity 0, empty env/1-fun-0-",
+        "-test fun_info/2 local function, arity 0, empty env/1-fun-0-",
       );
 
-      const result = fun_info(fun);
-
-      const expected = Type.list([
-        Type.tuple([Type.atom("pid"), ERTS.INIT_PID]),
-        Type.tuple([
-          Type.atom("module"),
-          Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
+      assertItems(fun, {
+        pid: ERTS.INIT_PID,
+        module: Type.alias(
+          "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+        ),
+        new_index: Type.integer(1),
+        new_uniq: Type.bitstring([
+          Type.bitstringSegment(Type.integer(1), {
+            type: "integer",
+            size: Type.integer(128),
+          }),
         ]),
-        Type.tuple([Type.atom("new_index"), Type.integer(1)]),
-        Type.tuple([
-          Type.atom("new_uniq"),
-          Type.bitstring([
-            Type.bitstringSegment(Type.integer(1), {
-              type: "integer",
-              size: Type.integer(128),
-            }),
-          ]),
-        ]),
-        Type.tuple([Type.atom("index"), Type.integer(1)]),
-        Type.tuple([Type.atom("uniq"), Type.integer(1)]),
-        Type.tuple([
-          Type.atom("name"),
-          Type.atom(
-            "-test fun_info/1 local function, arity 0, empty env/1-fun-0-",
-          ),
-        ]),
-        Type.tuple([Type.atom("arity"), Type.integer(0)]),
-        Type.tuple([Type.atom("env"), Type.list()]),
-        Type.tuple([Type.atom("type"), Type.atom("local")]),
-      ]);
-
-      assert.deepStrictEqual(result, expected);
+        index: Type.integer(1),
+        uniq: Type.integer(1),
+        name: Type.atom(
+          "-test fun_info/2 local function, arity 0, empty env/1-fun-0-",
+        ),
+        arity: Type.integer(0),
+        env: Type.list(),
+        type: Type.atom("local"),
+      });
     });
 
     it("local function, arity 1, closure reference", () => {
@@ -13727,41 +13775,30 @@ describe("Erlang", () => {
           module: "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
           vars: {my_var: Type.integer(123)},
         }),
-        "-test fun_info/1 local function, arity 1, closure reference/1-fun-0-",
+        "-test fun_info/2 local function, arity 1, closure reference/1-fun-0-",
       );
 
-      const result = fun_info(fun);
-
-      const expected = Type.list([
-        Type.tuple([Type.atom("pid"), ERTS.INIT_PID]),
-        Type.tuple([
-          Type.atom("module"),
-          Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
+      assertItems(fun, {
+        pid: ERTS.INIT_PID,
+        module: Type.alias(
+          "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+        ),
+        new_index: Type.integer(1),
+        new_uniq: Type.bitstring([
+          Type.bitstringSegment(Type.integer(1), {
+            type: "integer",
+            size: Type.integer(128),
+          }),
         ]),
-        Type.tuple([Type.atom("new_index"), Type.integer(1)]),
-        Type.tuple([
-          Type.atom("new_uniq"),
-          Type.bitstring([
-            Type.bitstringSegment(Type.integer(1), {
-              type: "integer",
-              size: Type.integer(128),
-            }),
-          ]),
-        ]),
-        Type.tuple([Type.atom("index"), Type.integer(1)]),
-        Type.tuple([Type.atom("uniq"), Type.integer(1)]),
-        Type.tuple([
-          Type.atom("name"),
-          Type.atom(
-            "-test fun_info/1 local function, arity 1, closure reference/1-fun-0-",
-          ),
-        ]),
-        Type.tuple([Type.atom("arity"), Type.integer(1)]),
-        Type.tuple([Type.atom("env"), Type.list([Type.integer(123)])]),
-        Type.tuple([Type.atom("type"), Type.atom("local")]),
-      ]);
-
-      assert.deepStrictEqual(result, expected);
+        index: Type.integer(1),
+        uniq: Type.integer(1),
+        name: Type.atom(
+          "-test fun_info/2 local function, arity 1, closure reference/1-fun-0-",
+        ),
+        arity: Type.integer(1),
+        env: Type.list([Type.integer(123)]),
+        type: Type.atom("local"),
+      });
     });
 
     it("local function, arity 2, multiple closure references", () => {
@@ -13788,44 +13825,30 @@ describe("Erlang", () => {
           module: "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
           vars: {var_a: Type.integer(10), var_b: Type.integer(20)},
         }),
-        "-test fun_info/1 local function, arity 2, multiple closure references/1-fun-0-",
+        "-test fun_info/2 local function, arity 2, multiple closure references/1-fun-0-",
       );
 
-      const result = fun_info(fun);
-
-      const expected = Type.list([
-        Type.tuple([Type.atom("pid"), ERTS.INIT_PID]),
-        Type.tuple([
-          Type.atom("module"),
-          Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
+      assertItems(fun, {
+        pid: ERTS.INIT_PID,
+        module: Type.alias(
+          "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+        ),
+        new_index: Type.integer(1),
+        new_uniq: Type.bitstring([
+          Type.bitstringSegment(Type.integer(1), {
+            type: "integer",
+            size: Type.integer(128),
+          }),
         ]),
-        Type.tuple([Type.atom("new_index"), Type.integer(1)]),
-        Type.tuple([
-          Type.atom("new_uniq"),
-          Type.bitstring([
-            Type.bitstringSegment(Type.integer(1), {
-              type: "integer",
-              size: Type.integer(128),
-            }),
-          ]),
-        ]),
-        Type.tuple([Type.atom("index"), Type.integer(1)]),
-        Type.tuple([Type.atom("uniq"), Type.integer(1)]),
-        Type.tuple([
-          Type.atom("name"),
-          Type.atom(
-            "-test fun_info/1 local function, arity 2, multiple closure references/1-fun-0-",
-          ),
-        ]),
-        Type.tuple([Type.atom("arity"), Type.integer(2)]),
-        Type.tuple([
-          Type.atom("env"),
-          Type.list([Type.integer(10), Type.integer(20)]),
-        ]),
-        Type.tuple([Type.atom("type"), Type.atom("local")]),
-      ]);
-
-      assert.deepStrictEqual(result, expected);
+        index: Type.integer(1),
+        uniq: Type.integer(1),
+        name: Type.atom(
+          "-test fun_info/2 local function, arity 2, multiple closure references/1-fun-0-",
+        ),
+        arity: Type.integer(2),
+        env: Type.list([Type.integer(10), Type.integer(20)]),
+        type: Type.atom("local"),
+      });
     });
 
     it("compiled fun", () => {
@@ -13840,72 +13863,27 @@ describe("Erlang", () => {
         (...args) => Type.tuple(args),
       );
 
-      const result = fun_info(fun);
-
-      const expected = Type.list([
-        Type.tuple([Type.atom("pid"), ERTS.INIT_PID]),
-        Type.tuple([Type.atom("module"), Type.atom("u")]),
-        Type.tuple([Type.atom("new_index"), Type.integer(3)]),
-        Type.tuple([
-          Type.atom("new_uniq"),
-          Type.bitstring([
-            Type.bitstringSegment(Type.integer(3), {
-              type: "integer",
-              size: Type.integer(64),
-            }),
-            Type.bitstringSegment(Type.integer(111932525), {
-              type: "integer",
-              size: Type.integer(64),
-            }),
-          ]),
+      assertItems(fun, {
+        pid: ERTS.INIT_PID,
+        module: Type.atom("u"),
+        new_index: Type.integer(3),
+        new_uniq: Type.bitstring([
+          Type.bitstringSegment(Type.integer(3), {
+            type: "integer",
+            size: Type.integer(64),
+          }),
+          Type.bitstringSegment(Type.integer(111932525), {
+            type: "integer",
+            size: Type.integer(64),
+          }),
         ]),
-        Type.tuple([Type.atom("index"), Type.integer(3)]),
-        Type.tuple([Type.atom("uniq"), Type.integer(111932525)]),
-        Type.tuple([Type.atom("name"), Type.atom("-a/2-fun-0-")]),
-        Type.tuple([Type.atom("arity"), Type.integer(1)]),
-        Type.tuple([
-          Type.atom("env"),
-          Type.list([Type.integer(1), Type.atom("b")]),
-        ]),
-        Type.tuple([Type.atom("type"), Type.atom("local")]),
-      ]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("compiled fun with a new uniq", () => {
-      const newUniq = Type.bitstring("0123456789abcdef");
-
-      const fun = Type.compiledFunction(
-        Type.atom("u"),
-        "-a/2-fun-0-",
-        1,
-        3,
-        111932525,
-        [Type.integer(1)],
-        (...args) => Type.tuple(args),
-        newUniq,
-      );
-
-      const result = Type.tupleGet(Type.listToArray(fun_info(fun))[3], 1);
-
-      assertBoxedStrictEqual(result, newUniq);
-    });
-
-    it("compiled fun whose code the page doesn't hold", () => {
-      const fun = Type.compiledFunction(
-        Type.atom("fun_info_test_no_code"),
-        null,
-        1,
-        0,
-        123,
-        [],
-        Interpreter.PENDING_LAMBDA,
-      );
-
-      const name = Type.tupleGet(Type.listToArray(fun_info(fun))[6], 1);
-
-      assert.deepStrictEqual(name, Type.list());
+        index: Type.integer(3),
+        uniq: Type.integer(111932525),
+        name: Type.atom("-a/2-fun-0-"),
+        arity: Type.integer(1),
+        env: Type.list([Type.integer(1), Type.atom("b")]),
+        type: Type.atom("local"),
+      });
     });
 
     it("compiled fun made before its code was known, once the code is there", () => {
@@ -13928,7 +13906,7 @@ describe("Erlang", () => {
         (x) => x,
       );
 
-      const name = Type.tupleGet(Type.listToArray(fun_info(fun))[6], 1);
+      const name = Type.tupleGet(fun_info(fun, Type.atom("name")), 1);
 
       assert.deepStrictEqual(name, Type.atom("-a/1-fun-0-"));
     });
@@ -13936,7 +13914,7 @@ describe("Erlang", () => {
     // Client only, the BEAM has no such funs.
     it("local function defined outside of any module", () => {
       const fun = Type.anonymousFunction(0, [], Interpreter.buildContext());
-      const module = Type.tupleGet(Type.listToArray(fun_info(fun))[1], 1);
+      const module = Type.tupleGet(fun_info(fun, Type.atom("module")), 1);
 
       assert.strictEqual(module, Type.nil());
     });
@@ -13947,105 +13925,9 @@ describe("Erlang", () => {
       Interpreter.matchOperator(integer1, Type.variablePattern("x"), context);
 
       const fun = Type.anonymousFunction(0, [], context);
-      const env = Type.tupleGet(Type.listToArray(fun_info(fun))[8], 1);
+      const env = Type.tupleGet(fun_info(fun, Type.atom("env")), 1);
 
       assert.deepStrictEqual(env, Type.list([integer3]));
-    });
-
-    it("raises ArgumentError if the argument is not a fun", () => {
-      assertBoxedError(
-        () => fun_info(Type.atom("abc")),
-        "ArgumentError",
-        buildArgumentErrorMsg(1, "not a fun"),
-      );
-    });
-
-    it("error frame carries args and error_info", () => {
-      let caught;
-
-      try {
-        Erlang["fun_info/1"](Type.atom("abc"));
-      } catch (e) {
-        caught = e;
-      }
-
-      assert.deepStrictEqual(caught.stacktrace, [
-        ertsErrorFrame("fun_info", Type.list([Type.atom("abc")])),
-      ]);
-    });
-  });
-
-  describe("fun_info/2", () => {
-    const fun_info = Erlang["fun_info/2"];
-
-    it("external function, item present", () => {
-      const fun = Type.functionCapture(
-        "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
-        "fun_1",
-        1,
-        [],
-        contextFixture(),
-      );
-
-      const result = fun_info(fun, Type.atom("arity"));
-      const expected = Type.tuple([Type.atom("arity"), Type.integer(1)]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("external function, item available only for local functions returns undefined", () => {
-      const fun = Type.functionCapture(
-        "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
-        "fun_1",
-        1,
-        [],
-        contextFixture(),
-      );
-
-      const result = fun_info(fun, Type.atom("pid"));
-      const expected = Type.tuple([Type.atom("pid"), Type.atom("undefined")]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("local function, item present", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        [
-          {
-            params: (_context) => [Type.variablePattern("x")],
-            guards: [],
-            body: (context) => Erlang["+/2"](context.vars.x, Type.integer(1)),
-          },
-        ],
-        contextFixture({
-          module: Type.alias(
-            "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
-          ),
-        }),
-      );
-
-      const result = fun_info(fun, Type.atom("arity"));
-      const expected = Type.tuple([Type.atom("arity"), Type.integer(1)]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("compiled fun, item present", () => {
-      const fun = Type.compiledFunction(
-        Type.atom("u"),
-        "-a/2-fun-0-",
-        1,
-        3,
-        111932525,
-        [Type.integer(1)],
-        (...args) => Type.tuple(args),
-      );
-
-      const result = fun_info(fun, Type.atom("uniq"));
-      const expected = Type.tuple([Type.atom("uniq"), Type.integer(111932525)]);
-
-      assert.deepStrictEqual(result, expected);
     });
 
     it("compiled fun with a new uniq, new_uniq item", () => {

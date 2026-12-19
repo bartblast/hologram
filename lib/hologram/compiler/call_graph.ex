@@ -286,8 +286,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :float_to_binary, 1}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :float_to_list, 1}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :float_to_list, 2}, {:erlang, :float_to_binary, 2}},
-    {{:erlang, :fun_info, 1}, {:erlang, :_fun_identity, 1}},
-    {{:erlang, :fun_info, 2}, {:erlang, :fun_info, 1}},
+    {{:erlang, :fun_info, 2}, {:erlang, :_fun_identity, 1}},
     {{:erlang, :integer_to_binary, 1}, {:erlang, :integer_to_binary, 2}},
     {{:erlang, :integer_to_list, 1}, {:erlang, :integer_to_list, 2}},
     {{:erlang, :iolist_to_binary, 1}, {:erlang, :list_to_binary, 1}},
@@ -307,8 +306,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :md5_final, 1}, {:erlang, :_md5_hash_blocks, 2}},
     {{:erlang, :md5_update, 2}, {:erlang, :_md5_hash_blocks, 2}},
     {{:erlang, :md5_update, 2}, {:erlang, :iolist_to_binary, 1}},
+    {{:erlang, :monotonic_time, 1}, {:erlang, :_convert_native_time, 2}},
     {{:erlang, :monotonic_time, 1}, {:erlang, :_is_valid_time_unit, 1}},
-    {{:erlang, :monotonic_time, 1}, {:erlang, :convert_time_unit, 3}},
     {{:erlang, :monotonic_time, 1}, {:erlang, :monotonic_time, 0}},
     {{:erlang, :phash, 2}, {:erlang, :_make_hash, 1}},
     {{:erlang, :phash2, 1}, {:erlang, :_make_hash2, 1}},
@@ -322,8 +321,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :time, 0}, {:erlang, :localtime, 0}},
     {{:erlang, :time_offset, 0}, {:erlang, :monotonic_time, 0}},
     {{:erlang, :time_offset, 0}, {:os, :system_time, 0}},
+    {{:erlang, :time_offset, 1}, {:erlang, :_convert_native_time, 2}},
     {{:erlang, :time_offset, 1}, {:erlang, :_is_valid_time_unit, 1}},
-    {{:erlang, :time_offset, 1}, {:erlang, :convert_time_unit, 3}},
     {{:erlang, :time_offset, 1}, {:erlang, :time_offset, 0}},
     {{:erlang, :timestamp, 0}, {:os, :system_time, 0}},
     {{:erlang, :unique_integer, 1}, {:erlang, :unique_integer, 0}},
@@ -339,13 +338,12 @@ defmodule Hologram.Compiler.CallGraph do
     {{:lists, :keysort, 2}, {:erlang, :element, 2}},
     {{:maps, :_iterator_entries, 1}, {:erts_internal, :map_next, 3}},
     {{:maps, :map, 2}, {:maps, :_iterator_entries, 1}},
-    {{:maps, :take, 2}, {:maps, :get, 3}},
     {{:maps, :take, 2}, {:maps, :remove, 2}},
     {{:maps, :update, 3}, {:maps, :is_key, 2}},
     {{:maps, :update, 3}, {:maps, :put, 3}},
     {{:os, :perf_counter, 0}, {:erlang, :monotonic_time, 0}},
+    {{:os, :system_time, 1}, {:erlang, :_convert_native_time, 2}},
     {{:os, :system_time, 1}, {:erlang, :_is_valid_time_unit, 1}},
-    {{:os, :system_time, 1}, {:erlang, :convert_time_unit, 3}},
     {{:os, :system_time, 1}, {:os, :system_time, 0}},
     {{:os, :timestamp, 0}, {:os, :system_time, 0}},
     {{:re, :compile, 1}, {:re, :compile, 2}},
@@ -547,7 +545,6 @@ defmodule Hologram.Compiler.CallGraph do
 
   @mfas_used_by_client_runtime [
     asset_path_registry_class: [
-      {:maps, :get, 3},
       {:maps, :put, 3}
     ],
     client_class: [
@@ -555,7 +552,6 @@ defmodule Hologram.Compiler.CallGraph do
     ],
     component_registry_class: [
       {:maps, :get, 2},
-      {:maps, :get, 3},
       {:maps, :is_key, 2}
     ],
     erlang_term_printer_class: [
@@ -563,7 +559,6 @@ defmodule Hologram.Compiler.CallGraph do
     ],
     hologram_class: [
       {:maps, :get, 2},
-      {:maps, :get, 3},
       {:maps, :put, 3}
     ],
     interpreter_class: [
@@ -584,8 +579,7 @@ defmodule Hologram.Compiler.CallGraph do
       {:erlang, :tl, 1},
       {:lists, :keyfind, 3},
       {:lists, :sort, 1},
-      {:maps, :get, 2},
-      {:maps, :to_list, 1}
+      {:maps, :get, 2}
     ],
     # The auth port raises this by name, the way the renderer raises Hologram.PropError (see
     # renderer_class), so no module atom appears in client-reachable code for the compiler to
@@ -641,7 +635,7 @@ defmodule Hologram.Compiler.CallGraph do
       {Hologram.PropError, :message, 1},
       {Hologram.StateError, :message, 1},
       {String.Chars, :to_string, 1},
-      {:erlang, :binary_to_atom, 1},
+      {:erlang, :binary_to_atom, 2},
       {:erlang, :float_to_binary, 2},
       {:lists, :flatten, 1},
       {:lists, :keyfind, 3},
@@ -649,13 +643,11 @@ defmodule Hologram.Compiler.CallGraph do
       {:lists, :member, 2},
       {:maps, :from_list, 1},
       {:maps, :get, 2},
-      {:maps, :get, 3},
       {:maps, :is_key, 2},
       {:maps, :merge, 2},
       {:maps, :put, 3}
     ],
     type_class: [
-      {:maps, :get, 3},
       {:maps, :is_key, 2}
     ]
   ]

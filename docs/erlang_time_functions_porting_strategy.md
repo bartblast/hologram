@@ -56,14 +56,14 @@ Supported units: `second`, `millisecond`, `microsecond`, `nanosecond`, `native`
 
 ### Layer 4: Unit variants
 
-Most `/1` variants delegate to their `/0` counterpart + `convert_time_unit/3`:
+Most `/1` variants delegate to their `/0` counterpart + `:erlang._convert_native_time/2`, a private helper that turns a native time into the given unit, rounding down like `convert_time_unit/3`:
 
 | Function | Implementation |
 |----------|----------------|
-| `:os.system_time/1` | `convert_time_unit(os.system_time(), :native, unit)` |
-| `:erlang.monotonic_time/1` | `convert_time_unit(erlang.monotonic_time(), :native, unit)` |
+| `:os.system_time/1` | `_convert_native_time(os.system_time(), unit)` |
+| `:erlang.monotonic_time/1` | `_convert_native_time(erlang.monotonic_time(), unit)` |
 | `:erlang.system_time/1` | Delegate to `:os.system_time/1` (same rationale as `/0` variant) |
-| `:erlang.time_offset/1` | `convert_time_unit(erlang.time_offset(), :native, unit)` |
+| `:erlang.time_offset/1` | `_convert_native_time(erlang.time_offset(), unit)` |
 
 ## Dependency Graph
 
@@ -106,8 +106,8 @@ Layer 3 (Derived):
     :erlang.localtime_to_universaltime/2
 
 Layer 4 (Unit variants):
-    :foo/0 + :erlang.convert_time_unit/3  ──►  :foo/1
-    :os.system_time/1  ───────────────────►  :erlang.system_time/1
+    :foo/0 + :erlang._convert_native_time/2  ──►  :foo/1
+    :os.system_time/1  ──────────────────────►  :erlang.system_time/1
 ```
 
 ## Implementation Order

@@ -648,9 +648,9 @@ const Erlang_Maps = {
       Interpreter.raiseBifError(["badmap", map], "maps", "take", [key, map]);
     }
 
-    const value = Erlang_Maps["get/3"](key, map, null);
+    const value = Type.mapGet(map, key);
 
-    if (value === null) {
+    if (value === undefined) {
       return Type.atom("error");
     }
 
@@ -659,7 +659,7 @@ const Erlang_Maps = {
     return Type.tuple([value, newMap]);
   },
   // End take/2
-  // Deps: [:maps.get/3, :maps.remove/2]
+  // Deps: [:maps.remove/2]
 
   // TODO: implement iterators
   // Start to_list/1

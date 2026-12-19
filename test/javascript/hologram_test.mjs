@@ -10313,6 +10313,27 @@ describe("Hologram", () => {
       assert.deepStrictEqual(queuedActions[1], action2);
     });
 
+    it("raises BadMapError when next_action isn't a map", () => {
+      ComponentRegistry.entries = Type.map([
+        [
+          cid1,
+          Type.map([
+            [Type.atom("module"), Type.alias("Module1")],
+            [
+              Type.atom("struct"),
+              Type.componentStruct({nextAction: Type.atom("abc")}),
+            ],
+          ]),
+        ],
+      ]);
+
+      assertBoxedError(
+        () => Hologram.queueActionsFromServerInits(),
+        "BadMapError",
+        "expected a map, got:\n\n    :abc\n",
+      );
+    });
+
     it("skips components that don't have next_action set", () => {
       ComponentRegistry.entries = Type.map([
         [cid1, entry1],
@@ -12206,6 +12227,14 @@ describe("Hologram", () => {
 
       // Now the action should have been executed
       sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
+    });
+
+    it("raises BadMapError when the action isn't a map", () => {
+      assertBoxedError(
+        () => Hologram.scheduleAction(Type.atom("abc")),
+        "BadMapError",
+        "expected a map, got:\n\n    :abc\n",
+      );
     });
 
     // The delay is read with Type.integerToNumber, which also reads a float delay.

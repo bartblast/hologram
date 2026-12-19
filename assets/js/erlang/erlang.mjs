@@ -64,6 +64,50 @@ const Erlang = {
   },
   // End _atom_hash/1
   // Deps: []
+
+  // Converts a time in native units (nanoseconds) to the given unit, rounding down. The caller
+  // checks the unit with _is_valid_time_unit/1 first.
+  // See: docs/erlang_time_functions_porting_strategy.md
+  // Start _convert_native_time/2
+  "_convert_native_time/2": (time, unit) => {
+    const NATIVE_TIME_UNIT = 1_000_000_000n;
+
+    const resolveTimeUnit = () => {
+      if (Type.isInteger(unit)) {
+        return Type.integerToBigInt(unit);
+      }
+
+      switch (Type.atomToString(unit)) {
+        case "microsecond":
+        case "micro_seconds":
+          return 1_000_000n;
+
+        case "millisecond":
+        case "milli_seconds":
+          return 1_000n;
+
+        case "second":
+        case "seconds":
+          return 1n;
+
+        // nanosecond, nano_seconds, native and perf_counter
+        default:
+          return NATIVE_TIME_UNIT;
+      }
+    };
+
+    const timeValue = Type.integerToBigInt(time);
+    const numerator = timeValue * resolveTimeUnit();
+
+    // BigInt division truncates toward zero.
+    const adjustedNumerator =
+      timeValue < 0n ? numerator - (NATIVE_TIME_UNIT - 1n) : numerator;
+
+    return Type.integer(adjustedNumerator / NATIVE_TIME_UNIT);
+  },
+  // End _convert_native_time/2
+  // Deps: []
+
   // Returns the term in the external term format, with the version byte, as a Uint8Array.
   // Start _encode_external_term/2
   "_encode_external_term/2": (
@@ -3974,35 +4018,49 @@ const Erlang = {
   // End floor/1
   // Deps: []
 
-  // Start fun_info/1
-  "fun_info/1": (fun) => {
-    if (!Type.isAnonymousFunction(fun)) {
-      Interpreter.raiseBifError("badarg", "erlang", "fun_info", [fun]);
+  // Start fun_info/2
+  "fun_info/2": (fun, item) => {
+    const validItems = new Set([
+      "arity",
+      "env",
+      "index",
+      "module",
+      "name",
+      "new_index",
+      "new_uniq",
+      "pid",
+      "type",
+      "uniq",
+    ]);
+
+    if (
+      !Type.isAnonymousFunction(fun) ||
+      !Type.isAtom(item) ||
+      !validItems.has(Type.atomToString(item))
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "fun_info", [fun, item]);
     }
 
+    const itemName = Type.atomToString(item);
     const arity = Type.integer(fun.arity);
-
     const isExternal = fun.capturedModule !== null;
 
     if (isExternal) {
       // Erlang modules are prefixed with ":" (e.g. ":erlang"), Elixir modules are not
       const isErlangModule = fun.capturedModule.startsWith(":");
 
-      const module = isErlangModule
-        ? Type.atom(fun.capturedModule.slice(1))
-        : Type.alias(fun.capturedModule);
+      const info = {
+        module: isErlangModule
+          ? Type.atom(fun.capturedModule.slice(1))
+          : Type.alias(fun.capturedModule),
+        name: Type.atom(fun.capturedFunction),
+        arity,
+        env: Type.list(),
+        type: Type.atom("external"),
+      };
 
-      const env = Type.list();
-      const name = Type.atom(fun.capturedFunction);
-      const type = Type.atom("external");
-
-      return Type.list([
-        Type.tuple([Type.atom("module"), module]),
-        Type.tuple([Type.atom("name"), name]),
-        Type.tuple([Type.atom("arity"), arity]),
-        Type.tuple([Type.atom("env"), env]),
-        Type.tuple([Type.atom("type"), type]),
-      ]);
+      // The other items are known only for local funs.
+      return Type.tuple([item, info[itemName] ?? Type.atom("undefined")]);
     }
 
     // A compiled fun made before its code was known gets its name once the code is there.
@@ -4022,73 +4080,23 @@ const Erlang = {
       name = Type.atom("");
     }
 
-    return Type.list([
-      Type.tuple([Type.atom("pid"), ERTS.INIT_PID]),
-      Type.tuple([Type.atom("module"), identity.module]),
-      Type.tuple([Type.atom("new_index"), Type.integer(identity.index)]),
-      Type.tuple([
-        Type.atom("new_uniq"),
-        Bitstring.fromBytes(identity.newUniq),
-      ]),
-      Type.tuple([Type.atom("index"), Type.integer(identity.oldIndex)]),
-      Type.tuple([Type.atom("uniq"), Type.integer(identity.oldUniq)]),
-      Type.tuple([Type.atom("name"), name]),
-      Type.tuple([Type.atom("arity"), arity]),
-      Type.tuple([Type.atom("env"), Type.list(identity.env)]),
-      Type.tuple([Type.atom("type"), Type.atom("local")]),
-    ]);
-  },
-  // End fun_info/1
-  // Deps: [:erlang._fun_identity/1]
+    const info = {
+      pid: ERTS.INIT_PID,
+      module: identity.module,
+      new_index: Type.integer(identity.index),
+      new_uniq: Bitstring.fromBytes(identity.newUniq),
+      index: Type.integer(identity.oldIndex),
+      uniq: Type.integer(identity.oldUniq),
+      name,
+      arity,
+      env: Type.list(identity.env),
+      type: Type.atom("local"),
+    };
 
-  // Start fun_info/2
-  "fun_info/2": (fun, item) => {
-    const validItems = new Set([
-      "arity",
-      "env",
-      "index",
-      "module",
-      "name",
-      "new_index",
-      "new_uniq",
-      "pid",
-      "type",
-      "uniq",
-    ]);
-
-    // Both raises name the same pair of arguments, and the message blames the
-    // first one whenever it isn't a fun - so reading the item first still
-    // reports a bad fun the way the BEAM does, without building the info list.
-    if (!Type.isAtom(item) || !validItems.has(Type.atomToString(item))) {
-      Interpreter.raiseBifError("badarg", "erlang", "fun_info", [fun, item]);
-    }
-
-    let info;
-
-    try {
-      info = Erlang["fun_info/1"](fun);
-    } catch (error) {
-      if (error.struct) {
-        // Re-raise with this function's own identity - the BEAM reports the
-        // called function's frame, not the delegate's.
-        Interpreter.raiseBifError("badarg", "erlang", "fun_info", [fun, item]);
-      }
-
-      throw error;
-    }
-
-    const itemName = Type.atomToString(item);
-
-    for (const tuple of Type.listItems(info)) {
-      if (Type.atomToString(Type.tupleGet(tuple, 0)) === itemName) {
-        return tuple;
-      }
-    }
-
-    return Type.tuple([item, Type.atom("undefined")]);
+    return Type.tuple([item, info[itemName]]);
   },
   // End fun_info/2
-  // Deps: [:erlang.fun_info/1]
+  // Deps: [:erlang._fun_identity/1]
 
   // Start function_exported/3
   "function_exported/3": (module, functionName, arity) => {
@@ -5475,17 +5483,15 @@ const Erlang = {
   // Start monotonic_time/1
   // See: docs/erlang_time_functions_porting_strategy.md
   "monotonic_time/1": (unit) => {
-    // TODO: unit is validated twice - here (for correct arg index in error message)
-    // and in convert_time_unit/3. This could be optimized in the future.
     if (!Erlang["_is_valid_time_unit/1"](unit)) {
       Interpreter.raiseBifError("badarg", "erlang", "monotonic_time", [unit]);
     }
     const nativeTime = Erlang["monotonic_time/0"]();
 
-    return Erlang["convert_time_unit/3"](nativeTime, Type.atom("native"), unit);
+    return Erlang["_convert_native_time/2"](nativeTime, unit);
   },
   // End monotonic_time/1
-  // Deps: [:erlang._is_valid_time_unit/1, :erlang.convert_time_unit/3, :erlang.monotonic_time/0]
+  // Deps: [:erlang._convert_native_time/2, :erlang._is_valid_time_unit/1, :erlang.monotonic_time/0]
 
   // Start node/0
   "node/0": () => {
@@ -6042,17 +6048,15 @@ const Erlang = {
   // Start time_offset/1
   // See: docs/erlang_time_functions_porting_strategy.md
   "time_offset/1": (unit) => {
-    // TODO: unit is validated twice - here (for correct arg index in error message)
-    // and in convert_time_unit/3. This could be optimized in the future.
     if (!Erlang["_is_valid_time_unit/1"](unit)) {
       Interpreter.raiseBifError("badarg", "erlang", "time_offset", [unit]);
     }
     const nativeTime = Erlang["time_offset/0"]();
 
-    return Erlang["convert_time_unit/3"](nativeTime, Type.atom("native"), unit);
+    return Erlang["_convert_native_time/2"](nativeTime, unit);
   },
   // End time_offset/1
-  // Deps: [:erlang._is_valid_time_unit/1, :erlang.convert_time_unit/3, :erlang.time_offset/0]
+  // Deps: [:erlang._convert_native_time/2, :erlang._is_valid_time_unit/1, :erlang.time_offset/0]
 
   // Start timestamp/0
   // See: docs/erlang_time_functions_porting_strategy.md

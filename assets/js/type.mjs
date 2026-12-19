@@ -819,7 +819,7 @@ export default class Type {
     return term.type === "reference";
   }
 
-  // Deps: [:maps.get/3, :maps.is_key/2]
+  // Deps: [:maps.is_key/2]
   static isStruct(term, module = null) {
     if (!Type.isMap(term)) return false;
 
@@ -830,7 +830,7 @@ export default class Type {
     }
 
     return Interpreter.isEqual(
-      Erlang_Maps["get/3"](Type.atom("__struct__"), term, Type.nil()),
+      Type.mapGet(term, Type.atom("__struct__")) ?? Type.nil(),
       Type.alias(module),
     );
   }

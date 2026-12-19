@@ -55,13 +55,10 @@ export default class ComponentRegistry {
   }
 
   // null instead of boxed nil is returned by default on purpose, because the function is not used by transpiled code.
-  // Deps: [:maps.get/3]
   static getComponentModule(cid) {
     const entry = ComponentRegistry.getEntry(cid);
 
-    return entry
-      ? Erlang_Maps["get/3"](Type.atom("module"), entry, null)
-      : null;
+    return entry ? (Type.mapGet(entry, Type.atom("module")) ?? null) : null;
   }
 
   // null instead of boxed nil is returned by default on purpose, because the function is not used by transpiled code.
@@ -75,19 +72,15 @@ export default class ComponentRegistry {
   }
 
   // null instead of boxed nil is returned by default on purpose, because the function is not used by transpiled code.
-  // Deps: [:maps.get/3]
   static getComponentStruct(cid) {
     const entry = ComponentRegistry.getEntry(cid);
 
-    return entry
-      ? Erlang_Maps["get/3"](Type.atom("struct"), entry, null)
-      : null;
+    return entry ? (Type.mapGet(entry, Type.atom("struct")) ?? null) : null;
   }
 
   // null instead of boxed nil is returned by default on purpose, because the function is not used by transpiled code.
-  // Deps: [:maps.get/3]
   static getEntry(cid) {
-    return Erlang_Maps["get/3"](cid, ComponentRegistry.entries, null);
+    return Type.mapGet(ComponentRegistry.entries, cid) ?? null;
   }
 
   // The map of the names of the props and fields of the given struct that aren't ready, empty when
