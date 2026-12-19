@@ -1335,8 +1335,11 @@ async function waitSynced(cdp, page) {
 // Throws when one of the page's writes wasn't confirmed, the writes of a document it has left
 // included: the page only warns about it, and what the write left undone would change what the next
 // loads of the side do.
-async function waitRequestsEnd(cdp, page) {
-  const deadline = performance.now() + WAIT_TIMEOUT_MS;
+async function waitRequestsEnd(
+  cdp,
+  page,
+  deadline = performance.now() + WAIT_TIMEOUT_MS,
+) {
   let checkedAt;
 
   // Reading the answers takes time, and a write that starts meanwhile needs the same wait and check.
@@ -1354,10 +1357,12 @@ async function waitRequestsEnd(cdp, page) {
 }
 
 // Waits as waitRequestsEnd does, and returns the timing entries. A write can arrive while they're
-// read, so it waits and reads again then.
+// read, so it waits and reads again then, all within the time the requests have to end.
 async function readFinalTimings(cdp, page) {
+  const deadline = performance.now() + WAIT_TIMEOUT_MS;
+
   for (;;) {
-    await waitRequestsEnd(cdp, page);
+    await waitRequestsEnd(cdp, page, deadline);
     const entries = await readTimings(cdp, page);
 
     const isEveryWriteConfirmed = [...page.requests.values()].every(
