@@ -122,7 +122,7 @@ defmodule HologramPagesBenchmark.Driver do
   @spec database_name(String.t(), Side.t()) :: String.t()
   def database_name(database, side), do: "#{database}_#{side.name}"
 
-  # The benchmark app's own scenario, or for an outside app the one named like its folder.
+  # The benchmark app's default scenario, or for an outside app the one named like its folder.
   defp default_scenario(nil), do: "pages"
 
   defp default_scenario(app) do

@@ -22,6 +22,17 @@ defmodule HologramPagesBenchmark.ScenarioTest do
     assert scenario.prepare.("/any/path") == :ok
   end
 
+  test "loads the raw speed scenario" do
+    path = Scenario.path("raw")
+    scenario = Scenario.load(path)
+
+    assert scenario.build == [["compile"]]
+    assert scenario.database == "hologram_pages_benchmark"
+    assert [%{path: "/raw", steps: [:wait_synced | steps]}] = scenario.pages
+    assert {:click, "#integer-match"} in steps
+    assert {:wait, "integer_match", 10} in steps
+  end
+
   test "loads the website's scenario" do
     path = Scenario.path("hologram_website")
     scenario = Scenario.load(path)

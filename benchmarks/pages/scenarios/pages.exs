@@ -1,5 +1,6 @@
-# The benchmark app's own scenario: how a run builds the app, the pages it measures and the steps
-# it takes on each. See bench/hologram_pages_benchmark/scenario.ex for the keys.
+# The benchmark app's default scenario: how a run builds the app, the pages it measures and the
+# steps it takes on each. The /raw page isn't here, raw.exs measures it. See
+# bench/hologram_pages_benchmark/scenario.ex for the keys.
 #
 # Each page is loaded, which times its boot render, then its steps run in order, and then its nav
 # link is clicked, which times the navigation to the next page. Steps:

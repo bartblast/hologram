@@ -1,6 +1,6 @@
 # Pages benchmark
 
-Bundle sizes and action and render times of real pages, for two Git refs of Hologram side by side. Run it after any big change to the compiler or the runtime. By default it measures its own app, 14 pages that each stress one kind of work, and it can measure any other Hologram app given by path.
+Bundle sizes and action and render times of real pages, for two Git refs of Hologram side by side. Run it after any big change to the compiler or the runtime. By default it measures 14 pages of its own app, which each stress one kind of work, and it can measure any other Hologram app given by path. One more page times plain computation, see [Raw speed](#raw-speed).
 
 ## Running it
 
@@ -64,7 +64,7 @@ Timings are taken on the pages whose scenario entry has steps or a nav link. Bef
 
 Each timed page first loads `--warmup` times per side, then `--runs` times per side in each of two passes, the sides taking turns, which one goes first switching every load, and the pages one after the other in each pass. A side whose Hologram has no timing recorder, like a ref from before it, gets sizes only, and the report says why the timings were skipped.
 
-A full run of this folder's app takes a little over two hours: with the defaults, each of its 14 timed pages loads 65 times per side, and a load takes a few seconds, most of all on the pages that fill the browser's replica with the 10,000 products. The actions repeated 1,000 times per load on the animation and big list pages take about 10 minutes of it.
+A full run of the `pages` scenario takes a little over two hours: with the defaults, each of its 14 timed pages loads 65 times per side, and a load takes a few seconds, most of all on the pages that fill the browser's replica with the 10,000 products. The actions repeated 1,000 times per load on the animation and big list pages take about 10 minutes of it.
 
 ## Reading the report
 
@@ -84,9 +84,60 @@ A "slower" is a reason to look again, not yet a finding. Confirm it with a rerun
 
 Git ignores the other reports in `results/`. To commit one on purpose, add it with `git add -f`.
 
+## Raw speed
+
+The `raw` scenario measures one page, `/raw`, whose buttons run plain computation with hardly any rendering. On the other pages most of the time can go to rendering, which hides a change in the compiled code. Here it shows in full. Run it after a change to how Elixir is compiled to JS, or to the runtime functions that compiled code calls:
+
+```
+mix run --no-start bench.exs <ref_a> <ref_b> --scenario raw
+```
+
+While working on a change, a quick run against the working tree is enough:
+
+```
+mix run --no-start bench.exs dev WORKTREE --scenario raw --runs 5 --warmup 1
+```
+
+That takes 5 to 10 minutes, builds included, and the full run 20 to 30.
+
+Each load clicks every button 10 times. The buttons, by the name of the action they run:
+
+| Action | What it measures |
+| --- | --- |
+| `fib` | a function calling itself, not in tail position |
+| `nested` | nested `case`, `if`, `cond` and `with` |
+| `loop` | a tail-recursive loop that does almost nothing |
+| `integer_match` | picking a clause by a literal integer |
+| `arithmetic` | `<`, `>`, `+`, `*` and `div` on small integers |
+| `raising_guard` | guards that raise, so their clause doesn't match |
+| `constant_match` | matching a whole constant tuple, like `{:num, 0}` |
+| `remote_call` | calls to functions of another module |
+| `fun_call` | calls of a captured function and of an anonymous one |
+| `binary_match` | walking a binary with `<<char, rest::binary>>` |
+
+To read the report, go to the `/raw` table under Timings:
+
+1. Look at the rows named like an action. Their `b / a` is side b's time over side a's, so 0.50 means side b takes half the time and 2.00 means twice the time.
+2. Skip the `render` rows, `first load` and `boot render`. They time the page around the code.
+3. Every action but `fib` is a loop, so its time includes the loop's own steps. When `loop` changed too, part of the change in the others comes from there.
+4. A row tells about one kind of code, not about an app. Whether real pages got faster is what the `pages` scenario is for.
+5. `raising_guard` does something else with code compiled from Elixir source instead of bytecode. There the error gets out of the guard (#1310), so the page rescues it, and the row times the raise and the rescue.
+
+The verdicts work as in the other reports, and so does the advice on confirming a "slower" one.
+
+To add a case:
+
+1. In `app/pages/raw_page.ex`, add a button and an action that puts its result in the state, so the work can't be dropped. Say in a comment what it stresses and why it's that size.
+2. Loop in chunks of `@chunk` steps, like the other actions. A much longer recursion overflows the browser's stack with code compiled from Elixir source.
+3. Add the action's name to the list in `scenarios/raw.exs`. The button's id is the same name with dashes, like `fun-call` for `fun_call`.
+4. Add a row to the table above.
+5. Do a quick run, and change the number of chunks until the faster side takes at least 1 ms. The browser's clock moves in steps of 0.1 ms.
+
+The Erlang compiler can simplify a small example until the code it was meant to measure is gone, like turning a call of a known fun into a plain call. When a number looks too good, check the BEAM code with `:beam_disasm.file/1`.
+
 ## Scenarios
 
-A scenario file says how to build and measure one app: its pages, the steps to take on each timed one and its nav link, its build steps, its `prepare` and its database. `bench/hologram_pages_benchmark/scenario.ex` lists the keys and `scenarios/pages.exs` the steps. This folder's app and the Hologram website ship theirs, `pages.exs` and `hologram_website.exs`. To measure another app, write a scenario for it.
+A scenario file says how to build and measure one app: its pages, the steps to take on each timed one and its nav link, its build steps, its `prepare` and its database. `bench/hologram_pages_benchmark/scenario.ex` lists the keys and `scenarios/pages.exs` the steps. This folder's app has two, `pages.exs` and `raw.exs`, and the Hologram website has `hologram_website.exs`. To measure another app, write a scenario for it.
 
 The website stops its compile when its client runtime reference cache was made from another Hologram commit than its `mix.lock` holds. To measure it anyway, set the site's own switch for the run:
 
