@@ -818,9 +818,7 @@ async function loadPage(cdp, url, initScript = null) {
 
     return page;
   } catch (error) {
-    // The load's own error is the one worth reporting.
-    await closePage(cdp, page).catch(() => {});
-    throw withPageDetails(page, error);
+    throw await closeFailedPage(cdp, page, error);
   }
 }
 
@@ -1042,7 +1040,10 @@ function receivePageEvent(page, method, params) {
   }
 }
 
+// Closes the page's browser context, so nothing of the page runs on during the next load. Throws
+// when Chrome doesn't confirm it.
 async function closePage(cdp, page) {
+  page.step = "its closing";
   page.stop();
 
   await cdp.send(
@@ -1051,6 +1052,15 @@ async function closePage(cdp, page) {
     undefined,
     CLOSE_TIMEOUT_MS,
   );
+}
+
+// Closes the page after an error, and returns the error with the page's details. The error is the
+// one worth reporting, so one from the closing is dropped.
+async function closeFailedPage(cdp, page, error) {
+  const detailed = withPageDetails(page, error);
+  await closePage(cdp, page).catch(() => {});
+
+  return detailed;
 }
 
 function describeValue(value) {
@@ -1136,11 +1146,9 @@ async function measureSizes(cdp, sides, paths) {
         page.step = "the measuring of its bundles";
         await evaluate(cdp, page, "null");
         checkErrors(page);
+        await closePage(cdp, page);
       } catch (error) {
-        throw withPageDetails(page, error);
-      } finally {
-        // The measuring's own error is the one worth reporting.
-        await closePage(cdp, page).catch(() => {});
+        throw await closeFailedPage(cdp, page, error);
       }
     }
 
@@ -1717,15 +1725,14 @@ async function timedLoad(cdp, side, timedPage) {
       }
     }
 
+    await closePage(cdp, page);
+
     return {
       repeatMs,
       samples: [...samples].map(([name, {times}]) => [name, times]),
     };
   } catch (error) {
-    throw withPageDetails(page, error);
-  } finally {
-    // The load's own error is the one worth reporting.
-    await closePage(cdp, page).catch(() => {});
+    throw await closeFailedPage(cdp, page, error);
   }
 }
 
@@ -1737,17 +1744,22 @@ async function recordsTimings(cdp, side, timedPage) {
 
   try {
     page.step = "its boot render";
-    await waitForBootRender(cdp, page, 5_000);
-    return true;
-  } catch (error) {
-    // A page that failed records none either.
-    if (error.message.includes(NO_RENDER) && page.errors.length === 0) {
-      return false;
-    }
+    const records = await waitForBootRender(cdp, page, 5_000).then(
+      () => true,
+      (error) => {
+        // A page that failed records none either.
+        if (error.message.includes(NO_RENDER) && page.errors.length === 0) {
+          return false;
+        }
 
-    throw withPageDetails(page, error);
-  } finally {
-    await closePage(cdp, page).catch(() => {});
+        throw error;
+      },
+    );
+
+    await closePage(cdp, page);
+    return records;
+  } catch (error) {
+    throw await closeFailedPage(cdp, page, error);
   }
 }
 
