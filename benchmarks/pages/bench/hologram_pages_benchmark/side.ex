@@ -72,15 +72,19 @@ defmodule HologramPagesBenchmark.Side do
 
   @doc """
   Copies the app at the source path to the destination, which must not exist yet, leaving out what
-  app_excludes/0 lists, appending rsync's output to the log, and returns :ok. The copy gets a file
-  of its own for a mix.exs or mix.lock that is a symlink. So both sides build from the same content
-  when the original changes during a run, and changing the copy's files never touches the original.
+  app_excludes/0 lists, appending rsync's output to the log, and returns :ok. A symlink to
+  a file outside the app becomes a file of the copy's own. So both sides build from the same content
+  when that file changes during a run, and changing the copy of it never touches it. A symlink to a
+  folder stays as it is, so an absolute one still leads to the original folder, and a relative one
+  that leaves the app leads nowhere.
   """
   @spec copy_app!(String.t(), String.t(), String.t()) :: :ok
   def copy_app!(source, destination, log) do
     rsync!(source, destination, @app_excludes, log)
 
-    Enum.each(["mix.exs", "mix.lock"], &replace_link!(source, destination, &1))
+    destination
+    |> links()
+    |> Enum.each(&replace_link!(source, destination, &1))
   end
 
   @doc """
@@ -262,21 +266,40 @@ defmodule HologramPagesBenchmark.Side do
 
   defp hologram_dep?(_node), do: false
 
-  # Puts a file with the same content in place of the copy's symlink with the given name, if there's
-  # one. The content is read through the source's link, since a relative one leads nowhere from the
-  # copy.
-  defp replace_link!(source, destination, name) do
-    path = Path.join(destination, name)
+  # Puts a file with the same content in place of the copy's symlink at the given path, relative to
+  # the copy, when it leads to a file outside the copy. One that stays inside is left alone, since it
+  # may lead to what the run puts there, like deps/hologram. The content is read through the source's
+  # link, since a relative one leads elsewhere from the copy.
+  defp replace_link!(source, destination, link) do
+    path = Path.join(destination, link)
+    source_path = Path.join(source, link)
 
-    if match?({:ok, _target}, File.read_link(path)) do
-      content =
-        source
-        |> Path.join(name)
-        |> File.read!()
+    if leads_outside?(link, File.read_link!(path), destination) and File.regular?(source_path) do
+      content = File.read!(source_path)
 
       File.rm!(path)
       File.write!(path, content)
+
+      # A linked script stays executable, and the run can write to a file that was read-only.
+      File.chmod!(path, Bitwise.bor(File.stat!(source_path).mode, 0o200))
     end
+  end
+
+  # Whether the symlink at the given path, relative to the folder, leads out of it. An absolute target
+  # does, even one inside the app, since it's in the original.
+  defp leads_outside?(link, target, dir) do
+    Path.type(target) == :absolute or
+      link
+      |> Path.dirname()
+      |> Path.join(target)
+      |> Path.safe_relative(dir) == :error
+  end
+
+  # The paths of the symlinks in the folder, relative to it.
+  defp links(dir) do
+    {output, 0} = System.cmd("find", [".", "-type", "l", "-print0"], cd: dir)
+
+    String.split(output, "\0", trim: true)
   end
 
   defp resolve!(ref, repo_path) do

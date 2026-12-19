@@ -15,7 +15,8 @@ defmodule HologramPagesBenchmark.Scenario do
   #   build - the mix tasks that build the app after mix deps.get, in order, each as its arguments,
   #     run with MIX_ENV=prod. Optional, just compile by default
   #   prepare - a function given the path of a side's copy of the app, which adjusts the copy for a
-  #     local prod run. Optional
+  #     local prod run. It mustn't write through a symlink to a folder, which can lead to the
+  #     original. Optional
   #   database - the name of the app's database, when it has one. Each side's server then gets its
   #     own, the name with _a or _b appended, through BENCH_DATABASE, and a run drops both first.
   #     At most 61 bytes, since Postgres cuts a name to 63 and would then drop another database

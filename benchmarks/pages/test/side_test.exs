@@ -249,28 +249,78 @@ defmodule HologramPagesBenchmark.SideTest do
       assert copied == Enum.sort(kept)
     end
 
-    test "puts files in place of a symlinked mix.exs and mix.lock", %{tmp_dir: tmp_dir} do
+    test "puts files in place of symlinks to files outside the app", %{tmp_dir: tmp_dir} do
       source = Path.join(tmp_dir, "source")
       destination = Path.join([tmp_dir, "bench", "copy"])
-      File.mkdir_p!(source)
 
-      exs_original_path = Path.join(tmp_dir, "mix.exs")
-      File.write!(exs_original_path, "exs")
-      File.ln_s!(exs_original_path, Path.join(source, "mix.exs"))
+      source
+      |> Path.join("config")
+      |> File.mkdir_p!()
 
-      lock_original_path = Path.join(tmp_dir, "mix.lock")
-      File.write!(lock_original_path, "lock")
+      for name <- ["mix.exs", "mix.lock", "prod.exs"] do
+        tmp_dir
+        |> Path.join(name)
+        |> File.write!(name)
+      end
+
+      tmp_dir
+      |> Path.join("mix.exs")
+      |> File.ln_s!(Path.join(source, "mix.exs"))
+
       File.ln_s!("../mix.lock", Path.join(source, "mix.lock"))
+      File.ln_s!("../../prod.exs", Path.join([source, "config", "prod.exs"]))
+
+      tmp_dir
+      |> Path.join("prod.exs")
+      |> File.chmod!(0o555)
 
       log = Path.join(tmp_dir, "copy.log")
 
       assert Side.copy_app!(source, destination, log) == :ok
 
-      for {name, content} <- [{"mix.exs", "exs"}, {"mix.lock", "lock"}] do
-        path = Path.join(destination, name)
+      for copied <- ["mix.exs", "mix.lock", "config/prod.exs"] do
+        path = Path.join(destination, copied)
 
         assert File.lstat!(path).type == :regular
-        assert File.read!(path) == content
+        assert File.read!(path) == Path.basename(copied)
+      end
+
+      # Executable as the original, and writable unlike it.
+      prod_path = Path.join(destination, "config/prod.exs")
+      assert Bitwise.band(File.stat!(prod_path).mode, 0o777) == 0o755
+    end
+
+    test "keeps symlinks inside the app, and ones that lead to no file", %{tmp_dir: tmp_dir} do
+      source = Path.join(tmp_dir, "source")
+      destination = Path.join([tmp_dir, "bench", "copy"])
+
+      # Read through the original, deps would hold another Hologram than the one measured.
+      [source, "deps", "hologram"]
+      |> Path.join()
+      |> File.mkdir_p!()
+
+      [source, "deps", "hologram", "a.css"]
+      |> Path.join()
+      |> File.write!("original")
+
+      links = %{
+        "a.css" => "deps/hologram/a.css",
+        "folder" => tmp_dir,
+        "missing" => Path.join(tmp_dir, "missing")
+      }
+
+      for {name, target} <- links do
+        File.ln_s!(target, Path.join(source, name))
+      end
+
+      log = Path.join(tmp_dir, "copy.log")
+
+      assert Side.copy_app!(source, destination, log) == :ok
+
+      for {name, target} <- links do
+        path = Path.join(destination, name)
+
+        assert File.read_link!(path) == target
       end
     end
   end
