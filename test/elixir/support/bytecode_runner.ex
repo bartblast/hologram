@@ -51,11 +51,12 @@ defmodule Hologram.Test.BytecodeRunner do
     Instructions.Binaries,
     Instructions.Exceptions,
     Instructions.Funs,
+    Instructions.Receives,
     Instructions.Records
   ]
 
   @doc """
-  Returns the instruction families the bytecode compiler compiles with.
+  Returns the instruction families the bytecode compiler has, also the ones builds don't use yet.
   """
   @spec families() :: [module]
   def families, do: @families
@@ -110,7 +111,7 @@ defmodule Hologram.Test.BytecodeRunner do
   `{:js_term, type, inspect_text}`. A failed node run raises with node's output, and a run past
   the timeout kills node and raises. Each call starts with an empty mailbox. Options:
 
-    * `:families` - the instruction families to compile with (default: the real ones)
+    * `:families` - the instruction families to compile with (default: `families/0`)
     * `:functions`, `:skip`, `:async_mfas`, `:copy_mfas` - the options of
       `Hologram.Compiler.Bytecode.compile/3` for the main module (default: compile all functions,
       skip none, none async, no copies). A call whose function name ends in `@async`, like

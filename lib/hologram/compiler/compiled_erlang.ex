@@ -40,6 +40,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Exceptions,
     Bytecode.Instructions.Funs,
     Bytecode.Instructions.Moves,
+    Bytecode.Instructions.Receives,
     Bytecode.Instructions.Records,
     ProtocolDispatcher,
     Bytecode.ServerOnlyDefaults,
