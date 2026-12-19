@@ -1018,7 +1018,7 @@ defmodule Hologram.CompilerTest do
         |> normalize_newlines()
 
       expected =
-        ~s'ElementRefRegistry.putPageRefNames("Elixir.MyApp.Page", [["item",1],["my-search",0]]);\n  },'
+        ~s'ElementRefRegistry.putPageRefNames("Elixir.MyApp.Page", [["item",1],["my-search",0]]);\n  }),'
 
       assert String.contains?(result, expected)
     end
@@ -1067,7 +1067,7 @@ defmodule Hologram.CompilerTest do
       js_fragment_3 =
         ~S"digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
 
-      js_fragment_4 = "define: (deps) => {"
+      js_fragment_4 = "define: ((deps) => {"
       js_fragment_5 = ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
 
       js_fragment_6 =
@@ -4695,7 +4695,7 @@ defmodule Hologram.CompilerTest do
       js_fragment_3 =
         ~S"digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
 
-      js_fragment_4 = "define: (deps) => {"
+      js_fragment_4 = "define: ((deps) => {"
       js_fragment_5 = ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
 
       assert String.contains?(result, js_fragment_1)
@@ -5538,7 +5538,7 @@ defmodule Hologram.CompilerTest do
 
       globalThis.Hologram ??= {};
 
-      globalThis.Hologram.pendingDataModel = (deps) => {
+      globalThis.Hologram.pendingDataModel = ((deps) => {
         const {
           Bitstring,
           ERTS,
@@ -5552,7 +5552,7 @@ defmodule Hologram.CompilerTest do
         } = deps;
 
         globalThis.Hologram.sync = {model: {}};
-      };
+      });
 
       document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
       """
@@ -7556,6 +7556,23 @@ defmodule Hologram.CompilerTest do
 
       assert digest != "STALE222"
       assert File.ls!(output_dir) == []
+    end
+
+    # V8 compiles a parenthesized function while it loads the script, instead of going through its
+    # code twice, so an esbuild version that drops the parentheses must not go unnoticed.
+    test "keeps the parentheses around the define function of a page script", %{ir_plt: ir_plt} do
+      opts = bundling_opts("bundle_4_define_parentheses")
+
+      page_js =
+        build_page_js([{Module22, :my_fun, 0}], ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
+
+      entry_file_path = Path.join(opts[:tmp_dir], "MyPage.entry.js")
+      File.write!(entry_file_path, page_js)
+
+      assert %{static_bundle_path: static_bundle_path} =
+               bundle(MyPage, entry_file_path, "page", opts)
+
+      assert File.read!(static_bundle_path) =~ ~r/define:\(\w+=>\{/
     end
 
     test "invalid entry file" do
