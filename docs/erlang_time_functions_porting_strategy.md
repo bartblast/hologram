@@ -30,6 +30,7 @@ All other functions should delegate to these rather than calling JS APIs directl
 | Function | Implementation |
 |----------|----------------|
 | `:erlang.convert_time_unit/3` | Not ported: compiled from its Erlang source, pure math conversion between time units |
+| `:erlang._convert_native_time/2` | Private helper, pure math conversion from native time to the given unit, rounds down and expects a unit already checked with `:erlang._is_valid_time_unit/1` |
 | `:erlang.universaltime_to_posixtime/1` | Pure calendar math (ERTS `gregday`), validates the datetime with `:erlang._parse_datetime/2` |
 | `:erlang.posixtime_to_universaltime/1` | Pure calendar math (ERTS `seconds_to_univ`), takes a signed 64-bit integer |
 | `:erlang.universaltime_to_localtime/1` | Local getters of a `Date` built from the UTC datetime, validates the datetime with `:erlang._parse_datetime/2`, moves years from 10000 up into 9600..9999 by a multiple of 400 because `Date` stops at year 275760 |
@@ -74,6 +75,7 @@ Layer 1 (Base functions):
 
 Layer 2 (Utility):
     :erlang.convert_time_unit/3  (compiled, not ported, pure math)
+    :erlang._convert_native_time/2  (no dependencies, pure math)
     :erlang._parse_datetime/2  ──►  :erlang.universaltime_to_posixtime/1  (pure math)
     :erlang.posixtime_to_universaltime/1  (no dependencies, pure math)
     :erlang._parse_datetime/2  ──►  :erlang.universaltime_to_localtime/1  (local time zone)
@@ -116,16 +118,17 @@ If you're implementing multiple functions, this order respects dependencies:
 2. `:erlang.monotonic_time/0`
 3. `:erlang.time_offset/0`
 4. `:erlang.system_time/0`
-5. All `/1` variants
-6. `:erlang.universaltime_to_posixtime/1`
-7. `:erlang.posixtime_to_universaltime/1`
-8. `:erlang.universaltime/0`
-9. `:erlang.timestamp/0`
-10. `:erlang.universaltime_to_localtime/1`
-11. `:erlang.localtime/0`
-12. `:erlang.date/0`
-13. `:erlang.time/0`
-14. `:erlang.localtime_to_universaltime/2`
+5. `:erlang._convert_native_time/2`
+6. All `/1` variants
+7. `:erlang.universaltime_to_posixtime/1`
+8. `:erlang.posixtime_to_universaltime/1`
+9. `:erlang.universaltime/0`
+10. `:erlang.timestamp/0`
+11. `:erlang.universaltime_to_localtime/1`
+12. `:erlang.localtime/0`
+13. `:erlang.date/0`
+14. `:erlang.time/0`
+15. `:erlang.localtime_to_universaltime/2`
 
 `:erlang.convert_time_unit/3` and `:erlang.localtime_to_universaltime/1` aren't on the list, since they are compiled from their Erlang source.
 
