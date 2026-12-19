@@ -102,9 +102,10 @@ defmodule Hologram.DB do
   stamping created_at, updated_at, server_created_at and server_updated_at with the same
   current UTC timestamp. The relationships recorded on it with add_relationship are written with the
   row, in one transaction. A recorded delete_relationship changes nothing, since a new entity has no
-  relationships yet. On the server, a relationship whose target doesn't exist raises
-  Hologram.DatabaseError, or Hologram.AccessDeniedError when no :create rule grants the write
-  without that target. Nothing is written either way.
+  relationships yet. On the server, when nothing else refuses the write, a relationship whose target
+  doesn't exist raises Hologram.DatabaseError. In a session it raises Hologram.AccessDeniedError
+  instead when no :create rule grants the write without that target, or when another transaction
+  creates the target while the write runs. Nothing is written either way.
 
   Returns {:ok, entity} with the stamped entity, or {:error, violations} - the map
   Entity.validate/1 returns, naming each field that broke its declaration: the declared
