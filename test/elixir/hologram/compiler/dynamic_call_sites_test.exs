@@ -162,6 +162,17 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert list(clause(:schema_call_with_2_args)) == [{:__schema__, 2, {:param, 0}}]
     end
 
+    test "spawn/3 with a function name and an argument list written out" do
+      assert list(clause(:spawn_with_function_name)) == [{:__schema__, 1, {:param, 0}}]
+    end
+
+    test "spawn/3 with a function name and a variable argument list" do
+      assert list(clause(:spawn_with_function_name_and_variable_args)) == [
+               {:__schema__, 1, {:param, 0}},
+               {:__schema__, 2, {:param, 0}}
+             ]
+    end
+
     # A struct's struct functions load with the struct type's chunks, so a call of one is not
     # tracked.
     test "__struct__ dot" do

@@ -79,8 +79,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
     end
   end
 
-  # An apply with an argument list written out calls the function with that many arguments; with
-  # any other argument list, it can call the function with any arity it has.
+  # An apply or a spawn with an argument list written out calls the function with that many
+  # arguments; with any other argument list, it can call the function with any arity it has.
   defp apply_arities(function, %IR.ListType{data: args}) do
     if {function, length(args)} in @reflection_functions, do: [length(args)], else: []
   end
@@ -181,13 +181,13 @@ defmodule Hologram.Compiler.DynamicCallSites do
   defp collect_sites(
          %IR.RemoteFunctionCall{
            module: %IR.AtomType{value: :erlang},
-           function: :apply,
+           function: caller,
            args: [module, %IR.AtomType{value: function}, args]
          },
          params,
          sites
        )
-       when function in @names do
+       when caller in [:apply, :spawn] and function in @names do
     new_sites =
       if match?(%IR.AtomType{}, module) do
         sites
