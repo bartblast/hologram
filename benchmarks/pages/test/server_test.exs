@@ -5,7 +5,8 @@ defmodule HologramPagesBenchmark.ServerTest do
 
   @moduletag :tmp_dir
 
-  # An app whose phx.server task answers 200 at /benchmark and 404 anywhere else.
+  # An app whose phx.server task answers 404, and 200 at /benchmark once its folder has a file named
+  # ready. Until then a request for it leaves a file named asked.
   @mix_exs """
   defmodule FakeApp.MixProject do
     use Mix.Project
@@ -26,7 +27,7 @@ defmodule HologramPagesBenchmark.ServerTest do
 
       status =
         case :gen_tcp.recv(socket, 0) do
-          {:ok, {:http_request, :GET, {:abs_path, "/benchmark"}, _version}} -> "200 OK"
+          {:ok, {:http_request, :GET, {:abs_path, "/benchmark"}, _version}} -> benchmark_status()
           _other -> "404 Not Found"
         end
 
@@ -34,8 +35,31 @@ defmodule HologramPagesBenchmark.ServerTest do
       :gen_tcp.close(socket)
       accept(listener)
     end
+
+    defp benchmark_status do
+      if File.exists?("ready") do
+        "200 OK"
+      else
+        File.touch!("asked")
+        "404 Not Found"
+      end
+    end
   end
   """
+
+  defp await_file(path, attempts \\ 300) do
+    cond do
+      File.exists?(path) ->
+        :ok
+
+      attempts == 0 ->
+        flunk("no file at #{path} within 30 seconds")
+
+      true ->
+        Process.sleep(100)
+        await_file(path, attempts - 1)
+    end
+  end
 
   # A port nothing listens on.
   defp free_port do
@@ -46,7 +70,9 @@ defmodule HologramPagesBenchmark.ServerTest do
     port
   end
 
-  test "start!/5 waits for the given page, so the app needs no home page", %{tmp_dir: tmp_dir} do
+  test "start!/5 returns once the given page answers, so the app needs no home page", %{
+    tmp_dir: tmp_dir
+  } do
     {:ok, _apps} = Application.ensure_all_started(:inets)
 
     tmp_dir
@@ -56,8 +82,26 @@ defmodule HologramPagesBenchmark.ServerTest do
     port = free_port()
     log = Path.join(tmp_dir, "server.log")
 
-    server = Server.start!(tmp_dir, port, "/benchmark", log, [])
-    on_exit(fn -> Server.stop(server) end)
+    # The server stops with the task, which owns its port.
+    task =
+      Task.async(fn ->
+        server = Server.start!(tmp_dir, port, "/benchmark", log, [])
+        Server.stop(server)
+
+        server
+      end)
+
+    tmp_dir
+    |> Path.join("asked")
+    |> await_file()
+
+    refute Task.yield(task, 1_000)
+
+    tmp_dir
+    |> Path.join("ready")
+    |> File.touch!()
+
+    server = Task.await(task, 30_000)
 
     assert server.url == "http://127.0.0.1:#{port}"
   end
