@@ -397,6 +397,15 @@ defmodule HologramPagesBenchmark.SideTest do
       assert Side.point_app_at_hologram!(tmp_dir, "/side/hologram") == :ok
       assert File.read!(mix_exs_path) == @rewritten
     end
+
+    test "rewrites a read-only mix.exs", %{tmp_dir: tmp_dir} do
+      mix_exs_path = Path.join(tmp_dir, "mix.exs")
+      File.write!(mix_exs_path, @mix_exs)
+      File.chmod!(mix_exs_path, 0o444)
+
+      assert Side.point_app_at_hologram!(tmp_dir, "/side/hologram") == :ok
+      assert File.read!(mix_exs_path) == @rewritten
+    end
   end
 
   # Makes the folder a Git repo with everything in it committed, and returns the short sha.

@@ -179,6 +179,8 @@ defmodule HologramPagesBenchmark.Side do
       |> File.read!()
       |> rewrite_hologram_dep(hologram_path)
 
+    # A read-only one stays read-only in the copy.
+    File.chmod!(mix_exs_path, Bitwise.bor(File.stat!(mix_exs_path).mode, 0o200))
     File.write!(mix_exs_path, mix_exs)
   end
 
