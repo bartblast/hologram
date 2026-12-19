@@ -827,10 +827,7 @@ async function loadPage(cdp, url, initScript = null) {
       }
     });
 
-    // Like a login page, which one side alone could redirect to. The document's URL has no fragment.
-    if (page.documentUrl !== url.split("#")[0]) {
-      throw new Error(`${url} led to another page, ${page.documentUrl}`);
-    }
+    checkDocumentUrl(page, url);
 
     return page;
   } catch (error) {
@@ -867,6 +864,14 @@ async function loadDocument(cdp, page, start) {
   }
 
   checkErrors(page);
+}
+
+// Throws when the load of the URL ended at another one, like a login page, which one side alone
+// could redirect to. The document's URL has no fragment.
+function checkDocumentUrl(page, url) {
+  if (page.documentUrl !== url.split("#")[0]) {
+    throw new Error(`${url} led to another page, ${page.documentUrl}`);
+  }
 }
 
 // Throws when the page has thrown or logged a console error since it loaded.
@@ -1581,9 +1586,14 @@ async function timedLoad(cdp, side, timedPage) {
           );
           waitedFor = new Map();
 
+          // The steps may have changed the URL since the load.
+          const reloadedUrl = await evaluate(cdp, page, "location.href");
+
           await loadDocument(cdp, page, () =>
             cdp.send("Page.reload", {}, page.sessionId),
           );
+
+          checkDocumentUrl(page, reloadedUrl);
 
           const reloadBoot = await waitForBootRender(
             cdp,
