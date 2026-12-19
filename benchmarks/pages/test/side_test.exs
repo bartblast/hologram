@@ -358,7 +358,6 @@ defmodule HologramPagesBenchmark.SideTest do
       "commit.gpgsign=false",
       "commit",
       "--quiet",
-      "--no-verify",
       "--message=test"
     ])
 
@@ -366,6 +365,9 @@ defmodule HologramPagesBenchmark.SideTest do
   end
 
   defp git!(dir, args) do
+    # The developer's own hooks would run here too.
+    args = ["-c", "core.hooksPath=/dev/null" | args]
+
     {output, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
     String.trim(output)
   end
