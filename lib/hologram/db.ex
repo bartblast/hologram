@@ -100,10 +100,10 @@ defmodule Hologram.DB do
   @doc """
   Inserts the given entity as a full row - every column is named and bound explicitly -
   stamping created_at, updated_at, server_created_at and server_updated_at with the same
-  current UTC timestamp. The links recorded on it with add_relationship are written with the row,
-  in one transaction. A recorded delete_relationship changes nothing, since a new entity has no
-  links. On the server, a link whose target doesn't exist raises Hologram.DatabaseError, and nothing
-  is written.
+  current UTC timestamp. The relationships recorded on it with add_relationship are written with the
+  row, in one transaction. A recorded delete_relationship changes nothing, since a new entity has no
+  relationships yet. On the server, a relationship whose target doesn't exist raises
+  Hologram.DatabaseError, and nothing is written.
 
   Returns {:ok, entity} with the stamped entity, or {:error, violations} - the map
   Entity.validate/1 returns, naming each field that broke its declaration: the declared
@@ -123,8 +123,8 @@ defmodule Hologram.DB do
   the write is evaluated against the session user's policies for :create, an anonymous session's
   for a logged-out visitor, against the row being inserted, and raises
   Hologram.AccessDeniedError when no rule grants it. The :create rules alone judge the recorded
-  links too: a rule reading one of the entity's own to-many relationships sees them, and no :update
-  rule is asked.
+  relationships too: a rule reading one of the entity's own to-many relationships sees them, and no
+  :update rule is asked.
   The grant rows the answer rests on are held until the write commits, so a revocation of one of
   them lands after the write, and a grant made meanwhile is not seen - the write is refused where
   a moment later it would pass. Every related row a rule reads - a `via:` target, or a row along a

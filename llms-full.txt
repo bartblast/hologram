@@ -6522,7 +6522,7 @@ end
 
 `DB.create` validates the entity and writes it. It returns `{:ok, entity}` with the timestamps filled in, or `{:error, violations}` with the reasons Entities lists, and nothing is written. The entity keeps the ID `new` gave it, so you can point other entities at it before it's written, in the same transaction or action.
 
-To create an entity with links in a to-many, like a task with a tag, add them with `add_relationship` before the create:
+To create an entity with related entities in a to-many, like a task with a tag, add them with `add_relationship` before the create:
 
 ```elixir
 Task.new(title: "Write the docs", project_id: project.id)
@@ -6530,7 +6530,7 @@ Task.new(title: "Write the docs", project_id: project.id)
 |> DB.create()
 ```
 
-`DB.create` writes the task and its links together, so when it returns an error, it has written neither. The `:create` rules judge the links along with the rest of the entity, as Access Control describes.
+`DB.create` saves the task and its tags together, so when it returns an error, it has saved neither. The `:create` rules check the tags along with the rest of the task, as Access Control describes.
 
 #### Updating Entities
 
@@ -6820,7 +6820,7 @@ The options on one line must all hold at once, so the member's update line needs
 Each operation checks a different version of the entity:
 
 - `:read` checks each stored entity, and a user gets only the ones a line allows.
-- `:create` checks the new entity, with the values and links it's created with. The `:update` lines aren't asked about those links. A to-many of the new entity holds the links added before the create, so `allow :create, when: none(tag <- tags, tag.blocked == true)` refuses a task created with a blocked tag. A to-many of another entity, like `count(project.tasks)`, doesn't include the entity being created.
+- `:create` checks the new entity, with the values and relationships it's created with. The `:update` lines aren't asked about those relationships. A to-many of the new entity holds the entities added before the create, so `allow :create, when: none(tag <- tags, tag.blocked == true)` refuses a task created with a blocked tag. A to-many of another entity, like `count(project.tasks)`, doesn't include the entity being created.
 - `:update` checks the entity as stored, before the change. Rules About Changes below shows how to check the values after it.
 - `:delete` checks the entity as stored. Users can't be deleted yet, so a `:delete` line on the user entity type fails the build, as The User Entity in Entities says.
 
