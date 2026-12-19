@@ -250,15 +250,6 @@ defmodule Hologram.ExJsConsistency.Erlang.OsTest do
     end
   end
 
-  describe "type/0" do
-    test "returns OS family and OS name" do
-      assert {family, name} = :os.type()
-
-      assert family in [:win32, :unix]
-      assert is_atom(name)
-    end
-  end
-
   describe "unsetenv/1" do
     test "removes the variable" do
       name = env_name()

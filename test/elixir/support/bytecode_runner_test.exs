@@ -238,6 +238,23 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     end
   end
 
+  # Loading jsdom would make every run of compiled code several times slower. An import of jsdom
+  # alone defines no document, so the loaded modules are checked too.
+  test "runs without jsdom", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    import {createRequire} from "node:module";
+
+    const loadedPaths = Object.keys(createRequire(import.meta.url).cache);
+    const isJsdomLoaded = loadedPaths.some((path) => /[\\\\/]jsdom[\\\\/]/.test(path));
+    """
+
+    result_js = "Type.tuple([Type.bitstring(typeof document), Type.boolean(isJsdomLoaded)])"
+
+    assert run_js(compile_erlang(@identity_source), [{:id, [{:js, result_js}]}], tmp_dir,
+             setup_js: setup_js
+           ) == [{:ok, {"undefined", false}}]
+  end
+
   test "setup JS runs after the module's JS and before the calls", %{tmp_dir: tmp_dir} do
     setup_js = """
     Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => Type.atom("replaced"));
@@ -612,6 +629,22 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     assert run_js(compile_erlang(@identity_source), [{:id, [:bad]}, {:id, [:a]}], tmp_dir,
              setup_js: setup_js
            ) == [{:crash, "unformattable thrown value"}, {:ok, :a}]
+  end
+
+  test "a rejected promise a call wasn't expected to return crashes its call only", %{
+    tmp_dir: tmp_dir
+  } do
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {
+      if (x0.value === "bad") return Promise.reject(new Error("rejected"));
+      return x0;
+    });
+    """
+
+    assert [{:crash, _text}, {:ok, :a}] =
+             run_js(compile_erlang(@identity_source), [{:id, [:bad]}, {:id, [:a]}], tmp_dir,
+               setup_js: setup_js
+             )
   end
 
   test "assert_runs_like_beam/4 flunks on a function_clause error that names no function", %{

@@ -98,8 +98,8 @@ export default class Interpreter {
   // ScriptRegistry.defineLoaded()). A waiting copy remembers the script it came from.
   static definingScriptDigest = null;
 
-  // The lambdas of compiled funs, as a Map of module atom text to a Map of "index/oldUniq" to entry
-  // (see defineCompiledLambda()).
+  // The lambdas of compiled funs, as a Map of module atom text to a Map of module version to a Map
+  // of index to entry (see defineCompiledLambda() and #lambdaVersion()).
   static #compiledLambdas = new Map();
 
   // Clause heads keyed by "Module.function/arity": those of manually ported functions, registered
@@ -170,6 +170,33 @@ export default class Interpreter {
   // #undefinedFunctionHint().
   static #STRUCT_FUNCTIONS = new Set(["__struct__/0", "__struct__/1"]);
 
+  // The body of asyncApply(), in a frame-tracking wrapper that names erlang:apply/3, as the
+  // bundle's wrapper of the apply/3 port does, so the two give the same stack traces.
+  static #asyncApplyWrapper = Interpreter.#buildFrameTrackingWrapper(
+    "erlang",
+    true,
+    "apply",
+    3,
+    null,
+    (module, fun, args) => {
+      Interpreter.prepareApply(module, fun, args);
+
+      // apply/3 has no waiting copy, so one called through apply/3 is applied here again, to call
+      // the waiting version of the function it's given.
+      if (
+        Type.atomToString(module) === "erlang" &&
+        Type.atomToString(fun) === "apply" &&
+        Type.listLength(args) === 3
+      ) {
+        return Interpreter.asyncApply(...Type.listToArray(args));
+      }
+
+      const context = Interpreter.buildContext({module: Type.nil()});
+
+      return Interpreter.asyncCallNamedFunction(module, fun, args, context);
+    },
+  );
+
   // Deps: [:lists.keyfind/3]
   static accessKeywordListElement(keywordList, key, defaultValue = null) {
     const keyfindRes = Erlang_Lists["keyfind/3"](
@@ -181,6 +208,70 @@ export default class Interpreter {
     return Type.isTuple(keyfindRes)
       ? Type.tupleGet(keyfindRes, 1)
       : defaultValue;
+  }
+
+  // The :erlang.apply/3 that compiled code outside waiting code calls. A function that awaits a
+  // task returns a promise, which such code would carry on as a value, so it raises an error that
+  // says so instead.
+  static applySync(module, fun, args) {
+    const mark = ActionLock.mark();
+    const result = Erlang["apply/3"](module, fun, args);
+
+    if (result instanceof Promise) {
+      const functionName = Interpreter.inspectAtomAs(
+        "remote_call",
+        Type.atomToString(fun),
+      );
+
+      Interpreter.raiseCantWaitError(
+        result,
+        `${Interpreter.inspect(module)}.${functionName}/${Type.listLength(args)}`,
+        "it was called from code that can't wait for it",
+        mark,
+      );
+    }
+
+    return result;
+  }
+
+  // The :erlang.apply/3 that waiting code calls: the same checks and frames as the apply/3 port,
+  // then the function's waiting version is called, as in asyncCallNamedFunction(). The caller
+  // awaits the result.
+  static asyncApply(module, fun, args) {
+    return Interpreter.#asyncApplyWrapper(module, fun, args);
+  }
+
+  // What :erlang.apply/3 does before calling the function, shared by the apply/3 port and
+  // asyncApply(): raises badarg for invalid args, and leaves on the call stack the frames the BEAM
+  // shows. Runs inside the frame of apply/3.
+  static prepareApply(module, fun, args) {
+    // The BEAM shows no frame of apply's own once it has called the function,
+    // but keeps the caller's when apply fails, even after a tail call.
+    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
+      CallStack.revealApplyCaller();
+
+      Interpreter.raiseBifError("badarg", "erlang", "apply", [
+        module,
+        fun,
+        args,
+      ]);
+    }
+
+    // The BEAM also keeps the caller when apply/3 calls exit/1, throw/1 or
+    // error/1,2,3 (apply/2 calling them as funs doesn't).
+    if (Type.atomToString(module) === "erlang") {
+      const name = Type.atomToString(fun);
+      const arity = Type.listLength(args);
+
+      if (
+        ((name === "exit" || name === "throw") && arity === 1) ||
+        (name === "error" && arity >= 1 && arity <= 3)
+      ) {
+        CallStack.revealApplyCaller();
+      }
+    }
+
+    CallStack.hideErlangFrame("apply");
   }
 
   // The attempted clauses FunctionClauseError.blame/2 sets for the given args
@@ -420,9 +511,10 @@ export default class Interpreter {
       Interpreter.raiseFunCallError(fun, argsArray);
     }
 
-    // A compiled fun has no waiting version, so its lambda runs here too.
+    // A compiled fun made in waiting code runs its lambda's waiting copy, one made elsewhere its
+    // only lambda.
     if (fun.lambda !== null) {
-      return Interpreter.#callCompiledFun(fun, argsArray);
+      return Interpreter.#callCompiledFun(fun, argsArray, true);
     }
 
     // A capture of a function the client doesn't have, like a server-only one, runs its own body,
@@ -470,14 +562,17 @@ export default class Interpreter {
     return result;
   }
 
-  // Calls the lambda of a compiled fun that canCallFun() accepted. One still pending has no code on
-  // the page, which the BEAM finds out only once the fun is called.
-  static #callCompiledFun(fun, argsArray) {
+  // Calls the lambda of a compiled fun that canCallFun() accepted, or its waiting copy when waiting
+  // is true and the fun has one. One still pending has no code on the page, which the BEAM finds
+  // out only once the fun is called.
+  static #callCompiledFun(fun, argsArray, waiting = false) {
     if (fun.lambda === Interpreter.PENDING_LAMBDA) {
       Interpreter.#raiseUndefinedFunError(fun, argsArray);
     }
 
-    return fun.lambda(...argsArray, ...fun.env);
+    const lambda = waiting ? (fun.asyncLambda ?? fun.lambda) : fun.lambda;
+
+    return lambda(...argsArray, ...fun.env);
   }
 
   // Runs the first of the given clauses of the anonymous function that matches the args, which
@@ -587,29 +682,38 @@ export default class Interpreter {
     return Interpreter.callAnonymousFunctionSync(fun, argsArray);
   }
 
+  // The callFunLast() waiting code makes: the fun runs its waiting version, as in
+  // asyncCallAnonymousFunction(), and the caller awaits the result.
+  static asyncCallFunLast(fun, argsArray) {
+    if (!Interpreter.canCallFun(fun, argsArray)) {
+      Interpreter.raiseFunCallError(fun, argsArray);
+    }
+
+    Interpreter.markTailCall();
+
+    return Interpreter.asyncCallAnonymousFunction(fun, argsArray);
+  }
+
   // Whether the call of fun with the args (a JS array of terms) gets as far as running the fun. When
   // it doesn't, raiseFunCallError() raises its error. A pending lambda whose code is there by now is
-  // set on the fun. When the page holds only other versions of the fun's module, the call fails
-  // here, as on the BEAM. When it holds no code for the fun at all, the call is let through and
-  // raises undef.
+  // set on the fun (see resolveCompiledFun()). When the page holds only other versions of the fun's
+  // module, or the fun's own lambda takes another number of args, the call fails here, as on the
+  // BEAM. When it holds no code for the fun at all, the call is let through and raises undef. That
+  // includes a fun of a registered version whose own lambda isn't there, which raises badfun on
+  // the BEAM: a bundle can hold some lambdas of a module version and not others, so the fun's code
+  // may just not be in this bundle.
   static canCallFun(fun, argsArray) {
     if (!Type.isAnonymousFunction(fun) || argsArray.length !== fun.arity) {
       return false;
     }
 
+    Interpreter.resolveCompiledFun(fun);
+
     if (fun.lambda !== Interpreter.PENDING_LAMBDA) {
       return true;
     }
 
-    const module = Type.atomToString(fun.context.module);
-    const entry = Interpreter.compiledLambda(module, fun.index, fun.oldUniq);
-
-    if (entry !== null) {
-      fun.lambda = entry.lambda;
-      return true;
-    }
-
-    return !Interpreter.#hasOnlyOtherVersions(module, fun.oldUniq);
+    return !Interpreter.#hasNoLambdaOfFun(fun);
   }
 
   // callNamedFunction() has no unit tests in interpreter_test.mjs, only:
@@ -714,11 +818,15 @@ export default class Interpreter {
   }
 
   // Returns the entry defineCompiledLambda() registered for the given module (atom text), index and
-  // oldUniq: {name, totalArity, lambda}, or null when there is none.
-  static compiledLambda(module, index, oldUniq) {
+  // version: {name, totalArity, lambda, newUniq, oldUniq}, or null when there is none. The version
+  // is the newUniq (the module's MD5 as a binary term), or the oldUniq when newUniq is null, which is
+  // how the BEAM finds a fun's code.
+  static compiledLambda(module, index, oldUniq, newUniq = null) {
     return (
-      Interpreter.#compiledLambdas.get(module)?.get(`${index}/${oldUniq}`) ??
-      null
+      Interpreter.#compiledLambdas
+        .get(module)
+        ?.get(Interpreter.#lambdaVersion(oldUniq, newUniq))
+        ?.get(index) ?? null
     );
   }
 
@@ -942,8 +1050,9 @@ export default class Interpreter {
   // Registers the function a compiled module's funs are made of, so a fun restored from its saved
   // form finds its code. The module and name are atom texts (JS strings), and totalArity counts the
   // env values in. index and oldUniq identify a lambda in one version of a module, since erlc
-  // derives oldUniq from the module's code. Defining a lambda again replaces it, as every bundle
-  // holding the module registers its own copy.
+  // derives oldUniq from the module's code. newUniq is the module's MD5 as a binary term, or null
+  // when it isn't known: the lambda is then found by its oldUniq (see compiledLambda()). Defining a
+  // lambda again replaces it, as every bundle holding the module registers its own copy.
   static defineCompiledLambda(
     module,
     name,
@@ -951,17 +1060,26 @@ export default class Interpreter {
     index,
     oldUniq,
     lambda,
+    newUniq = null,
   ) {
-    let moduleLambdas = Interpreter.#compiledLambdas.get(module);
+    let moduleVersions = Interpreter.#compiledLambdas.get(module);
 
-    if (moduleLambdas === undefined) {
-      moduleLambdas = new Map();
-      Interpreter.#compiledLambdas.set(module, moduleLambdas);
+    if (moduleVersions === undefined) {
+      moduleVersions = new Map();
+      Interpreter.#compiledLambdas.set(module, moduleVersions);
     }
 
-    moduleLambdas.set(
-      `${index}/${oldUniq}`,
-      Object.freeze({name, totalArity, lambda}),
+    const version = Interpreter.#lambdaVersion(oldUniq, newUniq);
+    let versionLambdas = moduleVersions.get(version);
+
+    if (versionLambdas === undefined) {
+      versionLambdas = new Map();
+      moduleVersions.set(version, versionLambdas);
+    }
+
+    versionLambdas.set(
+      index,
+      Object.freeze({name, totalArity, lambda, newUniq, oldUniq}),
     );
   }
 
@@ -1024,22 +1142,7 @@ export default class Interpreter {
       ERTS.moduleMetadata[moduleExName]?.file ?? null,
     );
 
-    const moduleProxy = globalThis[moduleJsName];
-    const key = `${functionName}@async/${arity}`;
-
-    moduleProxy[key] = copy;
-
-    if (!Interpreter.#copyScripts.has(moduleProxy)) {
-      Interpreter.#copyScripts.set(moduleProxy, new Map());
-    }
-
-    const scriptsByKey = Interpreter.#copyScripts.get(moduleProxy);
-
-    if (!scriptsByKey.has(key)) {
-      scriptsByKey.set(key, new Set());
-    }
-
-    scriptsByKey.get(key).add(Interpreter.definingScriptDigest);
+    Interpreter.#putCopy(globalThis[moduleJsName], functionName, arity, copy);
   }
 
   // Lets plain definitions replace again the waiting copies the script with the given digest
@@ -1075,9 +1178,60 @@ export default class Interpreter {
       jsFunction,
     );
 
+    const moduleProxy = globalThis[moduleJsName];
+
     if (isExported) {
-      globalThis[moduleJsName][functionArityStr] = wrapper;
-      globalThis[moduleJsName].__exports__.add(functionArityStr);
+      moduleProxy[functionArityStr] = wrapper;
+      moduleProxy.__exports__.add(functionArityStr);
+    }
+
+    // A compiled function's waiting copy that only released scripts defined can be stale, as the
+    // function may have changed or left the copy set, so waiting code calls the function itself
+    // again (see waitingFunction()). A key no script defined, like a port's async twin, stays.
+    const copyKey = `${functionName}@async/${arity}`;
+    const scripts = Interpreter.#copyScripts.get(moduleProxy)?.get(copyKey);
+
+    if (scripts && !Interpreter.#isCopyHeld(scripts)) {
+      scripts.clear();
+      delete moduleProxy[copyKey];
+    }
+
+    return wrapper;
+  }
+
+  // Registers the waiting copy of a compiled Erlang function, whose calls wait for what they call
+  // (see Hologram.Compiler.CallGraph.list_async_copy_mfas/2), and returns its frame-tracking
+  // wrapper. An exported copy is keyed "<fun>@async/<arity>" next to the function, where
+  // waitingFunction() finds it, and isn't exported, so apply/3 and function_exported?/3 see only
+  // the function, as on the server. A local copy (isExported false) is called through the
+  // returned wrapper. Frames name the function itself.
+  static defineErlangFunctionCopy(
+    moduleExName,
+    functionName,
+    arity,
+    jsFunction,
+    isExported = true,
+  ) {
+    const moduleJsName = Interpreter.moduleJsName(moduleExName);
+
+    Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
+
+    const wrapper = Interpreter.#buildFrameTrackingWrapper(
+      moduleExName,
+      true,
+      functionName,
+      arity,
+      null,
+      jsFunction,
+    );
+
+    if (isExported) {
+      Interpreter.#putCopy(
+        globalThis[moduleJsName],
+        functionName,
+        arity,
+        wrapper,
+      );
     }
 
     return wrapper;
@@ -1916,7 +2070,7 @@ export default class Interpreter {
   // call's args in the raising frame), or the bare arity when the server-side
   // args are not representable on the client. It stands in place of the port
   // function's own dispatch frame, which also lets it carry a different
-  // identity (e.g. :sets.union/2 reporting :sets.size/1). A capitalized module
+  // identity (e.g. :lists.map/2 reporting :lists.map_1/2). A capitalized module
   // names an Elixir module and becomes an alias, like in CallStack.boxFrame().
   // The error report gets the args and the attempted clauses back from
   // FunctionClauseError.blame/2, which reads the args from the raising frame
@@ -2048,6 +2202,32 @@ export default class Interpreter {
   // Deps: [Exception.message/1]
   static resolveErrorMessage(struct) {
     return Bitstring.toText(Elixir_Exception["message/1"](struct));
+  }
+
+  // Sets the lambda and the name of a compiled fun made before its code was known, like a restored
+  // or decoded one, once the page holds its code: the lambda registered for its module, index and
+  // version (see compiledLambda()) that takes the fun's args and env values. Returns the entry
+  // found, or null when the fun is left as it is, like any fun that isn't pending.
+  static resolveCompiledFun(fun) {
+    if (fun.lambda !== Interpreter.PENDING_LAMBDA) {
+      return null;
+    }
+
+    const entry = Interpreter.compiledLambda(
+      Type.atomToString(fun.context.module),
+      fun.index,
+      fun.oldUniq,
+      fun.newUniq,
+    );
+
+    if (entry !== null && entry.totalArity === fun.arity + fun.env.length) {
+      fun.lambda = entry.lambda;
+      fun.name = entry.name;
+
+      return entry;
+    }
+
+    return null;
   }
 
   // Records where execution has reached in the function currently running, so
@@ -2284,6 +2464,17 @@ export default class Interpreter {
     delete context.vars.__matched__;
 
     return context;
+  }
+
+  // Returns the function waiting code calls for an Erlang function that may have a waiting copy:
+  // the copy when the module has one, else the function itself, or the function that raises
+  // UndefinedFunctionError when it's called for a missing one.
+  static waitingFunction(moduleProxy, functionName, arity) {
+    const copyKey = `${functionName}@async/${arity}`;
+
+    return copyKey in moduleProxy
+      ? moduleProxy[copyKey]
+      : moduleProxy[`${functionName}/${arity}`];
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncWith().
@@ -2689,8 +2880,9 @@ export default class Interpreter {
   }
 
   // A compiled fun is identified the way the BEAM identifies a local fun: by its module, index,
-  // oldUniq and arity, and its env, compared item by item with == or =:=. Any other fun that isn't
-  // a capture equals only itself.
+  // oldUniq and arity, and its env, compared item by item with == or =:=. =:= also compares the
+  // newUniqs, since == ignores the module's MD5 on the BEAM and =:= doesn't.
+  // Any other fun that isn't a capture equals only itself.
   static #areFunctionsEqual(function1, function2, depth, isStrict) {
     if (function1 === function2) return true;
 
@@ -2725,9 +2917,23 @@ export default class Interpreter {
       return false;
     }
 
+    if (isStrict && !$.#areNewUniqsEqual(function1, function2)) {
+      return false;
+    }
+
     return isStrict
       ? $.#areCollectionsItemsStrictlyEqual(function1.env, function2.env, depth)
       : $.#areCollectionsItemsEqual(function1.env, function2.env, depth);
+  }
+
+  // A fun without a newUniq (built by hand) only equals another one without it, as their map keys
+  // differ too.
+  static #areNewUniqsEqual(function1, function2) {
+    if (function1.newUniq === null || function2.newUniq === null) {
+      return function1.newUniq === function2.newUniq;
+    }
+
+    return $.#areBitstringsEqual(function1.newUniq, function2.newUniq);
   }
 
   static #areIdentifiersEqual(identifier1, identifier2) {
@@ -3625,6 +3831,11 @@ export default class Interpreter {
   static #compiledFunctionPlace(fun) {
     const moduleName = Interpreter.#inspectAtom(fun.context.module);
 
+    // A fun whose code the page doesn't hold has no name, as on the BEAM with its module unloaded.
+    if (fun.name === null) {
+      return moduleName;
+    }
+
     if (fun.name.startsWith("-")) {
       const segments = fun.name.slice(1).split("/");
       const trailingParts = segments.at(-1).split("-");
@@ -3884,17 +4095,27 @@ export default class Interpreter {
       .map((typeOrder) => groups.get(typeOrder));
   }
 
-  // Whether lambdas of the module (atom text) are registered, but none of its version with the given
-  // oldUniq.
-  static #hasOnlyOtherVersions(module, oldUniq) {
-    const moduleLambdas = Interpreter.#compiledLambdas.get(module);
-
-    return (
-      moduleLambdas !== undefined &&
-      !Array.from(moduleLambdas.keys()).some((key) =>
-        key.endsWith(`/${oldUniq}`),
-      )
+  // Whether a pending compiled fun has no lambda to run while lambdas of its module are registered:
+  // none of the fun's module version, or the fun's own one taking another number of args.
+  static #hasNoLambdaOfFun(fun) {
+    const moduleVersions = Interpreter.#compiledLambdas.get(
+      Type.atomToString(fun.context.module),
     );
+
+    if (moduleVersions === undefined) {
+      return false;
+    }
+
+    const versionLambdas = moduleVersions.get(
+      Interpreter.#lambdaVersion(fun.oldUniq, fun.newUniq),
+    );
+
+    if (versionLambdas === undefined) {
+      return true;
+    }
+
+    // The fun's lambda would have been resolved if it took the fun's args and env values.
+    return versionLambdas.has(fun.index);
   }
 
   static #inspectAnonymousFunction(term, _opts) {
@@ -3903,6 +4124,8 @@ export default class Interpreter {
     }
 
     if (term.lambda !== null) {
+      Interpreter.resolveCompiledFun(term);
+
       const place = Interpreter.#compiledFunctionPlace(term);
       return `#Function<${term.index}.${term.oldUniq}/${term.arity} in ${place}>`;
     }
@@ -4216,6 +4439,19 @@ export default class Interpreter {
 
   // Whether the left side of a dot operator names a module. nil, true and false don't, so mod.fun
   // raises badmap on them, as compiled Elixir does.
+  // Whether a script whose page may still call a waiting copy defined it, given the digests of the
+  // scripts that defined the copy: one that a live reload hasn't released (see
+  // releaseScriptCopies()).
+  static #isCopyHeld(scripts) {
+    for (const script of scripts) {
+      if (!Interpreter.#releasedScripts.has(script)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   static #isDotOperatorModule(term) {
     return Type.isAtom(term) && !Type.isNil(term) && !Type.isBoolean(term);
   }
@@ -4266,6 +4502,13 @@ export default class Interpreter {
   //   Console.printData(result);
   //   Console.endGroup(mfa);
   // }
+
+  // The key a module version's lambdas are registered under: the newUniq's, or the oldUniq's when
+  // newUniq is null (lambdas of funs built by hand). The two kinds can't clash, as a bitstring's
+  // map key never starts with "o".
+  static #lambdaVersion(oldUniq, newUniq) {
+    return newUniq === null ? `o${oldUniq}` : Bitstring.encodeMapKey(newUniq);
+  }
 
   static #matchBitstringPattern(right, left, context, raiseMatchError) {
     if (!Type.isBitstring(right)) {
@@ -4614,6 +4857,26 @@ export default class Interpreter {
     return items.next().value;
   }
 
+  // Puts a waiting copy on the module proxy under "<fun>@async/<arity>" and remembers the script
+  // that defined it (see #copyScripts).
+  static #putCopy(moduleProxy, functionName, arity, copy) {
+    const key = `${functionName}@async/${arity}`;
+
+    moduleProxy[key] = copy;
+
+    if (!Interpreter.#copyScripts.has(moduleProxy)) {
+      Interpreter.#copyScripts.set(moduleProxy, new Map());
+    }
+
+    const scriptsByKey = Interpreter.#copyScripts.get(moduleProxy);
+
+    if (!scriptsByKey.has(key)) {
+      scriptsByKey.set(key, new Set());
+    }
+
+    scriptsByKey.get(key).add(Interpreter.definingScriptDigest);
+  }
+
   static #raiseCondClauseError() {
     Interpreter.#raiseFieldBearingError("CondClauseError", []);
   }
@@ -4727,10 +4990,8 @@ export default class Interpreter {
     const scripts = Interpreter.#copyScripts.get(moduleProxy)?.get(key);
 
     if (scripts) {
-      for (const script of scripts) {
-        if (!Interpreter.#releasedScripts.has(script)) {
-          return;
-        }
+      if (Interpreter.#isCopyHeld(scripts)) {
+        return;
       }
 
       scripts.clear();

@@ -1353,7 +1353,8 @@ export default class ErlangTermPrinter {
     );
 
     if (fun.lambda !== null) {
-      return `#Fun<${moduleBytes}.${fun.index}.${fun.oldUniq}>`;
+      // A fun decoded with an old index other than its index prints the old one, as on the BEAM.
+      return `#Fun<${moduleBytes}.${fun.oldIndex ?? fun.index}.${fun.oldUniq}>`;
     }
 
     return `#Fun<${moduleBytes}.${fun.uniq}.${fun.uniq}>`;

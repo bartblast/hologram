@@ -519,14 +519,15 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       call_graph
       |> CallGraph.patch(ir_plt, graph_diff)
-      |> Compiler.patch_erlang_modules!(changed_erlang_modules)
+      |> Compiler.patch_erlang_modules!(ir_plt, changed_erlang_modules)
       |> CallGraph.add_non_discoverable_edges()
 
       # A changed Erlang module counts as edited whatever happened to its BEAM file, since its callers
-      # still call it. Only here: the steps above read IR, which an Erlang module has none of.
+      # still call it. Only here: the steps above read IR, which an Erlang module has none of. A
+      # BEAM-built Elixir module can be in both lists.
       walk_diff = %{
         graph_diff
-        | edited_modules: graph_diff.edited_modules ++ changed_erlang_modules
+        | edited_modules: Enum.uniq(graph_diff.edited_modules ++ changed_erlang_modules)
       }
 
       # Nothing patched and nothing walked: the graph is the one the last finished compile ended with,
@@ -2717,10 +2718,15 @@ defmodule Mix.Tasks.Compile.Hologram do
   # Hologram.Compiler.optional_runtime_subsystems/0), one predicate per subsystem: the data layer
   # when the application declares an entity type, the same fact that gates the database children,
   # the sync handshake and the sync constants statement, and decides whether the build serves a
-  # data model bundle (see Hologram.Compiler.data_model_bundle/3).
-  defp runtime_subsystems([]), do: []
+  # data model bundle (see Hologram.Compiler.data_model_bundle/3), and the scheduler when pausable
+  # execution is on (see Hologram.pausable_execution?/0), a setting the bundle inputs carry, so
+  # that flipping it rebuilds every bundle (see Hologram.Compiler.build_bundle_inputs/1).
+  defp runtime_subsystems(entity_types) do
+    data_layer = if entity_types == [], do: [], else: [:data_layer]
+    scheduler = if Hologram.pausable_execution?(), do: [:scheduler], else: []
 
-  defp runtime_subsystems(_entity_types), do: [:data_layer]
+    data_layer ++ scheduler
+  end
 
   defp compiler_enabled? do
     # credo:disable-for-next-line Credo.Check.Warning.MixEnv

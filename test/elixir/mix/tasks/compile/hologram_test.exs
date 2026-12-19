@@ -1472,8 +1472,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
     # The info of each Erlang module the walk reached is kept with the graph, its hand-ported
     # functions, found in the JavaScript sources, not among the compiled ones.
     lists_info = PLT.get!(erlang_info_plt, :lists)
-    assert {:reverse, 1} in lists_info.skipped
-    refute Map.has_key?(lists_info.compiled, {:reverse, 1})
+    assert {:reverse, 2} in lists_info.skipped
+    refute Map.has_key?(lists_info.compiled, {:reverse, 2})
 
     # The graph holds the modules the pages reach, and not the rest.
     assert Module1 in CallGraph.modules(call_graph)
@@ -6409,6 +6409,52 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert Enum.any?(sources, &String.ends_with?(&1, "/assets/js/data_layer.mjs"))
     end
 
+    test "bundles no scheduler into the runtime when pausable execution is off", %{opts: opts} do
+      run(opts)
+
+      sources =
+        cache_state().runtime.bundle_info.static_source_map_path
+        |> File.read!()
+        |> Jason.decode!()
+        |> Map.fetch!("sources")
+
+      refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/scheduler.mjs"))
+      refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/process.mjs"))
+    end
+
+    test "bundles the scheduler into the runtime when pausable execution is on", %{opts: opts} do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+      Application.put_env(:hologram, :pausable_execution, true)
+
+      run(opts)
+
+      assert cache_state().runtime.subsystems == [:data_layer, :scheduler]
+
+      sources =
+        cache_state().runtime.bundle_info.static_source_map_path
+        |> File.read!()
+        |> Jason.decode!()
+        |> Map.fetch!("sources")
+
+      assert Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/scheduler.mjs"))
+    end
+
+    test "a new VM rebuilds the runtime with the scheduler once pausable execution is on", %{
+      opts: opts
+    } do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+      run(opts)
+      Cache.reset()
+
+      Application.put_env(:hologram, :pausable_execution, true)
+
+      assert count_built_bundles(fn -> run(opts) end) ==
+               @num_pages + 1 + num_chunk_bundles()
+
+      assert cache_state().runtime.subsystems == [:data_layer, :scheduler]
+      test_runtime_bundle(opts)
+    end
+
     test "rebuilds the runtime alone when the subsystems it was built with differ", %{opts: opts} do
       run(opts)
 
@@ -7983,7 +8029,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       write_erlang_beam("run(X) -> erlang:hd(X).")
 
       # What a compile that fails there leaves in the cache: the patched graph and no module infos.
-      Compiler.patch_erlang_modules!(kept_call_graph(), [@erlang_module])
+      Compiler.patch_erlang_modules!(kept_call_graph(), PLT.start(), [@erlang_module])
       Cache.clear_module_infos()
 
       assert count_built_bundles(fn -> run(opts) end) == num_pages

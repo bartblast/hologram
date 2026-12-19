@@ -10,6 +10,7 @@ import {
   nativeRecordFixture,
 } from "./support/helpers.mjs";
 
+import Bitstring from "../../assets/js/bitstring.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
 import Erlang_Re from "../../assets/js/erlang/re.mjs";
 import ERTS from "../../assets/js/erts.mjs";
@@ -213,9 +214,13 @@ describe("Deserializer", () => {
         // deserialized capture gets one clause calling the named function, the way
         // :erlang.make_fun/3 builds one, so that it can be called.
         describe("capture", () => {
-          const assertCapture = (deserialized, capturedModule) => {
+          const assertCapture = (
+            deserialized,
+            capturedModule,
+            capturedFunction,
+          ) => {
             assert.equal(deserialized.capturedModule, capturedModule);
-            assert.equal(deserialized.capturedFunction, "reverse");
+            assert.equal(deserialized.capturedFunction, capturedFunction);
             assert.equal(deserialized.arity, 1);
             assert.equal(deserialized.clauses.length, 1);
 
@@ -225,12 +230,12 @@ describe("Deserializer", () => {
             );
 
             const callResult = Interpreter.callAnonymousFunction(deserialized, [
-              Type.list([Type.integer(1), Type.integer(2)]),
+              Type.list([Type.integer(2), Type.integer(1)]),
             ]);
 
             assert.deepStrictEqual(
               callResult,
-              Type.list([Type.integer(2), Type.integer(1)]),
+              Type.list([Type.integer(1), Type.integer(2)]),
             );
           };
 
@@ -244,7 +249,7 @@ describe("Deserializer", () => {
 
           const erlangTerm = Type.functionCapture(
             ":lists",
-            "reverse",
+            "sort",
             1,
             [],
             context,
@@ -252,7 +257,7 @@ describe("Deserializer", () => {
 
           it("Elixir module, top-level", () => {
             const deserialized = deserialize(serialize(elixirTerm, "server"));
-            assertCapture(deserialized, "Enum");
+            assertCapture(deserialized, "Enum", "reverse");
           });
 
           it("Elixir module, nested", () => {
@@ -260,12 +265,12 @@ describe("Deserializer", () => {
               serialize({x: elixirTerm}, "server"),
             );
 
-            assertCapture(deserialized.x, "Enum");
+            assertCapture(deserialized.x, "Enum", "reverse");
           });
 
           it("Erlang module, top-level", () => {
             const deserialized = deserialize(serialize(erlangTerm, "server"));
-            assertCapture(deserialized, ":lists");
+            assertCapture(deserialized, ":lists", "sort");
           });
 
           it("Erlang module, nested", () => {
@@ -273,7 +278,7 @@ describe("Deserializer", () => {
               serialize({x: erlangTerm}, "server"),
             );
 
-            assertCapture(deserialized.x, ":lists");
+            assertCapture(deserialized.x, ":lists", "sort");
           });
         });
 
@@ -557,6 +562,70 @@ describe("Deserializer", () => {
           assert.strictEqual(restored.lambda, fun.lambda);
         });
 
+        it("keeps its new uniq", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const fun = Type.compiledFunction(
+            Type.atom(module),
+            "-my_fun/0-fun-0-",
+            1,
+            0,
+            12345,
+            [Type.integer(2), Type.integer(3)],
+            Interpreter.compiledLambda(module, 0, 12345).lambda,
+            // An MD5 isn't valid UTF-8 text.
+            Bitstring.fromHex("6f782c8f0bc1a9fed353938ef31ddc31", 0),
+          );
+
+          const restored = restore(fun);
+
+          assert.deepStrictEqual(
+            Bitstring.toBytes(restored.newUniq),
+            Bitstring.toBytes(fun.newUniq),
+          );
+        });
+
+        it("keeps the old index of a fun whose code the page doesn't hold", () => {
+          const fun = Type.compiledFunction(
+            Type.atom(uniqueModule()),
+            null,
+            1,
+            3,
+            12345,
+            [],
+            Interpreter.PENDING_LAMBDA,
+            null,
+            9,
+          );
+
+          assert.strictEqual(restore(fun).oldIndex, 9);
+        });
+
+        it("gets a null old index from a payload written without one", () => {
+          const restored = deserialize(
+            `[4,{"t":"cf","m":"a${uniqueModule()}","n":null,"a":1,"i":3,"o":12345,"u":1,"e":[]}]`,
+          );
+
+          assert.isNull(restored.oldIndex);
+        });
+
+        it("gets a null new uniq from a payload written without one", () => {
+          const module = uniqueModule();
+          defineLambda(module);
+
+          const restored = deserialize(
+            `[4,{"t":"cf","m":"a${module}","n":"j-my_fun/0-fun-0-","a":3,"i":0,"o":12345,"u":1,"e":["i2","i3"]}]`,
+          );
+
+          assert.isNull(restored.newUniq);
+
+          assert.deepStrictEqual(
+            Interpreter.callAnonymousFunction(restored, [Type.atom("x")]),
+            Type.tuple([Type.atom("x"), Type.integer(2), Type.integer(3)]),
+          );
+        });
+
         it("is equal to the fun before the save and found as its map key", () => {
           const module = uniqueModule();
           defineLambda(module);
@@ -646,6 +715,69 @@ describe("Deserializer", () => {
             Interpreter.callAnonymousFunction(restored, [Type.atom("x")]),
             expectedCallResult,
           );
+        });
+
+        it("keeps a null name while its lambda is pending, and gets the name once it is registered", () => {
+          const module = uniqueModule();
+
+          const pending = Type.compiledFunction(
+            Type.atom(module),
+            null,
+            1,
+            0,
+            12345,
+            [Type.integer(2), Type.integer(3)],
+            Interpreter.PENDING_LAMBDA,
+          );
+
+          const restored = restore(pending);
+
+          assert.isNull(restored.name);
+          assert.strictEqual(restored.lambda, Interpreter.PENDING_LAMBDA);
+
+          defineLambda(module);
+
+          assert.deepStrictEqual(
+            Interpreter.callAnonymousFunction(restored, [Type.atom("x")]),
+            Type.tuple([Type.atom("x"), Type.integer(2), Type.integer(3)]),
+          );
+
+          assert.equal(restored.name, "-my_fun/0-fun-0-");
+        });
+
+        it("finds its lambda by its new uniq", () => {
+          const module = uniqueModule();
+          const newUniq = Bitstring.fromHex(
+            "6f782c8f0bc1a9fed353938ef31ddc31",
+            0,
+          );
+          const lambda = (...args) => Type.tuple(args);
+
+          Interpreter.defineCompiledLambda(
+            module,
+            "-my_fun/0-fun-0-",
+            3,
+            0,
+            12345,
+            lambda,
+            newUniq,
+          );
+
+          const pending = Type.compiledFunction(
+            Type.atom(module),
+            null,
+            1,
+            0,
+            12345,
+            [Type.integer(2), Type.integer(3)],
+            Interpreter.PENDING_LAMBDA,
+            newUniq,
+          );
+
+          const restored = restore(pending);
+
+          assert.strictEqual(restored.lambda, lambda);
+          assert.equal(restored.name, "-my_fun/0-fun-0-");
         });
 
         it("can be saved again while its lambda is pending", () => {

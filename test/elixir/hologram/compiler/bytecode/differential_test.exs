@@ -21,68 +21,44 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":ordsets", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:ordsets, tmp_dir,
-      skipped: [
-        # every call reaches lists:filtermap/2, which the client lacks
-        filtermap: 2,
-        # every call reaches lists:usort/1, which the client lacks
-        from_list: 1,
-        # every call that doesn't raise reaches lists:usort/1, which the client lacks
-        map: 2,
-        # every call reaches lists:umerge/1, which the client lacks
-        union: 1
-      ]
-    )
+    assert_module_runs_like_beam(:ordsets, tmp_dir, other_modules: [:lists])
   end
 
   test ":orddict", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:orddict, tmp_dir, args: orddict_args())
+    assert_module_runs_like_beam(:orddict, tmp_dir, args: orddict_args(), other_modules: [:lists])
   end
 
   test ":proplists", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:proplists, tmp_dir,
+      other_modules: [:lists],
       skipped: [
-        # every call reaches sets:new/0, which the client lacks
+        # every call reaches sets:new/0, which this test's runtime doesn't load
         get_keys: 1
       ]
     )
   end
 
+  # The calls that reach the comprehension over a version 2 set in filter/2 or map/2 are skipped: it
+  # calls erts_internal:mc_iterator/1, which this test's runtime doesn't load and a real bundle
+  # compiles.
   test ":sets", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:sets, tmp_dir,
       args: sets_args(),
-      skipped: [
-        # every call that doesn't raise reaches a function the client lacks: lists:filtermap/2 for a
-        # version 2 set, proplists:get_value/3 for a version 1 set
-        filtermap: 2,
-        # every call that doesn't raise reaches a function the client lacks:
-        # erts_internal:mc_iterator/1 for a version 2 set, proplists:get_value/3 for a version 1 set
-        map: 2
-      ]
+      other_modules: [:lists, :proplists]
     )
   end
 
   test ":maps", %{tmp_dir: tmp_dir} do
-    run =
-      assert_module_runs_like_beam(:maps, tmp_dir,
-        args: maps_args(),
-        # sorts with the client's hand-written lists:sort/2, which compares other pairs than the
-        # BEAM, so a fun that isn't a real order, or that raises, gives another result
-        known: %{{:iterator, 2} => "#2287"}
-      )
-
-    # Only the calls with a fun are known to differ, not the ones with an order atom.
-    assert Enum.all?(run.known, fn {{:iterator, [_map, order]}, _beam, _js} ->
-             is_function(order)
-           end)
+    assert_module_runs_like_beam(:maps, tmp_dir, args: maps_args(), other_modules: [:lists])
   end
 
   test ":gb_trees", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:gb_trees, tmp_dir,
       args: gb_trees_args(),
+      other_modules: [:lists],
       skipped:
         otp_29_only(
-          # every call reaches orddict:from_list/1, which the client lacks
+          # every call reaches orddict:from_list/1, which this test's runtime doesn't load
           from_list: 1
         )
     )
@@ -91,38 +67,152 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test ":gb_sets", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:gb_sets, tmp_dir,
       args: gb_sets_args(),
+      other_modules: [:lists],
       skipped: [
-        # every call that doesn't raise reaches ordsets:from_list/1, which the client lacks
+        # every call that doesn't raise reaches ordsets:from_list/1, which this test's runtime
+        # doesn't load
         filtermap: 2,
-        # every call reaches ordsets:from_list/1, which the client lacks
+        # every call reaches ordsets:from_list/1, which this test's runtime doesn't load
         from_list: 1,
-        # every call that doesn't raise reaches ordsets:from_list/1, which the client lacks
+        # every call that doesn't raise reaches ordsets:from_list/1, which this test's runtime
+        # doesn't load
         map: 2
       ]
     )
   end
 
   test ":queue", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:queue, tmp_dir,
-      skipped: [
-        # every call that doesn't raise reaches lists:filtermap/2, which the client lacks
-        filtermap: 2
-      ]
-    )
+    assert_module_runs_like_beam(:queue, tmp_dir, other_modules: [:lists])
   end
 
   test ":unicode_util", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:unicode_util, tmp_dir)
+    assert_module_runs_like_beam(:unicode_util, tmp_dir, other_modules: [:lists])
   end
 
   test ":unicode", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:unicode, tmp_dir, other_modules: [:unicode_util])
+    assert_module_runs_like_beam(:unicode, tmp_dir, other_modules: [:lists, :unicode_util])
   end
 
   test ":string", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:string, tmp_dir,
       other_modules: [:lists, :unicode, :unicode_util]
     )
+  end
+
+  @tag :skip_on_windows
+  test ":os", %{tmp_dir: tmp_dir} do
+    assert_os_runs_like_beam(tmp_dir)
+  end
+
+  @tag :skip_on_unix
+  test ":os on Windows", %{tmp_dir: tmp_dir} do
+    # The client answers like a Unix BEAM, which takes any character in a variable's name. A Windows
+    # BEAM raises on one above 0xFFFF.
+    run = assert_os_runs_like_beam(tmp_dir, %{{:getenv, 2} => "by design"})
+
+    assert Enum.all?(run.known, fn
+             {{:getenv, [name, default]}, beam_result, js_result} ->
+               Enum.any?(name, &(&1 > 0xFFFF)) and beam_result == {:error, :error, :badarg} and
+                 js_result == {:ok, default}
+
+             _other_known ->
+               true
+           end)
+  end
+
+  # filename picks its path rules by os:type/0, which is win32 on a Windows BEAM and {:unix, :web} on
+  # the client.
+  @tag :skip_on_windows
+  test ":filename", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:filename, tmp_dir,
+      args: filename_args(),
+      known: %{
+        # reads the home folder, the environment and the OS of the machine the BEAM runs on
+        {:basedir, 2} => "by design",
+        # reads the home folder, the environment and the OS of the machine the BEAM runs on
+        {:basedir, 3} => "by design"
+      },
+      other_modules: [:lists, :os, :string, :unicode, :unicode_util],
+      skipped: [
+        # every call that doesn't raise reaches file:get_cwd/0, which the client lacks (#1532)
+        absname: 1
+      ]
+    )
+  end
+
+  # filename picks its path rules by os:type/0, which is win32 on a Windows BEAM and {:unix, :web} on
+  # the client.
+  @tag :skip_on_windows
+  test ":filelib", %{tmp_dir: tmp_dir} do
+    # The run calls each function on the BEAM too, even a skipped one, and these create the directories
+    # they're given.
+    writing = [ensure_dir: 1, ensure_path: 1]
+    only = :filelib.module_info(:exports) -- ([module_info: 0, module_info: 1] ++ writing)
+
+    assert_module_runs_like_beam(:filelib, tmp_dir,
+      only: only,
+      args: filelib_args(),
+      other_modules: [:filename, :lists, :os, :sets, :unicode, :unicode_util],
+      skipped: [
+        # every call reaches file:read_file_info/1, which the client lacks (#1532)
+        file_size: 1,
+        # every call reaches application:get_env/2, which the client lacks, and then
+        # file:read_file_info/1, which the client lacks too (#1532)
+        find_file: 2,
+        # every call that doesn't raise reaches application:get_env/2, which the client lacks, and then
+        # file:read_file_info/1, which the client lacks too (#1532)
+        find_source: 1,
+        # every call reaches application:get_env/2, which the client lacks, and then
+        # file:read_file_info/1, which the client lacks too (#1532)
+        find_source: 2,
+        # every call that doesn't raise reaches file:list_dir/1 and then file:read_file_info/1, which
+        # the client lacks (#1532)
+        fold_files: 5,
+        # every call reaches file:read_file_info/1, which the client lacks (#1532)
+        is_dir: 1,
+        # every call reaches file:read_file_info/1, which the client lacks (#1532)
+        is_file: 1,
+        # every call reaches file:read_file_info/1, which the client lacks (#1532)
+        is_regular: 1,
+        # every call reaches file:read_file_info/1, which the client lacks (#1532)
+        last_modified: 1,
+        # every call that doesn't raise reaches file:list_dir/1, file:read_file_info/1 or
+        # file:read_link_info/1, which the client lacks (#1532)
+        wildcard: 1,
+        # every call that doesn't raise reaches file:list_dir/1, file:read_file_info/1 or
+        # file:read_link_info/1, which the client lacks (#1532)
+        wildcard: 2
+      ]
+    )
+  end
+
+  test ":uri_string", %{tmp_dir: tmp_dir} do
+    run =
+      assert_module_runs_like_beam(:uri_string, tmp_dir,
+        args: uri_string_args(),
+        # These report the first bad part of a map, and the BEAM and the client each number atom keys in
+        # the order they first see them, so with several bad parts each can report another one.
+        known: %{
+          {:normalize, 1} => "by design",
+          {:normalize, 2} => "by design",
+          {:percent_decode, 1} => "by design"
+        },
+        other_modules: [
+          :inet,
+          :inet_parse,
+          :lists,
+          :maps,
+          :proplists,
+          :string,
+          :unicode,
+          :unicode_util
+        ]
+      )
+
+    # Only the errors of a map with several parts are known to differ.
+    assert Enum.all?(run.known, fn {{_name, [uri | _opts]}, beam, js} ->
+             is_map(uri) and map_size(uri) > 1 and error_result?(beam) and error_result?(js)
+           end)
   end
 
   # Character data nested deeper than JS recursion goes, which the BEAM reads. The module builds the
@@ -209,9 +299,43 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
             ["e\u0301clair", "eclair"]
           ]
         },
-        other_modules: [:unicode_util]
+        other_modules: [:lists, :unicode_util]
       )
     end
+  end
+
+  defp assert_os_runs_like_beam(tmp_dir, platform_known \\ %{}) do
+    # The run calls each function that compiles on the BEAM too. cmd/1 and cmd/2 would run drawn strings
+    # in a shell once os:do_cmd/2 compiles, and internal_init_cmd_shell/0 sets the shell they use for
+    # the whole VM.
+    with_side_effects = [cmd: 1, cmd: 2, internal_init_cmd_shell: 0]
+    only = :os.module_info(:exports) -- ([module_info: 0, module_info: 1] ++ with_side_effects)
+
+    assert_module_runs_like_beam(:os, tmp_dir,
+      only: only,
+      known:
+        Map.merge(
+          %{
+            # reads the environment of the BEAM's OS process
+            {:getenv, 0} => "by design",
+            # reads the BEAM's clock, which starts from another origin
+            {:perf_counter, 1} => "by design",
+            # reads the OS the BEAM runs on
+            {:type, 0} => "by design",
+            # reads the version of the OS the BEAM runs on
+            {:version, 0} => "by design"
+          },
+          platform_known
+        ),
+      skipped: [
+        # every call reaches filename:pathtype/1, which this test's runtime doesn't load, and then
+        # file:read_file_info/1, which the client lacks (#1532)
+        find_executable: 1,
+        # every call reaches filename:pathtype/1, which this test's runtime doesn't load, and then
+        # file:read_file_info/1, which the client lacks (#1532)
+        find_executable: 2
+      ]
+    )
   end
 
   # Generated args are never a list of atoms and binaries, so no generated call returns a value.
@@ -221,6 +345,113 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     parts = [[Foo, "Bar"], [nil, Foo], ["Elixir.Foo", :bar], [], [String, "Tokenizer"]]
 
     args_of([concat: 1, safe_concat: 1], Enum.map(parts, &[&1]))
+  end
+
+  # Drawn paths rarely have a "." or ".." segment. None of these segments exists under its cwd, so the
+  # BEAM finds no link either.
+  defp filelib_args do
+    paths = [
+      "",
+      ".",
+      "..",
+      "a",
+      "a/b/",
+      "a/..",
+      "a/../..",
+      "a/../b",
+      "./a/./b",
+      "a/b/c/../../..",
+      "/a/b",
+      <<255, 254>>
+    ]
+
+    charlists = [~c"", ~c"..", ~c"a/b", ~c"a/..", ~c"a/../..", ~c"a/../b", ~c"/a/b"]
+    cwds = ["/nonexistent_cwd", ~c"/nonexistent_cwd", :nonexistent_cwd]
+
+    %{
+      {:safe_relative_path, 2} =>
+        for(path <- paths ++ charlists ++ [:a, 123], cwd <- cwds, do: [path, cwd]) ++
+          [["nonexistent_path", ""], [~c"nonexistent_path", ~c""], ["a", 123]]
+    }
+  end
+
+  # Drawn paths rarely have separators, dots or a matching extension.
+  defp filename_args do
+    binaries = [
+      "",
+      ".",
+      "..",
+      "/",
+      "///",
+      ".hidden",
+      ".hidden.txt",
+      "/foo/.hidden",
+      "file.",
+      "file..txt",
+      "file.tar.gz",
+      "path.dir/file",
+      "path//to//file.txt",
+      "/path/to/./dir/../",
+      "a:/msdev/include",
+      "文件.txt",
+      <<"path/to/", 255, 254, ".txt">>
+    ]
+
+    charlists = [~c"", ~c"/", ~c"///", ~c"/path/to/file.txt", ~c"path.dir//.hidden", ~c"文件.txt"]
+
+    others = [
+      :"path/to/file.txt",
+      [~c"path/to/", ?f, "ile", :".txt"],
+      [97 | :b],
+      [97 | 98],
+      123,
+      <<5::size(3)>>
+    ]
+
+    paths = binaries ++ charlists ++ others
+
+    extensions = [
+      "",
+      ".txt",
+      ~c".txt",
+      :".txt",
+      "txt",
+      ".tar.gz",
+      ".hidden",
+      <<255, 254, ".txt">>
+    ]
+
+    names = ["", "/", "local", "/local", "../local", ~c"local", ~c"/local", :local, <<255>>]
+
+    one_path = [
+      basename: 1,
+      dirname: 1,
+      extension: 1,
+      flatten: 1,
+      nativename: 1,
+      pathtype: 1,
+      rootname: 1,
+      split: 1,
+      validate: 1
+    ]
+
+    one_path
+    |> args_of(Enum.map(paths, &[&1]))
+    |> Map.merge(
+      args_of([basename: 2, rootname: 2], for(path <- paths, ext <- extensions, do: [path, ext]))
+    )
+    |> Map.merge(
+      args_of(
+        [absname: 2, absname_join: 2, append: 2, join: 2],
+        for(path <- paths, name <- names, do: [path, name])
+      )
+    )
+    |> Map.put(
+      {:join, 1},
+      Enum.map(paths, &[[&1]]) ++
+        [[["usr", "local", "/tmp", "file"]], [["", "", ""]], [[[["a"]], "b"]], [[:home, "user"]]] ++
+        [[[~c"usr", ~c"local"]], [["usr", <<255>>, "bin"]], [[]]]
+    )
   end
 
   # Drawn tuples rarely all have the key position, and drawn lists are rarely of equal length, which
@@ -274,8 +505,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   # The specs can't build valid version 1 sets, so these are built on the BEAM. The largest one has
-  # more than the 16 buckets a set starts with. Skipped functions keep their args for when they
-  # compile.
+  # more than the 16 buckets a set starts with.
   defp sets_args do
     sets =
       for list <- [[], [1, :a, "x"], Enum.to_list(1..100)], do: :sets.from_list(list, version: 1)
@@ -288,8 +518,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   # A version 1 set keeps an element in the bucket its erlang:phash/2 picks, so a wrong hash on the
   # client changes the set or misses the element. The 100 integers give the sets enough buckets that
-  # two hashes rarely pick the same one. Deleting an element a set holds reaches lists:delete/2, which
-  # the client lacks, so those calls are skipped until it's ported.
+  # two hashes rarely pick the same one.
   defp element_set_args do
     elements = set_elements()
     integers = Enum.to_list(1..100)
@@ -368,14 +597,6 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     %{
       {:intersect_with, 3} => with_maps,
-      # The first always differs, since the BEAM compares 1 and 2 first and the client 2 and 3, so the
-      # :known entry doesn't depend on the seed. The second has one pair to compare, so it raises
-      # alike.
-      {:iterator, 2} =>
-        for(
-          map <- [map, %{1 => :a, 2 => :b}],
-          do: [map, MadeFun.build(2, {{:raise, :error}})]
-        ),
       {:merge_with, 3} => with_maps,
       {:update_with, 3} => for(fun <- made_funs(1), key <- [1, 2, 3], do: [key, fun, map]),
       {:update_with, 4} => for(fun <- made_funs(1), key <- [1, 2, 3], do: [key, fun, :init, map])
@@ -594,6 +815,163 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       &MadeFun.build(arity, &1)
     )
   end
+
+  # Drawn strings are rarely URIs with a scheme, an authority or a port, or have percent-encoded bytes.
+  defp uri_string_args do
+    uris = [
+      "",
+      "foo://user@example.com:8042/over/there?name=ferret#nose",
+      "http://www.example.com",
+      "http://example.com:/path",
+      "http://example.com:0/path",
+      "HTTP://EXAMPLE.com:80/a/./b/../%7euser?q=%c3%b6",
+      "http://192.168.0.1/path",
+      "http://[2001:db8::1]:8080/path",
+      "http://[::ffff:1.2.3.4]",
+      "http://user:password@example.com/path@with@at",
+      "http://h/p?x?y",
+      "http://example.com?",
+      "http://example.com#",
+      "/path?query=value#section",
+      "../g",
+      "?query=value",
+      "#fragment",
+      "//:80",
+      "foo:",
+      "mailto:john@example.com",
+      "file:///path/to/file.txt",
+      "http://[::1",
+      "http://[::1/path",
+      "http://[::1]a:80/p",
+      "http://[::1]ax",
+      "http://[::1]x/path",
+      "http://u@[::1]@x",
+      "http://u@h:abc",
+      "http://u@h/p#f#x",
+      "http://example.com:8080abc/path",
+      "http://h:é",
+      "http://h/é?é#é",
+      "http://h/p#f#x",
+      "http://h/%zz%F6",
+      "//a@b@c/path",
+      "//h:123456/p",
+      "//h:123456/p#a#b"
+    ]
+
+    charlists = Enum.map(uris, &String.to_charlist/1)
+    nested = ["foo://user@ex", ~c"ample.com:8042", [~c"/over/there?name=ferret"], "#nose"]
+    invalid = [<<255>>, "http://h/" <> <<255>>, 123, <<5::size(3)>>, [:a], [-1], [97, 0xD800, 98]]
+    strings = [nested | uris ++ charlists ++ invalid]
+
+    maps = for uri <- uris ++ charlists, map = :uri_string.parse(uri), is_map(map), do: map
+
+    invalid_maps = [
+      # Two bad parts that the BEAM and the client visit in another order, so the :known entries don't
+      # depend on the seed.
+      %{fragment: <<255>>, path: <<254>>},
+      %{},
+      %{path: "a", port: 80},
+      %{host: "h", path: "a"},
+      %{path: "//a"},
+      %{host: "h", path: "", port: -1, scheme: "http"},
+      %{host: "h", path: "", scheme: "1http"}
+    ]
+
+    uris_and_maps = strings ++ maps ++ invalid_maps
+
+    references = [
+      "",
+      "g",
+      "./g/",
+      "../../g",
+      "/g",
+      "//g",
+      "?y",
+      "#s",
+      "g:h",
+      ~c"../g;x?y#s",
+      %{path: "g"}
+    ]
+
+    bases = [
+      "http://a/b/c/d;p?q",
+      ~c"http://a/b/c/d;p?q",
+      "http://a",
+      "/b",
+      %{scheme: "http", host: "a", path: "/b"}
+    ]
+
+    resolve = for reference <- references, base <- bases, do: [reference, base]
+
+    queries = [
+      "foo+bar=1&city=%C3%B6rebro",
+      ~c"foo+bar=1&city=%C3%B6rebro",
+      "a&b=&c=1;d=2",
+      "city=%26%2326481%3B%26%2320140%3B",
+      "a=%zz",
+      "a=%F6",
+      "a=1=2"
+    ]
+
+    query_lists = [
+      [{"foo bar", "1"}, {"city", "örebro"}],
+      [{~c"foo bar", ~c"1"}, {~c"city", ~c"東京"}],
+      [{"key", true}, {~c"a&b", "=;"}],
+      [{"key", <<255>>}]
+    ]
+
+    data = [
+      "SomeId/04",
+      ~c"SomeId/04",
+      "örebro",
+      ~c"örebro",
+      "SomeId%2F04",
+      ~c"%C3%B6",
+      "%F6",
+      "%2"
+    ]
+
+    transcoded = [
+      "foo%C3%B6bar",
+      ~c"foo%C3%B6bar",
+      "foo%F6bar",
+      ~c"foo%F6bar",
+      "foo%00%00%00%F6bar"
+    ]
+
+    %{
+      {:parse, 1} => Enum.map(strings, &[&1]),
+      {:normalize, 1} => Enum.map(uris_and_maps, &[&1]),
+      {:normalize, 2} => Enum.map(uris_and_maps, &[&1, [:return_map]]),
+      {:recompose, 1} => Enum.map(maps ++ invalid_maps, &[&1]),
+      {:resolve, 2} => resolve,
+      {:resolve, 3} => for([reference, base] <- resolve, do: [reference, base, [:return_map]]),
+      {:percent_decode, 1} => Enum.map(uris_and_maps ++ data, &[&1]),
+      {:dissect_query, 1} => Enum.map(queries, &[&1]),
+      {:compose_query, 1} => Enum.map(query_lists, &[&1]),
+      {:compose_query, 2} =>
+        for(list <- query_lists, encoding <- [:utf8, :latin1], do: [list, [encoding: encoding]]),
+      {:quote, 1} => Enum.map(data, &[&1]),
+      {:quote, 2} => Enum.map(data, &[&1, ~c"/"]),
+      {:unquote, 1} => Enum.map(data, &[&1]),
+      {:transcode, 2} =>
+        for(
+          string <- transcoded,
+          in_encoding <- [:utf8, :latin1, :utf32],
+          out_encoding <- [:utf8, :latin1, :utf32],
+          do: [string, [in_encoding: in_encoding, out_encoding: out_encoding]]
+        )
+    }
+  end
+
+  # A raised error, or a returned error tuple.
+  defp error_result?({:error, _kind, _reason}), do: true
+
+  defp error_result?({:ok, {:error, _reason}}), do: true
+
+  defp error_result?({:ok, {:error, _reason, _details}}), do: true
+
+  defp error_result?(_result), do: false
 
   defp args_of(functions, args), do: Map.new(functions, &{&1, args})
 

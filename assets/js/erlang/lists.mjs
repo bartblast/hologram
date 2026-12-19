@@ -12,6 +12,13 @@ import Type from "../type.mjs";
 // It awaits each callback, so a callback that awaits a task is waited for, and otherwise mirrors the port's checks and raises.
 // It calls nothing the port doesn't, so it has no "Deps" comment. List it in Hologram.Compiler.CallGraph.async_ported_erlang_mfas/0.
 
+// OTP writes most of the functions ported here in Erlang, all but the C functions keyfind/3, keymember/3, keysearch/3,
+// member/2 and reverse/2, so they could be compiled from bytecode instead. Their ports stay for two reasons:
+// - sort/1: the browser's array sort is faster than the compiled version
+// - filter/2, flatmap/2, flatten/1, flatten/2, foldr/3, keydelete/3, keyreplace/4, keysort/2, keystore/4, map/2,
+//   mapfoldl/3 and sort/2: the compiled versions overflow the JS stack on lists of a few thousand elements, until
+//   compiled code can pause (#2304)
+
 const Erlang_Lists = {
   // Mirrors the server's private do_flatten/2, threading the flattened
   // continuation through the walk the way the Erlang clauses do: nested
@@ -65,144 +72,6 @@ const Erlang_Lists = {
     }
   },
   // End _do_flatten/2
-  // Deps: []
-
-  // Start all/2
-  "all/2": (fun, list) => {
-    if (!Type.isAnonymousFunction(fun) || fun.arity !== 1) {
-      Interpreter.raiseFunctionClauseError("lists", "all", 2, [fun, list]);
-    }
-
-    if (!Type.isList(list)) {
-      Interpreter.raiseCaseClauseError(list);
-    }
-
-    const isProper = Type.isProperList(list);
-    let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
-
-    for (const item of Type.listItems(list)) {
-      // The server walks the proper prefix before failing on the tail.
-      if (headsLeft-- === 0) {
-        Interpreter.raiseFunctionClauseError("lists", "all_1", 2, [fun, item]);
-      }
-
-      const res = Interpreter.callAnonymousFunctionSync(fun, [item]);
-
-      if (!Type.isTrue(res)) {
-        return Type.boolean(false);
-      }
-    }
-
-    return Type.boolean(true);
-  },
-  // End all/2
-  // Deps: []
-
-  // Start async all/2
-  "all@async/2": async (fun, list) => {
-    if (!Type.isAnonymousFunction(fun) || fun.arity !== 1) {
-      Interpreter.raiseFunctionClauseError("lists", "all", 2, [fun, list]);
-    }
-
-    if (!Type.isList(list)) {
-      Interpreter.raiseCaseClauseError(list);
-    }
-
-    const isProper = Type.isProperList(list);
-    let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
-
-    for (const item of Type.listItems(list)) {
-      if (headsLeft-- === 0) {
-        Interpreter.raiseFunctionClauseError("lists", "all_1", 2, [fun, item]);
-      }
-
-      const res = await Interpreter.asyncCallAnonymousFunction(fun, [item]);
-
-      if (!Type.isTrue(res)) {
-        return Type.boolean(false);
-      }
-    }
-
-    return Type.boolean(true);
-  },
-  // End async all/2
-
-  // Start any/2
-  "any/2": (fun, list) => {
-    if (!Type.isAnonymousFunction(fun) || fun.arity !== 1) {
-      Interpreter.raiseFunctionClauseError("lists", "any", 2, [fun, list]);
-    }
-
-    if (!Type.isList(list)) {
-      Interpreter.raiseCaseClauseError(list);
-    }
-
-    const isProper = Type.isProperList(list);
-    let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
-
-    for (const item of Type.listItems(list)) {
-      // The server walks the proper prefix before failing on the tail.
-      if (headsLeft-- === 0) {
-        Interpreter.raiseFunctionClauseError("lists", "any_1", 2, [fun, item]);
-      }
-
-      const res = Interpreter.callAnonymousFunctionSync(fun, [item]);
-
-      if (Type.isTrue(res)) {
-        return Type.boolean(true);
-      }
-    }
-
-    return Type.boolean(false);
-  },
-  // End any/2
-  // Deps: []
-
-  // Start async any/2
-  "any@async/2": async (fun, list) => {
-    if (!Type.isAnonymousFunction(fun) || fun.arity !== 1) {
-      Interpreter.raiseFunctionClauseError("lists", "any", 2, [fun, list]);
-    }
-
-    if (!Type.isList(list)) {
-      Interpreter.raiseCaseClauseError(list);
-    }
-
-    const isProper = Type.isProperList(list);
-    let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
-
-    for (const item of Type.listItems(list)) {
-      if (headsLeft-- === 0) {
-        Interpreter.raiseFunctionClauseError("lists", "any_1", 2, [fun, item]);
-      }
-
-      const res = await Interpreter.asyncCallAnonymousFunction(fun, [item]);
-
-      if (Type.isTrue(res)) {
-        return Type.boolean(true);
-      }
-    }
-
-    return Type.boolean(false);
-  },
-  // End async any/2
-
-  // Start duplicate/2
-  "duplicate/2": (n, elem) => {
-    if (!Type.isInteger(n) || Type.integerToBigInt(n) < 0n) {
-      Interpreter.raiseFunctionClauseError("lists", "duplicate", 2, [n, elem]);
-    }
-
-    const count = Type.integerToNumber(n);
-    const result = new Array(count);
-
-    for (let i = 0; i < count; i++) {
-      result[i] = elem;
-    }
-
-    return Type.list(result);
-  },
-  // End duplicate/2
   // Deps: []
 
   // Start filter/2
@@ -391,79 +260,6 @@ const Erlang_Lists = {
   // End flatten/2
   // Deps: [:lists._do_flatten/2]
 
-  // Start foldl/3
-  "foldl/3": (fun, initialAcc, list) => {
-    if (!Type.isAnonymousFunction(fun) || fun.arity !== 2) {
-      Interpreter.raiseFunctionClauseError("lists", "foldl", 3, [
-        fun,
-        initialAcc,
-        list,
-      ]);
-    }
-
-    if (!Type.isList(list)) {
-      Interpreter.raiseCaseClauseError(list);
-    }
-
-    const isProper = Type.isProperList(list);
-    let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
-
-    let acc = initialAcc;
-
-    for (const item of Type.listItems(list)) {
-      // The server folds the proper prefix before failing on the tail, so the
-      // frame carries the accumulator built so far.
-      if (headsLeft-- === 0) {
-        Interpreter.raiseFunctionClauseError("lists", "foldl_1", 3, [
-          fun,
-          acc,
-          item,
-        ]);
-      }
-
-      acc = Interpreter.callAnonymousFunctionSync(fun, [item, acc]);
-    }
-
-    return acc;
-  },
-  // End foldl/3
-  // Deps: []
-
-  // Start async foldl/3
-  "foldl@async/3": async (fun, initialAcc, list) => {
-    if (!Type.isAnonymousFunction(fun) || fun.arity !== 2) {
-      Interpreter.raiseFunctionClauseError("lists", "foldl", 3, [
-        fun,
-        initialAcc,
-        list,
-      ]);
-    }
-
-    if (!Type.isList(list)) {
-      Interpreter.raiseCaseClauseError(list);
-    }
-
-    const isProper = Type.isProperList(list);
-    let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
-
-    let acc = initialAcc;
-
-    for (const item of Type.listItems(list)) {
-      if (headsLeft-- === 0) {
-        Interpreter.raiseFunctionClauseError("lists", "foldl_1", 3, [
-          fun,
-          acc,
-          item,
-        ]);
-      }
-
-      acc = await Interpreter.asyncCallAnonymousFunction(fun, [item, acc]);
-    }
-
-    return acc;
-  },
-  // End async foldl/3
-
   // Start foldr/3
   "foldr/3": (fun, initialAcc, list) => {
     if (!Type.isAnonymousFunction(fun) || fun.arity !== 2) {
@@ -537,71 +333,6 @@ const Erlang_Lists = {
     return acc;
   },
   // End async foldr/3
-
-  // Start foreach/2
-  "foreach/2": (fun, list) => {
-    if (!Type.isAnonymousFunction(fun) || fun.arity !== 1) {
-      Interpreter.raiseFunctionClauseError("lists", "foreach", 2, [fun, list]);
-    }
-
-    if (!Type.isList(list)) {
-      Interpreter.raiseFunctionClauseError("lists", "foreach_1", 2, [
-        fun,
-        list,
-      ]);
-    }
-
-    const isProper = Type.isProperList(list);
-    let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
-
-    for (const item of Type.listItems(list)) {
-      // The server applies the fun through the proper prefix before failing
-      // on the tail.
-      if (headsLeft-- === 0) {
-        Interpreter.raiseFunctionClauseError("lists", "foreach_1", 2, [
-          fun,
-          item,
-        ]);
-      }
-
-      Interpreter.callAnonymousFunctionSync(fun, [item]);
-    }
-
-    return Type.atom("ok");
-  },
-  // End foreach/2
-  // Deps: []
-
-  // Start async foreach/2
-  "foreach@async/2": async (fun, list) => {
-    if (!Type.isAnonymousFunction(fun) || fun.arity !== 1) {
-      Interpreter.raiseFunctionClauseError("lists", "foreach", 2, [fun, list]);
-    }
-
-    if (!Type.isList(list)) {
-      Interpreter.raiseFunctionClauseError("lists", "foreach_1", 2, [
-        fun,
-        list,
-      ]);
-    }
-
-    const isProper = Type.isProperList(list);
-    let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
-
-    for (const item of Type.listItems(list)) {
-      if (headsLeft-- === 0) {
-        Interpreter.raiseFunctionClauseError("lists", "foreach_1", 2, [
-          fun,
-          item,
-        ]);
-      }
-
-      await Interpreter.asyncCallAnonymousFunction(fun, [item]);
-    }
-
-    return Type.atom("ok");
-  },
-  // End async foreach/2
 
   // Start keydelete/3
   "keydelete/3": (key, index, tuples) => {
@@ -899,69 +630,6 @@ const Erlang_Lists = {
   // End keystore/4
   // Deps: []
 
-  // Start keytake/3
-  "keytake/3": (key, index, tuples) => {
-    if (!Type.isInteger(index) || Type.integerToBigInt(index) < 1n) {
-      Interpreter.raiseFunctionClauseError("lists", "keytake", 3, [
-        key,
-        index,
-        tuples,
-      ]);
-    }
-
-    if (!Type.isList(tuples)) {
-      Interpreter.raiseFunctionClauseError("lists", "keytake", 4, [
-        key,
-        index,
-        tuples,
-        Type.list(),
-      ]);
-    }
-
-    const data = Type.listToArray(tuples);
-    const isProper = Type.isProperList(tuples);
-    const indexNum = Type.integerToNumber(index);
-    const properLength = isProper ? data.length : data.length - 1;
-
-    for (let i = 0; i < properLength; i++) {
-      const tuple = data[i];
-
-      if (
-        Type.isTuple(tuple) &&
-        Type.tupleSize(tuple) >= indexNum &&
-        Interpreter.isEqual(Type.tupleGet(tuple, indexNum - 1), key)
-      ) {
-        const restData = [...data.slice(0, i), ...data.slice(i + 1)];
-
-        let rest;
-
-        if (isProper) {
-          rest = Type.list(restData);
-        } else {
-          rest =
-            restData.length === 1 ? restData[0] : Type.improperList(restData);
-        }
-
-        return Type.tuple([Type.atom("value"), tuple, rest]);
-      }
-    }
-
-    // The server accumulates the visited tuples in reverse, so an improper
-    // list without a match fails with the tail and that accumulator.
-    if (!isProper) {
-      Interpreter.raiseFunctionClauseError("lists", "keytake", 4, [
-        key,
-        index,
-        data.at(-1),
-        Type.list(data.slice(0, -1).toReversed()),
-      ]);
-    }
-
-    return Type.boolean(false);
-  },
-  // End keytake/3
-  // Deps: []
-
   // Start map/2
   "map/2": (fun, list) => {
     if (!Type.isAnonymousFunction(fun) || fun.arity !== 1) {
@@ -1125,38 +793,6 @@ const Erlang_Lists = {
   },
   // End async mapfoldl/3
 
-  // Start max/1
-  "max/1": (list) => {
-    if (!Type.isList(list) || Type.isEmptyList(list)) {
-      Interpreter.raiseFunctionClauseError("lists", "max", 1, [list]);
-    }
-
-    const data = Type.listToArray(list);
-    const isProper = Type.isProperList(list);
-    const properLength = isProper ? data.length : data.length - 1;
-
-    let max = data[0];
-
-    for (let i = 1; i < properLength; i++) {
-      if (Interpreter.compareTerms(data[i], max) > 0) {
-        max = data[i];
-      }
-    }
-
-    // The server threads the running maximum through max/2, so an improper
-    // list fails there with the tail and the maximum found so far.
-    if (!isProper) {
-      Interpreter.raiseFunctionClauseError("lists", "max", 2, [
-        data.at(-1),
-        max,
-      ]);
-    }
-
-    return max;
-  },
-  // End max/1
-  // Deps: []
-
   // Start member/2
   "member/2": (elem, list) => {
     const raiseBadarg = () => {
@@ -1185,117 +821,6 @@ const Erlang_Lists = {
   // End member/2
   // Deps: []
 
-  // Start min/1
-  "min/1": (list) => {
-    if (!Type.isList(list) || Type.isEmptyList(list)) {
-      Interpreter.raiseFunctionClauseError("lists", "min", 1, [list]);
-    }
-
-    const data = Type.listToArray(list);
-    const isProper = Type.isProperList(list);
-    const properLength = isProper ? data.length : data.length - 1;
-
-    let min = data[0];
-
-    for (let i = 1; i < properLength; i++) {
-      if (Interpreter.compareTerms(data[i], min) < 0) {
-        min = data[i];
-      }
-    }
-
-    // The server threads the running minimum through min/2, so an improper
-    // list fails there with the tail and the minimum found so far.
-    if (!isProper) {
-      Interpreter.raiseFunctionClauseError("lists", "min", 2, [
-        data.at(-1),
-        min,
-      ]);
-    }
-
-    return min;
-  },
-  // End min/1
-  // Deps: []
-
-  // Start prefix/2
-  "prefix/2": (list1, list2) => {
-    if (!Type.isList(list1) || !Type.isList(list2)) {
-      Interpreter.raiseFunctionClauseError("lists", "prefix", 2, [
-        list1,
-        list2,
-      ]);
-    }
-
-    const data1 = Type.listToArray(list1);
-    const data2 = Type.listToArray(list2);
-    const length1 = data1.length;
-    const length2 = data2.length;
-    let index = 0;
-
-    const tail = (list) => Type.listDrop(list, index);
-
-    // Emulate the Erlang implementation to ensure that the same errors are raised when improper lists are involved
-    while (true) {
-      // The end of an improper list has been reached, raise error
-      if (
-        (length1 === index + 1 && Type.isImproperList(list1)) ||
-        (length2 === index + 1 && Type.isImproperList(list2))
-      ) {
-        Interpreter.raiseFunctionClauseError("lists", "prefix", 2, [
-          tail(list1),
-          tail(list2),
-        ]);
-      } // Next element matches, so the first list could be a prefix of the second list
-      else if (
-        length1 > index &&
-        length2 > index &&
-        Interpreter.isStrictlyEqual(data1[index], data2[index])
-      ) {
-        index++;
-      }
-      // Reached the end of the first list, so it is a prefix
-      else if (length1 === index) {
-        return Type.boolean(true);
-      }
-      // Otherwise, not a prefix
-      else {
-        return Type.boolean(false);
-      }
-    }
-  },
-  // End prefix/2
-  // Deps: []
-
-  // Start reverse/1
-  "reverse/1": (list) => {
-    // The BEAM matches the first two elements in reverse/1's own clauses, so
-    // a non-list or an improper list with fewer than two proper elements
-    // fails there, while a longer improper list fails in the reverse/2 BIF
-    // with the reversal state accumulated so far.
-    if (
-      !Type.isList(list) ||
-      (!Type.isProperList(list) && Type.listLength(list) === 2)
-    ) {
-      Interpreter.raiseFunctionClauseError("lists", "reverse", 1, [list]);
-    }
-
-    if (!Type.isProperList(list)) {
-      const items = Type.listToArray(list);
-
-      const rest =
-        items.length === 3 ? items.at(-1) : Type.improperList(items.slice(2));
-
-      Interpreter.raiseBifError("badarg", "lists", "reverse", [
-        rest,
-        Type.list([items[1], items[0]]),
-      ]);
-    }
-
-    return Type.list(Type.listToArray(list).toReversed());
-  },
-  // End reverse/1
-  // Deps: []
-
   // Start reverse/2
   "reverse/2": (list, tail) => {
     if (!Type.isProperList(list)) {
@@ -1311,74 +836,6 @@ const Erlang_Lists = {
     return result;
   },
   // End reverse/2
-  // Deps: []
-
-  // Start seq/2
-  "seq/2": (from, to) => {
-    if (
-      !Type.isInteger(from) ||
-      !Type.isInteger(to) ||
-      Type.integerToBigInt(from) > Type.integerToBigInt(to) + 1n
-    ) {
-      Interpreter.raiseFunctionClauseError("lists", "seq", 2, [from, to]);
-    }
-
-    return Erlang_Lists["seq/3"](from, to, Type.integer(1));
-  },
-  // End seq/2
-  // Deps: [:lists.seq/3]
-
-  // Start seq/3
-  "seq/3": (fromTerm, toTerm, incrTerm) => {
-    const raiseBadarg = () => {
-      Interpreter.raiseBifError("badarg", "lists", "seq", [
-        fromTerm,
-        toTerm,
-        incrTerm,
-      ]);
-    };
-
-    if (
-      !Type.isInteger(fromTerm) ||
-      !Type.isInteger(toTerm) ||
-      !Type.isInteger(incrTerm)
-    ) {
-      raiseBadarg();
-    }
-
-    const from = Type.integerToBigInt(fromTerm);
-    const to = Type.integerToBigInt(toTerm);
-    const incr = Type.integerToBigInt(incrTerm);
-
-    // Special case: seq(same, same, 0) when is_integer(same) -> [same]
-    if (from === to && incr === 0n) {
-      return Type.list([Type.integer(from)]);
-    }
-
-    // Erlang guard: (incr > 0 andalso from - incr =< to)
-    // orelse (incr < 0 andalso from - incr >= to)
-    if (!(
-      (incr > 0n && from - incr <= to) ||
-      (incr < 0n && from - incr >= to)
-    )) {
-      raiseBadarg();
-    }
-
-    const result = [];
-
-    if (incr > 0n) {
-      for (let i = from; i <= to; i += incr) {
-        result.push(Type.integer(i));
-      }
-    } else {
-      for (let i = from; i >= to; i += incr) {
-        result.push(Type.integer(i));
-      }
-    }
-
-    return Type.list(result);
-  },
-  // End seq/3
   // Deps: []
 
   // Start sort/1
@@ -1599,41 +1056,6 @@ const Erlang_Lists = {
     return Type.list(await sorted(data));
   },
   // End async sort/2
-
-  // Start suffix/2
-  "suffix/2": (list1, list2) => {
-    // The server computes length/1 on both arguments (the second one first),
-    // so anything that is not a proper list fails in the length BIF.
-    if (!Type.isProperList(list2)) {
-      Interpreter.raiseBifError("badarg", "erlang", "length", [list2]);
-    }
-
-    if (!Type.isProperList(list1)) {
-      Interpreter.raiseBifError("badarg", "erlang", "length", [list1]);
-    }
-
-    const data1 = Type.listToArray(list1);
-    const data2 = Type.listToArray(list2);
-    const length1 = data1.length;
-    const delta = data2.length - length1;
-
-    // The first list cannot be a suffix of a shorter second list.
-    if (delta < 0) {
-      return Type.boolean(false);
-    }
-
-    // Compare the first list against the trailing part of the second list
-    // in place, avoiding any intermediate allocation.
-    for (let i = 0; i < length1; i++) {
-      if (!Interpreter.isStrictlyEqual(data1[i], data2[delta + i])) {
-        return Type.boolean(false);
-      }
-    }
-
-    return Type.boolean(true);
-  },
-  // End suffix/2
-  // Deps: []
 };
 
 export default Erlang_Lists;

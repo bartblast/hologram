@@ -179,9 +179,19 @@ function hideStubsFromFunctionExported(stubbedKeys) {
   };
 }
 
-function callResult(moduleProxy, name, args) {
+// A function compiled as async, or a waiting copy (named f@async), returns a promise, which is
+// awaited. Any other function's result isn't, so a promise it returns crashes the call.
+async function callResult(moduleProxy, name, args, isAwaited) {
   try {
-    return {ok: encodeTerm(moduleProxy[`${name}/${args.length}`](...args))};
+    const result = moduleProxy[`${name}/${args.length}`](...args);
+
+    // Nothing awaits a promise the call wasn't expected to return, so its rejection would end the
+    // node process. Encoding it crashes the call instead.
+    if (!isAwaited && result instanceof Promise) {
+      result.catch(() => {});
+    }
+
+    return {ok: encodeTerm(isAwaited ? await result : result)};
   } catch (error) {
     return thrownResult(error);
   }
@@ -256,19 +266,20 @@ function crashText(error) {
   }
 }
 
-// Calls each [name, args] function of the module and prints one result line per call: a value,
-// a raised boxed error, a missing function the call reached, or a crash for any other exception,
-// which leaves the later calls running.
-export function runCalls(module, calls) {
+// Calls each [name, args, isAwaited] function of the module and prints one result line per call: a
+// value, a raised boxed error, a missing function the call reached, or a crash for any other
+// exception, which leaves the later calls running.
+export async function runCalls(module, calls) {
   // A module with no functions but module_info/0,1 defines no module object, so its calls raise
   // undef like calls to any module the client lacks.
   const moduleProxy =
     globalThis[Interpreter.moduleJsName(module)] ??
     Interpreter.missingModule(module);
 
-  for (const [name, args] of calls) {
+  for (const [name, args, isAwaited] of calls) {
     console.log(
-      RESULT_MARKER + resultJson(callResult(moduleProxy, name, args)),
+      RESULT_MARKER +
+        resultJson(await callResult(moduleProxy, name, args, isAwaited)),
     );
   }
 }

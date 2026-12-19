@@ -102,8 +102,18 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
     |> BeamFile.read()
     |> Map.fetch!(:functions)
     |> Enum.reject(&(&1.name in [:__info__, :module_info]))
+    |> spells_any_text?([text])
+  end
+
+  # Whether the given term, printed in full, has any of the given texts in it. A text has to be a
+  # whole word, since the random module names and the hashes in make_fun3 instructions can hold the
+  # digits of one.
+  defp spells_any_text?(term, texts) do
+    pattern = Enum.map_join(texts, "|", &Regex.escape/1)
+
+    term
     |> inspect(limit: :infinity, printable_limit: :infinity)
-    |> String.contains?(text)
+    |> String.match?(~r/\b(?:#{pattern})\b/)
   end
 
   # A module with the given last segment, under a random one, or the given one so that names sort by
@@ -162,13 +172,15 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
 
   # Runs each {module, function, args} call under node on the JS of the given beams, once as the
   # bytecode compiler gives it from the hidden beams and once as the IR compiler gives it with
-  # Compiler.hide_server_only_defaults/2, with the same extra JS run after the modules' JS. Returns
+  # Compiler.hide_server_only_defaults/2, with the same extra JS run after the modules' JS. Both
+  # sides get :lists from bytecode, since Kernel.struct/2 calls functions of it with no port. Returns
   # the results of both sides, with each error normalized by Exception.normalize/3, since the IR
   # side raises Elixir exceptions and the bytecode side raw Erlang errors. Nothing is loaded into
   # the VM, so the server's entity types stay loaded for the hiding of later modules.
   defp run_both(beams, calls, tmp_dir, extra_js \\ "") do
     run = compile_erlang(@run_source)
     deps_js = ir_js(@ir_deps)
+    {:lists, lists, _path} = :code.get_object_code(:lists)
     run_calls = Enum.map(calls, fn {module, name, args} -> {:run, [module, name, args]} end)
     hidden = for {_module, beam} <- beams, do: hide(beam)
 
@@ -185,12 +197,13 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
     tasks = [
       Task.async(fn ->
         run_js(run, run_calls, bytecode_dir,
-          other_modules: hidden,
+          other_modules: [lists | hidden],
           setup_js: Enum.join([deps_js, extra_js], "\n")
         )
       end),
       Task.async(fn ->
         run_js(run, run_calls, ir_dir,
+          other_modules: [lists],
           setup_js: Enum.join([deps_js, modules_ir_js, extra_js], "\n")
         )
       end)
@@ -231,11 +244,6 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
   # The names and arities of the functions of the given module that spell any of the given texts:
   # those of the hidden beam, and those of the IR compiler's definition with the defaults hidden.
   defp spelling_functions(module, beam, texts) do
-    spells_any? = fn term ->
-      text = inspect(term, limit: :infinity, printable_limit: :infinity)
-      Enum.any?(texts, &String.contains?(text, &1))
-    end
-
     hidden_beam_file =
       beam
       |> hide()
@@ -244,7 +252,7 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
     bytecode =
       for function <- hidden_beam_file.functions,
           function.name not in [:__info__, :module_info],
-          spells_any?.(function.body),
+          spells_any_text?(function.body, texts),
           uniq: true,
           do: {function.name, function.arity}
 
@@ -256,7 +264,7 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
     ir =
       for %IR.FunctionDefinition{name: name, arity: arity} = definition <-
             ir_definition.body.expressions,
-          spells_any?.(definition),
+          spells_any_text?(definition, texts),
           uniq: true,
           do: {name, arity}
 

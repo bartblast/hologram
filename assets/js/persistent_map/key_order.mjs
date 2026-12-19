@@ -139,9 +139,9 @@ export default class KeyOrder {
 
   // A capture is the same key as another capture of the same function, and a
   // compiled fun as another compiled fun with the same module, index, oldUniq,
-  // arity and env. Any other fun is the same key only as itself. Captures come
-  // first, then compiled funs, then other funs. That isn't the BEAM's order, it
-  // only has to agree with which funs are the same key.
+  // arity, newUniq and env. Any other fun is the same key only as itself.
+  // Captures come first, then compiled funs, then other funs. That isn't the
+  // BEAM's order, it only has to agree with which funs are the same key.
   static #compareFuns(fun1, fun2, depth) {
     const kindRank1 = KeyOrder.#funKindRank(fun1);
     const kindRank2 = KeyOrder.#funKindRank(fun2);
@@ -166,8 +166,9 @@ export default class KeyOrder {
     }
   }
 
-  // Compares by module name, index, oldUniq, arity, env length, then the env
-  // items, as Interpreter compares compiled funs for equality.
+  // Compares by module name, index, oldUniq, arity, newUniq (null first), env
+  // length, then the env items, as Interpreter compares compiled funs for
+  // strict equality.
   static #compareCompiledFuns(fun1, fun2, depth) {
     const order =
       StringOrder.compare(
@@ -177,6 +178,7 @@ export default class KeyOrder {
       KeyOrder.#compareValues(fun1.index, fun2.index) ||
       KeyOrder.#compareValues(fun1.oldUniq, fun2.oldUniq) ||
       KeyOrder.#compareValues(fun1.arity, fun2.arity) ||
+      KeyOrder.#compareNewUniqs(fun1.newUniq, fun2.newUniq) ||
       KeyOrder.#compareValues(fun1.env.length, fun2.env.length);
 
     if (order !== 0) {
@@ -286,6 +288,18 @@ export default class KeyOrder {
     }
 
     return 0;
+  }
+
+  // A missing newUniq (a fun built by hand) comes first.
+  static #compareNewUniqs(newUniq1, newUniq2) {
+    if (newUniq1 === null || newUniq2 === null) {
+      return KeyOrder.#compareValues(
+        newUniq1 === null ? 0 : 1,
+        newUniq2 === null ? 0 : 1,
+      );
+    }
+
+    return Bitstring.compare(newUniq1, newUniq2);
   }
 
   // Native records compare by module, then name, then export (not exported first), then field

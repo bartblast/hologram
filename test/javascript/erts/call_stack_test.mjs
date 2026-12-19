@@ -415,6 +415,26 @@ describe("CallStack", () => {
     });
   });
 
+  describe("swap()", () => {
+    it("installs the given frames and returns the previous ones", () => {
+      CallStack.push(enumFrame);
+
+      const installed = [myModuleFrame];
+      const previous = CallStack.swap(installed);
+
+      assert.deepStrictEqual(previous, [enumFrame]);
+      assert.deepStrictEqual(CallStack.snapshot(), [myModuleFrame]);
+
+      CallStack.push(enumFrame);
+
+      assert.deepStrictEqual(installed, [myModuleFrame, enumFrame]);
+
+      CallStack.swap(previous);
+
+      assert.deepStrictEqual(CallStack.snapshot(), [enumFrame]);
+    });
+  });
+
   describe("unboxTopFrame()", () => {
     const errorInfo = Type.map([
       [Type.atom("cause"), Type.atom("badopt")],

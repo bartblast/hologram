@@ -8651,6 +8651,478 @@ describe("Erlang", () => {
       });
     });
 
+    describe("local funs", () => {
+      const textBytes = (text) =>
+        Array.from(text, (char) => char.charCodeAt(0));
+
+      const uint32Bytes = (value) => [
+        (value >>> 24) & 255,
+        (value >>> 16) & 255,
+        (value >>> 8) & 255,
+        value & 255,
+      ];
+
+      const beamPidBytes = [
+        88,
+        119,
+        13,
+        ...textBytes("nonode@nohost"),
+        ...new Array(12).fill(0),
+      ];
+
+      // The node atom of the identifiers the browser makes, "hologram_client".
+      const clientPidBytes = [
+        88,
+        119,
+        15,
+        ...textBytes("hologram_client"),
+        ...new Array(12).fill(0),
+      ];
+
+      const invalidTermMsg = buildArgumentErrorMsg(
+        1,
+        "invalid external representation of a term",
+      );
+
+      // Mirrors new_fun_binary/3 in the consistency test: the NEW_FUN_EXT bytes of a fun of the
+      // module, with each of the 16 new uniq bytes equal to newUniqByte. env holds the bytes of
+      // each env term, and the old index, old uniq, pid and module options the bytes of their terms.
+      const newFunBytes = (
+        moduleName,
+        newUniqByte,
+        {
+          index = 0,
+          arity = 1,
+          env = [],
+          numFree = env.length,
+          module = [119, moduleName.length, ...textBytes(moduleName)],
+          oldIndex = [97, index],
+          oldUniq = [97, 123],
+          pid = beamPidBytes,
+          size = null,
+        } = {},
+      ) => {
+        const rest = [
+          arity,
+          ...new Array(16).fill(newUniqByte),
+          ...uint32Bytes(index),
+          ...uint32Bytes(numFree),
+          ...module,
+          ...oldIndex,
+          ...oldUniq,
+          ...pid,
+          ...env.flat(),
+        ];
+
+        return [131, 112, ...uint32Bytes(size ?? rest.length + 4), ...rest];
+      };
+
+      const newFunBinary = (...args) =>
+        Bitstring.fromBytes(newFunBytes(...args));
+
+      const newUniq = (byte) => Bitstring.fromBytes(new Array(16).fill(byte));
+
+      const funInfoItem = (fun, item) =>
+        Type.tupleGet(Erlang["fun_info/2"](fun, Type.atom(item)), 1);
+
+      const raiseCall = (fun, args) => {
+        try {
+          Interpreter.callAnonymousFunction(fun, args);
+        } catch (error) {
+          return error;
+        }
+
+        assert.fail("nothing was raised");
+      };
+
+      it("decodes NEW_FUN_EXT of a fun with no env", () => {
+        const fun = binary_to_term(newFunBinary("erlang_test_fun_no_env", 1));
+
+        assertBoxedStrictEqual(
+          Erlang["fun_info/1"](fun),
+          Type.keywordList([
+            [Type.atom("pid"), ERTS.INIT_PID],
+            [Type.atom("module"), Type.atom("erlang_test_fun_no_env")],
+            [Type.atom("new_index"), integer0],
+            [Type.atom("new_uniq"), newUniq(1)],
+            [Type.atom("index"), integer0],
+            [Type.atom("uniq"), integer123],
+            [Type.atom("name"), Type.list()],
+            [Type.atom("arity"), integer1],
+            [Type.atom("env"), Type.list()],
+            [Type.atom("type"), Type.atom("local")],
+          ]),
+        );
+
+        assert.strictEqual(
+          Interpreter.inspect(fun),
+          "#Function<0.123/1 in :erlang_test_fun_no_env>",
+        );
+      });
+
+      it("decodes NEW_FUN_EXT of a fun with env", () => {
+        // 1, :a and "x"
+        const env = [
+          [97, 1],
+          [119, 1, 97],
+          [109, 0, 0, 0, 1, 120],
+        ];
+
+        const binary = newFunBinary("erlang_test_fun_env", 2, {
+          index: 2,
+          arity: 2,
+          env,
+        });
+
+        const fun = binary_to_term(binary);
+
+        assertBoxedStrictEqual(
+          funInfoItem(fun, "env"),
+          Type.list([integer1, atomA, Type.bitstring("x")]),
+        );
+
+        assertBoxedStrictEqual(funInfoItem(fun, "arity"), integer2);
+
+        assert.strictEqual(
+          Interpreter.inspect(fun),
+          "#Function<2.123/2 in :erlang_test_fun_env>",
+        );
+      });
+
+      it("decodes NEW_FUN_EXT with a wrong size", () => {
+        const binary = newFunBinary("erlang_test_fun_wrong_size", 3, {size: 0});
+
+        assertBoxedStrictEqual(
+          funInfoItem(binary_to_term(binary), "module"),
+          Type.atom("erlang_test_fun_wrong_size"),
+        );
+      });
+
+      it("decodes NEW_FUN_EXT with the new index 2^32 - 1 as -1", () => {
+        const binary = newFunBinary("erlang_test_fun_max_index", 4, {
+          index: 0xffffffff,
+          oldIndex: [98, 255, 255, 255, 255],
+        });
+
+        const fun = binary_to_term(binary);
+
+        assertBoxedStrictEqual(funInfoItem(fun, "new_index"), Type.integer(-1));
+
+        assertBoxedStrictEqual(funInfoItem(fun, "index"), Type.integer(-1));
+      });
+
+      it("decodes NEW_FUN_EXT with an old index other than the new index", () => {
+        const binary = newFunBinary("erlang_test_fun_old_index", 5, {
+          index: 3,
+          oldIndex: [97, 9],
+        });
+
+        const fun = binary_to_term(binary);
+
+        assertBoxedStrictEqual(funInfoItem(fun, "new_index"), integer3);
+        assertBoxedStrictEqual(funInfoItem(fun, "index"), Type.integer(9));
+
+        assert.strictEqual(
+          Interpreter.inspect(fun),
+          "#Function<3.123/1 in :erlang_test_fun_old_index>",
+        );
+
+        // From the arity through the old uniq, since the pid's node and so the size differ.
+        const length = 1 + 16 + 4 + 4 + 2 + 25 + 2 + 2;
+
+        assert.deepStrictEqual(
+          Bitstring.toBytes(Erlang["term_to_binary/1"](fun)).subarray(
+            6,
+            6 + length,
+          ),
+          Bitstring.toBytes(binary).subarray(6, 6 + length),
+        );
+      });
+
+      it("decodes NEW_FUN_EXT with the pid as PID_EXT", () => {
+        const pid = [
+          103,
+          119,
+          13,
+          ...textBytes("nonode@nohost"),
+          ...new Array(9).fill(0),
+        ];
+
+        const binary = newFunBinary("erlang_test_fun_old_pid", 6, {pid});
+
+        assertBoxedStrictEqual(
+          funInfoItem(binary_to_term(binary), "module"),
+          Type.atom("erlang_test_fun_old_pid"),
+        );
+      });
+
+      it("calling a fun decoded from NEW_FUN_EXT whose module isn't there raises UndefinedFunctionError", () => {
+        const fun = binary_to_term(newFunBinary("erlang_test_fun_call", 7));
+        const error = raiseCall(fun, [integer1]);
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.deepStrictEqual(error.value, Type.atom("undef"));
+      });
+
+      it("funs decoded from NEW_FUN_EXT are == when only their new uniqs differ, and not ===", () => {
+        const binary = newFunBinary("erlang_test_fun_equality", 8, {
+          env: [[97, 1]],
+        });
+
+        const otherVersionBinary = newFunBinary("erlang_test_fun_equality", 9, {
+          env: [[97, 1]],
+        });
+
+        const fun = binary_to_term(binary);
+        const otherVersionFun = binary_to_term(otherVersionBinary);
+
+        assert.isTrue(Interpreter.isEqual(fun, binary_to_term(binary)));
+        assert.isTrue(Interpreter.isStrictlyEqual(fun, binary_to_term(binary)));
+        assert.isTrue(Interpreter.isEqual(fun, otherVersionFun));
+        assert.isFalse(Interpreter.isStrictlyEqual(fun, otherVersionFun));
+
+        const map = Type.map([
+          [fun, integer1],
+          [otherVersionFun, integer2],
+        ]);
+
+        assertBoxedStrictEqual(Erlang["map_size/1"](map), integer2);
+      });
+
+      it("raises ArgumentError for NEW_FUN_EXT with the old index as SMALL_BIG_EXT", () => {
+        const binary = newFunBinary("erlang_test_fun_big_old_index", 10, {
+          oldIndex: [110, 1, 0, 0],
+        });
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          invalidTermMsg,
+        );
+      });
+
+      it("raises ArgumentError for NEW_FUN_EXT with the old uniq as SMALL_BIG_EXT", () => {
+        const binary = newFunBinary("erlang_test_fun_big_old_uniq", 11, {
+          oldUniq: [110, 1, 0, 123],
+        });
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          invalidTermMsg,
+        );
+      });
+
+      it("raises ArgumentError for NEW_FUN_EXT with over 255 free vars", () => {
+        const binary = newFunBinary("erlang_test_fun_num_free", 12, {
+          numFree: 256,
+        });
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          invalidTermMsg,
+        );
+      });
+
+      it("raises ArgumentError for NEW_FUN_EXT with a module that isn't an atom", () => {
+        const binary = newFunBinary("erlang_test_fun_bad_module", 13, {
+          module: [97, 5],
+        });
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          invalidTermMsg,
+        );
+      });
+
+      it("raises ArgumentError for NEW_FUN_EXT with the old index as a float", () => {
+        const binary = newFunBinary("erlang_test_fun_float_old_index", 14, {
+          oldIndex: [70, 0, 0, 0, 0, 0, 0, 0, 0],
+        });
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          invalidTermMsg,
+        );
+      });
+
+      it("raises ArgumentError for NEW_FUN_EXT with an atom as the pid", () => {
+        const binary = newFunBinary("erlang_test_fun_atom_pid", 15, {
+          pid: [119, 1, 120],
+        });
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          invalidTermMsg,
+        );
+      });
+
+      it("raises ArgumentError for truncated NEW_FUN_EXT", () => {
+        const bytes = newFunBytes("erlang_test_fun_truncated", 16, {
+          env: [[97, 1]],
+        });
+
+        const truncated = Bitstring.fromBytes(bytes.slice(0, -1));
+
+        assertBoxedError(
+          () => binary_to_term(truncated),
+          "ArgumentError",
+          invalidTermMsg,
+        );
+      });
+
+      // Client only from here: the BEAM's funs of loaded modules are in the funs_test run tests.
+
+      it("decodes NEW_FUN_EXT of a fun whose code the page holds", () => {
+        Interpreter.defineCompiledLambda(
+          "erlang_test_fun_registered",
+          "-adder/1-fun-0-",
+          2,
+          0,
+          123,
+          (x, n) => Type.tuple([x, n]),
+          newUniq(17),
+        );
+
+        const binary = newFunBinary("erlang_test_fun_registered", 17, {
+          env: [[97, 10]],
+        });
+
+        const fun = binary_to_term(binary);
+
+        assertBoxedStrictEqual(
+          funInfoItem(fun, "name"),
+          Type.atom("-adder/1-fun-0-"),
+        );
+
+        assertBoxedStrictEqual(
+          Interpreter.callAnonymousFunction(fun, [integer1]),
+          Type.tuple([integer1, integer10]),
+        );
+      });
+
+      it("decodes NEW_FUN_EXT with another old index and old uniq as the fun of the code the page holds", () => {
+        const lambda = (x) => x;
+
+        Interpreter.defineCompiledLambda(
+          "erlang_test_fun_registered_old",
+          "-adder/1-fun-0-",
+          1,
+          0,
+          123,
+          lambda,
+          newUniq(20),
+        );
+
+        const original = Type.compiledFunction(
+          Type.atom("erlang_test_fun_registered_old"),
+          "-adder/1-fun-0-",
+          1,
+          0,
+          123,
+          [],
+          lambda,
+          newUniq(20),
+        );
+
+        const binary = newFunBinary("erlang_test_fun_registered_old", 20, {
+          oldIndex: [97, 9],
+          oldUniq: [97, 124],
+        });
+
+        const fun = binary_to_term(binary);
+
+        assertBoxedStrictEqual(funInfoItem(fun, "index"), integer0);
+        assertBoxedStrictEqual(funInfoItem(fun, "uniq"), Type.integer(123));
+        assert.isTrue(Interpreter.isStrictlyEqual(fun, original));
+      });
+
+      it("keeps the old index and old uniq of a decoded fun whose code the page gets later", () => {
+        const binary = newFunBinary("erlang_test_fun_registered_later", 21, {
+          oldIndex: [97, 9],
+          oldUniq: [97, 124],
+        });
+
+        const fun = binary_to_term(binary);
+
+        Interpreter.defineCompiledLambda(
+          "erlang_test_fun_registered_later",
+          "-adder/1-fun-0-",
+          1,
+          0,
+          123,
+          (x) => x,
+          newUniq(21),
+        );
+
+        assertBoxedStrictEqual(
+          Interpreter.callAnonymousFunction(fun, [integer1]),
+          integer1,
+        );
+
+        assertBoxedStrictEqual(funInfoItem(fun, "index"), Type.integer(9));
+        assertBoxedStrictEqual(funInfoItem(fun, "uniq"), Type.integer(124));
+      });
+
+      it("decodes NEW_FUN_EXT of another version of a module the page holds", () => {
+        Interpreter.defineCompiledLambda(
+          "erlang_test_fun_other_version",
+          "-adder/1-fun-0-",
+          1,
+          0,
+          123,
+          (x) => x,
+          newUniq(18),
+        );
+
+        const binary = newFunBinary("erlang_test_fun_other_version", 19);
+        const fun = binary_to_term(binary);
+
+        assert.strictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
+
+        const error = raiseCall(fun, [integer1]);
+
+        assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          error.value,
+          Type.tuple([Type.atom("badfun"), fun]),
+        );
+      });
+
+      it("encodes a decoded fun to the same bytes, but for the pid", () => {
+        const env = [[97, 1]];
+        const binary = newFunBinary("erlang_test_fun_reencoded", 20, {env});
+
+        const expected = newFunBytes("erlang_test_fun_reencoded", 20, {
+          env,
+          pid: clientPidBytes,
+        });
+
+        assert.deepStrictEqual(
+          Bitstring.toBytes(Erlang["term_to_binary/1"](binary_to_term(binary))),
+          Uint8Array.from(expected),
+        );
+      });
+
+      // Such funs are encoded with their uniq as the index and the old uniq, so no lambda has them.
+      it("decodes a fun of the Elixir-to-JS compiler as a fun without code", () => {
+        const fun = Type.anonymousFunction(
+          1,
+          [],
+          contextFixture({module: "M"}),
+        );
+
+        const result = binary_to_term(Erlang["term_to_binary/1"](fun));
+
+        assert.strictEqual(result.lambda, Interpreter.PENDING_LAMBDA);
+        assert.isFalse(Interpreter.isEqual(result, fun));
+      });
+    });
+
     describe("native records", () => {
       it("decodes RECORD_EXT of an exported record, fields in declaration order", () => {
         // :erlang.term_to_binary(#my_mod:my_rec{y = 1, x = 2}), exported
@@ -13346,6 +13818,66 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("compiled fun with a new uniq", () => {
+      const newUniq = Type.bitstring("0123456789abcdef");
+
+      const fun = Type.compiledFunction(
+        Type.atom("u"),
+        "-a/2-fun-0-",
+        1,
+        3,
+        111932525,
+        [Type.integer(1)],
+        (...args) => Type.tuple(args),
+        newUniq,
+      );
+
+      const result = Type.tupleGet(Type.listToArray(fun_info(fun))[3], 1);
+
+      assertBoxedStrictEqual(result, newUniq);
+    });
+
+    it("compiled fun whose code the page doesn't hold", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("fun_info_test_no_code"),
+        null,
+        1,
+        0,
+        123,
+        [],
+        Interpreter.PENDING_LAMBDA,
+      );
+
+      const name = Type.tupleGet(Type.listToArray(fun_info(fun))[6], 1);
+
+      assert.deepStrictEqual(name, Type.list());
+    });
+
+    it("compiled fun made before its code was known, once the code is there", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("fun_info_test_late_code"),
+        null,
+        1,
+        0,
+        123,
+        [],
+        Interpreter.PENDING_LAMBDA,
+      );
+
+      Interpreter.defineCompiledLambda(
+        "fun_info_test_late_code",
+        "-a/1-fun-0-",
+        1,
+        0,
+        123,
+        (x) => x,
+      );
+
+      const name = Type.tupleGet(Type.listToArray(fun_info(fun))[6], 1);
+
+      assert.deepStrictEqual(name, Type.atom("-a/1-fun-0-"));
+    });
+
     // Client only, the BEAM has no such funs.
     it("local function defined outside of any module", () => {
       const fun = Type.anonymousFunction(0, [], Interpreter.buildContext());
@@ -13457,6 +13989,43 @@ describe("Erlang", () => {
 
       const result = fun_info(fun, Type.atom("uniq"));
       const expected = Type.tuple([Type.atom("uniq"), Type.integer(111932525)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("compiled fun with a new uniq, new_uniq item", () => {
+      const newUniq = Type.bitstring("0123456789abcdef");
+
+      const fun = Type.compiledFunction(
+        Type.atom("u"),
+        "-a/2-fun-0-",
+        1,
+        3,
+        111932525,
+        [Type.integer(1)],
+        (...args) => Type.tuple(args),
+        newUniq,
+      );
+
+      const result = fun_info(fun, Type.atom("new_uniq"));
+      const expected = Type.tuple([Type.atom("new_uniq"), newUniq]);
+
+      assertBoxedStrictEqual(result, expected);
+    });
+
+    it("compiled fun whose code the page doesn't hold, name item", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("fun_info_test_no_code"),
+        null,
+        1,
+        0,
+        123,
+        [],
+        Interpreter.PENDING_LAMBDA,
+      );
+
+      const result = fun_info(fun, Type.atom("name"));
+      const expected = Type.tuple([Type.atom("name"), Type.list()]);
 
       assert.deepStrictEqual(result, expected);
     });
@@ -21021,6 +21590,24 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.atom("little"));
     });
 
+    it("returns the OS type", () => {
+      const result = system_info(Type.atom("os_type"));
+
+      assert.deepEqual(
+        result,
+        Type.tuple([Type.atom("unix"), Type.atom("web")]),
+      );
+    });
+
+    it("returns the OS version", () => {
+      const result = system_info(Type.atom("os_version"));
+
+      assert.deepEqual(
+        result,
+        Type.tuple([Type.integer(0), Type.integer(0), Type.integer(0)]),
+      );
+    });
+
     it("returns the emulated OTP release", () => {
       const result = system_info(Type.atom("otp_release"));
 
@@ -21241,6 +21828,44 @@ describe("Erlang", () => {
         ...encodeNested(fetchInfo("index")),
         ...encodeNested(fetchInfo("uniq")),
         ...encodeNested(fetchInfo("pid")),
+        ...[97, 5],
+      ];
+
+      const expected = Bitstring.fromBytes([
+        ...[131, 112],
+        ...[0, 0, 0, rest.length + 4],
+        ...rest,
+      ]);
+
+      assertBoxedStrictEqual(term_to_binary(fun), expected);
+    });
+
+    it("compiled fun with a new uniq", () => {
+      // fun(X) -> {X, A} end in a(A) of the Erlang module u
+      const fun = Type.compiledFunction(
+        Type.atom("u"),
+        "-a/1-fun-0-",
+        1,
+        3,
+        111932525,
+        [integer5],
+        (...args) => Type.tuple(args),
+        Type.bitstring("0123456789abcdef"),
+      );
+
+      const pid = [
+        ...Bitstring.toBytes(term_to_binary(ERTS.INIT_PID)).slice(1),
+      ];
+
+      const rest = [
+        1,
+        ...new TextEncoder().encode("0123456789abcdef"),
+        ...[0, 0, 0, 3],
+        ...[0, 0, 0, 1],
+        ...[119, 1, 117],
+        ...[97, 3],
+        ...[98, 6, 171, 244, 109],
+        ...pid,
         ...[97, 5],
       ];
 

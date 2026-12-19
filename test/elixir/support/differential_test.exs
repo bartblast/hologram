@@ -404,6 +404,42 @@ defmodule Hologram.Test.DifferentialTest do
     assert run.different == []
   end
 
+  test "a module run counts a call to another module's function it can't compile as missing", %{
+    tmp_dir: tmp_dir
+  } do
+    helper_binary =
+      compile_erlang(
+        """
+        -module(differential_test_partial_helper).
+        -export([answer/0, wait/0]).
+
+        answer() -> 42.
+
+        wait() -> receive _Message -> ok after 0 -> ok end.
+        """,
+        [:debug_info]
+      )
+
+    main_binary =
+      compile_erlang(
+        """
+        -module(differential_test_partial_main).
+        -export([run/0, wait/0]).
+
+        run() -> differential_test_partial_helper:answer().
+
+        wait() -> differential_test_partial_helper:wait().
+        """,
+        [:debug_info]
+      )
+
+    run = run_module(main_binary, tmp_dir, other_modules: [helper_binary])
+
+    assert run.passed == 1
+    assert run.different == []
+    assert run.skipped_calls == %{{:missing, {:differential_test_partial_helper, :wait, 0}} => 1}
+  end
+
   test "a module run skips a function whose args need an unsupported type", %{tmp_dir: tmp_dir} do
     run = run_module(run_binary(), tmp_dir, only: [{:id, 1}, {:ignore_pid, 1}])
 

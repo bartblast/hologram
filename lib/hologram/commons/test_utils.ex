@@ -18,7 +18,7 @@ defmodule Hologram.Commons.TestUtils do
     build_multi_argument_error_msg([{arg_idx, blame}])
   end
 
-  # Keep this message in sync with buildBadArityErrorMsg in test/javascript/support/helpers.mjs.
+  # Keep this message in sync with buildBadArityErrorMsg in test/javascript/support/runtime_globals.mjs.
   @doc """
   Builds an error message for BadArityError.
   """
@@ -154,7 +154,7 @@ defmodule Hologram.Commons.TestUtils do
     "function #{module_name}.#{fun}/#{arity} is undefined (module #{module_name} is not available)"
   end
 
-  # Keep this message in sync with buildMultiArgumentErrorMsg in test/javascript/support/helpers.mjs.
+  # Keep this message in sync with buildMultiArgumentErrorMsg in test/javascript/support/runtime_globals.mjs.
   @doc """
   Builds an error message for ArgumentError with a bullet per erroneous argument.
   """

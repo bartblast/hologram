@@ -111,6 +111,21 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> assert_text(css("#call_result"), "{33, true}")
     end
 
+    feature "async compiled Erlang function", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Async compiled Erlang"))
+      |> assert_text(css("#call_result"), "{42, true}")
+    end
+
+    feature "async compiled Erlang function called through a fun made in compiled code",
+            %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Async fun made in compiled Erlang"))
+      |> assert_text(css("#call_result"), "{42, true}")
+    end
+
     feature "async orelse", %{session: session} do
       session
       |> visit(AsyncPage)
@@ -169,6 +184,45 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> visit(AsyncPage)
       |> click(button("Callback own function"))
       |> assert_text(css("#call_result"), "21")
+    end
+
+    feature "compiled Erlang function that applies a function calling a callback",
+            %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback compiled Erlang apply"))
+      |> assert_text(css("#call_result"), "{:applied, [20, 30]}")
+    end
+
+    feature "compiled Erlang function that calls a callback as its last expression",
+            %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback compiled Erlang fun last"))
+      |> assert_text(css("#call_result"), "21")
+    end
+
+    feature "compiled Erlang function that calls a callback from a local function",
+            %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback compiled Erlang local"))
+      |> assert_text(css("#call_result"), "[20, 30, 40]")
+    end
+
+    feature "compiled Erlang function that calls a callback from a lambda", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback compiled Erlang lambda"))
+      |> assert_text(css("#call_result"), "[{1, 11}, {2, 12}]")
+    end
+
+    feature "compiled Erlang function that calls another module's function calling a callback",
+            %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback compiled Erlang remote"))
+      |> assert_text(css("#call_result"), "{:mapped, [20, 30, 40]}")
     end
 
     feature "Enum.map/2 with &Task.await/1", %{session: session} do

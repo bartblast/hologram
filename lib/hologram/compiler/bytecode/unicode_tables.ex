@@ -207,7 +207,7 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
   Returns the tables of the `:unicode_util` the bytecode compiler compiles, the one whose BEAM file
   `Hologram.Compiler.CompiledErlang.beam_path/1` finds (see `build/1`).
 
-  The tables are cached by the BEAM file's content and this module's code, so they are built once
+  The tables are cached by the BEAM file's MD5 and this module's code, so they are built once
   per file.
   """
   @spec tables() :: tables
@@ -297,8 +297,6 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
     %{runs: runs, out_of_range: out_of_range(shape, fun)}
   end
 
-  # The MD5 only tells BEAM files apart, as a cache key, and guards nothing.
-  # sobelow_skip ["Crypto.WeakHash"]
   defp cached_literals(beam_md5) do
     case CompiledErlang.beam_path(:unicode_util) do
       nil ->
@@ -306,7 +304,7 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
 
       path ->
         binary = File.read!(path)
-        md5 = :erlang.md5(binary)
+        {:ok, {:unicode_util, md5}} = :beam_lib.md5(binary)
 
         if md5 == beam_md5, do: cached_literals(binary, md5), else: %{}
     end
@@ -422,12 +420,11 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
 
   defp out_of_range(:unicode_table, _fun), do: {0, [], [], :lookup_category}
 
-  # The MD5 only tells BEAM files apart, as a cache key, and guards nothing.
-  # sobelow_skip ["Crypto.WeakHash"]
   defp read_beam! do
     path = CompiledErlang.beam_path(:unicode_util) || raise "no BEAM file for :unicode_util"
     binary = File.read!(path)
-    {binary, :erlang.md5(binary)}
+    {:ok, {:unicode_util, md5}} = :beam_lib.md5(binary)
+    {binary, md5}
   end
 
   # The atom chunk starts with the atom count, then each atom's length and name, the module name
