@@ -36,7 +36,7 @@ Only one run at a time can go on a machine, dry runs and other clones of the rep
 
 ## How it runs
 
-1. Each ref's Hologram is exported into `tmp/bench/a-hologram` and `tmp/bench/b-hologram` with `git archive`, so the run never checks anything out or changes the repo. `WORKTREE` copies the working tree without `_build`, `deps`, `node_modules` and `tmp` folders.
+1. Each ref's Hologram is exported into `tmp/bench/a-hologram` and `tmp/bench/b-hologram` with `git archive`, so the run never checks anything out or changes the repo. `WORKTREE` copies the working tree without `_build`, `deps`, `node_modules` and `tmp` folders. Both are exported before the first build, so edits made after that don't count.
 2. The app is copied once into `tmp/bench/app`, so both sides build from the same files even when its folder changes during the run. That copy is then copied per side into `tmp/bench/a-app` and `tmp/bench/b-app`, without `_build`, `deps`, `.git`, `node_modules`, `tmp`, `results` and `*.env` files. Its Hologram dep is pointed at that side's export, and `deps/hologram` links to it too. The scenario's `prepare` then adjusts the copy for a local prod run.
 3. Each copy fetches its deps and runs the scenario's build steps in prod. The copy keeps the app's own `.tool-versions`, so it builds with the Elixir and OTP the app pins, which the run prints. `mix deps.get` may move other deps to newer patch versions than the app's lock has.
 4. Both sides start in prod at once, side a on port 4100 and side b on 4101, each as an OS process of its own with a throwaway secret. Each server is up once the scenario's first page answers, and both are stopped with everything they started when the run ends, fails or is interrupted.

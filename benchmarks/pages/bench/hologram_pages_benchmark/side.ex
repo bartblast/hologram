@@ -104,20 +104,15 @@ defmodule HologramPagesBenchmark.Side do
   end
 
   @doc """
-  Exports the side's Hologram, copies the app at the given path against it, applies the scenario's
-  prepare, then fetches the deps and runs the scenario's build steps in prod. Returns the side with
-  its build's wall time and the Elixir and OTP versions the copy built with.
+  Copies the app at the given path against the side's Hologram, which export!/2 puts in place,
+  applies the scenario's prepare, then fetches the deps and runs the scenario's build steps in prod.
+  Returns the side with its build's wall time and the Elixir and OTP versions the copy built with.
   """
-  @spec build!(t, String.t(), String.t(), map) :: t
-  def build!(side, repo_path, app_source, scenario) do
-    File.rm_rf!(side.hologram_path)
+  @spec build!(t, String.t(), map) :: t
+  def build!(side, app_source, scenario) do
     File.rm_rf!(side.app_path)
-    log = build_log(side)
-    File.rm_rf!(log)
 
-    export!(side, repo_path)
-
-    copy_app!(app_source, side.app_path, log)
+    copy_app!(app_source, side.app_path, build_log(side))
 
     point_app_at_hologram!(side.app_path, side.hologram_path)
 
@@ -148,6 +143,28 @@ defmodule HologramPagesBenchmark.Side do
   """
   @spec build_log(t) :: String.t()
   def build_log(side), do: Path.join(side.log_dir, "#{side.name}-build.log")
+
+  @doc """
+  Exports the side's Hologram from the repo at the given path, in place of an earlier run's, with a
+  new build log, and returns :ok. Raises when WORKTREE is no longer at the side's commit.
+  """
+  @spec export!(t, String.t()) :: :ok
+  def export!(side, repo_path) do
+    File.rm_rf!(side.hologram_path)
+
+    side
+    |> build_log()
+    |> File.rm_rf!()
+
+    export_files!(side, repo_path)
+
+    # The report names the commit, so the copy must be of it.
+    if side.ref == @worktree and resolve!(side.ref, repo_path) != side.sha do
+      raise "the repo moved to another commit before its working tree was copied, start the run again"
+    end
+
+    :ok
+  end
 
   @doc """
   Rewrites the Hologram dep in the mix.exs of the app's copy to a path dep on the given folder, see
@@ -216,11 +233,11 @@ defmodule HologramPagesBenchmark.Side do
     IO.iodata_length(lines_before) + length(lines_before) + IO.iodata_length(before_column)
   end
 
-  defp export!(%{ref: @worktree} = side, repo_path) do
+  defp export_files!(%{ref: @worktree} = side, repo_path) do
     rsync!(repo_path, side.hologram_path, @worktree_excludes, build_log(side))
   end
 
-  defp export!(side, repo_path) do
+  defp export_files!(side, repo_path) do
     File.mkdir_p!(side.hologram_path)
 
     # The command's own arguments go in as the script's positional ones, so no quoting is needed.

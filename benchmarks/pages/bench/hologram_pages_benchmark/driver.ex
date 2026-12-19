@@ -79,13 +79,16 @@ defmodule HologramPagesBenchmark.Driver do
       raise "the app's commit or changes moved while it was copied, start the run again"
     end
 
+    # Both before any build, so WORKTREE is what it was when the run started, not after side a's build.
+    Enum.each(new_sides, &Side.export!(&1, repo_path))
+
     sides =
       Enum.map(new_sides, fn side ->
         IO.puts(
           "#{side.name}: building #{side.ref} (#{short(side.sha)}), log #{Side.build_log(side)}"
         )
 
-        side = Side.build!(side, repo_path, app_copy, scenario)
+        side = Side.build!(side, app_copy, scenario)
 
         IO.puts(
           "#{side.name}: built in #{side.build_ms} ms with Elixir #{side.elixir}, OTP #{side.otp}"

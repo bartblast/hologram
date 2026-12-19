@@ -325,6 +325,65 @@ defmodule HologramPagesBenchmark.SideTest do
     end
   end
 
+  describe "export!/2" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: tmp_dir} do
+      repo_path = Path.join(tmp_dir, "repo")
+      repo_file = Path.join(repo_path, "file.txt")
+
+      File.mkdir_p!(repo_path)
+      File.write!(repo_file, "committed")
+      commit_all!(repo_path)
+
+      %{bench_path: Path.join(tmp_dir, "bench"), repo_file: repo_file, repo_path: repo_path}
+    end
+
+    test "exports a ref's own files, in place of an earlier run's", %{
+      bench_path: bench_path,
+      repo_file: repo_file,
+      repo_path: repo_path
+    } do
+      side = Side.new(:a, "HEAD", repo_path, bench_path)
+      File.write!(repo_file, "changed")
+
+      File.mkdir_p!(side.hologram_path)
+      old_path = Path.join(side.hologram_path, "old.txt")
+      File.write!(old_path, "old")
+
+      assert Side.export!(side, repo_path) == :ok
+
+      assert File.ls!(side.hologram_path) == ["file.txt"]
+      assert read_export!(side) == "committed"
+    end
+
+    test "copies the working tree with its changes", %{
+      bench_path: bench_path,
+      repo_file: repo_file,
+      repo_path: repo_path
+    } do
+      side = Side.new(:b, Side.worktree(), repo_path, bench_path)
+      File.write!(repo_file, "changed")
+
+      assert Side.export!(side, repo_path) == :ok
+      assert read_export!(side) == "changed"
+    end
+
+    test "raises when the working tree moved to another commit", %{
+      bench_path: bench_path,
+      repo_file: repo_file,
+      repo_path: repo_path
+    } do
+      side = Side.new(:b, Side.worktree(), repo_path, bench_path)
+      File.write!(repo_file, "changed")
+      commit_all!(repo_path)
+
+      assert_raise RuntimeError, ~r/the repo moved to another commit/, fn ->
+        Side.export!(side, repo_path)
+      end
+    end
+  end
+
   describe "point_app_at_hologram!/2" do
     @describetag :tmp_dir
 
@@ -363,6 +422,12 @@ defmodule HologramPagesBenchmark.SideTest do
     ])
 
     git!(dir, ["rev-parse", "--short", "HEAD"])
+  end
+
+  defp read_export!(side) do
+    side.hologram_path
+    |> Path.join("file.txt")
+    |> File.read!()
   end
 
   defp git!(dir, args) do
