@@ -23,7 +23,7 @@ These are the **only** functions that should read the JavaScript clocks:
 | `:os.system_time/0` | `Date.now()` | Convert to nanoseconds |
 | `:erlang.monotonic_time/0` | `performance.now()` | Convert to nanoseconds |
 
-All other functions should delegate to these rather than calling JS APIs directly. The exceptions are the time zone conversions in `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2`, which use `Date` for its local time support, but never read the clock.
+All other functions should delegate to these rather than calling JS APIs directly. The exceptions are the time zone conversions in `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2`, which use `Date` for its local time support, but never read the clock, and the timer functions like `:erlang.send_after/3`, which read `performance.now()` because the scheduler keeps its deadlines on that clock.
 
 ### Layer 2: Utility
 
@@ -133,7 +133,7 @@ If you're implementing multiple functions, this order respects dependencies:
 
 ## Why This Strategy?
 
-1. **Single abstraction point**: Only the two base functions read the JS clocks, so any future change to how the clocks are read only requires updating these two functions. The time zone conversions `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2` use `Date` too, but without reading the clock.
+1. **Single abstraction point**: Only the two base functions read the JS clocks, so any future change to how the clocks are read only requires updating these two functions. The time zone conversions `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2` use `Date` too, but without reading the clock. The timers, in the ports and in the scheduler, read `performance.now()` themselves, so a change to the monotonic clock has to cover them too.
 2. **Mirrors Erlang's design**: Base functions provide raw values, derived functions build on top.
 3. **Consistency**: All `/1` variants work the same way (delegate to `/0` + convert).
 4. **Testability**: Derived functions can be tested by verifying they correctly delegate to the base functions.

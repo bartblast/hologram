@@ -35,6 +35,7 @@ const Erlang_Erl_Erts_Errors = {
       bad_ext_term: "invalid external representation of a term",
       bad_option: "invalid option in list",
       bad_unicode: "invalid UTF8 encoding",
+      beyond_end_time: "exceeds the maximum supported time value",
       non_existing_atom: "not an already existing atom",
       not_atom: "not an atom",
       not_binary: "not a binary",
@@ -46,6 +47,7 @@ const Erlang_Erl_Erts_Errors = {
       not_iodata: "not an iodata term",
       not_iolist: "not an iolist term",
       not_list: "not a list",
+      not_local_pid: "not a local pid",
       not_map: "not a map",
       not_number: "not a number",
       not_pid: "not a pid",
@@ -67,7 +69,7 @@ const Erlang_Erl_Erts_Errors = {
   // catch-all clause, so their reasons derive the plain "argument error"
   // text.
   // Start _format_erlang_error/3
-  "_format_erlang_error/3": (fun, argsOrArity, _cause) => {
+  "_format_erlang_error/3": (fun, argsOrArity, cause) => {
     const args = Type.isList(argsOrArity)
       ? Type.listToArray(argsOrArity)
       : null;
@@ -137,6 +139,22 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       return Type.integerToBigInt(term) >= 0n ? "" : "range";
+    };
+
+    const isCause = (name) =>
+      Type.isAtom(cause) && Type.atomToString(cause) === name;
+
+    // Mirrors OTP's must_be_time/2. A valid time gets an error only when it's the cause.
+    const mustBeTime = (term) =>
+      mustBeNonNegInt(term) || (isCause("time") ? "beyond_end_time" : "");
+
+    // Mirrors the destination check of OTP's start_timer clause.
+    const mustBeTimerDestination = (term) => {
+      if (Type.isPid(term)) {
+        return term.node === ERTS.nodeTable.CLIENT_NODE ? "" : "not_local_pid";
+      }
+
+      return Type.isAtom(term) ? "" : "not a pid or an atom";
     };
 
     // Mirrors OTP's must_be_time_unit/1, which probes the term with a
@@ -609,6 +627,24 @@ const Erlang_Erl_Erts_Errors = {
 
       case "send":
         return args?.length === 2 ? ["bad_destination"] : [];
+
+      case "send_after": {
+        if (args?.length !== 3 && args?.length !== 4) {
+          return [];
+        }
+
+        const errors = [mustBeTime(args[0]), mustBeTimerDestination(args[1])];
+
+        // OTP's list has no entry for the message, so the error of the options, the 4th argument,
+        // is reported for the 3rd one.
+        if (args.length === 4) {
+          errors.push(
+            isCause("badopt") ? mustBeOptionList(args[3]) : mustBeList(args[3]),
+          );
+        }
+
+        return errors;
+      }
 
       case "spawn": {
         if (args?.length === 1) {

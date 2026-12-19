@@ -19,6 +19,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
     %{general: general, reason: "construction of binary failed"}
   end
 
+  # An external PID, in the external term format: there is no other way to make one without a second
+  # node.
+  defp remote_pid do
+    :erlang.binary_to_term(<<131, 88, 119, 15, "my_node@my_host", 1::32, 0::32, 1::32>>)
+  end
+
   describe "format_bs_fail/2" do
     test "returns an empty map when the error_info carries no cause" do
       stacktrace = bs_stacktrace(%{module: :erl_erts_errors})
@@ -924,6 +930,114 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       stacktrace = [{:erlang, :send, [1, :a], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid destination"}
+    end
+
+    test "erlang send_after: arity instead of args" do
+      stacktrace = [
+        {:erlang, :send_after, 3, [error_info: %{cause: :time, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang send_after/3: time not an integer" do
+      stacktrace = [
+        {:erlang, :send_after, [:a, self(), :m],
+         [error_info: %{cause: :time, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an integer"}
+    end
+
+    test "erlang send_after/3: negative time" do
+      stacktrace = [
+        {:erlang, :send_after, [-1, self(), :m],
+         [error_info: %{cause: :time, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "out of range"}
+    end
+
+    test "erlang send_after/3: time past the end of the clock" do
+      stacktrace = [
+        {:erlang, :send_after, [1, self(), :m],
+         [error_info: %{cause: :time, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "exceeds the maximum supported time value"
+             }
+    end
+
+    test "erlang send_after/3: PID of another node" do
+      stacktrace = [{:erlang, :send_after, [1, remote_pid(), :m], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a local pid"}
+    end
+
+    test "erlang send_after/3: destination not a PID or an atom" do
+      stacktrace = [{:erlang, :send_after, [1, 2, :m], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a pid or an atom"}
+    end
+
+    test "erlang send_after/3: no invalid args" do
+      stacktrace = [{:erlang, :send_after, [1, :a, :m], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang send_after/4: options not a list" do
+      stacktrace = [
+        {:erlang, :send_after, [1, self(), :m, :bad],
+         [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a list"}
+    end
+
+    test "erlang send_after/4: options not a proper list" do
+      stacktrace = [
+        {:erlang, :send_after, [1, self(), :m, [1 | 2]],
+         [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a proper list"}
+    end
+
+    test "erlang send_after/4: bad option" do
+      stacktrace = [
+        {:erlang, :send_after, [1, self(), :m, [:bad]],
+         [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               3 => "invalid option in list"
+             }
+    end
+
+    test "erlang send_after/4: all args bad" do
+      stacktrace = [
+        {:erlang, :send_after, [-1, 2, :m, [:bad]],
+         [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "out of range",
+               2 => "not a pid or an atom",
+               3 => "invalid option in list"
+             }
+    end
+
+    test "erlang send_after/4: options not blamed for another cause" do
+      stacktrace = [
+        {:erlang, :send_after, [1, self(), :m, []],
+         [error_info: %{cause: :time, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "exceeds the maximum supported time value"
+             }
     end
 
     test "erlang setelement delegates to the element clause" do

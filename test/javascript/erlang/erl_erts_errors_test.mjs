@@ -10,25 +10,31 @@ import {
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Erl_Erts_Errors from "../../../assets/js/erlang/erl_erts_errors.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-const errorInfo = Type.keywordList([
-  [
-    Type.atom("error_info"),
-    Type.map([[Type.atom("module"), Type.atom("erl_erts_errors")]]),
-  ],
-]);
+const errorInfo = buildErrorInfo();
 
-function erlangStacktrace(functionName, argsOrArity) {
+function buildErrorInfo(cause = null) {
+  const data = [[Type.atom("module"), Type.atom("erl_erts_errors")]];
+
+  if (cause !== null) {
+    data.push([Type.atom("cause"), Type.atom(cause)]);
+  }
+
+  return Type.keywordList([[Type.atom("error_info"), Type.map(data)]]);
+}
+
+function erlangStacktrace(functionName, argsOrArity, cause = null) {
   return Type.list([
     Type.tuple([
       Type.atom("erlang"),
       Type.atom(functionName),
       argsOrArity,
-      errorInfo,
+      buildErrorInfo(cause),
     ]),
   ]);
 }
@@ -2090,6 +2096,220 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(
         result,
         Type.map([[Type.integer(1), Type.bitstring("invalid destination")]]),
+      );
+    });
+
+    it("erlang send_after: arity instead of args", () => {
+      const stacktrace = erlangStacktrace(
+        "send_after",
+        Type.integer(3),
+        "time",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map([]));
+    });
+
+    it("erlang send_after/3: time not an integer", () => {
+      const stacktrace = erlangStacktrace(
+        "send_after",
+        Type.list([Type.atom("a"), ERTS.INIT_PID, Type.atom("m")]),
+        "time",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an integer")]]),
+      );
+    });
+
+    it("erlang send_after/3: negative time", () => {
+      const stacktrace = erlangStacktrace(
+        "send_after",
+        Type.list([Type.integer(-1), ERTS.INIT_PID, Type.atom("m")]),
+        "time",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("out of range")]]),
+      );
+    });
+
+    it("erlang send_after/3: time past the end of the clock", () => {
+      const stacktrace = erlangStacktrace(
+        "send_after",
+        Type.list([Type.integer(1), ERTS.INIT_PID, Type.atom("m")]),
+        "time",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("exceeds the maximum supported time value"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang send_after/3: PID of another node", () => {
+      const stacktrace = erlangStacktrace(
+        "send_after",
+        Type.list([
+          Type.integer(1),
+          Type.pid("my_node@my_host", [1, 0, 0]),
+          Type.atom("m"),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a local pid")]]),
+      );
+    });
+
+    it("erlang send_after/3: destination not a PID or an atom", () => {
+      const stacktrace = erlangStacktrace(
+        "send_after",
+        Type.list([Type.integer(1), Type.integer(2), Type.atom("m")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a pid or an atom")]]),
+      );
+    });
+
+    it("erlang send_after/3: no invalid args", () => {
+      const stacktrace = erlangStacktrace(
+        "send_after",
+        Type.list([Type.integer(1), Type.atom("a"), Type.atom("m")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map([]));
+    });
+
+    it("erlang send_after/4: options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "send_after",
+        Type.list([
+          Type.integer(1),
+          ERTS.INIT_PID,
+          Type.atom("m"),
+          Type.atom("bad"),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang send_after/4: options not a proper list", () => {
+      const stacktrace = erlangStacktrace(
+        "send_after",
+        Type.list([
+          Type.integer(1),
+          ERTS.INIT_PID,
+          Type.atom("m"),
+          Type.improperList([Type.integer(1), Type.integer(2)]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("erlang send_after/4: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "send_after",
+        Type.list([
+          Type.integer(1),
+          ERTS.INIT_PID,
+          Type.atom("m"),
+          Type.list([Type.atom("bad")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang send_after/4: all args bad", () => {
+      const stacktrace = erlangStacktrace(
+        "send_after",
+        Type.list([
+          Type.integer(-1),
+          Type.integer(2),
+          Type.atom("m"),
+          Type.list([Type.atom("bad")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("out of range")],
+          [Type.integer(2), Type.bitstring("not a pid or an atom")],
+          [Type.integer(3), Type.bitstring("invalid option in list")],
+        ]),
+      );
+    });
+
+    it("erlang send_after/4: options not blamed for another cause", () => {
+      const stacktrace = erlangStacktrace(
+        "send_after",
+        Type.list([
+          Type.integer(1),
+          ERTS.INIT_PID,
+          Type.atom("m"),
+          Type.list([]),
+        ]),
+        "time",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("exceeds the maximum supported time value"),
+          ],
+        ]),
       );
     });
 

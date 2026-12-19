@@ -166,6 +166,17 @@ function wrapPort(functionName, arity) {
   );
 }
 
+// Runs the function and returns what it raised.
+function catchError(fun) {
+  try {
+    fun();
+  } catch (error) {
+    return error;
+  }
+
+  assert.fail("nothing was raised");
+}
+
 // A compiled fun of arity 1 restored before its code was there.
 function pendingFunFixture(module) {
   return Type.compiledFunction(
@@ -212,14 +223,20 @@ function raiseWithFrames(fun) {
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/erlang_test.exs
 // Always update both together.
 
-function ertsErrorFrame(functionName, args) {
+function ertsErrorFrame(functionName, args, cause = null) {
+  const errorInfoData = [[Type.atom("module"), Type.atom("erl_erts_errors")]];
+
+  if (cause !== null) {
+    errorInfoData.push([Type.atom("cause"), Type.atom(cause)]);
+  }
+
   return {
     module: "erlang",
     function: functionName,
     arityOrArgs: args,
     file: null,
     line: null,
-    errorInfo: Type.map([[Type.atom("module"), Type.atom("erl_erts_errors")]]),
+    errorInfo: Type.map(errorInfoData),
   };
 }
 
@@ -21591,6 +21608,455 @@ describe("Erlang", () => {
         HologramInterpreterError,
         expectedMessage,
       );
+    });
+  });
+
+  describe("send_after/3", () => {
+    const send_after = Erlang["send_after/3"];
+    const message = Type.tuple([Type.atom("my_message"), integer1]);
+
+    let clock;
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+      clock.restore();
+    });
+
+    function assertInvalid(args, errors) {
+      assertBoxedError(
+        () => send_after(...args),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg(errors),
+      );
+
+      assert.strictEqual(clock.countTimers(), 0);
+    }
+
+    it("sends the message itself at the given time, not before", () => {
+      clock.tick(50);
+      const ref = send_after(Type.integer(100), ERTS.INIT_PID, message);
+
+      assert.isTrue(Type.isReference(ref));
+      assert.strictEqual(Scheduler.readTimer(ref), 100);
+
+      clock.tick(99);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+
+      clock.tick(2);
+      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+      assert.isNull(Scheduler.readTimer(ref));
+    });
+
+    it("sends to another process", () => {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.run();
+
+      send_after(integer10, process.pid, message);
+      clock.tick(11);
+
+      assert.deepStrictEqual(process.mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
+    it("doesn't send the message before it returns if the time is 0", () => {
+      send_after(integer0, ERTS.INIT_PID, message);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+
+      clock.tick(1);
+      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+    });
+
+    it("gives each timer its own reference", () => {
+      const ref1 = send_after(integer10, ERTS.INIT_PID, message);
+      const ref2 = send_after(integer10, ERTS.INIT_PID, message);
+
+      assertBoxedFalse(Erlang["=:=/2"](ref1, ref2));
+    });
+
+    it("returns a reference but sets no timer if the process has ended", () => {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      const ref = send_after(integer10, process.pid, message);
+
+      assert.isTrue(Type.isReference(ref));
+      assert.isNull(Scheduler.readTimer(ref));
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("sets a timer for an unregistered name, and drops the message", () => {
+      const ref = send_after(
+        integer10,
+        Type.atom("my_unregistered_name"),
+        message,
+      );
+
+      assert.strictEqual(Scheduler.readTimer(ref), 10);
+
+      clock.tick(11);
+      assert.isNull(Scheduler.readTimer(ref));
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
+    it("accepts a time that ends by the end of the clock", () => {
+      clock.tick(100);
+
+      const ref = send_after(
+        Type.integer(9_223_372_034_900),
+        ERTS.INIT_PID,
+        message,
+      );
+
+      assert.strictEqual(Scheduler.readTimer(ref), 9_223_372_034_900);
+    });
+
+    it("raises ArgumentError if the time ends after the end of the clock", () => {
+      clock.tick(100);
+
+      assertInvalid(
+        [Type.integer(9_223_372_034_901), ERTS.INIT_PID, message],
+        [[1, "exceeds the maximum supported time value"]],
+      );
+    });
+
+    it("raises ArgumentError if the time is larger than 64 bits", () => {
+      assertInvalid(
+        [Type.integer(2n ** 80n), ERTS.INIT_PID, message],
+        [[1, "exceeds the maximum supported time value"]],
+      );
+    });
+
+    it("raises ArgumentError if the time is negative", () => {
+      assertInvalid(
+        [Type.integer(-1), ERTS.INIT_PID, message],
+        [[1, "out of range"]],
+      );
+    });
+
+    it("raises ArgumentError if the time is not an integer", () => {
+      assertInvalid([float1, ERTS.INIT_PID, message], [[1, "not an integer"]]);
+    });
+
+    it("raises ArgumentError if the destination is a PID of another node", () => {
+      // The same segments as the root process's PID, so only the node tells them apart.
+      const pid = Type.pid("my_node@my_host", ERTS.INIT_PID.segments);
+
+      assertInvalid([integer1, pid, message], [[2, "not a local pid"]]);
+    });
+
+    // The BEAM blames no argument here, since the node is the local one.
+    it("raises ArgumentError if the destination is a PID of another creation of the local node", () => {
+      const [id, serial, creation] = ERTS.INIT_PID.segments;
+
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        id,
+        serial,
+        creation + 1,
+      ]);
+
+      assertBoxedError(
+        () => send_after(integer1, pid, message),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the destination is a {name, node} tuple", () => {
+      const dest = Type.tuple([atomA, Erlang["node/0"]()]);
+
+      assertInvalid([integer1, dest, message], [[2, "not a pid or an atom"]]);
+    });
+
+    it("raises ArgumentError if the destination is a reference", () => {
+      assertInvalid(
+        [integer1, Erlang["make_ref/0"](), message],
+        [[2, "not a pid or an atom"]],
+      );
+    });
+
+    it("raises ArgumentError that reports all the invalid arguments", () => {
+      assertInvalid(
+        [atomA, integer5, message],
+        [
+          [1, "not an integer"],
+          [2, "not a pid or an atom"],
+        ],
+      );
+    });
+
+    it("error frame carries args and error_info with the cause for an invalid time", () => {
+      // The destination is invalid too, but the time is checked first.
+      const args = [Type.integer(-1), integer5, atomA];
+
+      assert.deepStrictEqual(catchError(() => send_after(...args)).stacktrace, [
+        ertsErrorFrame("send_after", Type.list(args), "time"),
+      ]);
+    });
+
+    it("error frame carries args and error_info without a cause for an invalid destination", () => {
+      const args = [integer1, integer5, atomA];
+
+      assert.deepStrictEqual(catchError(() => send_after(...args)).stacktrace, [
+        ertsErrorFrame("send_after", Type.list(args)),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
+      ERTS.scheduler = null;
+
+      for (const args of [
+        [integer1, ERTS.INIT_PID, message],
+        [atomA, integer5, message],
+      ]) {
+        assert.throw(
+          () => send_after(...args),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
+  describe("send_after/4", () => {
+    const send_after = Erlang["send_after/4"];
+    const message = Type.tuple([Type.atom("my_message"), integer1]);
+    const relative = Type.keywordList([
+      [Type.atom("abs"), Type.boolean(false)],
+    ]);
+    const absolute = Type.keywordList([[Type.atom("abs"), Type.boolean(true)]]);
+
+    let clock;
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+      clock.tick(1_000);
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+      clock.restore();
+    });
+
+    function assertInvalid(args, errors) {
+      assertBoxedError(
+        () => send_after(...args),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg(errors),
+      );
+
+      assert.strictEqual(clock.countTimers(), 0);
+    }
+
+    // Sets a timer with the given time and options, and returns the milliseconds it has left.
+    function timeLeft(time, options) {
+      return Scheduler.readTimer(
+        send_after(Type.integer(time), ERTS.INIT_PID, message, options),
+      );
+    }
+
+    it("takes a relative time if there are no options", () => {
+      assert.strictEqual(timeLeft(5_000, Type.list()), 5_000);
+    });
+
+    it("takes a relative time with {abs, false}", () => {
+      assert.strictEqual(timeLeft(5_000, relative), 5_000);
+    });
+
+    it("takes an Erlang monotonic time with {abs, true}", () => {
+      assert.strictEqual(timeLeft(6_000, absolute), 5_000);
+    });
+
+    it("uses the last one if an option is repeated", () => {
+      const [abs, yes, no] = ["abs", "true", "false"].map(Type.atom);
+
+      const lastRelative = Type.keywordList([
+        [abs, yes],
+        [abs, no],
+      ]);
+
+      const lastAbsolute = Type.keywordList([
+        [abs, no],
+        [abs, yes],
+      ]);
+
+      assert.strictEqual(timeLeft(6_000, lastRelative), 6_000);
+      assert.strictEqual(timeLeft(6_000, lastAbsolute), 5_000);
+    });
+
+    it("sends the message itself at an absolute time", () => {
+      send_after(Type.integer(1_100), ERTS.INIT_PID, message, absolute);
+
+      clock.tick(99);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+
+      clock.tick(2);
+      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+    });
+
+    it("sends the message at once, but after it returns, if an absolute time has passed", () => {
+      send_after(Type.integer(900), ERTS.INIT_PID, message, absolute);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+
+      clock.tick(1);
+      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+    });
+
+    it("accepts an absolute time at the start and at the end of the clock", () => {
+      assert.strictEqual(timeLeft(0, absolute), 0);
+      assert.strictEqual(
+        timeLeft(9_223_372_035_000, absolute),
+        9_223_372_034_000,
+      );
+    });
+
+    it("raises ArgumentError if an absolute time is before the start of the clock", () => {
+      assertInvalid(
+        [Type.integer(-1), ERTS.INIT_PID, message, absolute],
+        [[1, "out of range"]],
+      );
+    });
+
+    it("raises ArgumentError if an absolute time is after the end of the clock", () => {
+      assertInvalid(
+        [Type.integer(9_223_372_035_001), ERTS.INIT_PID, message, absolute],
+        [[1, "exceeds the maximum supported time value"]],
+      );
+    });
+
+    it("raises ArgumentError if a relative time is negative", () => {
+      assertInvalid(
+        [Type.integer(-1), ERTS.INIT_PID, message, relative],
+        [[1, "out of range"]],
+      );
+    });
+
+    it("raises ArgumentError if the destination is invalid", () => {
+      assertInvalid(
+        [integer1, integer5, message, Type.list()],
+        [[2, "not a pid or an atom"]],
+      );
+    });
+
+    // The BEAM reports the options, the 4th argument, as the 3rd one.
+    it("raises ArgumentError if the options are not a list", () => {
+      assertInvalid(
+        [integer1, ERTS.INIT_PID, message, atomA],
+        [[3, "not a list"]],
+      );
+    });
+
+    it("raises ArgumentError if the options are not a proper list", () => {
+      const options = Type.improperList([
+        Type.tuple([Type.atom("abs"), Type.boolean(true)]),
+        atomX,
+      ]);
+
+      assertInvalid(
+        [integer1, ERTS.INIT_PID, message, options],
+        [[3, "not a proper list"]],
+      );
+    });
+
+    it("raises ArgumentError if an option is invalid", () => {
+      const abs = Type.atom("abs");
+      const yes = Type.boolean(true);
+
+      for (const option of [
+        abs,
+        Type.tuple([abs]),
+        Type.tuple([abs, integer1]),
+        Type.tuple([abs, Type.nil()]),
+        Type.tuple([abs, yes, yes]),
+        Type.tuple([atomA, yes]),
+        Type.tuple([Type.bitstring("abs"), yes]),
+      ]) {
+        assertInvalid(
+          [
+            integer1,
+            ERTS.INIT_PID,
+            message,
+            Type.list([Type.tuple([abs, yes]), option]),
+          ],
+          [[3, "invalid option in list"]],
+        );
+      }
+    });
+
+    it("raises ArgumentError that reports all the invalid arguments", () => {
+      assertInvalid(
+        [atomA, integer5, message, Type.list([atomB])],
+        [
+          [1, "not an integer"],
+          [2, "not a pid or an atom"],
+          [3, "invalid option in list"],
+        ],
+      );
+    });
+
+    it("raises ArgumentError that doesn't report a time past the end of the clock next to invalid options", () => {
+      assertInvalid(
+        [Type.integer(2n ** 80n), ERTS.INIT_PID, message, Type.list([atomA])],
+        [[3, "invalid option in list"]],
+      );
+    });
+
+    it("error frame carries args and error_info with the cause for invalid options", () => {
+      // The time and the destination are invalid too, but the options are checked first.
+      const args = [Type.integer(-1), integer5, atomA, Type.list([atomB])];
+
+      assert.deepStrictEqual(catchError(() => send_after(...args)).stacktrace, [
+        ertsErrorFrame("send_after", Type.list(args), "badopt"),
+      ]);
+    });
+
+    it("error frame carries args and error_info with the cause for an invalid time", () => {
+      const args = [Type.integer(-1), integer5, atomA, Type.list()];
+
+      assert.deepStrictEqual(catchError(() => send_after(...args)).stacktrace, [
+        ertsErrorFrame("send_after", Type.list(args), "time"),
+      ]);
+    });
+
+    it("error frame carries args and error_info without a cause for an invalid destination", () => {
+      const args = [integer1, integer5, atomA, Type.list()];
+
+      assert.deepStrictEqual(catchError(() => send_after(...args)).stacktrace, [
+        ertsErrorFrame("send_after", Type.list(args)),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
+      ERTS.scheduler = null;
+
+      for (const args of [
+        [integer1, ERTS.INIT_PID, message, Type.list()],
+        [atomA, integer5, message, atomB],
+      ]) {
+        assert.throw(
+          () => send_after(...args),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
     });
   });
 

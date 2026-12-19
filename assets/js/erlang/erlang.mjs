@@ -1389,6 +1389,94 @@ const Erlang = {
   // End _parse_datetime/2
   // Deps: []
 
+  // Sets a timer that sends the message to dest, for the public function with the given name (a JS
+  // string), and returns the timer's reference. options is a boxed term, or JS null when the public
+  // function takes none.
+  // Start _start_timer/5
+  "_start_timer/5": (functionName, time, dest, message, options) => {
+    const scheduler = Interpreter.scheduler();
+
+    const raiseBadarg = (cause) => {
+      const args = [time, dest, message];
+
+      if (options !== null) {
+        args.push(options);
+      }
+
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        functionName,
+        args,
+        undefined,
+        cause,
+      );
+    };
+
+    let isAbsolute = false;
+
+    if (options !== null) {
+      if (!Type.isProperList(options)) {
+        raiseBadarg("badopt");
+      }
+
+      for (const option of Type.listItems(options)) {
+        if (!Type.isTuple(option) || Type.tupleSize(option) !== 2) {
+          raiseBadarg("badopt");
+        }
+
+        const [key, value] = Type.tupleToArray(option);
+
+        if (
+          !Type.isAtom(key) ||
+          Type.atomToString(key) !== "abs" ||
+          !Type.isBoolean(value)
+        ) {
+          raiseBadarg("badopt");
+        }
+
+        isAbsolute = Type.isTrue(value);
+      }
+    }
+
+    // The milliseconds between the start_time and the end_time of the BEAM's clock, which is just
+    // under 2^63 ns. The client's clock starts at 0. An absolute time is Erlang monotonic time, which
+    // is performance.now() here.
+    const endTime = 9_223_372_035_000;
+
+    if (!Type.isInteger(time)) {
+      raiseBadarg("time");
+    }
+
+    const timeValue = Type.integerToBigInt(time);
+
+    // Checked before the time is turned into a number, which loses precision for a large one.
+    if (timeValue < 0n || timeValue > BigInt(endTime)) {
+      raiseBadarg("time");
+    }
+
+    const deadline = (isAbsolute ? 0 : performance.now()) + Number(timeValue);
+
+    if (deadline > endTime) {
+      raiseBadarg("time");
+    }
+
+    // The BEAM gives no cause for a bad destination.
+    if (
+      !Type.isAtom(dest) &&
+      !(Type.isPid(dest) && scheduler.isLocalPid(dest))
+    ) {
+      raiseBadarg();
+    }
+
+    const ref = ERTS.uniqueReference();
+    scheduler.startTimer(ref, dest, message, deadline);
+
+    return ref;
+  },
+  // End _start_timer/5
+  // Deps: []
+
   // Start */2
   "*/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
@@ -5767,6 +5855,20 @@ const Erlang = {
   },
   // End send/2
   // Deps: []
+
+  // Start send_after/3
+  "send_after/3": (time, dest, message) => {
+    return Erlang["_start_timer/5"]("send_after", time, dest, message, null);
+  },
+  // End send_after/3
+  // Deps: [:erlang._start_timer/5]
+
+  // Start send_after/4
+  "send_after/4": (time, dest, message, options) => {
+    return Erlang["_start_timer/5"]("send_after", time, dest, message, options);
+  },
+  // End send_after/4
+  // Deps: [:erlang._start_timer/5]
 
   // Start setelement/3
   "setelement/3": (index, tuple, value) => {
