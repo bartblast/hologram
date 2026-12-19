@@ -88,6 +88,16 @@ defmodule HologramFeatureTests.Events.ClickOutsideTest do
     |> refute_has(css("#list"))
   end
 
+  feature "a button removed by the outside click opens its popover", %{session: session} do
+    session
+    |> visit(ClickOutsideMenuPage)
+    |> click(css("#menu"))
+    |> click(css("#list_popover_button"))
+    |> assert_has(css("#popover", text: "Popover content"))
+    |> assert_text(css("#log"), "[:close, :list]")
+    |> refute_has(css("#list"))
+  end
+
   feature "a click stopped with stop_propagation outside the element closes it", %{
     session: session
   } do
