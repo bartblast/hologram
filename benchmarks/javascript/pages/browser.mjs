@@ -1621,7 +1621,8 @@ async function recordsTimings(cdp, side, timedPage) {
     await waitForBootRender(cdp, page, 5_000);
     return true;
   } catch (error) {
-    if (error.message.includes(NO_RENDER)) {
+    // A page that failed records none either.
+    if (error.message.includes(NO_RENDER) && page.errors.length === 0) {
       return false;
     }
 
