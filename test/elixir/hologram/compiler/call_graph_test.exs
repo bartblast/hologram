@@ -2423,6 +2423,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {:base64, :decode_binary, 6}, {:base64, :format_error, 2})
     end
 
+    test "adds an edge to the function a spelled-out spawn/3 names",
+         %{empty_call_graph: call_graph} do
+      build_beam_module(call_graph, :heart, CompiledErlang.info(:heart, @erlang_js_dir), nil)
+
+      assert has_edge?(call_graph, {:heart, :start, 0}, {:heart, :init, 2})
+    end
+
     test "adds an edge to each module a function names by its alias atom",
          %{empty_call_graph: call_graph} do
       info = erlang_info(%{{:run, 0} => [{:module, Module1}, {:module, Module2}]})

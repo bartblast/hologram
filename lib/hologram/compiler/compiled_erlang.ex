@@ -43,6 +43,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Records,
     ProtocolDispatcher,
     Bytecode.ServerOnlyDefaults,
+    Bytecode.SpawnTargets,
     Bytecode.UnicodeTables,
     Bytecode.UnsupportedError,
     NativeRecord
