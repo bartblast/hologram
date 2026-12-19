@@ -1,0 +1,236 @@
+defmodule Hologram.Test.StdlibRunner do
+  @moduledoc false
+
+  # Runs the cases of a compiled suite (see Hologram.Test.StdlibSuite) in headless Chrome, on the
+  # page Hologram.Test.StdlibPage built for it.
+  #
+  # The page is loaded once and each case is a WebDriver call of its own, so a case that hangs is
+  # told apart from the others. An endless loop blocks the whole browser, even for ending its
+  # session, so the browser is killed and the next case gets a new one.
+
+  # Wallaby isn't a runtime dep of the library, see mix.exs.
+  @compile {:no_warn_undefined, [Wallaby, Wallaby.Browser, Wallaby.HTTPClient]}
+
+  @behaviour Plug
+
+  alias Hologram.Test.BrowserSession
+  alias Hologram.Test.BytecodeRunner
+  alias Hologram.Test.StdlibSuite
+  alias Wallaby.HTTPClient
+
+  # The args of test/features/config/test.exs, without the ones about HTTPS and the page's look.
+  @chrome_args [
+    "--disable-background-timer-throttling",
+    "--disable-dev-shm-usage",
+    "--disable-gpu",
+    "--headless",
+    "--no-sandbox"
+  ]
+
+  @default_case_timeout 10_000
+
+  # How much longer than the script timeout the runner waits, for ChromeDriver to report it.
+  @answer_margin 2_000
+
+  @type result :: %{
+          module: module,
+          name: atom,
+          status: :passed | {:failed, String.t()} | {:skipped, term},
+          time_ms: non_neg_integer
+        }
+
+  @doc """
+  Runs the suite's cases in order on the given page of the static dir, and returns their results.
+
+  A case that gives no answer in time is run once more in a new browser before it counts as failed,
+  since Chrome itself hangs now and then on CI.
+
+  ## Options
+
+    * `:case_timeout` - how long a case may run, in ms, defaults to #{@default_case_timeout}. Has to
+      stay well below the 60 s after which Wallaby sends a request again
+    * `:not_run` - the names of the cases to leave out, which get no result
+  """
+  @spec run(StdlibSuite.t(), String.t(), Path.t(), keyword) :: [result]
+  def run(suite, page, static_dir, opts \\ []) do
+    case_timeout = Keyword.get(opts, :case_timeout, @default_case_timeout)
+    not_run = Keyword.get(opts, :not_run, [])
+    cases = Enum.reject(suite.cases, fn {_module, name} -> name in not_run end)
+
+    ensure_wallaby_started()
+
+    {:ok, server} =
+      Bandit.start_link(
+        ip: {127, 0, 0, 1},
+        plug: {__MODULE__, static_dir},
+        port: 0,
+        startup_log: false
+      )
+
+    try do
+      {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
+
+      # Chrome takes a page on localhost as a secure context, which some JS APIs need.
+      browser = start_browser("http://localhost:#{port}/#{page}", case_timeout)
+
+      {results, browser} = Enum.map_reduce(cases, browser, &run_case(&1, &2, suite.kind))
+      Wallaby.end_session(browser.session)
+
+      results
+    after
+      Supervisor.stop(server)
+    end
+  end
+
+  @impl Plug
+  def init(static_dir), do: Plug.Static.init(at: "/", from: static_dir)
+
+  @impl Plug
+  def call(conn, static_opts) do
+    conn = Plug.Static.call(conn, static_opts)
+
+    if conn.halted, do: conn, else: Plug.Conn.send_resp(conn, 404, "")
+  end
+
+  # Configured here rather than in config/test.exs, so that a plain mix test, which leaves these
+  # suites out, runs the tests of BrowserSession without it. Each start_wallaby/1 call restarts
+  # Wallaby, so it's called once per BEAM.
+  defp ensure_wallaby_started do
+    started_apps = Application.started_applications()
+
+    if not List.keymember?(started_apps, :wallaby, 0) do
+      Application.put_env(:wallaby, :chromedriver,
+        capabilities: %{chromeOptions: %{args: @chrome_args}}
+      )
+
+      Application.put_env(:wallaby, :hackney_options, timeout: 60_000, recv_timeout: 60_000)
+
+      :ok = BrowserSession.start_wallaby()
+    end
+  end
+
+  defp run_case({module, name} = suite_case, browser, kind, attempt \\ 1) do
+    started_at = System.monotonic_time(:millisecond)
+    answer = execute(browser, module, name)
+    time_ms = System.monotonic_time(:millisecond) - started_at
+
+    case answer do
+      {:ok, json} ->
+        status = status(kind, BytecodeRunner.decode_js_result(json))
+        {%{module: module, name: name, status: status, time_ms: time_ms}, browser}
+
+      {:error, _message} when attempt == 1 ->
+        run_case(suite_case, restart_browser(browser), kind, 2)
+
+      {:error, message} ->
+        result = %{module: module, name: name, status: {:failed, message}, time_ms: time_ms}
+        {result, restart_browser(browser)}
+    end
+  end
+
+  # In a task, since a browser in an endless loop never answers, not even with a script timeout.
+  defp execute(%{case_timeout: case_timeout, session: session}, module, name) do
+    params = %{
+      args: [module, name],
+      script: "runCase(arguments[0], arguments[1]).then(arguments[2])"
+    }
+
+    task =
+      Task.async(fn ->
+        try do
+          HTTPClient.request(:post, session.url <> "/execute/async", params)
+        rescue
+          error -> {:error, Exception.message(error)}
+        end
+      end)
+
+    # ChromeDriver reports an error as the value of a successful response, in the protocol Wallaby
+    # speaks to it.
+    case Task.yield(task, case_timeout + @answer_margin) || Task.shutdown(task, :brutal_kill) do
+      {:ok, {:ok, %{"value" => json}}} when is_binary(json) ->
+        {:ok, json}
+
+      {:ok, {:ok, %{"value" => %{"message" => "script timeout" <> _details}}}} ->
+        {:error, "no answer within #{case_timeout} ms"}
+
+      nil ->
+        {:error, "no answer within #{case_timeout} ms"}
+
+      {:ok, {:ok, %{"value" => %{"message" => message}}}} ->
+        {:error, message}
+
+      {:ok, {:error, message}} when is_binary(message) ->
+        {:error, message}
+
+      other ->
+        {:error, "unexpected WebDriver answer: #{inspect(other)}"}
+    end
+  end
+
+  # Only this session's browser is killed. Ending its session then returns at once. SIGKILL, since a
+  # browser that hangs itself may not act on a request to quit.
+  defp restart_browser(browser) do
+    System.cmd("kill", ["-KILL", to_string(browser.os_pid)], stderr_to_stdout: true)
+    Wallaby.end_session(browser.session)
+
+    start_browser(browser.url, browser.case_timeout)
+  end
+
+  defp start_browser(url, case_timeout) do
+    ref = make_ref()
+
+    # Wallaby calls it in this process and keeps only the session id of the response.
+    create_session_fn = fn base_url, capabilities ->
+      with {:ok, response} <- BrowserSession.create_session(base_url, capabilities) do
+        send(self(), {ref, response})
+        {:ok, response}
+      end
+    end
+
+    {:ok, session} = Wallaby.start_session(create_session_fn: create_session_fn)
+
+    os_pid =
+      receive do
+        {^ref, %{"value" => %{"goog:processID" => os_pid}}} -> os_pid
+        {^ref, response} -> raise "ChromeDriver gave no browser process id: #{inspect(response)}"
+      end
+
+    Wallaby.Browser.visit(session, url)
+
+    {:ok, %{"value" => nil}} =
+      HTTPClient.request(:post, session.url <> "/timeouts", %{script: case_timeout})
+
+    %{case_timeout: case_timeout, os_pid: os_pid, session: session, url: url}
+  end
+
+  # What Common Test makes of a case's result: it can skip or fail by what it returns, and skip by
+  # what it throws or exits with. Any other return value passes.
+  defp status(:otp, {:ok, {tag, reason}}) when tag in [:skip, :skipped], do: {:skipped, reason}
+
+  defp status(:otp, {:ok, {tag, _reason} = value}) when tag in [:EXIT, :fail, :failed],
+    do: {:failed, "returned #{inspect(value)}"}
+
+  defp status(:otp, {:error, error_kind, {tag, reason}, _stacktrace})
+       when error_kind in [:exit, :throw] and tag in [:skip, :skipped],
+       do: {:skipped, reason}
+
+  defp status(_kind, {:ok, _value}), do: :passed
+
+  defp status(_kind, {:crash, message}), do: {:failed, message}
+
+  defp status(_kind, {:error, error_kind, value, stacktrace}),
+    do: {:failed, failure_message(error_kind, value, stacktrace)}
+
+  defp failure_message(kind, value, stacktrace) do
+    case Exception.normalize(kind, value, stacktrace) do
+      %UndefinedFunctionError{module: module, function: function, arity: arity} ->
+        "#{Exception.format_mfa(module, function, arity)} isn't on the client"
+
+      normalized ->
+        Exception.format_banner(kind, normalized, stacktrace)
+    end
+  rescue
+    # An UndefinedFunctionError raised by hand may name no function.
+    _error -> inspect({kind, value})
+  end
+end

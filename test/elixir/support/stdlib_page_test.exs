@@ -17,7 +17,7 @@ defmodule Hologram.Test.StdlibPageTest do
         |> Path.join("stdlib/fixture_SUITE.erl")
         |> StdlibSuite.compile_otp!(beam_dir(tmp_dir))
 
-      clean_up_on_exit(suite)
+      on_exit(fn -> StdlibSuite.unload(suite) end)
 
       {functions_js, _runner_js} = build_and_read_scripts(suite, tmp_dir)
 
@@ -32,7 +32,7 @@ defmodule Hologram.Test.StdlibPageTest do
         |> Path.join("stdlib/ex_unit_cases.exs")
         |> StdlibSuite.compile_elixir!(beam_dir(tmp_dir))
 
-      clean_up_on_exit(suite)
+      on_exit(fn -> StdlibSuite.unload(suite) end)
 
       {functions_js, runner_js} = build_and_read_scripts(suite, tmp_dir)
 
@@ -81,16 +81,4 @@ defmodule Hologram.Test.StdlibPageTest do
   end
 
   defp case_mfas(suite), do: for({module, name} <- suite.cases, do: {module, name, 1})
-
-  defp clean_up_on_exit(suite) do
-    on_exit(fn ->
-      Code.delete_path(suite.beam_dir)
-
-      for module <- suite.modules do
-        :code.purge(module)
-        :code.delete(module)
-        :code.purge(module)
-      end
-    end)
-  end
 end

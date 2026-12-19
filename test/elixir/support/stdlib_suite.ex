@@ -4,7 +4,7 @@ defmodule Hologram.Test.StdlibSuite do
   # Compiles a Common Test suite of OTP or an ExUnit test file of Elixir, and lists its cases.
   #
   # The BEAM files go to a dir the caller gives, which holds nothing else and is put on the code
-  # path. The caller takes it off the code path and purges the modules once it's done with them.
+  # path. The caller unloads the suite once it's done with it.
 
   @compile_script_path Path.join(__DIR__, "stdlib_compile.exs")
 
@@ -100,6 +100,22 @@ defmodule Hologram.Test.StdlibSuite do
       |> Enum.map(&{module, &1})
 
     %__MODULE__{kind: :otp, modules: [module], beam_dir: beam_dir, cases: cases}
+  end
+
+  @doc """
+  Takes the suite's BEAM dir off the code path and purges its modules.
+  """
+  @spec unload(t()) :: :ok
+  def unload(suite) do
+    Code.delete_path(suite.beam_dir)
+
+    for module <- suite.modules do
+      :code.purge(module)
+      :code.delete(module)
+      :code.purge(module)
+    end
+
+    :ok
   end
 
   defp case_names(members, groups) do
