@@ -624,8 +624,8 @@ defmodule Hologram.Compiler.CallGraph do
       {Hologram.AssetNotFoundError, :message, 1}
     ],
     # A declared format is baked as its source and its options, and the model compiles it into a
-    # pattern the first time it reads the type - reached through a module proxy like the port's
-    # own call. It rides in through the encoded-regex edge as well, which is a coupling rather
+    # pattern on the format's first check - reached through a module proxy like the port's own
+    # call. It rides in through the encoded-regex edge as well, which is a coupling rather
     # than a guarantee: the model is a reader in its own right.
     model_class: [
       {:re, :compile, 2}

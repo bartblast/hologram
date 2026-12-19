@@ -235,8 +235,9 @@ const Erlang_Re = {
 
     try {
       result = Erlang_Re["compile/2"](source, compileOptions);
-    } catch {
-      raiseNotExported();
+    } catch (error) {
+      if (error.struct) raiseNotExported();
+      throw error;
     }
 
     // A compile error tuple can only come from a tampered source, since the

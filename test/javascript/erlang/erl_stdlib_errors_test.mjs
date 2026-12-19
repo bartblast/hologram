@@ -12,6 +12,7 @@ import {
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Erlang_Erl_Stdlib_Errors from "../../../assets/js/erlang/erl_stdlib_errors.mjs";
 import Erlang_Re from "../../../assets/js/erlang/re.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -1901,6 +1902,27 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
           [Type.integer(2), Type.bitstring("invalid options")],
         ]),
       );
+    });
+
+    // Raising here would hide the error the message is for.
+    it("re compile/2: says nothing of the pattern with no regex engine loaded", () => {
+      const originalEngine = ERTS.regex;
+      ERTS.regex = null;
+
+      try {
+        const stacktrace = reStacktrace(
+          "compile",
+          Type.list([Type.bitstring("a("), Type.list([Type.atom("bad")])]),
+          badoptErrorInfo,
+        );
+
+        assert.deepStrictEqual(
+          format_error(Type.atom("badarg"), stacktrace),
+          Type.map([[Type.integer(2), Type.bitstring("invalid options")]]),
+        );
+      } finally {
+        ERTS.regex = originalEngine;
+      }
     });
 
     it("re compile/2: non-iodata pattern with badopt cause", () => {

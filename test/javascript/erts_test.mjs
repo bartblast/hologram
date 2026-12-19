@@ -3,6 +3,7 @@
 import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
 
 import ERTS from "../../assets/js/erts.mjs";
+import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -97,6 +98,30 @@ describe("ERTS", () => {
     });
   });
 
+  describe("isRegexEngineLoaded()", () => {
+    let originalEngine;
+
+    beforeEach(() => {
+      originalEngine = ERTS.regex;
+    });
+
+    afterEach(() => {
+      ERTS.regex = originalEngine;
+    });
+
+    it("is true when an engine was set", () => {
+      ERTS.regex = {};
+
+      assert.isTrue(ERTS.isRegexEngineLoaded());
+    });
+
+    it("is false when no engine was set", () => {
+      ERTS.regex = null;
+
+      assert.isFalse(ERTS.isRegexEngineLoaded());
+    });
+  });
+
   describe("regex", () => {
     let originalEngine;
 
@@ -113,6 +138,16 @@ describe("ERTS", () => {
       ERTS.regex = engine;
 
       assert.strictEqual(ERTS.regex, engine);
+    });
+
+    it("raises when no engine was set", () => {
+      ERTS.regex = null;
+
+      assert.throws(
+        () => ERTS.regex,
+        HologramRuntimeError,
+        "The regex engine is not loaded",
+      );
     });
   });
 

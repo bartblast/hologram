@@ -7,11 +7,10 @@ import NativeObjectRegistry from "./erts/native_object_registry.mjs";
 import NodeTable from "./erts/node_table.mjs";
 import OsEnv from "./erts/os_env.mjs";
 import PromiseRegistry from "./erts/promise_registry.mjs";
-import RegexEngine from "./erts/regex/regex_engine.mjs";
 import RegexPatternRegistry from "./erts/regex_pattern_registry.mjs";
 import UnicodeTables from "./erts/unicode_tables.mjs";
-import Bitstring from "./bitstring.mjs";
 import Sequence from "./common/sequence.mjs";
+import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
 
@@ -67,14 +66,13 @@ export default class ERTS {
   // Entries are released via takePromise() when Task.await/1 is called.
   static promiseRegistry = PromiseRegistry;
 
-  // Lazy getter, since the engine is given classes of the module cycle
-  // erts -> bitstring -> erts, which may still be initializing with this one.
+  // The regex engine, set by the engine's own script (see Hologram.Compiler.build_regex_engine_js/1),
+  // which only the pages that can need the engine load.
   static #regex = null;
 
   static get regex() {
     if ($.#regex === null) {
-      RegexEngine.provideDeps({Bitstring, ERTS, Type});
-      $.#regex = RegexEngine;
+      throw new HologramRuntimeError("The regex engine is not loaded");
     }
 
     return $.#regex;
@@ -119,7 +117,7 @@ export default class ERTS {
   static uniqueIntegerSequence = new Sequence();
 
   // The tables the compiled table lookups of :unicode_util search, see UnicodeTables.
-  // Lazy getter for the same reason as regex: unicode tables -> type -> erts is a module cycle.
+  // Lazy getter, since unicode tables -> type -> erts is a module cycle.
   static get unicodeTables() {
     return UnicodeTables;
   }
@@ -164,6 +162,11 @@ export default class ERTS {
     }
 
     return result;
+  }
+
+  // Whether regex can be read, for code that has an answer without the engine.
+  static isRegexEngineLoaded() {
+    return $.#regex !== null;
   }
 
   // Takes in the modules of one bundle. Each bundle registers its own, so the

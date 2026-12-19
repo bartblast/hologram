@@ -7439,6 +7439,40 @@ defmodule Hologram.CompilerTest do
       assert Enum.filter(js_files, &(&1 in @data_layer_js_files)) == []
     end
 
+    # The engine is a script of its own (see build_regex_engine_js/1).
+    test "bundles none of the regex engine's files into a runtime entry", %{
+      ir_plt: ir_plt,
+      runtime_mfas: runtime_mfas
+    } do
+      opts = bundling_opts("bundle_2_runtime_without_regex_engine")
+
+      entry_file_path =
+        create_runtime_entry_file(
+          runtime_mfas,
+          ir_plt,
+          PLT.start(),
+          @async_sets,
+          [],
+          js_dir: @js_dir,
+          subsystems: Keyword.keys(optional_runtime_subsystems()),
+          tmp_dir: opts[:tmp_dir]
+        )
+
+      assert [%{static_source_map_path: source_map_path}] =
+               bundle([{nil, entry_file_path, "runtime"}], opts)
+
+      sources =
+        source_map_path
+        |> File.read!()
+        |> Jason.decode!()
+        |> Map.fetch!("sources")
+
+      # The runtime's own file is there, so an empty source map can't pass.
+      assert Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts.mjs"))
+
+      assert Enum.filter(sources, &String.contains?(&1, "/erts/regex/")) == []
+    end
+
     test "bundles the chunks among the other entries, and returns the bundles in the given order" do
       opts = bundling_opts("bundle_2_chunks_among_others")
       [{chunk_name_1, chunk_path_1}, {chunk_name_2, chunk_path_2}] = create_chunk_entries(2, opts)
@@ -13045,6 +13079,8 @@ defmodule Hologram.CompilerTest do
       use Hologram.Entity
 
       attribute :token, :string, format: ~r/^[a-z]+$/, server_only: true
+
+      allow :read
     end
 
     setup do
@@ -13067,6 +13103,23 @@ defmodule Hologram.CompilerTest do
 
     test "false with neither", %{pattern_makers: pattern_makers} do
       refute regex_engine_shared?([{Module18, :my_fun, 0}], pattern_makers, [Entity1])
+    end
+
+    # The client never asks for the engine when new rules bring it a format (see render_rules/1), and
+    # its format check raises without one, so every page must load the engine whenever the rendered
+    # entries hold a format.
+    test "true when the rendered rules hold a format, and false when they leave it out", %{
+      pattern_makers: pattern_makers
+    } do
+      client_entry = decoded_rules([Entity47])[inspect(Entity47)]
+      server_only_entry = decoded_rules([ServerOnlyFormatEntity])[inspect(ServerOnlyFormatEntity)]
+
+      assert %{"format" => %{"source" => _source}} = client_entry["constraints"]["email"]
+      assert regex_engine_shared?([], pattern_makers, [Entity47])
+
+      assert server_only_entry["policy"]
+      refute inspect(server_only_entry) =~ "format"
+      refute regex_engine_shared?([], pattern_makers, [ServerOnlyFormatEntity])
     end
   end
 

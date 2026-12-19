@@ -647,8 +647,9 @@ export function defineRuntimeGlobals() {
   // The runtime bundle sets the version of the server's PCRE2.
   ERTS.pcre2Version = "10.48 2026-08-31";
 
-  // The tests of the regex engine's modules use them without going through ERTS.regex.
+  // The regex engine's script does this in a browser.
   RegexEngine.provideDeps({Bitstring, ERTS, Type});
+  ERTS.regex = RegexEngine;
 
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Binary", Erlang_Binary);
