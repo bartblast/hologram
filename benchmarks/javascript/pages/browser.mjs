@@ -939,11 +939,19 @@ async function describeNavigation(cdp, page, clickedAt) {
 
 function receivePageEvent(page, method, params) {
   switch (method) {
-    case "Network.requestWillBeSent":
+    case "Network.requestWillBeSent": {
+      const {origin, pathname} = new URL(params.request.url);
+
+      // A redirect keeps its request's id, so a redirected write still counts as one.
+      const isWrite =
+        page.requests.get(params.requestId)?.isWrite ||
+        (origin === new URL(page.url).origin && pathname === "/hologram/write");
+
       page.requests.set(params.requestId, {
         endedAt: null,
         failure: null,
         isPageData: false,
+        isWrite,
         method: params.request.method,
         startedAt: performance.now(),
         status: null,
@@ -954,11 +962,11 @@ function receivePageEvent(page, method, params) {
       // The page's event stream stays open for as long as the page does, so waiting for it to
       // finish would never end. A video downloads as it plays, which takes as long as the video.
       // A request to another origin is blocked, and one for an embedded frame is never reported as
-      // finished. A redirect keeps its request's id, so one that leaves the origin stops counting.
+      // finished. A request redirected away from the origin stops counting.
       if (
         params.type !== "EventSource" &&
         params.type !== "Media" &&
-        new URL(params.request.url).origin === new URL(page.url).origin
+        origin === new URL(page.url).origin
       ) {
         page.inFlight.add(params.requestId);
         page.lastActivity = performance.now();
@@ -966,6 +974,7 @@ function receivePageEvent(page, method, params) {
         page.lastActivity = performance.now();
       }
       break;
+    }
 
     case "Network.responseReceived": {
       const request = page.requests.get(params.requestId);
@@ -1306,7 +1315,6 @@ async function waitSynced(cdp, page) {
 // the write left undone would change what the next loads of the side do.
 async function waitRequestsEnd(cdp, page) {
   const deadline = performance.now() + WAIT_TIMEOUT_MS;
-  const writeUrl = new URL("/hologram/write", page.url);
   const confirmed = new Set();
   let checkedAt;
 
@@ -1316,13 +1324,10 @@ async function waitRequestsEnd(cdp, page) {
     checkedAt = page.lastActivity;
 
     for (const [requestId, request] of [...page.requests]) {
-      const {origin, pathname} = new URL(request.url);
-
       if (
+        !request.isWrite ||
         confirmed.has(requestId) ||
-        request.startedAt < page.documentStartedAt ||
-        origin !== writeUrl.origin ||
-        pathname !== writeUrl.pathname
+        request.startedAt < page.documentStartedAt
       ) {
         continue;
       }
@@ -1364,12 +1369,21 @@ async function checkWriteConfirmed(cdp, page, requestId, request) {
 
     answer = base64Encoded ? Buffer.from(body, "base64").toString() : body;
 
-    if (JSON.parse(answer).status === "confirmed") {
+    if (confirmsWrite(answer)) {
       return;
     }
   }
 
   throw new Error(`${page.url}: a write wasn't confirmed: ${answer}`);
+}
+
+// Whether the answer is the runtime's JSON confirming a write. A redirect can end at any page.
+function confirmsWrite(answer) {
+  try {
+    return JSON.parse(answer)?.status === "confirmed";
+  } catch {
+    return false;
+  }
 }
 
 // Adds a time to the samples under its measurement name. The kind says what was measured, like an
