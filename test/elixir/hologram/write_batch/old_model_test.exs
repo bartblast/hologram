@@ -4118,6 +4118,32 @@ defmodule Hologram.WriteBatch.OldModelTest do
       assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
       assert linked_ids(Labelled, :peers, id) == [peer_id]
       assert EntityOperations.get(Labelled, awaiting_id).parent_id == id
+
+      # The fill has the peer itself name the created row, which it can do without until both are there.
+      [circled_id, circled_peer_id] = for _nth <- 1..2, do: Entity.generate_id()
+
+      circled_peer = create.(circled_peer_id, %{"name" => "peer", "rule" => "any"})
+      circled_labelled = link.(circled_peer_id, "labels", label.id)
+      circled_label = joined.(circled_labelled)
+      circled = create.(circled_id, %{"name" => "created", "rule" => "peers"})
+
+      circled_link = link.(circled_id, "peers", circled_peer_id)
+
+      circled_call =
+        if widening == [],
+          do: [circled, joined.(circled_link)],
+          else: [put_in(circled, ["new_data", "peers_id"], circled_peer_id)]
+
+      circled_set =
+        typed_write("update", Labelled, circled_peer_id, %{"about_id" => circled_id},
+          stamp: stamp + 1
+        )
+
+      circled_writes = Enum.concat([[circled_peer, circled_label], circled_call, [circled_set]])
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope(circled_writes), server())
+      assert linked_ids(Labelled, :peers, circled_id) == [circled_peer_id]
+      assert EntityOperations.get(Labelled, circled_peer_id).parent_id == circled_id
     end
   end
 

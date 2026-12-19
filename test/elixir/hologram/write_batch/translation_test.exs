@@ -4182,9 +4182,9 @@ defmodule Hologram.WriteBatch.TranslationTest do
       {[create(%{}), joined_link("tags", "7")], "tags", [1, 0, 2, 3], %{2 => 1}}
     ]
 
-    for opts <- [[], [optional: true]], {call, relationship, positions, leads} <- cases do
+    for {call, relationship, positions, leads} <- cases do
       writes = Enum.concat([[label], call, [label_set]])
-      ops = move_about_then([widen(:board)], opts)
+      ops = move_about_then([widen(:board)], [])
 
       assert {:ok, %{"writes" => [task, made, link, _set]}, info} =
                translate(batch(writes), steps(ops, model))
@@ -4193,6 +4193,31 @@ defmodule Hologram.WriteBatch.TranslationTest do
       assert made == create_label(%{"task_id" => "1"}, "7")
       assert link == link(relationship, "7")
       assert info.leads == leads
+      assert info.positions == positions
+    end
+  end
+
+  test "keeps a link in an old create's call when the row it names can do without a filled reference to the created one" do
+    model = Model.fold_op(@old_model, add_label_relationship(:about, []))
+    ops = move_about_then([widen(:board)], optional: true)
+    label = create_label(%{}, "7")
+    label_set = update_label(%{"about_id" => "1"}, "7")
+
+    cases = [
+      {[create(%{"board_id" => "7"})], "board", [0, 1, 1, 2]},
+      {[create(%{}), joined_link("tags", "7")], "tags", [0, 1, 2, 3]}
+    ]
+
+    for {call, relationship, positions} <- cases do
+      writes = Enum.concat([[label], call, [label_set]])
+
+      assert {:ok, %{"writes" => [^label, task, link, set]}, info} =
+               translate(batch(writes), steps(ops, model))
+
+      assert task == create(%{})
+      assert link == joined_link(relationship, "7")
+      assert set == update_label(%{"task_id" => "1"}, "7")
+      assert info.leads == %{}
       assert info.positions == positions
     end
   end

@@ -2158,10 +2158,11 @@ defmodule Hologram.WriteBatch.Translation do
     end
   end
 
-  # When creates await each other, one that awaits another only for links leaves those behind. With no such
-  # create, one is made without its reference, which an update sets once both rows are there. One a fill
-  # gave is taken before one the sender gave, and that of the create sent first before the others, which
-  # keeps the order where it can be kept.
+  # When creates await each other, one is made without its reference, which an update sets once both rows are
+  # there, or leaves its links behind. One that awaits another only for what a fill gave is taken first, as
+  # the sender made it without that, so the calls can stay as they were sent. Then comes one that awaits
+  # another only for links, then any other a fill gave a reference, then one the sender gave it. Of those
+  # alike, the create sent first is taken, which keeps the order where it can be kept.
   defp place_awaited(awaited, callers, order) do
     case Enum.split_while(callers, fn {index, _awaited, _named} -> index != awaited end) do
       {_callers, []} ->
@@ -2173,15 +2174,11 @@ defmodule Hologram.WriteBatch.Translation do
         optional =
           Enum.reject(cycle, fn {_index, _awaited, named} -> Enum.any?(named, & &1.required) end)
 
-        linked =
-          Enum.find(optional, fn {_index, _awaited, named} ->
-            Enum.all?(named, &is_map_key(&1, :link))
-          end)
+        only_filled = find_awaiting(optional, &Enum.all?(&1, fn named -> named.filled end))
+        linked = find_awaiting(optional, &Enum.all?(&1, fn named -> is_map_key(named, :link) end))
+        filled = find_awaiting(optional, &Enum.any?(&1, fn named -> named.filled end))
 
-        filled =
-          Enum.find(optional, fn {_index, _awaited, named} -> Enum.any?(named, & &1.filled) end)
-
-        case linked || filled || List.first(optional) do
+        case only_filled || linked || filled || List.first(optional) do
           nil ->
             {index, _awaited, _named} = Enum.min_by(cycle, &elem(&1, 0))
             {[{_entry, key} | _followers], _references} = order.calls[index]
@@ -2193,6 +2190,9 @@ defmodule Hologram.WriteBatch.Translation do
         end
     end
   end
+
+  defp find_awaiting(callers, matches?),
+    do: Enum.find(callers, fn {_index, _awaited, named} -> matches?.(named) end)
 
   # A field a later write of the batch sets is left to it when the update would beat it, unless the row is
   # deleted before and made again. Any other one is set, as the writes in between can need it. A link is no
