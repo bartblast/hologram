@@ -5,6 +5,7 @@ import ERTS from "../erts.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import NodeTable from "./node_table.mjs";
 import Process from "./process.mjs";
+import Timer from "./timer.mjs";
 import Type from "../type.mjs";
 
 // Runs processes on the main thread with a trampoline: compiled code is split into blocks at its
@@ -56,6 +57,13 @@ import Type from "../type.mjs";
 // looks only at the new messages. Every receive ends with removeMessage() or resetReceive() (or an
 // error that resets the cursor too), so the next receive starts at the first message.
 //
+// A receive can have a timeout: Scheduler.waitForMessage(next, timeout, timeoutNext). The first wait
+// of the receive sets the deadline, and a message that wakes the process but doesn't match leaves it
+// as it is. When the deadline passes while the process waits, the process runs timeoutNext. When it
+// passes while the process is already woken by a message, the receive looks at the new messages
+// first, and times out only when none matches. The block at timeoutNext has to call resetReceive(),
+// which ends the receive like removeMessage() does and drops its timer.
+//
 // spawn() and resume() called outside a running loop schedule one run() on a microtask. Inside a
 // running loop they only queue, and the running loop takes the process.
 //
@@ -92,6 +100,21 @@ function drain() {
   if (drainScheduled) {
     Scheduler.run();
   }
+}
+
+// Ends the timeout of the process's current receive, if it has one.
+function dropReceiveTimer(process) {
+  if (process.receiveTimer !== null) {
+    process.receiveTimer.cancel();
+    process.receiveTimer = null;
+    process.timeoutNext = null;
+  }
+}
+
+// Drops every timer of a process, for when it ends. Each place that ends a process has to call it,
+// also when the process isn't running (#2307).
+function dropTimers(process) {
+  dropReceiveTimer(process);
 }
 
 function enqueue(process) {
@@ -133,6 +156,18 @@ function failProcess(process, error) {
   process.status = "failed";
   process.next = null;
   process.error = error;
+}
+
+// Runs when the deadline of the process's current receive passes.
+function handleReceiveTimeout(process) {
+  // A message woke the process and it hasn't run yet. The receive looks at the new messages first,
+  // and its next waitForMessage() sees that the deadline has passed.
+  if (!process.waitingForMessage) {
+    return;
+  }
+
+  process.next = process.timeoutNext;
+  Scheduler.resume(process);
 }
 
 // Drops the first live message of the process's mailbox. Like the run queue, the dropped entries are
@@ -220,8 +255,10 @@ export default class Scheduler {
 
   // For receive: takes the message at the current process's receive cursor out of its mailbox and
   // moves the cursor back to the first message (remove_message). The cursor has to be at a message.
+  // Ends the receive, so its timeout is dropped.
   static removeMessage() {
     const process = Scheduler.current();
+    dropReceiveTimer(process);
 
     if (process.receiveIndex === 0) {
       removeFirstMessage(process);
@@ -232,6 +269,10 @@ export default class Scheduler {
   }
 
   static reset() {
+    for (const process of processTable.values()) {
+      dropTimers(process);
+    }
+
     processTable.clear();
     nextProcessNumber = 1;
     rootProcess = null;
@@ -255,12 +296,16 @@ export default class Scheduler {
   }
 
   // For receive: moves the current process's receive cursor back to the first message (timeout).
+  // Ends the receive, so its timeout is dropped.
   static resetReceive() {
-    Scheduler.current().receiveIndex = 0;
+    const process = Scheduler.current();
+    dropReceiveTimer(process);
+    process.receiveIndex = 0;
   }
 
   // Makes a waiting process runnable again, with values to load into x[0..] when it runs. Ends a
-  // wait for a message too, so a later send doesn't wake the process a second time.
+  // wait for a message too, so a later send doesn't wake the process a second time. The timer of a
+  // receive with a timeout stays, since the receive isn't over.
   static resume(process, values = []) {
     if (process.status !== "waiting") {
       throw new HologramInterpreterError(
@@ -270,6 +315,7 @@ export default class Scheduler {
 
     process.status = "runnable";
     process.waitingForMessage = false;
+    process.timeoutNext = null;
     process.x = values.slice();
     enqueue(process);
   }
@@ -354,9 +400,9 @@ export default class Scheduler {
         }
 
         // Dropping everything that holds an ended process. Each later place that holds a process
-        // (timers #2306, links and monitors #2307, registered names #2308, ETS #2315) drops it here
-        // too.
+        // (links and monitors #2307, registered names #2308, ETS #2315) drops it here too.
         if (process.status === "done" || process.status === "failed") {
+          dropTimers(process);
           process.stack = null;
           process.frames = null;
           process.mailbox = null;
@@ -408,16 +454,35 @@ export default class Scheduler {
   // For receive: makes the running process wait for a new message, with next as the block to run
   // when one arrives. The block returns what this returns. The receive cursor stays where it is, so
   // the receive looks only at the messages that arrive from now on. The root process can't wait.
-  static waitForMessage(next) {
-    const process = state.process;
+  //
+  // timeout is how long the receive can wait, in milliseconds, and timeoutNext is the block to run
+  // when that time has passed. The time counts from the receive's first wait, so timeout is ignored
+  // on the later ones. A receive with timeout 0 never waits, so the root process can do it too.
+  static waitForMessage(next, timeout = Infinity, timeoutNext = null) {
+    const process = Scheduler.current();
 
-    if (process === null) {
+    if (timeout === 0 && process.receiveTimer === null) {
+      return timeoutNext;
+    }
+
+    if (state.process === null) {
       throw new HologramInterpreterError(
         "the root process can't wait for a message",
       );
     }
 
+    if (process.receiveTimer !== null) {
+      if (process.receiveTimer.timeLeft() === 0) {
+        return timeoutNext;
+      }
+    } else if (timeout !== Infinity) {
+      process.receiveTimer = new Timer(performance.now() + timeout, () =>
+        handleReceiveTimeout(process),
+      );
+    }
+
     process.waitingForMessage = true;
+    process.timeoutNext = timeoutNext;
 
     return Scheduler.pause(next);
   }

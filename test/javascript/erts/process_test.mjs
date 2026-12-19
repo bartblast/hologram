@@ -28,6 +28,8 @@ describe("Process", () => {
     assert.strictEqual(process.mailboxHead, 0);
     assert.strictEqual(process.receiveIndex, 0);
     assert.isFalse(process.waitingForMessage);
+    assert.isNull(process.receiveTimer);
+    assert.isNull(process.timeoutNext);
     assert.deepStrictEqual(process.frames, []);
   });
 });
