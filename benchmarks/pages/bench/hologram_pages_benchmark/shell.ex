@@ -14,7 +14,8 @@ defmodule HologramPagesBenchmark.Shell do
   # Each side's app builds with the Elixir and OTP its own .tool-versions names (the website pins
   # its own), so its commands must reach the version manager's shims. asdf, which runs the driver,
   # puts the driver's own Erlang and Elixir install folders ahead of the shims on PATH and pins
-  # their versions in the environment, so those are taken out of what the commands get.
+  # their versions in the environment, so those are taken out of what the commands get. Without asdf
+  # nothing is taken out, since the driver's own install may be the only one on PATH.
 
   @asdf_pins [
     "ASDF_INSTALL_PATH",
@@ -81,12 +82,13 @@ defmodule HologramPagesBenchmark.Shell do
   end
 
   @doc """
-  Returns the environment changes every command gets, followed by the given ones: PATH without the
-  driver's own Erlang and Elixir install folders, and asdf's version pins and HOLOGRAM_ENV unset.
+  Returns the environment changes every command gets, followed by the given ones: HOLOGRAM_ENV
+  unset and, when asdf runs the driver, PATH without the driver's own Erlang and Elixir install
+  folders and asdf's version pins unset.
   """
   @spec env([{String.t(), String.t()}]) :: [{String.t(), String.t() | nil}]
   def env(extra \\ []) do
-    pins = if System.get_env("ASDF_DATA_DIR"), do: Enum.map(@asdf_pins, &{&1, nil}), else: []
+    pins = if asdf?(), do: Enum.map(@asdf_pins, &{&1, nil}), else: []
 
     # Hologram takes HOLOGRAM_ENV over MIX_ENV, so one set in the driver's shell would have the
     # sides built and served in another environment than prod.
@@ -197,7 +199,7 @@ defmodule HologramPagesBenchmark.Shell do
   end
 
   defp path do
-    own = [List.to_string(:code.root_dir()) | asdf_install_dirs()]
+    own = if asdf?(), do: [List.to_string(:code.root_dir()) | asdf_install_dirs()], else: []
 
     "PATH"
     |> System.get_env("")
@@ -206,10 +208,14 @@ defmodule HologramPagesBenchmark.Shell do
     |> Enum.join(":")
   end
 
+  # asdf sets the install path for what it runs. The data folder is set too when it isn't ~/.asdf.
+  defp asdf? do
+    Enum.any?(["ASDF_DATA_DIR", "ASDF_INSTALL_PATH"], &System.get_env/1)
+  end
+
   defp asdf_install_dirs do
-    case System.get_env("ASDF_DATA_DIR") do
-      nil -> []
-      dir -> [Path.join(dir, "installs"), Path.join(dir, "plugins")]
-    end
+    data_dir = System.get_env("ASDF_DATA_DIR") || Path.expand("~/.asdf")
+
+    [Path.join(data_dir, "installs"), Path.join(data_dir, "plugins")]
   end
 end
