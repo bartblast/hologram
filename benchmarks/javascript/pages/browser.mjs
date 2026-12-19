@@ -209,10 +209,9 @@ const RECORDER_SCRIPT = `(() => {
   // The steps run in the page, with events made here, since driving each from outside takes several round trips.
   // The runtime times an action and its render itself, so how the event came doesn't count. The
   // page gets a turn between runs, for what it has waiting. An element is located again only when
-  // another one is now the first shown that matches, or it stopped matching or being shown itself,
-  // since locating makes the browser lay out the page. For the same reason a change of size alone
-  // goes unnoticed, and so does a clicked element that only moves, since the event is sent to the
-  // element itself. A mouse_down locates every time, since its action is likely to read where it was.
+  // it isn't the first shown that matches, since locating makes the browser lay out the page. For the
+  // same reason it goes unnoticed when that first one loses its size, or only moves, since a click is
+  // sent to the element itself. A mouse_down locates every time, since its action is likely to read where it was.
   bench.repeat = async (times, steps, timeoutMs) => {
     const startAt = performance.now();
     const located = new Map();
@@ -223,17 +222,16 @@ const RECORDER_SCRIPT = `(() => {
     const locate = (selector) => {
       const isShown = (element) => element.matches(selector) && element.checkVisibility();
       const first = [...document.querySelectorAll(selector)].find(isShown);
-      const last = located.get(selector);
 
-      // The first one shown isn't always the one located, which also has to have a size.
-      if (!last?.element.isConnected || last.first !== first || !isShown(last.element)) {
+      // The one located can be a later one, since it has to have a size, which the first may get.
+      if (first === undefined || located.get(selector)?.element !== first) {
         const location = bench.locate(selector);
 
         if (location === null) {
           throw new Error("nothing shown matches " + selector);
         }
 
-        located.set(selector, {...location, first});
+        located.set(selector, location);
       }
 
       return located.get(selector);
