@@ -1389,6 +1389,43 @@ const Erlang = {
   // End _parse_datetime/2
   // Deps: []
 
+  // Returns the names of the nodes of the given type or list of types, without duplicates and with
+  // the client's own node last, or null when the term is neither. The client never connects to other
+  // nodes, so there are no visible, hidden or connected ones.
+  // Start _select_nodes/1
+  "_select_nodes/1": (nodeTypes) => {
+    if (!Type.isAtom(nodeTypes) && !Type.isProperList(nodeTypes)) {
+      return null;
+    }
+
+    const types = Type.isAtom(nodeTypes)
+      ? [nodeTypes]
+      : Type.listToArray(nodeTypes);
+
+    const validNames = ["connected", "hidden", "known", "this", "visible"];
+    const names = new Set();
+
+    for (const type of types) {
+      const name = Type.isAtom(type) ? Type.atomToString(type) : null;
+
+      if (!validNames.includes(name)) {
+        return null;
+      }
+
+      names.add(name);
+    }
+
+    const nodes = names.has("known") ? ERTS.nodeTable.getKnownNodes() : [];
+
+    if (names.has("known") || names.has("this")) {
+      nodes.push(ERTS.nodeTable.CLIENT_NODE);
+    }
+
+    return nodes;
+  },
+  // End _select_nodes/1
+  // Deps: []
+
   // Start */2
   "*/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
@@ -5507,6 +5544,19 @@ const Erlang = {
   },
   // End nodes/0
   // Deps: []
+
+  // Start nodes/1
+  "nodes/1": (nodeTypes) => {
+    const nodes = Erlang["_select_nodes/1"](nodeTypes);
+
+    if (nodes === null) {
+      Interpreter.raiseBifError("badarg", "erlang", "nodes", [nodeTypes]);
+    }
+
+    return Type.list(nodes.map((node) => Type.atom(node)));
+  },
+  // End nodes/1
+  // Deps: [:erlang._select_nodes/1]
 
   // Start not/1
   "not/1": (term) => {

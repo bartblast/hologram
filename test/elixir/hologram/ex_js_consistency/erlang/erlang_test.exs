@@ -10142,6 +10142,116 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  # always `hologram_client`. Other tests leave nodes behind on the server, so there the known nodes
+  # are checked by membership.
+  describe "nodes/1" do
+    test "visible" do
+      assert :erlang.nodes(:visible) == []
+    end
+
+    test "hidden" do
+      assert :erlang.nodes(:hidden) == []
+    end
+
+    test "connected" do
+      assert :erlang.nodes(:connected) == []
+    end
+
+    test "this" do
+      assert :erlang.nodes(:this) == [:nonode@nohost]
+    end
+
+    test "known, with a PID of another node" do
+      pid = build_pid(:a@host, 11, 222, 1)
+      nodes = :erlang.nodes(:known)
+
+      assert :a@host in nodes
+      assert List.last(nodes) == :nonode@nohost
+      assert :erlang.node(pid) == :a@host
+    end
+
+    test "known, with PIDs of two other nodes" do
+      pid_1 = build_pid(:b@host, 11, 222, 1)
+      pid_2 = build_pid(:a@host, 11, 222, 1)
+      nodes = :erlang.nodes(:known)
+
+      assert :b@host in nodes
+      assert :a@host in nodes
+      assert List.last(nodes) == :nonode@nohost
+      assert :erlang.node(pid_1) == :b@host
+      assert :erlang.node(pid_2) == :a@host
+    end
+
+    test "empty list" do
+      assert :erlang.nodes([]) == []
+    end
+
+    test "list of types" do
+      assert :erlang.nodes([:visible, :this]) == [:nonode@nohost]
+    end
+
+    test "list with a duplicated type" do
+      assert :erlang.nodes([:this, :this]) == [:nonode@nohost]
+    end
+
+    test "list of types with a node in common" do
+      pid = build_pid(:a@host, 11, 222, 1)
+      nodes = :erlang.nodes([:this, :known])
+
+      assert :a@host in nodes
+      assert Enum.count(nodes, &(&1 == :nonode@nohost)) == 1
+      assert List.last(nodes) == :nonode@nohost
+      assert :erlang.node(pid) == :a@host
+    end
+
+    test "invalid type" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid node type"),
+                   {:erlang, :nodes, [:abc]}
+    end
+
+    test "list with an invalid type" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[:this, :abc]]}
+    end
+
+    test "list with an item that isn't an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[1]]}
+    end
+
+    test "improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[:this | :known]]}
+    end
+
+    test "not an atom or a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "not a valid node type or list of valid node types"
+                   ),
+                   {:erlang, :nodes, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.nodes(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :nodes, [:abc], @erts_info}
+    end
+  end
+
   describe "not/1" do
     test "true" do
       assert :erlang.not(true) == false

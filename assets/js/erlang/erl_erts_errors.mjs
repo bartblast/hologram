@@ -589,6 +589,20 @@ const Erlang_Erl_Erts_Errors = {
       case "node":
         return args?.length === 1 ? ["not_pid"] : [];
 
+      case "nodes": {
+        if (args?.length !== 1) {
+          return [];
+        }
+
+        if (Type.isAtom(args[0])) {
+          return ["not a valid node type"];
+        }
+
+        return Type.isList(args[0])
+          ? ["not a list of valid node types"]
+          : ["not a valid node type or list of valid node types"];
+      }
+
       case "phash":
       case "phash2": {
         if (args?.length !== 2) {

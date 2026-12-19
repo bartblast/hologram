@@ -310,6 +310,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :monotonic_time, 1}, {:erlang, :_is_valid_time_unit, 1}},
     {{:erlang, :monotonic_time, 1}, {:erlang, :convert_time_unit, 3}},
     {{:erlang, :monotonic_time, 1}, {:erlang, :monotonic_time, 0}},
+    {{:erlang, :nodes, 1}, {:erlang, :_select_nodes, 1}},
     {{:erlang, :phash, 2}, {:erlang, :_make_hash, 1}},
     {{:erlang, :phash2, 1}, {:erlang, :_make_hash2, 1}},
     {{:erlang, :phash2, 2}, {:erlang, :_make_hash2, 1}},

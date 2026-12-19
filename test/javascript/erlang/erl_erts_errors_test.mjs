@@ -1922,6 +1922,79 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang nodes: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("nodes", Type.integer(1));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang nodes/1: invalid node type", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([Type.atom("abc")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a valid node type")]]),
+      );
+    });
+
+    it("erlang nodes/1: invalid list of node types", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([Type.list([Type.atom("abc")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a list of valid node types")],
+        ]),
+      );
+    });
+
+    it("erlang nodes/1: improper list", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([Type.improperList([Type.atom("this"), Type.atom("known")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a list of valid node types")],
+        ]),
+      );
+    });
+
+    it("erlang nodes/1: not an atom or a list", () => {
+      const stacktrace = erlangStacktrace(
+        "nodes",
+        Type.list([Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("not a valid node type or list of valid node types"),
+          ],
+        ]),
+      );
+    });
+
     it("erlang phash: arity instead of args", () => {
       const stacktrace = erlangStacktrace("phash", Type.integer(2));
 

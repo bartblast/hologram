@@ -19662,6 +19662,138 @@ describe("Erlang", () => {
     });
   });
 
+  // On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  // always `hologram_client`. Other tests leave nodes behind on the server, so there the known nodes
+  // are checked by membership.
+  describe("nodes/1", () => {
+    const nodes = Erlang["nodes/1"];
+
+    const localNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+
+    beforeEach(() => {
+      ERTS.nodeTable.reset();
+    });
+
+    it("visible", () => {
+      assert.deepStrictEqual(nodes(Type.atom("visible")), Type.list());
+    });
+
+    it("hidden", () => {
+      assert.deepStrictEqual(nodes(Type.atom("hidden")), Type.list());
+    });
+
+    it("connected", () => {
+      assert.deepStrictEqual(nodes(Type.atom("connected")), Type.list());
+    });
+
+    it("this", () => {
+      assert.deepStrictEqual(nodes(Type.atom("this")), Type.list([localNode]));
+    });
+
+    it("known, with a PID of another node", () => {
+      Type.pid("a@host", [11, 222, 1]);
+
+      assert.deepStrictEqual(
+        nodes(Type.atom("known")),
+        Type.list([Type.atom("a@host"), localNode]),
+      );
+    });
+
+    it("known, with PIDs of two other nodes", () => {
+      Type.pid("b@host", [11, 222, 1]);
+      Type.pid("a@host", [11, 222, 1]);
+
+      assert.deepStrictEqual(
+        nodes(Type.atom("known")),
+        Type.list([Type.atom("b@host"), Type.atom("a@host"), localNode]),
+      );
+    });
+
+    it("empty list", () => {
+      assert.deepStrictEqual(nodes(Type.list()), Type.list());
+    });
+
+    it("list of types", () => {
+      assert.deepStrictEqual(
+        nodes(Type.list([Type.atom("visible"), Type.atom("this")])),
+        Type.list([localNode]),
+      );
+    });
+
+    it("list with a duplicated type", () => {
+      assert.deepStrictEqual(
+        nodes(Type.list([Type.atom("this"), Type.atom("this")])),
+        Type.list([localNode]),
+      );
+    });
+
+    it("list of types with a node in common", () => {
+      Type.pid("a@host", [11, 222, 1]);
+
+      assert.deepStrictEqual(
+        nodes(Type.list([Type.atom("this"), Type.atom("known")])),
+        Type.list([Type.atom("a@host"), localNode]),
+      );
+    });
+
+    it("invalid type", () => {
+      assertBoxedError(
+        () => nodes(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid node type"),
+      );
+    });
+
+    it("list with an invalid type", () => {
+      assertBoxedError(
+        () => nodes(Type.list([Type.atom("this"), Type.atom("abc")])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list of valid node types"),
+      );
+    });
+
+    it("list with an item that isn't an atom", () => {
+      assertBoxedError(
+        () => nodes(Type.list([Type.integer(1)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list of valid node types"),
+      );
+    });
+
+    it("improper list", () => {
+      assertBoxedError(
+        () => nodes(Type.improperList([Type.atom("this"), Type.atom("known")])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list of valid node types"),
+      );
+    });
+
+    it("not an atom or a list", () => {
+      assertBoxedError(
+        () => nodes(Type.integer(1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "not a valid node type or list of valid node types",
+        ),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        nodes(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("nodes", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
   describe("not/1", () => {
     const not = Erlang["not/1"];
 

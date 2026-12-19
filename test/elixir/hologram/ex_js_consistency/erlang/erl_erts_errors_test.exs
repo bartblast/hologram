@@ -842,6 +842,42 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
     end
 
+    test "erlang nodes: arity instead of args" do
+      stacktrace = [{:erlang, :nodes, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang nodes/1: invalid node type" do
+      stacktrace = [{:erlang, :nodes, [:abc], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a valid node type"}
+    end
+
+    test "erlang nodes/1: invalid list of node types" do
+      stacktrace = [{:erlang, :nodes, [[:abc]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list of valid node types"
+             }
+    end
+
+    test "erlang nodes/1: improper list" do
+      stacktrace = [{:erlang, :nodes, [[:this | :known]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list of valid node types"
+             }
+    end
+
+    test "erlang nodes/1: not an atom or a list" do
+      stacktrace = [{:erlang, :nodes, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid node type or list of valid node types"
+             }
+    end
+
     test "erlang phash: arity instead of args" do
       stacktrace = [{:erlang, :phash, 2, @error_info}]
 
