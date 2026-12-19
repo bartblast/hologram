@@ -1332,7 +1332,7 @@ async function waitRequestsEnd(cdp, page) {
         continue;
       }
 
-      await checkWriteConfirmed(cdp, page, requestId, request);
+      await checkWriteConfirmed(cdp, page, requestId, request, deadline);
       confirmed.add(requestId);
     }
   } while (page.lastActivity !== checkedAt);
@@ -1356,16 +1356,28 @@ async function waitRequestsQuiet(page, deadline) {
   }
 }
 
-// Throws unless the server's answer to the write request, which has ended, confirms the write.
-async function checkWriteConfirmed(cdp, page, requestId, request) {
+// Throws unless the server's answer to the write request, which has ended, confirms the write and
+// can be read by the deadline.
+async function checkWriteConfirmed(cdp, page, requestId, request, deadline) {
   let answer = request.failure ?? `status ${request.status}`;
 
   if (request.failure === null && request.status === 200) {
-    const {base64Encoded, body} = await cdp.send(
-      "Network.getResponseBody",
-      {requestId},
-      page.sessionId,
-    );
+    const {base64Encoded, body} = await cdp
+      .send(
+        "Network.getResponseBody",
+        {requestId},
+        page.sessionId,
+        Math.max(deadline - performance.now(), 0),
+      )
+      .catch((error) => {
+        if (error instanceof CommandTimeoutError) {
+          throw new Error(
+            `${page.url}: the answer to a write couldn't be read within the ${WAIT_TIMEOUT_MS} ms its requests have to end`,
+          );
+        }
+
+        throw error;
+      });
 
     answer = base64Encoded ? Buffer.from(body, "base64").toString() : body;
 
