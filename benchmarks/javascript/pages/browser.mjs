@@ -119,6 +119,8 @@ const RECORDER_SCRIPT = `(() => {
     writes: 0,
   };
 
+  const currentPath = () => location.pathname + location.search;
+
   const timings = [];
 
   timings.push = function (...entries) {
@@ -313,7 +315,7 @@ const RECORDER_SCRIPT = `(() => {
   // the URL changed to the link's since the click. The page being left can still render after the
   // click, until the runtime has the next page and changes the URL.
   bench.navigationRender = (path, clickAt) =>
-    location.pathname === path && bench.pathChangedAt > clickAt
+    currentPath() === path && bench.pathChangedAt > clickAt
       ? timings.find(
           (entry, index) =>
             entry.kind === "render" &&
@@ -345,7 +347,7 @@ const RECORDER_SCRIPT = `(() => {
       frame,
       indexedDbWritesWaiting: bench.writes,
       lastEntries: timings.slice(-5).map(({at, kind, name}) => [kind, name, ago(at)]),
-      path: location.pathname,
+      path: currentPath(),
       pathChangedAgo: ago(bench.pathChangedAt),
       pointerEvents: bench.pointerEvents.map(({at, target, type}) => [
         type,
@@ -360,10 +362,10 @@ const RECORDER_SCRIPT = `(() => {
     const native = history[method];
 
     history[method] = function (...args) {
-      const pathBefore = location.pathname;
+      const pathBefore = currentPath();
       const result = native.apply(this, args);
 
-      if (location.pathname !== pathBefore) {
+      if (currentPath() !== pathBefore) {
         bench.pathChangedAt = performance.now();
       }
 
@@ -1069,7 +1071,7 @@ async function evaluate(cdp, page, expression) {
 }
 
 // Where the first element the selector finds that's shown lies once scrolled into view: its
-// middle in the window, and its link's path for a link. Throws when no such element is there.
+// middle in the window, and its link's path with its query for a link. Throws when no such element is there.
 async function locate(cdp, page, selector) {
   const location = await evaluate(
     cdp,
@@ -1082,8 +1084,9 @@ async function locate(cdp, page, selector) {
       }
 
       const {element, x, y} = location;
+      const url = element.href ? new URL(element.href) : null;
 
-      return {path: element.href ? new URL(element.href).pathname : null, x, y};
+      return {path: url && url.pathname + url.search, x, y};
     })()`,
   );
 
