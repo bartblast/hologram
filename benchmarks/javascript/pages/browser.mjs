@@ -119,7 +119,9 @@ const RECORDER_SCRIPT = `(() => {
     lastWriteAt: 0,
     navigatedAt: null,
     pointerEvents: [],
+    pushedRender: null,
     syncedAt: null,
+    taskRender: null,
     waiters: new Set(),
     writes: 0,
   };
@@ -129,11 +131,16 @@ const RECORDER_SCRIPT = `(() => {
   const timings = [];
 
   timings.push = function (...entries) {
+    const before = this.length;
     const length = Array.prototype.push.apply(this, entries);
 
-    for (const entry of entries) {
+    for (const [index, entry] of entries.entries()) {
       if (entry.kind === "action") {
         bench.counts.set(entry.name, bench.count(entry.name) + 1);
+      } else if (bench.taskRender === null && this[before + index - 1]?.kind !== "action") {
+        // Held until the running script ends, for a push of the history that follows in it.
+        bench.taskRender = entry;
+        queueMicrotask(() => (bench.taskRender = null));
       }
     }
 
@@ -330,15 +337,18 @@ const RECORDER_SCRIPT = `(() => {
 
   // The render that showed the page a click navigated to: the first that follows no action after
   // the history moved to the link's URL since the click. The page being left can still render after
-  // the click, until the runtime has the next page and pushes its entry.
+  // the click, until the runtime has the next page and pushes its entry. A page whose code the
+  // runtime holds already, like the one the link is on, renders right before that push, in the same
+  // script.
   bench.navigationRender = (path, clickAt) =>
     currentPath() === path && bench.navigatedAt > clickAt
-      ? timings.find(
+      ? (bench.pushedRender ??
+        timings.find(
           (entry, index) =>
             entry.kind === "render" &&
             entry.at > bench.navigatedAt &&
             timings[index - 1]?.kind !== "action",
-        )
+        ))
       : undefined;
 
   // What tells why a navigation didn't end, with how many milliseconds ago each thing happened, so
@@ -386,6 +396,7 @@ const RECORDER_SCRIPT = `(() => {
 
       if (method === "pushState" || currentPath() !== pathBefore) {
         bench.navigatedAt = performance.now();
+        bench.pushedRender = bench.taskRender;
       }
 
       return result;
