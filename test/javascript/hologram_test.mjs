@@ -9833,6 +9833,24 @@ describe("Hologram", () => {
       assert.deepStrictEqual(executedNames(), ["typed", "close", "submit"]);
     });
 
+    it("runs the rest of the form's debounced dispatches at once after one submits another form", () => {
+      const otherForm = document.createElement("form");
+
+      Debouncer.run(form.firstChild, 0, 1000, () =>
+        Hologram.handleSubmitEvent({target: otherForm}),
+      );
+
+      Debouncer.run(form.firstChild, 1, 1000, dispatch("typed"));
+
+      Hologram.holdForClick(new window.MouseEvent("click"), {}, 0);
+
+      Hologram.handleSubmitEvent({target: form});
+      assert.deepStrictEqual(executedNames(), ["typed"]);
+
+      dispatch("submit")();
+      assert.deepStrictEqual(executedNames(), ["typed"]);
+    });
+
     it("keeps the hold when a debounced dispatch raises", () => {
       const error = new Error("my message");
 

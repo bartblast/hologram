@@ -2331,14 +2331,16 @@ export default class Hologram {
   // form's pending debounced dispatches run first. They run at once even when a click holds its
   // dispatches (see holdForClick): pressing Enter in a field clicks the form's submit button, and
   // what was typed before that click is no part of it. Held, they would render only after the
-  // submit event's params are read from the form.
+  // submit event's params are read from the form. One of them can submit another form, whose flush
+  // ends inside this one.
   static handleSubmitEvent(event) {
+    const wasFlushingForm = $.#isFlushingForm;
     $.#isFlushingForm = true;
 
     try {
       Debouncer.flushWithin(event.target);
     } finally {
-      $.#isFlushingForm = false;
+      $.#isFlushingForm = wasFlushingForm;
     }
   }
 
