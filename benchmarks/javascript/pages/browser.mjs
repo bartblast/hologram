@@ -762,6 +762,7 @@ async function loadPage(cdp, url, initScript = null) {
     inFlight: new Set(),
     lastActivity: performance.now(),
     loaded: false,
+    mainFrameId: null,
     requests: new Map(),
     sessionId: null,
     step: "its load",
@@ -867,7 +868,7 @@ async function loadDocument(cdp, page, start) {
 }
 
 // Throws when the load of the URL ended at another one, like a login page, which one side alone
-// could redirect to. The document's URL has no fragment.
+// could lead to. The page's URL is kept without its fragment.
 function checkDocumentUrl(page, url) {
   if (page.documentUrl !== url.split("#")[0]) {
     throw new Error(`${url} led to another page, ${page.documentUrl}`);
@@ -1036,6 +1037,7 @@ function receivePageEvent(page, method, params) {
     case "Page.frameNavigated":
       if (!params.frame.parentId) {
         page.documentShownAt = performance.now();
+        page.mainFrameId = params.frame.id;
         page.documentUrl = params.frame.url;
 
         // What the document before it still had in flight ended with it, and Chrome doesn't always
@@ -1045,6 +1047,13 @@ function receivePageEvent(page, method, params) {
             page.inFlight.delete(id);
           }
         }
+      }
+      break;
+
+    // A page can move on without a new document, like with history.replaceState.
+    case "Page.navigatedWithinDocument":
+      if (params.frameId === page.mainFrameId) {
+        page.documentUrl = params.url.split("#")[0];
       }
       break;
 
