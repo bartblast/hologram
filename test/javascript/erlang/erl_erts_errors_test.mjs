@@ -1902,6 +1902,25 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang node: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("node", Type.integer(1));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang node: not a pid", () => {
+      const stacktrace = erlangStacktrace("node", Type.list([Type.atom("a")]));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a pid")]]),
+      );
+    });
+
     it("erlang phash: arity instead of args", () => {
       const stacktrace = erlangStacktrace("phash", Type.integer(2));
 

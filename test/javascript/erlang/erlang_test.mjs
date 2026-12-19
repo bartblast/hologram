@@ -19585,6 +19585,76 @@ describe("Erlang", () => {
     });
   });
 
+  // On the server, the local node's identifiers give `nonode@nohost` if the node is not alive,
+  // or the actual node name if it is. On the client they always give `hologram_client`.
+  describe("node/1", () => {
+    const node = Erlang["node/1"];
+
+    it("local node's PID", () => {
+      const term = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+
+      assert.deepStrictEqual(node(term), Type.atom(ERTS.nodeTable.CLIENT_NODE));
+    });
+
+    it("another node's PID", () => {
+      const term = Type.pid("a@host", [11, 222, 1]);
+
+      assert.deepStrictEqual(node(term), Type.atom("a@host"));
+    });
+
+    it("local node's port", () => {
+      const term = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]);
+
+      assert.deepStrictEqual(node(term), Type.atom(ERTS.nodeTable.CLIENT_NODE));
+    });
+
+    it("another node's port", () => {
+      const term = Type.port("a@host", [5, 1]);
+
+      assert.deepStrictEqual(node(term), Type.atom("a@host"));
+    });
+
+    it("local node's reference", () => {
+      const term = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+      assert.deepStrictEqual(node(term), Type.atom(ERTS.nodeTable.CLIENT_NODE));
+    });
+
+    it("another node's reference", () => {
+      const term = Type.reference("a@host", 1, [1, 2, 3]);
+
+      assert.deepStrictEqual(node(term), Type.atom("a@host"));
+    });
+
+    it("not a PID, port or reference", () => {
+      assertBoxedError(
+        () => node(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a pid"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        node(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("node", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("nodes/0", () => {
+    it("returns an empty list", () => {
+      assert.deepStrictEqual(Erlang["nodes/0"](), Type.list());
+    });
+  });
+
   describe("not/1", () => {
     const not = Erlang["not/1"];
 

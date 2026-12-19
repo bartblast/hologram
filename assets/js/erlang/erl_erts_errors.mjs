@@ -579,6 +579,9 @@ const Erlang_Erl_Erts_Errors = {
       case "time_offset":
         return ["bad_time_unit"];
 
+      case "node":
+        return args?.length === 1 ? ["not_pid"] : [];
+
       case "phash":
       case "phash2": {
         if (args?.length !== 2) {

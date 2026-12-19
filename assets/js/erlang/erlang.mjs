@@ -5480,6 +5480,25 @@ const Erlang = {
   // End node/0
   // Deps: []
 
+  // Start node/1
+  "node/1": (term) => {
+    if (!Type.isPid(term) && !Type.isPort(term) && !Type.isReference(term)) {
+      Interpreter.raiseBifError("badarg", "erlang", "node", [term]);
+    }
+
+    return Type.atom(term.node);
+  },
+  // End node/1
+  // Deps: []
+
+  // The client never connects to other nodes.
+  // Start nodes/0
+  "nodes/0": () => {
+    return Type.list();
+  },
+  // End nodes/0
+  // Deps: []
+
   // Start not/1
   "not/1": (term) => {
     if (!Type.isBoolean(term)) {

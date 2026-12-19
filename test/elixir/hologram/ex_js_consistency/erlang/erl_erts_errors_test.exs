@@ -830,6 +830,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid time unit"}
     end
 
+    test "erlang node: arity instead of args" do
+      stacktrace = [{:erlang, :node, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang node: not a pid" do
+      stacktrace = [{:erlang, :node, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
+    end
+
     test "erlang phash: arity instead of args" do
       stacktrace = [{:erlang, :phash, 2, @error_info}]
 

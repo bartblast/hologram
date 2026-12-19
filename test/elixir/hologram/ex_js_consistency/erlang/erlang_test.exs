@@ -10071,6 +10071,71 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # On the server, the local node's identifiers give `nonode@nohost` if the node is not alive,
+  # or the actual node name if it is. On the client they always give `hologram_client`.
+  describe "node/1" do
+    test "local node's PID" do
+      term = pid("0.11.222")
+
+      assert :erlang.node(term) == :nonode@nohost
+    end
+
+    test "another node's PID" do
+      term = build_pid(:a@host, 11, 222, 1)
+
+      assert :erlang.node(term) == :a@host
+    end
+
+    test "local node's port" do
+      term = port("0.5")
+
+      assert :erlang.node(term) == :nonode@nohost
+    end
+
+    test "another node's port" do
+      term = build_port(:a@host, 5, 1)
+
+      assert :erlang.node(term) == :a@host
+    end
+
+    test "local node's reference" do
+      term = make_ref()
+
+      assert :erlang.node(term) == :nonode@nohost
+    end
+
+    test "another node's reference" do
+      term = build_ref(:a@host, 1, [1, 2, 3])
+
+      assert :erlang.node(term) == :a@host
+    end
+
+    test "not a PID, port or reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :node, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.node(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :node, [:abc], @erts_info}
+    end
+  end
+
+  describe "nodes/0" do
+    test "returns an empty list" do
+      assert :erlang.nodes() == []
+    end
+  end
+
   describe "not/1" do
     test "true" do
       assert :erlang.not(true) == false
