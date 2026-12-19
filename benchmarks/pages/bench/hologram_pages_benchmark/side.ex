@@ -111,12 +111,7 @@ defmodule HologramPagesBenchmark.Side do
 
     copy_app!(app_source, side.app_path, log)
 
-    mix_exs_path = Path.join(side.app_path, "mix.exs")
-
-    mix_exs_path
-    |> File.read!()
-    |> rewrite_hologram_dep(side.hologram_path)
-    |> then(&File.write!(mix_exs_path, &1))
+    point_app_at_hologram!(side.app_path, side.hologram_path)
 
     # An app may read Hologram's files through deps/hologram, like an asset build importing from it,
     # which a path dep alone doesn't give it. Mix leaves deps/ alone for a path dep.
@@ -145,6 +140,30 @@ defmodule HologramPagesBenchmark.Side do
   """
   @spec build_log(t) :: String.t()
   def build_log(side), do: Path.join(side.log_dir, "#{side.name}-build.log")
+
+  @doc """
+  Rewrites the Hologram dep in the mix.exs of the app's copy to a path dep on the given folder, see
+  `rewrite_hologram_dep/2`. When the app's mix.exs or mix.lock is a symlink, so is the copy's, and a
+  file takes its place first. So neither this nor fetching the deps, which can change the lock,
+  touches what it points at.
+  """
+  @spec point_app_at_hologram!(String.t(), String.t()) :: :ok
+  def point_app_at_hologram!(app_path, hologram_path) do
+    mix_exs_path = Path.join(app_path, "mix.exs")
+
+    replace_link!(mix_exs_path)
+
+    app_path
+    |> Path.join("mix.lock")
+    |> replace_link!()
+
+    mix_exs =
+      mix_exs_path
+      |> File.read!()
+      |> rewrite_hologram_dep(hologram_path)
+
+    File.write!(mix_exs_path, mix_exs)
+  end
 
   @doc """
   Returns the given mix.exs text with its Hologram dep, whatever form it takes, replaced by a path
@@ -246,6 +265,16 @@ defmodule HologramPagesBenchmark.Side do
   defp hologram_dep?({:{}, _meta, [{:__block__, _name_meta, [:hologram]} | _rest]}), do: true
 
   defp hologram_dep?(_node), do: false
+
+  # Puts a file with the same content in place of the symlink at the path, if there's one.
+  defp replace_link!(path) do
+    if match?({:ok, _target}, File.read_link(path)) do
+      content = File.read!(path)
+
+      File.rm!(path)
+      File.write!(path, content)
+    end
+  end
 
   defp resolve!(ref, repo_path) do
     commit = if ref == @worktree, do: "HEAD", else: ref

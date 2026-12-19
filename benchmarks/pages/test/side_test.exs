@@ -250,6 +250,44 @@ defmodule HologramPagesBenchmark.SideTest do
     end
   end
 
+  describe "point_app_at_hologram!/2" do
+    @describetag :tmp_dir
+
+    @mix_exs ~s|[{:hologram, "~> 0.1"}]|
+    @rewritten ~s|[{:hologram, path: "/side/hologram", override: true}]|
+
+    test "rewrites the dep in the copy's mix.exs", %{tmp_dir: tmp_dir} do
+      mix_exs_path = Path.join(tmp_dir, "mix.exs")
+      File.write!(mix_exs_path, @mix_exs)
+
+      assert Side.point_app_at_hologram!(tmp_dir, "/side/hologram") == :ok
+      assert File.read!(mix_exs_path) == @rewritten
+    end
+
+    test "leaves the files that a symlinked mix.exs and mix.lock point at", %{tmp_dir: tmp_dir} do
+      app_path = Path.join(tmp_dir, "copy")
+      File.mkdir_p!(app_path)
+
+      for name <- ["mix.exs", "mix.lock"] do
+        original_path = Path.join(tmp_dir, name)
+        File.write!(original_path, @mix_exs)
+        File.ln_s!(original_path, Path.join(app_path, name))
+      end
+
+      mix_exs_path = Path.join(app_path, "mix.exs")
+      mix_lock_path = Path.join(app_path, "mix.lock")
+      original_mix_exs_path = Path.join(tmp_dir, "mix.exs")
+
+      assert Side.point_app_at_hologram!(app_path, "/side/hologram") == :ok
+
+      assert File.read!(mix_exs_path) == @rewritten
+      assert File.read!(original_mix_exs_path) == @mix_exs
+
+      assert File.lstat!(mix_lock_path).type == :regular
+      assert File.read!(mix_lock_path) == @mix_exs
+    end
+  end
+
   # Makes the folder a Git repo with everything in it committed, and returns the short sha.
   defp commit_all!(dir) do
     git!(dir, ["init", "--quiet"])
