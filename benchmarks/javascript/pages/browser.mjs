@@ -209,7 +209,8 @@ const RECORDER_SCRIPT = `(() => {
   // page gets a turn between runs, for what it has waiting. An element is located again only when
   // another one is now the first shown that matches, or it stopped matching or being shown itself,
   // since locating makes the browser lay out the page. For the same reason a change of size alone
-  // goes unnoticed.
+  // goes unnoticed, and so does a clicked element that only moves, since the event is sent to the
+  // element itself. A mouse_down locates every time, since its action is likely to read where it was.
   bench.repeat = async (times, steps, timeoutMs) => {
     const startAt = performance.now();
     const located = new Map();
@@ -283,6 +284,7 @@ const RECORDER_SCRIPT = `(() => {
           }
 
           case "mouse_down":
+            located.delete(args[0]);
             mouse = locate(args[0]);
             dispatch(mouse, "down", 1);
             break;
