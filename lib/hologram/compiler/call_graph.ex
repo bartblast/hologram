@@ -521,6 +521,7 @@ defmodule Hologram.Compiler.CallGraph do
     {IO, :warn_once, 3},
     {Kernel, :inspect, 1},
     {Kernel, :inspect, 2},
+    {Protocol.UndefinedError, :message, 1},
     {String, :contains?, 2},
     {String, :downcase, 1},
     {String, :downcase, 2},
@@ -614,6 +615,9 @@ defmodule Hologram.Compiler.CallGraph do
     ],
     manually_ported_io_module: [
       {:erlang, :iolist_to_binary, 1}
+    ],
+    manually_ported_protocol_undefined_error_module: [
+      {Kernel, :inspect, 2}
     ],
     # Raised by name, for the reason given at manually_ported_auth_module.
     manually_ported_router_helpers_module: [
