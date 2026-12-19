@@ -10,6 +10,7 @@ import PromiseRegistry from "./erts/promise_registry.mjs";
 import RegexEngine from "./erts/regex/regex_engine.mjs";
 import RegexPatternRegistry from "./erts/regex_pattern_registry.mjs";
 import UnicodeTables from "./erts/unicode_tables.mjs";
+import Bitstring from "./bitstring.mjs";
 import Sequence from "./common/sequence.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
@@ -66,10 +67,21 @@ export default class ERTS {
   // Entries are released via takePromise() when Task.await/1 is called.
   static promiseRegistry = PromiseRegistry;
 
-  // Lazy getter to avoid referencing the class binding while the module
-  // cycle erts -> regex engine -> bitstring -> erts is still initializing.
+  // Lazy getter, since the engine is given classes of the module cycle
+  // erts -> bitstring -> erts, which may still be initializing with this one.
+  static #regex = null;
+
   static get regex() {
-    return RegexEngine;
+    if ($.#regex === null) {
+      RegexEngine.provideDeps({Bitstring, ERTS, Type});
+      $.#regex = RegexEngine;
+    }
+
+    return $.#regex;
+  }
+
+  static set regex(engine) {
+    $.#regex = engine;
   }
 
   static regexPatternRegistry = RegexPatternRegistry;

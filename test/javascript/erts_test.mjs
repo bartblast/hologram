@@ -97,6 +97,25 @@ describe("ERTS", () => {
     });
   });
 
+  describe("regex", () => {
+    let originalEngine;
+
+    beforeEach(() => {
+      originalEngine = ERTS.regex;
+    });
+
+    afterEach(() => {
+      ERTS.regex = originalEngine;
+    });
+
+    it("gives the engine that was set", () => {
+      const engine = {};
+      ERTS.regex = engine;
+
+      assert.strictEqual(ERTS.regex, engine);
+    });
+  });
+
   describe("registerModuleMetadata()", () => {
     afterEach(() => {
       ERTS.moduleMetadata = {};
