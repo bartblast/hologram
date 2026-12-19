@@ -1084,6 +1084,13 @@ async function measureSizes(cdp, sides, paths) {
         for (const bundleUrl of bundleUrls) {
           sizes[side.name].push(await measureFile(bundleUrl));
         }
+
+        // What the page logged meanwhile arrives before the answer to a command sent after it.
+        page.step = "the measuring of its bundles";
+        await evaluate(cdp, page, "null");
+        checkErrors(page);
+      } catch (error) {
+        throw withPageDetails(page, error);
       } finally {
         // The measuring's own error is the one worth reporting.
         await closePage(cdp, page).catch(() => {});
