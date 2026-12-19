@@ -51,7 +51,13 @@ Hologram itself doesn't need `Node.js` or `npm`. You need them only if your app 
 Add the Hologram package to your dependencies list in `mix.exs`:
 
 ```elixir
-{:hologram, "~> 0.12"},
+{:hologram, "~> 0.13"},
+```
+
+If your `mix.exs` has `lazy_html` with `only: :test`, which Phoenix 1.8 or newer adds to new apps, remove the `only: :test` part. Hologram needs `lazy_html` in every environment, and `mix deps.get` fails with a "Dependencies have diverged" error otherwise:
+
+```elixir
+{:lazy_html, ">= 0.1.0"},
 ```
 
 #### 2. Fetch Dependencies
@@ -2887,7 +2893,7 @@ Hologram implements several optimizations to make page transitions feel instant:
 
 ##### Prefetching
 
-When a user interacts with a link, Hologram starts prefetching the target page on the `$pointer_down` event. On the `$click` event that follows, the current page is replaced with the prefetched content, making the transition feel instantaneous. A link followed without a pointer press, like from the keyboard or a screen reader, fetches the target page on the `$click` event instead.
+When a user interacts with a link, Hologram starts prefetching the target page on the `$pointer_down` event. On the `$click` event that follows, the current page is replaced with the prefetched content, making the transition feel instantaneous. Only a press with the main mouse button or the first finger, with no modifier key held, starts prefetching, so a right-click, a middle-click or a Shift+click doesn't. A link followed without a pointer press, like from the keyboard or a screen reader, fetches the target page on the `$click` event instead.
 
 ##### Browser History
 
@@ -6526,6 +6532,16 @@ end
 
 `DB.create` validates the entity and writes it. It returns `{:ok, entity}` with the timestamps filled in, or `{:error, violations}` with the reasons Entities lists, and nothing is written. The entity keeps the ID `new` gave it, so you can point other entities at it before it's written, in the same transaction or action.
 
+To create an entity with related entities in a to-many, like a task with a tag, add them with `add_relationship` before the create:
+
+```elixir
+Task.new(title: "Write the docs", project_id: project.id)
+|> add_relationship(:tags, urgent)
+|> DB.create()
+```
+
+`DB.create` saves the task and its tags together, so when it returns an error, it has saved neither. The `:create` rules check the tags along with the rest of the task, as Access Control describes.
+
 #### Updating Entities
 
 Change an entity with the write stages, which `use Hologram.DB` imports. Each one sets the new value on the entity and records the change in the entity's struct, so the struct remembers what was changed on it. `DB.update` sends those recorded changes to be written, and nothing else. `put_attribute` sets attributes, and a to-one through its `_id` field:
@@ -6568,6 +6584,8 @@ task =
 ```
 
 Adding a link that's already there, or removing one that isn't, changes nothing. The relationship's field keeps what the query read, so read the entity again to see the new links. An inverse can't be written. To move a task to another project, set the task's `project_id`.
+
+`add_relationship` also works on a new entity, before its create, as Creating Entities above shows.
 
 The write stages combine. One `DB.update` writes everything recorded on the entity, values, counters and links, together.
 
@@ -6812,7 +6830,7 @@ The options on one line must all hold at once, so the member's update line needs
 Each operation checks a different version of the entity:
 
 - `:read` checks each stored entity, and a user gets only the ones a line allows.
-- `:create` checks the new entity, with the values it's created with. A to-many the rule reads, like `count(project.tasks)`, doesn't include the entity being created.
+- `:create` checks the new entity, with the values and relationships it's created with. The `:update` lines aren't asked about those relationships. A to-many of the new entity holds the entities added before the create, so with the tags from Writing Data, `allow :create, when: none(tag <- tags, tag.name == "archived")` refuses a task created with the archived tag. A to-many of another entity, like `project.tasks`, doesn't include the entity being created.
 - `:update` checks the entity as stored, before the change. Rules About Changes below shows how to check the values after it.
 - `:delete` checks the entity as stored. Users can't be deleted yet, so a `:delete` line on the user entity type fails the build, as The User Entity in Entities says.
 

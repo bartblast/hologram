@@ -3580,8 +3580,10 @@ describe("Hologram", () => {
     });
 
     const notIgnoredEvent = {
+      button: 0,
       clientX: 10,
       clientY: 20,
+      isPrimary: true,
       movementX: 5,
       movementY: 15,
       offsetX: 30,
@@ -4110,10 +4112,10 @@ describe("Hologram", () => {
       );
     });
 
-    it("prefetch page action", () => {
+    describe("prefetch page action", () => {
       // Spec DOM: [expression: {[action: :__prefetch_page__, params: %{to: MyPage}]}],
       // which is equivalent to [{:expression, {[{:action, :__prefetch_page__}, {:params, %{to: MyPage}}]}}]
-      const actionSpecDom = Type.keywordList([
+      const prefetchSpecDom = Type.keywordList([
         [
           Type.atom("expression"),
           Type.tuple([
@@ -4128,49 +4130,106 @@ describe("Hologram", () => {
         ],
       ]);
 
-      const dispatch = Hologram.handleUiEvent(
-        notIgnoredEvent,
-        eventType,
-        actionSpecDom,
-        defaultTarget,
-      );
+      // The presses that can't become a click that navigates.
+      const notNavigatingPresses = [
+        ["a middle button press", {button: 1}],
+        ["a right button press", {button: 2}],
+        ["a press with alt held", {altKey: true}],
+        ["a press with ctrl held", {ctrlKey: true}],
+        ["a press with meta held", {metaKey: true}],
+        ["a press with shift held", {shiftKey: true}],
+        [
+          "a press of a second finger",
+          {isPrimary: false, pointerType: "touch"},
+        ],
+      ];
 
-      dispatch();
+      it("runs for a plain mouse press", () => {
+        const dispatch = Hologram.handleUiEvent(
+          notIgnoredEvent,
+          "pointerdown",
+          prefetchSpecDom,
+          defaultTarget,
+        );
 
-      sinon.assert.notCalled(clientSendCommandStub);
-      sinon.assert.notCalled(executeActionStub);
-      sinon.assert.notCalled(executeLoadPrefetchedPageActionStub);
-      sinon.assert.notCalled(scheduleActionStub);
+        dispatch();
 
-      const expectedAction = Type.actionStruct({
-        name: Type.atom("__prefetch_page__"),
-        params: Type.map([
-          [Type.atom("to"), Type.alias("MyPage")],
-          [
-            Type.atom("event"),
-            Type.map([
-              [Type.atom("client_x"), Type.float(10)],
-              [Type.atom("client_y"), Type.float(20)],
-              [Type.atom("movement_x"), Type.float(5)],
-              [Type.atom("movement_y"), Type.float(15)],
-              [Type.atom("offset_x"), Type.float(30)],
-              [Type.atom("offset_y"), Type.float(40)],
-              [Type.atom("page_x"), Type.float(1)],
-              [Type.atom("page_y"), Type.float(2)],
-              [Type.atom("pointer_type"), Type.atom("mouse")],
-              [Type.atom("screen_x"), Type.float(100)],
-              [Type.atom("screen_y"), Type.float(200)],
-            ]),
-          ],
-        ]),
-        target: defaultTarget,
+        sinon.assert.notCalled(clientSendCommandStub);
+        sinon.assert.notCalled(executeActionStub);
+        sinon.assert.notCalled(executeLoadPrefetchedPageActionStub);
+        sinon.assert.notCalled(scheduleActionStub);
+
+        const expectedAction = Type.actionStruct({
+          name: Type.atom("__prefetch_page__"),
+          params: Type.map([
+            [Type.atom("to"), Type.alias("MyPage")],
+            [
+              Type.atom("event"),
+              Type.map([
+                [Type.atom("client_x"), Type.float(10)],
+                [Type.atom("client_y"), Type.float(20)],
+                [Type.atom("movement_x"), Type.float(5)],
+                [Type.atom("movement_y"), Type.float(15)],
+                [Type.atom("offset_x"), Type.float(30)],
+                [Type.atom("offset_y"), Type.float(40)],
+                [Type.atom("page_x"), Type.float(1)],
+                [Type.atom("page_y"), Type.float(2)],
+                [Type.atom("pointer_type"), Type.atom("mouse")],
+                [Type.atom("screen_x"), Type.float(100)],
+                [Type.atom("screen_y"), Type.float(200)],
+              ]),
+            ],
+          ]),
+          target: defaultTarget,
+        });
+
+        sinon.assert.calledOnceWithExactly(
+          executePrefetchPageActionStub,
+          expectedAction,
+          notIgnoredEvent.target,
+        );
       });
 
-      sinon.assert.calledOnceWithExactly(
-        executePrefetchPageActionStub,
-        expectedAction,
-        notIgnoredEvent.target,
-      );
+      it("runs for a press of the first finger", () => {
+        const dispatch = Hologram.handleUiEvent(
+          {...notIgnoredEvent, pointerType: "touch"},
+          "pointerdown",
+          prefetchSpecDom,
+          defaultTarget,
+        );
+
+        dispatch();
+
+        sinon.assert.calledOnce(executePrefetchPageActionStub);
+      });
+
+      for (const [name, eventProps] of notNavigatingPresses) {
+        it(`doesn't run for ${name}`, () => {
+          const dispatch = Hologram.handleUiEvent(
+            {...notIgnoredEvent, ...eventProps},
+            "pointerdown",
+            prefetchSpecDom,
+            defaultTarget,
+          );
+
+          dispatch();
+
+          sinon.assert.notCalled(executePrefetchPageActionStub);
+        });
+
+        it(`leaves an app's own action to run for ${name}`, () => {
+          const dispatch = Hologram.handleUiEvent(
+            {...notIgnoredEvent, ...eventProps},
+            "pointerdown",
+            actionSpecDom,
+            defaultTarget,
+          );
+
+          dispatch();
+
+          sinon.assert.calledOnce(executeActionStub);
+        });
+      }
     });
 
     it("command", () => {

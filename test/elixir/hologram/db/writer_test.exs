@@ -52,6 +52,7 @@ defmodule Hologram.DB.WriterTest do
   alias Hologram.Test.Fixtures.Policy.Module59, as: ChangedTask
   alias Hologram.Test.Fixtures.Policy.Module60, as: ChangedLabel
   alias Hologram.Test.Fixtures.Policy.Module64
+  alias Hologram.Test.Fixtures.Policy.Module70, as: LinkedCreate
   alias Hologram.Test.Fixtures.Policy.Module9
   alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersModule18
 
@@ -446,6 +447,166 @@ defmodule Hologram.DB.WriterTest do
       end
 
       assert DB.read(Module1, entity.id).priority == 5
+    end
+  end
+
+  describe "create/2 of an entity with recorded links" do
+    defp create_label(blocked) do
+      %{blocked: blocked}
+      |> ChangedLabel.new()
+      |> DB.create!()
+    end
+
+    defp link_labels(entity, labels) do
+      Enum.reduce(labels, entity, &add_relationship(&2, :labels, &1))
+    end
+
+    defp linked_ids(entity, relationship_name) do
+      LinkedCreate
+      |> EntityOperations.related_rows(entity.id, relationship_name)
+      |> Enum.map(& &1.id)
+    end
+
+    setup do
+      [blocked: create_label(true), open: create_label(false), other: create_label(false)]
+    end
+
+    test "writes the links outside a session, skipping recorded deletes", labels do
+      entity =
+        LinkedCreate.new()
+        |> link_labels([labels.open, labels.blocked])
+        |> delete_relationship(:labels, labels.other)
+
+      assert {:ok, created} = create(entity)
+      assert linked_ids(entity, :labels) == Enum.sort([labels.open.id, labels.blocked.id])
+
+      assert created.__meta__.relationship_ops == %{}
+
+      assert entity_oplog_authorities(entity.id) == [
+               {"create", "outside_session", nil},
+               {"add_relationship", "outside_session", nil},
+               {"add_relationship", "outside_session", nil}
+             ]
+    end
+
+    test "writes the links under a trust claim, whatever the rules say", labels do
+      user = create_user("linked_create_trust@example.com")
+
+      entity =
+        LinkedCreate.new()
+        |> link_labels([labels.open])
+        |> trust()
+
+      assert {:ok, _created} = as_user(user, fn -> create(entity) end)
+      assert linked_ids(entity, :labels) == [labels.open.id]
+
+      assert entity_oplog_authorities(entity.id) == [
+               {"create", "trust", user.id},
+               {"add_relationship", "trust", user.id}
+             ]
+    end
+
+    # The update rule holds only for an entity with a blocked label.
+    test "writes links the create rule lets through, asking no update rule", labels do
+      user = create_user("linked_create_rules@example.com")
+
+      entity =
+        %{rule: "none"}
+        |> LinkedCreate.new()
+        |> link_labels([labels.open, labels.other])
+
+      assert {:ok, _created} = as_user(user, fn -> create(entity) end)
+      assert linked_ids(entity, :labels) == Enum.sort([labels.open.id, labels.other.id])
+
+      assert entity_oplog_authorities(entity.id) == [
+               {"create", "rules", user.id},
+               {"add_relationship", "rules", user.id},
+               {"add_relationship", "rules", user.id}
+             ]
+
+      refused =
+        %{rule: "none"}
+        |> LinkedCreate.new()
+        |> link_labels([labels.open, labels.blocked])
+
+      expected_msg = "not allowed to create #{inspect(LinkedCreate)} #{inspect(refused.id)}"
+
+      assert_error AccessDeniedError, expected_msg, fn ->
+        as_user(user, fn -> create(refused) end)
+      end
+
+      assert EntityOperations.get(LinkedCreate, refused.id) == nil
+    end
+
+    test "writes a link to the entity itself under the rules" do
+      entity = LinkedCreate.new(name: "peer", rule: "peers")
+      linked = add_relationship(entity, :peers, entity)
+
+      assert {:ok, _created} = as_user(nil, fn -> create(linked) end)
+      assert linked_ids(entity, :peers) == [entity.id]
+    end
+
+    test "raises for a target with no row and writes nothing", labels do
+      user = create_user("linked_create_missing@example.com")
+
+      entity =
+        %{rule: "none"}
+        |> LinkedCreate.new()
+        |> link_labels([labels.open, Entity.generate_id()])
+
+      for write <- [fn -> create(entity) end, fn -> as_user(user, fn -> create(entity) end) end] do
+        error = assert_raise Postgrex.Error, write
+
+        assert error.postgres.code == :foreign_key_violation
+        assert EntityOperations.get(LinkedCreate, entity.id) == nil
+        assert linked_ids(entity, :labels) == []
+        assert entity_oplog_authorities(entity.id) == []
+      end
+    end
+
+    test "raises for an invalid target id and writes nothing" do
+      entity = LinkedCreate.new(rule: "none")
+      metadata = %Metadata{relationship_ops: %{{:labels, "invalid"} => :add}}
+      linked = %{entity | __meta__: metadata}
+
+      expected_msg =
+        ~s(invalid id "invalid" - entity ids are strings of 22 base62 characters)
+
+      for write <- [fn -> create(linked) end, fn -> as_user(nil, fn -> create(linked) end) end] do
+        assert_error MisuseError, expected_msg, fn -> write.() end
+        assert EntityOperations.get(LinkedCreate, entity.id) == nil
+      end
+    end
+
+    test "records the stamp the struct carries on the row and the links", labels do
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      stamp = DateTime.to_unix(written_at, :microsecond)
+
+      entity =
+        LinkedCreate.new()
+        |> link_labels([labels.open])
+        |> Map.update!(:__meta__, &%{&1 | stamp: stamp})
+
+      assert {:ok, _created} = create(entity)
+
+      assert [
+               {"create", ^written_at, created_at},
+               {"add_relationship", ^written_at, added_at}
+             ] = effect_times(entity.id)
+
+      assert DateTime.after?(created_at, written_at)
+      assert DateTime.after?(added_at, written_at)
+    end
+
+    test "records the server's time as both for a struct carrying no stamp", labels do
+      entity = link_labels(LinkedCreate.new(), [labels.open])
+
+      assert {:ok, _created} = create(entity)
+
+      assert [
+               {"create", created_at, created_at},
+               {"add_relationship", added_at, added_at}
+             ] = effect_times(entity.id)
     end
   end
 

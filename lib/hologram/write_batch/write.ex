@@ -7,8 +7,8 @@ defmodule Hologram.WriteBatch.Write do
   # attributes and the revisions the writer saw - or, for an edge, the relationship and the row at
   # the other end. The old values are the grant a revocation takes, and empty for every other op. A
   # cancel of a job carries nothing more than the row, not even a stamp. An edge also says whether it
-  # came from the same call as the write before it: one update/1 sends its values and each of its
-  # edges as writes of their own.
+  # came from the same call as the write before it: one create/1 sends its row and each of its links
+  # as writes of their own, and one update/1 its values and each of its edges.
   #
   # The create of a row made for an older build's update says which reference of which row it was made
   # for, and the fields the batch sent, each with its stamp. The applier sets it from the rewriting,

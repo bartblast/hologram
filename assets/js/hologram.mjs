@@ -802,7 +802,13 @@ export default class Hologram {
               eventTarget,
             );
 
+          // The press is checked here rather than in PointerEvent.isEventIgnored(), because an app's
+          // own $pointer_down binding must still run for every press.
           case "__prefetch_page__":
+            if (!$.#canPressNavigate(event)) {
+              return;
+            }
+
             return Hologram.executePrefetchPageAction(dispatch, eventTarget);
 
           default: {
@@ -1747,6 +1753,16 @@ export default class Hologram {
     const path = globalThis.Hologram.assetManifest?.[staticPath];
 
     return path?.match(/-([^-]+)\.js$/)?.[1] ?? null;
+  }
+
+  // Whether a press can become a click that navigates: one of the main button or the first finger,
+  // judged by the same modifier rule as the click itself. A touch that turns into a scroll or a long
+  // press passes too, since it looks the same as a tap when it starts, and the head start on taps is
+  // worth more than the requests those waste.
+  static #canPressNavigate(event) {
+    return (
+      event.isPrimary && event.button === 0 && !ClickEvent.isEventIgnored(event)
+    );
   }
 
   // Mirrors Hologram.Router.Helpers.chunk_bundle_path/1

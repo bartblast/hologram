@@ -47,6 +47,23 @@ defmodule HologramFeatureTests.EntityLinkTest do
     assert [%Docket{stickers: []}] = read_dockets()
   end
 
+  feature "creates an entity with a to-many link in the browser", %{
+    session: session,
+    sticker: sticker
+  } do
+    session
+    |> visit(EntityLinkPage)
+    |> await_local_fill()
+    |> click(button("Create with sticker"))
+    |> assert_text(css("#result"), "created")
+    |> await_pending_writes(0)
+
+    assert %Docket{stickers: [%Sticker{id: sticker_id}]} =
+             Enum.find(read_dockets(), &(&1.status == "draft"))
+
+    assert sticker_id == sticker.id
+  end
+
   # The clock step comes last: the browser keeps its clock, so every later write would be refused too.
   feature "refuses a to-many link added by a browser whose clock runs too far ahead", %{
     session: session
