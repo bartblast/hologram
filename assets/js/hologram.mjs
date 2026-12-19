@@ -116,10 +116,6 @@ export default class Hologram {
   // model and null for an app without one. Public because the entry file sets it.
   static dataLayer = null;
 
-  // The scheduler's class (see erts/scheduler.mjs), set by the runtime entry file of a build with
-  // pausable execution on and null otherwise. Public because the entry file sets it.
-  static scheduler = null;
-
   // Made public to make tests easier
   // Epochs whose navigation failed before it could mount - nothing can ever answer for them.
   static deadEpochs = new Set();

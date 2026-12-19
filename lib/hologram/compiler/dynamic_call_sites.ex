@@ -36,8 +36,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
   Lists the calls of the given function in the given clause of a function of the given module, one
   list per call, holding each argument's kind and IR. A call is a remote call with the callee's
   module written in the code, a local call when the callee is a function of the clause's module, or
-  an apply/3 with the module, the function and the argument list written out. An argument is
-  `:literal` when it is an atom written in the code, `{:param, index}` when it is the clause's
+  an apply/3 or spawn/3 with the module, the function and the argument list written out. An argument
+  is `:literal` when it is an atom written in the code, `{:param, index}` when it is the clause's
   parameter at that index, and `:other` otherwise. A call in an anonymous function keeps its
   arguments' kinds, since a closure sees the value its enclosing function was given.
   """
@@ -79,8 +79,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
     end
   end
 
-  # An apply with an argument list written out calls the function with that many arguments; with
-  # any other argument list, it can call the function with any arity it has.
+  # An apply or a spawn with an argument list written out calls the function with that many
+  # arguments; with any other argument list, it can call the function with any arity it has.
   defp apply_arities(function, %IR.ListType{data: args}) do
     if {function, length(args)} in @reflection_functions, do: [length(args)], else: []
   end
@@ -102,7 +102,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
   defp collect_calls(
          %IR.RemoteFunctionCall{
            module: %IR.AtomType{value: :erlang},
-           function: :apply,
+           function: caller,
            args: [
              %IR.AtomType{value: module},
              %IR.AtomType{value: function},
@@ -113,7 +113,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
          {module, function, arity} = callee,
          calls
        )
-       when length(args) == arity do
+       when caller in [:apply, :spawn] and length(args) == arity do
     collect_calls(Map.from_struct(ir), clause_module, callee, [args | calls])
   end
 
@@ -181,13 +181,13 @@ defmodule Hologram.Compiler.DynamicCallSites do
   defp collect_sites(
          %IR.RemoteFunctionCall{
            module: %IR.AtomType{value: :erlang},
-           function: :apply,
+           function: caller,
            args: [module, %IR.AtomType{value: function}, args]
          },
          params,
          sites
        )
-       when function in @names do
+       when caller in [:apply, :spawn] and function in @names do
     new_sites =
       if match?(%IR.AtomType{}, module) do
         sites

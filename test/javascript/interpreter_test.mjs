@@ -20398,6 +20398,29 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("scheduler()", () => {
+    afterEach(() => {
+      ERTS.scheduler = null;
+    });
+
+    it("returns the scheduler when the build ships it", () => {
+      const scheduler = class {};
+      ERTS.scheduler = scheduler;
+
+      assert.strictEqual(Interpreter.scheduler(), scheduler);
+    });
+
+    it("throws when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => Interpreter.scheduler(),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
+    });
+  });
+
   describe("setFrameLine()", () => {
     beforeEach(() => {
       CallStack.reset();
