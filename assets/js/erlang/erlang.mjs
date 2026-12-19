@@ -4330,8 +4330,13 @@ const Erlang = {
     // Remap to "not an iodata term" to match OTP's iolist_to_binary/1 behavior.
     try {
       return Erlang["list_to_binary/1"](ioListOrBinary);
-    } catch {
-      raiseBadarg();
+    } catch (error) {
+      // A JavaScript failure, like one to allocate the result, is passed on
+      if (error instanceof HologramBoxedError) {
+        raiseBadarg();
+      }
+
+      throw error;
     }
   },
   // End iolist_to_binary/1

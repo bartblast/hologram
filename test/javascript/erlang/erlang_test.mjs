@@ -25,6 +25,7 @@ import {
   deepTermFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
+  sinon,
   syncFunFixture,
 } from "../support/helpers.mjs";
 
@@ -15011,6 +15012,22 @@ describe("Erlang", () => {
     });
 
     describe("client-only behaviour", () => {
+      it("passes on a JavaScript failure", () => {
+        const failure = new RangeError("Array buffer allocation failed");
+        const stub = sinon.stub(Bitstring, "concat").throws(failure);
+        let caught;
+
+        try {
+          iolist_to_binary(Type.list([Type.integer(1)]));
+        } catch (e) {
+          caught = e;
+        } finally {
+          stub.restore();
+        }
+
+        assert.strictEqual(caught, failure);
+      });
+
       it("replaces a lone surrogate with U+FFFD in the text of a list's only binary", () => {
         const result = iolist_to_binary(
           Type.list([Bitstring.fromText("a\ud800")]),

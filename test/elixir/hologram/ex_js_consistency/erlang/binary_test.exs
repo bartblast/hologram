@@ -2146,7 +2146,83 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
                <<97, 255, 254, 88, 98>>
     end
 
-    test "raises error if function returns non-binary" do
+    test "accepts a list with the matched part and a byte from the function" do
+      assert :binary.replace("abc", "b", fn match -> [match, ?z] end, []) == "abzc"
+    end
+
+    test "accepts nested lists from the function" do
+      assert :binary.replace("abc", "b", fn match -> [[?z, [match]], ?z] end, []) == "azbzc"
+    end
+
+    test "accepts an improper list that ends with a binary from the function" do
+      assert :binary.replace("abc", "b", fn match -> [?z | match] end, []) == "azbc"
+    end
+
+    test "accepts an empty list from the function" do
+      assert :binary.replace("abc", "b", fn _match -> [] end, []) == "ac"
+    end
+
+    test "accepts a bare byte from the function" do
+      assert :binary.replace("abc", "b", fn _match -> 5 end, []) == <<"a", 5, "c">>
+    end
+
+    test "raises ArgumentError if the function returns a bitstring" do
+      replacement = wrap_term(fn _match -> <<5::3>> end)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(4, "invalid options"),
+                   fn -> :binary.replace("abc", "b", replacement, []) end
+    end
+
+    test "raises ArgumentError if the function returns an integer that isn't a byte" do
+      replacement = wrap_term(fn _match -> 300 end)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(4, "invalid options"),
+                   fn -> :binary.replace("abc", "b", replacement, []) end
+    end
+
+    test "raises ArgumentError if the function returns an improper list that ends with an atom" do
+      replacement = wrap_term(fn match -> [match | :foo] end)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(4, "invalid options"),
+                   fn -> :binary.replace("abc", "b", replacement, []) end
+    end
+
+    test "raises ArgumentError if the function returns a list with an integer that isn't a byte" do
+      replacement = wrap_term(fn match -> [match, 300] end)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(4, "invalid options"),
+                   fn -> :binary.replace("abc", "b", replacement, []) end
+    end
+
+    test "returns a new binary when the matched part is the whole subject" do
+      large = :binary.copy(<<0>>, 1_000)
+      part = :binary.part(large, 0, 100)
+
+      result = :binary.replace("b", "b", fn _matched -> part end, [])
+
+      assert :binary.referenced_byte_size(result) == 100
+    end
+
+    test "calls the function for every match before a bad result raises" do
+      replacement =
+        wrap_term(fn _match ->
+          send(self(), :called)
+          :foo
+        end)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(4, "invalid options"),
+                   fn -> :binary.replace("abcb", "b", replacement, [:global]) end
+
+      assert_received :called
+      assert_received :called
+    end
+
+    test "raises ArgumentError if the function returns an atom" do
       assert_error ArgumentError,
                    build_argument_error_msg(4, "invalid options"),
                    fn ->
@@ -2595,6 +2671,57 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
 
     test "error frame carries no cause for a raising replacement function" do
       replacement = wrap_term(fn _matched -> raise "boom" end)
+
+      top_frame =
+        try do
+          :binary.replace("abc", "b", replacement, [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      # The server implements this function in Erlang code inside binary.erl,
+      # so its frame location also carries the OTP-internal file and line,
+      # which the client doesn't mirror.
+      assert {:binary, :replace, ["abc", "b", ^replacement, []], location} = wrap_term(top_frame)
+      assert location[:error_info] == %{module: :erl_stdlib_errors}
+    end
+
+    test "error frame carries the badopt cause for a replacement function that throws :badopt" do
+      replacement = wrap_term(fn _matched -> throw(:badopt) end)
+
+      top_frame =
+        try do
+          :binary.replace("abc", "b", replacement, [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      # The server implements this function in Erlang code inside binary.erl,
+      # so its frame location also carries the OTP-internal file and line,
+      # which the client doesn't mirror.
+      assert {:binary, :replace, ["abc", "b", ^replacement, []], location} = wrap_term(top_frame)
+      assert location[:error_info] == %{cause: :badopt, module: :erl_stdlib_errors}
+    end
+
+    test "error frame carries no cause for a replacement function that exits with :badopt" do
+      replacement = wrap_term(fn _matched -> exit(:badopt) end)
+
+      top_frame =
+        try do
+          :binary.replace("abc", "b", replacement, [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      # The server implements this function in Erlang code inside binary.erl,
+      # so its frame location also carries the OTP-internal file and line,
+      # which the client doesn't mirror.
+      assert {:binary, :replace, ["abc", "b", ^replacement, []], location} = wrap_term(top_frame)
+      assert location[:error_info] == %{module: :erl_stdlib_errors}
+    end
+
+    test "error frame carries no cause for a replacement function that returns a term that isn't iodata" do
+      replacement = wrap_term(fn _matched -> :foo end)
 
       top_frame =
         try do

@@ -1153,7 +1153,7 @@ const Erlang_Binary = {
         resultBytes.splice(position, 0, ...matchedBytes);
       }
 
-      return new Uint8Array(resultBytes);
+      return Bitstring.fromBytes(resultBytes);
     };
 
     const interleaveReplacement = (partsList, replacementBin) => {
@@ -1258,24 +1258,24 @@ const Erlang_Binary = {
       );
     };
 
-    // Helper closes over isReplacementFunction and replacement for clarity
-    const buildReplacementBytes = (matchedBytes, insertPositions) => {
+    // Returns what the matched part is replaced with as a term: a binary, or
+    // whatever the replacement fun returns, which is checked only when the
+    // parts are joined.
+    const buildReplacementTerm = (matchedBytes, insertPositions) => {
       if (isReplacementFunction) {
-        let replacementResult;
-
         try {
-          replacementResult = Interpreter.callAnonymousFunctionSync(
-            replacement,
-            [Bitstring.fromBytes(matchedBytes)],
-          );
+          return Interpreter.callAnonymousFunctionSync(replacement, [
+            Bitstring.fromBytes(matchedBytes),
+          ]);
         } catch (error) {
           // OTP's replace/4 ends its body with a catch-all over every kind, so
           // whatever the replacement fun raises, throws or exits with leaves
-          // this function as badarg instead. A fault in the runtime itself is
-          // not one of those and is carried out unchanged, and neither is
-          // Hologram's own misuse error, like the one for a fun that awaits a
-          // task or for a callback inside the fun that can't be waited for,
-          // which nothing raises on the BEAM.
+          // this function as badarg instead, with the badopt cause for a thrown
+          // :badopt, which OTP takes for its own options error. A fault in the
+          // runtime itself is not one of those and is carried out unchanged,
+          // and neither is Hologram's own misuse error, like the one for a fun
+          // that awaits a task or for a callback inside the fun that can't be
+          // waited for, which nothing raises on the BEAM.
           if (
             error instanceof HologramBoxedError &&
             !(
@@ -1283,28 +1283,26 @@ const Erlang_Binary = {
               Type.isStruct(error.struct, "Hologram.MisuseError")
             )
           ) {
+            if (
+              Interpreter.isStrictlyEqual(error.kind, Type.atom("throw")) &&
+              // eslint-disable-next-line hologram/no-term-field-access -- not a term
+              Interpreter.isStrictlyEqual(error.value, Type.atom("badopt"))
+            ) {
+              raiseBadopt();
+            }
+
             raiseBadarg();
           }
 
           throw error;
         }
-
-        if (!Type.isBinary(replacementResult)) {
-          raiseBadarg();
-        }
-
-        return Bitstring.toBytes(replacementResult);
       }
 
-      if (insertPositions !== null) {
-        return insertReplacedAtPositions(
-          replacement,
-          matchedBytes,
-          insertPositions,
-        );
-      }
-
-      return Bitstring.toBytes(replacement);
+      return insertReplacedAtPositions(
+        replacement,
+        matchedBytes,
+        insertPositions,
+      );
     };
 
     // Validate replacement is either binary or function
@@ -1381,16 +1379,20 @@ const Erlang_Binary = {
       return interleaveReplacement(parts, replacement);
     }
 
-    // Build replacement segments
-    const resultSegments = [];
+    // The parts of the result as terms, joined at the end, so that the
+    // replacement fun is called for every match before a bad result raises.
+    // The parts around the matches are added even when they're empty, as in
+    // OTP, so there's always more than one part to join and the result is a new
+    // binary, never the one the fun returned.
+    const resultParts = [];
 
     // Add the part before the scope (if any)
     if (actualStart > 0) {
-      resultSegments.push(subjectBytes.subarray(0, actualStart));
+      resultParts.push(
+        Bitstring.fromBytes(subjectBytes.subarray(0, actualStart)),
+      );
     }
 
-    // Build replacement segments within the scope
-    const scopedSegments = [];
     const scopedBytes = subjectBytes.subarray(actualStart, actualEnd);
     const scopedSubject = Bitstring.fromBytes(scopedBytes);
 
@@ -1425,23 +1427,18 @@ const Erlang_Binary = {
 
       foundAny = true;
 
-      if (matchStartScoped > cursor) {
-        scopedSegments.push(
+      resultParts.push(
+        Bitstring.fromBytes(
           subjectBytes.subarray(actualStart + cursor, absMatchStart),
-        );
-      }
+        ),
+      );
 
       const matchedBytes = subjectBytes.subarray(
         absMatchStart,
         absMatchStart + matchLength,
       );
 
-      const replacementBytes = buildReplacementBytes(
-        matchedBytes,
-        insertPositions,
-      );
-
-      scopedSegments.push(replacementBytes);
+      resultParts.push(buildReplacementTerm(matchedBytes, insertPositions));
 
       cursor = matchStartScoped + matchLength;
 
@@ -1454,35 +1451,22 @@ const Erlang_Binary = {
       return subject;
     }
 
-    if (cursor < scopedBytes.length) {
-      scopedSegments.push(
-        subjectBytes.subarray(actualStart + cursor, actualEnd),
-      );
-    }
-
-    // Add the scoped segments to result
-    for (const segment of scopedSegments) {
-      resultSegments.push(segment);
-    }
-
-    // Add the part after the scope (if any)
-    if (actualEnd < subjectBytes.length) {
-      resultSegments.push(subjectBytes.subarray(actualEnd));
-    }
-
-    // Build final result from all segments
-    const resultBytes = new Uint8Array(
-      resultSegments.reduce((sum, seg) => sum + seg.length, 0),
+    // Add the part after the last match, the rest of the subject past the scope
+    // included
+    resultParts.push(
+      Bitstring.fromBytes(subjectBytes.subarray(actualStart + cursor)),
     );
 
-    let offset = 0;
+    try {
+      return Erlang["iolist_to_binary/1"](Type.list(resultParts));
+    } catch (error) {
+      // Only a result of the replacement fun can be anything but iodata
+      if (error instanceof HologramBoxedError) {
+        raiseBadarg();
+      }
 
-    for (const segment of resultSegments) {
-      resultBytes.set(segment, offset);
-      offset += segment.length;
+      throw error;
     }
-
-    return Bitstring.fromBytes(resultBytes);
   },
   // End replace/4
   // Deps: [:erlang.iolist_to_binary/1, :binary.compile_pattern/1, :binary.match/3, :binary.split/3]
@@ -1542,6 +1526,17 @@ const Erlang_Binary = {
       ]);
     };
 
+    const raiseBadopt = () => {
+      Interpreter.raiseBifError(
+        "badarg",
+        "binary",
+        "replace",
+        [subject, pattern, replacement, options],
+        "erl_stdlib_errors",
+        "badopt",
+      );
+    };
+
     const results = [];
 
     for (const matched of matches) {
@@ -1552,20 +1547,25 @@ const Erlang_Binary = {
           matched,
         ]);
       } catch (error) {
-        // Whatever the fun raises, throws or exits with leaves as badarg, but
-        // Hologram's own misuse error, as in the sync version.
+        // Whatever the fun raises, throws or exits with leaves as badarg, with
+        // the badopt cause for a thrown :badopt, but Hologram's own misuse
+        // error, as in the sync version.
         if (
           error instanceof HologramBoxedError &&
           !(error.struct && Type.isStruct(error.struct, "Hologram.MisuseError"))
         ) {
+          if (
+            Interpreter.isStrictlyEqual(error.kind, Type.atom("throw")) &&
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            Interpreter.isStrictlyEqual(error.value, Type.atom("badopt"))
+          ) {
+            raiseBadopt();
+          }
+
           raiseBadarg();
         }
 
         throw error;
-      }
-
-      if (!Type.isBinary(result)) {
-        raiseBadarg();
       }
 
       results.push(result);
@@ -1573,12 +1573,22 @@ const Erlang_Binary = {
 
     let index = 0;
 
-    return Erlang_Binary["replace/4"](
-      subject,
-      pattern,
-      standIn((_matched) => results[index++]),
-      options,
-    );
+    try {
+      return Erlang_Binary["replace/4"](
+        subject,
+        pattern,
+        standIn((_matched) => results[index++]),
+        options,
+      );
+    } catch (error) {
+      // The args passed the first run, so only a result that isn't iodata
+      // raises here, with the stand-in in the error frame
+      if (error instanceof HologramBoxedError) {
+        raiseBadarg();
+      }
+
+      throw error;
+    }
   },
   // End async replace/4
 
