@@ -29,6 +29,10 @@ defmodule HologramPagesBenchmark.Shell do
     "MIX_HOME"
   ]
 
+  # Set in the driver's shell, these would have every command read and write the same folders or
+  # project file, so side b would build over side a's output.
+  @mix_paths ["MIX_BUILD_PATH", "MIX_BUILD_ROOT", "MIX_DEPS_PATH", "MIX_EXS"]
+
   # SIGCHLD is blocked until the handler is set, so a command that exits at once isn't missed, and
   # unblocked in the child before its exec, which keeps the mask. await_keepers!/0 finds keepers by
   # the first line.
@@ -87,16 +91,17 @@ defmodule HologramPagesBenchmark.Shell do
 
   @doc """
   Returns the environment changes every command gets, followed by the given ones: HOLOGRAM_ENV
-  unset and, when asdf runs the driver, PATH without the driver's own Erlang and Elixir install
-  folders and asdf's version pins unset.
+  and Mix's own path variables unset and, when asdf runs the driver, PATH without the driver's own
+  Erlang and Elixir install folders and asdf's version pins unset.
   """
   @spec env([{String.t(), String.t()}]) :: [{String.t(), String.t() | nil}]
   def env(extra \\ []) do
-    pins = if asdf?(), do: Enum.map(@asdf_pins, &{&1, nil}), else: []
+    pins = if asdf?(), do: @asdf_pins, else: []
+    unset = Enum.map(["HOLOGRAM_ENV" | @mix_paths] ++ pins, &{&1, nil})
 
     # Hologram takes HOLOGRAM_ENV over MIX_ENV, so one set in the driver's shell would have the
     # sides built and served in another environment than prod.
-    [{"PATH", path()}, {"HOLOGRAM_ENV", nil} | pins] ++ extra
+    [{"PATH", path()} | unset] ++ extra
   end
 
   @doc """

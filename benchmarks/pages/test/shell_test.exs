@@ -58,6 +58,14 @@ defmodule HologramPagesBenchmark.ShellTest do
       assert {"HOLOGRAM_ENV", nil} in Shell.env([{"MIX_ENV", "prod"}])
     end
 
+    test "unsets Mix's own paths, which would have both sides build into one folder" do
+      env = Shell.env()
+
+      for name <- ["MIX_BUILD_PATH", "MIX_BUILD_ROOT", "MIX_DEPS_PATH", "MIX_EXS"] do
+        assert {name, nil} in env
+      end
+    end
+
     test "ends with the given additions" do
       env = Shell.env([{"MIX_ENV", "prod"}])
 
