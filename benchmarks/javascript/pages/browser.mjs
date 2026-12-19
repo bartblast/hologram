@@ -825,7 +825,6 @@ async function loadPage(cdp, url, initScript = null) {
 // Starts a document load with the given function, like a navigation or a reload, and waits until
 // it has loaded and gone quiet. Throws as loadPage does.
 async function loadDocument(cdp, page, start) {
-  page.documentStartedAt = performance.now();
   page.documentStatus = null;
   page.loaded = false;
 
@@ -949,6 +948,7 @@ function receivePageEvent(page, method, params) {
       page.requests.set(params.requestId, {
         endedAt: null,
         failure: null,
+        isConfirmed: false,
         isPageData: false,
         isWrite,
         method: params.request.method,
@@ -1320,11 +1320,11 @@ async function waitSynced(cdp, page) {
 // before the document is left: a write sent late would be lost with the page, and one still being saved
 // would run under the next load. Writes go one after another, so none may have started for a while.
 //
-// Throws when one of the document's writes wasn't confirmed: the page only warns about it, and what
-// the write left undone would change what the next loads of the side do.
+// Throws when one of the page's writes wasn't confirmed, the writes of a document it has left
+// included: the page only warns about it, and what the write left undone would change what the next
+// loads of the side do.
 async function waitRequestsEnd(cdp, page) {
   const deadline = performance.now() + WAIT_TIMEOUT_MS;
-  const confirmed = new Set();
   let checkedAt;
 
   // Reading the answers takes time, and a write that starts meanwhile needs the same wait and check.
@@ -1333,18 +1333,29 @@ async function waitRequestsEnd(cdp, page) {
     checkedAt = page.lastActivity;
 
     for (const [requestId, request] of [...page.requests]) {
-      if (
-        !request.isWrite ||
-        confirmed.has(requestId) ||
-        request.startedAt < page.documentStartedAt
-      ) {
-        continue;
+      if (request.isWrite && !request.isConfirmed) {
+        await checkWriteConfirmed(cdp, page, requestId, request, deadline);
+        request.isConfirmed = true;
       }
-
-      await checkWriteConfirmed(cdp, page, requestId, request, deadline);
-      confirmed.add(requestId);
     }
   } while (page.lastActivity !== checkedAt);
+}
+
+// Waits as waitRequestsEnd does, and returns the timing entries. A write can arrive while they're
+// read, so it waits and reads again then.
+async function readFinalTimings(cdp, page) {
+  for (;;) {
+    await waitRequestsEnd(cdp, page);
+    const entries = await readTimings(cdp, page);
+
+    const isEveryWriteConfirmed = [...page.requests.values()].every(
+      (request) => !request.isWrite || request.isConfirmed,
+    );
+
+    if (isEveryWriteConfirmed) {
+      return entries;
+    }
+  }
 }
 
 // Waits until no request of the page is in progress and none has started or ended for a while.
@@ -1385,7 +1396,11 @@ async function checkWriteConfirmed(cdp, page, requestId, request, deadline) {
           );
         }
 
-        throw error;
+        // Chrome drops a document's answers once the page leaves it.
+        throw new Error(
+          `${page.url}: the answer to a write couldn't be read: ${error.message}`,
+          {cause: error},
+        );
       });
 
     answer = base64Encoded ? Buffer.from(body, "base64").toString() : body;
@@ -1534,11 +1549,9 @@ async function timedLoad(cdp, side, timedPage) {
         }
 
         case "reload": {
-          await waitRequestsEnd(cdp, page);
-
           addDocumentSamples(
             samples,
-            await readTimings(cdp, page),
+            await readFinalTimings(cdp, page),
             waitedFor,
             timedPage.oneRun,
           );
@@ -1707,7 +1720,7 @@ async function timedLoad(cdp, side, timedPage) {
     } else {
       addDocumentSamples(
         samples,
-        await readTimings(cdp, page),
+        await readFinalTimings(cdp, page),
         waitedFor,
         timedPage.oneRun,
       );
