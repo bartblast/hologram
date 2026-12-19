@@ -200,7 +200,8 @@ timed = %{
     steps: [
       {:wait, "play_video", 1},
       {:click, "div.relative > button"},
-      {:wait, "turn_sound_on", 1}
+      {:wait, "turn_sound_on", 1},
+      {:wait, "sound_turned_on", 1}
     ],
     nav_link: ~s|a[href="/docs/actions"]|
   }
