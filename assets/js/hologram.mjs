@@ -101,6 +101,10 @@ export default class Hologram {
   // the window's click listener and the timer.
   static clickHold = null;
 
+  // Whether a submit event is running the debounced dispatches of its form, which a click's hold
+  // doesn't apply to (see handleSubmitEvent).
+  static #isFlushingForm = false;
+
   // Made public to make tests easier
   // The epoch of the page whose components the component registry holds. A history restore moves
   // registryEpoch on to its page as soon as it is decided on, while the registry still holds the
@@ -859,7 +863,7 @@ export default class Hologram {
         eventParam,
       );
 
-      if ($.clickHold === null) {
+      if ($.clickHold === null || $.#isFlushingForm) {
         return runDispatch(dispatch);
       }
 
@@ -2321,6 +2325,23 @@ export default class Hologram {
     }
   }
 
+  // Made public to make tests easier
+  //
+  // Submit is a commit point: everything entered into the form is logically before it, so the
+  // form's pending debounced dispatches run first. They run at once even when a click holds its
+  // dispatches (see holdForClick): pressing Enter in a field clicks the form's submit button, and
+  // what was typed before that click is no part of it. Held, they would render only after the
+  // submit event's params are read from the form.
+  static handleSubmitEvent(event) {
+    $.#isFlushingForm = true;
+
+    try {
+      Debouncer.flushWithin(event.target);
+    } finally {
+      $.#isFlushingForm = false;
+    }
+  }
+
   // Hands a page to the browser: as a new history entry, or in place of the entry the tab is on
   // when the page was being loaded into that one.
   //
@@ -2448,14 +2469,9 @@ export default class Hologram {
       Debouncer.flush(event.target),
     );
 
-    // Submit is a commit point: everything entered into the form is logically before it, so the
-    // form's pending debounced dispatches run first. Capture phase guarantees the flush precedes
-    // the form's own bound handler reading the event payload and dispatching.
-    document.addEventListener(
-      "submit",
-      (event) => Debouncer.flushWithin(event.target),
-      true,
-    );
+    // Capture phase guarantees the flush precedes the form's own bound handler reading the event
+    // payload and dispatching.
+    document.addEventListener("submit", Hologram.handleSubmitEvent, true);
 
     $.initIdentity();
 

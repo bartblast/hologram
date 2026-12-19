@@ -9783,6 +9783,75 @@ describe("Hologram", () => {
     });
   });
 
+  describe("handleSubmitEvent()", () => {
+    let clock, executeActionStub, form;
+
+    const dispatch = (name) =>
+      Hologram.handleUiEvent(
+        new window.MouseEvent("click"),
+        "click",
+        Type.keywordList([[Type.atom("text"), Type.bitstring(name)]]),
+        cid1,
+      );
+
+    const executedNames = () =>
+      executeActionStub
+        .getCalls()
+        .map((call) => call.args[0].data["atom(name)"][1].value);
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
+      ActionQueue.entries = [];
+      executeActionStub = sinon.stub(Hologram, "executeAction");
+
+      form = document.createElement("form");
+      form.innerHTML = "<input>";
+    });
+
+    afterEach(() => {
+      Debouncer.cancelAll();
+      Hologram.releaseClickHold();
+      ActionQueue.entries = [];
+      clock.restore();
+      sinon.restore();
+    });
+
+    it("runs the form's debounced dispatches at once while a click is held", () => {
+      Debouncer.run(form.firstChild, 0, 1000, dispatch("typed"));
+
+      Hologram.holdForClick(new window.MouseEvent("click"), {}, 0);
+      dispatch("close")();
+
+      Hologram.handleSubmitEvent({target: form});
+      assert.deepStrictEqual(executedNames(), ["typed"]);
+
+      // What comes after the flush is held again.
+      dispatch("submit")();
+      assert.deepStrictEqual(executedNames(), ["typed"]);
+
+      clock.tick(0);
+      assert.deepStrictEqual(executedNames(), ["typed", "close", "submit"]);
+    });
+
+    it("keeps the hold when a debounced dispatch raises", () => {
+      const error = new Error("my message");
+
+      Debouncer.run(form.firstChild, 0, 1000, () => {
+        throw error;
+      });
+
+      Hologram.holdForClick(new window.MouseEvent("click"), {}, 0);
+
+      assert.throws(() => Hologram.handleSubmitEvent({target: form}), error);
+
+      dispatch("submit")();
+      assert.deepStrictEqual(executedNames(), []);
+
+      clock.tick(0);
+      assert.deepStrictEqual(executedNames(), ["submit"]);
+    });
+  });
+
   describe("initIdentity()", () => {
     let originalIdentityTag, originalUserSeal;
 
