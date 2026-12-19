@@ -812,16 +812,18 @@ defmodule Hologram.Compiler do
   """
   @spec build_data_model_js(String.t()) :: String.t()
   def build_data_model_js(sync_constants_js) do
+    # The function is in parentheses for the same reason as a script's define function (see
+    # render_script_announcement/1).
     """
     "use strict";
 
     globalThis.Hologram ??= {};
 
-    globalThis.Hologram.pendingDataModel = (deps) => {
+    globalThis.Hologram.pendingDataModel = ((deps) => {
       #{render_script_deps(2)}
 
       #{sync_constants_js}
-    };
+    });
 
     document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
     """
@@ -7255,15 +7257,19 @@ defmodule Hologram.Compiler do
   # define, with the script's digest, and announces the script (see assets/js/script_registry.mjs).
   # The digest is read from the file name of the script element running the script: both kinds of
   # file end in a dash, the digest and `.js`.
+  #
+  # The define function is in parentheses, which esbuild keeps, because V8 compiles a parenthesized
+  # function while it loads the script. Without them V8 goes through the code twice: it only checks
+  # the function at load, and reads it in full when the runtime calls it, right after the load.
   defp render_script_announcement(defs) do
     """
     globalThis.Hologram.pendingScripts ??= [];
 
     globalThis.Hologram.pendingScripts.push({
       digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\\.js$/)[1],
-      define: (deps) => {
+      define: ((deps) => {
         #{render_script_deps(4)}#{defs}
-      },
+      }),
     });
 
     document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));\
