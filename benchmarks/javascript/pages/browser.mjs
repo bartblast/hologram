@@ -1023,15 +1023,27 @@ function hologramBundleUrls(page, origin) {
   return [...new Set(urls)];
 }
 
-async function measureFile(url) {
-  // A redirect could lead to another origin, so it fails like any answer that isn't the file.
-  const response = await fetch(url, {redirect: "manual"});
+// Fetches the file. Throws when it doesn't arrive whole in time.
+async function fetchFile(url) {
+  // The signal covers reading the body too.
+  const signal = AbortSignal.timeout(LOAD_TIMEOUT_MS);
 
-  if (!response.ok) {
-    throw new Error(`fetching ${url} answered with ${response.status}`);
+  try {
+    // A redirect could lead to another origin, so it fails like any answer that isn't the file.
+    const response = await fetch(url, {redirect: "manual", signal});
+
+    if (!response.ok) {
+      throw new Error(`answered with ${response.status}`);
+    }
+
+    return Buffer.from(await response.arrayBuffer());
+  } catch (error) {
+    throw new Error(`fetching ${url} failed: ${error.message}`, {cause: error});
   }
+}
 
-  const body = Buffer.from(await response.arrayBuffer());
+async function measureFile(url) {
+  const body = await fetchFile(url);
 
   const brotli = zlib.brotliCompressSync(body, {
     params: {
