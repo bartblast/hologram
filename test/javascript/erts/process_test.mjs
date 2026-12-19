@@ -30,6 +30,7 @@ describe("Process", () => {
     assert.isFalse(process.waitingForMessage);
     assert.isNull(process.receiveTimer);
     assert.isNull(process.timeoutNext);
+    assert.isNull(process.timers);
     assert.deepStrictEqual(process.frames, []);
   });
 });

@@ -64,6 +64,10 @@ import Type from "../type.mjs";
 // first, and times out only when none matches. The block at timeoutNext has to call resetReceive(),
 // which ends the receive like removeMessage() does and drops its timer.
 //
+// A message timer sends a message at a given time: startTimer() sets it, and readTimer() and
+// cancelTimer() find it by its reference. A timer to a process is dropped when the process ends. A
+// timer to a name belongs to no process, since the name is looked up only when the timer expires.
+//
 // spawn() and resume() called outside a running loop schedule one run() on a microtask. Inside a
 // running loop they only queue, and the running loop takes the process.
 //
@@ -85,6 +89,11 @@ let nextProcessNumber = 1;
 // Null until then and after reset().
 let rootProcess = null;
 
+// The active message timers by the map key of their reference. An entry is {timer, process, key}:
+// the timer (erts/timer.mjs), the destination process, which is null for a name, and the entry's key
+// in this map.
+const messageTimers = new Map();
+
 // Taking from the front is O(1) amortized: queueHead moves forward, and the taken entries are
 // dropped once they are more than half of the array.
 const queue = [];
@@ -102,6 +111,15 @@ function drain() {
   }
 }
 
+// Takes a message timer out of the active ones. Its JS timeout keeps running unless it's cancelled.
+function dropMessageTimer(entry) {
+  messageTimers.delete(entry.key);
+
+  if (entry.process !== null) {
+    entry.process.timers.delete(entry);
+  }
+}
+
 // Ends the timeout of the process's current receive, if it has one.
 function dropReceiveTimer(process) {
   if (process.receiveTimer !== null) {
@@ -111,10 +129,20 @@ function dropReceiveTimer(process) {
   }
 }
 
-// Drops every timer of a process, for when it ends. Each place that ends a process has to call it,
-// also when the process isn't running (#2307).
+// Drops every timer of a process, for when it ends: the one of its current receive and the message
+// timers set to send to it. Each place that ends a process has to call it, also when the process
+// isn't running (#2307).
 function dropTimers(process) {
   dropReceiveTimer(process);
+
+  if (process.timers !== null) {
+    for (const entry of process.timers) {
+      entry.timer.cancel();
+      messageTimers.delete(entry.key);
+    }
+
+    process.timers = null;
+  }
 }
 
 function enqueue(process) {
@@ -205,21 +233,38 @@ function takeFromQueue() {
 export default class Scheduler {
   static state = state;
 
+  // Stops the message timer with the given reference, so its message is never sent. Returns the
+  // whole milliseconds it had left, or null when the reference has no active timer.
+  static cancelTimer(ref) {
+    const entry = messageTimers.get(Type.encodeMapKey(ref));
+
+    if (entry === undefined) {
+      return null;
+    }
+
+    const timeLeft = entry.timer.timeLeft();
+    entry.timer.cancel();
+    dropMessageTimer(entry);
+
+    return timeLeft;
+  }
+
   // The running process, or the root process outside the loop.
   static current() {
     return state.process ?? getRootProcess();
   }
 
+  // Whether the PID is of this client, so of a process that lives, ended or never existed here.
+  static isLocalPid(pid) {
+    return pid.node === NodeTable.CLIENT_NODE && pid.segments[2] === 0;
+  }
+
   // The live process with the given PID, or null when the PID is of a process that ended, never
   // existed, or belongs to another node or creation.
   static lookup(pid) {
-    const [id, serial, creation] = pid.segments;
+    const [id, serial] = pid.segments;
 
-    if (
-      pid.node !== NodeTable.CLIENT_NODE ||
-      creation !== 0 ||
-      id >= PID_ID_LIMIT
-    ) {
+    if (!Scheduler.isLocalPid(pid) || id >= PID_ID_LIMIT) {
       return null;
     }
 
@@ -253,6 +298,13 @@ export default class Scheduler {
     return Type.pid(NodeTable.CLIENT_NODE, [id, serial, 0]);
   }
 
+  // The whole milliseconds the message timer with the given reference has left, or null when the
+  // reference has no active timer. 0 when its time has passed and its message isn't sent yet.
+  static readTimer(ref) {
+    const entry = messageTimers.get(Type.encodeMapKey(ref));
+    return entry === undefined ? null : entry.timer.timeLeft();
+  }
+
   // For receive: takes the message at the current process's receive cursor out of its mailbox and
   // moves the cursor back to the first message (remove_message). The cursor has to be at a message.
   // Ends the receive, so its timeout is dropped.
@@ -273,6 +325,12 @@ export default class Scheduler {
       dropTimers(process);
     }
 
+    // The ones left are to the root process and to names.
+    for (const entry of messageTimers.values()) {
+      entry.timer.cancel();
+    }
+
+    messageTimers.clear();
     processTable.clear();
     nextProcessNumber = 1;
     rootProcess = null;
@@ -449,6 +507,37 @@ export default class Scheduler {
     enqueue(process);
 
     return process;
+  }
+
+  // Sets a message timer: sends the message to dest, a local PID or an atom (a name), once the
+  // deadline has passed. The deadline is in performance.now() milliseconds, and ref is the reference
+  // readTimer() and cancelTimer() find the timer by. No timer is set for a process that isn't alive.
+  static startTimer(ref, dest, message, deadline) {
+    const isName = Type.isAtom(dest);
+    const process = isName ? null : Scheduler.lookup(dest);
+
+    if (!isName && process === null) {
+      return;
+    }
+
+    const entry = {timer: null, process, key: Type.encodeMapKey(ref)};
+
+    entry.timer = new Timer(deadline, () => {
+      dropMessageTimer(entry);
+
+      // #2308 looks the name up here. No process has a name yet, and the BEAM drops a message to a
+      // name nobody has.
+      if (!isName) {
+        Scheduler.send(dest, message);
+      }
+    });
+
+    messageTimers.set(entry.key, entry);
+
+    if (process !== null) {
+      process.timers ??= new Set();
+      process.timers.add(entry);
+    }
   }
 
   // For receive: makes the running process wait for a new message, with next as the block to run

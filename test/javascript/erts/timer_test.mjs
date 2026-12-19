@@ -77,6 +77,23 @@ describe("Timer", () => {
       assert.strictEqual(clock.countTimers(), 0);
     });
 
+    it("expires in deadline order when the time left has a floating-point error", () => {
+      const now = stubNow(28.3);
+      const firstDeadline = 28.3 + 100;
+      assert.isAbove(firstDeadline - 28.3, 100);
+
+      const expired = [];
+      new Timer(firstDeadline, () => expired.push("first"));
+
+      // This one has no error, so only the first one could wait longer than it should.
+      now.returns(29);
+      new Timer(29 + 100, () => expired.push("second"));
+
+      now.returns(1_000);
+      clock.tick(1_000);
+      assert.deepStrictEqual(expired, ["first", "second"]);
+    });
+
     it("expires for a deadline longer away than the longest JS timeout", () => {
       const deadline = 2 * MAX_DELAY + 1_000;
       new Timer(deadline, onExpire);

@@ -17,8 +17,9 @@
 const MAX_DELAY = 2 ** 31 - 1;
 
 // The deadline is usually performance.now() plus a whole number of milliseconds, and the time left
-// computed back from it can be off by a floating-point rounding error. This is more than that error,
-// and less than any clock step that matters.
+// computed back from it can be off by a floating-point rounding error. This is more than that error
+// for deadlines up to about 199 days (2^34 ms), and less than any clock step that matters. Past that,
+// the time left can come out 1 ms too high.
 const ROUNDING_ERROR = 1e-6;
 
 export default class Timer {
@@ -55,7 +56,8 @@ export default class Timer {
   // The extra millisecond matches the BEAM, which rounds a timeout up to its next clock tick. It
   // also covers Node and Firefox, where a JS timeout can fire up to 1 ms early by performance.now().
   schedule() {
-    const delay = Math.ceil(this.deadline - performance.now()) + 1;
+    const timeLeft = this.deadline - performance.now();
+    const delay = Math.ceil(timeLeft - ROUNDING_ERROR) + 1;
 
     this.timeoutId = setTimeout(
       () => this.handleTimeout(),

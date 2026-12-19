@@ -24,6 +24,8 @@
 //   and when the receive has no timeout or hasn't waited yet.
 // - timeoutNext: the block to run when the receive it waits in times out. Null when it doesn't wait
 //   in a receive, and when the receive has no timeout.
+// - timers: the set of the scheduler's entries for the active message timers that send to it. Null
+//   until the first one is set, and once it has ended.
 // - frames: its call stack (erts/call_stack.mjs) while it's switched out. Null while it runs, once
 //   it has ended, and always for the root process, whose frames are the call stack installed
 //   outside the scheduler loop.
@@ -43,6 +45,7 @@ export default class Process {
     this.waitingForMessage = false;
     this.receiveTimer = null;
     this.timeoutNext = null;
+    this.timers = null;
     this.frames = [];
   }
 }
