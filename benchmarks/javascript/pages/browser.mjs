@@ -1279,10 +1279,15 @@ async function waitRequestsEnd(cdp, page) {
     await sleep(50);
   }
 
+  const writeUrl = new URL("/hologram/write", page.url);
+
   for (const [requestId, request] of page.requests) {
+    const {origin, pathname} = new URL(request.url);
+
     if (
       request.startedAt < page.documentStartedAt ||
-      new URL(request.url).pathname !== "/hologram/write"
+      origin !== writeUrl.origin ||
+      pathname !== writeUrl.pathname
     ) {
       continue;
     }
