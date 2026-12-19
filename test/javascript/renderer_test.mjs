@@ -9960,6 +9960,10 @@ describe("Renderer", () => {
       Renderer.listenerBindings = [];
     });
 
+    afterEach(() => {
+      sinon.restore();
+    });
+
     it("attaches no per-element listener and collects a document-level click binding", () => {
       // <div $click_outside="my_action"></div>
       const vdom = Renderer.renderDom(
@@ -10096,6 +10100,9 @@ describe("Renderer", () => {
 
       const dispatch = sinon.spy();
       sinon.stub(Hologram, "handleUiEvent").returns(dispatch);
+      const holdForClickStub = sinon
+        .stub(Hologram, "holdForClick")
+        .returns(true);
 
       const handler = Renderer.listenerBindings[0].handler;
 
@@ -10103,16 +10110,256 @@ describe("Renderer", () => {
       handler({target: {}});
       handler({target: {}});
 
-      // Spent after the first outside click; later ones are no-ops.
+      // Spent after the first outside click; later ones are no-ops, which hold nothing.
       sinon.assert.calledOnce(dispatch);
+      sinon.assert.calledOnce(holdForClickStub);
 
       // A re-created element is a new node with no fired-state, so the binding re-arms.
       vdom.elm = {contains: () => false};
       handler({target: {}});
 
       sinon.assert.calledTwice(dispatch);
+    });
 
-      Hologram.handleUiEvent.restore();
+    describe("hold on the dispatches of the click", () => {
+      let dispatch,
+        handleUiEventStub,
+        handler,
+        holdForClickStub,
+        insideTarget,
+        vdom;
+
+      beforeEach(() => {
+        vdom = Renderer.renderDom(
+          clickOutsideElement(actionSpecDom),
+          context,
+          slots,
+          defaultTarget,
+          parentTagName,
+        );
+
+        insideTarget = {};
+        vdom.elm = {contains: (target) => target === insideTarget};
+
+        dispatch = sinon.spy();
+
+        handleUiEventStub = sinon
+          .stub(Hologram, "handleUiEvent")
+          .returns(dispatch);
+
+        holdForClickStub = sinon.stub(Hologram, "holdForClick").returns(true);
+        handler = Renderer.listenerBindings[0].handler;
+      });
+
+      it("is made by an outside click before it dispatches", () => {
+        const event = {target: {}};
+        handler(event);
+
+        sinon.assert.calledOnceWithExactly(
+          holdForClickStub,
+          event,
+          vdom.elm,
+          0,
+        );
+        sinon.assert.calledOnce(dispatch);
+        sinon.assert.callOrder(holdForClickStub, dispatch);
+      });
+
+      it("keeps a binding that dispatched in it from dispatching again", () => {
+        holdForClickStub.returns(false);
+        handler({target: {}});
+
+        sinon.assert.notCalled(dispatch);
+      });
+
+      it("isn't made by an inside click", () => {
+        handler({target: insideTarget});
+
+        sinon.assert.notCalled(holdForClickStub);
+      });
+
+      it("isn't made by a disabled binding", () => {
+        handleUiEventStub.returns(null);
+        handler({target: {}});
+
+        sinon.assert.notCalled(holdForClickStub);
+      });
+    });
+
+    describe("with the markup in the document", () => {
+      const patch = init([attributesModule, eventListenersModule]);
+
+      let clock, container, executeActionStub, vdom;
+
+      const element = (tagName, attrs, children = []) =>
+        Type.tuple([
+          Type.atom("element"),
+          Type.bitstring(tagName),
+          Type.list(
+            attrs.map(([name, specDom]) =>
+              Type.tuple([Type.bitstring(name), specDom]),
+            ),
+          ),
+          Type.list(children),
+        ]);
+
+      const render = (children) => {
+        Renderer.listenerBindings = [];
+
+        const newVdom = Renderer.renderDom(
+          element("div", [], children),
+          context,
+          slots,
+          defaultTarget,
+          parentTagName,
+        );
+
+        patch(vdom, newVdom);
+        vdom = newVdom;
+        EventListenerRegistry.reconcile(Renderer.listenerBindings);
+      };
+
+      beforeEach(() => {
+        clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
+        ActionQueue.entries = [];
+        executeActionStub = sinon.stub(Hologram, "executeAction");
+
+        container = document.createElement("div");
+        vdom = document.createElement("div");
+        container.appendChild(vdom);
+        document.body.appendChild(container);
+      });
+
+      afterEach(() => {
+        Hologram.releaseClickHold();
+        EventListenerRegistry.reconcile([]);
+        container.remove();
+        ActionQueue.entries = [];
+        clock.restore();
+      });
+
+      it("runs the clicked element's action with the values of the markup that was clicked", () => {
+        // <button $click={:set_open, value: !@open?}></button>
+        // {%if @open?}<ul $click_outside="my_action"></ul>{/if}
+        const renderMenu = (isOpen) =>
+          render([
+            element("button", [
+              [
+                "$click",
+                Type.keywordList([
+                  [
+                    Type.atom("expression"),
+                    Type.tuple([
+                      Type.atom("set_open"),
+                      Type.keywordList([
+                        [Type.atom("value"), Type.boolean(!isOpen)],
+                      ]),
+                    ]),
+                  ],
+                ]),
+              ],
+            ]),
+            ...(isOpen
+              ? [element("ul", [["$click_outside", actionSpecDom]])]
+              : []),
+          ]);
+
+        // The $click_outside action closes the menu.
+        executeActionStub.onFirstCall().callsFake(() => renderMenu(false));
+        renderMenu(true);
+
+        container.querySelector("button").click();
+
+        sinon.assert.calledTwice(executeActionStub);
+        assert.isNull(container.querySelector("ul"));
+
+        const params = Erlang_Maps["get/2"](
+          Type.atom("params"),
+          executeActionStub.secondCall.args[0],
+        );
+
+        assert.deepStrictEqual(
+          Erlang_Maps["get/2"](Type.atom("value"), params),
+          Type.boolean(false),
+        );
+      });
+
+      it("runs the actions of a clicked element that its action removes", () => {
+        const textSpecDom = (text) =>
+          Type.keywordList([[Type.atom("text"), Type.bitstring(text)]]);
+
+        // {%if @open?}
+        //   <div $click_outside="my_action"></div>
+        //   <ul $click="ancestor"><input type="checkbox" $change="change" /></ul>
+        // {/if}
+        const renderList = (isOpen) =>
+          render(
+            isOpen
+              ? [
+                  element("div", [["$click_outside", actionSpecDom]]),
+                  element(
+                    "ul",
+                    [["$click", textSpecDom("ancestor")]],
+                    [
+                      element("input", [
+                        ["type", textSpecDom("checkbox")],
+                        ["$change", textSpecDom("change")],
+                      ]),
+                    ],
+                  ),
+                ]
+              : [],
+          );
+
+        executeActionStub.onFirstCall().callsFake(() => renderList(false));
+        renderList(true);
+
+        container.querySelector("input").click();
+        clock.tick(0);
+
+        assert.isNull(container.querySelector("ul"));
+
+        assert.deepStrictEqual(
+          executeActionStub
+            .getCalls()
+            .map((call) =>
+              Erlang_Maps["get/2"](Type.atom("name"), call.args[0]),
+            ),
+          [Type.atom("my_action"), Type.atom("ancestor"), Type.atom("change")],
+        );
+      });
+
+      it("dispatches once for a click on a label, which clicks its input too", () => {
+        // <label><input type="checkbox" /></label><div $click_outside="my_action"></div>
+        render([
+          element(
+            "label",
+            [],
+            [
+              element("input", [
+                [
+                  "type",
+                  Type.keywordList([
+                    [Type.atom("text"), Type.bitstring("checkbox")],
+                  ]),
+                ],
+              ]),
+            ],
+          ),
+          element("div", [["$click_outside", actionSpecDom]]),
+        ]);
+
+        container.querySelector("label").click();
+        clock.tick(0);
+
+        assert.isTrue(container.querySelector("input").checked);
+        sinon.assert.calledOnce(executeActionStub);
+
+        container.querySelector("label").click();
+        clock.tick(0);
+
+        sinon.assert.calledTwice(executeActionStub);
+      });
     });
   });
 

@@ -128,10 +128,12 @@ defmodule Hologram.WriteBatch.Translation do
 
   A to-one widened to a to-many since is set through a link: a create or an update setting it
   becomes the write and the link, at the same index, or the link alone when an update carried
-  nothing else. An update that says which target the reference had before also becomes the removal
-  of the link to that target, unless it's the one it sets, and setting the reference to nil becomes
-  the removal alone, or nothing when it was nil before. A nil of an update that doesn't say what the
-  reference was is left out, as a to-many holds no nil.
+  nothing else. The link is part of the write's call, so a create's is judged by its create rule, as
+  the reference was, but one a fill gave the create is a call of its own. An update that says which
+  target the reference had before also becomes the removal of the link to that target, unless it's the
+  one it sets, and setting the reference to nil becomes the removal alone, or nothing when it was nil
+  before. A nil of an update that doesn't say what the reference was is left out, as a to-many holds no
+  nil.
 
   A member added since, or made required since, is filled the way the rows at rest were (see
   `Hologram.WriteBatch.Translation.Fill`): a create not carrying it, and a create or an update setting
@@ -166,12 +168,17 @@ defmodule Hologram.WriteBatch.Translation do
   out, unless the reference is required. A create whose target can't be whole answers
   `{:rejected, index, :backfill_failed}` then, and one the batch deletes has its target made.
 
+  The links of a create's call come right after it, before the rows made for it, but one to a row made
+  after the create is a call of its own, once that row is there.
+
   The row naming the other comes after it. When each names the other, one whose reference is optional
   is created without it, which an update right after the creates sets.
 
   When a fill has a write name a row the batch creates only later, that create moves ahead of it, with
   those of the rows it names itself, and theirs, and the role grants sent before it that name no row
-  still to be created. Every other write keeps its place. When creates await each other, one whose
+  still to be created. Its links go along, with the creates of the rows they name, but a link to a row that
+  needs the created one first, or that an earlier write deletes, stays behind as a call of its own. Every
+  other write keeps its place. When creates await each other, none of them only for links, one whose
   reference is optional is made without it, which a later write of the batch sets, or else an update
   added once both rows are there. When every such reference is required, the batch answers
   `{:rejected, index, :backfill_failed}`.
@@ -204,7 +211,7 @@ defmodule Hologram.WriteBatch.Translation do
   The rewritten batch keeps the batch's own data model digest. Anything malformed left in it is
   passed through as it is, for the parse to refuse. What the rewriting takes out or drops is not
   parsed, and a `same_call` marker is judged by the rewritten batch: one after a dropped write is
-  taken off, and one on an edge after a create can join the create's link.
+  taken off, and so is one on a link of a create that can't follow it.
 
   The steps of the history before the batch's point are asked for only when they can matter.
   """
@@ -1034,7 +1041,8 @@ defmodule Hologram.WriteBatch.Translation do
 
   # A call whose leading write was dropped is led by the first of its writes left, which the
   # envelope admits only unmarked. Only an edge joins a call, so any other write keeps its marker, for
-  # the parse to refuse. A refusal of the call is still answered under the place the call started at.
+  # the parse to refuse. A refusal of the call is still answered under the place the call started at, and
+  # so is one of a link taken out of its create's call, whose marker is off already.
   # The update a value moved to is a call of its own, with its links.
   defp open_calls(walked, call_starts) do
     {writes, {leads, _previous_call}} =
@@ -1046,23 +1054,39 @@ defmodule Hologram.WriteBatch.Translation do
             do: index,
             else: elem(call_starts, arrival(index))
 
-        cond do
-          not same_call?(entry) or call == previous_call ->
-            {{entry, index}, {leads, call}}
+        {opened, led?} = open_write({entry, index}, call, previous_call, walked)
 
-          call != index ->
-            {{lead_call(entry), index}, {Map.put(leads, place, call), call}}
+        # A row made for a write is no part of its call, so the first of the write's edges left after it
+        # still leads it.
+        next_call = if match?({:made, _source, _name, _nth}, index), do: previous_call, else: call
 
-          # An edge of an update dropped since, which led the call itself.
-          index in walked.widened ->
-            {{Map.delete(entry, "same_call"), index}, {leads, call}}
-
-          true ->
-            {{entry, index}, {leads, call}}
-        end
+        {{opened, index}, {if(led?, do: Map.put(leads, place, call), else: leads), next_call}}
       end)
 
     {writes, leads}
+  end
+
+  # The given write as its call has it, and whether it leads the call in place of the one that did.
+  defp open_write({entry, index}, call, previous_call, walked) do
+    joined? = same_call?(entry)
+
+    cond do
+      joined? and call == previous_call ->
+        {entry, false}
+
+      not joined? and is_tuple(index) ->
+        {entry, false}
+
+      call != index ->
+        {lead_call(entry), true}
+
+      # An edge of an update dropped since, which led the call itself.
+      joined? and index in walked.widened ->
+        {Map.delete(entry, "same_call"), false}
+
+      true ->
+        {entry, false}
+    end
   end
 
   defp lead_call(%{"op" => op} = entry) when op in @edge_ops, do: Map.delete(entry, "same_call")
@@ -1795,6 +1819,7 @@ defmodule Hologram.WriteBatch.Translation do
 
     walked
     |> order_made_rows(types)
+    |> order_create_links(call_starts, types)
     |> move_awaited_creates(call_starts, types)
   end
 
@@ -1918,14 +1943,70 @@ defmodule Hologram.WriteBatch.Translation do
   defp refuse_unfillable(walked, key),
     do: %{walked | refused: first_refused({arrival(key), :backfill_failed}, walked.refused)}
 
+  # The links of a create's call come right after it, whether a reference widened since became them or the
+  # batch sent them: before the rows made for the create, the updates setting what they name, and the links
+  # a fill gave it, none of which they can join.
+  defp order_create_links(walked, call_starts, types) do
+    writes =
+      walked.writes
+      |> Enum.chunk_by(fn {_entry, key} -> elem(call_starts, arrival(key)) end)
+      |> Enum.flat_map(fn [{_entry, key} | _others] = call ->
+        start = elem(call_starts, arrival(key))
+
+        case Enum.split_while(call, &(not match?({%{"op" => "create"}, ^start}, &1))) do
+          {_call, []} ->
+            call
+
+          {before, [create | others]} ->
+            Enum.concat(before, [create | put_links_first(others, create, walked, types)])
+        end
+      end)
+
+    %{walked | writes: writes}
+  end
+
+  # A link to a row made after the create stays behind that row, as a call of its own.
+  defp put_links_first(others, {created, _key}, walked, types) do
+    made = for {%{"op" => "create"} = entry, key} <- others, is_tuple(key), do: row(entry)
+
+    {joined, left} =
+      others
+      |> Enum.map(fn {entry, key} = write ->
+        if joined_edge?(entry, created) and names_any?(write, made, walked, types),
+          do: {lead_call(entry), key},
+          else: write
+      end)
+      |> Enum.split_with(fn {entry, _key} -> joined_edge?(entry, created) end)
+
+    joined ++ left
+  end
+
+  defp names_any?(write, rows, walked, types) do
+    write
+    |> references(walked, types)
+    |> Enum.any?(&(&1.row in rows))
+  end
+
+  defp joined_edge?(%{"op" => op} = entry, created) when op in @edge_ops,
+    do: same_call?(entry) and row(entry) == row(created)
+
+  defp joined_edge?(_entry, _created), do: false
+
   # A fill can have a write name a row the batch creates only later. That create moves ahead of the write,
   # with the creates of the rows it names itself, and theirs. Every other write stays in the order it was
   # sent, as one moved along could change what a create it passes is checked against.
+  #
+  # The links of a moved create go with it, and the creates of the rows they name ahead of it, like those of
+  # its references. A link stays behind when such a row needs the created one first, or a write before the
+  # create's place deletes it.
+  #
+  # Known gap: an earlier write that updates a row the moved create names, or changes its links, stays
+  # behind too, so the create rule sees that row as it was before the write.
   defp move_awaited_creates(walked, call_starts, types) do
     calls =
       walked.writes
       |> join_calls(call_starts)
-      |> Enum.map(fn call -> {call, Enum.flat_map(call, &references(&1, walked, types))} end)
+      |> Enum.map(&{&1, call_references(&1, walked, types)})
       |> Enum.with_index()
 
     indexed = for {call, index} <- calls, write <- call_writes(call), do: {write, index}
@@ -1934,6 +2015,8 @@ defmodule Hologram.WriteBatch.Translation do
       calls: Map.new(calls, fn {call, index} -> {index, call} end),
       grants:
         for({{%{"op" => "create", "entity_type" => @grant_label}, _key}, i} <- indexed, do: i),
+      left: %{},
+      links: links(calls),
       lives: lives(indexed),
       ordered: [],
       placed: %{},
@@ -1943,7 +2026,10 @@ defmodule Hologram.WriteBatch.Translation do
 
     placed =
       Enum.reduce_while(calls, {:ok, order}, fn {_call, index}, {:ok, acc} ->
-        continue_placed(place(index, [], acc))
+        index
+        |> place([], acc)
+        |> put_left(index)
+        |> continue_placed()
       end)
 
     case placed do
@@ -1953,6 +2039,32 @@ defmodule Hologram.WriteBatch.Translation do
   end
 
   defp call_writes({writes, _references}), do: writes
+
+  # A create's links are part of its call, and each can be left behind, so none is required. An edge of
+  # another row is none of them, and is left for the parse to refuse.
+  defp call_references(
+         [{%{"op" => "create"} = created, _key} = create | followers],
+         walked,
+         types
+       ) do
+    links =
+      for {entry, _key} = link <- followers,
+          joined_edge?(entry, created),
+          reference <- references(link, walked, types),
+          do: Map.merge(reference, %{link: link, required: false})
+
+    references(create, walked, types) ++ links
+  end
+
+  defp call_references(call, walked, types),
+    do: Enum.flat_map(call, &references(&1, walked, types))
+
+  # For each call, the links of its create, each with the row it names.
+  defp links(calls) do
+    Map.new(calls, fn {{_writes, references}, index} ->
+      {index, for(%{link: link, row: row} <- references, do: {link, row})}
+    end)
+  end
 
   defp row(entry), do: {type_label(entry), entry["entity_id"]}
 
@@ -2017,13 +2129,25 @@ defmodule Hologram.WriteBatch.Translation do
   end
 
   # A sender's own reference moves no create, but one that moves itself has the rows it names created
-  # before.
+  # before. A link to a row a write before the create's place deletes stays behind, so it needs no row moved.
+  defp awaited_create(%{link: _link, row: row} = reference, index, order) do
+    if deleted_before?(row, index, order),
+      do: nil,
+      else: awaited_create(Map.delete(reference, :link), index, order)
+  end
+
   defp awaited_create(reference, index, order) do
     case not_created_yet(reference.row, order) do
       ^index -> nil
       create when reference.filled or create < index -> create
       _none -> nil
     end
+  end
+
+  defp deleted_before?(row, index, order) do
+    {_created?, changes} = Map.get(order.lives, row, {false, []})
+
+    Enum.any?(changes, fn {op, change} -> op == "delete" and change < index end)
   end
 
   # The create a row waits for, unless the batch deletes the row first.
@@ -2034,9 +2158,11 @@ defmodule Hologram.WriteBatch.Translation do
     end
   end
 
-  # When creates await each other, one is made without its reference, which an update sets once both rows
-  # are there. One a fill gave is taken before one the sender gave, and that of the create sent first
-  # before the others, which keeps the order where it can be kept.
+  # When creates await each other, one is made without its reference, which an update sets once both rows are
+  # there, or leaves its links behind. One that awaits another only for what a fill gave is taken first, as
+  # the sender made it without that, so the calls can stay as they were sent. Then comes one that awaits
+  # another only for links, then any other a fill gave a reference, then one the sender gave it. Of those
+  # alike, the create sent first is taken, which keeps the order where it can be kept.
   defp place_awaited(awaited, callers, order) do
     case Enum.split_while(callers, fn {index, _awaited, _named} -> index != awaited end) do
       {_callers, []} ->
@@ -2048,10 +2174,11 @@ defmodule Hologram.WriteBatch.Translation do
         optional =
           Enum.reject(cycle, fn {_index, _awaited, named} -> Enum.any?(named, & &1.required) end)
 
-        filled =
-          Enum.find(optional, fn {_index, _awaited, named} -> Enum.any?(named, & &1.filled) end)
+        only_filled = find_awaiting(optional, &Enum.all?(&1, fn named -> named.filled end))
+        linked = find_awaiting(optional, &Enum.all?(&1, fn named -> is_map_key(named, :link) end))
+        filled = find_awaiting(optional, &Enum.any?(&1, fn named -> named.filled end))
 
-        case filled || List.first(optional) do
+        case only_filled || linked || filled || List.first(optional) do
           nil ->
             {index, _awaited, _named} = Enum.min_by(cycle, &elem(&1, 0))
             {[{_entry, key} | _followers], _references} = order.calls[index]
@@ -2064,15 +2191,21 @@ defmodule Hologram.WriteBatch.Translation do
     end
   end
 
+  defp find_awaiting(callers, matches?),
+    do: Enum.find(callers, fn {_index, _awaited, named} -> matches?.(named) end)
+
   # A field a later write of the batch sets is left to it when the update would beat it, unless the row is
-  # deleted before and made again. Any other one is set, as the writes in between can need it.
+  # deleted before and made again. Any other one is set, as the writes in between can need it. A link is no
+  # field, and stays behind once the create no longer awaits its row.
   defp cut(order, index, awaited, named) do
     {[{entry, _key} = write | followers], references} = order.calls[index]
 
-    fields = Enum.map(named, & &1.field)
+    fields = for reference <- named, not is_map_key(reference, :link), do: reference.field
     to_set = Enum.reject(fields, &beats_later?(order, entry, &1, index))
 
-    {created, update} = split_create(write, fields, to_set)
+    # A create cut only from links stays as it is, and can be a malformed one, left for the parse to refuse.
+    {created, update} =
+      if fields == [], do: {write, nil}, else: split_create(write, fields, to_set)
 
     updates =
       for {create, other} <- [{index, awaited}, {awaited, index}],
@@ -2120,7 +2253,9 @@ defmodule Hologram.WriteBatch.Translation do
   end
 
   defp put_call(order, index) do
-    {writes, _references} = order.calls[index]
+    {call, _references} = order.calls[index]
+    left = left_links(order, index)
+    writes = call -- left
 
     # An update goes after the last of the two creates it waits for.
     updates =
@@ -2131,11 +2266,30 @@ defmodule Hologram.WriteBatch.Translation do
     %{
       order
       | grants: :ordsets.del_element(index, order.grants),
+        left: Map.put(order.left, index, left),
         lives: Enum.reduce(writes, order.lives, &put_life/2),
         ordered: updates ++ Enum.reverse(writes, order.ordered),
         placed: Map.put(order.placed, index, true)
     }
   end
+
+  # The links of a create put ahead of its place that can't go along, as a write before that place, not put
+  # yet, creates or deletes the row they name.
+  defp left_links(order, index) do
+    for {link, row} <- Map.get(order.links, index, []),
+        {_created?, changes} <- [Map.get(order.lives, row, {false, []})],
+        Enum.any?(changes, fn {_op, change} -> change < index end),
+        do: link
+  end
+
+  # What the call of the given index left goes where the call was, each link as a call of its own.
+  defp put_left({:ok, order}, index) do
+    left = for {entry, key} <- order.left[index], do: {lead_call(entry), key}
+
+    {:ok, %{order | ordered: Enum.reverse(left, order.ordered)}}
+  end
+
+  defp put_left(stopped, _index), do: stopped
 
   defp put_life({%{"op" => op} = entry, _key}, lives) when op in ["create", "delete"] do
     Map.update!(lives, row(entry), fn {_created?, [_change | later]} ->
@@ -3043,10 +3197,10 @@ defmodule Hologram.WriteBatch.Translation do
   defp sent_target(_removal, _no_nil_sent, _spelled), do: %{}
 
   # A create or an update setting the reference sets it through an edge of its own right after it,
-  # joined to an update's call. The rows at rest moved their reference into the set, so a link is
-  # added beside it, and only the target an update says the reference was is removed from it. With
-  # neither a target nor a previous one named, a reference set to nil has no edge to become, and is
-  # left out.
+  # joined to its call, unless a fill gave it to a create. The rows at rest moved their reference into
+  # the set, so a link is added beside it, and only the target an update says the reference was is
+  # removed from it. With neither a target nor a previous one named, a reference set to nil has no edge
+  # to become, and is left out.
   defp widen_writes(walked, label, name) do
     widen = %{field: "#{name}_id", label: label, name: name}
 
@@ -3064,7 +3218,7 @@ defmodule Hologram.WriteBatch.Translation do
   defp widen_write({entry, index} = write, walked, %{field: field, label: label} = widen) do
     links = {:links, widen.name}
 
-    case reference_edges(entry, widen) do
+    case reference_edges(write, walked, widen) do
       nil ->
         unfilled? = field in Map.get(walked.unfilled, index, MapSet.new())
         {taken, walked} = take_reference(write, walked, label, field)
@@ -3089,14 +3243,20 @@ defmodule Hologram.WriteBatch.Translation do
   end
 
   # The edges the write's reference becomes, or nil when nothing it carries is one's to write.
-  # Neither target is read here, so one that's no id reaches the parse as an edge's.
+  # Neither target is read here, so one that's no id reaches the parse as an edge's. The link of a
+  # reference a fill gave a create isn't joined to it, as its create rule covered no such reference.
   defp reference_edges(
-         %{"op" => "create", "new_data" => %{} = new_data} = entry,
+         {%{"op" => "create", "new_data" => %{} = new_data} = entry, key},
+         walked,
          %{field: field} = widen
        ) do
     case new_data do
       %{^field => target_id} when target_id != nil ->
-        [edge("add_relationship", entry, target_id, widen)]
+        link = edge("add_relationship", entry, target_id, widen)
+
+        if sent_reference?(walked, key, entry, field, target_id),
+          do: [Map.put(link, "same_call", true)],
+          else: [link]
 
       _not_setting_it ->
         nil
@@ -3104,7 +3264,8 @@ defmodule Hologram.WriteBatch.Translation do
   end
 
   defp reference_edges(
-         %{"op" => "update", "new_data" => %{} = new_data} = entry,
+         {%{"op" => "update", "new_data" => %{} = new_data} = entry, _key},
+         _walked,
          %{field: field} = widen
        ) do
     case {new_data, Map.get(entry, "old_data")} do
@@ -3132,7 +3293,7 @@ defmodule Hologram.WriteBatch.Translation do
     end
   end
 
-  defp reference_edges(_entry, _widen), do: nil
+  defp reference_edges(_write, _walked, _widen), do: nil
 
   # Made at the moment of the write it comes from, so it carries that write's stamp.
   defp edge(op, entry, target_id, %{label: label, name: name}) do

@@ -3668,6 +3668,8 @@ describe("Hologram", () => {
     });
 
     afterEach(() => {
+      Hologram.releaseClickHold();
+
       Client.sendCommand.restore();
       Hologram.executeAction.restore();
       Hologram.executeLoadPrefetchedPageAction.restore();
@@ -4919,6 +4921,135 @@ describe("Hologram", () => {
       );
 
       sinon.assert.notCalled(stopPropagation);
+    });
+
+    describe("while a click is held", () => {
+      const specDomOf = (entries) =>
+        Type.keywordList([
+          [
+            Type.atom("expression"),
+            Type.tuple([
+              Type.keywordList(
+                entries.map(([key, value]) => [Type.atom(key), value]),
+              ),
+            ]),
+          ],
+        ]);
+
+      const toModule7 = Type.map([[Type.atom("to"), module7]]);
+
+      // What a click on <Link to={Module7}> dispatches.
+      const linkSpecDom = specDomOf([
+        ["action", Type.atom("__load_prefetched_page__")],
+        ["params", toModule7],
+      ]);
+
+      // What a pointerdown on <Link to={Module7}> dispatches.
+      const prefetchSpecDom = specDomOf([
+        ["action", Type.atom("__prefetch_page__")],
+        ["params", toModule7],
+      ]);
+
+      const dispatchClick = (specDom) =>
+        Hologram.handleUiEvent(
+          notIgnoredEvent,
+          eventType,
+          specDom,
+          defaultTarget,
+        )();
+
+      beforeEach(() => {
+        Hologram.holdForClick(new window.MouseEvent("click"), {}, 0);
+      });
+
+      it("actions, commands and links wait and run in the order they were dispatched", () => {
+        dispatchClick(linkSpecDom);
+        dispatchClick(commandSpecDom);
+        dispatchClick(actionSpecDom);
+
+        sinon.assert.notCalled(executeLoadPrefetchedPageActionStub);
+        sinon.assert.notCalled(clientSendCommandStub);
+        sinon.assert.notCalled(executeActionStub);
+
+        Hologram.releaseClickHold();
+
+        sinon.assert.calledOnce(executeLoadPrefetchedPageActionStub);
+
+        assert.equal(
+          executeLoadPrefetchedPageActionStub.firstCall.args[1],
+          notIgnoredEvent.target,
+        );
+
+        sinon.assert.calledOnceWithExactly(
+          clientSendCommandStub,
+          expectedCommand,
+          Hologram.domEpoch,
+        );
+
+        sinon.assert.calledOnce(executeActionStub);
+
+        sinon.assert.callOrder(
+          executeLoadPrefetchedPageActionStub,
+          clientSendCommandStub,
+          executeActionStub,
+        );
+      });
+
+      it("an action with a delay is scheduled at the release", () => {
+        dispatchClick(
+          specDomOf([
+            ["action", Type.atom("my_action")],
+            ["delay", Type.integer(100)],
+          ]),
+        );
+
+        sinon.assert.notCalled(scheduleActionStub);
+
+        Hologram.releaseClickHold();
+
+        sinon.assert.calledOnce(scheduleActionStub);
+      });
+
+      it("a prefetch doesn't wait", () => {
+        dispatchClick(prefetchSpecDom);
+
+        sinon.assert.calledOnce(executePrefetchPageActionStub);
+      });
+
+      it("a link takes over from an earlier navigation at the click", () => {
+        const earlierNavigation = Hologram.beginNavigation();
+
+        dispatchClick(linkSpecDom);
+
+        assert.isAbove(Hologram.navigationCount, earlierNavigation);
+      });
+
+      it("an action or a command takes over from no navigation at the click", () => {
+        const earlierNavigation = Hologram.beginNavigation();
+
+        dispatchClick(actionSpecDom);
+        dispatchClick(commandSpecDom);
+
+        assert.equal(Hologram.navigationCount, earlierNavigation);
+      });
+
+      it("a dispatch that raises stops no later one, and the first error is raised", () => {
+        executeActionStub.throws(new Error("action failed"));
+        clientSendCommandStub.throws(new Error("command failed"));
+
+        dispatchClick(actionSpecDom);
+        dispatchClick(commandSpecDom);
+        dispatchClick(linkSpecDom);
+
+        assert.throws(
+          () => Hologram.releaseClickHold(),
+          Error,
+          "action failed",
+        );
+
+        sinon.assert.calledOnce(clientSendCommandStub);
+        sinon.assert.calledOnce(executeLoadPrefetchedPageActionStub);
+      });
     });
 
     it("dispatches a reach event with an empty payload", () => {
@@ -9099,6 +9230,63 @@ describe("Hologram", () => {
     });
   });
 
+  describe("handleBeforeunloadEvent()", () => {
+    let executeActionStub, saveEtsStub, savePageSnapshotStub;
+
+    const actionSpecDom = Type.keywordList([
+      [Type.atom("text"), Type.bitstring("my_action")],
+    ]);
+
+    beforeEach(() => {
+      ActionQueue.entries = [];
+      Hologram.isEtsRestored = true;
+
+      executeActionStub = sinon.stub(Hologram, "executeAction");
+      saveEtsStub = sinon.stub(Hologram, "saveEts");
+      savePageSnapshotStub = sinon.stub(BackForward, "savePageSnapshot");
+
+      const event = new window.MouseEvent("click");
+      Hologram.holdForClick(event, {}, 0);
+      Hologram.handleUiEvent(event, "click_outside", actionSpecDom, cid1)();
+    });
+
+    afterEach(() => {
+      Hologram.releaseClickHold();
+      ActionQueue.entries = [];
+      Hologram.isEtsRestored = false;
+      sinon.restore();
+    });
+
+    it("runs the actions held for a click before it saves the page", () => {
+      sinon.assert.notCalled(executeActionStub);
+
+      Hologram.handleBeforeunloadEvent();
+
+      sinon.assert.calledOnce(executeActionStub);
+      sinon.assert.calledOnceWithExactly(savePageSnapshotStub, true);
+      sinon.assert.calledOnce(saveEtsStub);
+
+      sinon.assert.callOrder(
+        executeActionStub,
+        savePageSnapshotStub,
+        saveEtsStub,
+      );
+    });
+
+    it("saves the page and the ETS tables when a held action raises", () => {
+      executeActionStub.throws(new Error("action failed"));
+
+      assert.throws(
+        () => Hologram.handleBeforeunloadEvent(),
+        Error,
+        "action failed",
+      );
+
+      sinon.assert.calledOnceWithExactly(savePageSnapshotStub, true);
+      sinon.assert.calledOnce(saveEtsStub);
+    });
+  });
+
   describe("handlePrefetchPageNotPage()", () => {
     let navigateBrowserToStub;
 
@@ -9461,6 +9649,340 @@ describe("Hologram", () => {
       sinon.assert.notCalled(calls.check);
       sinon.assert.notCalled(calls.resumeStream);
       sinon.assert.notCalled(calls.connect);
+    });
+  });
+
+  describe("holdForClick() and releaseClickHold()", () => {
+    let clock, container, executeActionStub;
+
+    // The bound element, which needs no more than an identity here.
+    const menu = {};
+
+    const dispatch = (name, event) =>
+      Hologram.handleUiEvent(
+        event,
+        "click",
+        Type.keywordList([[Type.atom("text"), Type.bitstring(name)]]),
+        cid1,
+      )();
+
+    const executedNames = () =>
+      executeActionStub
+        .getCalls()
+        .map((call) =>
+          Type.atomToString(Type.mapGet(call.args[0], Type.atom("name"))),
+        );
+
+    // Stands in for a $click_outside binding.
+    const holdAndClose = (event) => {
+      if (Hologram.holdForClick(event, menu, 0)) {
+        dispatch("close", event);
+      }
+    };
+
+    const fixture = (html) => {
+      container.innerHTML = html;
+
+      return container.querySelector("#target");
+    };
+
+    const assertReleasedByClick = (target) => {
+      target.click();
+
+      assert.isNull(Hologram.clickHold);
+      assert.deepStrictEqual(executedNames(), ["close"]);
+    };
+
+    const assertReleasedByTimer = (target) => {
+      target.click();
+
+      assert.isNotNull(Hologram.clickHold);
+      assert.deepStrictEqual(executedNames(), []);
+
+      clock.tick(0);
+
+      assert.isNull(Hologram.clickHold);
+      assert.deepStrictEqual(executedNames(), ["close"]);
+    };
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
+      ActionQueue.entries = [];
+      executeActionStub = sinon.stub(Hologram, "executeAction");
+
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      document.addEventListener("click", holdAndClose, true);
+    });
+
+    afterEach(() => {
+      document.removeEventListener("click", holdAndClose, true);
+      container.remove();
+
+      Hologram.releaseClickHold();
+      ActionQueue.entries = [];
+      clock.restore();
+      sinon.restore();
+    });
+
+    it("releases at the end of the click, after what the click dispatches", () => {
+      const button = fixture('<button id="target"></button>');
+      let executedOnTheWay;
+
+      button.addEventListener("click", (event) => dispatch("button", event));
+
+      container.addEventListener("click", (event) => {
+        dispatch("ancestor", event);
+        executedOnTheWay = executedNames();
+      });
+
+      button.click();
+
+      assert.deepStrictEqual(executedOnTheWay, []);
+      assert.isNull(Hologram.clickHold);
+      assert.deepStrictEqual(executedNames(), ["close", "button", "ancestor"]);
+      assert.equal(clock.countTimers(), 0);
+    });
+
+    it("releases at the end of the click for an element that is no form control", () => {
+      assertReleasedByClick(fixture('<p id="target"></p>'));
+    });
+
+    it("releases at the end of a click on the document", () => {
+      document.dispatchEvent(new window.MouseEvent("click", {bubbles: true}));
+
+      assert.isNull(Hologram.clickHold);
+      assert.deepStrictEqual(executedNames(), ["close"]);
+    });
+
+    it("releases at the end of a click whose default was prevented", () => {
+      const input = fixture('<input id="target" type="checkbox">');
+      input.addEventListener("click", (event) => event.preventDefault());
+
+      assertReleasedByClick(input);
+    });
+
+    it("waits for the timer for an input, until after its change event", () => {
+      const input = fixture('<input id="target" type="checkbox">');
+
+      input.addEventListener("change", (event) => dispatch("change", event));
+
+      input.click();
+      assert.deepStrictEqual(executedNames(), []);
+
+      clock.tick(0);
+      assert.deepStrictEqual(executedNames(), ["close", "change"]);
+    });
+
+    it("waits for the timer for a form's button, until after the submit event", () => {
+      const button = fixture('<form><button id="target"></button></form>');
+
+      button.form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        dispatch("submit", event);
+      });
+
+      button.click();
+      assert.deepStrictEqual(executedNames(), []);
+
+      clock.tick(0);
+      assert.deepStrictEqual(executedNames(), ["close", "submit"]);
+    });
+
+    it("waits for the timer for a button that opens a popover", () => {
+      assertReleasedByTimer(
+        fixture('<button id="target" popovertarget="popover"></button>'),
+      );
+    });
+
+    it("waits for the timer for a button that runs a command on a dialog", () => {
+      assertReleasedByTimer(
+        fixture(
+          '<button id="target" commandfor="dialog" command="show-modal"></button>',
+        ),
+      );
+    });
+
+    it("waits for the timer for an element inside a label", () => {
+      assertReleasedByTimer(
+        fixture('<label><span id="target"></span></label>'),
+      );
+    });
+
+    it("waits for the timer when the click's propagation is stopped", () => {
+      const button = fixture('<button id="target"></button>');
+      button.addEventListener("click", (event) => event.stopPropagation());
+
+      assertReleasedByTimer(button);
+    });
+
+    it("isn't released by another click made while the click is on its way", () => {
+      const button = fixture(
+        '<button id="target"></button><button id="other"></button>',
+      );
+
+      let isHeldAfterOtherClick;
+
+      button.addEventListener("click", () => {
+        container.querySelector("#other").click();
+        isHeldAfterOtherClick = Hologram.clickHold !== null;
+      });
+
+      button.click();
+
+      assert.isTrue(isHeldAfterOtherClick);
+      assert.isNull(Hologram.clickHold);
+    });
+
+    it("keeps the hold of the first click when another one comes", () => {
+      const addEventListenerSpy = sinon.spy(window, "addEventListener");
+      const click = new window.MouseEvent("click");
+
+      Hologram.holdForClick(click, menu, 0);
+      Hologram.holdForClick(new window.MouseEvent("click"), menu, 1);
+
+      sinon.assert.calledOnce(addEventListenerSpy);
+      assert.equal(clock.countTimers(), 1);
+
+      // The hold is still the first click's.
+      window.dispatchEvent(click);
+      assert.isNull(Hologram.clickHold);
+    });
+
+    it("leaves no timer or listener behind when released early", () => {
+      const removeEventListenerSpy = sinon.spy(window, "removeEventListener");
+
+      Hologram.holdForClick(new window.MouseEvent("click"), menu, 0);
+      Hologram.releaseClickHold();
+
+      assert.isNull(Hologram.clickHold);
+      assert.equal(clock.countTimers(), 0);
+      sinon.assert.calledOnceWithMatch(removeEventListenerSpy, "click");
+    });
+
+    it("lets each binding dispatch once in a hold", () => {
+      const click = new window.MouseEvent("click");
+
+      assert.isTrue(Hologram.holdForClick(click, menu, 0));
+      assert.isFalse(Hologram.holdForClick(click, menu, 0));
+
+      // Another binding on the same element, and the same slot of another element.
+      assert.isTrue(Hologram.holdForClick(click, menu, 1));
+      assert.isTrue(Hologram.holdForClick(click, {}, 0));
+
+      Hologram.releaseClickHold();
+      assert.isTrue(Hologram.holdForClick(click, menu, 0));
+    });
+
+    it("lets a held dispatch start a hold of its own", () => {
+      executeActionStub.onFirstCall().callsFake(() => {
+        container.querySelector("#other").click();
+      });
+
+      fixture(
+        '<button id="target"></button><button id="other"></button>',
+      ).click();
+
+      assert.isNull(Hologram.clickHold);
+      assert.equal(clock.countTimers(), 0);
+      assert.deepStrictEqual(executedNames(), ["close", "close"]);
+    });
+
+    it("does nothing on a release without a hold", () => {
+      const removeEventListenerSpy = sinon.spy(window, "removeEventListener");
+
+      Hologram.releaseClickHold();
+
+      sinon.assert.notCalled(removeEventListenerSpy);
+    });
+  });
+
+  describe("handleSubmitEvent()", () => {
+    let clock, executeActionStub, form;
+
+    const dispatch = (name) =>
+      Hologram.handleUiEvent(
+        new window.MouseEvent("click"),
+        "click",
+        Type.keywordList([[Type.atom("text"), Type.bitstring(name)]]),
+        cid1,
+      );
+
+    const executedNames = () =>
+      executeActionStub
+        .getCalls()
+        .map((call) =>
+          Type.atomToString(Type.mapGet(call.args[0], Type.atom("name"))),
+        );
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
+      ActionQueue.entries = [];
+      executeActionStub = sinon.stub(Hologram, "executeAction");
+
+      form = document.createElement("form");
+      form.innerHTML = "<input>";
+    });
+
+    afterEach(() => {
+      Debouncer.cancelAll();
+      Hologram.releaseClickHold();
+      ActionQueue.entries = [];
+      clock.restore();
+      sinon.restore();
+    });
+
+    it("runs the form's debounced dispatches at once while a click is held", () => {
+      Debouncer.run(form.firstChild, 0, 1000, dispatch("typed"));
+
+      Hologram.holdForClick(new window.MouseEvent("click"), {}, 0);
+      dispatch("close")();
+
+      Hologram.handleSubmitEvent({target: form});
+      assert.deepStrictEqual(executedNames(), ["typed"]);
+
+      // What comes after the flush is held again.
+      dispatch("submit")();
+      assert.deepStrictEqual(executedNames(), ["typed"]);
+
+      clock.tick(0);
+      assert.deepStrictEqual(executedNames(), ["typed", "close", "submit"]);
+    });
+
+    it("runs the rest of the form's debounced dispatches at once after one submits another form", () => {
+      const otherForm = document.createElement("form");
+
+      Debouncer.run(form.firstChild, 0, 1000, () =>
+        Hologram.handleSubmitEvent({target: otherForm}),
+      );
+
+      Debouncer.run(form.firstChild, 1, 1000, dispatch("typed"));
+
+      Hologram.holdForClick(new window.MouseEvent("click"), {}, 0);
+
+      Hologram.handleSubmitEvent({target: form});
+      assert.deepStrictEqual(executedNames(), ["typed"]);
+
+      dispatch("submit")();
+      assert.deepStrictEqual(executedNames(), ["typed"]);
+    });
+
+    it("keeps the hold when a debounced dispatch raises", () => {
+      const error = new Error("my message");
+
+      Debouncer.run(form.firstChild, 0, 1000, () => {
+        throw error;
+      });
+
+      Hologram.holdForClick(new window.MouseEvent("click"), {}, 0);
+
+      assert.throws(() => Hologram.handleSubmitEvent({target: form}), error);
+
+      dispatch("submit")();
+      assert.deepStrictEqual(executedNames(), []);
+
+      clock.tick(0);
+      assert.deepStrictEqual(executedNames(), ["submit"]);
     });
   });
 

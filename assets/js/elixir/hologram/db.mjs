@@ -135,7 +135,7 @@ function baseRevisions(held, changes) {
   );
 }
 
-// The edges an update records, each its own entry, in one order however the stages were called -
+// The edges recorded on an entity, each its own entry, in one order however the stages were called -
 // two clients making the same two edges send the same two writes. The order is by code point,
 // since a locale's order folds the letter case two ids differ in. They carry no stamp yet: the
 // caller sets the one of the whole call, taken once no id is left to refuse.
@@ -451,11 +451,29 @@ export function createEntity(entity, entityType) {
   // Validation doesn't judge the id, and the server can't store a row under one that isn't an id.
   validateId(structField(entity, "id"));
 
+  const relationshipOps = structField(
+    structField(entity, "__meta__"),
+    "relationship_ops",
+  );
+
+  // A recorded delete changes nothing: a new row has no links to remove. It's dropped before its
+  // target is read, so an invalid id on one isn't refused, as on the server.
+  const addedOps = Type.map(
+    Type.mapEntries(relationshipOps).filter(
+      ([_key, op]) => Type.atomToString(op) === "add",
+    ),
+  );
+
+  const links = edgeEntries(entity, entityType, addedOps);
+
   const stamp = Clock.stamp();
   const entry = writeEntry(entity, entityType, stamp);
 
+  // The links say they came with the create, so the server judges them with it, by the create's
+  // rule alone. They go before the grants, since same_call joins a write to the one before it.
   appendWrites(batch, [
     entry,
+    ...links.map((link) => ({...link, same_call: true, stamp})),
     ...creatorGrantEntries(entityType, entry.entity_id),
   ]);
 

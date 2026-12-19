@@ -1569,7 +1569,12 @@ export default class Renderer {
           Once.markFired(elementVnode.elm, attrIndex);
         }
 
-        dispatch();
+        // The click hasn't reached its target yet, and the action's render can remove the target, so
+        // the dispatch waits until the click is over, and is made once by then (see
+        // Hologram.holdForClick).
+        if (Hologram.holdForClick(event, elementVnode.elm, attrIndex)) {
+          dispatch();
+        }
       };
 
       // Capture phase: Hologram renders synchronously inside the click handler, so a bubble-phase
