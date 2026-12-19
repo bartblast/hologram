@@ -902,11 +902,10 @@ function receivePageEvent(page, method, params) {
         new URL(params.request.url).origin === new URL(page.url).origin
       ) {
         page.inFlight.add(params.requestId);
-      } else {
-        page.inFlight.delete(params.requestId);
+        page.lastActivity = performance.now();
+      } else if (page.inFlight.delete(params.requestId)) {
+        page.lastActivity = performance.now();
       }
-
-      page.lastActivity = performance.now();
       break;
 
     case "Network.responseReceived": {
