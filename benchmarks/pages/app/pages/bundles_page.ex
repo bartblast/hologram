@@ -101,24 +101,29 @@ defmodule HologramPagesBenchmark.BundlesPage do
     """
   end
 
-  # In one action, and so in one batch.
+  # In one action, and so in one batch. The last sample has the longest name, so when that one fits,
+  # they all do.
   def action(:create_samples, _params, component) do
     fields = fields(component.state)
-    links = tl(component.state.picks)
 
-    sample_ids =
-      Enum.map(1..@sample_count//1, fn index ->
-        create(Keyword.update!(fields, :name, &"#{&1} #{index}"), links)
-      end)
+    errors =
+      fields
+      |> sample_fields(@sample_count)
+      |> errors()
+      |> Map.merge(errors(fields))
 
-    put_state(component, :sample_ids, sample_ids)
+    if errors == %{} do
+      create_samples(component, fields)
+    else
+      put_state(component, :errors, errors)
+    end
   end
 
   # Deletes the bundle in the form and the samples made of it.
   def action(:delete, _params, component) do
-    Enum.each([component.state.editing_id | component.state.sample_ids], fn id ->
-      :ok = DB.delete(Bundle, id)
-    end)
+    [component.state.editing_id | component.state.sample_ids]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.each(fn id -> :ok = DB.delete(Bundle, id) end)
 
     put_state(component,
       discount: "",
@@ -177,6 +182,20 @@ defmodule HologramPagesBenchmark.BundlesPage do
     created.id
   end
 
+  # Added to the samples made before, so the delete action finds them all.
+  defp create_samples(component, fields) do
+    links = tl(component.state.picks)
+
+    sample_ids =
+      Enum.map(1..@sample_count//1, fn index ->
+        fields
+        |> sample_fields(index)
+        |> create(links)
+      end)
+
+    put_state(component, :sample_ids, component.state.sample_ids ++ sample_ids)
+  end
+
   defp save(%{state: %{editing_id: nil}} = component) do
     links = tl(component.state.picks)
     id = create(fields(component.state), links)
@@ -211,6 +230,19 @@ defmodule HologramPagesBenchmark.BundlesPage do
   defp describe({:type, :integer}), do: "is not a whole number"
   defp describe(_reason), do: "is not valid"
 
+  # What's wrong with the given fields, as a text per field.
+  defp errors(fields) do
+    case Entity.validate(Bundle, fields) do
+      :ok ->
+        %{}
+
+      {:error, violations} ->
+        Map.new(violations, fn {field, reasons} ->
+          {field, Enum.map_join(reasons, ", ", &describe/1)}
+        end)
+    end
+  end
+
   # What the form would write, with a discount that isn't a whole number left as text, which the
   # validation then refuses for its type.
   defp fields(state) do
@@ -223,17 +255,13 @@ defmodule HologramPagesBenchmark.BundlesPage do
     [discount: discount, lead_id: List.first(state.picks), name: state.name]
   end
 
+  defp sample_fields(fields, index), do: Keyword.update!(fields, :name, &"#{&1} #{index}")
+
   defp validate(component) do
     errors =
-      case Entity.validate(Bundle, fields(component.state)) do
-        :ok ->
-          %{}
-
-        {:error, violations} ->
-          Map.new(violations, fn {field, reasons} ->
-            {field, Enum.map_join(reasons, ", ", &describe/1)}
-          end)
-      end
+      component.state
+      |> fields()
+      |> errors()
 
     put_state(component, :errors, errors)
   end
