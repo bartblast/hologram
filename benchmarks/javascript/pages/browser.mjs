@@ -1597,7 +1597,9 @@ async function recordsTimings(cdp, side, timedPage) {
 }
 
 // The warm-up loads, then two passes of counted loads. In each, every page in turn loads the given
-// times per side, the sides taking turns, which one goes first switching every load. Returns per
+// times per side, the sides taking turns, which one goes first switching every load, on from one
+// counted pass to the next, so with an odd number of loads each side still goes first as often as
+// the other. Returns per
 // page the measurements taken once per load and its counted loads, each with its side, pass and
 // samples, or the reason no timings were taken.
 async function measureTimings(cdp, spec) {
@@ -1626,7 +1628,11 @@ async function measureTimings(cdp, spec) {
       let repeatMs = 0;
 
       for (let load = 0; load < times; load++) {
-        const sides = load % 2 === 0 ? spec.sides : [...spec.sides].reverse();
+        const loadsBefore = pass === 2 ? times : 0;
+        const sides =
+          (loadsBefore + load) % 2 === 0
+            ? spec.sides
+            : [...spec.sides].reverse();
 
         for (const side of sides) {
           const result = await timedLoad(cdp, side, timedPage);
