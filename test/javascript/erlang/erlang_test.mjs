@@ -17,6 +17,7 @@ import {
   buildBadFunctionErrorMsg,
   buildBadMapErrorMsg,
   buildCantWaitErrorMsg,
+  buildErlangErrorMsg,
   buildKeyErrorMsg,
   buildMultiArgumentErrorMsg,
   buildUndefinedFunctionErrorMsg,
@@ -15045,6 +15046,12 @@ describe("Erlang", () => {
     });
   });
 
+  describe("is_alive/0", () => {
+    it("returns false", () => {
+      assertBoxedFalse(Erlang["is_alive/0"]());
+    });
+  });
+
   describe("is_atom/1", () => {
     const is_atom = Erlang["is_atom/1"];
 
@@ -21661,6 +21668,75 @@ describe("Erlang", () => {
         HologramInterpreterError,
         expectedMessage,
       );
+    });
+  });
+
+  // On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  // always `hologram_client`.
+  describe("set_cookie/2", () => {
+    const set_cookie = Erlang["set_cookie/2"];
+
+    const cookie = Type.atom("my_cookie");
+    const localNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+
+    it("local node", () => {
+      assertBoxedError(
+        () => set_cookie(localNode, cookie),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the node name is not part of a distributed system",
+        ),
+      );
+    });
+
+    it("another node", () => {
+      assertBoxedError(
+        () => set_cookie(Type.atom("a@host"), cookie),
+        "ErlangError",
+        buildErlangErrorMsg(":distribution_not_started"),
+      );
+    });
+
+    it("node is not an atom", () => {
+      assertBoxedError(
+        () => set_cookie(Type.integer(1), cookie),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("cookie is not an atom", () => {
+      assertBoxedError(
+        () => set_cookie(Type.atom("a@host"), Type.integer(2)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an atom"),
+      );
+    });
+
+    it("local node and cookie is not an atom", () => {
+      assertBoxedError(
+        () => set_cookie(localNode, Type.integer(2)),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "the node name is not part of a distributed system"],
+          [2, "not an atom"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        set_cookie(Type.integer(1), cookie);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("set_cookie", Type.list([Type.integer(1), cookie])),
+      ]);
     });
   });
 

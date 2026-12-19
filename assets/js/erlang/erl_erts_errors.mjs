@@ -46,6 +46,7 @@ const Erlang_Erl_Erts_Errors = {
       not_iodata: "not an iodata term",
       not_iolist: "not an iolist term",
       not_list: "not a list",
+      not_live_node: "the node name is not part of a distributed system",
       not_map: "not a map",
       not_number: "not a number",
       not_pid: "not a pid",
@@ -128,6 +129,12 @@ const Erlang_Erl_Erts_Errors = {
     };
 
     const mustBeAtom = (term) => (Type.isAtom(term) ? "" : "not_atom");
+
+    const mustBeLiveNode = (term) =>
+      Type.isAtom(term) &&
+      Type.atomToString(term) === ERTS.nodeTable.CLIENT_NODE
+        ? "not_live_node"
+        : mustBeAtom(term);
 
     const mustBeInt = (term) => (Type.isInteger(term) ? "" : "not_integer");
 
@@ -612,6 +619,15 @@ const Erlang_Erl_Erts_Errors = {
 
       case "send":
         return args?.length === 2 ? ["bad_destination"] : [];
+
+      case "set_cookie":
+        if (args?.length === 1) {
+          return [mustBeAtom(args[0])];
+        }
+
+        return args?.length === 2
+          ? [mustBeLiveNode(args[0]), mustBeAtom(args[1])]
+          : [];
 
       case "spawn": {
         if (args?.length === 1) {

@@ -4337,6 +4337,15 @@ const Erlang = {
   // End iolist_to_binary/1
   // Deps: [:erlang.list_to_binary/1]
 
+  // OTP's version is Erlang code that compares the node name with nonode@nohost, so compiled it would
+  // return true for the client's node name.
+  // Start is_alive/0
+  "is_alive/0": () => {
+    return Type.boolean(false);
+  },
+  // End is_alive/0
+  // Deps: []
+
   // Start is_atom/1
   "is_atom/1": (term) => {
     return Type.boolean(Type.isAtom(term));
@@ -5786,6 +5795,26 @@ const Erlang = {
   },
   // End send/2
   // Deps: []
+
+  // OTP's version is Erlang code whose guard compares the node with nonode@nohost, so compiled it
+  // would accept the client's node name.
+  // Start set_cookie/2
+  "set_cookie/2": (node, cookie) => {
+    if (
+      !Type.isAtom(node) ||
+      Type.atomToString(node) === ERTS.nodeTable.CLIENT_NODE ||
+      !Type.isAtom(cookie)
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "set_cookie", [
+        node,
+        cookie,
+      ]);
+    }
+
+    Erlang["error/1"](Type.atom("distribution_not_started"));
+  },
+  // End set_cookie/2
+  // Deps: [:erlang.error/1]
 
   // Start setelement/3
   "setelement/3": (index, tuple, value) => {

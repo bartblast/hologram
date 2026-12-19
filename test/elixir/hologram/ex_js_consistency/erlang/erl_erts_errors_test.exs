@@ -938,6 +938,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid destination"}
     end
 
+    test "erlang set_cookie: arity instead of args" do
+      stacktrace = [{:erlang, :set_cookie, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang set_cookie/1: cookie not an atom" do
+      stacktrace = [{:erlang, :set_cookie, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an atom"}
+    end
+
+    test "erlang set_cookie/2: bad node and cookie" do
+      stacktrace = [{:erlang, :set_cookie, [1, 2], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not an atom"
+             }
+    end
+
+    test "erlang set_cookie/2: local node" do
+      stacktrace = [{:erlang, :set_cookie, [:nonode@nohost, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the node name is not part of a distributed system"
+             }
+    end
+
     test "erlang setelement delegates to the element clause" do
       stacktrace = [{:erlang, :setelement, [0, {:a}, :x], @error_info}]
 

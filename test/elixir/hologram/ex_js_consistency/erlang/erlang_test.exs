@@ -7754,6 +7754,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "is_alive/0" do
+    test "returns false" do
+      assert :erlang.is_alive() == false
+    end
+  end
+
   describe "is_atom/1" do
     test "atom" do
       assert :erlang.is_atom(:abc) == true
@@ -11372,6 +11378,59 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :send, [1, :a], @erts_info}
+    end
+  end
+
+  # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  # always `hologram_client`.
+  describe "set_cookie/2" do
+    test "local node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "the node name is not part of a distributed system"
+                   ),
+                   {:erlang, :set_cookie, [:nonode@nohost, :my_cookie]}
+    end
+
+    test "another node" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":distribution_not_started"),
+                   {:erlang, :set_cookie, [:a@host, :my_cookie]}
+    end
+
+    test "node is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :set_cookie, [1, :my_cookie]}
+    end
+
+    test "cookie is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an atom"),
+                   {:erlang, :set_cookie, [:a@host, 2]}
+    end
+
+    test "local node and cookie is not an atom" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "the node name is not part of a distributed system"},
+                     {2, "not an atom"}
+                   ]),
+                   {:erlang, :set_cookie, [:nonode@nohost, 2]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.set_cookie(arg, :my_cookie)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :set_cookie, [1, :my_cookie], @erts_info}
     end
   end
 

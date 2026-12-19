@@ -313,6 +313,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :phash, 2}, {:erlang, :_make_hash, 1}},
     {{:erlang, :phash2, 1}, {:erlang, :_make_hash2, 1}},
     {{:erlang, :phash2, 2}, {:erlang, :_make_hash2, 1}},
+    {{:erlang, :set_cookie, 2}, {:erlang, :error, 1}},
     {{:erlang, :split_binary, 2}, {:erlang, :byte_size, 1}},
     {{:erlang, :system_time, 0}, {:os, :system_time, 0}},
     {{:erlang, :system_time, 1}, {:os, :system_time, 1}},
