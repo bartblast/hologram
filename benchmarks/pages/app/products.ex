@@ -41,7 +41,11 @@ defmodule HologramPagesBenchmark.Products do
         max_concurrency: @max_concurrency,
         timeout: :infinity
       )
-      |> Stream.run()
+      |> Enum.each(fn
+        {:ok, _created} -> :ok
+        # A failed chunk only shows up here when the caller traps exits, as a supervisor does.
+        {:exit, reason} -> raise "creating products failed: #{Exception.format_exit(reason)}"
+      end)
     end
 
     :ok
