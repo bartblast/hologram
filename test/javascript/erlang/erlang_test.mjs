@@ -16,6 +16,7 @@ import {
   buildBadArityErrorMsg,
   buildBadFunctionErrorMsg,
   buildBadMapErrorMsg,
+  buildCantWaitErrorMsg,
   buildKeyErrorMsg,
   buildMultiArgumentErrorMsg,
   buildUndefinedFunctionErrorMsg,
@@ -42,6 +43,7 @@ import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -102,6 +104,27 @@ const tuple2 = Type.tuple([Type.integer(1), Type.integer(2)]);
 const tuple3 = Type.tuple([Type.integer(1), Type.integer(2), Type.integer(3)]);
 const tupleWithFloat = Type.tuple([float1]);
 const tupleWithInteger = Type.tuple([integer1]);
+
+// Runs the spawned process next to another one, and checks that only the spawned one fails, with
+// the given error. For tests that stub console.error, which a failed process logs its error with.
+function assertFailsOnlySpawned(pid, errorType, errorMessage) {
+  const process = Scheduler.lookup(pid);
+  const otherProcess = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+  Scheduler.run();
+
+  assert.strictEqual(process.status, "failed");
+  assert.strictEqual(otherProcess.status, "done");
+  sinon.assert.calledOnce(console.error);
+
+  assertBoxedError(
+    () => {
+      throw process.error;
+    },
+    errorType,
+    errorMessage,
+  );
+}
 
 // Returns a fresh caller frame for :erlang.error/1,2,3 raising-frame tests -
 // fresh, because the tested code copies and augments frames and the tests
@@ -20156,6 +20179,206 @@ describe("Erlang", () => {
     });
   });
 
+  describe("self/0", () => {
+    const self = Erlang["self/0"];
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    // Client-only: the BEAM has no code that runs outside a process.
+    it("returns the root process's PID outside a spawned process", () => {
+      assert.strictEqual(self(), ERTS.INIT_PID);
+    });
+
+    it("returns the process's own PID inside a spawned process", () => {
+      const process = Scheduler.spawn(() => {
+        Scheduler.state.x[0] = self();
+        return Scheduler.state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, process.pid);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => self(),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
+    });
+  });
+
+  describe("send/2", () => {
+    const send = Erlang["send/2"];
+    const message = Type.tuple([Type.atom("my_message"), integer1]);
+
+    // Runs the entry block in a new process until it ends or waits, and returns the process.
+    function runProcess(entry) {
+      const process = Scheduler.spawn(entry, []);
+      Scheduler.run();
+
+      return process;
+    }
+
+    // Sends the message to a destination that drops it, and checks that nothing else happens.
+    function assertDropped(dest) {
+      assert.strictEqual(send(dest, message), message);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    }
+
+    function assertInvalidDestination(dest) {
+      assertBoxedError(
+        () => send(dest, message),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid destination"),
+      );
+    }
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("sends to the process itself", () => {
+      assert.strictEqual(send(Erlang["self/0"](), message), message);
+      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+    });
+
+    it("sends to another process", () => {
+      const process = runProcess(() => Scheduler.pause(() => null));
+
+      assert.strictEqual(send(process.pid, message), message);
+      assert.deepStrictEqual(process.mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
+    it("wakes a process waiting for a message", () => {
+      const process = runProcess(() =>
+        Scheduler.waitForMessage(() => {
+          Scheduler.state.x[0] = Scheduler.peekMessage();
+          Scheduler.removeMessage();
+
+          return Scheduler.state.stack.pop();
+        }),
+      );
+
+      assert.strictEqual(process.status, "waiting");
+
+      send(process.pid, message);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, message);
+    });
+
+    it("drops a message to an ended process", () => {
+      const process = runProcess(() => Scheduler.state.stack.pop());
+      assert.strictEqual(process.status, "done");
+
+      assertDropped(process.pid);
+    });
+
+    it("drops a message to a PID of another node", () => {
+      // The same segments as the root process's PID, so only the node tells them apart.
+      assertDropped(Type.pid("my_node@my_host", ERTS.INIT_PID.segments));
+    });
+
+    it("drops a message to a reference", () => {
+      assertDropped(Erlang["make_ref/0"]());
+    });
+
+    it("drops a message to a port", () => {
+      assertDropped(Type.port(ERTS.nodeTable.CLIENT_NODE, [11, 0]));
+    });
+
+    it("drops a message to an unregistered name on the local node", () => {
+      assertDropped(
+        Type.tuple([Type.atom("my_unregistered_name"), Erlang["node/0"]()]),
+      );
+    });
+
+    it("drops a message to a name on another node", () => {
+      assertDropped(
+        Type.tuple([
+          Type.atom("my_unregistered_name"),
+          Type.atom("my_node@my_host"),
+        ]),
+      );
+    });
+
+    it("raises ArgumentError if the destination is an unregistered name", () => {
+      assertInvalidDestination(Type.atom("my_unregistered_name"));
+    });
+
+    it("raises ArgumentError if the destination is an integer", () => {
+      assertInvalidDestination(integer1);
+    });
+
+    it("raises ArgumentError if the name in a tuple is not an atom", () => {
+      assertInvalidDestination(Type.tuple([integer1, Erlang["node/0"]()]));
+    });
+
+    it("raises ArgumentError if the node in a tuple is not an atom", () => {
+      assertInvalidDestination(Type.tuple([atomA, integer1]));
+    });
+
+    it("raises ArgumentError if the destination is a 3-element tuple", () => {
+      assertInvalidDestination(Type.tuple([atomA, atomB, atomC]));
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        send(integer1, atomA);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("send", Type.list([integer1, atomA])),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid destination", () => {
+      const expectedMessage =
+        "client processes need pausable execution, which is off";
+
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => send(ERTS.INIT_PID, message),
+        HologramInterpreterError,
+        expectedMessage,
+      );
+
+      assert.throw(
+        () => send(integer1, message),
+        HologramInterpreterError,
+        expectedMessage,
+      );
+    });
+  });
+
   describe("setelement/3", () => {
     const setelement = Erlang["setelement/3"];
 
@@ -20232,6 +20455,371 @@ describe("Erlang", () => {
           ]),
         ),
       ]);
+    });
+  });
+
+  describe("spawn/1", () => {
+    const spawn = Erlang["spawn/1"];
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+
+      // A failed process logs its error.
+      sinon.stub(console, "error");
+    });
+
+    afterEach(() => {
+      sinon.restore();
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    function assertNotAFun(term) {
+      assertBoxedError(
+        () => spawn(term),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a fun"),
+      );
+    }
+
+    it("returns a new PID each time", () => {
+      const fun = syncFunFixture([], (_context) => atomA);
+      const spawnedPid1 = spawn(fun);
+      const spawnedPid2 = spawn(fun);
+
+      assert.isTrue(Type.isPid(spawnedPid1));
+      assert.isTrue(Type.isPid(spawnedPid2));
+      assertBoxedFalse(Erlang["=:=/2"](spawnedPid1, spawnedPid2));
+      assertBoxedFalse(Erlang["=:=/2"](spawnedPid1, Erlang["self/0"]()));
+    });
+
+    // Client-only: on the BEAM the order of two processes isn't defined.
+    it("runs the fun after the caller, on a microtask", async () => {
+      let calls = 0;
+
+      spawn(
+        syncFunFixture([], (_context) => {
+          ++calls;
+          return atomA;
+        }),
+      );
+
+      assert.strictEqual(calls, 0);
+
+      await Promise.resolve();
+
+      assert.strictEqual(calls, 1);
+    });
+
+    // Client-only, like the test above.
+    it("runs the fun after the current process when called from inside a process", () => {
+      const events = [];
+
+      const innerFun = syncFunFixture([], (_context) => {
+        events.push("inner");
+        return atomA;
+      });
+
+      spawn(
+        syncFunFixture([], (_context) => {
+          events.push("outer start");
+          spawn(innerFun);
+          events.push("outer end");
+
+          return atomA;
+        }),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(events, ["outer start", "outer end", "inner"]);
+    });
+
+    // Client-only: the BEAM drops the result.
+    it("ends the process with the fun's result", () => {
+      const pid = spawn(syncFunFixture([], (_context) => integer123));
+      const process = Scheduler.lookup(pid);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, integer123);
+      sinon.assert.notCalled(console.error);
+    });
+
+    it("runs the fun as the process with the returned PID", () => {
+      const parent = Erlang["self/0"]();
+
+      const pid = spawn(
+        syncFunFixture([], (_context) =>
+          Erlang["send/2"](parent, Erlang["self/0"]()),
+        ),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [pid]);
+    });
+
+    it("fails only the spawned process if the fun raises", () => {
+      const fun = syncFunFixture([], (_context) =>
+        Interpreter.raiseError("RuntimeError", "my message"),
+      );
+
+      assertFailsOnlySpawned(spawn(fun), "RuntimeError", "my message");
+    });
+
+    it("fails only the spawned process if the fun takes args", () => {
+      const fun = syncFunFixture(["x"], (context) => context.vars.x);
+
+      assertFailsOnlySpawned(
+        spawn(fun),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, []),
+      );
+    });
+
+    it("fails only the spawned process if the argument is a tuple of two atoms", () => {
+      const arg = Type.tuple([
+        Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
+        Type.atom("fun_0"),
+      ]);
+
+      assertFailsOnlySpawned(
+        spawn(arg),
+        "BadFunctionError",
+        buildBadFunctionErrorMsg(arg),
+      );
+    });
+
+    // Client-only: nothing on the server waits. The promise never settles, since a function given up
+    // on would otherwise run on.
+    it("fails only the spawned process if the fun waits", () => {
+      const fun = syncFunFixture([], (_context) => new Promise(() => {}));
+
+      assertFailsOnlySpawned(
+        spawn(fun),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          "the anonymous function in MyModule",
+          "it was called from code that can't wait for it",
+        ),
+      );
+    });
+
+    it("raises ArgumentError if the argument is an integer", () => {
+      assertNotAFun(integer1);
+    });
+
+    it("raises ArgumentError if the first element of a tuple is not an atom", () => {
+      assertNotAFun(Type.tuple([integer1, atomA]));
+    });
+
+    it("raises ArgumentError if the second element of a tuple is not an atom", () => {
+      assertNotAFun(Type.tuple([atomA, integer1]));
+    });
+
+    it("raises ArgumentError if the argument is a 3-element tuple", () => {
+      assertNotAFun(Type.tuple([atomA, atomB, atomC]));
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        spawn(integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("spawn", Type.list([integer1])),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
+      const fun = syncFunFixture([], (_context) => atomA);
+
+      ERTS.scheduler = null;
+
+      for (const arg of [fun, integer1]) {
+        assert.throw(
+          () => spawn(arg),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
+  describe("spawn/3", () => {
+    const spawn = Erlang["spawn/3"];
+
+    const module = Type.alias(
+      "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+    );
+
+    const fun = Type.atom("fun_0");
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+
+      // A failed process logs its error.
+      sinon.stub(console, "error");
+    });
+
+    afterEach(() => {
+      sinon.restore();
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("calls the function with the args in a new process", () => {
+      const parent = Erlang["self/0"]();
+      const message = Type.atom("my_message");
+
+      const pid = spawn(
+        Type.atom("erlang"),
+        Type.atom("send"),
+        Type.list([parent, message]),
+      );
+
+      assert.isTrue(Type.isPid(pid));
+      assertBoxedFalse(Erlang["=:=/2"](pid, parent));
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+    });
+
+    // Client-only: on the BEAM the order of two processes isn't defined, and the result is dropped.
+    it("runs the function after the caller, on a microtask, and ends with its result", async () => {
+      const pid = spawn(
+        module,
+        Type.atom("fun_2"),
+        Type.list([integer3, integer4]),
+      );
+
+      const process = Scheduler.lookup(pid);
+
+      assert.strictEqual(process.status, "runnable");
+
+      await Promise.resolve();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, Type.integer(7));
+      sinon.assert.notCalled(console.error);
+    });
+
+    it("fails only the spawned process if the function doesn't exist", () => {
+      assertFailsOnlySpawned(
+        spawn(module, Type.atom("nonexistent_fun"), list1),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(module, "nonexistent_fun", 2),
+      );
+    });
+
+    // Client-only: nothing on the server waits. The promise never settles, since a function given up
+    // on would otherwise run on.
+    it("fails only the spawned process if the function waits", () => {
+      Interpreter.defineErlangFunction(
+        "spawn_test",
+        "wait",
+        0,
+        () => new Promise(() => {}),
+      );
+
+      assertFailsOnlySpawned(
+        spawn(Type.atom("spawn_test"), Type.atom("wait"), Type.list()),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          ":spawn_test.wait/0",
+          "it was called from code that can't wait for it",
+        ),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not an atom", () => {
+      assertBoxedError(
+        () => spawn(integer123, fun, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not an atom", () => {
+      assertBoxedError(
+        () => spawn(module, integer123, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the third argument is not a list", () => {
+      assertBoxedError(
+        () => spawn(module, fun, integer123),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a list"),
+      );
+    });
+
+    it("raises ArgumentError if the third argument is not a proper list", () => {
+      assertBoxedError(
+        () =>
+          spawn(
+            module,
+            Type.atom("fun_2"),
+            Type.improperList([integer1, integer2]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError that reports all the invalid arguments", () => {
+      assertBoxedError(
+        () => spawn(integer1, integer2, integer3),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not an atom"],
+          [2, "not an atom"],
+          [3, "not a list"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [Type.atom("m"), Type.atom("f"), Type.atom("bad")];
+      let caught;
+
+      try {
+        spawn(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("spawn", Type.list(args)),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
+      ERTS.scheduler = null;
+
+      for (const args of [
+        [module, fun, Type.list()],
+        [integer1, integer2, integer3],
+      ]) {
+        assert.throw(
+          () => spawn(...args),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
     });
   });
 

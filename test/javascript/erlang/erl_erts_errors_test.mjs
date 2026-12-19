@@ -2079,6 +2079,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang send: invalid destination", () => {
+      const stacktrace = erlangStacktrace(
+        "send",
+        Type.list([Type.integer(1), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid destination")]]),
+      );
+    });
+
     it("erlang setelement delegates to the element clause", () => {
       const stacktrace = erlangStacktrace(
         "setelement",
@@ -2094,6 +2108,37 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(
         result,
         Type.map([[Type.integer(1), Type.bitstring("out of range")]]),
+      );
+    });
+
+    it("erlang spawn/1: not a fun", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn",
+        Type.list([Type.integer(1)]),
+      );
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a fun")]]),
+      );
+    });
+
+    it("erlang spawn/3: bad module, function and args", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn",
+        Type.list([Type.integer(1), Type.integer(2), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an atom")],
+          [Type.integer(2), Type.bitstring("not an atom")],
+          [Type.integer(3), Type.bitstring("not a list")],
+        ]),
       );
     });
 

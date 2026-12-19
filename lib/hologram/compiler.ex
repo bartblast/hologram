@@ -125,16 +125,18 @@ defmodule Hologram.Compiler do
   @struct_key_ir %IR.AtomType{value: :__struct__}
 
   # The hand-written runtime modules a build ships only when it needs them, each with its file under
-  # the js dir, its class, the handle the runtime reads it through and the Elixir modules whose
-  # manually ported functions it defines. The handle is a public static of Hologram, null when the
-  # module is not shipped, which the runtime calls through `?.`. The bundler only follows imports,
-  # so a module no other runtime module imports is left out of a bundle whose entry file does not
-  # import it either.
+  # the js dir, its class, the handle the runtime reads it through, the class that owns the handle
+  # and the Elixir modules whose manually ported functions it defines. The handle is a public static
+  # of its owner, null when the module is not shipped: the runtime calls the data layer's through
+  # `?.` and gets the scheduler's from Interpreter.scheduler(), which throws when it is null. The
+  # bundler only follows imports, so a module no other runtime module imports is left out of a
+  # bundle whose entry file does not import it either.
   @optional_runtime_subsystems [
     data_layer: %{
       class: "DataLayer",
       file: "data_layer.mjs",
       handle: "dataLayer",
+      owner: "Hologram",
       ported_modules: [
         Hologram.Auth,
         Hologram.DB,
@@ -147,6 +149,7 @@ defmodule Hologram.Compiler do
       class: "Scheduler",
       file: "erts/scheduler.mjs",
       handle: "scheduler",
+      owner: "ERTS",
       ported_modules: []
     }
   ]
@@ -484,14 +487,15 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the optional runtime subsystems: the hand-written runtime modules a build ships only when
   it needs them, by key, each with its file under the js dir, its class, the name of the
-  `Hologram` static the runtime reads it through and the Elixir modules whose manually ported
-  functions it defines.
+  static the runtime reads it through, the runtime class that owns the static and the Elixir
+  modules whose manually ported functions it defines.
   """
   @spec optional_runtime_subsystems() ::
           keyword(%{
             class: String.t(),
             file: String.t(),
             handle: String.t(),
+            owner: String.t(),
             ported_modules: [module]
           })
   def optional_runtime_subsystems, do: @optional_runtime_subsystems
@@ -812,16 +816,18 @@ defmodule Hologram.Compiler do
   """
   @spec build_data_model_js(String.t()) :: String.t()
   def build_data_model_js(sync_constants_js) do
+    # The function is in parentheses for the same reason as a script's define function (see
+    # render_script_announcement/1).
     """
     "use strict";
 
     globalThis.Hologram ??= {};
 
-    globalThis.Hologram.pendingDataModel = (deps) => {
+    globalThis.Hologram.pendingDataModel = ((deps) => {
       #{render_script_deps(2)}
 
       #{sync_constants_js}
-    };
+    });
 
     document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
     """
@@ -1414,7 +1420,7 @@ defmodule Hologram.Compiler do
 
     subsystem_handles =
       subsystems
-      |> Enum.map_join("\n", &"Hologram.#{&1.handle} = #{&1.class};")
+      |> Enum.map_join("\n", &"#{&1.owner}.#{&1.handle} = #{&1.class};")
       |> render_block()
 
     """
@@ -7255,15 +7261,19 @@ defmodule Hologram.Compiler do
   # define, with the script's digest, and announces the script (see assets/js/script_registry.mjs).
   # The digest is read from the file name of the script element running the script: both kinds of
   # file end in a dash, the digest and `.js`.
+  #
+  # The define function is in parentheses, which esbuild keeps, because V8 compiles a parenthesized
+  # function while it loads the script. Without them V8 goes through the code twice: it only checks
+  # the function at load, and reads it in full when the runtime calls it, right after the load.
   defp render_script_announcement(defs) do
     """
     globalThis.Hologram.pendingScripts ??= [];
 
     globalThis.Hologram.pendingScripts.push({
       digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\\.js$/)[1],
-      define: (deps) => {
+      define: ((deps) => {
         #{render_script_deps(4)}#{defs}
-      },
+      }),
     });
 
     document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));\

@@ -649,6 +649,109 @@ defmodule Hologram.Compiler.BytecodeTest do
              }
     end
 
+    test "spawn/3 with the module, the function and the args list written out" do
+      assert calls("""
+             -export([body/1, tail/1, own_module/1]).
+             body(X) -> [spawn(m, w, [X])].
+             tail(X) -> spawn(m, w, [X]).
+             own_module(X) -> spawn(calls_test, body, [X]).
+             """) == %{
+               {:body, 1} => [{:erlang, :spawn, 3}, {:m, :w, 1}],
+               {:tail, 1} => [{:erlang, :spawn, 3}, {:m, :w, 1}],
+               {:own_module, 1} => [{:calls_test, :body, 1}, {:erlang, :spawn, 3}]
+             }
+    end
+
+    test "args lists of a spelled-out spawn/3" do
+      calls =
+        calls("""
+        -export([empty/0, literal/0, variables/3, computed/2, literal_tail/1, tuples/2]).
+        empty() -> spawn(m, w, []).
+        literal() -> spawn(m, w, [1, a]).
+        variables(X, Y, Z) -> spawn(m, w, [Z, X, Y]).
+        computed(X, Y) -> spawn(m, w, [X + 1, n:g(Y), X]).
+        literal_tail(X) -> spawn(m, w, [X, a, b]).
+        tuples(X, Y) -> spawn(m, w, [{a, X}, {b, Y}]).
+        """)
+
+      spawned =
+        Map.new(calls, fn {{name, _arity}, function_calls} ->
+          {name, for({:m, :w, arity} <- function_calls, do: arity)}
+        end)
+
+      assert spawned == %{
+               empty: [0],
+               literal: [2],
+               variables: [3],
+               computed: [3],
+               literal_tail: [3],
+               tuples: [2]
+             }
+    end
+
+    test "spelled-out spawn/3 in a try and in a catch" do
+      assert calls("""
+             -export([f/1, g/1, h/2]).
+             f(X) -> try spawn(m, w, [X]) catch _:_ -> ok end.
+             g(X) -> catch spawn(m, w, [X]).
+             h(F, X) -> try F(), spawn(m, w, [X]) catch _:_ -> ok end.
+             """) == %{
+               {:f, 1} => [{:erlang, :spawn, 3}, {:m, :w, 1}],
+               {:g, 1} => [{:erlang, :spawn, 3}, {:m, :w, 1}],
+               {:h, 2} => [:callback, {:erlang, :spawn, 3}, {:m, :w, 1}]
+             }
+    end
+
+    test "spelled-out spawn/3 with values the function's arguments were matched with" do
+      assert calls("""
+             -export([module/1, function/2, empty/3, literal/3]).
+             module(m) -> spawn(m, w, []).
+             function(_, w) -> spawn(m, w, []).
+             empty(_, _, []) -> spawn(m, w, []).
+             literal(_, _, [a]) -> spawn(m, w, [a]).
+             """) == %{
+               {:module, 1} => [{:erlang, :spawn, 3}, {:m, :w, 0}],
+               {:function, 2} => [{:erlang, :spawn, 3}, {:m, :w, 0}],
+               {:empty, 3} => [{:erlang, :spawn, 3}, {:m, :w, 0}],
+               {:literal, 3} => [{:erlang, :spawn, 3}, {:m, :w, 1}]
+             }
+    end
+
+    test "spawn/3 with a module, function or args list known at run time only" do
+      spawn_calls = [{:erlang, :spawn, 3}]
+
+      assert calls("""
+             -export([module/2, function/2, args/1, tail/2, branches/1]).
+             module(M, X) -> spawn(M, w, [X]).
+             function(F, X) -> spawn(m, F, [X]).
+             args(Args) -> spawn(m, w, Args).
+             tail(X, T) -> spawn(m, w, [X | T]).
+             branches(X) ->
+               case X of
+                 a -> M = m;
+                 _ -> M = n
+               end,
+               spawn(M, w, [X]).
+             """) == %{
+               {:module, 2} => spawn_calls,
+               {:function, 2} => spawn_calls,
+               {:args, 1} => spawn_calls,
+               {:tail, 2} => spawn_calls,
+               {:branches, 1} => spawn_calls
+             }
+    end
+
+    test "several spawn/3 calls in one function" do
+      assert calls("""
+             -export([f/1, g/2]).
+             f(X) -> spawn(m, u, [X]), spawn(m, v, [X, X]), spawn(m, w, []).
+             g(F, X) -> spawn(m, w, [X]), spawn(m, F, [X, X]).
+             """) == %{
+               {:f, 1} => [{:erlang, :spawn, 3}, {:m, :u, 1}, {:m, :v, 2}, {:m, :w, 0}],
+               {:g, 2} => [{:erlang, :spawn, 3}, {:m, :w, 1}]
+             }
+    end
+
     test "fun call" do
       assert calls("""
              -export([f/1, g/1]).

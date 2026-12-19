@@ -40,9 +40,11 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Exceptions,
     Bytecode.Instructions.Funs,
     Bytecode.Instructions.Moves,
+    Bytecode.Instructions.Receives,
     Bytecode.Instructions.Records,
     ProtocolDispatcher,
     Bytecode.ServerOnlyDefaults,
+    Bytecode.SpawnTargets,
     Bytecode.UnicodeTables,
     Bytecode.UnsupportedError,
     NativeRecord
@@ -130,8 +132,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   Returns the digest of everything the given module's info is built from: the path and content of
   its BEAM file, the server-only attributes of the entity types it names, with their defaults (see
   `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_hidden/1`), its hand-ported functions, the
-  compiler's own code and the Erlang/OTP version. Returns `:missing` when the module has no BEAM
-  file.
+  compiler's own code, the Erlang/OTP version and whether pausable execution is on. Returns
+  `:missing` when the module has no BEAM file.
 
   The entity types count because the module's BEAM file doesn't change when one of their defaults
   does, or when an attribute becomes server-only or stops being so, but the code compiled from it
@@ -247,7 +249,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   # MD5 only tells changed inputs apart here, it isn't used for security. The hidden values are
   # listed from the original binary: a hidden one lists none. The struct keys of their entity types
   # count too, because the rewrite hides a map that has every key of the struct, and a field added
-  # to the entity type changes that without changing the binary.
+  # to the entity type changes that without changing the binary. The pausable execution setting
+  # counts because sends and receives are compiled only with it on.
   # sobelow_skip ["Crypto.WeakHash"]
   defp build_digest(beam_path, binary, hand_ported) do
     hidden = ServerOnlyDefaults.list_hidden(binary)
@@ -267,7 +270,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
     {beam_path, :erlang.md5(binary), hidden, struct_keys, Enum.sort(hand_ported),
-     compiler_digests, otp_version}
+     compiler_digests, otp_version, Hologram.pausable_execution?()}
     |> :erlang.term_to_binary(minor_version: 2)
     |> :erlang.md5()
   end

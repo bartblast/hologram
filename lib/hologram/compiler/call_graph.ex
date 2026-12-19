@@ -117,7 +117,7 @@ defmodule Hologram.Compiler.CallGraph do
   # One bump per release is enough: if the value already differs from the one at the last release
   # tag, leave it (`git show <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`,
   # nothing printed meaning 0).
-  @dump_version 5
+  @dump_version 6
 
   # Edges for dynamic dispatch: the caller reads the callee module from data
   # (e.g. a struct's calendar field), so static IR analysis can't see the
@@ -872,6 +872,29 @@ defmodule Hologram.Compiler.CallGraph do
     call_graph
     |> build(module, from_vertex)
     |> build(function, from_vertex)
+    |> build(args, from_vertex)
+  end
+
+  # The function a spelled-out :erlang.spawn/3 names runs in the new process. The edge to the port
+  # stays, unlike with :erlang.apply/3, because the encoder calls it as a normal function.
+  def build(
+        call_graph,
+        %IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: :erlang},
+          function: :spawn,
+          args: [
+            %IR.AtomType{value: module},
+            %IR.AtomType{value: function},
+            %IR.ListType{data: args}
+          ]
+        },
+        from_vertex
+      ) do
+    to_vertex = {module, function, Enum.count(args)}
+
+    call_graph
+    |> add_edge(from_vertex, {:erlang, :spawn, 3})
+    |> add_edge(from_vertex, to_vertex)
     |> build(args, from_vertex)
   end
 

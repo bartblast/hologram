@@ -704,9 +704,11 @@ defmodule Hologram.Test.Differential do
   # Runs each call in its own process, killed past the time or heap limit. Returns the calls that
   # finished, their results and the dropped calls.
   defp run_beam_limited(module, calls) do
+    limits = [timeout: @beam_timeout, max_heap_words: @beam_max_heap_words]
+
     {finished, limited} =
       Enum.reduce(calls, {[], []}, fn call, {finished, limited} ->
-        case run_beam_call(module, call) do
+        case BytecodeRunner.run_beam_call(module, call, limits) do
           {:ok, result} -> {[{call, result} | finished], limited}
           :beam_limit -> {finished, [call | limited]}
         end
@@ -718,99 +720,6 @@ defmodule Hologram.Test.Differential do
       |> Enum.unzip()
 
     {beam_calls, beam_results, Enum.reverse(limited)}
-  end
-
-  # The worker waits for the go-ahead until its guard is up, so it never runs without one, and
-  # exits when it never gets one, like when the caller dies before the guard starts. That exit
-  # holds the ref, so a call that never started counts as past the limit, not as its own exit.
-  # The worker times its own run, so a result the caller reads late still counts as past the limit
-  # when the run took longer, like when the caller paused after the go-ahead.
-  defp run_beam_call(module, {name, args}) do
-    parent = self()
-    ref = make_ref()
-
-    {pid, monitor} =
-      :erlang.spawn_opt(
-        fn ->
-          receive do
-            ^ref ->
-              started_at = System.monotonic_time(:millisecond)
-              result = apply_call(module, name, args)
-              send(parent, {ref, result, System.monotonic_time(:millisecond) - started_at})
-          after
-            @beam_timeout -> exit({ref, :not_started})
-          end
-        end,
-        [
-          :monitor,
-          max_heap_size: %{size: @beam_max_heap_words, kill: true, error_logger: false}
-        ]
-      )
-
-    guard = guard_worker(parent, pid)
-    send(pid, ref)
-
-    try do
-      await_beam_call(pid, monitor, ref)
-    after
-      Process.exit(guard, :kill)
-    end
-  end
-
-  # Kills the worker when the caller exits before the time limit, like a test killed at its
-  # timeout, since the worker isn't linked to it.
-  defp guard_worker(caller, worker) do
-    spawn(fn ->
-      caller_monitor = Process.monitor(caller)
-
-      receive do
-        {:DOWN, ^caller_monitor, :process, ^caller, _reason} -> Process.exit(worker, :kill)
-      end
-    end)
-  end
-
-  defp await_beam_call(pid, monitor, ref) do
-    receive do
-      {^ref, _result, run_time} when run_time > @beam_timeout ->
-        Process.demonitor(monitor, [:flush])
-        :beam_limit
-
-      {^ref, result, _run_time} ->
-        Process.demonitor(monitor, [:flush])
-        {:ok, result}
-
-      {:DOWN, ^monitor, :process, ^pid, :killed} ->
-        :beam_limit
-
-      {:DOWN, ^monitor, :process, ^pid, {^ref, :not_started}} ->
-        :beam_limit
-
-      # An exit signal, like from exit(self(), reason), which the call can't catch.
-      {:DOWN, ^monitor, :process, ^pid, reason} ->
-        {:ok, {:error, :exit, reason, []}}
-    after
-      @beam_timeout ->
-        Process.exit(pid, :kill)
-
-        receive do
-          {:DOWN, ^monitor, :process, ^pid, _reason} -> :ok
-        end
-
-        # The result can arrive between the timeout and the kill.
-        receive do
-          {^ref, _result, _run_time} -> :ok
-        after
-          0 -> :ok
-        end
-
-        :beam_limit
-    end
-  end
-
-  defp apply_call(module, name, args) do
-    {:ok, apply(module, name, args)}
-  catch
-    kind, reason -> {:error, kind, reason, __STACKTRACE__}
   end
 
   defp call_function({call, _beam, _js}), do: function_of(call)
