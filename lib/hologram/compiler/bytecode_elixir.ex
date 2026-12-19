@@ -150,22 +150,24 @@ defmodule Hologram.Compiler.BytecodeElixir do
   end
 
   @doc """
-  Refuses a build with functions that await, or returns `:ok`.
+  Refuses a build with functions that await, given its async MFAs (see
+  `Hologram.Compiler.CallGraph.list_async_mfas/1`), or returns `:ok`.
 
   Waiting code encoded from IR calls the async version of an Elixir function, which a function
-  compiled from a BEAM file doesn't have.
+  compiled from a BEAM file doesn't have. The manually ported functions, like `Task.await/1`, are in
+  the set as soon as the graph names them, with nothing that awaits, so they don't count.
 
   Raises `Hologram.CompileError`.
   """
-  @spec validate_async_sets!(%{copy_mfas: MapSet.t(mfa), mfas: MapSet.t(mfa)}) :: :ok
-  def validate_async_sets!(%{copy_mfas: copy_mfas, mfas: async_mfas}) do
-    mfas = MapSet.union(async_mfas, copy_mfas)
+  @spec validate_async_mfas!(MapSet.t(mfa)) :: :ok
+  def validate_async_mfas!(async_mfas) do
+    waiting_mfas = Enum.reject(async_mfas, &(&1 in CallGraph.manually_ported_elixir_mfas()))
 
-    if MapSet.size(mfas) > 0 do
+    if waiting_mfas != [] do
       raise Hologram.CompileError,
         message:
           "Elixir modules compiled from bytecode can't await yet, but these functions do: " <>
-            format_mfas(mfas)
+            format_mfas(waiting_mfas)
     end
 
     :ok

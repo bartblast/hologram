@@ -218,24 +218,20 @@ defmodule Hologram.Compiler.BytecodeElixirTest do
     assert result =~ "#{inspect({Module1, :dot, 1})} -> #{inspect(@dot_call)}\n"
   end
 
-  describe "validate_async_sets!/1" do
+  describe "validate_async_mfas!/1" do
     test "returns :ok when no function awaits" do
-      assert validate_async_sets!(%{copy_mfas: MapSet.new(), mfas: MapSet.new()}) == :ok
+      assert validate_async_mfas!(MapSet.new()) == :ok
+    end
+
+    test "returns :ok when Task.await/1 is in the graph but nothing calls it" do
+      assert validate_async_mfas!(MapSet.new([{Task, :await, 1}])) == :ok
     end
 
     test "raises when a function awaits" do
-      async_sets = %{copy_mfas: MapSet.new(), mfas: MapSet.new([{Module1, :local, 1}])}
+      async_mfas = MapSet.new([{Module1, :local, 1}, {Task, :await, 1}])
 
-      assert_raise Hologram.CompileError, ~r/Module1\.local\/1/, fn ->
-        validate_async_sets!(async_sets)
-      end
-    end
-
-    test "raises when a function has a waiting copy" do
-      async_sets = %{copy_mfas: MapSet.new([{Module2, :fun, 1}]), mfas: MapSet.new()}
-
-      assert_raise Hologram.CompileError, ~r/Module2\.fun\/1/, fn ->
-        validate_async_sets!(async_sets)
+      assert_raise Hologram.CompileError, ~r/do: .*Module1\.local\/1$/, fn ->
+        validate_async_mfas!(async_mfas)
       end
     end
   end

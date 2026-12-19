@@ -616,7 +616,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         list_async_copy_mfas(cache.encoding_inputs, call_graph, async_mfas, graph_unchanged?)
 
       async_sets = %{copy_mfas: async_copy_mfas, mfas: async_mfas}
-      BytecodeElixir.validate_async_sets!(async_sets)
+      BytecodeElixir.validate_async_mfas!(async_mfas)
 
       copy_changed_modules = copy_changed_modules(cache.encoding_inputs, async_copy_mfas)
 
