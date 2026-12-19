@@ -239,6 +239,17 @@ defmodule HologramPagesBenchmark.ScenarioTest do
     end
   end
 
+  test "raises when a page's path leads to another server", %{tmp_dir: tmp_dir} do
+    for page_path <- ["http://host/a", "//host/a", "/\\host/a", "/\t/host/a", "a", ""] do
+      path = write_scenario!(tmp_dir, "%{pages: [%{path: #{inspect(page_path)}}]}")
+
+      assert_raise ArgumentError,
+                   "the scenario at #{path} needs each page's path to start with one slash and " <>
+                     "have no backslash or whitespace",
+                   fn -> Scenario.load(path) end
+    end
+  end
+
   test "raises when one_run names a measurement the browser part takes itself", %{
     tmp_dir: tmp_dir
   } do

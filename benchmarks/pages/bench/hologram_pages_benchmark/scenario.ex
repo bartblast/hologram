@@ -90,6 +90,12 @@ defmodule HologramPagesBenchmark.Scenario do
       "needs each page as a map with its path"
     )
 
+    check!(
+      Enum.all?(pages, &page_path?(&1.path)),
+      path,
+      "needs each page's path to start with one slash and have no backslash or whitespace"
+    )
+
     Enum.each(pages, &validate_page!(&1, path))
 
     build = Map.get(scenario, :build, @default_build)
@@ -224,6 +230,10 @@ defmodule HologramPagesBenchmark.Scenario do
     |> Enum.take_while(&(not match?({:mouse_down, _selector}, &1)))
     |> Enum.all?(&(&1 != :mouse_up))
   end
+
+  # A path that starts with two slashes names another host when it's resolved against the server's
+  # URL. A browser takes a backslash as a slash and drops tabs and newlines first.
+  defp page_path?(path), do: path =~ ~r"\A/(?!/)[^\\\s]*\z"
 
   defp database_name?(name), do: text?(name) and byte_size(name) <= @max_database_bytes
 
