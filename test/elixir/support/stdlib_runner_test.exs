@@ -1,6 +1,7 @@
 defmodule Hologram.Test.StdlibRunnerTest do
   use Hologram.Test.BasicCase, async: false
 
+  import ExUnit.CaptureIO
   import Hologram.Test.StdlibRunner
 
   alias Hologram.Test.StdlibPage
@@ -21,7 +22,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
         @fixtures_dir
         |> Path.join("stdlib/runner_SUITE.erl")
         |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"))
-        |> run_suite(tmp_dir, case_timeout: 1_000, not_run: [:not_run])
+        |> run_suite(tmp_dir, case_timeout: 1_000, log_dir: tmp_dir, not_run: [:not_run])
 
       assert [
                passes: :passed,
@@ -39,6 +40,49 @@ defmodule Hologram.Test.StdlibRunnerTest do
 
       Task.await(browser_seen)
       wait_until(fn -> browsers() == [] end)
+
+      # A case that fails both times has its error in the result already.
+      refute tmp_dir
+             |> Path.join("hangs.txt")
+             |> File.exists?()
+    end
+
+    test "reports a case that hangs only in its first browser", %{tmp_dir: tmp_dir} do
+      page_path = Path.join(tmp_dir, "page.html")
+      answer = ~s/Promise.resolve('{"ok": {"atom": "ok"}}')/
+
+      write_page(page_path, "name === 'hangs_once' ? new Promise(() => {}) : #{answer}")
+
+      # The second browser gets a page on which every case answers.
+      :telemetry.attach(
+        page_path,
+        [:bandit, :request, :stop],
+        &__MODULE__.handle_request/4,
+        {page_path, answer}
+      )
+
+      on_exit(fn -> :telemetry.detach(page_path) end)
+
+      suite = %StdlibSuite{
+        beam_dir: tmp_dir,
+        cases: [my_suite: :passes, my_suite: :hangs_once],
+        kind: :otp,
+        modules: [:my_suite]
+      }
+
+      {results, output} =
+        with_io(fn -> run(suite, "page.html", tmp_dir, case_timeout: 1_000, log_dir: tmp_dir) end)
+
+      assert [%{name: :passes, status: :passed}, %{name: :hangs_once, status: :passed}] = results
+
+      message =
+        ":my_suite :hangs_once answered only in a second browser: no answer within 1000 ms\n"
+
+      assert output =~ message
+
+      assert tmp_dir
+             |> Path.join("hangs.txt")
+             |> File.read!() == message
     end
 
     test "runs an ExUnit file", %{tmp_dir: tmp_dir} do
@@ -59,6 +103,11 @@ defmodule Hologram.Test.StdlibRunnerTest do
     end
   end
 
+  @doc false
+  @spec handle_request([atom], map, map, {Path.t(), String.t()}) :: :ok
+  def handle_request(_event, _measurements, _metadata, {page_path, answer}),
+    do: write_page(page_path, answer)
+
   # The browsers this BEAM started, by the switch BrowserSession.start_wallaby/1 gives them.
   defp browsers do
     {output, 0} = System.cmd("ps", ["-A", "-ww", "-o", "command="])
@@ -75,5 +124,9 @@ defmodule Hologram.Test.StdlibRunnerTest do
     page = StdlibPage.build!(suite, static_dir)
 
     for result <- run(suite, page, static_dir, opts), do: {result.name, result.status}
+  end
+
+  defp write_page(path, answer) do
+    File.write!(path, "<script>globalThis.runCase = (_module, name) => #{answer};</script>")
   end
 end

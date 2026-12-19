@@ -43,12 +43,14 @@ defmodule Hologram.Test.StdlibRunner do
   Runs the suite's cases in order on the given page of the static dir, and returns their results.
 
   A case that gives no answer in time is run once more in a new browser before it counts as failed,
-  since Chrome itself hangs now and then on CI.
+  since Chrome itself hangs now and then on CI. When the second run gives an answer, the first one's
+  error is printed and added to `hangs.txt`, since the client runtime may be what hung.
 
   ## Options
 
     * `:case_timeout` - how long a case may run, in ms, defaults to #{@default_case_timeout}. Has to
       stay well below the 60 s after which Wallaby sends a request again
+    * `:log_dir` - the dir of `hangs.txt`, defaults to the one of this run's ChromeDriver logs
     * `:not_run` - the names of the cases to leave out, which get no result
   """
   @spec run(StdlibSuite.t(), String.t(), Path.t(), keyword) :: [result]
@@ -58,6 +60,11 @@ defmodule Hologram.Test.StdlibRunner do
     cases = Enum.reject(suite.cases, fn {_module, name} -> name in not_run end)
 
     ensure_wallaby_started()
+
+    log_dir =
+      Keyword.get_lazy(opts, :log_dir, fn ->
+        Application.fetch_env!(:hologram, :__browser_session_log_dir__)
+      end)
 
     {:ok, server} =
       Bandit.start_link(
@@ -73,7 +80,7 @@ defmodule Hologram.Test.StdlibRunner do
       # Chrome takes a page on localhost as a secure context, which some JS APIs need.
       browser = start_browser("http://localhost:#{port}/#{page}", case_timeout)
 
-      {results, browser} = Enum.map_reduce(cases, browser, &run_case(&1, &2, suite.kind))
+      {results, browser} = Enum.map_reduce(cases, browser, &run_case(&1, &2, suite.kind, log_dir))
       Wallaby.end_session(browser.session)
 
       results
@@ -109,23 +116,44 @@ defmodule Hologram.Test.StdlibRunner do
     end
   end
 
-  defp run_case({module, name} = suite_case, browser, kind, attempt \\ 1) do
+  defp run_case({module, name} = suite_case, browser, kind, log_dir, first_error \\ nil) do
     started_at = System.monotonic_time(:millisecond)
     answer = execute(browser, module, name)
     time_ms = System.monotonic_time(:millisecond) - started_at
 
     case answer do
       {:ok, json} ->
+        if first_error, do: report_recovery(suite_case, first_error, log_dir)
+
         status = status(kind, BytecodeRunner.decode_js_result(json))
         {%{module: module, name: name, status: status, time_ms: time_ms}, browser}
 
-      {:error, _message} when attempt == 1 ->
-        run_case(suite_case, restart_browser(browser), kind, 2)
+      {:error, message} when is_nil(first_error) ->
+        run_case(suite_case, restart_browser(browser), kind, log_dir, message)
 
       {:error, message} ->
         result = %{module: module, name: name, status: {:failed, message}, time_ms: time_ms}
         {result, restart_browser(browser)}
     end
+  end
+
+  # Reports like BrowserSession does, whose function for it is private and part of the library. CI
+  # uploads the ChromeDriver logs when there's a hangs.txt.
+  defp report_recovery({module, name}, error, log_dir) do
+    message = "#{inspect(module)} #{inspect(name)} answered only in a second browser: #{error}"
+
+    prefix =
+      if System.get_env("GITHUB_ACTIONS") == "true",
+        do: "::warning title=Browser hang::",
+        else: ""
+
+    # A workflow command only counts at the start of a line, and ExUnit's dots leave one open.
+    # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
+    IO.puts("\n" <> prefix <> message)
+
+    log_dir
+    |> Path.join("hangs.txt")
+    |> File.write!(message <> "\n", [:append])
   end
 
   # In a task, since a browser in an endless loop never answers, not even with a script timeout.

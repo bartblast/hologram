@@ -72,9 +72,12 @@ defmodule Hologram.Test.StdlibSources do
     end
   end
 
+  # The time limits are in seconds and hold for each attempt, so a stalled download is tried again.
   defp curl!(url, path) do
+    limits = ["--connect-timeout", "30", "--max-time", "120", "--retry", "3"]
+
     {output, status} =
-      System.cmd("curl", ["-fsSL", "--retry", "3", "-o", path, url], stderr_to_stdout: true)
+      System.cmd("curl", ["-fsSL"] ++ limits ++ ["-o", path, url], stderr_to_stdout: true)
 
     if status != 0 do
       raise "downloading #{url} failed with curl's exit status #{status}:\n#{output}"
