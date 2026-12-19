@@ -200,8 +200,9 @@ const RECORDER_SCRIPT = `(() => {
     return null;
   };
 
-  // Runs the steps of a repeat step the given times, and returns how long that took. They run in
-  // the page, with events made here, since driving each from outside takes several round trips.
+  // Runs the steps of a repeat step the given times, and returns how long that took and the waits of
+  // every run, each with the action, its entries recorded before the run and how many it waited for.
+  // The steps run in the page, with events made here, since driving each from outside takes several round trips.
   // The runtime times an action and its render itself, so how the event came doesn't count. The
   // page gets a turn between runs, for what it has waiting. An element is located once, since
   // that makes the browser lay out the page.
@@ -209,6 +210,7 @@ const RECORDER_SCRIPT = `(() => {
     const startAt = performance.now();
     const located = new Map();
     const turn = new MessageChannel();
+    const waits = [];
     let mouse = null;
 
     const locate = (selector) => {
@@ -256,7 +258,10 @@ const RECORDER_SCRIPT = `(() => {
 
           case "wait": {
             const [action, total] = args;
-            const target = (before.get(action) ?? 0) + total;
+            const recorded = before.get(action) ?? 0;
+            const target = recorded + total;
+
+            waits.push([action, recorded, total]);
 
             if (bench.count(action) < target) {
               await bench.until(
@@ -290,7 +295,7 @@ const RECORDER_SCRIPT = `(() => {
 
     turn.port1.close();
 
-    return performance.now() - startAt;
+    return {ms: performance.now() - startAt, waits};
   };
 
   // Resolves once the given time has passed since what lastAt returns, which may move meanwhile.
@@ -1293,10 +1298,23 @@ function addSample(samples, kind, name, ms) {
   sample.times.push(ms);
 }
 
+// Adds to what the steps waited for the given number of the action's entries that follow the first
+// recorded ones, each as its place among the action's entries in the document, counted from 1.
+function addWaitedFor(waitedFor, action, recorded, total) {
+  if (!waitedFor.has(action)) {
+    waitedFor.set(action, new Set());
+  }
+
+  for (let place = recorded + 1; place <= recorded + total; place++) {
+    waitedFor.get(action).add(place);
+  }
+}
+
 // Adds a document's action entries to the samples, and each action's render, the entry right after
-// it. Only the first entries of an action count, as many as the steps waited for, so a page that
-// keeps acting while later steps run, like a game that ticks on, counts as many on every load. All
-// entries of a oneRun action count, so one that runs again is noticed.
+// it. Only the entries the steps waited for count, see addWaitedFor, so a page that keeps acting
+// while later steps run, like a game that ticks on, counts as many on every load. All entries of an
+// action that no step waited for count, and all of a oneRun action, so one that runs again is
+// noticed.
 function addDocumentSamples(samples, entries, waitedFor, oneRun) {
   const counts = new Map();
 
@@ -1310,7 +1328,8 @@ function addDocumentSamples(samples, entries, waitedFor, oneRun) {
 
     if (
       !oneRun.includes(entry.name) &&
-      count > (waitedFor.get(entry.name) ?? Infinity)
+      waitedFor.has(entry.name) &&
+      !waitedFor.get(entry.name).has(count)
     ) {
       return;
     }
@@ -1341,7 +1360,7 @@ async function timedLoad(cdp, side, timedPage) {
     addSample(samples, "load", "first load", boot.at);
     addSample(samples, "load", "boot render", boot.ms);
 
-    // Per action, how many entries the steps waited for in the current document.
+    // Per action, which of its entries in the current document the steps waited for.
     let waitedFor = new Map();
     let pressed = false;
     let mouse = {x: 0, y: 0};
@@ -1359,7 +1378,7 @@ async function timedLoad(cdp, side, timedPage) {
         case "wait": {
           const [action, total] = args;
 
-          waitedFor.set(action, Math.max(waitedFor.get(action) ?? 0, total));
+          addWaitedFor(waitedFor, action, 0, total);
 
           await evaluate(
             cdp,
@@ -1418,32 +1437,19 @@ async function timedLoad(cdp, side, timedPage) {
         case "repeat": {
           const [times, steps] = args;
 
-          const [counts, ms] = await evaluate(
+          const {ms, waits} = await evaluate(
             cdp,
             page,
-            `(async () => {
-              const counts = Object.fromEntries(__pagesBenchmark.counts);
-              const ms = await __pagesBenchmark.repeat(
-                ${times},
-                ${JSON.stringify(steps)},
-                ${WAIT_TIMEOUT_MS},
-              );
-
-              return [counts, ms];
-            })()`,
+            `__pagesBenchmark.repeat(
+              ${times},
+              ${JSON.stringify(steps)},
+              ${WAIT_TIMEOUT_MS},
+            )`,
           );
 
-          // Every run's entries count, on top of those before the repeat.
-          for (const [step, action, total] of steps) {
-            if (step === "wait") {
-              waitedFor.set(
-                action,
-                Math.max(
-                  waitedFor.get(action) ?? 0,
-                  (counts[action] ?? 0) + times * total,
-                ),
-              );
-            }
+          // A run can record more entries than it waited for, so each run says which ones count.
+          for (const [action, recorded, total] of waits) {
+            addWaitedFor(waitedFor, action, recorded, total);
           }
 
           repeatMs += ms;
