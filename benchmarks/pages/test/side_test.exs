@@ -342,7 +342,8 @@ defmodule HologramPagesBenchmark.SideTest do
 
   # Makes the folder a Git repo with everything in it committed, and returns the short sha.
   defp commit_all!(dir) do
-    git!(dir, ["init", "--quiet"])
+    # Without the developer's own template, which could bring an ignore list too.
+    git!(dir, ["init", "--quiet", "--template="])
 
     # The developer's own ignore list could hide a file that a test adds.
     git!(dir, ["config", "core.excludesFile", "/dev/null"])
