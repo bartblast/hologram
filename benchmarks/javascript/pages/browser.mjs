@@ -1109,10 +1109,11 @@ function describeValue(value) {
 }
 
 // The Hologram bundles the page loaded from its own origin, in the order it asked for them. One whose
-// load failed, like one the page canceled, doesn't count, unless another request loaded it.
+// load failed, like one the page canceled, doesn't count, and neither does one the page only asked the
+// headers of, unless another request loaded it.
 function hologramBundleUrls(page, origin) {
   const urls = [...page.requests.values()]
-    .filter((request) => request.failure === null)
+    .filter(({failure, method}) => failure === null && method === "GET")
     .map((request) => new URL(request.url))
     .filter(
       (url) =>
