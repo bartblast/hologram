@@ -11,6 +11,7 @@
 # The order of the runs and of the Nodes doesn't change the result.
 
 defmodule UnicodeDifferencesUpdate do
+  alias Hologram.Compiler.RegexUnicode
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeDifferences
 
@@ -36,7 +37,8 @@ defmodule UnicodeDifferencesUpdate do
     server_list = %{
       unicode_version: max(otp_unicode_version(), elixir_unicode_version()),
       unassigned: unassigned,
-      strings: Enum.reduce(differences, %{}, &merge_strings/2)
+      strings: Enum.reduce(differences, %{}, &merge_strings(&1.strings, &2)),
+      regex: Enum.reduce(differences, [], &union(&1.regex, &2))
     }
 
     list =
@@ -86,7 +88,7 @@ defmodule UnicodeDifferencesUpdate do
   defp input(answers, unassigned) do
     runs = fn runs -> Enum.map(runs, &Tuple.to_list/1) end
 
-    json =
+    strings_json =
       answers
       |> Map.new(fn
         {:compose, compose} -> {:compose, %{compose | pairs: runs.(compose.pairs)}}
@@ -94,10 +96,20 @@ defmodule UnicodeDifferencesUpdate do
       end)
       |> Jason.encode!()
 
+    regex_json =
+      [{0, 0x10FFFF}]
+      |> RegexUnicode.property_sets()
+      |> Map.new(fn {property, ranges} -> {property, runs.(ranges)} end)
+      |> Jason.encode!()
+
     """
     export default {
-      answers: {strings: #{json}},
+      answers: {
+        regex: #{regex_json},
+        strings: #{strings_json},
+      },
       literals: {
+        regex: #{UnicodeDifferences.regex_literal(unassigned, [])},
         unassigned: #{UnicodeDifferences.unassigned_literal(unassigned)},
         strings: #{UnicodeDifferences.strings_literal(answers, unassigned, %{})},
       },
@@ -116,7 +128,8 @@ defmodule UnicodeDifferencesUpdate do
     %{
       unicode_version: max(list1.unicode_version, list2.unicode_version),
       unassigned: intersection(list1.unassigned, list2.unassigned),
-      strings: merge_strings(list1.strings, list2.strings)
+      strings: merge_strings(list1.strings, list2.strings),
+      regex: union(list1.regex, list2.regex)
     }
   end
 
@@ -144,6 +157,11 @@ defmodule UnicodeDifferencesUpdate do
         render_entry("strings.#{question}", Enum.map(items, render_item))
       end
 
+    regex =
+      if list.regex == [],
+        do: [],
+        else: [render_entry("regex", Enum.map(list.regex, &render_range/1))]
+
     Enum.join(
       [
         """
@@ -152,7 +170,7 @@ defmodule UnicodeDifferencesUpdate do
         """,
         render_entry("unicode_version", ["#{major}.#{minor}"]),
         render_entry("unassigned", Enum.map(list.unassigned, &render_range/1))
-        | strings
+        | strings ++ regex
       ],
       "\n"
     )
@@ -186,9 +204,19 @@ defmodule UnicodeDifferencesUpdate do
 
     if status != 0, do: raise("#{node_path} failed:\n#{output}")
 
-    Map.new(Jason.decode!(output)["strings"], fn {question, items} ->
-      {String.to_existing_atom(question), Enum.map(items, &List.to_tuple/1)}
-    end)
+    differences = Jason.decode!(output)
+
+    regex_ranges =
+      differences["regex"]
+      |> Enum.flat_map(fn {_property, ranges} -> Enum.map(ranges, &List.to_tuple/1) end)
+      |> union([])
+
+    strings =
+      Map.new(differences["strings"], fn {question, items} ->
+        {String.to_existing_atom(question), Enum.map(items, &List.to_tuple/1)}
+      end)
+
+    %{regex: regex_ranges, strings: strings}
   end
 
   defp union(ranges1, ranges2) do

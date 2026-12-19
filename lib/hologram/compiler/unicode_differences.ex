@@ -47,6 +47,12 @@ defmodule Hologram.Compiler.UnicodeDifferences do
     is_wide_cp: "false"
   }
 
+  # The regex properties no supported browser has, whose sets are in the literal whole. Another one
+  # would work without being here, with all its characters in the list.
+  @whole_properties ~w(
+    Gr_Link ID_Compat_Math_Continue ID_Compat_Math_Start IDSU InCB MCM PCM
+  )
+
   @typedoc """
   Sorted ranges of characters that don't overlap, each with its first and last code point.
   """
@@ -75,11 +81,15 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   - `unicode_version` - the highest Unicode version of the servers the browsers were compared with
   - `unassigned` - the characters unassigned on all of those servers
   - `strings` - the characters some browser answers differently than one of those servers
+  - `regex` - the characters that have some regex property in a browser but not on one of those
+    servers, or the other way round, and the unassigned characters with other properties than most
+    unassigned ones have
   """
   @type t :: %{
           unicode_version: {non_neg_integer, non_neg_integer},
           unassigned: ranges,
-          strings: strings
+          strings: strings,
+          regex: ranges
         }
 
   @doc """
@@ -143,8 +153,59 @@ defmodule Hologram.Compiler.UnicodeDifferences do
     %{
       unicode_version: {String.to_integer(major), String.to_integer(minor)},
       unassigned: parse_ranges(entries, "unassigned"),
-      strings: Map.put(strings, :compose, pairs)
+      strings: Map.put(strings, :compose, pairs),
+      regex: parse_ranges(entries, "regex")
     }
+  end
+
+  @doc """
+  Returns the JS literal with the server's answers to questions about regex properties, which the
+  module comment of assets/js/erts/unicode/regex_unicode.mjs describes.
+  """
+  @spec regex_literal() :: String.t()
+  def regex_literal do
+    StringUnicode.answers()
+    |> unassigned()
+    |> regex_literal(list().regex)
+  end
+
+  @doc """
+  Builds the literal of `regex_literal/0` from the characters of the unassigned literal and the
+  listed characters.
+  """
+  @spec regex_literal(ranges, ranges) :: String.t()
+  def regex_literal(unassigned, listed) do
+    listed_sets =
+      RegexUnicode.property_sets(listed, RegexUnicode.property_names() -- @whole_properties)
+
+    names = Enum.map_join(listed_sets, " ", fn {name, _set} -> name end)
+
+    runs =
+      listed_sets
+      |> property_runs(listed)
+      |> UnicodeRuns.literal()
+
+    whole_fields =
+      [{0, @max_code_point}]
+      |> RegexUnicode.property_sets(@whole_properties)
+      |> Enum.map_join(",", fn {name, set} -> "#{name}:#{unassigned_literal(set)}" end)
+
+    regex_unassigned = RegexUnicode.unassigned()
+
+    unassigned_properties =
+      regex_unassigned
+      |> unassigned_properties(listed)
+      |> Enum.join(" ")
+
+    fields =
+      [
+        ~s'names:"#{names}"',
+        "runs:#{runs}",
+        ~s'unassignedProperties:"#{unassigned_properties}"',
+        "whole:{#{whole_fields}}"
+      ] ++ own_unassigned_fields(regex_unassigned, unassigned)
+
+    "{#{Enum.join(fields, ",")}}"
   end
 
   @doc """
@@ -200,7 +261,8 @@ defmodule Hologram.Compiler.UnicodeDifferences do
     compose_field = "compose:#{compose_literal(answers.compose, Map.get(listed, :compose, []))}"
 
     fields =
-      [compose_field | question_fields] ++ own_unassigned_fields(answers.category, unassigned)
+      [compose_field | question_fields] ++
+        own_unassigned_fields(unassigned_ranges(answers.category), unassigned)
 
     "{#{Enum.join(fields, ",")}}"
   end
@@ -302,11 +364,10 @@ defmodule Hologram.Compiler.UnicodeDifferences do
 
   defp major_minor(version), do: {elem(version, 0), elem(version, 1)}
 
-  # The characters that only :unicode_util lacks.
-  defp own_unassigned_fields(category_runs, unassigned) do
+  # The characters unassigned in one source only, whose unassigned characters are given first.
+  defp own_unassigned_fields(source_unassigned, unassigned) do
     own_runs =
-      category_runs
-      |> unassigned_ranges()
+      source_unassigned
       |> with_value("")
       |> clip(complement(unassigned))
 
@@ -338,6 +399,27 @@ defmodule Hologram.Compiler.UnicodeDifferences do
     end
   end
 
+  # A run for each listed character, with the indexes of its properties. The literal merges them.
+  defp property_runs(sets, listed) do
+    indexes_by_code_point =
+      for {{_name, set}, index} <- Enum.with_index(sets),
+          {first, last} <- set,
+          code_point <- first..last,
+          reduce: %{} do
+        indexes -> Map.update(indexes, code_point, [index], &[index | &1])
+      end
+
+    for {first, last} <- listed, code_point <- first..last do
+      text =
+        indexes_by_code_point
+        |> Map.get(code_point, [])
+        |> Enum.reverse()
+        |> Enum.join(",")
+
+      {code_point, code_point, text}
+    end
+  end
+
   defp question_runs(question, runs, _listed) when is_map_key(@whole_questions, question) do
     default = @whole_questions[question]
 
@@ -360,6 +442,22 @@ defmodule Hologram.Compiler.UnicodeDifferences do
           do: <<code_point::utf8>>
 
     :re.run(code_points, "\\P{Cn}", [:unicode, :report_errors, {:capture, :none}]) == :match
+  end
+
+  # The properties of an unassigned character that isn't listed. They all have the same ones.
+  defp unassigned_properties(regex_unassigned, listed) do
+    plain_runs =
+      regex_unassigned
+      |> with_value("")
+      |> clip(complement(listed))
+
+    case plain_runs do
+      [{code_point, _last, _value} | _rest] ->
+        for {name, [_range]} <- RegexUnicode.property_sets([{code_point, code_point}]), do: name
+
+      [] ->
+        []
+    end
   end
 
   defp unassigned_ranges(category_runs) do

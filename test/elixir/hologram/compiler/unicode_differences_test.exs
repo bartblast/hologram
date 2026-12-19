@@ -2,6 +2,7 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Compiler.UnicodeDifferences
 
+  alias Hologram.Compiler.RegexUnicode
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeRuns
   alias Hologram.Test.NodeRunner
@@ -36,14 +37,14 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
 
   describe "list/0" do
     test "has sorted ranges that don't touch" do
-      %{unassigned: unassigned, strings: strings} = list()
+      %{unassigned: unassigned, strings: strings, regex: regex} = list()
 
       question_ranges =
         strings
         |> Map.delete(:compose)
         |> Map.values()
 
-      for ranges <- [unassigned | question_ranges] do
+      for ranges <- [unassigned, regex | question_ranges] do
         assert ranges != []
 
         Enum.reduce(ranges, -2, fn {first, last}, previous_last ->
@@ -92,6 +93,31 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
 
       expected = Map.new(answers, fn {question, _runs} -> {Atom.to_string(question), []} end)
       assert Jason.decode!(output) == %{"strings" => expected}
+    end
+
+    test "give the server's answer about every regex property for every character", %{
+      tmp_dir: tmp_dir
+    } do
+      regex_json =
+        [{0, @max_code_point}]
+        |> RegexUnicode.property_sets()
+        |> Map.new(fn {name, set} -> {name, Enum.map(set, &Tuple.to_list/1)} end)
+        |> Jason.encode!()
+
+      input_path = Path.join(tmp_dir, "input.mjs")
+
+      File.write!(input_path, """
+      export default {
+        answers: {regex: #{regex_json}},
+        literals: {regex: #{regex_literal()}, unassigned: #{unassigned_literal()}},
+      };
+      """)
+
+      {output, status} =
+        NodeRunner.run([@comparer_path, input_path], tmp_dir, "comparing the answers", 30_000)
+
+      assert {status, output} == {0, output}
+      assert Jason.decode!(output) == %{"regex" => %{}}
     end
   end
 
@@ -177,6 +203,9 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
 
       strings.compose
         105D2+0307 113C2+113B8
+
+      regex
+        00B7 0300-030E
       """
 
       parsed = parse(text)
@@ -185,6 +214,7 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
       assert parsed.unassigned == [{0x0378, 0x0379}, {0x0380, 0x0380}, {0x10FFFE, 0x10FFFF}]
       assert parsed.strings.category == [{0x0295, 0x0295}]
       assert parsed.strings.compose == [{0x105D2, 0x0307}, {0x113C2, 0x113B8}]
+      assert parsed.regex == [{0x00B7, 0x00B7}, {0x0300, 0x030E}]
     end
 
     test "gives missing entries no items" do
@@ -193,11 +223,84 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
       assert parsed.unassigned == []
       assert parsed.strings.category == []
       assert parsed.strings.compose == []
+      assert parsed.regex == []
     end
 
     test "reads Windows line endings" do
       assert parse("unicode_version\r\n  17.0\r\n\r\nunassigned\r\n  0378\r\n").unassigned ==
                [{0x0378, 0x0378}]
+    end
+  end
+
+  describe "regex_literal/0" do
+    test "is the literal of the server's answers for the listed characters" do
+      unassigned = unassigned(StringUnicode.answers())
+
+      assert regex_literal() == regex_literal(unassigned, list().regex)
+    end
+  end
+
+  describe "regex_literal/2" do
+    test "has every property a supported browser has in names, and the others whole" do
+      literal = regex_literal(RegexUnicode.unassigned(), [])
+
+      [_match, names_text] = Regex.run(~r/^\{names:"([^"]*)",/, literal)
+      names = String.split(names_text, " ")
+
+      known_names = for {name, _set} <- RegexUnicode.property_sets([]), do: name
+
+      assert known_names -- names ==
+               ~w(Gr_Link ID_Compat_Math_Continue ID_Compat_Math_Start IDSU InCB MCM PCM)
+
+      [{"IDSU", idsu}] = RegexUnicode.property_sets([{0, @max_code_point}], ["IDSU"])
+      runs = UnicodeRuns.literal(for {first, last} <- idsu, do: {first, last, ""})
+
+      assert literal =~ ",IDSU:#{runs},"
+    end
+
+    test "has the indexes of the properties of each listed character" do
+      listed = [{?A, ?C}, {?a, ?a}]
+      literal = regex_literal(RegexUnicode.unassigned(), listed)
+
+      [_match, names_text] = Regex.run(~r/^\{names:"([^"]*)",/, literal)
+      names = String.split(names_text, " ")
+
+      indexes = fn code_point ->
+        names
+        |> Enum.with_index()
+        |> Enum.filter(fn {name, _index} ->
+          "\\p{#{name}}"
+          |> Regex.compile!("u")
+          |> Regex.match?(<<code_point>>)
+        end)
+        |> Enum.map_join(",", fn {_name, index} -> index end)
+      end
+
+      runs = UnicodeRuns.literal([{?A, ?C, indexes.(?A)}, {?a, ?a, indexes.(?a)}])
+
+      assert literal =~ ",runs:#{runs},"
+    end
+
+    test "has the properties of an unassigned character that isn't listed" do
+      unassigned = RegexUnicode.unassigned()
+      properties = ~s'unassignedProperties:"Any C Cn sc=Zzzz scx=Zzzz"'
+
+      assert regex_literal(unassigned, []) =~ properties
+
+      # U+2065 is the first unassigned character that isn't listed, and it's also Default_Ignorable.
+      assert regex_literal(unassigned, [{0, 0x2064}]) =~
+               ~s'unassignedProperties:"Any C Cn sc=Zzzz scx=Zzzz DI"'
+    end
+
+    test "has the unassigned characters missing from the unassigned literal" do
+      [{first, last} | rest] = RegexUnicode.unassigned()
+
+      assert regex_literal(rest, []) =~
+               ",unassigned:#{UnicodeRuns.literal([{first, last, ""}])}}"
+    end
+
+    test "has no unassigned characters of its own when the unassigned literal has them all" do
+      refute regex_literal(RegexUnicode.unassigned(), []) =~ ",unassigned:"
     end
   end
 

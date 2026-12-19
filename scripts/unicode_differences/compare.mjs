@@ -6,18 +6,21 @@
 //
 //   node scripts/unicode_differences/compare.mjs <input>
 //
-// The input is a JS module whose default export has the server's answers under "answers" and the
-// client literals under "literals".
+// The input is a JS module whose default export has the server's answers under "answers", by part,
+// and the client literals under "literals". Only the parts that have answers are compared.
 
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 
-import {compareStrings} from "./compare_core.mjs";
+import {compareRegex, compareStrings} from "./compare_core.mjs";
+
+const COMPARERS = {regex: compareRegex, strings: compareStrings};
 
 const {default: input} = await import(pathToFileURL(resolve(process.argv[2])));
 
-console.log(
-  JSON.stringify({
-    strings: compareStrings(input.answers.strings, input.literals),
-  }),
-);
+const differences = Object.entries(input.answers).map(([part, answers]) => [
+  part,
+  COMPARERS[part](answers, input.literals),
+]);
+
+console.log(JSON.stringify(Object.fromEntries(differences)));
