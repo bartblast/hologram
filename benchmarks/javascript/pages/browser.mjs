@@ -746,8 +746,8 @@ function removeProfile(userDataDir) {
 // Loads the URL in a new browser context, waits until it has loaded and gone quiet, and returns
 // the page with the requests it made. The init script, when given, runs in each of the page's
 // documents before its own scripts. Throws when the load fails, the document answers with an
-// error status, the page ends up at another URL, or it throws or logs a console error. The page keeps collecting errors
-// until it's closed, see checkErrors.
+// error status, the page ends up at another URL, or it throws or logs a console error. The page
+// keeps collecting errors until it's closed, see checkErrors.
 async function loadPage(cdp, url, initScript = null) {
   const {host, origin} = new URL(url);
   const {browserContextId} = await cdp.send("Target.createBrowserContext", {
@@ -972,6 +972,7 @@ function receivePageEvent(page, method, params) {
         isConfirmed: false,
         isPageData: false,
         isWrite,
+        loaderId: params.loaderId,
         method: params.request.method,
         startedAt: performance.now(),
         status: null,
@@ -1036,6 +1037,14 @@ function receivePageEvent(page, method, params) {
       if (!params.frame.parentId) {
         page.documentShownAt = performance.now();
         page.documentUrl = params.frame.url;
+
+        // What the document before it still had in flight ended with it, and Chrome doesn't always
+        // say so.
+        for (const id of page.inFlight) {
+          if (page.requests.get(id).loaderId !== params.frame.loaderId) {
+            page.inFlight.delete(id);
+          }
+        }
       }
       break;
 
