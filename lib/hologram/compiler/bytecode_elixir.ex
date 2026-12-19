@@ -7,7 +7,9 @@ defmodule Hologram.Compiler.BytecodeElixir do
   module in different ways. Every Elixir module is compiled from its BEAM file, unless:
 
     1. it's a protocol, whose dispatchers are pruned on IR,
-    2. it has no BEAM file.
+    2. it has no BEAM file,
+    3. the build ships one of its functions that the bytecode compiler can't compile yet, like one
+       that receives messages or that a NIF replaces.
 
   The manually ported functions of such a module (see
   `Hologram.Compiler.CallGraph.manually_ported_elixir_mfas/0`) are left out.
@@ -82,6 +84,29 @@ defmodule Hologram.Compiler.BytecodeElixir do
   end
 
   @doc """
+  Returns the functions the bytecode compiler can't compile yet among the given shipped MFAs, by
+  module, for those of the given modules that have any. Such a module has to be compiled from its IR.
+  """
+  @spec list_unsupported_functions(Enumerable.t(mfa), MapSet.t(module), PLT.t()) :: %{
+          module => [{atom, arity}]
+        }
+  def list_unsupported_functions(mfas, bytecode_elixir_modules, bytecode_elixir_plt) do
+    mfas
+    |> Enum.uniq()
+    |> Enum.filter(fn {module, _function, _arity} ->
+      MapSet.member?(bytecode_elixir_modules, module)
+    end)
+    |> Enum.filter(fn {module, function, arity} ->
+      list_calls(module, bytecode_elixir_plt)[{function, arity}] == :unsupported
+    end)
+    |> Enum.sort()
+    |> Enum.group_by(
+      fn {module, _function, _arity} -> module end,
+      fn {_module, function, arity} -> {function, arity} end
+    )
+  end
+
+  @doc """
   Returns the functions of the given module that are manually ported to JavaScript.
   """
   @spec list_manually_ported_functions(module) :: [{atom, arity}]
@@ -94,9 +119,24 @@ defmodule Hologram.Compiler.BytecodeElixir do
   Returns what of the given shipped MFAs is compiled from BEAM files and what from IR, as text: the
   totals, the modules left on IR with the reason, the modules compiled from their BEAM files with
   their shipped functions, and the edges the BEAM files added to the call graph beyond the IR's.
+
+  Takes the unsupported functions as `list_unsupported_functions/3` returns them, which name their
+  modules' reason.
   """
-  @spec report(Enumerable.t(mfa), MapSet.t(module), PLT.t(), PLT.t() | nil) :: String.t()
-  def report(mfas, bytecode_elixir_modules, bytecode_elixir_plt, module_info_plt) do
+  @spec report(
+          Enumerable.t(mfa),
+          MapSet.t(module),
+          %{module => [{atom, arity}]},
+          PLT.t(),
+          PLT.t() | nil
+        ) :: String.t()
+  def report(
+        mfas,
+        bytecode_elixir_modules,
+        unsupported_functions,
+        bytecode_elixir_plt,
+        module_info_plt
+      ) do
     {bytecode_functions, ir_functions} =
       mfas
       |> Enum.uniq()
@@ -128,7 +168,12 @@ defmodule Hologram.Compiler.BytecodeElixir do
       "Call graph edges added beyond IR: #{length(edges)}\n",
       "\n== From IR ==\n",
       Enum.map(ir_functions, fn {module, functions} ->
-        reason = ir_reason(module, module_info_plt) || :not_in_graph
+        reason =
+          case unsupported_functions do
+            %{^module => unsupported} -> "unsupported #{format_functions(unsupported)}"
+            _supported -> ir_reason(module, module_info_plt) || :not_in_graph
+          end
+
         "#{inspect(module)} (#{reason}): #{format_functions(functions)}\n"
       end),
       "\n== From bytecode ==\n",
@@ -168,35 +213,6 @@ defmodule Hologram.Compiler.BytecodeElixir do
         message:
           "Elixir modules compiled from bytecode can't await yet, but these functions do: " <>
             format_mfas(waiting_mfas)
-    end
-
-    :ok
-  end
-
-  @doc """
-  Refuses a build that ships a function of one of the given modules, the ones compiled from their BEAM
-  files, that the bytecode compiler can't compile yet, or returns `:ok`. Takes the MFAs the build ships.
-
-  Raises `Hologram.CompileError`.
-  """
-  @spec validate_supported!(Enumerable.t(mfa), MapSet.t(module), PLT.t()) :: :ok
-  def validate_supported!(mfas, bytecode_elixir_modules, bytecode_elixir_plt) do
-    unsupported_mfas =
-      mfas
-      |> Enum.uniq()
-      |> Enum.group_by(fn {module, _function, _arity} -> module end)
-      |> Enum.filter(fn {module, _mfas} -> MapSet.member?(bytecode_elixir_modules, module) end)
-      |> Enum.flat_map(fn {module, module_mfas} ->
-        calls = list_calls(module, bytecode_elixir_plt)
-
-        Enum.filter(module_mfas, fn {_module, function, arity} ->
-          calls[{function, arity}] == :unsupported
-        end)
-      end)
-
-    if unsupported_mfas != [] do
-      raise Hologram.CompileError,
-        message: "the bytecode compiler can't compile yet: #{format_mfas(unsupported_mfas)}"
     end
 
     :ok

@@ -824,7 +824,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> Compiler.list_mfas_by_page(call_graph_for_pages, gate: gate)
 
       # Taken here, once every walk that grows the graph is done.
-      bytecode_elixir_modules = CallGraph.list_bytecode_elixir_modules(call_graph)
+      eligible_elixir_modules = CallGraph.list_bytecode_elixir_modules(call_graph)
 
       shipped_mfas =
         unrecorded_mfas_by_page
@@ -832,11 +832,15 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> Enum.concat(runtime_mfas ++ chunk_mfas(chunk_mfas_by_signature))
         |> Enum.uniq()
 
-      BytecodeElixir.validate_supported!(
-        shipped_mfas,
-        bytecode_elixir_modules,
-        call_graph.bytecode_elixir_plt
-      )
+      unsupported_functions =
+        BytecodeElixir.list_unsupported_functions(
+          shipped_mfas,
+          eligible_elixir_modules,
+          call_graph.bytecode_elixir_plt
+        )
+
+      bytecode_elixir_modules =
+        MapSet.reject(eligible_elixir_modules, &is_map_key(unsupported_functions, &1))
 
       # What the go/no-go report quotes as the build's coverage.
       Mix.Project.build_path()
@@ -845,6 +849,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         BytecodeElixir.report(
           shipped_mfas,
           bytecode_elixir_modules,
+          unsupported_functions,
           call_graph.bytecode_elixir_plt,
           new_module_info_plt
         )

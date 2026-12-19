@@ -3286,7 +3286,7 @@ defmodule Hologram.Compiler.CallGraph do
   # calls: what the Elixir compiler inlined or expanded, and the functions it made of lambdas and
   # comprehensions, which IR has no calls or functions for. The edges the IR gave are kept: they name
   # modules and dynamic calls too, which the calls of the BEAM don't. An unsupported function has no
-  # known calls (see BytecodeElixir.validate_supported!/3).
+  # known calls (see BytecodeElixir.list_unsupported_functions/3).
   defp maybe_add_bytecode_call_graph_edges(%{bytecode_elixir_plt: nil} = call_graph, _module),
     do: call_graph
 

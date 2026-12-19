@@ -162,6 +162,31 @@ defmodule Hologram.Compiler.BytecodeElixirTest do
            ]
   end
 
+  describe "list_unsupported_functions/3" do
+    setup do
+      calls = %{{:fun, 1} => :unsupported, {:other, 0} => MapSet.new()}
+      [plt: put_calls(PLT.start(), Module2, calls)]
+    end
+
+    test "lists the shipped functions that can't be compiled", %{plt: plt} do
+      mfas = [{Module2, :other, 0}, {Module2, :fun, 1}, {Module2, :fun, 1}]
+
+      assert list_unsupported_functions(mfas, MapSet.new([Module2]), plt) == %{
+               Module2 => [fun: 1]
+             }
+    end
+
+    test "leaves out a module whose unsupported function isn't shipped", %{plt: plt} do
+      mfas = [{Module2, :other, 0}]
+
+      assert list_unsupported_functions(mfas, MapSet.new([Module2]), plt) == %{}
+    end
+
+    test "leaves out a module not given", %{plt: plt} do
+      assert list_unsupported_functions([{Module2, :fun, 1}], MapSet.new(), plt) == %{}
+    end
+  end
+
   describe "page JS" do
     setup do
       [
@@ -199,7 +224,7 @@ defmodule Hologram.Compiler.BytecodeElixirTest do
     end
   end
 
-  test "report/4" do
+  test "report/5" do
     plt = PLT.start()
     build_graph(Module1, bytecode_elixir_plt: plt)
 
@@ -207,13 +232,15 @@ defmodule Hologram.Compiler.BytecodeElixirTest do
       {Module1, :dot, 1},
       {Module1, :undefined, 5},
       {Collectable, :into, 1},
+      {Module2, :fun, 1},
       {:lists, :map, 2}
     ]
 
-    result = report(mfas, MapSet.new([Module1]), plt, nil)
+    result = report(mfas, MapSet.new([Module1]), %{Module2 => [fun: 1]}, plt, nil)
 
-    assert result =~ "From bytecode: 1 modules, 1 functions\nFrom IR: 1 modules, 1 functions\n"
+    assert result =~ "From bytecode: 1 modules, 1 functions\nFrom IR: 2 modules, 2 functions\n"
     assert result =~ "\nCollectable (protocol): into/1\n"
+    assert result =~ "\n#{inspect(Module2)} (unsupported fun/1): fun/1\n"
     assert result =~ "\n#{inspect(Module1)}: dot/1\n"
     assert result =~ "#{inspect({Module1, :dot, 1})} -> #{inspect(@dot_call)}\n"
   end
@@ -233,31 +260,6 @@ defmodule Hologram.Compiler.BytecodeElixirTest do
       assert_raise Hologram.CompileError, ~r/do: .*Module1\.local\/1$/, fn ->
         validate_async_mfas!(async_mfas)
       end
-    end
-  end
-
-  describe "validate_supported!/3" do
-    setup do
-      calls = %{{:fun, 1} => :unsupported, {:other, 0} => MapSet.new()}
-      [plt: put_calls(PLT.start(), Module2, calls)]
-    end
-
-    test "raises for a shipped function that can't be compiled, naming it", %{plt: plt} do
-      assert_raise Hologram.CompileError, ~r/compile yet: .*Module2\.fun\/1$/, fn ->
-        validate_supported!(
-          [{Module2, :other, 0}, {Module2, :fun, 1}, {Module2, :fun, 1}],
-          MapSet.new([Module2]),
-          plt
-        )
-      end
-    end
-
-    test "passes when the function isn't shipped", %{plt: plt} do
-      assert validate_supported!([{Module2, :other, 0}], MapSet.new([Module2]), plt) == :ok
-    end
-
-    test "passes when the module is compiled from its IR", %{plt: plt} do
-      assert validate_supported!([{Module2, :fun, 1}], MapSet.new(), plt) == :ok
     end
   end
 end
