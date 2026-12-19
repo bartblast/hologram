@@ -124,6 +124,20 @@ defmodule HologramPagesBenchmark.SideTest do
       assert Side.app_version(app_path) == %{changed?: true, sha: sha}
     end
 
+    test "counts an untracked file when Git is set to leave them out", %{
+      app_path: app_path,
+      tmp_dir: tmp_dir
+    } do
+      sha = commit_all!(tmp_dir)
+      git!(tmp_dir, ["config", "status.showUntrackedFiles", "no"])
+
+      app_path
+      |> Path.join("new.ex")
+      |> File.write!("new")
+
+      assert Side.app_version(app_path) == %{changed?: true, sha: sha}
+    end
+
     test "returns nil outside Git", %{app_path: app_path, tmp_dir: tmp_dir} do
       # The test's folder is inside this repo, so a broken .git file stops Git's search there.
       tmp_dir

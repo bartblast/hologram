@@ -59,7 +59,10 @@ defmodule HologramPagesBenchmark.Side do
   def app_version(app_path) do
     case System.cmd("git", ["rev-parse", "--short", "HEAD"], cd: app_path, stderr_to_stdout: true) do
       {sha, 0} ->
-        {changes, 0} = System.cmd("git", ["status", "--porcelain", "--", "."], cd: app_path)
+        # Asked for by name, since Git's own settings can leave untracked files out.
+        args = ["status", "--porcelain", "--untracked-files=normal", "--", "."]
+        {changes, 0} = System.cmd("git", args, cd: app_path)
+
         %{changed?: changes != "", sha: String.trim(sha)}
 
       _error ->
