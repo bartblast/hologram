@@ -2079,6 +2079,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang send: invalid destination", () => {
+      const stacktrace = erlangStacktrace(
+        "send",
+        Type.list([Type.integer(1), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid destination")]]),
+      );
+    });
+
     it("erlang setelement delegates to the element clause", () => {
       const stacktrace = erlangStacktrace(
         "setelement",

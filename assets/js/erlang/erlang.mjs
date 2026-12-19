@@ -5735,6 +5735,39 @@ const Erlang = {
   // End round/1
   // Deps: []
 
+  // Start self/0
+  "self/0": () => {
+    return Interpreter.scheduler().current().pid;
+  },
+  // End self/0
+  // Deps: []
+
+  // Start send/2
+  "send/2": (dest, message) => {
+    const scheduler = Interpreter.scheduler();
+
+    if (Type.isPid(dest)) {
+      scheduler.send(dest, message);
+      return message;
+    }
+
+    // The client has no live ports, aliases or registered names, and the BEAM drops a message sent
+    // to a dead port or alias, or to a {name, node} tuple whose name isn't registered.
+    if (
+      Type.isReference(dest) ||
+      Type.isPort(dest) ||
+      (Type.isTuple(dest) &&
+        Type.tupleSize(dest) === 2 &&
+        Type.tupleToArray(dest).every(Type.isAtom))
+    ) {
+      return message;
+    }
+
+    Interpreter.raiseBifError("badarg", "erlang", "send", [dest, message]);
+  },
+  // End send/2
+  // Deps: []
+
   // Start setelement/3
   "setelement/3": (index, tuple, value) => {
     const raiseBadarg = () => {

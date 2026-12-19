@@ -26,6 +26,7 @@ const Erlang_Erl_Erts_Errors = {
 
     const texts = {
       bad_base: "not an integer in the range 2 through 36",
+      bad_destination: "invalid destination",
       bad_isdst: "not 'true', 'false', or 'undefined'",
       bad_localtime: "not a valid local time",
       bad_time_unit: "invalid time unit",
@@ -605,6 +606,9 @@ const Erlang_Erl_Erts_Errors = {
 
       case "ref_to_list":
         return ["not_ref"];
+
+      case "send":
+        return args?.length === 2 ? ["bad_destination"] : [];
 
       case "split_binary": {
         if (args?.length !== 2) {

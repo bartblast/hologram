@@ -920,6 +920,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a number"}
     end
 
+    test "erlang send: invalid destination" do
+      stacktrace = [{:erlang, :send, [1, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid destination"}
+    end
+
     test "erlang setelement delegates to the element clause" do
       stacktrace = [{:erlang, :setelement, [0, {:a}, :x], @error_info}]
 

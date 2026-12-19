@@ -11161,6 +11161,130 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "self/0" do
+    # The client-only tests have no counterpart here:
+    # "returns the root process's PID outside a spawned process"
+    # "throws when the build doesn't ship the scheduler"
+
+    test "returns the process's own PID inside a spawned process" do
+      parent = self()
+      pid = spawn(fn -> send(parent, {:self_result, :erlang.self()}) end)
+
+      assert_receive {:self_result, ^pid}
+    end
+  end
+
+  describe "send/2" do
+    @message {:my_message, 1}
+
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for an invalid destination"
+
+    test "sends to the process itself" do
+      assert :erlang.send(self(), @message) === @message
+      assert_received @message
+    end
+
+    test "sends to another process" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+
+      assert :erlang.send(pid, @message) === @message
+      assert Process.info(pid, :messages) == {:messages, [@message]}
+      refute_received @message
+    end
+
+    test "wakes a process waiting for a message" do
+      parent = self()
+
+      pid =
+        spawn_link(fn ->
+          receive do
+            message -> send(parent, {:woken_with, message})
+          end
+        end)
+
+      :erlang.send(pid, @message)
+
+      assert_receive {:woken_with, @message}
+    end
+
+    test "drops a message to an ended process" do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      assert :erlang.send(pid, @message) === @message
+      refute_received @message
+    end
+
+    # Not testable in a practical way
+    # test "drops a message to a PID of another node"
+
+    test "drops a message to a reference" do
+      assert :erlang.send(make_ref(), @message) === @message
+      refute_received @message
+    end
+
+    test "drops a message to a port" do
+      port = port("0.999999999")
+
+      assert :erlang.send(port, @message) === @message
+      refute_received @message
+    end
+
+    test "drops a message to an unregistered name on the local node" do
+      assert :erlang.send({:my_unregistered_name, node()}, @message) === @message
+      refute_received @message
+    end
+
+    test "drops a message to a name on another node" do
+      assert :erlang.send({:my_unregistered_name, :my_node@my_host}, @message) === @message
+      refute_received @message
+    end
+
+    test "raises ArgumentError if the destination is an unregistered name" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :send, [:my_unregistered_name, @message]}
+    end
+
+    test "raises ArgumentError if the destination is an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :send, [1, @message]}
+    end
+
+    test "raises ArgumentError if the name in a tuple is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :send, [{1, node()}, @message]}
+    end
+
+    test "raises ArgumentError if the node in a tuple is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :send, [{:a, 1}, @message]}
+    end
+
+    test "raises ArgumentError if the destination is a 3-element tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :send, [{:a, :b, :c}, @message]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.send(arg, :a)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :send, [1, :a], @erts_info}
+    end
+  end
+
   describe "setelement/3" do
     test "replaces a middle element" do
       assert :erlang.setelement(2, {1, 2, 3}, :a) === {1, :a, 3}

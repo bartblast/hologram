@@ -41,6 +41,7 @@ import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -21367,6 +21368,206 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("round", Type.list([Type.atom("abc")])),
       ]);
+    });
+  });
+
+  describe("self/0", () => {
+    const self = Erlang["self/0"];
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    // Client-only: the BEAM has no code that runs outside a process.
+    it("returns the root process's PID outside a spawned process", () => {
+      assert.strictEqual(self(), ERTS.INIT_PID);
+    });
+
+    it("returns the process's own PID inside a spawned process", () => {
+      const process = Scheduler.spawn(() => {
+        Scheduler.state.x[0] = self();
+        return Scheduler.state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, process.pid);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => self(),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
+    });
+  });
+
+  describe("send/2", () => {
+    const send = Erlang["send/2"];
+    const message = Type.tuple([Type.atom("my_message"), integer1]);
+
+    // Runs the entry block in a new process until it ends or waits, and returns the process.
+    function runProcess(entry) {
+      const process = Scheduler.spawn(entry, []);
+      Scheduler.run();
+
+      return process;
+    }
+
+    // Sends the message to a destination that drops it, and checks that nothing else happens.
+    function assertDropped(dest) {
+      assert.strictEqual(send(dest, message), message);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    }
+
+    function assertInvalidDestination(dest) {
+      assertBoxedError(
+        () => send(dest, message),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid destination"),
+      );
+    }
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("sends to the process itself", () => {
+      assert.strictEqual(send(Erlang["self/0"](), message), message);
+      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+    });
+
+    it("sends to another process", () => {
+      const process = runProcess(() => Scheduler.pause(() => null));
+
+      assert.strictEqual(send(process.pid, message), message);
+      assert.deepStrictEqual(process.mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
+    it("wakes a process waiting for a message", () => {
+      const process = runProcess(() =>
+        Scheduler.waitForMessage(() => {
+          Scheduler.state.x[0] = Scheduler.peekMessage();
+          Scheduler.removeMessage();
+
+          return Scheduler.state.stack.pop();
+        }),
+      );
+
+      assert.strictEqual(process.status, "waiting");
+
+      send(process.pid, message);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, message);
+    });
+
+    it("drops a message to an ended process", () => {
+      const process = runProcess(() => Scheduler.state.stack.pop());
+      assert.strictEqual(process.status, "done");
+
+      assertDropped(process.pid);
+    });
+
+    it("drops a message to a PID of another node", () => {
+      // The same segments as the root process's PID, so only the node tells them apart.
+      assertDropped(Type.pid("my_node@my_host", ERTS.INIT_PID.segments));
+    });
+
+    it("drops a message to a reference", () => {
+      assertDropped(Erlang["make_ref/0"]());
+    });
+
+    it("drops a message to a port", () => {
+      assertDropped(Type.port(ERTS.nodeTable.CLIENT_NODE, [11, 0]));
+    });
+
+    it("drops a message to an unregistered name on the local node", () => {
+      assertDropped(
+        Type.tuple([Type.atom("my_unregistered_name"), Erlang["node/0"]()]),
+      );
+    });
+
+    it("drops a message to a name on another node", () => {
+      assertDropped(
+        Type.tuple([
+          Type.atom("my_unregistered_name"),
+          Type.atom("my_node@my_host"),
+        ]),
+      );
+    });
+
+    it("raises ArgumentError if the destination is an unregistered name", () => {
+      assertInvalidDestination(Type.atom("my_unregistered_name"));
+    });
+
+    it("raises ArgumentError if the destination is an integer", () => {
+      assertInvalidDestination(integer1);
+    });
+
+    it("raises ArgumentError if the name in a tuple is not an atom", () => {
+      assertInvalidDestination(Type.tuple([integer1, Erlang["node/0"]()]));
+    });
+
+    it("raises ArgumentError if the node in a tuple is not an atom", () => {
+      assertInvalidDestination(Type.tuple([atomA, integer1]));
+    });
+
+    it("raises ArgumentError if the destination is a 3-element tuple", () => {
+      assertInvalidDestination(Type.tuple([atomA, atomB, atomC]));
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        send(integer1, atomA);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("send", Type.list([integer1, atomA])),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid destination", () => {
+      const expectedMessage =
+        "client processes need pausable execution, which is off";
+
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => send(ERTS.INIT_PID, message),
+        HologramInterpreterError,
+        expectedMessage,
+      );
+
+      assert.throw(
+        () => send(integer1, message),
+        HologramInterpreterError,
+        expectedMessage,
+      );
     });
   });
 
