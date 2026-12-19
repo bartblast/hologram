@@ -5488,6 +5488,31 @@ const Erlang = {
   // End min/2
   // Deps: []
 
+  // The client has no distribution, so any other node is an error. The client's own node never goes
+  // down, so there's nothing to monitor.
+  // Start monitor_node/2
+  "monitor_node/2": (node, flag) => {
+    const raise = (reason) =>
+      Interpreter.raiseBifError(reason, "erlang", "monitor_node", [node, flag]);
+
+    if (!Type.isAtom(node)) {
+      raise("badarg");
+    }
+
+    // The BEAM checks the node before the flag.
+    if (Type.atomToString(node) !== ERTS.nodeTable.CLIENT_NODE) {
+      raise("notalive");
+    }
+
+    if (!Type.isBoolean(flag)) {
+      raise("badarg");
+    }
+
+    return Type.boolean(true);
+  },
+  // End monitor_node/2
+  // Deps: []
+
   // Start monotonic_time/0
   // See: docs/erlang_time_functions_porting_strategy.md
   "monotonic_time/0": () => {

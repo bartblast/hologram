@@ -1889,6 +1889,83 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
+    it("erlang monitor_node: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("monitor_node", Type.integer(2));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang monitor_node/2: bad node and flag", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor_node",
+        Type.list([Type.integer(1), Type.integer(2)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an atom")],
+          [
+            Type.integer(2),
+            Type.bitstring("not a boolean ('true' or 'false')"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang monitor_node/2: bad flag", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor_node",
+        Type.list([Type.atom("a"), Type.integer(2)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("not a boolean ('true' or 'false')"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang monitor_node/2: bad flag with the notalive reason", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor_node",
+        Type.list([Type.atom("a@host"), Type.integer(2)]),
+      );
+
+      const result = format_error(Type.atom("notalive"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("not a boolean ('true' or 'false')"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang monitor_node/2: valid args", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor_node",
+        Type.list([Type.atom("a@host"), Type.boolean(true)]),
+      );
+
+      const result = format_error(Type.atom("notalive"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang monotonic_time: invalid time unit", () => {
       const stacktrace = erlangStacktrace(
         "monotonic_time",

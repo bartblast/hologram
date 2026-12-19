@@ -824,6 +824,43 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
     end
 
+    test "erlang monitor_node: arity instead of args" do
+      stacktrace = [{:erlang, :monitor_node, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang monitor_node/2: bad node and flag" do
+      stacktrace = [{:erlang, :monitor_node, [1, 2], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not a boolean ('true' or 'false')"
+             }
+    end
+
+    test "erlang monitor_node/2: bad flag" do
+      stacktrace = [{:erlang, :monitor_node, [:a, 2], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not a boolean ('true' or 'false')"
+             }
+    end
+
+    test "erlang monitor_node/2: bad flag with the notalive reason" do
+      stacktrace = [{:erlang, :monitor_node, [:a@host, 2], @error_info}]
+
+      assert :erl_erts_errors.format_error(:notalive, stacktrace) == %{
+               2 => "not a boolean ('true' or 'false')"
+             }
+    end
+
+    test "erlang monitor_node/2: valid args" do
+      stacktrace = [{:erlang, :monitor_node, [:a@host, true], @error_info}]
+
+      assert :erl_erts_errors.format_error(:notalive, stacktrace) == %{}
+    end
+
     test "erlang monotonic_time: invalid time unit" do
       stacktrace = [{:erlang, :monotonic_time, [:bad], @error_info}]
 

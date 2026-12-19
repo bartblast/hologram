@@ -26,6 +26,7 @@ const Erlang_Erl_Erts_Errors = {
 
     const texts = {
       bad_base: "not an integer in the range 2 through 36",
+      bad_boolean: "not a boolean ('true' or 'false')",
       bad_destination: "invalid destination",
       bad_isdst: "not 'true', 'false', or 'undefined'",
       bad_localtime: "not a valid local time",
@@ -129,6 +130,8 @@ const Erlang_Erl_Erts_Errors = {
     };
 
     const mustBeAtom = (term) => (Type.isAtom(term) ? "" : "not_atom");
+
+    const mustBeBoolean = (term) => (Type.isBoolean(term) ? "" : "bad_boolean");
 
     const mustBeLiveNode = (term) =>
       Type.isAtom(term) &&
@@ -579,6 +582,14 @@ const Erlang_Erl_Erts_Errors = {
         }
 
         return ["range"];
+      }
+
+      case "monitor_node": {
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        return [mustBeAtom(args[0]), mustBeBoolean(args[1])];
       }
 
       case "monotonic_time":

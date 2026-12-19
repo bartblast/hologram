@@ -19448,6 +19448,90 @@ describe("Erlang", () => {
     });
   });
 
+  // On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  // always `hologram_client`.
+  describe("monitor_node/2", () => {
+    const monitor_node = Erlang["monitor_node/2"];
+
+    const anotherNode = Type.atom("a@host");
+    const localNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+
+    it("local node, turned on", () => {
+      assertBoxedTrue(monitor_node(localNode, Type.boolean(true)));
+    });
+
+    it("local node, turned off", () => {
+      assertBoxedTrue(monitor_node(localNode, Type.boolean(false)));
+    });
+
+    it("another node", () => {
+      assertBoxedError(
+        () => monitor_node(anotherNode, Type.boolean(true)),
+        "ErlangError",
+        buildErlangErrorMsg(":notalive"),
+      );
+    });
+
+    // The client's message has a hint about the flag that the server's rescue doesn't show.
+    it("another node and flag is not a boolean", () => {
+      let caught;
+
+      try {
+        monitor_node(anotherNode, Type.integer(2));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.kind, Type.atom("error"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, Type.atom("notalive"));
+    });
+
+    it("node is not an atom", () => {
+      assertBoxedError(
+        () => monitor_node(Type.integer(1), Type.boolean(true)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("flag is not a boolean", () => {
+      assertBoxedError(
+        () => monitor_node(localNode, Type.integer(2)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a boolean ('true' or 'false')"),
+      );
+    });
+
+    it("node is not an atom and flag is not a boolean", () => {
+      assertBoxedError(
+        () => monitor_node(Type.integer(1), Type.integer(2)),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not an atom"],
+          [2, "not a boolean ('true' or 'false')"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        monitor_node(anotherNode, Type.boolean(true));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "monitor_node",
+          Type.list([anotherNode, Type.boolean(true)]),
+        ),
+      ]);
+    });
+  });
+
   describe("monotonic_time/0", () => {
     const monotonic_time = Erlang["monotonic_time/0"];
 

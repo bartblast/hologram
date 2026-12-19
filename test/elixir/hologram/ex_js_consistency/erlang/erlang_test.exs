@@ -9996,6 +9996,63 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  # always `hologram_client`.
+  describe "monitor_node/2" do
+    test "local node, turned on" do
+      assert :erlang.monitor_node(:nonode@nohost, true) == true
+    end
+
+    test "local node, turned off" do
+      assert :erlang.monitor_node(:nonode@nohost, false) == true
+    end
+
+    test "another node" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notalive"),
+                   {:erlang, :monitor_node, [:a@host, true]}
+    end
+
+    # The client's message has a hint about the flag that the server's rescue doesn't show.
+    test "another node and flag is not a boolean" do
+      flag = wrap_term(2)
+
+      assert catch_error(:erlang.monitor_node(:a@host, flag)) == :notalive
+    end
+
+    test "node is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :monitor_node, [1, true]}
+    end
+
+    test "flag is not a boolean" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a boolean ('true' or 'false')"),
+                   {:erlang, :monitor_node, [:nonode@nohost, 2]}
+    end
+
+    test "node is not an atom and flag is not a boolean" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not an atom"},
+                     {2, "not a boolean ('true' or 'false')"}
+                   ]),
+                   {:erlang, :monitor_node, [1, 2]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :erlang.monitor_node(:a@host, true)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :monitor_node, [:a@host, true], @erts_info}
+    end
+  end
+
   describe "monotonic_time/0" do
     test "returns an integer" do
       assert is_integer(:erlang.monotonic_time())
