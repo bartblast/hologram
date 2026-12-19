@@ -190,9 +190,9 @@ jobs:
 
       # Step: Execute lib Elixir tests, except the ones that run in a job of their own: the
       # compile task tests (lib_compile_task_tests), the database tests (lib_database_tests),
-      # the consistency tests (lib_checks) and the stdlib suites (lib_stdlib_tests), which the
-      # test helper excludes by itself. Excluding the database tests also tells the suite's test
-      # helper not to boot the database, so this job needs no server.
+      # the consistency tests (lib_checks) and the stdlib suites (elixir_and_otp_test_suites),
+      # which the test helper excludes by itself. Excluding the database tests also tells the
+      # suite's test helper not to boot the database, so this job needs no server.
       # On Linux the literal super carrier is raised from the default 1 GB to 4 GB (reserved
       # address space, not RAM). Erased persistent terms, like the call graph copies that
       # CallGraph.with_shared_graph/2 makes, are freed in the background, and on CI that
@@ -958,7 +958,7 @@ jobs:
         timeout-minutes: 10
         run: mix test --warnings-as-errors --only consistency --exclude database
 
-  lib_stdlib_tests:
+  elixir_and_otp_test_suites:
     runs-on: ubuntu-latest
     # Started once the lib checks have ended, so that fewer jobs start together, since the
     # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
@@ -966,7 +966,7 @@ jobs:
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     timeout-minutes: 20
-    name: Lib Stdlib Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Elixir and OTP Test Suites on ubuntu-latest, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
       # Runs test suites of OTP and Elixir themselves on the client runtime, in headless Chrome.
