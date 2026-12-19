@@ -93,6 +93,7 @@ const KEY_CODES = {
   ArrowRight: 39,
   ArrowUp: 38,
   Backspace: 8,
+  Delete: 46,
   Enter: 13,
   Escape: 27,
   Tab: 9,
