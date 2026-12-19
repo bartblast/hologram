@@ -2239,6 +2239,87 @@ describe("Hologram", () => {
       }
     });
 
+    it("stores the result with no next action, next command or next page", () => {
+      const fetchPageStub = sinon.stub(Client, "fetchPage");
+
+      sinon.stub(Client, "sendCommand");
+      sinon.stub(Hologram, "scheduleAction");
+
+      registered(cid1);
+
+      const result = Type.componentStruct({
+        nextAction: Type.actionStruct({
+          name: Type.atom("the_next_action"),
+          params: Type.map(),
+          target: cid1,
+          delay: Type.integer(5),
+        }),
+        nextCommand: Type.commandStruct({
+          name: Type.atom("the_next_command"),
+          params: Type.map(),
+          target: cid1,
+        }),
+        nextPage: module7,
+      });
+
+      // Only the action is stubbed: building the next page's path calls the page's module.
+      callNamedFunctionStub.callsFake((module, fun, args, context) =>
+        fun.value === "action"
+          ? result
+          : callNamedFunctionStub.wrappedMethod.call(
+              Interpreter,
+              module,
+              fun,
+              args,
+              context,
+            ),
+      );
+
+      Hologram.executeAction(actionFor(cid1));
+
+      assert.deepStrictEqual(
+        ComponentRegistry.getComponentStruct(cid1),
+        Type.componentStruct(),
+      );
+
+      sinon.assert.calledOnceWithMatch(fetchPageStub, module7);
+    });
+
+    it("navigates once when another action runs after the one that put the next page", () => {
+      const fetchPageStub = sinon.stub(Client, "fetchPage");
+
+      registered(cid1);
+
+      let isNextPagePut = false;
+
+      // The first action puts the next page, the second returns the struct it was given. Building
+      // the next page's path calls the page's module, so it isn't stubbed.
+      callNamedFunctionStub.callsFake((module, fun, args, context) => {
+        if (fun.value !== "action") {
+          return callNamedFunctionStub.wrappedMethod.call(
+            Interpreter,
+            module,
+            fun,
+            args,
+            context,
+          );
+        }
+
+        if (isNextPagePut) {
+          return args.data[2];
+        }
+
+        isNextPagePut = true;
+
+        return Type.componentStruct({nextPage: module7});
+      });
+
+      Hologram.executeAction(actionFor(cid1));
+      Hologram.executeAction(actionFor(cid1));
+
+      sinon.assert.calledOnceWithMatch(fetchPageStub, module7);
+    });
+
     it("raises for state an asynchronous action put without declaring it", async () => {
       const struct = Type.componentStruct({nextAction: Type.nil()});
 

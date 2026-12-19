@@ -3284,6 +3284,14 @@ export default class Hologram {
         savedComponentStruct,
       );
 
+      // Left in, it would navigate again on the component's next action, say after Back restores
+      // the page.
+      savedComponentStruct = Erlang_Maps["put/3"](
+        Type.atom("next_page"),
+        Type.nil(),
+        savedComponentStruct,
+      );
+
       ComponentRegistry.putComponentStruct(target, savedComponentStruct);
 
       globalThis.Hologram.isProfilingEnabled = false;

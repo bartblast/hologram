@@ -183,6 +183,39 @@ defmodule HologramFeatureTests.NavigationTest do
       |> assert_text("Page 1 result B")
     end
 
+    # A navigation started by the last action lands after the action's result shows, so the test
+    # looks for the page request, which goes out together with the action.
+    feature "go back to a page left with put_page", %{session: session} do
+      session
+      |> visit(Page1)
+      |> click(button("Put page 1 result A"))
+      |> assert_text("Page 1 result A")
+      |> click(button("Change page"))
+      |> assert_page(Page2)
+      |> assert_text("Page 2 title")
+      |> go_back()
+      |> assert_page(Page1)
+      |> assert_text("Page 1 result A")
+      |> execute_script("""
+      const send = window.fetch;
+
+      globalThis.__pageRequests = [];
+
+      window.fetch = (resource, ...rest) => {
+        const url = String(resource);
+
+        if (url.includes("/hologram/page/")) {
+          globalThis.__pageRequests.push(url);
+        }
+
+        return send(resource, ...rest);
+      };
+      """)
+      |> click(button("Put page 1 result B"))
+      |> assert_text("Page 1 result B")
+      |> assert_script_result("return globalThis.__pageRequests;", [])
+    end
+
     feature "go back after reload", %{session: session} do
       session
       |> visit(Page1)
