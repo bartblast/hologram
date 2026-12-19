@@ -2230,6 +2230,18 @@ export default class Interpreter {
     return null;
   }
 
+  // Returns the scheduler's class (see erts/scheduler.mjs), or throws in a build that doesn't ship
+  // it.
+  static scheduler() {
+    if (ERTS.scheduler === null) {
+      throw new HologramInterpreterError(
+        "client processes need pausable execution, which is off",
+      );
+    }
+
+    return ERTS.scheduler;
+  }
+
   // Records where execution has reached in the function currently running, so
   // its frame reports the line of the call being made rather than the line the
   // function started at - which is how the BEAM records it. The compiler emits

@@ -125,16 +125,18 @@ defmodule Hologram.Compiler do
   @struct_key_ir %IR.AtomType{value: :__struct__}
 
   # The hand-written runtime modules a build ships only when it needs them, each with its file under
-  # the js dir, its class, the handle the runtime reads it through and the Elixir modules whose
-  # manually ported functions it defines. The handle is a public static of Hologram, null when the
-  # module is not shipped, which the runtime calls through `?.`. The bundler only follows imports,
-  # so a module no other runtime module imports is left out of a bundle whose entry file does not
-  # import it either.
+  # the js dir, its class, the handle the runtime reads it through, the class that owns the handle
+  # and the Elixir modules whose manually ported functions it defines. The handle is a public static
+  # of its owner, null when the module is not shipped: the runtime calls the data layer's through
+  # `?.` and gets the scheduler's from Interpreter.scheduler(), which throws when it is null. The
+  # bundler only follows imports, so a module no other runtime module imports is left out of a
+  # bundle whose entry file does not import it either.
   @optional_runtime_subsystems [
     data_layer: %{
       class: "DataLayer",
       file: "data_layer.mjs",
       handle: "dataLayer",
+      owner: "Hologram",
       ported_modules: [
         Hologram.Auth,
         Hologram.DB,
@@ -147,6 +149,7 @@ defmodule Hologram.Compiler do
       class: "Scheduler",
       file: "erts/scheduler.mjs",
       handle: "scheduler",
+      owner: "ERTS",
       ported_modules: []
     }
   ]
@@ -484,14 +487,15 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the optional runtime subsystems: the hand-written runtime modules a build ships only when
   it needs them, by key, each with its file under the js dir, its class, the name of the
-  `Hologram` static the runtime reads it through and the Elixir modules whose manually ported
-  functions it defines.
+  static the runtime reads it through, the runtime class that owns the static and the Elixir
+  modules whose manually ported functions it defines.
   """
   @spec optional_runtime_subsystems() ::
           keyword(%{
             class: String.t(),
             file: String.t(),
             handle: String.t(),
+            owner: String.t(),
             ported_modules: [module]
           })
   def optional_runtime_subsystems, do: @optional_runtime_subsystems
@@ -1414,7 +1418,7 @@ defmodule Hologram.Compiler do
 
     subsystem_handles =
       subsystems
-      |> Enum.map_join("\n", &"Hologram.#{&1.handle} = #{&1.class};")
+      |> Enum.map_join("\n", &"#{&1.owner}.#{&1.handle} = #{&1.class};")
       |> render_block()
 
     """
