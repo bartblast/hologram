@@ -434,11 +434,6 @@ describe("ActionLock", () => {
         "apply@async/2": () => [first(["a"]), Type.list([one])],
       },
       Erlang_Binary: {
-        "replace@async/3": () => [
-          Bitstring.fromText("abc"),
-          Bitstring.fromText("b"),
-          first(["matched"]),
-        ],
         "replace@async/4": () => [
           Bitstring.fromText("abc"),
           Bitstring.fromText("b"),

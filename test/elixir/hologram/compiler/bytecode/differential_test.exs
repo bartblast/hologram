@@ -121,6 +121,17 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
            end)
   end
 
+  test ":binary", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:binary, tmp_dir,
+      args: binary_args(),
+      other_modules: [:lists],
+      skipped: [
+        # every call that doesn't raise reaches erlang:binary_to_list/3, which the client lacks
+        bin_to_list: 3
+      ]
+    )
+  end
+
   test ":gb_trees", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:gb_trees, tmp_dir,
       args: gb_trees_args(),
@@ -417,6 +428,94 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     parts = [[Foo, "Bar"], [nil, Foo], ["Elixir.Foo", :bar], [], [String, "Tokenizer"]]
 
     args_of([concat: 1, safe_concat: 1], Enum.map(parts, &[&1]))
+  end
+
+  # Drawn patterns rarely match the drawn subject, and drawn options are rarely valid for it.
+  defp binary_args do
+    # What each fun returns or raises. The first five make valid replacements.
+    replacement_funs =
+      Enum.map(
+        [
+          {:args},
+          {{:value, ["<", [?a, "b"], [] | ">"]}},
+          {{:value, []}},
+          {{:value, "X"}, {:value, ["Y", ?z]}},
+          {{:value, 5}},
+          {{:value, :foo}},
+          {{:value, <<5::3>>}},
+          {{:value, ["b" | :foo]}},
+          {{:value, ["b", 300]}},
+          {{:value, "X"}, {:raise, :error}},
+          {{:raise, :error}},
+          {{:raise, :throw}},
+          {{:raise, :exit}}
+        ],
+        &MadeFun.build(1, &1)
+      )
+
+    replacements = ["[]", "", :abc, 5, ["[]"], <<5::3>>, MadeFun.build(2, {:args})]
+
+    subjects_and_patterns = [
+      {"abcabc", "b"},
+      {"abcabc", ["bc", "a"]},
+      {"abcabc", "abcabc"},
+      {"abc", "x"},
+      {"", "b"},
+      {<<255, 0, 255>>, <<255>>},
+      {"abc", ""},
+      {"abc", []},
+      {"abc", ["b", :abc]},
+      {"abc", :abc},
+      {:abc, "b"},
+      {<<5::3>>, "b"}
+    ]
+
+    valid_options = [
+      [],
+      [:global],
+      [scope: {2, 4}],
+      [:global, scope: {6, -4}],
+      [:global, scope: {0, 0}]
+    ]
+
+    insert_options = [
+      [insert_replaced: 1],
+      [:global, insert_replaced: [2, 0, 1, 1]],
+      [insert_replaced: []],
+      [insert_replaced: 5],
+      [insert_replaced: [5]],
+      [insert_replaced: [1, 5]],
+      [insert_replaced: 1, insert_replaced: 5],
+      [insert_replaced: 5, insert_replaced: 1],
+      [scope: {0, 2}, insert_replaced: 5],
+      [scope: {0, 0}, insert_replaced: 5],
+      [insert_replaced: 10 ** 30],
+      [insert_replaced: -1],
+      [insert_replaced: :a]
+    ]
+
+    bad_options = [[:bad], [:global | :bad], :bad, [scope: {0, 10}], [scope: {0, -1}]]
+
+    replace_3 =
+      for {subject, pattern} <- subjects_and_patterns,
+          replacement <- replacements ++ replacement_funs,
+          do: [subject, pattern, replacement]
+
+    # Each kind of replacement with every option, and each made-up fun with the valid ones.
+    replace_4 =
+      for(
+        {subject, pattern} <- subjects_and_patterns,
+        replacement <- ["[]", :abc, hd(replacement_funs)],
+        options <- valid_options ++ insert_options ++ bad_options,
+        do: [subject, pattern, replacement, options]
+      ) ++
+        for(
+          replacement <- replacement_funs,
+          options <- valid_options,
+          do: ["abcabc", "b", replacement, options]
+        )
+
+    %{{:replace, 3} => replace_3, {:replace, 4} => replace_4}
   end
 
   # Drawn binaries and lists are almost never numbers in the drawn base, drawn time units are rarely

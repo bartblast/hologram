@@ -1979,37 +1979,6 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
     end
   end
 
-  describe "replace/3" do
-    test "delegates to replace/4 with empty options list" do
-      assert :binary.replace("hello world", "world", "universe") == "hello universe"
-    end
-
-    test "raises ArgumentError if function arity is not 1 and the pattern has no match" do
-      replacement = wrap_term(fn _matched, _extra -> "X" end)
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(3, "not a valid replacement"),
-                   fn -> :binary.replace("hello", "z", replacement) end
-    end
-
-    test "error frame carries args and error_info" do
-      replacement = wrap_term(:bad)
-
-      top_frame =
-        try do
-          :binary.replace("abc", "b", replacement)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      # The server implements this function in Erlang code inside binary.erl,
-      # so its frame location also carries the OTP-internal file and line,
-      # which the client doesn't mirror.
-      assert {:binary, :replace, ["abc", "b", :bad], location} = wrap_term(top_frame)
-      assert location[:error_info] == %{module: :erl_stdlib_errors}
-    end
-  end
-
   describe "replace/4" do
     # Basic replacement
 

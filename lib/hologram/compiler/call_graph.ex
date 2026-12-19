@@ -206,7 +206,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:binary, :matches, 3}, {:binary, :match, 3}},
     {{:binary, :part, 2}, {:erlang, :binary_part, 3}},
     {{:binary, :part, 3}, {:erlang, :binary_part, 3}},
-    {{:binary, :replace, 3}, {:binary, :replace, 4}},
     {{:binary, :replace, 4}, {:binary, :compile_pattern, 1}},
     {{:binary, :replace, 4}, {:binary, :match, 3}},
     {{:binary, :replace, 4}, {:binary, :split, 3}},
@@ -370,7 +369,6 @@ defmodule Hologram.Compiler.CallGraph do
   # rendered right after the port wherever the port is. An async version calls nothing but what the
   # port calls and the async versions of those, so it has no "Deps" comment of its own.
   @async_ported_erlang_mfas [
-    {:binary, :replace, 3},
     {:binary, :replace, 4},
     {:erlang, :apply, 2},
     {:lists, :filter, 2},

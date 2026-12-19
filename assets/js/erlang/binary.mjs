@@ -11,6 +11,10 @@ import Type from "../type.mjs";
 // If the given ported Erlang function calls other Erlang functions, then list such dependencies in the "Deps" comment (see :erlang./=/2 for an example).
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
+// OTP writes replace/4 in Erlang, so it could be compiled from bytecode instead. Its port stays because the compiled
+// version overflows the JS stack on a few thousand matches, until compiled code can pause (#2304). The other functions
+// ported here are C functions, all but the helpers, whose names start with an underscore.
+
 const Erlang_Binary = {
   // Start _aho_corasick_search/3
   "_aho_corasick_search/3": (subject, rootNode, startIndex) => {
@@ -990,59 +994,6 @@ const Erlang_Binary = {
   },
   // End referenced_byte_size/1
   // Deps: []
-
-  // Start replace/3
-  "replace/3": (subject, pattern, replacement) => {
-    try {
-      return Erlang_Binary["replace/4"](
-        subject,
-        pattern,
-        replacement,
-        Type.list(),
-      );
-    } catch (error) {
-      // Re-raise a badarg with this arity's own identity - the BEAM reports
-      // the called function's frame, not the delegate's. Every error OTP's
-      // replace/4 raises is a badarg, so any other one is Hologram's own, like
-      // the error for a callback that can't be waited for, and is carried out
-      // unchanged.
-      if (error.struct && Type.isStruct(error.struct, "ArgumentError")) {
-        Interpreter.raiseBifError("badarg", "binary", "replace", [
-          subject,
-          pattern,
-          replacement,
-        ]);
-      }
-
-      throw error;
-    }
-  },
-  // End replace/3
-  // Deps: [:binary.replace/4]
-
-  // Start async replace/3
-  "replace@async/3": async (subject, pattern, replacement) => {
-    try {
-      return await Erlang_Binary["replace@async/4"](
-        subject,
-        pattern,
-        replacement,
-        Type.list(),
-      );
-    } catch (error) {
-      // As in the sync version, only a badarg gets this arity's identity.
-      if (error.struct && Type.isStruct(error.struct, "ArgumentError")) {
-        Interpreter.raiseBifError("badarg", "binary", "replace", [
-          subject,
-          pattern,
-          replacement,
-        ]);
-      }
-
-      throw error;
-    }
-  },
-  // End async replace/3
 
   // Start replace/4
   "replace/4": (subject, pattern, replacement, options) => {
