@@ -1102,32 +1102,55 @@ const Erlang_Binary = {
       return {type, data};
     };
 
+    // Returns the insert positions as JS numbers, highest first, or null when
+    // there's nothing to insert. As in OTP, a fun replacement ignores the
+    // option, whatever its value is.
+    const getInsertPositions = (insertReplaced) => {
+      if (isReplacementFunction) {
+        return null;
+      }
+
+      const isPositionList = Type.isProperList(insertReplaced);
+
+      if (!isPositionList && !Type.isInteger(insertReplaced)) {
+        raiseBadarg();
+      }
+
+      const terms = isPositionList
+        ? Array.from(Type.listItems(insertReplaced))
+        : [insertReplaced];
+
+      if (
+        !terms.every(
+          (term) => Type.isInteger(term) && Type.integerToBigInt(term) >= 0n,
+        )
+      ) {
+        raiseBadarg();
+      }
+
+      if (terms.length === 0) {
+        return null;
+      }
+
+      const positions = terms.map((term) => Type.integerToNumber(term));
+      const replacementSize = Bitstring.byteCount(replacement);
+
+      if (positions.some((position) => position > replacementSize)) {
+        raiseBadarg();
+      }
+
+      return positions.sort((a, b) => b - a);
+    };
+
     const insertReplacedAtPositions = (
       replacementBin,
       matchedBytes,
       insertPositions,
     ) => {
-      const positions = Type.isList(insertPositions)
-        ? Array.from(Type.listItems(insertPositions), (p) =>
-            Type.integerToNumber(p),
-          )
-        : [Type.integerToNumber(insertPositions)];
+      const resultBytes = [...Bitstring.toBytes(replacementBin)];
 
-      const repBytes = Bitstring.toBytes(replacementBin);
-      const replacementLength = repBytes.length;
-
-      for (const pos of positions) {
-        if (pos > replacementLength) {
-          raiseBadarg();
-        }
-      }
-
-      positions.sort((a, b) => b - a);
-
-      let resultBytes = [...repBytes];
-
-      for (const pos of positions) {
-        resultBytes.splice(pos, 0, ...matchedBytes);
+      for (const position of insertPositions) {
+        resultBytes.splice(position, 0, ...matchedBytes);
       }
 
       return new Uint8Array(resultBytes);
@@ -1144,93 +1167,75 @@ const Erlang_Binary = {
       return Erlang["iolist_to_binary/1"](Type.list(items));
     };
 
+    const isOptionTuple = (option, name) =>
+      Type.isTuple(option) &&
+      Type.tupleSize(option) === 2 &&
+      Type.isAtom(Type.tupleGet(option, 0)) &&
+      Type.atomToString(Type.tupleGet(option, 0)) === name;
+
     // Parses the replace options. Option structure errors (a non-list, an
     // unknown option, a scope value that is not a 2-tuple) raise with the
-    // badopt cause, while recognized options carrying invalid values fail
-    // without one - mirroring which raises OTP's binary.erl tags with
-    // badopt.
+    // badopt cause. The values inside the options are returned unchecked, since
+    // OTP looks only at the last value of a repeated option, and only after
+    // the whole list is parsed.
     const parseReplaceOpts = (opts) => {
-      if (!Type.isList(opts) || Type.isImproperList(opts)) {
+      if (!Type.isProperList(opts)) {
         raiseBadopt();
       }
 
       let global = false;
-      let scopeStart = 0;
-      let scopeLength = null; // null means "until end"
-      let insertReplaced = null;
+      let scope = null; // null means the whole subject
+      let insertReplaced = Type.list();
 
       for (const option of Type.listItems(opts)) {
-        if (Type.isAtom(option)) {
-          if (Type.atomToString(option) === "global") {
-            global = true;
-            continue;
-          }
-
-          raiseBadopt();
+        if (Type.isAtom(option) && Type.atomToString(option) === "global") {
+          global = true;
+          continue;
         }
 
-        const isScopeTuple =
-          Type.isTuple(option) &&
-          Type.tupleSize(option) === 2 &&
-          Type.isAtom(Type.tupleGet(option, 0)) &&
-          Type.atomToString(Type.tupleGet(option, 0)) === "scope";
+        if (isOptionTuple(option, "scope")) {
+          scope = Type.tupleGet(option, 1);
 
-        if (isScopeTuple) {
-          const scopeData = Type.tupleGet(option, 1);
-
-          if (!Type.isTuple(scopeData) || Type.tupleSize(scopeData) !== 2) {
+          if (!Type.isTuple(scope) || Type.tupleSize(scope) !== 2) {
             raiseBadopt();
           }
-
-          const startTerm = Type.tupleGet(scopeData, 0);
-          const lengthTerm = Type.tupleGet(scopeData, 1);
-
-          if (!Type.isInteger(startTerm) || !Type.isInteger(lengthTerm)) {
-            raiseBadarg();
-          }
-
-          if (Type.integerToBigInt(startTerm) < 0n) raiseBadarg();
-
-          scopeStart = Type.integerToNumber(startTerm);
-          scopeLength = Type.integerToNumber(lengthTerm);
 
           continue;
         }
 
-        const isInsertTuple =
-          Type.isTuple(option) &&
-          Type.tupleSize(option) === 2 &&
-          Type.isAtom(Type.tupleGet(option, 0)) &&
-          Type.atomToString(Type.tupleGet(option, 0)) === "insert_replaced";
-
-        if (isInsertTuple) {
-          const insertData = Type.tupleGet(option, 1);
-
-          if (Type.isInteger(insertData)) {
-            if (Type.integerToBigInt(insertData) < 0n) raiseBadarg();
-            insertReplaced = insertData;
-          } else if (Type.isList(insertData)) {
-            // Reject improper lists to match top-level options validation
-            if (Type.isImproperList(insertData)) raiseBadarg();
-
-            for (const item of Type.listItems(insertData)) {
-              if (!Type.isInteger(item) || Type.integerToBigInt(item) < 0n) {
-                raiseBadarg();
-              }
-            }
-
-            insertReplaced = insertData;
-          } else {
-            raiseBadarg();
-          }
-
+        if (isOptionTuple(option, "insert_replaced")) {
+          insertReplaced = Type.tupleGet(option, 1);
           continue;
         }
 
         raiseBadopt();
       }
 
-      return {global, scopeStart, scopeLength, insertReplaced};
+      return {global, scope, insertReplaced};
+    };
+
+    // Returns the scope's start and length as JS numbers. A null length means
+    // "until end".
+    const parseScope = (scope) => {
+      if (scope === null) {
+        return {scopeStart: 0, scopeLength: null};
+      }
+
+      const startTerm = Type.tupleGet(scope, 0);
+      const lengthTerm = Type.tupleGet(scope, 1);
+
+      if (
+        !Type.isInteger(startTerm) ||
+        !Type.isInteger(lengthTerm) ||
+        Type.integerToBigInt(startTerm) < 0n
+      ) {
+        raiseBadarg();
+      }
+
+      return {
+        scopeStart: Type.integerToNumber(startTerm),
+        scopeLength: Type.integerToNumber(lengthTerm),
+      };
     };
 
     const raiseBadarg = () => {
@@ -1254,7 +1259,7 @@ const Erlang_Binary = {
     };
 
     // Helper closes over isReplacementFunction and replacement for clarity
-    const buildReplacementBytes = (matchedBytes, insertPositionsOpt) => {
+    const buildReplacementBytes = (matchedBytes, insertPositions) => {
       if (isReplacementFunction) {
         let replacementResult;
 
@@ -1291,23 +1296,16 @@ const Erlang_Binary = {
         return Bitstring.toBytes(replacementResult);
       }
 
-      if (insertPositionsOpt !== null) {
+      if (insertPositions !== null) {
         return insertReplacedAtPositions(
           replacement,
           matchedBytes,
-          insertPositionsOpt,
+          insertPositions,
         );
       }
 
       return Bitstring.toBytes(replacement);
     };
-
-    // Validate subject is a binary
-    if (!Type.isBinary(subject)) {
-      raiseBadarg();
-    }
-
-    const subjectBytes = Bitstring.toBytes(subject);
 
     // Validate replacement is either binary or function
     const isReplacementBinary = Type.isBinary(replacement);
@@ -1322,13 +1320,18 @@ const Erlang_Binary = {
       raiseBadarg();
     }
 
-    // Parse options
-    const {
-      global,
-      scopeStart,
-      scopeLength,
-      insertReplaced: insertPositionsOpt,
-    } = parseReplaceOpts(options);
+    // The options come before the subject, as in OTP, so an unknown option keeps
+    // its badopt cause when the subject is bad too.
+    const {global, scope, insertReplaced} = parseReplaceOpts(options);
+
+    // Validate subject is a binary
+    if (!Type.isBinary(subject)) {
+      raiseBadarg();
+    }
+
+    const subjectBytes = Bitstring.toBytes(subject);
+
+    const {scopeStart, scopeLength} = parseScope(scope);
 
     const {actualStart, actualEnd, effectiveLength} = computeScopeBounds(
       subject,
@@ -1343,13 +1346,16 @@ const Erlang_Binary = {
     const {type: patternType, data: compiledData} =
       getCompiledData(compiledPattern);
 
+    // Checked before the search, since OTP raises even when nothing matches
+    const insertPositions = getInsertPositions(insertReplaced);
+
     // After pattern validation passes, check if search range is available
     if (scopeLength === 0) {
       return subject;
     }
 
     // Fast-path: static binary replacement without insert_replaced
-    if (!isReplacementFunction && insertPositionsOpt === null) {
+    if (!isReplacementFunction && insertPositions === null) {
       const splitOpts = [];
 
       if (global) splitOpts.push(Type.atom("global"));
@@ -1432,7 +1438,7 @@ const Erlang_Binary = {
 
       const replacementBytes = buildReplacementBytes(
         matchedBytes,
-        insertPositionsOpt,
+        insertPositions,
       );
 
       scopedSegments.push(replacementBytes);

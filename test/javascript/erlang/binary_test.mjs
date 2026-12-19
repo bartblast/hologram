@@ -3923,6 +3923,59 @@ describe("Erlang_Binary", () => {
         assertBoxedStrictEqual(result, Bitstring.fromText("ab[cdcd]e"));
       });
 
+      it("uses the last of repeated options", () => {
+        const options = Type.list([
+          Type.tuple([Type.atom("insert_replaced"), Type.atom("invalid")]),
+          Type.tuple([
+            Type.atom("scope"),
+            Type.tuple([Type.integer(-1), Type.atom("invalid")]),
+          ]),
+          Type.tuple([Type.atom("insert_replaced"), Type.integer(1)]),
+          Type.tuple([
+            Type.atom("scope"),
+            Type.tuple([Type.integer(0), Type.integer(3)]),
+          ]),
+        ]);
+
+        const result = replace(
+          Bitstring.fromText("abc"),
+          Bitstring.fromText("b"),
+          Bitstring.fromText("[]"),
+          options,
+        );
+
+        assertBoxedStrictEqual(result, Bitstring.fromText("a[b]c"));
+      });
+
+      it("is ignored with a function replacement, whatever its value is", () => {
+        const fun = syncFunFixture(["_matched"], (_context) =>
+          Bitstring.fromText("X"),
+        );
+
+        const values = [
+          Type.integer(5),
+          Type.integer(-1),
+          Type.atom("invalid"),
+          Type.list([Type.integer(1), Type.atom("invalid")]),
+          Type.improperList([Type.integer(1), Type.integer(2)]),
+        ];
+
+        for (const value of values) {
+          const options = Type.list([
+            Type.tuple([Type.atom("insert_replaced"), value]),
+          ]);
+
+          const result = replace(
+            Bitstring.fromText("abc"),
+            Bitstring.fromText("b"),
+            fun,
+            options,
+          );
+
+          assertBoxedStrictEqual(result, Bitstring.fromText("aXc"));
+        }
+      });
+
       it("works with :global and :insert_replaced", () => {
         const subject = Bitstring.fromText("a-a-a");
         const pattern = Bitstring.fromText("a");
@@ -4865,6 +4918,74 @@ describe("Erlang_Binary", () => {
         );
       });
 
+      describe("when nothing matches", () => {
+        const subject = Bitstring.fromText("abc");
+        const pattern = Bitstring.fromText("x");
+        const replacement = Bitstring.fromText("[]");
+
+        const insertReplaced = (value) =>
+          Type.tuple([Type.atom("insert_replaced"), value]);
+
+        const scope = (start, length) =>
+          Type.tuple([
+            Type.atom("scope"),
+            Type.tuple([Type.integer(start), Type.integer(length)]),
+          ]);
+
+        const assertInvalidOptions = (options) => {
+          assertBoxedError(
+            () => replace(subject, pattern, replacement, options),
+            "ArgumentError",
+            buildArgumentErrorMsg(4, "invalid options"),
+          );
+        };
+
+        it("raises ArgumentError when insert_replaced position exceeds replacement length", () => {
+          assertInvalidOptions(Type.list([insertReplaced(Type.integer(5))]));
+        });
+
+        it("raises ArgumentError when the only position in the insert_replaced list exceeds replacement length", () => {
+          assertInvalidOptions(
+            Type.list([insertReplaced(Type.list([Type.integer(5)]))]),
+          );
+        });
+
+        it("raises ArgumentError when one position in the insert_replaced list exceeds replacement length", () => {
+          assertInvalidOptions(
+            Type.list([
+              insertReplaced(Type.list([Type.integer(1), Type.integer(5)])),
+            ]),
+          );
+        });
+
+        it("raises ArgumentError when the last of repeated insert_replaced options exceeds replacement length", () => {
+          assertInvalidOptions(
+            Type.list([
+              insertReplaced(Type.integer(1)),
+              insertReplaced(Type.integer(5)),
+            ]),
+          );
+        });
+
+        it("raises ArgumentError when insert_replaced position exceeds replacement length, with a scope", () => {
+          assertInvalidOptions(
+            Type.list([scope(0, 2), insertReplaced(Type.integer(5))]),
+          );
+        });
+
+        it("raises ArgumentError when insert_replaced position exceeds replacement length, with an empty scope", () => {
+          assertInvalidOptions(
+            Type.list([scope(0, 0), insertReplaced(Type.integer(5))]),
+          );
+        });
+
+        it("raises ArgumentError when insert_replaced position is a huge integer", () => {
+          assertInvalidOptions(
+            Type.list([insertReplaced(Type.integer(10n ** 30n))]),
+          );
+        });
+      });
+
       it("raises ArgumentError when scope start is negative", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
@@ -4925,6 +5046,102 @@ describe("Erlang_Binary", () => {
           "replace",
           Type.list([subject, pattern, replacement, options]),
           "badopt",
+        ),
+      ]);
+    });
+
+    it("error frame carries the badopt cause for an unknown option with a subject that is not a binary", () => {
+      const subject = Type.atom("abc");
+      const pattern = Type.bitstring("b");
+      const replacement = Type.bitstring("[]");
+      const options = Type.list([Type.atom("bad")]);
+
+      let caught;
+
+      try {
+        replace(subject, pattern, replacement, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "replace",
+          Type.list([subject, pattern, replacement, options]),
+          "badopt",
+        ),
+      ]);
+    });
+
+    it("error frame carries the badopt cause for an unknown option with a subject that is a non-binary bitstring", () => {
+      const subject = Type.bitstring([1, 0, 1]);
+      const pattern = Type.bitstring("b");
+      const replacement = Type.bitstring("[]");
+      const options = Type.list([Type.atom("bad")]);
+
+      let caught;
+
+      try {
+        replace(subject, pattern, replacement, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "replace",
+          Type.list([subject, pattern, replacement, options]),
+          "badopt",
+        ),
+      ]);
+    });
+
+    it("error frame carries the badopt cause for an unknown option after an invalid insert_replaced value", () => {
+      const subject = Type.bitstring("abc");
+      const pattern = Type.bitstring("b");
+      const replacement = Type.bitstring("[]");
+      const options = Type.list([
+        Type.tuple([Type.atom("insert_replaced"), Type.atom("invalid")]),
+        Type.atom("bad"),
+      ]);
+
+      let caught;
+
+      try {
+        replace(subject, pattern, replacement, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "replace",
+          Type.list([subject, pattern, replacement, options]),
+          "badopt",
+        ),
+      ]);
+    });
+
+    it("error frame carries no cause for an insert_replaced position past the replacement when nothing matches", () => {
+      const subject = Type.bitstring("abc");
+      const pattern = Type.bitstring("x");
+      const replacement = Type.bitstring("[]");
+      const options = Type.list([
+        Type.tuple([Type.atom("insert_replaced"), Type.integer(5)]),
+      ]);
+
+      let caught;
+
+      try {
+        replace(subject, pattern, replacement, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "replace",
+          Type.list([subject, pattern, replacement, options]),
         ),
       ]);
     });
