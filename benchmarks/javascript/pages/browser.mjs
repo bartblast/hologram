@@ -1480,7 +1480,7 @@ function addWaitedFor(waitedFor, action, recorded, total) {
 // Adds a document's action entries to the samples, and each action's render, the entry right after
 // it. Only the entries the steps waited for count, see addWaitedFor, so a page that keeps acting
 // while later steps run, like a game that ticks on, counts as many on every load. All entries of an
-// action that no step waited for count, and all of a oneRun action, so one that runs again is
+// action that no step waited for count, and all of a oneRun measurement, so one taken again is
 // noticed.
 function addDocumentSamples(samples, entries, waitedFor, oneRun) {
   const counts = new Map();
@@ -1493,20 +1493,20 @@ function addDocumentSamples(samples, entries, waitedFor, oneRun) {
     const count = (counts.get(entry.name) ?? 0) + 1;
     counts.set(entry.name, count);
 
-    if (
-      !oneRun.includes(entry.name) &&
-      waitedFor.has(entry.name) &&
-      !waitedFor.get(entry.name).has(count)
-    ) {
-      return;
+    const isWaitedFor = waitedFor.get(entry.name)?.has(count) ?? true;
+
+    if (isWaitedFor || oneRun.includes(entry.name)) {
+      addSample(samples, "action", entry.name, entry.ms);
     }
 
-    addSample(samples, "action", entry.name, entry.ms);
-
     const next = entries[index + 1];
+    const renderName = `${entry.name} render`;
 
-    if (next?.kind === "render") {
-      addSample(samples, "render", `${entry.name} render`, next.ms);
+    if (
+      next?.kind === "render" &&
+      (isWaitedFor || oneRun.includes(renderName))
+    ) {
+      addSample(samples, "render", renderName, next.ms);
     }
   });
 }
