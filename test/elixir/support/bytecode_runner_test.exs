@@ -1103,6 +1103,19 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     assert is_list(path)
   end
 
+  test "run_beam/3 runs a preloaded module given as its BEAM file" do
+    {:erlang, binary, _file} = :code.get_object_code(:erlang)
+
+    assert run_beam(binary, [{:binary_to_integer, ["12"]}]) == [{:ok, 12}]
+    assert :code.which(:erlang) == :preloaded
+  end
+
+  test "run_beam/3 refuses other code for a preloaded module" do
+    binary = compile_erlang("-module(erlang).\n-export([f/0]).\nf() -> a.\n")
+
+    assert_raise ArgumentError, ~r/sticky module :erlang/, fn -> run_beam(binary, [{:f, []}]) end
+  end
+
   test "run_beam_with_stacktrace/3 gives the stacktrace of an error" do
     binary = compile_erlang(@identity_source)
 

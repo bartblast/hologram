@@ -52,6 +52,45 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_module_runs_like_beam(:maps, tmp_dir, args: maps_args(), other_modules: [:lists])
   end
 
+  # Only the functions OTP writes in Erlang that replaced hand-written ports run here.
+  test ":erlang", %{tmp_dir: tmp_dir} do
+    run =
+      assert_module_runs_like_beam(:erlang, tmp_dir,
+        args: erlang_args(),
+        only: [
+          atom_to_binary: 1,
+          binary_to_atom: 1,
+          binary_to_existing_atom: 1,
+          binary_to_integer: 1,
+          binary_to_integer: 2,
+          convert_time_unit: 3,
+          fun_info: 1,
+          list_to_integer: 1,
+          list_to_integer: 2,
+          localtime_to_universaltime: 1
+        ],
+        known: %{
+          # the client makes the atoms that don't exist yet
+          {:binary_to_existing_atom, 1} => "#2571",
+          # the BEAM looks only at the low byte of an element, the client at the whole integer
+          {:list_to_integer, 1} => "by design",
+          # the BEAM looks only at the low byte of an element, the client at the whole integer
+          {:list_to_integer, 2} => "by design"
+        }
+      )
+
+    # Only missing atoms and elements above a byte are known to differ.
+    assert Enum.all?(run.known, fn
+             {{:binary_to_existing_atom, [binary]}, beam_result, js_result} ->
+               beam_result == {:error, :error, :badarg} and match?({:ok, _atom}, js_result) and
+                 Atom.to_string(elem(js_result, 1)) == binary
+
+             {{:list_to_integer, [list | _base]}, beam_result, js_result} ->
+               match?({:ok, _integer}, beam_result) and js_result == {:error, :error, :badarg} and
+                 Enum.any?(list, &(&1 > 0xFF))
+           end)
+  end
+
   test ":gb_trees", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:gb_trees, tmp_dir,
       args: gb_trees_args(),
@@ -95,7 +134,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   test ":string", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:string, tmp_dir,
-      other_modules: [:lists, :unicode, :unicode_util]
+      other_modules: [:erlang, :lists, :unicode, :unicode_util]
     )
   end
 
@@ -198,6 +237,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           {:percent_decode, 1} => "by design"
         },
         other_modules: [
+          :erlang,
           :inet,
           :inet_parse,
           :lists,
@@ -269,11 +309,12 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test ":elixir_aliases", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:elixir_aliases, tmp_dir,
       args: elixir_aliases_args(),
+      other_modules: [:erlang],
       skipped: [
         # every call that doesn't raise reaches erlang:get/1, which the client lacks
         ensure_loaded: 3,
         # every call that doesn't raise reaches elixir_config:is_bootstrap/0, which this test's
-        # runtime doesn't load, since it loads only the module under test
+        # runtime doesn't load
         inspect: 1
       ]
     )
@@ -327,6 +368,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           },
           platform_known
         ),
+      other_modules: [:erlang],
       skipped: [
         # every call reaches filename:pathtype/1, which this test's runtime doesn't load, and then
         # file:read_file_info/1, which the client lacks (#1532)
@@ -345,6 +387,132 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     parts = [[Foo, "Bar"], [nil, Foo], ["Elixir.Foo", :bar], [], [String, "Tokenizer"]]
 
     args_of([concat: 1, safe_concat: 1], Enum.map(parts, &[&1]))
+  end
+
+  # Drawn binaries and lists are almost never numbers in the drawn base, drawn time units are rarely
+  # valid and drawn datetimes rarely exist.
+  defp erlang_args do
+    integers = [
+      {"1111", 2},
+      {"-" <> String.duplicate("1", 70), 2},
+      {"177", 8},
+      {"0", 10},
+      {"+0", 10},
+      {"-0", 10},
+      {"+123", 10},
+      {"-123", 10},
+      {"00123", 10},
+      {"123456789012345678901234567890", 10},
+      {"-123456789012345678901234567890", 10},
+      {"aBcD", 16},
+      {"ffffffffffffffffff", 16},
+      {"-ffffffffffffffffff", 16},
+      {"YZ", 36},
+      {"zzzzzzzzzzzzzzzz", 36},
+      {"", 10},
+      {"+", 10},
+      {"-", 10},
+      {"+-123", 10},
+      {"12-3", 10},
+      {"123", 2},
+      {"123", 1},
+      {"123", 37},
+      {"123", :abc},
+      {<<255>>, 36},
+      {:abc, 10}
+    ]
+
+    lists =
+      for {binary, base} <- integers,
+          do: {if(is_binary(binary), do: :binary.bin_to_list(binary), else: binary), base}
+
+    invalid_utf8 = [<<255>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>]
+
+    atom_binaries =
+      ["", "Elixir.Kernel", "全息图", <<0xEF, 0xBB, 0xBF, "a">>, <<1::3>>, :abc] ++ invalid_utf8
+
+    # No atom has the name of a new reference, so the first one always differs, for the :known entry.
+    existing_atom_binaries =
+      [inspect(make_ref()), "Elixir.Kernel", <<1::3>>, :abc] ++ invalid_utf8
+
+    %{
+      {:atom_to_binary, 1} => Enum.map([:"", Kernel, :全息图, 1], &[&1]),
+      {:binary_to_atom, 1} => Enum.map(atom_binaries, &[&1]),
+      {:binary_to_existing_atom, 1} => Enum.map(existing_atom_binaries, &[&1]),
+      {:binary_to_integer, 1} =>
+        for({binary, _base} <- [{<<5::3>>, 10} | integers], do: [binary]),
+      {:binary_to_integer, 2} =>
+        for({binary, base} <- [{<<5::3>>, 10} | integers], do: [binary, base]),
+      {:convert_time_unit, 3} => convert_time_unit_args(),
+      {:fun_info, 1} => [[&:erlang.abs/1], [&Enum.map/2], [:abc]],
+      # 304 and 844_848 have the low byte of ?0, so these always differ, for the :known entries.
+      {:list_to_integer, 1} =>
+        for(list <- [[304], [?1 | ?2], [?1, :abc]] ++ Enum.map(lists, &elem(&1, 0)), do: [list]),
+      {:list_to_integer, 2} =>
+        for(
+          {list, base} <- [{[844_848], 16}, {[?1 | ?2], 10}, {[?1, :abc], 10}] ++ lists,
+          do: [list, base]
+        ),
+      {:localtime_to_universaltime, 1} => localtime_to_universaltime_args()
+    }
+  end
+
+  defp convert_time_unit_args do
+    units = [
+      :second,
+      :millisecond,
+      :microsecond,
+      :nanosecond,
+      :native,
+      :perf_counter,
+      :seconds,
+      :milli_seconds,
+      :micro_seconds,
+      :nano_seconds,
+      1,
+      7
+    ]
+
+    valid =
+      for from <- units,
+          to <- units,
+          time <- [0, 1, 1_500, -1_500, 10 ** 30],
+          do: [time, from, to]
+
+    invalid = [
+      [1.0, :second, :second],
+      [1, :banana, :second],
+      [1, :second, 0],
+      [1, 0, :second],
+      [1, -1, :second],
+      [1, :second, 1.5],
+      [1, "second", :second]
+    ]
+
+    valid ++ invalid
+  end
+
+  # No time zone changes its offset near noon on the valid dates.
+  defp localtime_to_universaltime_args do
+    Enum.map(
+      [
+        {{2026, 1, 15}, {12, 0, 0}},
+        {{2026, 7, 15}, {12, 0, 0}},
+        {{1901, 12, 31}, {23, 59, 59}},
+        {{2_147_483_647, 1, 1}, {0, 0, 0}},
+        {{2023, 13, 1}, {0, 0, 0}},
+        {{2023, 2, 29}, {0, 0, 0}},
+        {{2023, 1, 1}, {24, 0, 0}},
+        {{2023, 1, 1}, {0, 60, 0}},
+        {{2023, 1, 1}, {0, 0, 60}},
+        {{2023, 1, 1}, {0, 0, 1.0}},
+        {{2023, 1}, {0, 0, 0}},
+        {{2023, 1, 1}, {0, 0}},
+        {{2023, 1, 1}},
+        :a
+      ],
+      &[&1]
+    )
   end
 
   # Drawn paths rarely have a "." or ".." segment. None of these segments exists under its cwd, so the

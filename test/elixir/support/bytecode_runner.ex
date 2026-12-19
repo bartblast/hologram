@@ -319,7 +319,9 @@ defmodule Hologram.Test.BytecodeRunner do
   @doc """
   Loads the BEAM binary and returns its module. A module whose loaded code is this binary is left
   as it is, and one whose BEAM file on the code path is this binary is loaded from there, so its
-  on_load function runs at most once. Reloading a sticky module, like an OTP one, fails, so this
+  on_load function runs at most once. A preloaded module, like `:erlang`, can't be loaded again, and
+  its running code can have another md5 than its BEAM file, so it's left as it is when the binary is
+  the one `:code.get_object_code/1` gives. Reloading a sticky module, like an OTP one, fails, so this
   raises for other code of a sticky module.
   """
   @spec load_beam(binary) :: module
@@ -332,6 +334,9 @@ defmodule Hologram.Test.BytecodeRunner do
 
       :code.is_loaded(module) == false and code_path_md5(module) == md5 ->
         {:module, ^module} = Code.ensure_loaded(module)
+
+      preloaded_object_code?(module, binary) ->
+        :ok
 
       true ->
         load_other_code(module, binary)
@@ -347,6 +352,11 @@ defmodule Hologram.Test.BytecodeRunner do
     else
       _not_found -> nil
     end
+  end
+
+  defp preloaded_object_code?(module, binary) do
+    :code.which(module) == :preloaded and
+      match?({^module, ^binary, _file}, :code.get_object_code(module))
   end
 
   defp load_other_code(module, binary) do
