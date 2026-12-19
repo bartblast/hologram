@@ -450,6 +450,11 @@ const RECORDER_SCRIPT = `(() => {
     constructor(...args) {
       super(...args);
 
+      // An app can have streams of its own, which say nothing about the runtime's data.
+      if (new URL(this.url).pathname !== "/hologram/sse") {
+        return;
+      }
+
       this.addEventListener("synced", (event) => {
         if (bench.syncedAt === null && JSON.parse(event.data).scope === "all") {
           bench.syncedAt = performance.now();
