@@ -96,6 +96,21 @@ defmodule HologramPagesBenchmark.ScenarioTest do
     assert [%{steps: [_step | _rest]}] = Scenario.load(path).pages
   end
 
+  test "raises on a pause longer than the browser part's timer can wait", %{tmp_dir: tmp_dir} do
+    longest =
+      write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/a", steps: [{:pause, 2_147_483_647}]}]}|)
+
+    assert [%{steps: [{:pause, 2_147_483_647}]}] = Scenario.load(longest).pages
+
+    path =
+      write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/a", steps: [{:pause, 2_147_483_648}]}]}|)
+
+    assert_raise ArgumentError,
+                 "the scenario at #{path} needs the steps of page /a as a list of steps, " <>
+                   "see scenarios/pages.exs",
+                 fn -> Scenario.load(path) end
+  end
+
   test "the website's prepare turns off Sentry and the GitHub stars fetch in prod", %{
     tmp_dir: tmp_dir
   } do

@@ -30,6 +30,9 @@ defmodule HologramPagesBenchmark.Scenario do
   # The measurements the browser part takes itself, once per load.
   @browser_measurements ["boot render", "first load", "navigation"]
 
+  # The longest the browser part's timer can wait. It ends at once for a longer time.
+  @max_pause_ms 2_147_483_647
+
   # What Postgres keeps of a name, less the side's suffix.
   @max_database_bytes 61
 
@@ -223,7 +226,7 @@ defmodule HologramPagesBenchmark.Scenario do
   defp valid_step?(:wait_synced), do: true
   defp valid_step?({:wait_synced, name}), do: measurement_name?(name)
   defp valid_step?({:reload, name}), do: measurement_name?(name)
-  defp valid_step?({:pause, ms}), do: is_integer(ms) and ms > 0
+  defp valid_step?({:pause, ms}), do: ms in 1..@max_pause_ms
   defp valid_step?({:mouse_down, selector}), do: text?(selector)
 
   defp valid_step?({:mouse_move, selector, dx, dy}),
