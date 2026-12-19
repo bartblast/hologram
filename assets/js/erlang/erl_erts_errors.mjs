@@ -420,6 +420,9 @@ const Erlang_Erl_Erts_Errors = {
         ];
       }
 
+      case "get_cookie":
+        return args?.length === 1 ? [mustBeAtom(args[0])] : [];
+
       case "hd":
       case "tl":
         return ["not_cons"];

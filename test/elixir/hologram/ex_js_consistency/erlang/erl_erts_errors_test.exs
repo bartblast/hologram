@@ -726,6 +726,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang get_cookie: arity instead of args" do
+      stacktrace = [{:erlang, :get_cookie, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang get_cookie/1: node not an atom" do
+      stacktrace = [{:erlang, :get_cookie, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an atom"}
+    end
+
     test "erlang hd: not a nonempty list" do
       stacktrace = [{:erlang, :hd, [:a], @error_info}]
 

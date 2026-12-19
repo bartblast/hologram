@@ -1691,6 +1691,28 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang get_cookie: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("get_cookie", Type.integer(1));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang get_cookie/1: node not an atom", () => {
+      const stacktrace = erlangStacktrace(
+        "get_cookie",
+        Type.list([Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an atom")]]),
+      );
+    });
+
     it("erlang hd: not a nonempty list", () => {
       const stacktrace = erlangStacktrace("hd", Type.list([Type.atom("a")]));
 
