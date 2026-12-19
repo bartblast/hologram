@@ -35,6 +35,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
   alias Hologram.Test.Fixtures.Policy.Module59, as: Task
   alias Hologram.Test.Fixtures.Policy.Module60, as: Label
   alias Hologram.Test.Fixtures.Policy.Module61, as: Board
+  alias Hologram.Test.Fixtures.Policy.Module70, as: Labelled
   alias Hologram.Test.Fixtures.WriteBatch.Module10, as: Trip
   alias Hologram.Test.Fixtures.WriteBatch.Module11, as: Tour
   alias Hologram.Test.Fixtures.WriteBatch.Module12, as: Stop
@@ -3972,6 +3973,152 @@ defmodule Hologram.WriteBatch.OldModelTest do
              assert {:ok, answer} = run(envelope([write]), server())
              refute Map.has_key?(answer, "untranslated_values")
            end) =~ "tags_id"
+  end
+
+  # The fixture's update rule asks for a blocked label, so it would refuse this link.
+  test "lands an old create's reference of a to-one widened since by its create rule alone" do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_digest, @current_version => Model.digest()},
+      {[
+         %{op: :create_entity_type, entity_type: Labelled},
+         %{op: :add_attribute, entity_type: Labelled, name: :rule, type: :string, opts: []},
+         %{op: :add_relationship, entity_type: Labelled, name: :labels, type: Label, opts: []}
+       ],
+       [
+         %{
+           op: :update_relationship,
+           entity_type: Labelled,
+           name: :labels,
+           changes: [type: [Label]]
+         }
+       ]}
+    )
+
+    label = DB.create!(Label.new())
+    id = Entity.generate_id()
+
+    write = %{
+      "op" => "create",
+      "entity_type" => inspect(Labelled),
+      "entity_id" => id,
+      "new_data" => %{"labels_id" => label.id, "rule" => "none"},
+      "stamp" => System.os_time(:microsecond)
+    }
+
+    assert run(envelope([write]), server()) ==
+             {:ok,
+              %{"status" => "confirmed", "overridden_values" => %{}, "replacement_values" => %{}}}
+
+    assert linked_ids(Labelled, :labels, id) == [label.id]
+  end
+
+  # The create rule wants a peer the batch creates itself, and the fill has the created row go first.
+  test "judges an old create moved ahead by its create rule with the link to a row of its batch" do
+    label =
+      %{blocked: true}
+      |> Label.new()
+      |> DB.create!()
+
+    parent = %{op: :add_relationship, entity_type: Labelled, type: Labelled, opts: []}
+
+    widened = %{
+      op: :update_relationship,
+      entity_type: Labelled,
+      name: :peers,
+      changes: [type: [Labelled]]
+    }
+
+    # The to-one widened since, and the links the batch sends itself.
+    for {peers_type, widening} <- [{Labelled, [widened]}, {[Labelled], []}] do
+      Lens.reset_cache()
+
+      stand_history(
+        %{@old_version => @old_digest, @current_version => Model.digest()},
+        {[
+           %{op: :create_entity_type, entity_type: Labelled},
+           %{op: :add_attribute, entity_type: Labelled, name: :name, type: :string, opts: []},
+           %{op: :add_attribute, entity_type: Labelled, name: :rule, type: :string, opts: []},
+           %{
+             op: :add_relationship,
+             entity_type: Labelled,
+             name: :labels,
+             type: [Label],
+             opts: []
+           },
+           %{
+             op: :add_relationship,
+             entity_type: Labelled,
+             name: :peers,
+             type: peers_type,
+             opts: []
+           },
+           Map.merge(parent, %{name: :about, opts: [optional: true]})
+         ],
+         [
+           Map.merge(parent, %{
+             line: 1,
+             name: :parent,
+             opts: [optional: true, backfill: %Value{term: {:name, [:about]}}]
+           }),
+           %{op: :delete_relationship, entity_type: Labelled, name: :about}
+           | widening
+         ]}
+      )
+
+      [awaiting_id, id, peer_id] = for _nth <- 1..3, do: Entity.generate_id()
+      stamp = System.os_time(:microsecond)
+
+      create = fn id, new_data ->
+        typed_write("create", Labelled, id, new_data, stamp: stamp)
+      end
+
+      link = fn id, relationship, target_id ->
+        %{
+          "op" => "add_relationship",
+          "entity_type" => inspect(Labelled),
+          "entity_id" => id,
+          "relationship" => relationship,
+          "target_id" => target_id,
+          "stamp" => stamp
+        }
+      end
+
+      joined = &Map.put(&1, "same_call", true)
+      awaiting = %{"name" => "awaiting", "rule" => "any"}
+      labelled = link.(awaiting_id, "labels", label.id)
+      awaiting_link = joined.(labelled)
+      peer = create.(peer_id, %{"name" => "peer", "rule" => "all"})
+      created = create.(id, %{"name" => "created", "rule" => "peers"})
+      peer_link = link.(id, "peers", peer_id)
+
+      # With the link left behind, the rule sees no peer.
+      left_behind = [
+        created,
+        create.(awaiting_id, Map.put(awaiting, "parent_id", id)),
+        awaiting_link,
+        peer,
+        peer_link
+      ]
+
+      assert {:ok, %{"status" => "rejected", "rejection_write_index" => 0}} =
+               run(envelope(left_behind, data_model_digest: Model.digest()), server())
+
+      call =
+        if widening == [],
+          do: [created, joined.(peer_link)],
+          else: [put_in(created, ["new_data", "peers_id"], peer_id)]
+
+      set =
+        typed_write("update", Labelled, awaiting_id, %{"about_id" => id}, stamp: stamp + 1)
+
+      writes = Enum.concat([[create.(awaiting_id, awaiting), awaiting_link, peer], call, [set]])
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
+      assert linked_ids(Labelled, :peers, id) == [peer_id]
+      assert EntityOperations.get(Labelled, awaiting_id).parent_id == id
+    end
   end
 
   test "refuses an old update whose reference of a to-one widened since its policy refuses" do
