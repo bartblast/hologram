@@ -1258,12 +1258,23 @@ async function waitRequestsEnd(cdp, page) {
   }
 }
 
-function addSample(samples, name, ms) {
+// Adds a time to the samples under its measurement name. The kind says what was measured, like an
+// action or a reload. Throws when the name already holds times of another kind, since their mean
+// would say nothing.
+function addSample(samples, kind, name, ms) {
   if (!samples.has(name)) {
-    samples.set(name, []);
+    samples.set(name, {kind, times: []});
   }
 
-  samples.get(name).push(ms);
+  const sample = samples.get(name);
+
+  if (sample.kind !== kind) {
+    throw new Error(
+      `the measurement name ${name} is used for both ${sample.kind} and ${kind} times`,
+    );
+  }
+
+  sample.times.push(ms);
 }
 
 // Adds a document's action entries to the samples, and each action's render, the entry right after
@@ -1288,12 +1299,12 @@ function addDocumentSamples(samples, entries, waitedFor, oneRun) {
       return;
     }
 
-    addSample(samples, entry.name, entry.ms);
+    addSample(samples, "action", entry.name, entry.ms);
 
     const next = entries[index + 1];
 
     if (next?.kind === "render") {
-      addSample(samples, `${entry.name} render`, next.ms);
+      addSample(samples, "render", `${entry.name} render`, next.ms);
     }
   });
 }
@@ -1311,8 +1322,8 @@ async function timedLoad(cdp, side, timedPage) {
     const samples = new Map();
     const boot = await waitForBootRender(cdp, page, WAIT_TIMEOUT_MS);
 
-    addSample(samples, "first load", boot.at);
-    addSample(samples, "boot render", boot.ms);
+    addSample(samples, "load", "first load", boot.at);
+    addSample(samples, "load", "boot render", boot.ms);
 
     // Per action, how many entries the steps waited for in the current document.
     let waitedFor = new Map();
@@ -1354,7 +1365,7 @@ async function timedLoad(cdp, side, timedPage) {
           const syncedAt = await waitSynced(cdp, page);
 
           if (args.length > 0) {
-            addSample(samples, args[0], syncedAt);
+            addSample(samples, "sync", args[0], syncedAt);
           }
           break;
         }
@@ -1378,7 +1389,7 @@ async function timedLoad(cdp, side, timedPage) {
             WAIT_TIMEOUT_MS,
           );
 
-          addSample(samples, args[0], reloadBoot.at);
+          addSample(samples, "reload", args[0], reloadBoot.at);
           break;
         }
 
@@ -1528,7 +1539,7 @@ async function timedLoad(cdp, side, timedPage) {
         throw error;
       });
 
-      addSample(samples, "navigation", navigationMs);
+      addSample(samples, "navigation", "navigation", navigationMs);
     } else {
       addDocumentSamples(
         samples,
@@ -1541,7 +1552,7 @@ async function timedLoad(cdp, side, timedPage) {
     checkErrors(page);
 
     for (const name of timedPage.oneRun) {
-      const count = samples.get(name)?.length ?? 0;
+      const count = samples.get(name)?.times.length ?? 0;
 
       if (count !== 1) {
         throw new Error(
@@ -1550,7 +1561,10 @@ async function timedLoad(cdp, side, timedPage) {
       }
     }
 
-    return {repeatMs, samples: [...samples]};
+    return {
+      repeatMs,
+      samples: [...samples].map(([name, {times}]) => [name, times]),
+    };
   } catch (error) {
     throw withPageDetails(page, error);
   } finally {
