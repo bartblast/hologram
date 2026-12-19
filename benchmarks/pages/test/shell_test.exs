@@ -45,6 +45,13 @@ defmodule HologramPagesBenchmark.ShellTest do
       assert {"PATH", "/asdf/shims:/usr/bin"} in Shell.env()
     end
 
+    test "keeps folders on PATH whose names only start like those of the installs" do
+      path = "/asdf/installs-tools/bin:/asdf/plugins2:/usr/bin"
+      put_env([{"ASDF_DATA_DIR", "/asdf"}, {"PATH", path}])
+
+      assert {"PATH", path} in Shell.env()
+    end
+
     test "unsets the tool versions set for the driver's shell under asdf" do
       put_env([{"ASDF_DATA_DIR", "/asdf"}])
       env = Shell.env()

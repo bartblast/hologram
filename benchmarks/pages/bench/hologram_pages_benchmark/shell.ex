@@ -215,9 +215,11 @@ defmodule HologramPagesBenchmark.Shell do
     "PATH"
     |> System.get_env("")
     |> String.split(":")
-    |> Enum.reject(fn entry -> Enum.any?(own, &String.starts_with?(entry, &1)) end)
+    |> Enum.reject(fn entry -> Enum.any?(own, &in_folder?(entry, &1)) end)
     |> Enum.join(":")
   end
+
+  defp in_folder?(path, folder), do: path == folder or String.starts_with?(path, folder <> "/")
 
   # asdf sets the install path for what it runs. The data folder is set too when it isn't ~/.asdf.
   defp asdf? do
