@@ -1925,6 +1925,127 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    test "remote function call using :erlang.spawn/3, args field is not a list", %{
+      empty_call_graph: call_graph
+    } do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :spawn,
+        args: [
+          %IR.AtomType{value: DateTime},
+          %IR.AtomType{value: :utc_now},
+          %IR.Variable{name: :my_args}
+        ]
+      }
+
+      result = build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert result == call_graph
+
+      assert sorted_vertices(call_graph) == [
+               DateTime,
+               {Module1, :my_fun_1, 4},
+               {:erlang, :spawn, 3}
+             ]
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, DateTime},
+               {{Module1, :my_fun_1, 4}, {:erlang, :spawn, 3}}
+             ]
+    end
+
+    test "remote function call using :erlang.spawn/3, function field is not an atom", %{
+      empty_call_graph: call_graph
+    } do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :spawn,
+        args: [
+          %IR.AtomType{value: DateTime},
+          %IR.Variable{name: :my_fun},
+          %IR.ListType{data: [%IR.AtomType{value: Calendar.ISO}]}
+        ]
+      }
+
+      result = build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert result == call_graph
+
+      assert sorted_vertices(call_graph) == [
+               Calendar.ISO,
+               DateTime,
+               {Module1, :my_fun_1, 4},
+               {:erlang, :spawn, 3}
+             ]
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, Calendar.ISO},
+               {{Module1, :my_fun_1, 4}, DateTime},
+               {{Module1, :my_fun_1, 4}, {:erlang, :spawn, 3}}
+             ]
+    end
+
+    test "remote function call using :erlang.spawn/3, module field is not an atom", %{
+      empty_call_graph: call_graph
+    } do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :spawn,
+        args: [
+          %IR.Variable{name: :module},
+          %IR.AtomType{value: :utc_now},
+          %IR.ListType{data: [%IR.AtomType{value: Calendar.ISO}]}
+        ]
+      }
+
+      result = build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert result == call_graph
+
+      assert sorted_vertices(call_graph) == [
+               Calendar.ISO,
+               {Module1, :my_fun_1, 4},
+               {:erlang, :spawn, 3}
+             ]
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, Calendar.ISO},
+               {{Module1, :my_fun_1, 4}, {:erlang, :spawn, 3}}
+             ]
+    end
+
+    test "remote function call using :erlang.spawn/3, module, function and args are all spelled out",
+         %{
+           empty_call_graph: call_graph
+         } do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :spawn,
+        args: [
+          %IR.AtomType{value: DateTime},
+          %IR.AtomType{value: :utc_now},
+          %IR.ListType{data: [%IR.AtomType{value: Calendar.ISO}]}
+        ]
+      }
+
+      result = build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert result == call_graph
+
+      assert sorted_vertices(call_graph) == [
+               Calendar.ISO,
+               {DateTime, :utc_now, 1},
+               {Module1, :my_fun_1, 4},
+               {:erlang, :spawn, 3}
+             ]
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, Calendar.ISO},
+               {{Module1, :my_fun_1, 4}, {DateTime, :utc_now, 1}},
+               {{Module1, :my_fun_1, 4}, {:erlang, :spawn, 3}}
+             ]
+    end
+
     test "tuple", %{empty_call_graph: call_graph} do
       tuple = {%IR.AtomType{value: Module1}, %IR.AtomType{value: Module5}}
       result = build(call_graph, tuple, :vertex_1)
@@ -3150,7 +3271,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {5, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
+      assert {6, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
                deserialized_state
 
       assert erlang_infos == %{}
@@ -3166,7 +3287,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build(IR.for_module(Module9))
       |> dump(dump_path)
 
-      {5, %{modules: modules}} =
+      {6, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -3181,7 +3302,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> start()
       |> dump(dump_path)
 
-      {5, %{beam_elixir_modules: dumped_beam_elixir_modules}} =
+      {6, %{beam_elixir_modules: dumped_beam_elixir_modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -3196,7 +3317,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       dump(start(erlang_info_plt: erlang_info_plt), dump_path)
 
-      {5, %{erlang_infos: erlang_infos}} =
+      {6, %{erlang_infos: erlang_infos}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -3216,7 +3337,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {5, _state} =
+      assert {6, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()
@@ -5909,7 +6030,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "does not load a dump with no BEAM-built Elixir modules written", %{dump_path: dump_path} do
       state = %{erlang_infos: %{}, graph: Digraph.new(), modules: MapSet.new(), reach: nil}
-      File.write!(dump_path, SerializationUtils.serialize({5, state}))
+      File.write!(dump_path, SerializationUtils.serialize({6, state}))
 
       assert load(start(), dump_path) == :error
     end

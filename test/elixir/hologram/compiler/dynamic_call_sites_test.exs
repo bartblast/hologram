@@ -66,6 +66,13 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert %IR.Variable{name: :fields} = param_ir
     end
 
+    test "spawn/3 with the module, the function and the argument list written out, next to a direct call" do
+      assert call_arg_kinds(:spawn_call_after_local_call) == [
+               [:literal, :other],
+               [{:param, 0}, :other]
+             ]
+    end
+
     test "a local call is not a call of another module's function of the same name" do
       assert :local_call
              |> clause(Module3)
