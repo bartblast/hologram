@@ -139,9 +139,11 @@ defmodule HologramPagesBenchmark.Shell do
         {key, value} -> {String.to_charlist(key), String.to_charlist(value)}
       end)
 
+    # Named without its folder, whose spaces would hide the keeper from await_keepers!/0.
     Port.open({:spawn_executable, executable!("perl")}, [
       :binary,
       :exit_status,
+      arg0: "perl",
       args: ["-e", @keeper, log, executable!(command) | args],
       cd: dir,
       env: port_env

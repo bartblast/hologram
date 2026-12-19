@@ -72,4 +72,23 @@ defmodule HologramPagesBenchmark.ShellTest do
       assert List.last(env) == {"MIX_ENV", "prod"}
     end
   end
+
+  describe "run!/5" do
+    @tag :tmp_dir
+    test "names the keeper perl, whatever folder Perl is in", %{tmp_dir: tmp_dir} do
+      tools_dir = Path.join(tmp_dir, "my tools")
+      File.mkdir_p!(tools_dir)
+
+      "perl"
+      |> System.find_executable()
+      |> File.ln_s!(Path.join(tools_dir, "perl"))
+
+      put_env([{"PATH", "#{tools_dir}:#{System.get_env("PATH")}"}])
+      log = Path.join(tmp_dir, "run.log")
+
+      # The command's parent is the keeper.
+      assert Shell.run!("sh", ["-c", "ps -o command= -p $PPID"], tmp_dir, log) == :ok
+      assert File.read!(log) =~ ~r/^perl -e # hologram_pages_keeper/m
+    end
+  end
 end
