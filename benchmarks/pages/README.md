@@ -57,7 +57,7 @@ Timings are taken on the pages whose scenario entry has steps or a nav link. Bef
 2. `boot render`: the boot render.
 3. An action's name, like `change_row`: each run of the action. When the steps wait for a number of its runs, only that many count, so a page that keeps acting, like a game that ticks on, counts as many runs on every load.
 4. The action's name followed by `render`, like `change_row render`: the render right after each counted run of the action.
-5. `navigation`: from pressing the nav link to the end of the next page's render.
+5. `navigation`: from pressing the nav link to the end of the next page's render. The press comes at a random moment of the browser's frame, so neither side gains from where in the frame it lands.
 6. A name a step gives: a timed wait for sync, from the start of the navigation to the sync stream saying the browser holds everything, or a reload, from the start of the reload to the end of its boot render.
 
 Each timed page first loads `--warmup` times per side, then `--runs` times per side in each of two passes, the sides taking turns, which one goes first switching every load, and the pages one after the other in each pass. A side whose Hologram has no timing recorder, like a ref from before it, gets sizes only, and the report says why the timings were skipped.

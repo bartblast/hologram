@@ -78,6 +78,10 @@ const FRAME_TIMEOUT_MS = 1_000;
 // is taken for the next page's.
 const SETTLE_MS = 300;
 
+// The longest random wait between a frame and the click on the nav link, about three frames long,
+// so the clicks spread over the whole frame.
+const MAX_CLICK_DELAY_MS = 50;
+
 // How long the page must make no IndexedDB writes after the sync stream says it holds everything,
 // so the browser has saved what the stream sent.
 const STORAGE_QUIET_MS = 500;
@@ -1474,6 +1478,19 @@ async function timedLoad(cdp, side, timedPage) {
         await readTimings(cdp, page),
         waitedFor,
         timedPage.oneRun,
+      );
+
+      // The steps and waits before it would put the click at about the same point of the browser's
+      // frame in every load, and at a different one on each side, so one side would wait longer for
+      // its frames. The navigation is timed from the pointerdown, so this wait isn't counted.
+      await evaluate(
+        cdp,
+        page,
+        `new Promise((resolve) =>
+          requestAnimationFrame(() =>
+            setTimeout(resolve, Math.random() * ${MAX_CLICK_DELAY_MS}),
+          ),
+        )`,
       );
 
       const clickedAt = performance.now();
