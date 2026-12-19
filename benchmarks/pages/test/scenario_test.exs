@@ -85,15 +85,24 @@ defmodule HologramPagesBenchmark.ScenarioTest do
   end
 
   test "takes every kind of step", %{tmp_dir: tmp_dir} do
-    steps =
-      ~s|[{:click, "#a"}, {:wait, "act", 1}, {:key, "x"}, :wait_synced, {:wait_synced, "fill"}, | <>
-        ~s|{:reload, "reload"}, {:pause, 400}, {:mouse_down, "svg"}, {:mouse_move, "svg", 1, -1}, | <>
-        ~s|:mouse_up, {:repeat, 2, [{:click, "#a"}, {:wait, "act", 1}, {:mouse_down, "svg"}, | <>
-        ~s|:mouse_up]}]|
+    steps = [
+      {:click, "#a"},
+      {:wait, "act", 1},
+      {:key, "x"},
+      :wait_synced,
+      {:wait_synced, "fill"},
+      {:reload, "reload"},
+      {:pause, 400},
+      {:mouse_down, "svg"},
+      {:mouse_move, "svg", 1, -1},
+      :mouse_up,
+      {:repeat, 2, [{:click, "#a"}, {:wait, "act", 1}, {:mouse_down, "svg"}, :mouse_up]}
+    ]
 
-    path = write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/", steps: #{steps}, nav_link: "a"}]}|)
+    page = %{path: "/", steps: steps, nav_link: "a"}
+    path = write_scenario!(tmp_dir, inspect(%{pages: [page]}, limit: :infinity))
 
-    assert [%{steps: [_step | _rest]}] = Scenario.load(path).pages
+    assert Scenario.load(path).pages == [page]
   end
 
   test "raises on a pause longer than the browser part's timer can wait", %{tmp_dir: tmp_dir} do
