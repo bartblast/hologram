@@ -74,6 +74,14 @@ The timings give per timed page and measurement each side's median, in milliseco
 
 The browser coarsens its timer to 0.1 ms, since the pages aren't cross-origin isolated. A per-load mean over many runs moves in finer steps than one run, so the scenarios run the tiny actions a page can cheaply repeat, like starting and stopping the animation, 1,000 times per load, with the `{:repeat, times, steps}` step. Small ones whose render is the costly part, like sorting the catalog, run 20 times. The other small actions run a few times per load, so read a "slower" on one of those with care. An action a page can run only once per load, and that is too small to judge by one run, is named in the page's `one_run`: its row keeps its times, says "one run per load, too small to judge" and counts neither as passing nor as slower. A load where it ran any other number of times fails the run. A ratio of medians under about a millisecond still says less than one of larger medians.
 
+A "slower" is a reason to look again, not yet a finding. Confirm it with a rerun with the sides swapped, the same two refs in the other order. A real slowdown stays with its ref, so the ratio then comes out below 1. When it comes out around or above 1 again, it was noise or something about the side, not the ref. To rerun only the pages in question, use a scenario that lists just those.
+
+### An example
+
+[`results/2026-12-19-pages-50af1d9-9ccc7d9.md`](results/2026-12-19-pages-50af1d9-9ccc7d9.md) is the report of a full run of this folder's app. Both its refs have the same library code, so it shows how much the numbers move by themselves. It still calls 3 of 111 measurements slower: the `navigation` of `/animation` (1.06) and of `/featured` (1.12), and the `next_filter` of `/catalog` (1.03, 0.36 against 0.38 ms). The library can't have caused any of them, since it's the same on both sides, so they are false alarms. Expect a few like them in any run. They weren't rerun with the sides swapped.
+
+Git ignores the other reports in `results/`. To commit one on purpose, add it with `git add -f`.
+
 ## Scenarios
 
 A scenario file says how to build and measure one app: its pages, the steps to take on each timed one and its nav link, its build steps, its `prepare` and its database. `bench/hologram_pages_benchmark/scenario.ex` lists the keys and `scenarios/pages.exs` the steps. This folder's app and the Hologram website ship theirs, `pages.exs` and `hologram_website.exs`. To measure another app, write a scenario for it.

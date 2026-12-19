@@ -5,11 +5,11 @@ defmodule HologramPagesBenchmark.TreeWalkPage do
 
   layout HologramPagesBenchmark.Components.Layout
 
-  # An expression tree of tagged tuples, @depth levels below the root, about 2,000 nodes, walked by
+  # An expression tree of tagged tuples, @depth levels below the root, about 3,700 nodes, walked by
   # recursive multi-clause functions that pattern match on each node: evaluating it, simplifying
   # it and counting its node kinds. Each action walks the whole tree; the page renders only what
   # the walks found.
-  @depth 11
+  @depth 12
 
   state :counts, :list
   state :result, :integer

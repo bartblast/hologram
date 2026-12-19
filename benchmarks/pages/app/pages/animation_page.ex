@@ -8,7 +8,7 @@ defmodule HologramPagesBenchmark.AnimationPage do
   # Particles bouncing in a box, drawn as SVG circles: a mid-sized render after every tick. A run is
   # a chain of ticks, each a small action of its own that moves every particle one step, spaced
   # like animation frames so the browser paints in between.
-  @particle_count 150
+  @particle_count 225
   @tick_count 100
   @tick_delay 16
 

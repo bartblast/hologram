@@ -10,8 +10,8 @@ defmodule HologramPagesBenchmark.BigStatePage do
   # settings into every group's keyword list, and both render a summary row per group. Selling
   # changes one item deep in the state, though most of its time goes into summing every group up
   # again.
-  @group_count 20
-  @item_count 20
+  @group_count 70
+  @item_count 7
 
   state :groups, :map
   state :restocks, :integer, default: 0

@@ -207,6 +207,11 @@ defmodule HologramPagesBenchmark.ReportTest do
       %{report: Report.render(@run)}
     end
 
+    test "names the app by its folder, without the local path", %{report: report} do
+      assert report =~ "Run on 2026-12-18, app pages, scenario pages."
+      refute report =~ "/apps"
+    end
+
     test "the size table has a row per page with both sums and the ratio", %{report: report} do
       assert report =~
                """

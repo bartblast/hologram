@@ -59,8 +59,8 @@ defmodule HologramPagesBenchmark.Report do
     Enum.join(
       [
         "# Pages benchmark: #{side_a.ref} vs #{side_b.ref}\n",
-        "Run on #{Date.to_iso8601(run.date)}, app #{run.app}, scenario #{run.scenario}. " <>
-          "Side a is the baseline, side b is compared against it.\n",
+        "Run on #{Date.to_iso8601(run.date)}, app #{Path.basename(run.app)}, " <>
+          "scenario #{run.scenario}. Side a is the baseline, side b is compared against it.\n",
         render_setup(run),
         render_sizes(run.browser["sizes"], run.sides),
         render_timings(run)

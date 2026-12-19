@@ -9,7 +9,7 @@ defmodule HologramPagesBenchmark.FormPage do
   # validates the whole form again: with chains that stop at the first failed check, try/rescue
   # around the parsing functions that raise, and the username compared with every taken one for
   # names too close to it.
-  @taken_count 300
+  @taken_count 400
 
   @fields [:username, :email, :age, :birthday, :website]
 

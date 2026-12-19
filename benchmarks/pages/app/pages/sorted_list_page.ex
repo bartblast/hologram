@@ -12,7 +12,7 @@ defmodule HologramPagesBenchmark.SortedListPage do
   @row_count 1_000
 
   # The lowest values the filter steps through.
-  @min_values [0, 250, 500, 100]
+  @min_values [0, 100, 200, 50]
 
   state :descending?, :boolean, default: false
   state :min_index, :integer, default: 0

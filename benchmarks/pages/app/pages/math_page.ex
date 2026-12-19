@@ -13,10 +13,10 @@ defmodule HologramPagesBenchmark.MathPage do
   # every row and the histogram of all their terms, rebucketing redoes only the histogram, with
   # comprehensions over the series and into a map.
   @row_count 20
-  @term_count 30
+  @term_count 36
 
   # Pairs of numbers up to this one are tested per row.
-  @pair_limit 13
+  @pair_limit 11
 
   state :bucket_count, :integer, default: 5
   state :histogram, :list
