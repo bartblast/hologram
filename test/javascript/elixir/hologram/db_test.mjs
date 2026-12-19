@@ -38,6 +38,7 @@ describe("Elixir_Hologram_DB", () => {
   const NOTE = "MyApp.Note";
   const NOTIFY = "MyApp.Jobs.Notify";
   const ROLE_GRANT = "Hologram.Auth.RoleGrant";
+  const TAG = "MyApp.Tag";
   const TASK = "MyApp.Task";
   const USER = "MyApp.User";
   const VAULT = "MyApp.Vault";
@@ -64,6 +65,7 @@ describe("Elixir_Hologram_DB", () => {
   const update = Elixir_Hologram_DB["update/1"];
   const updateById = Elixir_Hologram_DB["update/3"];
   const filter = Elixir_Hologram_Query_Stage["filter/2"];
+  const include = Elixir_Hologram_Query_Stage["include/2"];
   const sort = Elixir_Hologram_Query_Stage["sort/2"];
   const one = Elixir_Hologram_Query_Stage["one/1"];
   const read = Elixir_Hologram_DB["read/1"];
@@ -203,6 +205,15 @@ describe("Elixir_Hologram_DB", () => {
           relationships: {},
           serverOnly: [],
         },
+        [TAG]: {
+          attributes: {id: "id", name: "string"},
+          constraints: {},
+          defaults: {},
+          enumValues: {},
+          frameworkFields: [],
+          relationships: {},
+          serverOnly: [],
+        },
         [TASK]: {
           attributes: {
             created_at: "datetime",
@@ -237,7 +248,7 @@ describe("Elixir_Hologram_DB", () => {
           ],
           // A to-many adds no settable field, so the entries a create sends are unchanged by it.
           relationships: {
-            tags: {optional: true, toMany: true, type: "MyApp.Tag"},
+            tags: {optional: true, toMany: true, type: TAG},
           },
           serverOnly: [],
         },
@@ -357,6 +368,116 @@ describe("Elixir_Hologram_DB", () => {
           stamp: STAMP + 1,
         },
       ]);
+    });
+
+    it("appends the links recorded on the entity after the create, in code point order", () => {
+      const lower = "02y1zRviSAYGVwSyzxs4qa";
+      const upper = "02y1zRviSAYGVwSyzxs4qA";
+
+      const entity = [lower, upper].reduce(
+        (linked, id) =>
+          addRelationship(linked, Type.atom("tags"), Type.bitstring(id)),
+        struct(TASK, {done: false, title: "alpha"}),
+      );
+
+      create(
+        deleteRelationship(entity, Type.atom("tags"), Type.bitstring(TAG_1)),
+      );
+
+      const link = (targetId) => ({
+        entity_id: ID_1,
+        entity_type: TASK,
+        op: "add_relationship",
+        relationship: "tags",
+        same_call: true,
+        stamp: STAMP,
+        target_id: targetId,
+      });
+
+      assert.deepStrictEqual(Batches.current().writes, [
+        {
+          entity_id: ID_1,
+          entity_type: TASK,
+          new_data: {done: false, title: "alpha"},
+          op: "create",
+          stamp: STAMP,
+        },
+        link(upper),
+        link(lower),
+      ]);
+    });
+
+    it("appends the links before the grants a creator takes", () => {
+      globalThis.Hologram.sync.model[NOTE].relationships = {
+        tags: {optional: true, toMany: true, type: TAG},
+      };
+
+      Model.reset();
+
+      openAs(ACTOR);
+      LocalDatabase.actorEntityId = ACTOR;
+
+      create(
+        addRelationship(
+          struct(NOTE, {title: "alpha"}),
+          Type.atom("tags"),
+          Type.bitstring(TAG_1),
+        ),
+      );
+
+      assert.deepStrictEqual(
+        Batches.current().writes.map((write) => [
+          write.op,
+          write.entity_type,
+          write.same_call,
+        ]),
+        [
+          ["create", NOTE, undefined],
+          ["add_relationship", NOTE, true],
+          ["create", ROLE_GRANT, undefined],
+        ],
+      );
+    });
+
+    it("raises for a link whose target isn't an entity id, and appends nothing", () => {
+      const entity = addRelationship(
+        struct(TASK, {done: false, title: "alpha"}),
+        Type.atom("tags"),
+        Type.bitstring("nope"),
+      );
+
+      assertBoxedError(
+        () => create(entity),
+        "Hologram.MisuseError",
+        'invalid id "nope" - entity ids are strings of 22 base62 characters',
+      );
+
+      assert.deepStrictEqual(Batches.current().writes, []);
+      assert.equal(Clock.last(), 0);
+    });
+
+    it("shows the links in a read on the next line, and answers a row with none recorded", () => {
+      LocalDatabase.putRow(TAG, {id: TAG_1, name: "urgent"});
+      LocalDatabase.putRow(TAG, {id: TAG_2, name: "later"});
+
+      const result = create(
+        addRelationship(
+          struct(TASK, {done: false, title: "alpha"}),
+          Type.atom("tags"),
+          Type.bitstring(TAG_1),
+        ),
+      );
+
+      const metadata = field(result.data[1], "__meta__");
+
+      assert.deepStrictEqual(field(metadata, "relationship_ops"), Type.map([]));
+
+      const stored = read(include(task, Type.atom("tags"))).data[0];
+
+      assert.deepStrictEqual(
+        field(stored, "tags").data.map((tag) => field(tag, "id")),
+        [Type.bitstring(TAG_1)],
+      );
     });
 
     // creator_grants/1's nil clause, mirrored: a row made by nobody grants nobody anything.
