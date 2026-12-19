@@ -1046,6 +1046,19 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert EntityOperations.get(Task, task.id).phase == "draft"
   end
 
+  test "refuses an old call whose leading write was dropped under the place it started at when the parse refuses the rest" do
+    stand_deletes()
+
+    {ticket, tag} = create_ticket_and_tag("open")
+    [lead, link] = ticket_call(ticket, tag)
+    writes = [update_write(create_task(), %{"stage" => "review"}), lead, %{link | "stamp" => 0}]
+
+    {result, _log} = with_log(fn -> run(envelope(writes), server()) end)
+
+    assert result ==
+             rejected(1, {:untranslatable, "write 1: stamp must be a positive integer"})
+  end
+
   # The batch's point has a task `tally` held as text and a ticket `status` held as an enum, and
   # the file after it retypes them to the types they have now.
   defp stand_type_changes do

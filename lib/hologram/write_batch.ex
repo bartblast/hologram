@@ -735,7 +735,7 @@ defmodule Hologram.WriteBatch do
   defp invalid(message, raw, server_struct, translation) do
     with [_message, index, detail] <- Regex.run(~r/\Awrite (\d+): (.*)\z/s, message),
          {:ok, identity} <- Envelope.identity(raw) do
-      position = Enum.at(translation.info.positions, String.to_integer(index))
+      position = sent_position(translation.info, String.to_integer(index))
       reason = {:untranslatable, "write #{position}: #{detail}"}
 
       keep_refused(
@@ -1494,9 +1494,9 @@ defmodule Hologram.WriteBatch do
   defp refusal(nil, reason, _translation), do: rejection(nil, reason)
 
   defp refusal(index, reason, translation) do
-    %{leads: leads, made: made, names: names, positions: positions} = translation.info
+    %{made: made, names: names, positions: positions} = translation.info
 
-    position = Map.get_lazy(leads, index, fn -> Enum.at(positions, index) end)
+    position = sent_position(translation.info, index)
 
     write_names =
       Map.get_lazy(made, index, fn ->
@@ -1505,6 +1505,10 @@ defmodule Hologram.WriteBatch do
 
     rejection(position, spelled_reason(reason, write_names))
   end
+
+  # A write leading a call in place of the one that did answers under the place the call started at.
+  defp sent_position(%{leads: leads, positions: positions}, index),
+    do: Map.get_lazy(leads, index, fn -> Enum.at(positions, index) end)
 
   # The safety net behind the validators. A data exception (SQLSTATE class 22) almost always means
   # a value the database can't store, and answering 500 would have the browser retry the batch
