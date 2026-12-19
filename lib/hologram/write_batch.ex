@@ -13,12 +13,14 @@ defmodule Hologram.WriteBatch do
   # as a server-side verb in the same request is. One update/1 call reaches here as
   # a write for its values and amounts, if it has any, and one for each of its edges, the later ones
   # marked as the same call, and they are applied through ONE executor call, as the server verb
-  # applies them: every field the call changes is judged against the row the call started from. A
-  # refusal at any step rolls the whole batch back and names the write it refused, a call's by the
-  # write it starts at - and a refusal the EVALUATOR made is then kept, the batch's writes as they
-  # arrived beside its answer, for the user who sent it. So is a batch holding a date or datetime this
-  # server can't read, which is refused before any transaction. A batch refused because its number is
-  # another batch's isn't kept: the record under that number is the other batch's.
+  # applies them: every field the call changes is judged against the row the call started from. One
+  # create/1 call reaches here the same way, as the create and one write for each of its links, and
+  # its create rule alone judges them all. A refusal at any step rolls the whole batch back and names
+  # the write it refused, a call's by the write it starts at - and a refusal the EVALUATOR made is
+  # then kept, the batch's writes as they arrived beside its answer, for the user who sent it. So is a
+  # batch holding a date or datetime this server can't read, which is refused before any transaction.
+  # A batch refused because its number is another batch's isn't kept: the record under that number is
+  # the other batch's.
   #
   # A batch built against an older model of this app's migration history is rewritten into the
   # batch a current client would have sent (see `Hologram.WriteBatch.Translation`) and then runs as
@@ -193,7 +195,7 @@ defmodule Hologram.WriteBatch do
       |> Map.merge(edge_ops(followers))
 
     write.entity_type
-    |> edge_targets(edges)
+    |> edge_targets(write.entity_id, edges)
     |> restore_targets(batch)
 
     result =
@@ -344,7 +346,7 @@ defmodule Hologram.WriteBatch do
 
     restore_targets(
       to_one_targets(write.entity_type, write.entity_id, changes) ++
-        edge_targets(write.entity_type, edges),
+        edge_targets(write.entity_type, write.entity_id, edges),
       batch
     )
 
@@ -373,8 +375,9 @@ defmodule Hologram.WriteBatch do
   # the id is derived from the grant, which is what makes the row found the row the write named.
   # Before the generic clause, which would otherwise match.
   #
-  # The followers are the writes the rest of the write's call sent, which only an update or an edge
-  # has - the envelope admits a same_call write nowhere else.
+  # The followers are the writes the rest of the write's call sent, which only a create, an update or
+  # an edge has - the envelope admits a same_call write nowhere else. A grant has none either, since
+  # its type has no to-many relationship.
   defp apply_write(
          %Write{op: :create, entity_type: RoleGrant} = write,
          _followers,
@@ -384,16 +387,21 @@ defmodule Hologram.WriteBatch do
     apply_grant(write, index, batch.created, 1)
   end
 
-  defp apply_write(%Write{op: :create} = write, _followers, index, batch) do
+  # The links of a create go to the writer with the row, so its create rule judges them together.
+  defp apply_write(%Write{op: :create} = write, followers, index, batch) do
+    edges = edge_ops(followers)
     revisions = made_revisions(write)
 
-    write.entity_type
-    |> to_one_targets(write.entity_id, write.new_data)
-    |> restore_targets(batch)
+    restore_targets(
+      to_one_targets(write.entity_type, write.entity_id, write.new_data) ++
+        edge_targets(write.entity_type, write.entity_id, edges),
+      batch
+    )
 
     result =
       write
       |> Write.to_entity()
+      |> put_edges(edges)
       |> Writer.create(revisions)
 
     case result do
@@ -1929,11 +1937,14 @@ defmodule Hologram.WriteBatch do
         do: {target_type, target_id}
   end
 
-  # The rows the given edges add links to.
-  defp edge_targets(entity_type, edges) do
+  # The rows the given edges add links to, the row itself aside, as in to_one_targets/3: bringing it
+  # back would take the id its create is about to use.
+  defp edge_targets(entity_type, own_id, edges) do
     for {{relationship, target_id}, :add} <- edges,
+        target_type = Entity.related_type(entity_type, relationship),
+        not (target_type == entity_type and target_id == own_id),
         Validator.attribute_value_valid?(target_id, :id),
-        do: {Entity.related_type(entity_type, relationship), target_id}
+        do: {target_type, target_id}
   end
 
   # Every column the row holds a revision of, which is every column a delete would have taken.
