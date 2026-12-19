@@ -579,13 +579,20 @@ class Cdp {
 }
 
 // Starts headless Chrome on a free port with a throwaway profile in the given folder, and returns
-// it with its DevTools address once it prints it.
-async function launchChrome(userDataDir) {
+// it with its DevTools address once it prints it. It finds no hosts but the given ones: the URLs
+// each page blocks don't cover the page of an embedded frame.
+async function launchChrome(userDataDir, hosts) {
   const chromePath = process.env.CHROME_PATH || DEFAULT_CHROME_PATH;
+
+  const hostRules = [
+    "MAP * ~NOTFOUND",
+    ...hosts.map((host) => `EXCLUDE ${host}`),
+  ];
 
   const args = [
     "--headless=new",
     "--remote-debugging-port=0",
+    `--host-resolver-rules=${hostRules.join(", ")}`,
     `--user-data-dir=${userDataDir}`,
     "--disable-background-timer-throttling",
     "--disable-renderer-backgrounding",
@@ -1669,7 +1676,10 @@ function sleep(ms) {
 
 async function main() {
   const spec = JSON.parse(readFileSync(process.argv[2], "utf8"));
-  const chrome = await launchChrome(spec.profile);
+  const chrome = await launchChrome(
+    spec.profile,
+    spec.sides.map((side) => new URL(side.url).hostname),
+  );
 
   try {
     const {product} = await chrome.cdp.send("Browser.getVersion");
