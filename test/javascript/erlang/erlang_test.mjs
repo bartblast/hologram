@@ -11261,6 +11261,269 @@ describe("Erlang", () => {
     });
   });
 
+  describe("dist_ctrl_get_data/1", () => {
+    const dist_ctrl_get_data = Erlang["dist_ctrl_get_data/1"];
+
+    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+    it("plausible args", () => {
+      assertBoxedError(
+        () => dist_ctrl_get_data(handle),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("args of wrong types", () => {
+      assertBoxedError(
+        () => dist_ctrl_get_data(integer1),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        dist_ctrl_get_data(handle);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("dist_ctrl_get_data", Type.list([handle])),
+      ]);
+    });
+  });
+
+  describe("dist_ctrl_get_data_notification/1", () => {
+    const dist_ctrl_get_data_notification =
+      Erlang["dist_ctrl_get_data_notification/1"];
+
+    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+    it("plausible args", () => {
+      assertBoxedError(
+        () => dist_ctrl_get_data_notification(handle),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("args of wrong types", () => {
+      assertBoxedError(
+        () => dist_ctrl_get_data_notification(integer1),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        dist_ctrl_get_data_notification(handle);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("dist_ctrl_get_data_notification", Type.list([handle])),
+      ]);
+    });
+  });
+
+  describe("dist_ctrl_get_opt/2", () => {
+    const dist_ctrl_get_opt = Erlang["dist_ctrl_get_opt/2"];
+
+    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+    it("plausible args", () => {
+      assertBoxedError(
+        () => dist_ctrl_get_opt(handle, Type.atom("get_size")),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("args of wrong types", () => {
+      assertBoxedError(
+        () => dist_ctrl_get_opt(integer1, integer2),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        dist_ctrl_get_opt(handle, Type.atom("get_size"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "dist_ctrl_get_opt",
+          Type.list([handle, Type.atom("get_size")]),
+        ),
+      ]);
+    });
+  });
+
+  describe("dist_ctrl_input_handler/2", () => {
+    const dist_ctrl_input_handler = Erlang["dist_ctrl_input_handler/2"];
+
+    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+    it("plausible args", () => {
+      assertBoxedError(
+        () => dist_ctrl_input_handler(handle, pid1),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("args of wrong types", () => {
+      assertBoxedError(
+        () => dist_ctrl_input_handler(integer1, integer2),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        dist_ctrl_input_handler(handle, pid1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("dist_ctrl_input_handler", Type.list([handle, pid1])),
+      ]);
+    });
+  });
+
+  describe("dist_ctrl_put_data/2", () => {
+    const dist_ctrl_put_data = Erlang["dist_ctrl_put_data/2"];
+
+    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+    it("plausible args", () => {
+      assertBoxedError(
+        () => dist_ctrl_put_data(handle, Type.bitstring("abc")),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("args of wrong types", () => {
+      assertBoxedError(
+        () => dist_ctrl_put_data(integer1, integer2),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        dist_ctrl_put_data(handle, Type.bitstring("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "dist_ctrl_put_data",
+          Type.list([handle, Type.bitstring("abc")]),
+        ),
+      ]);
+    });
+  });
+
+  describe("dist_ctrl_set_opt/3", () => {
+    const dist_ctrl_set_opt = Erlang["dist_ctrl_set_opt/3"];
+
+    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+    it("plausible args", () => {
+      assertBoxedError(
+        () =>
+          dist_ctrl_set_opt(handle, Type.atom("get_size"), Type.boolean(true)),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("args of wrong types", () => {
+      assertBoxedError(
+        () => dist_ctrl_set_opt(integer1, integer2, integer3),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        dist_ctrl_set_opt(handle, Type.atom("get_size"), Type.boolean(true));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "dist_ctrl_set_opt",
+          Type.list([handle, Type.atom("get_size"), Type.boolean(true)]),
+        ),
+      ]);
+    });
+  });
+
+  describe("dist_get_stat/1", () => {
+    const dist_get_stat = Erlang["dist_get_stat/1"];
+
+    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+    it("plausible args", () => {
+      assertBoxedError(
+        () => dist_get_stat(handle),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("args of wrong types", () => {
+      assertBoxedError(
+        () => dist_get_stat(integer1),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        dist_get_stat(handle);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("dist_get_stat", Type.list([handle])),
+      ]);
+    });
+  });
+
   describe("div/2", () => {
     const testedFun = Erlang["div/2"];
 
@@ -22531,6 +22794,40 @@ describe("Erlang", () => {
             Type.atom("x"),
           ]),
         ),
+      ]);
+    });
+  });
+
+  describe("setnode/2", () => {
+    const setnode = Erlang["setnode/2"];
+
+    it("plausible args", () => {
+      assertBoxedError(
+        () => setnode(Type.atom("a@host"), integer1),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("args of wrong types", () => {
+      assertBoxedError(
+        () => setnode(integer1, atomA),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        setnode(Type.atom("a@host"), integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("setnode", Type.list([Type.atom("a@host"), integer1])),
       ]);
     });
   });

@@ -5723,6 +5723,203 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "dist_ctrl_get_data/1" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_data, [handle]}
+    end
+
+    test "args of wrong types" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_data, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_get_data(handle)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_get_data, [handle], @erts_info}
+    end
+  end
+
+  describe "dist_ctrl_get_data_notification/1" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_data_notification, [handle]}
+    end
+
+    test "args of wrong types" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_data_notification, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_get_data_notification(handle)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_get_data_notification, [handle], @erts_info}
+    end
+  end
+
+  describe "dist_ctrl_get_opt/2" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_opt, [handle, :get_size]}
+    end
+
+    test "args of wrong types" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_opt, [1, 2]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_get_opt(handle, :get_size)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_get_opt, [handle, :get_size], @erts_info}
+    end
+  end
+
+  describe "dist_ctrl_input_handler/2" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_input_handler, [handle, self()]}
+    end
+
+    test "args of wrong types" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_input_handler, [1, 2]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_input_handler(handle, self())
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_input_handler, [handle, self()], @erts_info}
+    end
+  end
+
+  describe "dist_ctrl_put_data/2" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :dist_ctrl_put_data, [handle, "abc"]}
+    end
+
+    test "args of wrong types" do
+      assert_error ArgumentError, "argument error", {:erlang, :dist_ctrl_put_data, [1, 2]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_put_data(handle, "abc")
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_put_data, [handle, "abc"], @erts_info}
+    end
+  end
+
+  describe "dist_ctrl_set_opt/3" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_set_opt, [handle, :get_size, true]}
+    end
+
+    test "args of wrong types" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_set_opt, [1, 2, 3]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_set_opt(handle, :get_size, true)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_set_opt, [handle, :get_size, true], @erts_info}
+    end
+  end
+
+  describe "dist_get_stat/1" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ArgumentError, "argument error", {:erlang, :dist_get_stat, [handle]}
+    end
+
+    test "args of wrong types" do
+      assert_error ArgumentError, "argument error", {:erlang, :dist_get_stat, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_get_stat(handle)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_get_stat, [handle], @erts_info}
+    end
+  end
+
   describe "div/2" do
     test "divides positive integers" do
       assert :erlang.div(10, 3) === 3
@@ -11932,6 +12129,27 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :setelement, [0, {:a}, :x], @erts_info}
+    end
+  end
+
+  describe "setnode/2" do
+    test "plausible args" do
+      assert_error ArgumentError, "argument error", {:erlang, :setnode, [:a@host, 1]}
+    end
+
+    test "args of wrong types" do
+      assert_error ArgumentError, "argument error", {:erlang, :setnode, [1, :a]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :erlang.setnode(:a@host, 1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :setnode, [:a@host, 1], @erts_info}
     end
   end
 

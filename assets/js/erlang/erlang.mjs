@@ -3544,6 +3544,82 @@ const Erlang = {
   // End delete_element/2
   // Deps: []
 
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_get_data/1
+  "dist_ctrl_get_data/1": (handle) => {
+    Interpreter.raiseBifError("notsup", "erlang", "dist_ctrl_get_data", [
+      handle,
+    ]);
+  },
+  // End dist_ctrl_get_data/1
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_get_data_notification/1
+  "dist_ctrl_get_data_notification/1": (handle) => {
+    Interpreter.raiseBifError(
+      "notsup",
+      "erlang",
+      "dist_ctrl_get_data_notification",
+      [handle],
+    );
+  },
+  // End dist_ctrl_get_data_notification/1
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_get_opt/2
+  "dist_ctrl_get_opt/2": (handle, opt) => {
+    Interpreter.raiseBifError("notsup", "erlang", "dist_ctrl_get_opt", [
+      handle,
+      opt,
+    ]);
+  },
+  // End dist_ctrl_get_opt/2
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_input_handler/2
+  "dist_ctrl_input_handler/2": (handle, pid) => {
+    Interpreter.raiseBifError("notsup", "erlang", "dist_ctrl_input_handler", [
+      handle,
+      pid,
+    ]);
+  },
+  // End dist_ctrl_input_handler/2
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_put_data/2
+  "dist_ctrl_put_data/2": (handle, data) => {
+    Interpreter.raiseBifError("badarg", "erlang", "dist_ctrl_put_data", [
+      handle,
+      data,
+    ]);
+  },
+  // End dist_ctrl_put_data/2
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_set_opt/3
+  "dist_ctrl_set_opt/3": (handle, opt, value) => {
+    Interpreter.raiseBifError("notsup", "erlang", "dist_ctrl_set_opt", [
+      handle,
+      opt,
+      value,
+    ]);
+  },
+  // End dist_ctrl_set_opt/3
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_get_stat/1
+  "dist_get_stat/1": (handle) => {
+    Interpreter.raiseBifError("badarg", "erlang", "dist_get_stat", [handle]);
+  },
+  // End dist_get_stat/1
+  // Deps: []
+
   // Start div/2
   "div/2": (integer1, integer2) => {
     if (
@@ -6019,6 +6095,14 @@ const Erlang = {
     return Type.tuple(data);
   },
   // End setelement/3
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing that could change the node's name.
+  // Start setnode/2
+  "setnode/2": (node, creation) => {
+    Interpreter.raiseBifError("badarg", "erlang", "setnode", [node, creation]);
+  },
+  // End setnode/2
   // Deps: []
 
   // Start spawn/1
