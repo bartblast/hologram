@@ -783,8 +783,9 @@ export default class Hologram {
     const eventTarget = event.target;
 
     // The dispatch below can run later than the event that caused it - a debounce, a throttle or a
-    // click (see holdForClick) holds it, and a navigation can start in between - so the page the user acted on is recorded
-    // now, while it is still the page on screen, and so is the logged-in user it was acting as.
+    // click (see holdForClick) holds it, and a navigation can start in between - so the page the
+    // user acted on is recorded now, while it is still the page on screen, and so is the logged-in
+    // user it was acting as.
     const epoch = $.domEpoch;
     const actorKeyChanges = $.#actorKeyChanges();
 
@@ -808,8 +809,8 @@ export default class Hologram {
             );
 
             // Enqueuing directly keeps an undelayed dispatch synchronous on a stable page, unless a
-            // click holds it - an idle queue runs it at once - which is what lets a raising action reach the "error"
-            // event the feature tests read.
+            // click holds it - an idle queue runs it at once - which is what lets a raising action
+            // reach the "error" event the feature tests read.
             if (delay.value === 0n) {
               return Hologram.enqueueAction(dispatch, epoch, actorKeyChanges);
             } else {
@@ -909,16 +910,18 @@ export default class Hologram {
   // $click_outside binding, whose listener comes first, in the document's capture phase: were its
   // action to render there, an element the render removes would lose its listeners and its
   // connection to the document before the click reached it. So would a form or an input, whose
-  // submit or change event the browser fires only after the click. What the click and that event
-  // dispatch, actions, commands and links alike, waits behind the $click_outside action and runs in
-  // the order it was dispatched, with the values of the markup that was clicked.
+  // submit or change event the browser fires only after the click, and a button whose popover or
+  // dialog the browser opens only then. What the click and that event dispatch, actions, commands
+  // and links alike, waits behind the $click_outside action and runs in the order it was
+  // dispatched, with the values of the markup that was clicked.
   //
   // The hold ends with the click, on the window, when nothing can follow the click: an action run
   // inside the click can still do what browsers allow only there, like opening the keyboard for a
-  // focused input. When a submit or change event can follow, it ends in a timer, which comes after
-  // that event. The timer also ends the hold of a click that never gets to the window, because its
-  // propagation was stopped. An input that opens a picker, like a file input, is the exception: its
-  // change event comes once the user has picked, long after the hold.
+  // focused input. When a submit or change event can follow, or a popover or dialog can open, it
+  // ends in a timer, which comes after that. The timer also ends the hold of a click that never
+  // gets to the window, because its propagation was stopped. A control that opens a picker, like a
+  // file input, is the exception: its change event comes once the user has picked, long after the
+  // hold.
   //
   // Returns whether the $click_outside binding, named by its element and its slot there, is to
   // dispatch. It dispatches once in a hold: a click on a label makes the browser click the label's
@@ -1672,9 +1675,10 @@ export default class Hologram {
     return $.navigationCount;
   }
 
-  // Whether the browser can fire a submit or change event once the click is over. A click on a label
-  // clicks its input.
-  static #canCauseFormEvent(event) {
+  // Whether the browser can act on the click once it is over: fire a submit or change event, or open
+  // or close the popover or dialog a button names, for which the button has to be in the document.
+  // A click on a label clicks its input.
+  static #canBrowserActAfterClick(event) {
     if (event.defaultPrevented) {
       return false;
     }
@@ -1686,7 +1690,12 @@ export default class Hologram {
       return false;
     }
 
-    return control.tagName !== "BUTTON" || control.form !== null;
+    return (
+      control.tagName !== "BUTTON" ||
+      control.form !== null ||
+      control.hasAttribute("popovertarget") ||
+      control.hasAttribute("commandfor")
+    );
   }
 
   // The mount data of the first page, from its boot data block. Its terms are read here rather than
@@ -3798,7 +3807,7 @@ export default class Hologram {
   static #startClickHold(event) {
     const listener = (windowEvent) => {
       // A listener can click another element while the click is on its way.
-      if (windowEvent === event && !$.#canCauseFormEvent(event)) {
+      if (windowEvent === event && !$.#canBrowserActAfterClick(event)) {
         $.releaseClickHold();
       }
     };

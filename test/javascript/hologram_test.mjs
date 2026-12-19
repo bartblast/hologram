@@ -9675,6 +9675,20 @@ describe("Hologram", () => {
       assert.deepStrictEqual(executedNames(), ["close", "submit"]);
     });
 
+    it("waits for the timer for a button that opens a popover", () => {
+      assertReleasedByTimer(
+        fixture('<button id="target" popovertarget="popover"></button>'),
+      );
+    });
+
+    it("waits for the timer for a button that runs a command on a dialog", () => {
+      assertReleasedByTimer(
+        fixture(
+          '<button id="target" commandfor="dialog" command="show-modal"></button>',
+        ),
+      );
+    });
+
     it("waits for the timer for an element inside a label", () => {
       assertReleasedByTimer(
         fixture('<label><span id="target"></span></label>'),
