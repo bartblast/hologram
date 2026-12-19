@@ -153,18 +153,24 @@ defmodule HologramPagesBenchmark.Side do
   """
   @spec rewrite_hologram_dep(String.t(), String.t()) :: String.t()
   def rewrite_hologram_dep(mix_exs, hologram_path) do
-    case Regex.scan(~r/\{\s*:hologram\s*,/, mix_exs, return: :index) do
-      [[{start, _length}]] ->
-        stop = closing_brace!(mix_exs, start)
+    case hologram_deps(mix_exs) do
+      [{start, stop}] ->
         before = binary_part(mix_exs, 0, start)
-        rest = binary_part(mix_exs, stop + 1, byte_size(mix_exs) - stop - 1)
+        rest = binary_part(mix_exs, stop, byte_size(mix_exs) - stop)
+        dep = binary_part(mix_exs, start, stop - start)
+
+        # The parser counts a string's columns in graphemes, so letters or emoji made of several
+        # codepoints in a string before the dep on its line would shift it.
+        if not (String.starts_with?(dep, "{") and String.ends_with?(dep, "}")) do
+          raise ArgumentError, "the app's Hologram dep needs a line of its own in mix.exs"
+        end
 
         before <> "{:hologram, path: #{inspect(hologram_path)}, override: true}" <> rest
 
       [] ->
         raise ArgumentError, "the app's mix.exs has no Hologram dep"
 
-      _matches ->
+      _deps ->
         raise ArgumentError, "the app's mix.exs has more than one Hologram dep"
     end
   end
@@ -175,47 +181,20 @@ defmodule HologramPagesBenchmark.Side do
   @spec worktree :: String.t()
   def worktree, do: @worktree
 
-  # The index of the brace closing the tuple that opens at the given index. Braces inside strings
-  # and charlists don't count, and neither do escaped quotes.
-  defp closing_brace!(text, start) do
-    text
-    |> binary_part(start, byte_size(text) - start)
-    |> String.to_charlist()
-    |> scan_braces(start, 0, nil)
-  end
+  # The byte offset of the given line and column, which Elixir's parser counts in codepoints from 1.
+  defp byte_offset(text, line, column) do
+    {lines_before, [current | _lines_after]} =
+      text
+      |> String.split("\n")
+      |> Enum.split(line - 1)
 
-  defp scan_braces([], _index, _depth, _quote) do
-    raise ArgumentError, "the app's Hologram dep has no closing brace"
-  end
+    before_column =
+      current
+      |> String.codepoints()
+      |> Enum.take(column - 1)
 
-  defp scan_braces([?\\, char | rest], index, depth, quote) when quote != nil do
-    scan_braces(rest, index + 1 + byte_size(<<char::utf8>>), depth, quote)
-  end
-
-  defp scan_braces([quote | rest], index, depth, quote) do
-    scan_braces(rest, index + 1, depth, nil)
-  end
-
-  defp scan_braces([char | rest], index, depth, quote) when quote != nil do
-    scan_braces(rest, index + byte_size(<<char::utf8>>), depth, quote)
-  end
-
-  defp scan_braces([char | rest], index, depth, nil) when char in [?", ?'] do
-    scan_braces(rest, index + 1, depth, char)
-  end
-
-  defp scan_braces([?{ | rest], index, depth, nil) do
-    scan_braces(rest, index + 1, depth + 1, nil)
-  end
-
-  defp scan_braces([?} | _rest], index, 1, nil), do: index
-
-  defp scan_braces([?} | rest], index, depth, nil) do
-    scan_braces(rest, index + 1, depth - 1, nil)
-  end
-
-  defp scan_braces([char | rest], index, depth, nil) do
-    scan_braces(rest, index + byte_size(<<char::utf8>>), depth, nil)
+    # Each line before it ends in a newline.
+    IO.iodata_length(lines_before) + length(lines_before) + IO.iodata_length(before_column)
   end
 
   defp export!(%{ref: @worktree} = side, repo_path) do
@@ -235,6 +214,38 @@ defmodule HologramPagesBenchmark.Side do
       build_log(side)
     )
   end
+
+  # Where each Hologram dep in the given mix.exs text starts and ends, in bytes. They're found in the
+  # parsed code, so one in a comment or a string doesn't count.
+  defp hologram_deps(mix_exs) do
+    {_ast, deps} =
+      mix_exs
+      |> Code.string_to_quoted!(
+        columns: true,
+        emit_warnings: false,
+        literal_encoder: fn literal, meta -> {:ok, {:__block__, meta, [literal]}} end,
+        token_metadata: true
+      )
+      |> Macro.prewalk([], fn node, deps ->
+        if hologram_dep?(node), do: {node, [elem(node, 1) | deps]}, else: {node, deps}
+      end)
+
+    Enum.map(deps, fn meta ->
+      closing = meta[:closing]
+
+      {byte_offset(mix_exs, meta[:line], meta[:column]),
+       byte_offset(mix_exs, closing[:line], closing[:column] + 1)}
+    end)
+  end
+
+  # A tuple of two is a literal, which the literal encoder wraps in a block, and a longer one has a
+  # node of its own.
+  defp hologram_dep?({:__block__, _meta, [{{:__block__, _name_meta, [:hologram]}, _opts}]}),
+    do: true
+
+  defp hologram_dep?({:{}, _meta, [{:__block__, _name_meta, [:hologram]} | _rest]}), do: true
+
+  defp hologram_dep?(_node), do: false
 
   defp resolve!(ref, repo_path) do
     commit = if ref == @worktree, do: "HEAD", else: ref

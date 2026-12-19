@@ -8,27 +8,35 @@ defmodule HologramPagesBenchmark.SideTest do
   describe "rewrite_hologram_dep/2" do
     test "a Hex dep" do
       mix_exs = """
+      [
           {:bandit, "~> 1.5"},
           {:hologram, "~> 0.13"},
           {:jason, "~> 1.0"}
+      ]
       """
 
       assert Side.rewrite_hologram_dep(mix_exs, @export) == """
+             [
                  {:bandit, "~> 1.5"},
                  {:hologram, path: "/bench/a-hologram", override: true},
                  {:jason, "~> 1.0"}
+             ]
              """
     end
 
     test "a git dep" do
       mix_exs = """
+      [
           {:hologram, github: "bartblast/hologram", ref: "403d0f2df523347f485aacdc8eec55a29e0cbacb"},
           {:sentry, "~> 10.2.0"}
+      ]
       """
 
       assert Side.rewrite_hologram_dep(mix_exs, @export) == """
+             [
                  {:hologram, path: "/bench/a-hologram", override: true},
                  {:sentry, "~> 10.2.0"}
+             ]
              """
     end
 
@@ -41,6 +49,7 @@ defmodule HologramPagesBenchmark.SideTest do
 
     test "a dep over several lines, with nested terms and braces in strings" do
       mix_exs = """
+      [
           {
             :hologram,
             git: "https://example.com/{fork}.git",
@@ -49,11 +58,14 @@ defmodule HologramPagesBenchmark.SideTest do
             system_env: %{"KEY" => "}"}
           },
           {:jason, "~> 1.0"}
+      ]
       """
 
       assert Side.rewrite_hologram_dep(mix_exs, @export) == """
+             [
                  {:hologram, path: "/bench/a-hologram", override: true},
                  {:jason, "~> 1.0"}
+             ]
              """
     end
 
@@ -62,6 +74,45 @@ defmodule HologramPagesBenchmark.SideTest do
 
       assert Side.rewrite_hologram_dep(mix_exs, @export) ==
                ~s|[{:hologram_extra, "~> 1.0"}, {:hologram, path: "/bench/a-hologram", override: true}]|
+    end
+
+    test "leaves a dep in a comment alone" do
+      mix_exs = """
+      [
+        # Żółw: {:hologram, "~> 0.12"},
+        {:hologram, # not {:hologram, path: "}"}
+         "~> 0.13"},
+        {:jason, "~> 1.0"}
+      ]
+      """
+
+      assert Side.rewrite_hologram_dep(mix_exs, @export) == """
+             [
+               # Żółw: {:hologram, "~> 0.12"},
+               {:hologram, path: "/bench/a-hologram", override: true},
+               {:jason, "~> 1.0"}
+             ]
+             """
+    end
+
+    test "counts the bytes of other letters on the dep's line" do
+      assert Side.rewrite_hologram_dep(~s|[{:żółw, "ż"}, {:hologram, "~> 0.13"}]|, @export) ==
+               ~s|[{:żółw, "ż"}, {:hologram, path: "/bench/a-hologram", override: true}]|
+    end
+
+    test "raises when a string before the dep on its line shifts the parser's columns" do
+      assert_raise ArgumentError,
+                   "the app's Hologram dep needs a line of its own in mix.exs",
+                   fn ->
+                     mix_exs = ~s|[{:a, "🇵🇱"}, {:hologram, "~> 0.13"}, {:b, "1"}]|
+                     Side.rewrite_hologram_dep(mix_exs, @export)
+                   end
+    end
+
+    test "raises with only a commented-out Hologram dep" do
+      assert_raise ArgumentError, "the app's mix.exs has no Hologram dep", fn ->
+        Side.rewrite_hologram_dep(~s|[\n# {:hologram, "~> 0.13"}\n]|, @export)
+      end
     end
 
     test "raises without a Hologram dep" do
