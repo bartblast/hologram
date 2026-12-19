@@ -16,6 +16,16 @@ import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
+const badoptErrorInfo = Type.keywordList([
+  [
+    Type.atom("error_info"),
+    Type.map([
+      [Type.atom("cause"), Type.atom("badopt")],
+      [Type.atom("module"), Type.atom("erl_erts_errors")],
+    ]),
+  ],
+]);
+
 const errorInfo = Type.keywordList([
   [
     Type.atom("error_info"),
@@ -23,13 +33,13 @@ const errorInfo = Type.keywordList([
   ],
 ]);
 
-function erlangStacktrace(functionName, argsOrArity) {
+function erlangStacktrace(functionName, argsOrArity, location = errorInfo) {
   return Type.list([
     Type.tuple([
       Type.atom("erlang"),
       Type.atom(functionName),
       argsOrArity,
-      errorInfo,
+      location,
     ]),
   ]);
 }
@@ -1959,6 +1969,128 @@ describe("Erlang_Erl_Erts_Errors", () => {
       const stacktrace = erlangStacktrace(
         "monitor_node",
         Type.list([Type.atom("a@host"), Type.boolean(true)]),
+      );
+
+      const result = format_error(Type.atom("notalive"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang monitor_node/3: bad node, flag and option", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor_node",
+        Type.list([
+          Type.integer(1),
+          Type.integer(2),
+          Type.list([Type.atom("bad")]),
+        ]),
+        badoptErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an atom")],
+          [
+            Type.integer(2),
+            Type.bitstring("not a boolean ('true' or 'false')"),
+          ],
+          [Type.integer(3), Type.bitstring("invalid option in list")],
+        ]),
+      );
+    });
+
+    it("erlang monitor_node/3: bad option without the badopt cause", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor_node",
+        Type.list([
+          Type.atom("a"),
+          Type.boolean(true),
+          Type.list([Type.atom("bad")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang monitor_node/3: options are not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor_node",
+        Type.list([Type.atom("a"), Type.boolean(true), Type.atom("bad")]),
+        badoptErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang monitor_node/3: options are an improper list", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor_node",
+        Type.list([
+          Type.atom("a"),
+          Type.boolean(true),
+          Type.improperList([
+            Type.atom("allow_passive_connect"),
+            Type.atom("bad"),
+          ]),
+        ]),
+        badoptErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("erlang monitor_node/3: options are not a list, without the badopt cause", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor_node",
+        Type.list([Type.atom("a"), Type.boolean(true), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang monitor_node/3: bad flag with the notalive reason", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor_node",
+        Type.list([Type.atom("a@host"), Type.integer(2), Type.list()]),
+      );
+
+      const result = format_error(Type.atom("notalive"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("not a boolean ('true' or 'false')"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang monitor_node/3: valid args", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor_node",
+        Type.list([Type.atom("a@host"), Type.boolean(true), Type.list()]),
       );
 
       const result = format_error(Type.atom("notalive"), stacktrace);

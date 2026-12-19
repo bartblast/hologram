@@ -9,6 +9,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
 
   @moduletag :consistency
 
+  @badopt_error_info [error_info: %{cause: :badopt, module: :erl_erts_errors}]
+
   @error_info [error_info: %{module: :erl_erts_errors}]
 
   defp bs_stacktrace(error_info_map) do
@@ -857,6 +859,56 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
 
     test "erlang monitor_node/2: valid args" do
       stacktrace = [{:erlang, :monitor_node, [:a@host, true], @error_info}]
+
+      assert :erl_erts_errors.format_error(:notalive, stacktrace) == %{}
+    end
+
+    test "erlang monitor_node/3: bad node, flag and option" do
+      stacktrace = [{:erlang, :monitor_node, [1, 2, [:bad]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not a boolean ('true' or 'false')",
+               3 => "invalid option in list"
+             }
+    end
+
+    test "erlang monitor_node/3: bad option without the badopt cause" do
+      stacktrace = [{:erlang, :monitor_node, [:a, true, [:bad]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang monitor_node/3: options are not a list" do
+      stacktrace = [{:erlang, :monitor_node, [:a, true, :bad], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a list"}
+    end
+
+    test "erlang monitor_node/3: options are an improper list" do
+      stacktrace = [
+        {:erlang, :monitor_node, [:a, true, [:allow_passive_connect | :bad]], @badopt_error_info}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a proper list"}
+    end
+
+    test "erlang monitor_node/3: options are not a list, without the badopt cause" do
+      stacktrace = [{:erlang, :monitor_node, [:a, true, :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a list"}
+    end
+
+    test "erlang monitor_node/3: bad flag with the notalive reason" do
+      stacktrace = [{:erlang, :monitor_node, [:a@host, 2, []], @error_info}]
+
+      assert :erl_erts_errors.format_error(:notalive, stacktrace) == %{
+               2 => "not a boolean ('true' or 'false')"
+             }
+    end
+
+    test "erlang monitor_node/3: valid args" do
+      stacktrace = [{:erlang, :monitor_node, [:a@host, true, []], @error_info}]
 
       assert :erl_erts_errors.format_error(:notalive, stacktrace) == %{}
     end

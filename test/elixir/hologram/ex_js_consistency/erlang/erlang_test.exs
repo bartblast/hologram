@@ -10053,6 +10053,115 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  # always `hologram_client`.
+  describe "monitor_node/3" do
+    test "local node, no options" do
+      assert :erlang.monitor_node(:nonode@nohost, true, []) == true
+    end
+
+    test "local node, allow_passive_connect option" do
+      assert :erlang.monitor_node(:nonode@nohost, true, [:allow_passive_connect]) == true
+    end
+
+    test "local node, turned off" do
+      assert :erlang.monitor_node(:nonode@nohost, false, []) == true
+    end
+
+    test "another node" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notalive"),
+                   {:erlang, :monitor_node, [:a@host, true, []]}
+    end
+
+    # The client's message has a hint about the flag that the server's rescue doesn't show.
+    test "another node and flag is not a boolean" do
+      flag = wrap_term(2)
+
+      assert catch_error(:erlang.monitor_node(:a@host, flag, [])) == :notalive
+    end
+
+    test "another node and unknown option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :monitor_node, [:a@host, true, [:bad]]}
+    end
+
+    test "node is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :monitor_node, [1, true, []]}
+    end
+
+    test "flag is not a boolean" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a boolean ('true' or 'false')"),
+                   {:erlang, :monitor_node, [:nonode@nohost, 2, []]}
+    end
+
+    test "unknown option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :monitor_node,
+                    [:nonode@nohost, true, [:allow_passive_connect, :bad]]}
+    end
+
+    test "option is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :monitor_node, [:nonode@nohost, true, [1]]}
+    end
+
+    test "options are not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a list"),
+                   {:erlang, :monitor_node, [:nonode@nohost, true, :allow_passive_connect]}
+    end
+
+    test "options are an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   {:erlang, :monitor_node,
+                    [:nonode@nohost, true, [:allow_passive_connect | :bad]]}
+    end
+
+    test "node, flag and options are all wrong" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not an atom"},
+                     {2, "not a boolean ('true' or 'false')"},
+                     {3, "invalid option in list"}
+                   ]),
+                   {:erlang, :monitor_node, [1, 2, [:bad]]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :erlang.monitor_node(:a@host, true, [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :monitor_node, [:a@host, true, []], @erts_info}
+    end
+
+    test "error frame carries the badopt cause for bad options" do
+      top_frame =
+        try do
+          :erlang.monitor_node(:nonode@nohost, true, [:bad])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :monitor_node, [:nonode@nohost, true, [:bad]],
+                [
+                  error_info: %{cause: :badopt, module: :erl_erts_errors}
+                ]}
+    end
+  end
+
   describe "monotonic_time/0" do
     test "returns an integer" do
       assert is_integer(:erlang.monotonic_time())

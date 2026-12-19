@@ -69,7 +69,7 @@ const Erlang_Erl_Erts_Errors = {
   // catch-all clause, so their reasons derive the plain "argument error"
   // text.
   // Start _format_erlang_error/3
-  "_format_erlang_error/3": (fun, argsOrArity, _cause) => {
+  "_format_erlang_error/3": (fun, argsOrArity, cause) => {
     const args = Type.isList(argsOrArity)
       ? Type.listToArray(argsOrArity)
       : null;
@@ -585,11 +585,24 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "monitor_node": {
-        if (args?.length !== 2) {
+        if (args?.length !== 2 && args?.length !== 3) {
           return [];
         }
 
-        return [mustBeAtom(args[0]), mustBeBoolean(args[1])];
+        const [node, flag, opts] = args;
+        const errors = [mustBeAtom(node), mustBeBoolean(flag)];
+
+        if (args.length === 2) {
+          return errors;
+        }
+
+        const isBadOpt =
+          Type.isAtom(cause) && Type.atomToString(cause) === "badopt";
+
+        return [
+          ...errors,
+          isBadOpt ? mustBeOptionList(opts) : mustBeList(opts),
+        ];
       }
 
       case "monotonic_time":

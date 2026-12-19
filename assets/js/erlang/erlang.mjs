@@ -1327,6 +1327,25 @@ const Erlang = {
   // End _md5_hash_blocks/2
   // Deps: []
 
+  // Returns the reason monitor_node/2 and monitor_node/3 raise for the given node and flag, or null
+  // when they're valid. The client has no distribution, so any other node is an error. The client's
+  // own node never goes down, so there's nothing to monitor.
+  // Start _monitor_node_error/2
+  "_monitor_node_error/2": (node, flag) => {
+    if (!Type.isAtom(node)) {
+      return "badarg";
+    }
+
+    // The BEAM checks the node before the flag.
+    if (Type.atomToString(node) !== ERTS.nodeTable.CLIENT_NODE) {
+      return "notalive";
+    }
+
+    return Type.isBoolean(flag) ? null : "badarg";
+  },
+  // End _monitor_node_error/2
+  // Deps: []
+
   // Mirrors the ERTS time_to_parts/2 shape check plus the IN_RANGE bounds
   // that univ_to_seconds, univ_to_local and local_to_univ apply. Returns
   // [year, month, day, hour, minute, second] as BigInts, or null when the
@@ -5488,30 +5507,56 @@ const Erlang = {
   // End min/2
   // Deps: []
 
-  // The client has no distribution, so any other node is an error. The client's own node never goes
-  // down, so there's nothing to monitor.
   // Start monitor_node/2
   "monitor_node/2": (node, flag) => {
-    const raise = (reason) =>
-      Interpreter.raiseBifError(reason, "erlang", "monitor_node", [node, flag]);
+    const errorReason = Erlang["_monitor_node_error/2"](node, flag);
 
-    if (!Type.isAtom(node)) {
-      raise("badarg");
-    }
-
-    // The BEAM checks the node before the flag.
-    if (Type.atomToString(node) !== ERTS.nodeTable.CLIENT_NODE) {
-      raise("notalive");
-    }
-
-    if (!Type.isBoolean(flag)) {
-      raise("badarg");
+    if (errorReason !== null) {
+      Interpreter.raiseBifError(errorReason, "erlang", "monitor_node", [
+        node,
+        flag,
+      ]);
     }
 
     return Type.boolean(true);
   },
   // End monitor_node/2
-  // Deps: []
+  // Deps: [:erlang._monitor_node_error/2]
+
+  // Start monitor_node/3
+  "monitor_node/3": (node, flag, opts) => {
+    const args = [node, flag, opts];
+
+    // The BEAM checks the options before the node and the flag.
+    const areOptsValid =
+      Type.isProperList(opts) &&
+      Type.listToArray(opts).every(
+        (opt) =>
+          Type.isAtom(opt) &&
+          Type.atomToString(opt) === "allow_passive_connect",
+      );
+
+    if (!areOptsValid) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "monitor_node",
+        args,
+        "erl_erts_errors",
+        "badopt",
+      );
+    }
+
+    const errorReason = Erlang["_monitor_node_error/2"](node, flag);
+
+    if (errorReason !== null) {
+      Interpreter.raiseBifError(errorReason, "erlang", "monitor_node", args);
+    }
+
+    return Type.boolean(true);
+  },
+  // End monitor_node/3
+  // Deps: [:erlang._monitor_node_error/2]
 
   // Start monotonic_time/0
   // See: docs/erlang_time_functions_porting_strategy.md

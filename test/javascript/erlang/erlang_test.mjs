@@ -213,14 +213,20 @@ function raiseWithFrames(fun) {
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/erlang_test.exs
 // Always update both together.
 
-function ertsErrorFrame(functionName, args) {
+function ertsErrorFrame(functionName, args, cause = null) {
+  const errorInfoData = [[Type.atom("module"), Type.atom("erl_erts_errors")]];
+
+  if (cause !== null) {
+    errorInfoData.push([Type.atom("cause"), Type.atom(cause)]);
+  }
+
   return {
     module: "erlang",
     function: functionName,
     arityOrArgs: args,
     file: null,
     line: null,
-    errorInfo: Type.map([[Type.atom("module"), Type.atom("erl_erts_errors")]]),
+    errorInfo: Type.map(errorInfoData),
   };
 }
 
@@ -19528,6 +19534,175 @@ describe("Erlang", () => {
           "monitor_node",
           Type.list([anotherNode, Type.boolean(true)]),
         ),
+      ]);
+    });
+  });
+
+  // On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  // always `hologram_client`.
+  describe("monitor_node/3", () => {
+    const monitor_node = Erlang["monitor_node/3"];
+
+    const allowPassiveConnect = Type.atom("allow_passive_connect");
+    const anotherNode = Type.atom("a@host");
+    const badOpt = Type.atom("bad");
+    const localNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+
+    it("local node, no options", () => {
+      assertBoxedTrue(monitor_node(localNode, Type.boolean(true), Type.list()));
+    });
+
+    it("local node, allow_passive_connect option", () => {
+      assertBoxedTrue(
+        monitor_node(
+          localNode,
+          Type.boolean(true),
+          Type.list([allowPassiveConnect]),
+        ),
+      );
+    });
+
+    it("local node, turned off", () => {
+      assertBoxedTrue(
+        monitor_node(localNode, Type.boolean(false), Type.list()),
+      );
+    });
+
+    it("another node", () => {
+      assertBoxedError(
+        () => monitor_node(anotherNode, Type.boolean(true), Type.list()),
+        "ErlangError",
+        buildErlangErrorMsg(":notalive"),
+      );
+    });
+
+    // The client's message has a hint about the flag that the server's rescue doesn't show.
+    it("another node and flag is not a boolean", () => {
+      let caught;
+
+      try {
+        monitor_node(anotherNode, Type.integer(2), Type.list());
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.kind, Type.atom("error"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, Type.atom("notalive"));
+    });
+
+    it("another node and unknown option", () => {
+      assertBoxedError(
+        () =>
+          monitor_node(anotherNode, Type.boolean(true), Type.list([badOpt])),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("node is not an atom", () => {
+      assertBoxedError(
+        () => monitor_node(Type.integer(1), Type.boolean(true), Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("flag is not a boolean", () => {
+      assertBoxedError(
+        () => monitor_node(localNode, Type.integer(2), Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a boolean ('true' or 'false')"),
+      );
+    });
+
+    it("unknown option", () => {
+      assertBoxedError(
+        () =>
+          monitor_node(
+            localNode,
+            Type.boolean(true),
+            Type.list([allowPassiveConnect, badOpt]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("option is not an atom", () => {
+      assertBoxedError(
+        () =>
+          monitor_node(
+            localNode,
+            Type.boolean(true),
+            Type.list([Type.integer(1)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("options are not a list", () => {
+      assertBoxedError(
+        () => monitor_node(localNode, Type.boolean(true), allowPassiveConnect),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a list"),
+      );
+    });
+
+    it("options are an improper list", () => {
+      assertBoxedError(
+        () =>
+          monitor_node(
+            localNode,
+            Type.boolean(true),
+            Type.improperList([allowPassiveConnect, badOpt]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("node, flag and options are all wrong", () => {
+      assertBoxedError(
+        () =>
+          monitor_node(Type.integer(1), Type.integer(2), Type.list([badOpt])),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not an atom"],
+          [2, "not a boolean ('true' or 'false')"],
+          [3, "invalid option in list"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [anotherNode, Type.boolean(true), Type.list()];
+      let caught;
+
+      try {
+        monitor_node(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("monitor_node", Type.list(args)),
+      ]);
+    });
+
+    it("error frame carries the badopt cause for bad options", () => {
+      const args = [localNode, Type.boolean(true), Type.list([badOpt])];
+      let caught;
+
+      try {
+        monitor_node(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("monitor_node", Type.list(args), "badopt"),
       ]);
     });
   });

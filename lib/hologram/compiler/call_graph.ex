@@ -309,6 +309,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :md5_final, 1}, {:erlang, :_md5_hash_blocks, 2}},
     {{:erlang, :md5_update, 2}, {:erlang, :_md5_hash_blocks, 2}},
     {{:erlang, :md5_update, 2}, {:erlang, :iolist_to_binary, 1}},
+    {{:erlang, :monitor_node, 2}, {:erlang, :_monitor_node_error, 2}},
+    {{:erlang, :monitor_node, 3}, {:erlang, :_monitor_node_error, 2}},
     {{:erlang, :monotonic_time, 1}, {:erlang, :_is_valid_time_unit, 1}},
     {{:erlang, :monotonic_time, 1}, {:erlang, :convert_time_unit, 3}},
     {{:erlang, :monotonic_time, 1}, {:erlang, :monotonic_time, 0}},
