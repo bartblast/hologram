@@ -74,6 +74,11 @@ defmodule HologramPagesBenchmark.Driver do
     app_version = Side.app_version(app_source)
     app_copy = copy_app!(app_source, bench_path)
 
+    # The report names the version, so the copy must hold it.
+    if Side.app_version(app_source) != app_version do
+      raise "the app's commit or changes moved while it was copied, start the run again"
+    end
+
     sides =
       Enum.map(new_sides, fn side ->
         IO.puts(
