@@ -22636,6 +22636,207 @@ describe("Erlang", () => {
     });
   });
 
+  describe("start_timer/3", () => {
+    const start_timer = Erlang["start_timer/3"];
+    const message = Type.tuple([Type.atom("my_message"), integer1]);
+
+    let clock;
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+      clock.restore();
+    });
+
+    function assertInvalid(args, errors) {
+      assertBoxedError(
+        () => start_timer(...args),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg(errors),
+      );
+
+      assert.strictEqual(clock.countTimers(), 0);
+    }
+
+    it("sends a {timeout, ref, message} tuple at the given time, not before", () => {
+      const ref = start_timer(Type.integer(100), ERTS.INIT_PID, message);
+
+      assert.isTrue(Type.isReference(ref));
+      assert.strictEqual(Scheduler.readTimer(ref), 100);
+
+      clock.tick(99);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+
+      clock.tick(2);
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [
+        Type.tuple([Type.atom("timeout"), ref, message]),
+      ]);
+    });
+
+    it("raises ArgumentError if the time is invalid", () => {
+      assertInvalid(
+        [Type.integer(-1), ERTS.INIT_PID, message],
+        [[1, "out of range"]],
+      );
+    });
+
+    it("raises ArgumentError if the destination is invalid", () => {
+      assertInvalid(
+        [integer1, integer5, message],
+        [[2, "not a pid or an atom"]],
+      );
+    });
+
+    it("error frame carries args and error_info with the cause for an invalid time", () => {
+      const args = [Type.integer(-1), integer5, atomA];
+
+      assert.deepStrictEqual(
+        catchError(() => start_timer(...args)).stacktrace,
+        [ertsErrorFrame("start_timer", Type.list(args), "time")],
+      );
+    });
+
+    it("error frame carries args and error_info without a cause for an invalid destination", () => {
+      const args = [integer1, integer5, atomA];
+
+      assert.deepStrictEqual(
+        catchError(() => start_timer(...args)).stacktrace,
+        [ertsErrorFrame("start_timer", Type.list(args))],
+      );
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => start_timer(integer1, ERTS.INIT_PID, message),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
+    });
+  });
+
+  describe("start_timer/4", () => {
+    const start_timer = Erlang["start_timer/4"];
+    const message = Type.tuple([Type.atom("my_message"), integer1]);
+    const absolute = Type.keywordList([[Type.atom("abs"), Type.boolean(true)]]);
+
+    let clock;
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+      clock.tick(1_000);
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+      clock.restore();
+    });
+
+    function assertInvalid(args, errors) {
+      assertBoxedError(
+        () => start_timer(...args),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg(errors),
+      );
+
+      assert.strictEqual(clock.countTimers(), 0);
+    }
+
+    it("sends a {timeout, ref, message} tuple after a relative time if there are no options", () => {
+      const ref = start_timer(
+        Type.integer(100),
+        ERTS.INIT_PID,
+        message,
+        Type.list(),
+      );
+
+      assert.strictEqual(Scheduler.readTimer(ref), 100);
+
+      clock.tick(101);
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [
+        Type.tuple([Type.atom("timeout"), ref, message]),
+      ]);
+    });
+
+    it("sends a {timeout, ref, message} tuple at an absolute time with {abs, true}", () => {
+      const ref = start_timer(
+        Type.integer(1_100),
+        ERTS.INIT_PID,
+        message,
+        absolute,
+      );
+
+      assert.strictEqual(Scheduler.readTimer(ref), 100);
+
+      clock.tick(101);
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [
+        Type.tuple([Type.atom("timeout"), ref, message]),
+      ]);
+    });
+
+    it("raises ArgumentError if the time is invalid", () => {
+      assertInvalid(
+        [Type.integer(-1), ERTS.INIT_PID, message, Type.list()],
+        [[1, "out of range"]],
+      );
+    });
+
+    it("raises ArgumentError if the destination is invalid", () => {
+      assertInvalid(
+        [integer1, integer5, message, Type.list()],
+        [[2, "not a pid or an atom"]],
+      );
+    });
+
+    // The BEAM reports the options, the 4th argument, as the 3rd one.
+    it("raises ArgumentError if the options are invalid", () => {
+      assertInvalid(
+        [integer1, ERTS.INIT_PID, message, Type.list([atomA])],
+        [[3, "invalid option in list"]],
+      );
+    });
+
+    it("error frame carries args and error_info with the cause for invalid options", () => {
+      const args = [integer1, ERTS.INIT_PID, atomA, Type.list([atomB])];
+
+      assert.deepStrictEqual(
+        catchError(() => start_timer(...args)).stacktrace,
+        [ertsErrorFrame("start_timer", Type.list(args), "badopt")],
+      );
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => start_timer(integer1, ERTS.INIT_PID, message, Type.list()),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
+    });
+  });
+
   describe("system_info/1", () => {
     const system_info = Erlang["system_info/1"];
 

@@ -2393,6 +2393,47 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang start_timer/3: bad time and destination", () => {
+      const stacktrace = erlangStacktrace(
+        "start_timer",
+        Type.list([Type.integer(1), Type.integer(2), Type.atom("m")]),
+        "time",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("exceeds the maximum supported time value"),
+          ],
+          [Type.integer(2), Type.bitstring("not a pid or an atom")],
+        ]),
+      );
+    });
+
+    it("erlang start_timer/4: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "start_timer",
+        Type.list([
+          Type.integer(1),
+          ERTS.INIT_PID,
+          Type.atom("m"),
+          Type.list([Type.atom("bad")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
     it("erlang system_info: invalid item", () => {
       const stacktrace = erlangStacktrace(
         "system_info",

@@ -70,8 +70,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     )
   end
 
-  defp send_after_error_frame(args) do
-    apply(:erlang, :send_after, args)
+  defp timer_error_frame(function, args) do
+    apply(:erlang, function, args)
   rescue
     _error -> hd(wrap_term(__STACKTRACE__))
   end
@@ -11470,13 +11470,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "error frame carries args and error_info with the cause for an invalid time" do
       # The destination is invalid too, but the time is checked first.
-      assert send_after_error_frame([-1, 5, :a]) ==
+      assert timer_error_frame(:send_after, [-1, 5, :a]) ==
                {:erlang, :send_after, [-1, 5, :a],
                 [error_info: %{cause: :time, module: :erl_erts_errors}]}
     end
 
     test "error frame carries args and error_info without a cause for an invalid destination" do
-      assert send_after_error_frame([1, 5, :a]) == {:erlang, :send_after, [1, 5, :a], @erts_info}
+      assert timer_error_frame(:send_after, [1, 5, :a]) ==
+               {:erlang, :send_after, [1, 5, :a], @erts_info}
     end
   end
 
@@ -11612,19 +11613,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "error frame carries args and error_info with the cause for invalid options" do
       # The time and the destination are invalid too, but the options are checked first.
-      assert send_after_error_frame([-1, 5, :a, [:b]]) ==
+      assert timer_error_frame(:send_after, [-1, 5, :a, [:b]]) ==
                {:erlang, :send_after, [-1, 5, :a, [:b]],
                 [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
     end
 
     test "error frame carries args and error_info with the cause for an invalid time" do
-      assert send_after_error_frame([-1, 5, :a, []]) ==
+      assert timer_error_frame(:send_after, [-1, 5, :a, []]) ==
                {:erlang, :send_after, [-1, 5, :a, []],
                 [error_info: %{cause: :time, module: :erl_erts_errors}]}
     end
 
     test "error frame carries args and error_info without a cause for an invalid destination" do
-      assert send_after_error_frame([1, 5, :a, []]) ==
+      assert timer_error_frame(:send_after, [1, 5, :a, []]) ==
                {:erlang, :send_after, [1, 5, :a, []], @erts_info}
     end
   end
@@ -11917,6 +11918,99 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :split_binary, [:a, 1], @erts_info}
+    end
+  end
+
+  describe "start_timer/3" do
+    @message {:my_message, 1}
+
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler"
+
+    test "sends a {timeout, ref, message} tuple at the given time, not before" do
+      start_time = System.monotonic_time()
+      ref = :erlang.start_timer(100, self(), @message)
+
+      assert is_reference(ref)
+      assert :erlang.read_timer(ref) in 0..100
+
+      assert_receive {:timeout, ^ref, @message}, 5_000
+
+      assert System.monotonic_time() - start_time >=
+               System.convert_time_unit(100, :millisecond, :native)
+    end
+
+    test "raises ArgumentError if the time is invalid" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:erlang, :start_timer, [-1, self(), @message]}
+    end
+
+    test "raises ArgumentError if the destination is invalid" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a pid or an atom"),
+                   {:erlang, :start_timer, [1, 5, @message]}
+    end
+
+    test "error frame carries args and error_info with the cause for an invalid time" do
+      assert timer_error_frame(:start_timer, [-1, 5, :a]) ==
+               {:erlang, :start_timer, [-1, 5, :a],
+                [error_info: %{cause: :time, module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries args and error_info without a cause for an invalid destination" do
+      assert timer_error_frame(:start_timer, [1, 5, :a]) ==
+               {:erlang, :start_timer, [1, 5, :a], @erts_info}
+    end
+  end
+
+  describe "start_timer/4" do
+    @message {:my_message, 1}
+
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler"
+
+    test "sends a {timeout, ref, message} tuple after a relative time if there are no options" do
+      ref = :erlang.start_timer(100, self(), @message, [])
+
+      assert :erlang.read_timer(ref) in 0..100
+      assert_receive {:timeout, ^ref, @message}, 5_000
+    end
+
+    test "sends a {timeout, ref, message} tuple at an absolute time with {abs, true}" do
+      time = :erlang.monotonic_time(:millisecond) + 100
+      ref = :erlang.start_timer(time, self(), @message, abs: true)
+
+      assert :erlang.read_timer(ref) in 0..100
+      assert_receive {:timeout, ^ref, @message}, 5_000
+      assert :erlang.monotonic_time(:millisecond) >= time
+    end
+
+    test "raises ArgumentError if the time is invalid" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:erlang, :start_timer, [-1, self(), @message, []]}
+    end
+
+    test "raises ArgumentError if the destination is invalid" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a pid or an atom"),
+                   {:erlang, :start_timer, [1, 5, @message, []]}
+    end
+
+    # The BEAM reports the options, the 4th argument, as the 3rd one.
+    test "raises ArgumentError if the options are invalid" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :start_timer, [1, self(), @message, [:a]]}
+    end
+
+    test "error frame carries args and error_info with the cause for invalid options" do
+      args = [1, self(), :a, [:b]]
+
+      assert timer_error_frame(:start_timer, args) ==
+               {:erlang, :start_timer, args,
+                [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
     end
   end
 

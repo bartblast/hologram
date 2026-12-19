@@ -1077,6 +1077,29 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
     end
 
+    test "erlang start_timer/3: bad time and destination" do
+      stacktrace = [
+        {:erlang, :start_timer, [1, 2, :m],
+         [error_info: %{cause: :time, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "exceeds the maximum supported time value",
+               2 => "not a pid or an atom"
+             }
+    end
+
+    test "erlang start_timer/4: bad option" do
+      stacktrace = [
+        {:erlang, :start_timer, [1, self(), :m, [:bad]],
+         [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               3 => "invalid option in list"
+             }
+    end
+
     test "erlang system_info: invalid item" do
       stacktrace = [{:erlang, :system_info, [:bad], @error_info}]
 

@@ -1390,8 +1390,8 @@ const Erlang = {
   // Deps: []
 
   // Sets a timer that sends the message to dest, for the public function with the given name (a JS
-  // string), and returns the timer's reference. options is a boxed term, or JS null when the public
-  // function takes none.
+  // string), and returns the timer's reference. start_timer sends {timeout, Ref, Message} instead of
+  // the message itself. options is a boxed term, or JS null when the public function takes none.
   // Start _start_timer/5
   "_start_timer/5": (functionName, time, dest, message, options) => {
     const scheduler = Interpreter.scheduler();
@@ -1470,7 +1470,13 @@ const Erlang = {
     }
 
     const ref = ERTS.uniqueReference();
-    scheduler.startTimer(ref, dest, message, deadline);
+
+    const sentMessage =
+      functionName === "start_timer"
+        ? Type.tuple([Type.atom("timeout"), ref, message])
+        : message;
+
+    scheduler.startTimer(ref, dest, sentMessage, deadline);
 
     return ref;
   },
@@ -6009,6 +6015,26 @@ const Erlang = {
   },
   // End split_binary/2
   // Deps: [:erlang.byte_size/1]
+
+  // Start start_timer/3
+  "start_timer/3": (time, dest, message) => {
+    return Erlang["_start_timer/5"]("start_timer", time, dest, message, null);
+  },
+  // End start_timer/3
+  // Deps: [:erlang._start_timer/5]
+
+  // Start start_timer/4
+  "start_timer/4": (time, dest, message, options) => {
+    return Erlang["_start_timer/5"](
+      "start_timer",
+      time,
+      dest,
+      message,
+      options,
+    );
+  },
+  // End start_timer/4
+  // Deps: [:erlang._start_timer/5]
 
   // Start system_info/1
   // TODO: support the remaining system info items.

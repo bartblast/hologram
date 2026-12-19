@@ -628,7 +628,8 @@ const Erlang_Erl_Erts_Errors = {
       case "send":
         return args?.length === 2 ? ["bad_destination"] : [];
 
-      case "send_after": {
+      case "send_after":
+      case "start_timer": {
         if (args?.length !== 3 && args?.length !== 4) {
           return [];
         }
