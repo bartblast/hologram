@@ -11,9 +11,10 @@ defmodule HologramPagesBenchmark.Scenario do
   #     small to judge by one run, like an action that a page runs once. They're reported without a
   #     verdict. A load that takes one any other number of times fails the run, so no other
   #     measurement loses its verdict by mistake. The browser part's own, like the first load, can't
-  #     be listed. A load has to leave the database as it found it, so a page mustn't write while
-  #     it boots, and steps that write have to undo it. All loads of a side share its
-  #     database, the ones that measure the bundles and warm up included
+  #     be listed, and neither can a named reload or wait for sync. A load has to leave the database
+  #     as it found it, so a page mustn't write while it boots, and steps that write have to undo
+  #     it. All loads of a side share its database, the ones that measure the bundles and warm up
+  #     included
   #   build - the mix tasks that build the app after mix deps.get, in order, each as its arguments,
   #     run with MIX_ENV=prod. Optional, just compile by default
   #   prepare - a function given the path of a side's copy of the app, which adjusts the copy for a
@@ -166,6 +167,16 @@ defmodule HologramPagesBenchmark.Scenario do
       Enum.all?(one_run, &(&1 not in @browser_measurements)),
       path,
       "has a measurement the browser part takes itself in one_run of page #{page.path}"
+    )
+
+    # Their verdict is the point of them, while an action can be too small to judge.
+    step_names =
+      for {kind, name} <- Enum.flat_map(steps, &step_names/1), kind != :action, do: name
+
+    check!(
+      Enum.all?(one_run, &(&1 not in step_names)),
+      path,
+      "has a reload or a wait for sync in one_run of page #{page.path}"
     )
 
     check!(
