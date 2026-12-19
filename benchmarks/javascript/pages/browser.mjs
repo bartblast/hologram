@@ -997,7 +997,8 @@ function hologramBundleUrls(page, origin) {
 }
 
 async function measureFile(url) {
-  const response = await fetch(url);
+  // A redirect could lead to another origin, so it fails like any answer that isn't the file.
+  const response = await fetch(url, {redirect: "manual"});
 
   if (!response.ok) {
     throw new Error(`fetching ${url} answered with ${response.status}`);
