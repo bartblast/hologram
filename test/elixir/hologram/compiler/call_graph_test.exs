@@ -2803,12 +2803,14 @@ defmodule Hologram.Compiler.CallGraphTest do
   test "clone/1", %{full_call_graph: call_graph} do
     call_graph = %{
       call_graph
-      | erlang_info_plt: PLT.start(),
+      | bytecode_elixir_plt: PLT.start(),
+        erlang_info_plt: PLT.start(),
         erlang_js_dir: "my_dir",
         module_info_plt: PLT.start()
     }
 
     assert %CallGraph{} = call_graph_clone = clone(call_graph)
+    assert call_graph_clone.bytecode_elixir_plt == call_graph.bytecode_elixir_plt
     assert call_graph_clone.erlang_info_plt == call_graph.erlang_info_plt
     assert call_graph_clone.erlang_js_dir == "my_dir"
     assert call_graph_clone.module_info_plt == call_graph.module_info_plt
@@ -3384,6 +3386,26 @@ defmodule Hologram.Compiler.CallGraphTest do
     add_edges(call_graph, [{:a, :target_1}, {:b, :target_2}, {:c, :other}])
 
     assert list_callers(call_graph, [:target_1, :target_2]) == MapSet.new([:a, :b])
+  end
+
+  describe "list_bytecode_elixir_modules/1" do
+    test "lists the modules of the graph that are compiled from their BEAM files" do
+      call_graph = start(bytecode_elixir_plt: PLT.start())
+
+      for module <- [Module1, Protocol1], do: build(call_graph, IR.for_module(module))
+
+      # A module only a call names isn't a module of the graph.
+      add_edge(call_graph, {Module1, :fun, 0}, {Module2, :fun, 0})
+
+      assert list_bytecode_elixir_modules(call_graph) == MapSet.new([Module1])
+    end
+
+    test "lists none without a bytecode Elixir PLT" do
+      call_graph = start()
+      build(call_graph, IR.for_module(Module1))
+
+      assert list_bytecode_elixir_modules(call_graph) == MapSet.new()
+    end
   end
 
   describe "list_chunk_entries/2" do

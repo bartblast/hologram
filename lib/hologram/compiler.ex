@@ -11,6 +11,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Commons.TaskUtils
   alias Hologram.Commons.Types, as: T
   alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.BytecodeElixir
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Context
@@ -1250,6 +1251,8 @@ defmodule Hologram.Compiler do
 
   ## Options
 
+    * `:bytecode_elixir_modules` - the Elixir modules compiled from their BEAM files (see
+      `CallGraph.list_bytecode_elixir_modules/1`) rather than from their IR (default: none).
     * `:compiled_erlang_plt` - a PLT that keeps the JS of the Erlang modules compiled for one build,
       shared by its bundles (default: none, which compiles them for each bundle).
     * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/2`), which say
@@ -1318,6 +1321,8 @@ defmodule Hologram.Compiler do
 
   ## Options
 
+    * `:bytecode_elixir_modules` - the Elixir modules compiled from their BEAM files (see
+      `CallGraph.list_bytecode_elixir_modules/1`) rather than from their IR (default: none).
     * `:compiled_erlang_plt` - a PLT that keeps the JS of the Erlang modules compiled for one build,
       shared by its bundles (default: none, which compiles them for each bundle).
     * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/2`), which say
@@ -1388,7 +1393,7 @@ defmodule Hologram.Compiler do
         encode_plt,
         async_sets,
         async_sets.copy_mfas,
-        opts[:module_info_plt]
+        opts
       )
       |> render_block()
 
@@ -1713,7 +1718,13 @@ defmodule Hologram.Compiler do
 
     mfas_by_signature
     |> Enum.flat_map(fn {_signature, mfas} -> mfas end)
-    |> encode_reachable_functions(ir_plt, encode_plt, async_sets, opts[:module_info_plt])
+    |> encode_reachable_functions(
+      ir_plt,
+      encode_plt,
+      async_sets,
+      opts[:module_info_plt],
+      bytecode_elixir_modules(opts)
+    )
 
     mfas_by_signature
     |> Enum.map(fn {signature, mfas} -> {signature, chunk_signature_digest(signature), mfas} end)
@@ -1763,7 +1774,13 @@ defmodule Hologram.Compiler do
 
     mfas_by_page
     |> Enum.flat_map(fn {_page_module, mfas} -> mfas end)
-    |> encode_reachable_functions(ir_plt, encode_plt, async_sets, module_info_plt)
+    |> encode_reachable_functions(
+      ir_plt,
+      encode_plt,
+      async_sets,
+      module_info_plt,
+      bytecode_elixir_modules(opts)
+    )
 
     TaskUtils.map_concurrently(mfas_by_page, fn {page_module, mfas} ->
       entry_name = Reflection.module_name(page_module)
@@ -1771,6 +1788,7 @@ defmodule Hologram.Compiler do
       entry_file_path =
         mfas
         |> build_page_js(ir_plt, encode_plt, async_sets,
+          bytecode_elixir_modules: bytecode_elixir_modules(opts),
           compiled_erlang_plt: opts[:compiled_erlang_plt],
           copy_mfas: page_copy_mfas(mfas, async_sets, opts[:waiting_graph]),
           erlang_info_plt: opts[:erlang_info_plt],
@@ -1804,6 +1822,7 @@ defmodule Hologram.Compiler do
   def create_runtime_entry_file(runtime_mfas, ir_plt, encode_plt, async_sets, app_versions, opts) do
     runtime_mfas
     |> build_runtime_js(ir_plt, encode_plt, async_sets, app_versions,
+      bytecode_elixir_modules: bytecode_elixir_modules(opts),
       compiled_erlang_plt: opts[:compiled_erlang_plt],
       erlang_info_plt: opts[:erlang_info_plt],
       js_dir: opts[:js_dir],
@@ -1935,18 +1954,35 @@ defmodule Hologram.Compiler do
   module's IR once however many entry files reach it. Erlang modules are skipped, and so are
   protocol modules, whose dispatcher functions depend on the entry file and are encoded per entry
   file; the module info PLT says which modules are protocols without touching their code paths.
+  The given bytecode Elixir modules are skipped too: they are compiled from their BEAM files (see
+  `Hologram.Compiler.BytecodeElixir`).
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/encode_reachable_functions_5/README.md
   """
-  @spec encode_reachable_functions([mfa], PLT.t(), PLT.t(), async_sets, PLT.t() | nil) :: :ok
-  def encode_reachable_functions(mfas, ir_plt, encode_plt, async_sets, module_info_plt) do
+  @spec encode_reachable_functions(
+          [mfa],
+          PLT.t(),
+          PLT.t(),
+          async_sets,
+          PLT.t() | nil,
+          MapSet.t(module)
+        ) :: :ok
+  def encode_reachable_functions(
+        mfas,
+        ir_plt,
+        encode_plt,
+        async_sets,
+        module_info_plt,
+        bytecode_elixir_modules \\ MapSet.new()
+      ) do
     mfas
     |> Enum.uniq()
     |> group_mfas_by_module()
     # Checked once per module, not per MFA: the lists of many pages repeat the same MFAs.
     |> Enum.filter(fn {module, _module_mfas} ->
       Reflection.elixir_module?(module, ir_plt) and
-        not Reflection.protocol?(module, module_info_plt)
+        not Reflection.protocol?(module, module_info_plt) and
+        not MapSet.member?(bytecode_elixir_modules, module)
     end)
     |> TaskUtils.map_concurrently(fn {module, module_mfas} ->
       missing =
@@ -2020,7 +2056,14 @@ defmodule Hologram.Compiler do
     |> list_ir_modules(module_info_plt)
     |> then(&build_missing_ir!(ir_plt, &1))
 
-    encode_reachable_functions(mfas_to_size, ir_plt, encode_plt, async_sets, module_info_plt)
+    encode_reachable_functions(
+      mfas_to_size,
+      ir_plt,
+      encode_plt,
+      async_sets,
+      module_info_plt,
+      bytecode_elixir_modules(opts)
+    )
 
     sizes =
       chunks_to_size
@@ -3999,6 +4042,11 @@ defmodule Hologram.Compiler do
     "#{bundle_name}-#{Reflection.module_name(entry_name)}"
   end
 
+  # The Elixir modules compiled from their BEAM files, given as the `bytecode_elixir_modules:` opt (see
+  # CallGraph.list_bytecode_elixir_modules/1), or none.
+  defp bytecode_elixir_modules(opts),
+    do: Keyword.get(opts, :bytecode_elixir_modules, MapSet.new())
+
   # The entry point arguments esbuild is given for the given chunk entries: every chunk's bundle is
   # named by the bundle name and its content hash alone (see bundle/4).
   defp chunk_entry_args(entries) do
@@ -4008,6 +4056,7 @@ defmodule Hologram.Compiler do
   # The options a chunk's script is rendered with, from the options the chunk functions take.
   defp chunk_script_opts(opts) do
     [
+      bytecode_elixir_modules: bytecode_elixir_modules(opts),
       compiled_erlang_plt: opts[:compiled_erlang_plt],
       erlang_info_plt: opts[:erlang_info_plt],
       js_dir: opts[:js_dir],
@@ -7001,6 +7050,19 @@ defmodule Hologram.Compiler do
       end)
   end
 
+  # The JS of the given functions of an Elixir module compiled from its BEAM file (see
+  # Hologram.Compiler.BytecodeElixir), with the local functions they call.
+  defp render_bytecode_elixir_module(module, module_mfas, compiled_erlang_plt) do
+    functions = Enum.map(module_mfas, fn {_module, function, arity} -> {function, arity} end)
+
+    source = %{
+      beam_path: CompiledErlang.beam_path(module),
+      skipped: module |> BytecodeElixir.list_manually_ported_functions() |> MapSet.new()
+    }
+
+    render_compiled_erlang_module({module, source, functions}, compiled_erlang_plt)
+  end
+
   # The JS of the given functions of an Erlang module and the local functions they call, compiled
   # from the module's BEAM file, with the module's native records. A build passes a PLT to keep the
   # read BEAM files and the JS in, since many bundles hold the same functions.
@@ -7032,8 +7094,13 @@ defmodule Hologram.Compiler do
          encode_plt,
          async_sets,
          copy_mfas,
-         module_info_plt
+         opts
        ) do
+    # Read here, so that the tasks below don't each copy all the options.
+    bytecode_elixir_modules = bytecode_elixir_modules(opts)
+    compiled_erlang_plt = opts[:compiled_erlang_plt]
+    module_info_plt = opts[:module_info_plt]
+
     mfas_by_module =
       mfas
       |> filter_elixir_mfas(ir_plt)
@@ -7044,16 +7111,20 @@ defmodule Hologram.Compiler do
 
     mfas_by_module
     |> TaskUtils.map_concurrently(fn {module, module_mfas} ->
-      render_module_function_defs(
-        module,
-        module_mfas,
-        reachable_modules,
-        ir_plt,
-        encode_plt,
-        async_sets,
-        copy_mfas,
-        module_info_plt
-      )
+      if MapSet.member?(bytecode_elixir_modules, module) do
+        render_bytecode_elixir_module(module, module_mfas, compiled_erlang_plt)
+      else
+        render_module_function_defs(
+          module,
+          module_mfas,
+          reachable_modules,
+          ir_plt,
+          encode_plt,
+          async_sets,
+          copy_mfas,
+          module_info_plt
+        )
+      end
     end)
     |> Enum.join("\n\n")
   end
@@ -7240,7 +7311,7 @@ defmodule Hologram.Compiler do
         encode_plt,
         async_sets,
         copy_mfas,
-        opts[:module_info_plt]
+        opts
       )
       |> render_block()
 

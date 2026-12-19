@@ -8735,7 +8735,7 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "encode_reachable_functions/5" do
+  describe "encode_reachable_functions/6" do
     setup do
       # A PLT per test, so one test's cache can never stand in for another's encoding.
       [encode_plt: PLT.start()]
@@ -8796,6 +8796,24 @@ defmodule Hologram.CompilerTest do
       )
 
       assert PLT.size(encode_plt) == 0
+    end
+
+    test "skips the given bytecode Elixir modules", %{
+      encode_plt: encode_plt,
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt
+    } do
+      encode_reachable_functions(
+        [{Enum, :into, 2}, {Module24, :template, 0}],
+        ir_plt,
+        encode_plt,
+        @async_sets,
+        module_info_plt,
+        MapSet.new([Enum])
+      )
+
+      assert PLT.get(encode_plt, {Enum, :into, 2}) == :error
+      assert {:ok, {_template_js, nil}} = PLT.get(encode_plt, {Module24, :template, 0})
     end
 
     test "skips functions already in the PLT", %{

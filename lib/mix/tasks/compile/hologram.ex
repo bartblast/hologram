@@ -115,6 +115,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   alias Hologram.Commons.SystemUtils
   alias Hologram.Commons.TaskUtils
   alias Hologram.Compiler
+  alias Hologram.Compiler.BytecodeElixir
   alias Hologram.Compiler.Cache
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompileInputs
@@ -431,11 +432,12 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> Compiler.fingerprint_js_inputs(nil)
 
       # The graph answers module questions from the module info PLT of the compile at hand. Its Erlang
-      # info PLT is the cache's, kept and dumped with it.
+      # info PLT is the cache's, kept and dumped with it. The bytecode Elixir PLT is this compile's.
       call_graph = %{
         cache.call_graph
         | module_info_plt: new_module_info_plt,
-          erlang_js_dir: Path.join(opts[:js_dir], "erlang")
+          erlang_js_dir: Path.join(opts[:js_dir], "erlang"),
+          bytecode_elixir_plt: PLT.start(supervisor: sup)
       }
 
       changed_modules =
@@ -614,6 +616,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         list_async_copy_mfas(cache.encoding_inputs, call_graph, async_mfas, graph_unchanged?)
 
       async_sets = %{copy_mfas: async_copy_mfas, mfas: async_mfas}
+      BytecodeElixir.validate_async_sets!(async_sets)
 
       copy_changed_modules = copy_changed_modules(cache.encoding_inputs, async_copy_mfas)
 
@@ -820,6 +823,33 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> Enum.reject(&MapSet.member?(recorded_pages, &1))
         |> Compiler.list_mfas_by_page(call_graph_for_pages, gate: gate)
 
+      # Taken here, once every walk that grows the graph is done.
+      bytecode_elixir_modules = CallGraph.list_bytecode_elixir_modules(call_graph)
+
+      shipped_mfas =
+        unrecorded_mfas_by_page
+        |> Enum.flat_map(fn {_page_module, mfas} -> mfas end)
+        |> Enum.concat(runtime_mfas ++ chunk_mfas(chunk_mfas_by_signature))
+        |> Enum.uniq()
+
+      BytecodeElixir.validate_supported!(
+        shipped_mfas,
+        bytecode_elixir_modules,
+        call_graph.bytecode_elixir_plt
+      )
+
+      # What the go/no-go report quotes as the build's coverage.
+      Mix.Project.build_path()
+      |> Path.join("hologram_bytecode_elixir.txt")
+      |> File.write!(
+        BytecodeElixir.report(
+          shipped_mfas,
+          bytecode_elixir_modules,
+          call_graph.bytecode_elixir_plt,
+          new_module_info_plt
+        )
+      )
+
       # The modules each page reaches: as its last built state recorded them, or as this compile
       # lists them for a page that has no state.
       modules_by_page =
@@ -894,6 +924,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       entry_file_opts =
         Keyword.merge(opts,
+          bytecode_elixir_modules: bytecode_elixir_modules,
           compiled_erlang_plt: PLT.start(supervisor: sup),
           erlang_info_plt: call_graph.erlang_info_plt,
           module_info_plt: new_module_info_plt,

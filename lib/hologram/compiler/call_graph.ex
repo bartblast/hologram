@@ -6,6 +6,7 @@ defmodule Hologram.Compiler.CallGraph do
   alias Hologram.Commons.SerializationUtils
   alias Hologram.Commons.TaskUtils
   alias Hologram.Commons.Types, as: T
+  alias Hologram.Compiler.BytecodeElixir
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Digraph
@@ -17,14 +18,21 @@ defmodule Hologram.Compiler.CallGraph do
   # The agent holds the graph, the modules whose definitions were built into it (see modules/1), and
   # what the walk that grows it reached (see build_reach/3). The Erlang info PLT holds the entry (see
   # Hologram.Compiler.CompiledErlang.info/2) of every Erlang module the walk reached. With no such
-  # PLT the walk asks for no Erlang module.
-  defstruct pid: nil, module_info_plt: nil, erlang_info_plt: nil, erlang_js_dir: nil
+  # PLT the walk asks for no Erlang module. The bytecode Elixir PLT lives as long as a build and holds
+  # what the functions of the Elixir modules compiled from their BEAM files call (see
+  # Hologram.Compiler.BytecodeElixir). With no such PLT every Elixir module is compiled from its IR.
+  defstruct pid: nil,
+            module_info_plt: nil,
+            erlang_info_plt: nil,
+            erlang_js_dir: nil,
+            bytecode_elixir_plt: nil
 
   @type t :: %CallGraph{
           pid: pid,
           module_info_plt: PLT.t() | nil,
           erlang_info_plt: PLT.t() | nil,
-          erlang_js_dir: Path.t() | nil
+          erlang_js_dir: Path.t() | nil,
+          bytecode_elixir_plt: PLT.t() | nil
         }
 
   @type broadcast_caller_analysis :: %{referenced_components: [module]}
@@ -890,6 +898,7 @@ defmodule Hologram.Compiler.CallGraph do
     |> maybe_add_ecto_schema_call_graph_edges(module)
     |> maybe_add_exception_call_graph_edges(module)
     |> build(body, module)
+    |> maybe_add_bytecode_call_graph_edges(module)
   end
 
   # :erlang.andalso/2 and :erlang.orelse/2 are not added to the call graph because they are
@@ -1026,7 +1035,7 @@ defmodule Hologram.Compiler.CallGraph do
 
     edges =
       for {{function, arity}, calls} <- info.compiled,
-          target <- own_records_targets ++ Enum.flat_map(calls, &erlang_call_targets(&1, module)) do
+          target <- own_records_targets ++ Enum.flat_map(calls, &call_targets(&1, module)) do
         {{module, function, arity}, target}
       end
 
@@ -1164,6 +1173,7 @@ defmodule Hologram.Compiler.CallGraph do
     |> Keyword.put(:module_info_plt, call_graph.module_info_plt)
     |> Keyword.put(:erlang_info_plt, call_graph.erlang_info_plt)
     |> Keyword.put(:erlang_js_dir, call_graph.erlang_js_dir)
+    |> Keyword.put(:bytecode_elixir_plt, call_graph.bytecode_elixir_plt)
     |> start()
   end
 
@@ -1300,6 +1310,19 @@ defmodule Hologram.Compiler.CallGraph do
   @spec list_async_mfas(t) :: MapSet.t(mfa)
   def list_async_mfas(call_graph) do
     read_graph(call_graph.pid, &list_async_mfas_in_graph/1)
+  end
+
+  @doc """
+  Returns the modules of the graph (see `modules/1`) that are compiled from their BEAM files rather than
+  from their IR (see `Hologram.Compiler.BytecodeElixir`): none without a bytecode Elixir PLT.
+  """
+  @spec list_bytecode_elixir_modules(t) :: MapSet.t(module)
+  def list_bytecode_elixir_modules(%{bytecode_elixir_plt: nil}), do: MapSet.new()
+
+  def list_bytecode_elixir_modules(%{module_info_plt: module_info_plt} = call_graph) do
+    call_graph
+    |> modules()
+    |> MapSet.filter(&(BytecodeElixir.ir_reason(&1, module_info_plt) == nil))
   end
 
   @doc """
@@ -2329,6 +2352,9 @@ defmodule Hologram.Compiler.CallGraph do
 
   ## Options
 
+    * `:bytecode_elixir_plt` - the PLT of what the build works out of the Elixir modules it compiles
+      from their BEAM files (see `Hologram.Compiler.BytecodeElixir`); defaults to none, under which
+      every Elixir module is compiled from its IR.
     * `:erlang_info_plt` - the PLT of the infos of the Erlang modules the graph reaches (see
       `Hologram.Compiler.CompiledErlang.info/2`); defaults to none, under which the graph isn't
       grown by Erlang modules.
@@ -2369,7 +2395,8 @@ defmodule Hologram.Compiler.CallGraph do
       pid: pid,
       module_info_plt: opts[:module_info_plt],
       erlang_info_plt: opts[:erlang_info_plt],
-      erlang_js_dir: opts[:erlang_js_dir]
+      erlang_js_dir: opts[:erlang_js_dir],
+      bytecode_elixir_plt: opts[:bytecode_elixir_plt]
     }
   end
 
@@ -2543,6 +2570,19 @@ defmodule Hologram.Compiler.CallGraph do
     page_mfas ++ added_mfas
   end
 
+  # The vertices a compiled function of the given module has an edge to for one of its calls (see
+  # t:Hologram.Compiler.Bytecode.Context.call/0). Only an Erlang module is compiled with its native
+  # records, so the records of an Elixir-named one get no vertex.
+  defp call_targets({:local, {function, arity}}, module), do: [{module, function, arity}]
+
+  defp call_targets(:callback, _module), do: [@callback_call_vertex]
+
+  defp call_targets({:records, records_module}, _module) do
+    if Reflection.alias?(records_module), do: [], else: [records_vertex(records_module)]
+  end
+
+  defp call_targets({_module, _function, _arity} = mfa, _from_module), do: [mfa]
+
   # Whether the IR calls an anonymous function, makes an apply/3 that names its module, function or
   # arguments only at runtime, or, when dynamic_remote_call? is true, a remote call on a module only
   # known at runtime. Those can call any function with the arguments they're given, a callback
@@ -2705,19 +2745,6 @@ defmodule Hologram.Compiler.CallGraph do
       types: MapSet.new(@built_in_protocol_types)
     }
   end
-
-  # The vertices a compiled function of the given Erlang module has an edge to for one of the calls
-  # its info lists. Only an Erlang module is compiled with its native records, so the records of an
-  # Elixir-named one get no vertex.
-  defp erlang_call_targets({:local, {function, arity}}, module), do: [{module, function, arity}]
-
-  defp erlang_call_targets(:callback, _module), do: [@callback_call_vertex]
-
-  defp erlang_call_targets({:records, records_module}, _module) do
-    if Reflection.alias?(records_module), do: [], else: [records_vertex(records_module)]
-  end
-
-  defp erlang_call_targets({_module, _function, _arity} = mfa, _from_module), do: [mfa]
 
   # A page with statuses is an error page and a page with a route is not. A page the PLT has neither
   # for is asked.
@@ -3253,6 +3280,48 @@ defmodule Hologram.Compiler.CallGraph do
     |> Enum.reject(protocol_function_mfa?)
     |> MapSet.new(&vertex_module/1)
     |> MapSet.union(target_modules)
+  end
+
+  # Adds the edges of the functions of a module compiled from its BEAM file, which calls what the BEAM
+  # calls: what the Elixir compiler inlined or expanded, and the functions it made of lambdas and
+  # comprehensions, which IR has no calls or functions for. The edges the IR gave are kept: they name
+  # modules and dynamic calls too, which the calls of the BEAM don't. An unsupported function has no
+  # known calls (see BytecodeElixir.validate_supported!/3).
+  defp maybe_add_bytecode_call_graph_edges(%{bytecode_elixir_plt: nil} = call_graph, _module),
+    do: call_graph
+
+  defp maybe_add_bytecode_call_graph_edges(call_graph, module) do
+    %{pid: pid, bytecode_elixir_plt: bytecode_elixir_plt} = call_graph
+
+    if BytecodeElixir.ir_reason(module, call_graph.module_info_plt) == nil do
+      edges =
+        for {{function, arity}, calls} <- BytecodeElixir.list_calls(module, bytecode_elixir_plt),
+            calls != :unsupported,
+            call <- calls,
+            target <- call_targets(call, module) do
+          {{module, function, arity}, target}
+        end
+
+      # The agent has handled the casts that added the edges of the module's IR, since this process
+      # sent them before.
+      added_edges =
+        Agent.get_and_update(
+          pid,
+          fn %{graph: graph} = state ->
+            added_edges =
+              Enum.reject(edges, fn {from_vertex, to_vertex} ->
+                Digraph.has_edge?(graph, from_vertex, to_vertex)
+              end)
+
+            {added_edges, %{state | graph: Digraph.add_edges(graph, added_edges)}}
+          end,
+          :infinity
+        )
+
+      BytecodeElixir.put_added_edges(module, added_edges, bytecode_elixir_plt)
+    end
+
+    call_graph
   end
 
   defp maybe_add_ecto_schema_call_graph_edges(call_graph, module) do
