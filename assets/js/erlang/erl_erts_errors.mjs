@@ -610,6 +610,18 @@ const Erlang_Erl_Erts_Errors = {
       case "send":
         return args?.length === 2 ? ["bad_destination"] : [];
 
+      case "spawn": {
+        if (args?.length === 1) {
+          return ["not_fun"];
+        }
+
+        if (args?.length !== 3) {
+          return [];
+        }
+
+        return [mustBeAtom(args[0]), mustBeAtom(args[1]), mustBeList(args[2])];
+      }
+
       case "split_binary": {
         if (args?.length !== 2) {
           return [];

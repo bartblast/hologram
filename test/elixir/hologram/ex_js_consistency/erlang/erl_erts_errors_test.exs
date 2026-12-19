@@ -932,6 +932,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "out of range"}
     end
 
+    test "erlang spawn/1: not a fun" do
+      stacktrace = [{:erlang, :spawn, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a fun"}
+    end
+
+    test "erlang spawn/3: bad module, function and args" do
+      stacktrace = [{:erlang, :spawn, [1, 2, :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not an atom",
+               3 => "not a list"
+             }
+    end
+
     test "erlang split_binary: bad args" do
       stacktrace = [{:erlang, :split_binary, [:a, -1], @error_info}]
 

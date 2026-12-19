@@ -5802,6 +5802,58 @@ const Erlang = {
   // End setelement/3
   // Deps: []
 
+  // Start spawn/1
+  "spawn/1": (fun) => {
+    const scheduler = Interpreter.scheduler();
+
+    // The BEAM takes a {module, function} tuple too, and the process fails with badfun.
+    if (
+      !Type.isAnonymousFunction(fun) &&
+      !(
+        Type.isTuple(fun) &&
+        Type.tupleSize(fun) === 2 &&
+        Type.tupleToArray(fun).every(Type.isAtom)
+      )
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "spawn", [fun]);
+    }
+
+    const entry = () => {
+      const result = Interpreter.callAnonymousFunctionSync(fun, []);
+      scheduler.state.x[0] = result;
+
+      return scheduler.state.stack.pop();
+    };
+
+    return scheduler.spawn(entry, []).pid;
+  },
+  // End spawn/1
+  // Deps: []
+
+  // Start spawn/3
+  "spawn/3": (module, fun, args) => {
+    const scheduler = Interpreter.scheduler();
+
+    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
+      Interpreter.raiseBifError("badarg", "erlang", "spawn", [
+        module,
+        fun,
+        args,
+      ]);
+    }
+
+    const entry = () => {
+      const result = Interpreter.applySync(module, fun, args);
+      scheduler.state.x[0] = result;
+
+      return scheduler.state.stack.pop();
+    };
+
+    return scheduler.spawn(entry, []).pid;
+  },
+  // End spawn/3
+  // Deps: []
+
   // Start split_binary/2
   "split_binary/2": (binary, position) => {
     const raiseBadarg = () => {

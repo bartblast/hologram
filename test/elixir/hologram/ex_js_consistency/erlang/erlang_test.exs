@@ -24,6 +24,31 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     nest_deeply(leaf, &[1, [1, &1, 2] | <<2>>], div(@deep_nesting, 2))
   end
 
+  # Gives the reason the process that the spawner starts ends with. The process is traced from its
+  # start, since it can end before a monitor is set, which then gives only :noproc.
+  defp exit_reason_of_spawned(spawner) do
+    test_pid = self()
+
+    caller =
+      spawn_link(fn ->
+        receive do
+          :spawn -> send(test_pid, {:spawned, spawner.()})
+        end
+      end)
+
+    :erlang.trace(caller, true, [:procs, :set_on_spawn])
+    send(caller, :spawn)
+
+    assert_receive {:spawned, pid}
+    assert_receive {:trace, ^pid, :exit, reason}
+
+    # The BEAM queues the crash log on the logger proxy before the process exits. The call returns once
+    # the log is handled, so it can't come after the test stops capturing.
+    :sys.get_state(:logger_proxy)
+
+    reason
+  end
+
   defp nest_deeply(leaf, wrapper, depth \\ @deep_nesting) do
     Enum.reduce(1..depth, leaf, fn _index, term -> wrapper.(term) end)
   end
@@ -11333,6 +11358,163 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :setelement, [0, {:a}, :x], @erts_info}
+    end
+  end
+
+  describe "spawn/1" do
+    # The client-only tests have no counterpart here:
+    # "runs the fun after the caller, on a microtask"
+    # "runs the fun after the current process when called from inside a process"
+    # "ends the process with the fun's result"
+    # "fails only the spawned process if the fun waits"
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    test "returns a new PID each time" do
+      pid_1 = :erlang.spawn(fn -> :ok end)
+      pid_2 = :erlang.spawn(fn -> :ok end)
+
+      assert is_pid(pid_1)
+      assert is_pid(pid_2)
+      assert pid_1 != pid_2
+      assert pid_1 != self()
+    end
+
+    test "runs the fun as the process with the returned PID" do
+      parent = self()
+      pid = :erlang.spawn(fn -> :erlang.send(parent, {:self_result, :erlang.self()}) end)
+
+      assert_receive {:self_result, ^pid}
+    end
+
+    @tag :capture_log
+    test "fails only the spawned process if the fun raises" do
+      reason = exit_reason_of_spawned(fn -> :erlang.spawn(fn -> raise "my message" end) end)
+
+      assert {%RuntimeError{message: "my message"}, _stacktrace} = reason
+    end
+
+    @tag :capture_log
+    test "fails only the spawned process if the fun takes args" do
+      fun = wrap_term(fn x -> x end)
+      reason = exit_reason_of_spawned(fn -> :erlang.spawn(fun) end)
+
+      assert {{:badarity, {^fun, []}}, _stacktrace} = reason
+    end
+
+    @tag :capture_log
+    test "fails only the spawned process if the argument is a tuple of two atoms" do
+      arg = wrap_term({Module1, :fun_0})
+      reason = exit_reason_of_spawned(fn -> :erlang.spawn(arg) end)
+
+      assert {{:badfun, {Module1, :fun_0}}, _stacktrace} = reason
+    end
+
+    test "raises ArgumentError if the argument is an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a fun"),
+                   {:erlang, :spawn, [1]}
+    end
+
+    test "raises ArgumentError if the first element of a tuple is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a fun"),
+                   {:erlang, :spawn, [{1, :a}]}
+    end
+
+    test "raises ArgumentError if the second element of a tuple is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a fun"),
+                   {:erlang, :spawn, [{:a, 1}]}
+    end
+
+    test "raises ArgumentError if the argument is a 3-element tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a fun"),
+                   {:erlang, :spawn, [{:a, :b, :c}]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.spawn(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :spawn, [1], @erts_info}
+    end
+  end
+
+  describe "spawn/3" do
+    # The client-only tests have no counterpart here:
+    # "runs the function after the caller, on a microtask, and ends with its result"
+    # "fails only the spawned process if the function waits"
+    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
+
+    test "calls the function with the args in a new process" do
+      pid = :erlang.spawn(:erlang, :send, [self(), :my_message])
+
+      assert is_pid(pid)
+      assert pid != self()
+      assert_receive :my_message
+    end
+
+    @tag :capture_log
+    test "fails only the spawned process if the function doesn't exist" do
+      reason =
+        exit_reason_of_spawned(fn -> :erlang.spawn(Module1, :nonexistent_fun, [1, 2]) end)
+
+      assert {:undef, [{Module1, :nonexistent_fun, [1, 2], _location} | _rest]} = reason
+    end
+
+    test "raises ArgumentError if the first argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :spawn, [123, :fun_0, []]}
+    end
+
+    test "raises ArgumentError if the second argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an atom"),
+                   {:erlang, :spawn, [Module1, 123, []]}
+    end
+
+    test "raises ArgumentError if the third argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a list"),
+                   {:erlang, :spawn, [Module1, :fun_0, 123]}
+    end
+
+    test "raises ArgumentError if the third argument is not a proper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   {:erlang, :spawn, [Module1, :fun_2, [1 | 2]]}
+    end
+
+    test "raises ArgumentError that reports all the invalid arguments" do
+      expected_msg =
+        build_multi_argument_error_msg([
+          {1, "not an atom"},
+          {2, "not an atom"},
+          {3, "not a list"}
+        ])
+
+      assert_error ArgumentError, expected_msg, {:erlang, :spawn, [1, 2, 3]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:bad)
+
+      top_frame =
+        try do
+          :erlang.spawn(:m, :f, arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :spawn, [:m, :f, :bad], @erts_info}
     end
   end
 
