@@ -1,0 +1,286 @@
+defmodule Hologram.Compiler.UnicodeDifferences do
+  @moduledoc false
+
+  # The client answers questions about characters from the browser's own Unicode data. The literals
+  # built here hold what it needs on top to answer like this server: which characters are
+  # unassigned, and the server's answers for the characters some supported browser gets wrong.
+  #
+  # unicode_differences.txt lists those characters, without the answers, which come from the running
+  # OTP. scripts/unicode_differences/update_list.exs writes it.
+
+  alias Hologram.Compiler.RegexUnicode
+  alias Hologram.Compiler.StringUnicode
+  alias Hologram.Compiler.UnicodeRuns
+
+  @list_path Path.join(__DIR__, "unicode_differences.txt")
+
+  @external_resource @list_path
+
+  @list_text File.read!(@list_path)
+
+  @max_code_point 0x10FFFF
+
+  # The questions a browser can answer, which need entries for the listed characters only.
+  @browser_questions [
+    :canonical,
+    :casefold,
+    :category,
+    :compat,
+    :is_control,
+    :is_spacing_mark,
+    :lowercase,
+    :titlecase,
+    :uppercase
+  ]
+
+  # The questions whose tables are in the literal whole, each with the answer that's left out.
+  @whole_questions %{
+    ccc: "0",
+    compat_tag: "",
+    is_ext_pict: "false",
+    is_extend: "false",
+    is_indic_consonant: "false",
+    is_wide_cp: "false"
+  }
+
+  @typedoc """
+  Sorted ranges of characters that don't overlap, each with its first and last code point.
+  """
+  @type ranges :: [{non_neg_integer, non_neg_integer}]
+
+  @typedoc """
+  The characters to answer from the server, by string question, and the pairs under `compose`.
+  """
+  @type strings :: %{atom => ranges | [{non_neg_integer, non_neg_integer}]}
+
+  @typedoc """
+  - `unicode_version` - the highest Unicode version of the servers the browsers were compared with
+  - `unassigned` - the characters unassigned on all of those servers
+  - `strings` - the characters some browser answers differently than one of those servers
+  """
+  @type t :: %{
+          unicode_version: {non_neg_integer, non_neg_integer},
+          unassigned: ranges,
+          strings: strings
+        }
+
+  @doc """
+  Returns the checked-in list.
+  """
+  @spec list() :: t
+  def list, do: parse(@list_text)
+
+  @doc """
+  Parses the text of a list. An entry is a line with its name, followed by indented lines with its
+  items, separated by spaces. Lines starting with `#` are comments. Code points are hexadecimal: a
+  range is written as `first-last`, or as one code point, and a pair as `first+second`. A missing
+  entry has no items.
+  """
+  @spec parse(String.t()) :: t
+  def parse(text) do
+    entries = parse_entries(text)
+
+    [version] = Map.fetch!(entries, "unicode_version")
+    [major, minor] = String.split(version, ".")
+
+    strings =
+      Map.new(@browser_questions, &{&1, parse_ranges(entries, "strings.#{&1}")})
+
+    pairs =
+      for item <- Map.get(entries, "strings.compose", []) do
+        [first, second] = String.split(item, "+")
+        {String.to_integer(first, 16), String.to_integer(second, 16)}
+      end
+
+    %{
+      unicode_version: {String.to_integer(major), String.to_integer(minor)},
+      unassigned: parse_ranges(entries, "unassigned"),
+      strings: Map.put(strings, :compose, pairs)
+    }
+  end
+
+  @doc """
+  Returns the JS literal with the server's answers to string questions, which the module comment of
+  assets/js/erts/unicode/string_unicode.mjs describes.
+  """
+  @spec strings_literal() :: String.t()
+  def strings_literal do
+    answers = StringUnicode.answers()
+
+    strings_literal(answers, unassigned(answers), list().strings)
+  end
+
+  @doc """
+  Builds the literal of `strings_literal/0` from the given answers of
+  `Hologram.Compiler.StringUnicode.answers/1`, the characters of the unassigned literal and the
+  listed characters. A question that isn't among the answers is left out, and one with no listed
+  characters has no entries.
+  """
+  @spec strings_literal(%{atom => term}, ranges, strings) :: String.t()
+  def strings_literal(answers, unassigned, listed) do
+    question_fields =
+      answers
+      |> Map.delete(:compose)
+      |> Enum.sort()
+      |> Enum.map(fn {question, runs} ->
+        literal =
+          question
+          |> question_runs(runs, listed)
+          |> UnicodeRuns.literal()
+
+        "#{question}:#{literal}"
+      end)
+
+    compose_field = "compose:#{compose_literal(answers.compose, Map.get(listed, :compose, []))}"
+
+    fields =
+      [compose_field | question_fields] ++ own_unassigned_fields(answers.category, unassigned)
+
+    "{#{Enum.join(fields, ",")}}"
+  end
+
+  @doc """
+  Returns the characters unassigned in both `:unicode_util`, whose answers are given, and the PCRE2
+  of `:re`.
+  """
+  @spec unassigned(%{atom => term}) :: ranges
+  def unassigned(answers) do
+    RegexUnicode.unassigned()
+    |> with_value("")
+    |> clip(unassigned_ranges(answers.category))
+    |> Enum.map(fn {first, last, _value} -> {first, last} end)
+  end
+
+  @doc """
+  Returns the JS literal with the runs of the characters unassigned on the server.
+  """
+  @spec unassigned_literal() :: String.t()
+  def unassigned_literal do
+    StringUnicode.answers()
+    |> unassigned()
+    |> unassigned_literal()
+  end
+
+  @doc """
+  Returns the JS literal with the runs of the given unassigned characters.
+  """
+  @spec unassigned_literal(ranges) :: String.t()
+  def unassigned_literal(ranges) do
+    ranges
+    |> with_value("")
+    |> UnicodeRuns.literal()
+  end
+
+  # Code points are written relative to the character, which gzips smaller than absolute ones for
+  # every question, and keeps a run in one piece.
+  defp answer_text(offsets, code_point) when is_list(offsets) do
+    offsets
+    |> Enum.map(&(code_point + &1))
+    |> UnicodeRuns.relative(code_point)
+  end
+
+  defp answer_text(word, _code_point), do: word
+
+  # The parts of the runs inside the ranges. Both are sorted and don't overlap.
+  defp clip([], _ranges), do: []
+
+  defp clip(_runs, []), do: []
+
+  defp clip([{_first, last, _value} | runs], [{range_first, _range_last} | _rest] = ranges)
+       when last < range_first,
+       do: clip(runs, ranges)
+
+  defp clip([{first, _last, _value} | _rest] = runs, [{_range_first, range_last} | ranges])
+       when range_last < first,
+       do: clip(runs, ranges)
+
+  defp clip(
+         [{first, last, value} | rest] = runs,
+         [{range_first, range_last} | ranges_rest] = ranges
+       ) do
+    clipped_run = {max(first, range_first), min(last, range_last), value}
+
+    if last <= range_last,
+      do: [clipped_run | clip(rest, ranges)],
+      else: [clipped_run | clip(runs, ranges_rest)]
+  end
+
+  # The characters outside the ranges, from the given one on.
+  defp complement(ranges, next_first \\ 0)
+
+  defp complement([], next_first) when next_first > @max_code_point, do: []
+
+  defp complement([], next_first), do: [{next_first, @max_code_point}]
+
+  defp complement([{first, last} | rest], next_first) when first > next_first,
+    do: [{next_first, first - 1} | complement(rest, last + 1)]
+
+  defp complement([{_first, last} | rest], _next_first), do: complement(rest, last + 1)
+
+  # A listed pair that doesn't compose on this server gives false.
+  defp compose_literal(%{pairs: pairs, hangul: %{lv: lv?, lvt: lvt?}}, listed_pairs) do
+    composed = Map.new(pairs, fn {first, second, composed} -> {{first, second}, composed} end)
+
+    items =
+      Enum.map_join(listed_pairs, ",", fn {first, second} = pair ->
+        "#{first},#{second},#{Map.get(composed, pair, false)}"
+      end)
+
+    "{p:[#{items}],h:[#{lv?},#{lvt?}]}"
+  end
+
+  # The characters that only :unicode_util lacks.
+  defp own_unassigned_fields(category_runs, unassigned) do
+    own_runs =
+      category_runs
+      |> unassigned_ranges()
+      |> with_value("")
+      |> clip(complement(unassigned))
+
+    if own_runs == [], do: [], else: ["unassigned:#{UnicodeRuns.literal(own_runs)}"]
+  end
+
+  defp parse_entries(text) do
+    {entries, _name} =
+      text
+      |> String.split(["\r\n", "\n"])
+      |> Enum.reject(&(&1 == "" or String.starts_with?(&1, "#")))
+      |> Enum.reduce({%{}, nil}, fn
+        " " <> _rest = line, {entries, name} ->
+          {Map.update!(entries, name, &(&1 ++ String.split(line))), name}
+
+        name, {entries, _previous_name} ->
+          {Map.put(entries, name, []), name}
+      end)
+
+    entries
+  end
+
+  defp parse_ranges(entries, name) do
+    for item <- Map.get(entries, name, []) do
+      case String.split(item, "-") do
+        [code_point] -> {String.to_integer(code_point, 16), String.to_integer(code_point, 16)}
+        [first, last] -> {String.to_integer(first, 16), String.to_integer(last, 16)}
+      end
+    end
+  end
+
+  defp question_runs(question, runs, _listed) when is_map_key(@whole_questions, question) do
+    default = @whole_questions[question]
+
+    Enum.reject(runs, fn {_first, _last, answer} -> answer == default end)
+  end
+
+  defp question_runs(question, runs, listed) when question in @browser_questions do
+    runs
+    |> clip(Map.get(listed, question, []))
+    |> Enum.map(fn {first, last, answer} -> {first, last, answer_text(answer, first)} end)
+  end
+
+  defp unassigned_ranges(category_runs) do
+    for {first, last, "Cn"} <- category_runs, do: {first, last}
+  end
+
+  defp with_value(ranges, value),
+    do: Enum.map(ranges, fn {first, last} -> {first, last, value} end)
+end

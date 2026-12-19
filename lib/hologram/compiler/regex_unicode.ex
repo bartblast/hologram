@@ -168,6 +168,15 @@ defmodule Hologram.Compiler.RegexUnicode do
     }
   end
 
+  @doc """
+  Returns the code points that are unassigned in the PCRE2 the running `:re` uses.
+  """
+  @spec unassigned() :: set
+  def unassigned do
+    {:ok, set} = property_set(all_code_points(), "Cn")
+    set
+  end
+
   # Every code point but the surrogates, which UTF-8 can't encode.
   defp all_code_points do
     for range <- [0..(@surrogates_first - 1), (@surrogates_last + 1)..@max_code_point],

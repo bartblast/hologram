@@ -1,0 +1,243 @@
+defmodule Hologram.Compiler.UnicodeDifferencesTest do
+  use Hologram.Test.BasicCase, async: true
+  import Hologram.Compiler.UnicodeDifferences
+
+  alias Hologram.Compiler.StringUnicode
+  alias Hologram.Compiler.UnicodeRuns
+  alias Hologram.Test.NodeRunner
+
+  @comparer_path Path.expand("../../../../scripts/unicode_differences/compare.mjs", __DIR__)
+
+  @max_code_point 0x10FFFF
+
+  @no_hangul %{lv: false, lvt: false}
+
+  # Answers with every character assigned and nothing composing, changed by the given ones.
+  defp answers(changes) do
+    Map.merge(
+      %{
+        category: [{0, @max_code_point, "Lu"}],
+        compose: %{pairs: [], hangul: @no_hangul}
+      },
+      changes
+    )
+  end
+
+  defp answers_json(answers) do
+    runs = fn runs -> Enum.map(runs, &Tuple.to_list/1) end
+
+    answers
+    |> Map.new(fn
+      {:compose, compose} -> {:compose, %{compose | pairs: runs.(compose.pairs)}}
+      {question, question_runs} -> {question, runs.(question_runs)}
+    end)
+    |> Jason.encode!()
+  end
+
+  describe "list/0" do
+    test "has sorted ranges that don't touch" do
+      %{unassigned: unassigned, strings: strings} = list()
+
+      question_ranges =
+        strings
+        |> Map.delete(:compose)
+        |> Map.values()
+
+      for ranges <- [unassigned | question_ranges] do
+        assert ranges != []
+
+        Enum.reduce(ranges, -2, fn {first, last}, previous_last ->
+          assert first > previous_last + 1
+          assert last >= first
+          last
+        end)
+      end
+    end
+
+    test "lists no character as unassigned that the server has" do
+      server_unassigned =
+        for {first, last} <- unassigned(StringUnicode.answers()),
+            code_point <- first..last,
+            into: MapSet.new(),
+            do: code_point
+
+      for {first, last} <- list().unassigned, code_point <- first..last do
+        assert MapSet.member?(server_unassigned, code_point)
+      end
+    end
+  end
+
+  describe "literals" do
+    @describetag :tmp_dir
+
+    # The list is made with several browsers' Unicode data. Here the one of this Node is checked.
+    # Node's timeout is below ExUnit's own one, so that a Node that hangs gets killed.
+    test "give the server's answer to every string question for every character", %{
+      tmp_dir: tmp_dir
+    } do
+      answers = StringUnicode.answers()
+      input_path = Path.join(tmp_dir, "input.mjs")
+
+      File.write!(input_path, """
+      export default {
+        answers: {strings: #{answers_json(answers)}},
+        literals: {unassigned: #{unassigned_literal()}, strings: #{strings_literal()}},
+      };
+      """)
+
+      {output, status} =
+        NodeRunner.run([@comparer_path, input_path], tmp_dir, "comparing the answers", 30_000)
+
+      assert {status, output} == {0, output}
+
+      expected = Map.new(answers, fn {question, _runs} -> {Atom.to_string(question), []} end)
+      assert Jason.decode!(output) == %{"strings" => expected}
+    end
+  end
+
+  describe "parse/1" do
+    test "reads the entries" do
+      text = """
+      # A comment.
+
+      unicode_version
+        17.0
+
+      unassigned
+        0378-0379 0380
+        10FFFE-10FFFF
+
+      strings.category
+        0295
+
+      strings.compose
+        105D2+0307 113C2+113B8
+      """
+
+      parsed = parse(text)
+
+      assert parsed.unicode_version == {17, 0}
+      assert parsed.unassigned == [{0x0378, 0x0379}, {0x0380, 0x0380}, {0x10FFFE, 0x10FFFF}]
+      assert parsed.strings.category == [{0x0295, 0x0295}]
+      assert parsed.strings.compose == [{0x105D2, 0x0307}, {0x113C2, 0x113B8}]
+    end
+
+    test "gives missing entries no items" do
+      parsed = parse("unicode_version\n  17.0\n")
+
+      assert parsed.unassigned == []
+      assert parsed.strings.category == []
+      assert parsed.strings.compose == []
+    end
+
+    test "reads Windows line endings" do
+      assert parse("unicode_version\r\n  17.0\r\n\r\nunassigned\r\n  0378\r\n").unassigned ==
+               [{0x0378, 0x0378}]
+    end
+  end
+
+  describe "strings_literal/0" do
+    test "is the literal of the server's answers for the listed characters" do
+      answers = StringUnicode.answers()
+
+      assert strings_literal() ==
+               strings_literal(answers, unassigned(answers), list().strings)
+    end
+  end
+
+  describe "strings_literal/3" do
+    test "has the answers of the listed characters only, for a question browsers answer" do
+      answers =
+        answers(%{is_control: [{0, 9, "true"}, {10, 19, "false"}, {20, @max_code_point, "true"}]})
+
+      listed = %{is_control: [{3, 4}, {8, 12}, {30, 30}]}
+
+      runs =
+        UnicodeRuns.literal([
+          {3, 4, "true"},
+          {8, 9, "true"},
+          {10, 12, "false"},
+          {30, 30, "true"}
+        ])
+
+      assert strings_literal(answers, [], listed) =~ ",is_control:#{runs}}"
+    end
+
+    test "has every answer but the default one, for a question no browser answers" do
+      answers = answers(%{ccc: [{0, 9, "0"}, {10, 19, "230"}, {20, @max_code_point, "0"}]})
+      runs = UnicodeRuns.literal([{10, 19, "230"}])
+
+      assert strings_literal(answers, [], %{}) =~ ",ccc:#{runs}"
+    end
+
+    test "writes code points relative to the character" do
+      answers = answers(%{uppercase: [{0, 9, [0]}, {10, @max_code_point, [-2, 5]}]})
+
+      runs = UnicodeRuns.literal([{5, 9, "@0"}, {10, 11, "@-2,@5"}])
+
+      assert strings_literal(answers, [], %{uppercase: [{5, 11}]}) =~ ",uppercase:#{runs}}"
+    end
+
+    test "writes an empty list of code points as an empty text" do
+      answers = answers(%{canonical: [{0, @max_code_point, []}]})
+      runs = UnicodeRuns.literal([{5, 5, ""}])
+
+      assert strings_literal(answers, [], %{canonical: [{5, 5}]}) =~ ",canonical:#{runs},"
+    end
+
+    test "leaves out a question the server doesn't have" do
+      refute strings_literal(answers(%{}), [], %{is_spacing_mark: [{5, 5}]}) =~ "is_spacing_mark"
+    end
+
+    test "has the listed pairs, with false for one that doesn't compose, and the Hangul flags" do
+      compose = %{
+        pairs: [{10, 11, 12}, {20, 21, 22}],
+        hangul: %{lv: true, lvt: false}
+      }
+
+      literal =
+        strings_literal(answers(%{compose: compose}), [], %{compose: [{10, 11}, {10, 12}]})
+
+      assert String.starts_with?(literal, "{compose:{p:[10,11,12,10,12,false],h:[true,false]},")
+    end
+
+    test "has the unassigned characters missing from the unassigned literal" do
+      answers =
+        answers(%{
+          category: [{0, 9, "Lu"}, {10, 19, "Cn"}, {20, 29, "Lu"}, {30, @max_code_point, "Cn"}]
+        })
+
+      runs = UnicodeRuns.literal([{10, 11, ""}, {15, 19, ""}, {101, @max_code_point, ""}])
+
+      assert strings_literal(answers, [{12, 14}, {30, 100}], %{}) =~ ",unassigned:#{runs}}"
+    end
+
+    test "has no unassigned characters of its own when the unassigned literal has them all" do
+      answers = answers(%{category: [{0, 9, "Lu"}, {10, @max_code_point, "Cn"}]})
+
+      refute strings_literal(answers, [{10, @max_code_point}], %{}) =~ "unassigned"
+    end
+  end
+
+  describe "unassigned/1" do
+    test "has the characters unassigned both in the given answers and in PCRE2" do
+      # U+0378 and U+0379 are unassigned in PCRE2, U+0377 and U+037A aren't.
+      answers = answers(%{category: [{0, 0x0376, "Lu"}, {0x0377, 0x0378, "Cn"}]})
+
+      assert unassigned(answers) == [{0x0378, 0x0378}]
+    end
+  end
+
+  describe "unassigned_literal/0" do
+    test "is the literal of the server's unassigned characters" do
+      assert unassigned_literal() == unassigned_literal(unassigned(StringUnicode.answers()))
+    end
+  end
+
+  describe "unassigned_literal/1" do
+    test "has the ranges as runs" do
+      assert unassigned_literal([{10, 19}, {30, 30}]) ==
+               UnicodeRuns.literal([{10, 19, ""}, {30, 30, ""}])
+    end
+  end
+end
