@@ -105,4 +105,14 @@ defmodule HologramPagesBenchmark.ServerTest do
 
     assert server.url == "http://127.0.0.1:#{port}"
   end
+
+  test "stop/1 stops a server whose port has closed" do
+    port = Port.open({:spawn_executable, "/bin/cat"}, [])
+    {:os_pid, os_pid} = Port.info(port, :os_pid)
+    Port.close(port)
+
+    server = %Server{log: "server.log", os_pid: os_pid, port: port, url: "http://127.0.0.1:1"}
+
+    assert Server.stop(server) == :ok
+  end
 end

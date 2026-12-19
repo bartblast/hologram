@@ -86,10 +86,17 @@ defmodule HologramPagesBenchmark.Server do
   """
   @spec stop(t) :: :ok | :timeout
   def stop(server) do
-    if Port.info(server.port), do: Port.close(server.port)
+    close_port(server.port)
 
     deadline = System.monotonic_time(:millisecond) + @stop_timeout_ms
     await_exit(server.os_pid, deadline)
+  end
+
+  # A port closes by itself when its program exits, which can happen at any moment.
+  defp close_port(port) do
+    Port.close(port)
+  rescue
+    ArgumentError -> true
   end
 
   # A throwaway secret, new for every server.
