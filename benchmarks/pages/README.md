@@ -47,7 +47,7 @@ Logs land in `tmp/bench`: `app-copy.log` for the app's copy, `a-build.log` and `
 
 ## What it measures
 
-Each page of the scenario loads once per side, each load in a browser context of its own, so the sides share no cookies or storage. Pages reach only their own server: other origins and `/assets/analytics.js` are blocked, so third-party scripts neither count nor run. A timed load ends only once the server has answered every request the page made to it, so what its steps wrote is saved before the next load. A load that throws, logs a console error or answers with an error status fails the run, since a broken bundle would make every number meaningless. So does a page that stops answering for 5 minutes, like one stuck in an endless loop, and the error names the page and the step.
+Each page of the scenario loads once per side, each load in a browser context of its own, so the sides share no cookies or storage. Pages reach only their own server: other origins and `/assets/analytics.js` are blocked, so third-party scripts neither count nor run. The frames, workers and WebSockets of a page could still reach the other side's server, and nothing else. A timed load ends only once the server has answered every request the page made to it, so what its steps wrote is saved before the next load. A load that throws, logs a console error or answers with an error status fails the run, since a broken bundle would make every number meaningless. So does a page that stops answering for 5 minutes, like one stuck in an endless loop, and the error names the page and the step.
 
 Each load gets a window 800 by 600 pixels, narrow enough that a page's drawer menu is there to use.
 

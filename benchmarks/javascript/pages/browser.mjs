@@ -22,8 +22,9 @@
 // the steps can take only once per load, and a load that has one any other number of times fails
 // the run. A side whose Hologram records nothing has no recorder, and then no timings are taken.
 //
-// Only the side's own origin is reached: every other origin and the site's own analytics script
-// are blocked, so third-party scripts neither count nor run. A load fails the run when the page
+// A page reaches only its own origin: every other origin and the site's own analytics script are
+// blocked, so third-party scripts neither count nor run. Its frames, workers and WebSockets could
+// still reach the other side's server, and nothing else. A load fails the run when the page
 // throws or logs a console error, or its document answers with an error status, since a broken
 // bundle would make every number meaningless.
 
@@ -624,14 +625,20 @@ class Cdp {
 }
 
 // Starts headless Chrome on a free port with a throwaway profile in the given folder, and returns
-// it with its DevTools address once it prints it. It finds no hosts but the given ones: the URLs
-// each page blocks don't cover the page of an embedded frame.
-async function launchChrome(userDataDir, hosts) {
+// it with its DevTools address once it prints it. It reaches nothing but the servers at
+// the given URLs: what each page blocks doesn't cover its frames, workers and WebSockets.
+async function launchChrome(userDataDir, serverUrls) {
   const chromePath = process.env.CHROME_PATH || DEFAULT_CHROME_PATH;
 
+  // The first rule that matches decides.
   const hostRules = [
+    ...serverUrls.map((serverUrl) => {
+      const {hostname, port, protocol} = new URL(serverUrl);
+      const address = `${hostname}:${port || (protocol === "https:" ? 443 : 80)}`;
+
+      return `MAP ${address} ${address}`;
+    }),
     "MAP * ~NOTFOUND",
-    ...hosts.map((host) => `EXCLUDE ${host}`),
   ];
 
   const args = [
@@ -1850,7 +1857,7 @@ async function main() {
   const spec = JSON.parse(readFileSync(process.argv[2], "utf8"));
   const chrome = await launchChrome(
     spec.profile,
-    spec.sides.map((side) => new URL(side.url).hostname),
+    spec.sides.map((side) => side.url),
   );
 
   try {
