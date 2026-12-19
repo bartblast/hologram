@@ -19,6 +19,7 @@ defmodule Hologram.DB.WriterRaceTest do
   alias Hologram.Test.Fixtures.Policy.Module59, as: ChangedTask
   alias Hologram.Test.Fixtures.Policy.Module60, as: ChangedLabel
   alias Hologram.Test.Fixtures.Policy.Module64
+  alias Hologram.Test.Fixtures.Policy.Module70, as: LinkedCreate
 
   defp create_user(email) do
     %{email: email}
@@ -156,6 +157,28 @@ defmodule Hologram.DB.WriterRaceTest do
 
       assert_write_reached_database()
       assert_not_created(entity)
+    end
+
+    test "refuses a link" do
+      user = create_user("appearing_create_link@example.com")
+      template = create_changed_label(true)
+      appearing_id = Entity.generate_id()
+      join_table = ~s("hologram_data"."#{DB.join_table_name(LinkedCreate, :labels)}")
+
+      entity =
+        %{rule: "none"}
+        |> LinkedCreate.new()
+        |> add_relationship(:labels, appearing_id)
+
+      make_row_appear("BEFORE INSERT", join_table, ChangedLabel, template, appearing_id)
+
+      assert_error AccessDeniedError,
+                   "not allowed to create #{inspect(LinkedCreate)} #{inspect(entity.id)}",
+                   fn -> as_user(user, fn -> create(entity) end) end
+
+      assert_write_reached_database()
+      assert EntityOperations.get(LinkedCreate, entity.id) == nil
+      assert {:ok, %{rows: [[0]]}} = Connection.query("SELECT count(*) FROM #{join_table}", [])
     end
 
     test "creates on the trusted tier" do

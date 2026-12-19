@@ -18,10 +18,10 @@ defmodule Hologram.AuthContentionTest do
   # row - and a create evaluates inside the transaction its insert runs in. An update is parked on
   # the parent row it moves the row to: a third session holds that row FOR UPDATE, and the update's
   # foreign key check, which share-locks the row it references, waits there - past the evaluation,
-  # before the write. A create key-share-locks every row it references before it evaluates, so a
-  # held parent would park it too early. It is parked on its own id instead: a third session inserts
-  # a row under that id and holds it uncommitted, and the create's insert waits on it - past the
-  # evaluation, before the write - and lands once the third session rolls back.
+  # before the write. A create key-share-locks every row it references or links before it evaluates,
+  # so a held parent would park it too early. It is parked on its own id instead: a third session
+  # inserts a row under that id and holds it uncommitted, and the create's insert waits on it - past
+  # the evaluation, before the write - and lands once the third session rolls back.
   #
   # A delegated write reads the related row its `via:` rule hands the question to, and holds that
   # row the same way, every hop of a chain - a trusted change to it waits for the write to commit.
@@ -49,7 +49,7 @@ defmodule Hologram.AuthContentionTest do
   use Hologram.Test.ScratchDatabaseCase, async: false
 
   import Hologram.Auth
-  import Hologram.Query, only: [put_attribute: 3]
+  import Hologram.Query, only: [add_relationship: 3, put_attribute: 3]
 
   alias Hologram.Auth.Context
   alias Hologram.Auth.RoleGrant
@@ -64,7 +64,10 @@ defmodule Hologram.AuthContentionTest do
   alias Hologram.Entity.Model
   alias Hologram.Runtime.Serializer
   alias Hologram.Server
+  alias Hologram.Test.Fixtures.Entity.Module1, as: EntityModule1
   alias Hologram.Test.Fixtures.Entity.Module14
+  alias Hologram.Test.Fixtures.Entity.Module2, as: EntityModule2
+  alias Hologram.Test.Fixtures.Entity.Module3, as: EntityModule3
   alias Hologram.Test.Fixtures.Policy.Module1
   alias Hologram.Test.Fixtures.Policy.Module2
   alias Hologram.Test.Fixtures.Policy.Module26
@@ -119,6 +122,32 @@ defmodule Hologram.AuthContentionTest do
     Enum.each([flagged, plain], &tag_card(scratch, &1, tag))
 
     %{deck: deck, flagged: flagged, plain: plain, tag: tag}
+  end
+
+  # A row linking a new target, not created yet, and the target. Entity.Module3's :create reads
+  # nothing, so what holds the target is the create's own lock, not its rule's.
+  defp build_linked_entity(scratch) do
+    reference = route(scratch, fn -> DB.create!(EntityModule1.new()) end)
+
+    target =
+      route(scratch, fn ->
+        %{c: "before"}
+        |> EntityModule2.new()
+        |> DB.create!()
+      end)
+
+    entity =
+      [c_id: reference.id]
+      |> EntityModule3.new()
+      |> add_relationship(:a, target)
+
+    {entity, target}
+  end
+
+  defp linked_ids(scratch, entity) do
+    rows = route(scratch, fn -> EntityOperations.related_rows(EntityModule3, entity.id, :a) end)
+
+    Enum.map(rows, & &1.id)
   end
 
   defp create_space(scratch) do
@@ -712,6 +741,58 @@ defmodule Hologram.AuthContentionTest do
 
     assert route(scratch, fn -> DB.read(Module40, entity.id) end).parent_id == parent.id
     refute route(scratch, fn -> has_role?(alice, :editor, Module40) end)
+  end
+
+  test "a create holds the rows it links from before its evaluation until its links land", %{
+    alice: alice,
+    scratch: scratch,
+    scratch_opts: scratch_opts
+  } do
+    {entity, target} = build_linked_entity(scratch)
+
+    holder = start_insert_holder(scratch_opts, entity, self())
+    assert_receive :holding, 5_000
+
+    gated = start_gated_write(scratch_opts, alice, fn -> DB.create(entity) end)
+    wait_for_blocked_sessions(scratch_opts, 1)
+
+    # The delete queues behind the create's key share lock on the target, though the create hasn't
+    # written its link yet.
+    deleter =
+      Task.async(fn -> on_own_session(scratch_opts, fn -> DB.delete(target) end) end)
+
+    wait_for_blocked_sessions(scratch_opts, 2)
+
+    send(holder.pid, :release)
+    assert {:error, :released} = Task.await(holder)
+    assert {:ok, %EntityModule3{}} = Task.await(gated)
+
+    assert Task.await(deleter) ==
+             {:error, {:referenced_by, %{entity_type: EntityModule3, relationship: :a}}}
+
+    assert linked_ids(scratch, entity) == [target.id]
+  end
+
+  test "a create doesn't wait for an update of a row it links", %{
+    alice: alice,
+    scratch: scratch,
+    scratch_opts: scratch_opts
+  } do
+    {entity, target} = build_linked_entity(scratch)
+
+    # An update by type and id outside a session locks the row no more than its statement does, which
+    # a key share lock passes and a share lock waits for.
+    update = fn -> DB.update(EntityModule2, target.id, c: "after") end
+
+    holder = start_holder(scratch_opts, update, self())
+    assert_receive :holding, 5_000
+
+    gated = start_gated_write(scratch_opts, alice, fn -> DB.create(entity) end)
+    assert {:ok, %EntityModule3{}} = Task.await(gated)
+    assert linked_ids(scratch, entity) == [target.id]
+
+    send(holder.pid, :release)
+    assert {:ok, :ok} = Task.await(holder)
   end
 
   test "an update holds the grant rows its evaluation read until its write lands", %{

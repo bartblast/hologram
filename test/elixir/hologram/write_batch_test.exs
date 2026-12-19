@@ -40,6 +40,8 @@ defmodule Hologram.WriteBatchTest do
   alias Hologram.Test.Fixtures.Policy.Module38, as: Channel
   alias Hologram.Test.Fixtures.Policy.Module58, as: ChangedProject
   alias Hologram.Test.Fixtures.Policy.Module59, as: ChangedTask
+  alias Hologram.Test.Fixtures.Policy.Module60, as: Label
+  alias Hologram.Test.Fixtures.Policy.Module70, as: Labelled
   alias Hologram.Test.Fixtures.WriteBatch.Module1, as: WriteBatchModule1
   alias Hologram.Test.Fixtures.WriteBatch.Module12, as: WriteBatchModule12
   alias Hologram.Test.Fixtures.WriteBatch.Module14, as: Project
@@ -1857,6 +1859,96 @@ defmodule Hologram.WriteBatchTest do
 
       assert EntityOperations.get(WriteBatchModule6, ticket.id).status == "open"
       assert count_edges(WriteBatchModule6, :tags, ticket.id, tag.id) == 1
+    end
+
+    # The fixture's update rule asks for a blocked label, so it would refuse this link.
+    test "judges the links of a create's call by the create rule alone" do
+      label = DB.create!(Label.new())
+      other_label = DB.create!(Label.new())
+      id = Entity.generate_id()
+
+      writes = [
+        create_write(Labelled, id, %{"rule" => "none"}),
+        same_call(edge_write("add_relationship", Labelled, id, "labels", label.id)),
+        same_call(edge_write("delete_relationship", Labelled, id, "labels", other_label.id))
+      ]
+
+      assert run(envelope(writes), server()) ==
+               {:ok,
+                %{
+                  "status" => "confirmed",
+                  "overridden_values" => %{},
+                  "replacement_values" => %{}
+                }}
+
+      assert EntityOperations.get(Labelled, id).rule == "none"
+      assert count_edges(Labelled, :labels, id, label.id) == 1
+      assert count_edges(Labelled, :labels, id, other_label.id) == 0
+
+      separate_id = Entity.generate_id()
+
+      separate_writes = [
+        create_write(Labelled, separate_id, %{"rule" => "none"}),
+        same_call(edge_write("add_relationship", Labelled, separate_id, "labels", label.id)),
+        edge_write("add_relationship", Labelled, separate_id, "labels", other_label.id)
+      ]
+
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_write_index" => 2,
+                "rejection_reason" => reason
+              }} = run(envelope(separate_writes), server())
+
+      assert reason =~ "no allow line that holds covers :labels"
+      assert EntityOperations.get(Labelled, separate_id) == nil
+    end
+
+    test "refuses a create by its own position when its rule refuses a link of its call" do
+      label =
+        [blocked: true]
+        |> Label.new()
+        |> DB.create!()
+
+      id = Entity.generate_id()
+
+      writes = [
+        create_write(Labelled, Entity.generate_id(), %{"rule" => "none"}),
+        create_write(Labelled, id, %{"rule" => "none"}),
+        same_call(edge_write("add_relationship", Labelled, id, "labels", label.id))
+      ]
+
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_write_index" => 1,
+                "rejection_reason" => reason
+              }} = run(envelope(writes), server())
+
+      assert reason =~ "not allowed to create"
+      assert EntityOperations.get(Labelled, id) == nil
+    end
+
+    test "logs the writer's time and the server's for a create and its links" do
+      project = create_project()
+      id = Entity.generate_id()
+      written_at = ~U[2026-01-15 10:30:00.123456Z]
+      stamp = DateTime.to_unix(written_at, :microsecond)
+
+      writes = [
+        create_write(Board, id, %{}, stamp: stamp),
+        same_call(edge_write("add_relationship", Board, id, "projects", project.id, stamp: stamp))
+      ]
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
+
+      assert [
+               {"create", ^written_at, created_at},
+               {"add_relationship", ^written_at, added_at}
+             ] = effect_times(id)
+
+      assert DateTime.after?(created_at, written_at)
+      assert DateTime.after?(added_at, written_at)
     end
 
     test "answers a write after a call under its own position" do
@@ -4390,6 +4482,44 @@ defmodule Hologram.WriteBatchTest do
       assert count_edges(Board, :projects, board.id, project.id) == 1
     end
 
+    test "brings back a row deleted after the copy that a link of a create's call points at" do
+      project = create_project()
+      copy = copy_cursor()
+      :ok = EntityOperations.delete(Project, project.id)
+      id = Entity.generate_id()
+
+      writes = [
+        create_write(Board, id, %{}),
+        same_call(edge_write("add_relationship", Board, id, "projects", project.id))
+      ]
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes, copy: copy), server())
+
+      assert EntityOperations.get(Project, project.id)
+      assert count_edges(Board, :projects, id, project.id) == 1
+    end
+
+    # Brought back for its own link, the deleted row would hold the id the create is about to use.
+    test "creates a row deleted after the copy anew when a link of its call points at itself" do
+      row =
+        [name: "old", rule: "none"]
+        |> Labelled.new()
+        |> DB.create!()
+
+      copy = copy_cursor()
+      :ok = EntityOperations.delete(Labelled, row.id)
+
+      writes = [
+        create_write(Labelled, row.id, %{"name" => "new", "rule" => "none"}),
+        same_call(edge_write("add_relationship", Labelled, row.id, "peers", row.id))
+      ]
+
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes, copy: copy), server())
+
+      assert EntityOperations.get(Labelled, row.id).name == "new"
+      assert count_edges(Labelled, :peers, row.id, row.id) == 1
+    end
+
     test "brings back the rows deleted after the copy that a row it brings back points at" do
       project = create_project()
       task = create_task(project)
@@ -5222,6 +5352,18 @@ defmodule Hologram.WriteBatchTest do
 
       assert run(envelope(writes), server()) == rejected(0, %{tags: [:not_found]})
       assert EntityOperations.get(WriteBatchModule6, ticket.id).status == "open"
+    end
+
+    test "takes back a create whose call links a missing row" do
+      id = Entity.generate_id()
+
+      writes = [
+        create_write(Board, id, %{}),
+        same_call(edge_write("add_relationship", Board, id, "projects", Entity.generate_id()))
+      ]
+
+      assert run(envelope(writes), server()) == rejected(0, %{projects: [:not_found]})
+      assert EntityOperations.get(Board, id) == nil
     end
 
     test "refuses a create whose id a row already holds, and leaves that row alone" do
