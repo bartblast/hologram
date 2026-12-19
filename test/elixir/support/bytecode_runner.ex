@@ -544,6 +544,7 @@ defmodule Hologram.Test.BytecodeRunner do
     import {installMissingImportStubs, runCalls} from "#{import_url("test/javascript/support/bytecode_runner.mjs")}";
 
     defineRuntimeGlobals();
+    ERTS.pcre2Version = #{Jason.encode!(:re.version())};
 
     #{module_js}
     #{setup_js}

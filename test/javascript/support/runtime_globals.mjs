@@ -28,6 +28,7 @@ import Erlang_Re from "../../../assets/js/erlang/re.mjs";
 import Erlang_Sets from "../../../assets/js/erlang/sets.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Renderer from "../../../assets/js/renderer.mjs";
@@ -641,6 +642,9 @@ export function defineRuntimeGlobals() {
     liveReload: false,
     stacktraces: false,
   };
+
+  // The runtime bundle sets the version of the server's PCRE2.
+  ERTS.pcre2Version = "10.48 2026-08-31";
 
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Binary", Erlang_Binary);

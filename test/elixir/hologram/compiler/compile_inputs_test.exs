@@ -183,6 +183,10 @@ defmodule Hologram.Compiler.CompileInputsTest do
       assert unchanged?(record, opts)
     end
 
+    test "the PCRE2 version changed", %{opts: opts, record: record} do
+      refute unchanged?(put_in(record.bundle_inputs.pcre2, "10.0 2015-01-05"), opts)
+    end
+
     test "the client stack traces setting changed", %{opts: opts, record: record} do
       on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
       Application.put_env(:hologram, :client_stacktraces, not Hologram.client_stacktraces?())

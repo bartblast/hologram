@@ -1431,6 +1431,10 @@ defmodule Hologram.CompilerTest do
     test "names the version of esbuild", %{opts: opts} do
       assert build_bundle_inputs(opts).esbuild_version == Esbuild.version()
     end
+
+    test "names the version of PCRE2", %{opts: opts} do
+      assert build_bundle_inputs(opts).pcre2 == :re.version()
+    end
   end
 
   describe "build_bundle_inputs/2" do
@@ -6898,6 +6902,16 @@ defmodule Hologram.CompilerTest do
         )
 
       assert String.contains?(js, ~s/ERTS.appVersions = {"my-app": "9.8.7"};/)
+    end
+
+    test "injects the version of the server's PCRE2" do
+      js =
+        build_runtime_js([], PLT.start(), PLT.start(), @async_sets, [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
+
+      assert String.contains?(js, ~s/ERTS.pcre2Version = "#{:re.version()}";/)
     end
 
     # The data model goes into the data model bundle (see build_data_model_js/1), so that a data

@@ -129,6 +129,9 @@ const GENERAL_CATEGORIES = new Set([
 // The maximum repetition count allowed in a {} quantifier by PCRE2.
 const MAX_QUANTIFIER_BOUND = 65535;
 
+// The maximum major or minor number allowed in a VERSION condition by PCRE2.
+const MAX_VERSION_NUMBER = 1000;
+
 // The class names recognized by PCRE2 in [:name:] POSIX class elements.
 const POSIX_CLASS_NAMES = new Set([
   "alnum",
@@ -2213,7 +2216,11 @@ export default class RegexParser {
 
       if (this.#position === digitsStart) raiseSyntaxError();
 
-      return Number(this.#source.slice(digitsStart, this.#position));
+      const number = Number(this.#source.slice(digitsStart, this.#position));
+
+      if (number > MAX_VERSION_NUMBER) raiseSyntaxError();
+
+      return number;
     };
 
     let gte = false;

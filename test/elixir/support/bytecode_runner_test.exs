@@ -264,6 +264,26 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              [{:ok, :replaced}]
   end
 
+  test "the JS runtime has the BEAM's PCRE2 version", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_pcre2_version).
+    -export([run/1, version/0]).
+    run(Pattern) -> re:run(<<"a">>, Pattern).
+    version() -> re:version().
+    """
+
+    [version | _date] = String.split(:re.version())
+    [major, minor] = String.split(version, ".")
+    next_version = "#{major}.#{String.to_integer(minor) + 1}"
+
+    calls =
+      for condition <- ["=#{version}", ">=#{version}", ">=#{next_version}"] do
+        {:run, ["(?(VERSION#{condition})a|b)"]}
+      end
+
+    assert_runs_like_beam(source, [{:version, []} | calls], tmp_dir)
+  end
+
   describe "ir_js/2" do
     @run_source """
     -module(bytecode_runner_test_run).
