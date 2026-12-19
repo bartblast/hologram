@@ -963,6 +963,13 @@ function receivePageEvent(page, method, params) {
       break;
     }
 
+    // Never sent for a navigation that keeps the document, like the runtime's own.
+    case "Page.frameNavigated":
+      if (!params.frame.parentId) {
+        page.documentShownAt = performance.now();
+      }
+      break;
+
     case "Page.loadEventFired":
       page.loaded = true;
       break;
@@ -1559,7 +1566,13 @@ async function timedLoad(cdp, side, timedPage) {
           return bench.navigationRender(path, clickAt).at - clickAt;
         })()`,
       ).catch(async (error) => {
-        error.message += await describeNavigation(cdp, page, clickedAt);
+        const details = await describeNavigation(cdp, page, clickedAt);
+
+        if (page.documentShownAt > clickedAt) {
+          error.message = `${page.url}: the nav link loaded ${path} as a new document, and only a navigation that keeps the document can be timed`;
+        }
+
+        error.message += details;
         throw error;
       });
 

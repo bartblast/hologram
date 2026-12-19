@@ -5,11 +5,12 @@ defmodule HologramPagesBenchmark.Scenario do
   #
   #   pages - the pages to measure, each a map with its path. A page with steps or a nav link, a CSS
   #     selector, is timed too: on each load its steps run, then its nav link is clicked when it
-  #     has one. See scenarios/pages.exs for the steps. A page's one_run optionally lists the
-  #     measurements its steps can take only once per load and that are too small to judge by one
-  #     run, like an action that a page runs once. They're reported without a verdict. A load that
-  #     takes one any other number of times fails the run, so no other measurement loses its
-  #     verdict by mistake
+  #     has one. The nav link must navigate inside the app, like a Hologram link: one that loads a
+  #     new document fails the run. See scenarios/pages.exs for the steps. A page's one_run
+  #     optionally lists the measurements its steps can take only once per load and that are too
+  #     small to judge by one run, like an action that a page runs once. They're reported without a
+  #     verdict. A load that takes one any other number of times fails the run, so no other
+  #     measurement loses its verdict by mistake
   #   build - the mix tasks that build the app after mix deps.get, in order, each as its arguments,
   #     run with MIX_ENV=prod. Optional, just compile by default
   #   prepare - a function given the path of a side's copy of the app, which adjusts the copy for a
