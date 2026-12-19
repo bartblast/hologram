@@ -72,11 +72,15 @@ defmodule HologramPagesBenchmark.Side do
 
   @doc """
   Copies the app at the source path to the destination, which must not exist yet, leaving out what
-  app_excludes/0 lists, appending rsync's output to the log, and returns :ok.
+  app_excludes/0 lists, appending rsync's output to the log, and returns :ok. The copy gets a file
+  of its own for a mix.exs or mix.lock that is a symlink. So both sides build from the same content
+  when the original changes during a run, and changing the copy's files never touches the original.
   """
   @spec copy_app!(String.t(), String.t(), String.t()) :: :ok
   def copy_app!(source, destination, log) do
     rsync!(source, destination, @app_excludes, log)
+
+    Enum.each(["mix.exs", "mix.lock"], &replace_link!(source, destination, &1))
   end
 
   @doc """
@@ -143,19 +147,11 @@ defmodule HologramPagesBenchmark.Side do
 
   @doc """
   Rewrites the Hologram dep in the mix.exs of the app's copy to a path dep on the given folder, see
-  `rewrite_hologram_dep/2`. When the app's mix.exs or mix.lock is a symlink, so is the copy's, and a
-  file takes its place first. So neither this nor fetching the deps, which can change the lock,
-  touches what it points at.
+  `rewrite_hologram_dep/2`.
   """
   @spec point_app_at_hologram!(String.t(), String.t()) :: :ok
   def point_app_at_hologram!(app_path, hologram_path) do
     mix_exs_path = Path.join(app_path, "mix.exs")
-
-    replace_link!(mix_exs_path)
-
-    app_path
-    |> Path.join("mix.lock")
-    |> replace_link!()
 
     mix_exs =
       mix_exs_path
@@ -266,10 +262,17 @@ defmodule HologramPagesBenchmark.Side do
 
   defp hologram_dep?(_node), do: false
 
-  # Puts a file with the same content in place of the symlink at the path, if there's one.
-  defp replace_link!(path) do
+  # Puts a file with the same content in place of the copy's symlink with the given name, if there's
+  # one. The content is read through the source's link, since a relative one leads nowhere from the
+  # copy.
+  defp replace_link!(source, destination, name) do
+    path = Path.join(destination, name)
+
     if match?({:ok, _target}, File.read_link(path)) do
-      content = File.read!(path)
+      content =
+        source
+        |> Path.join(name)
+        |> File.read!()
 
       File.rm!(path)
       File.write!(path, content)

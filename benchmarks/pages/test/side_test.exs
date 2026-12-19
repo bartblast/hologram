@@ -248,6 +248,31 @@ defmodule HologramPagesBenchmark.SideTest do
 
       assert copied == Enum.sort(kept)
     end
+
+    test "puts files in place of a symlinked mix.exs and mix.lock", %{tmp_dir: tmp_dir} do
+      source = Path.join(tmp_dir, "source")
+      destination = Path.join([tmp_dir, "bench", "copy"])
+      File.mkdir_p!(source)
+
+      exs_original_path = Path.join(tmp_dir, "mix.exs")
+      File.write!(exs_original_path, "exs")
+      File.ln_s!(exs_original_path, Path.join(source, "mix.exs"))
+
+      lock_original_path = Path.join(tmp_dir, "mix.lock")
+      File.write!(lock_original_path, "lock")
+      File.ln_s!("../mix.lock", Path.join(source, "mix.lock"))
+
+      log = Path.join(tmp_dir, "copy.log")
+
+      assert Side.copy_app!(source, destination, log) == :ok
+
+      for {name, content} <- [{"mix.exs", "exs"}, {"mix.lock", "lock"}] do
+        path = Path.join(destination, name)
+
+        assert File.lstat!(path).type == :regular
+        assert File.read!(path) == content
+      end
+    end
   end
 
   describe "point_app_at_hologram!/2" do
@@ -262,29 +287,6 @@ defmodule HologramPagesBenchmark.SideTest do
 
       assert Side.point_app_at_hologram!(tmp_dir, "/side/hologram") == :ok
       assert File.read!(mix_exs_path) == @rewritten
-    end
-
-    test "leaves the files that a symlinked mix.exs and mix.lock point at", %{tmp_dir: tmp_dir} do
-      app_path = Path.join(tmp_dir, "copy")
-      File.mkdir_p!(app_path)
-
-      for name <- ["mix.exs", "mix.lock"] do
-        original_path = Path.join(tmp_dir, name)
-        File.write!(original_path, @mix_exs)
-        File.ln_s!(original_path, Path.join(app_path, name))
-      end
-
-      mix_exs_path = Path.join(app_path, "mix.exs")
-      mix_lock_path = Path.join(app_path, "mix.lock")
-      original_mix_exs_path = Path.join(tmp_dir, "mix.exs")
-
-      assert Side.point_app_at_hologram!(app_path, "/side/hologram") == :ok
-
-      assert File.read!(mix_exs_path) == @rewritten
-      assert File.read!(original_mix_exs_path) == @mix_exs
-
-      assert File.lstat!(mix_lock_path).type == :regular
-      assert File.read!(mix_lock_path) == @mix_exs
     end
   end
 
