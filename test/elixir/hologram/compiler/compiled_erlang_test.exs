@@ -460,10 +460,8 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     end
 
     @tag :tmp_dir
-    test "covers the hidden values, the code of the compiler's modules and the OTP version", %{
-      js_dir: js_dir,
-      module: module
-    } do
+    test "covers the hidden values, the code of the compiler's modules, the OTP version and the pausable execution setting",
+         %{js_dir: js_dir, module: module} do
       path = beam_path(module)
 
       beam_digest =
@@ -475,7 +473,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
       expected =
-        {path, beam_digest, [], [], [], compiler_digests, otp_version}
+        {path, beam_digest, [], [], [], compiler_digests, otp_version, false}
         |> :erlang.term_to_binary(minor_version: 2)
         |> :erlang.md5()
 

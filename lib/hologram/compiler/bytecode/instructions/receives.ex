@@ -1,0 +1,88 @@
+defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
+  @moduledoc false
+
+  # Sends and receives (#2587).
+  #
+  # A receive is a loop over the mailbox. loop_rec reads the message at the process's receive
+  # cursor into x0, or jumps to the wait or timeout label when there are no more messages. The match
+  # and guard code follows, jumping on a mismatch to loop_rec_end, which moves the cursor to the
+  # next message and starts the loop again. A match reaches remove_message, which takes the message
+  # out of the mailbox. remove_message and timeout both leave the cursor at the first message, so
+  # the next receive starts there. Only match and guard code runs between loop_rec and
+  # remove_message, so nothing is awaited there in waiting mode.
+  #
+  # wait_timeout isn't claimed, so a function with an after other than 0 or infinity can't be
+  # compiled yet (#2306).
+
+  alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Context
+
+  @doc """
+  Returns the instruction keys this family encodes.
+  """
+  @spec instructions() :: [atom | {atom, atom}]
+  def instructions do
+    [
+      :loop_rec,
+      :loop_rec_end,
+      :recv_marker_bind,
+      :recv_marker_clear,
+      :recv_marker_reserve,
+      :recv_marker_use,
+      :remove_message,
+      :send,
+      :timeout,
+      :wait
+    ]
+  end
+
+  @doc """
+  Returns the JS of the given instruction.
+  """
+  @spec encode(BeamFile.instruction(), Context.t()) :: {iodata, Context.t()}
+  def encode(instruction, context)
+
+  # With no more messages x0 is left undefined. The code at the label never reads it.
+  def encode({:loop_rec, {:f, label}, {:x, 0} = dst}, context) do
+    {dst, dst_context} = Context.register(context, dst)
+    {jump, new_context} = Context.jump(dst_context, label)
+    {"#{dst} = Interpreter.receivePeek(); if (#{dst} === undefined) #{jump}", new_context}
+  end
+
+  def encode({:loop_rec_end, {:f, label}}, context) do
+    {jump, new_context} = Context.jump(context, label)
+    {"Interpreter.receiveNext(); #{jump}", new_context}
+  end
+
+  # Receive markers only let the BEAM skip the messages older than a reference, which can't match,
+  # so they have no JS. The reserved marker is written as a placeholder, since the code after it may
+  # read its register.
+  def encode({:recv_marker_reserve, dst}, context) do
+    {marker, marker_context} = Context.constant(context, 0)
+    {dst, new_context} = Context.operand(marker_context, dst)
+    {"#{dst} = #{marker};", new_context}
+  end
+
+  def encode({:recv_marker_bind, _marker, _ref}, context), do: {[], context}
+
+  def encode({:recv_marker_clear, _marker}, context), do: {[], context}
+
+  def encode({:recv_marker_use, _marker}, context), do: {[], context}
+
+  def encode(:remove_message, context), do: {"Interpreter.receiveRemove();", context}
+
+  # P ! M, with the destination in x0 and the message in x1, which is also the result.
+  def encode(:send, context) do
+    {x0, x0_context} = Context.register(context, {:x, 0})
+    {x1, new_context} = Context.register(x0_context, {:x, 1})
+
+    {[Context.location_js(context), ~s/#{x0} = Erlang["send\/2"](#{x0}, #{x1});/],
+     Context.put_call(new_context, {:erlang, :send, 2})}
+  end
+
+  def encode(:timeout, context), do: {"Interpreter.receiveReset();", context}
+
+  # It always throws, so the jump back to the loop isn't written.
+  def encode({:wait, {:f, _label}}, context),
+    do: {"Interpreter.raiseReceiveWouldWait();", context}
+end

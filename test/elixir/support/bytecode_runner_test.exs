@@ -389,6 +389,68 @@ defmodule Hologram.Test.BytecodeRunnerTest do
            ]
   end
 
+  test "run_beam/3 raises for a timeout that isn't 1 to 4294967295 milliseconds" do
+    for timeout <- [:infinity, 0, 4_294_967_296] do
+      assert_raise ArgumentError, ~r/:timeout must be .*, got: #{inspect(timeout)}$/, fn ->
+        run_beam(compile_erlang(@identity_source), [{:id, [:a]}], timeout: timeout)
+      end
+    end
+  end
+
+  test "run_beam/3 runs each call with an empty mailbox" do
+    binary =
+      compile_erlang("""
+      -module(bytecode_runner_test_mailbox).
+      -export([leave/0, take/0]).
+      leave() -> self() ! left.
+      take() -> receive M -> M after 0 -> empty end.
+      """)
+
+    send(self(), :from_test)
+
+    assert run_beam(binary, [{:leave, []}, {:take, []}]) == [{:ok, :left}, {:ok, :empty}]
+    assert_received :from_test
+    refute_received _message
+  end
+
+  test "run_beam/3 raises naming a call that blocks past the timeout" do
+    binary =
+      compile_erlang("""
+      -module(bytecode_runner_test_block).
+      -export([block/1]).
+      block(X) -> receive X -> X end.
+      """)
+
+    assert_raise RuntimeError,
+                 ":bytecode_runner_test_block.block(:a) didn't finish on the BEAM in 50 ms or was killed",
+                 fn -> run_beam(binary, [{:block, [:a]}], timeout: 50) end
+
+    refute_receive _message
+  end
+
+  test "run_beam/3 gives an exit signal as an exit error" do
+    binary =
+      compile_erlang("""
+      -module(bytecode_runner_test_exit_signal).
+      -export([f/0]).
+      f() -> exit(self(), stop), receive after infinity -> ok end.
+      """)
+
+    assert run_beam(binary, [{:f, []}]) == [{:error, :exit, :stop}]
+    assert run_beam_with_stacktrace(binary, [{:f, []}]) == [{:error, :exit, :stop, []}]
+  end
+
+  test "erlang:self/0 runs on the JS side", %{tmp_dir: tmp_dir} do
+    binary =
+      compile_erlang("""
+      -module(bytecode_runner_test_self).
+      -export([f/0]).
+      f() -> self().
+      """)
+
+    assert run_js(binary, [{:f, []}], tmp_dir) == [{:ok, {:js_term, :pid, "#PID<0.0.0>"}}]
+  end
+
   test "other modules are loaded on both sides", %{tmp_dir: tmp_dir} do
     other_binary =
       compile_erlang("""

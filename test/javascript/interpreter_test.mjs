@@ -36,6 +36,7 @@ import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
+import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -503,6 +504,10 @@ function testPendingLambda(call, {tailCall}) {
 }
 
 describe("Interpreter", () => {
+  const message1 = Type.atom("message_1");
+  const message2 = Type.atom("message_2");
+  const message3 = Type.atom("message_3");
+
   describe("accessKeywordListElement()", () => {
     const keywordList = Type.keywordList([
       [Type.atom("a"), Type.integer(1)],
@@ -19678,6 +19683,39 @@ describe("Interpreter", () => {
     );
   });
 
+  describe("raiseReceiveWouldWait()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("throws, keeps the messages and makes the next receive start at the first one", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+      Interpreter.receiveNext();
+      Interpreter.receiveNext();
+
+      assert.throw(
+        () => Interpreter.raiseReceiveWouldWait(),
+        HologramInterpreterError,
+        "receive has no matching message and would have to wait, which compiled code can't do yet",
+      );
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
+
+      Interpreter.receiveRemove();
+      assert.strictEqual(Interpreter.receivePeek(), message2);
+
+      Interpreter.receiveRemove();
+      assert.isUndefined(Interpreter.receivePeek());
+    });
+  });
+
   it("raiseServerOnlyCallError()", () => {
     let caught;
 
@@ -20128,6 +20166,120 @@ describe("Interpreter", () => {
         Interpreter.rawRaise(Type.integer(1), Type.atom("other"), error),
         Type.atom("badarg"),
       );
+    });
+  });
+
+  describe("receiveNext()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("moves to the second message", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+
+      Interpreter.receiveNext();
+
+      assert.strictEqual(Interpreter.receivePeek(), message2);
+    });
+
+    it("moves past the last message", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+
+      Interpreter.receiveNext();
+
+      assert.isUndefined(Interpreter.receivePeek());
+    });
+  });
+
+  describe("receivePeek()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns the first message", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
+    });
+
+    it("returns undefined when the mailbox is empty", () => {
+      assert.isUndefined(Interpreter.receivePeek());
+    });
+
+    it("returns the message the receive has moved on to", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+      Scheduler.send(ERTS.INIT_PID, message3);
+      Interpreter.receiveNext();
+      Interpreter.receiveNext();
+
+      assert.strictEqual(Interpreter.receivePeek(), message3);
+    });
+  });
+
+  describe("receiveRemove()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("takes out the message the receive is at and keeps the others in order", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+      Scheduler.send(ERTS.INIT_PID, message3);
+      Interpreter.receiveNext();
+
+      Interpreter.receiveRemove();
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
+
+      Interpreter.receiveNext();
+      assert.strictEqual(Interpreter.receivePeek(), message3);
+
+      Interpreter.receiveNext();
+      assert.isUndefined(Interpreter.receivePeek());
+    });
+  });
+
+  describe("receiveReset()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("makes the next receive start at the first message", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+      Interpreter.receiveNext();
+      Interpreter.receiveNext();
+
+      Interpreter.receiveReset();
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
     });
   });
 
