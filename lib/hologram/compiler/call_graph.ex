@@ -117,7 +117,7 @@ defmodule Hologram.Compiler.CallGraph do
   # One bump per release is enough: if the value already differs from the one at the last release
   # tag, leave it (`git show <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`,
   # nothing printed meaning 0).
-  @dump_version 5
+  @dump_version 6
 
   # Edges for dynamic dispatch: the caller reads the callee module from data
   # (e.g. a struct's calendar field), so static IR analysis can't see the
@@ -674,6 +674,26 @@ defmodule Hologram.Compiler.CallGraph do
   # when it has one of them: otherwise building it would add no edge to that vertex.
   @module_vertex_edge_flags [:component?, :ecto_schema?, :exception?, :page?, :struct?]
 
+  # The functions of :re that make a pattern, or compile the one they're given when it's a string.
+  @pattern_making_mfas [
+    {:re, :compile, 1},
+    {:re, :compile, 2},
+    {:re, :import, 1},
+    {:re, :replace, 3},
+    {:re, :replace, 4},
+    {:re, :run, 2},
+    {:re, :run, 3},
+    {:re, :split, 2},
+    {:re, :split, 3}
+  ]
+
+  # The functions that call one of @pattern_making_mfas only with a pattern that exists: the regex
+  # they're given was made by another function.
+  @pattern_running_mfas [
+    {Regex, :do_run, 3},
+    {Regex, :maybe_import_pattern, 1}
+  ]
+
   # The functions that run only on the server: the SQL surface, which reads the database through
   # the driver and hands back names for SQL text. A page whose client code reaches one would have
   # its server call tree transpiled into the bundle, down to the driver, so the build refuses it (see
@@ -934,6 +954,18 @@ defmodule Hologram.Compiler.CallGraph do
     add_edge(call_graph, from_vertex, to_vertex)
 
     build(call_graph, args, from_vertex)
+  end
+
+  # A regex literal with the E modifier holds an exported pattern, a plain tuple that the client
+  # imports when the regex runs. The edge stands for that import, which the code doesn't name.
+  def build(
+        call_graph,
+        %IR.TupleType{data: [%IR.AtomType{value: :re_exported_pattern} | _rest] = data},
+        from_vertex
+      ) do
+    call_graph
+    |> add_edge(from_vertex, {:re, :import, 1})
+    |> build(data, from_vertex)
   end
 
   def build(call_graph, list, from_vertex) when is_list(list) do
@@ -1474,6 +1506,25 @@ defmodule Hologram.Compiler.CallGraph do
       call_graph.pid,
       &list_modules_reaching_in_graph(&1, target_modules, call_graph.module_info_plt)
     )
+  end
+
+  @doc """
+  Returns the functions that can make a regex pattern: those that compile or import one, or give
+  `:re` a pattern that can be a string. A function that only runs a pattern made elsewhere, like
+  `Regex.do_run/3`, is not among them, and neither are the functions of `:re` itself.
+
+  Must be called on the original call graph, which holds the edges to `:re`: the pages' graph loses
+  them along with the runtime's MFAs (see `remove_runtime_mfas!/2`).
+
+  A call on `:re` through a module known only at runtime is not detected.
+  """
+  @spec list_pattern_makers(t) :: MapSet.t(mfa)
+  def list_pattern_makers(call_graph) do
+    call_graph
+    |> list_callers(@pattern_making_mfas)
+    |> MapSet.reject(fn {module, _function, _arity} = caller ->
+      module == :re or caller in @pattern_running_mfas
+    end)
   end
 
   @doc """
