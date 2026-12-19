@@ -36,6 +36,10 @@ defmodule Hologram.Auth do
   # only for the length of a rule's evaluation.
   @after_change :__after_change__
 
+  # Marks a struct as a row being created, whose own to-many sets hold the links recorded on it too.
+  # Kept on the struct for the reason @after_change is.
+  @new_row :__new_row__
+
   @doc false
   # The text that names a session's user in the browser, or nil for a visitor: i and the digits for
   # an integer, u and 22 base62 characters for an entity id, s and the text for any other string.
@@ -1329,8 +1333,9 @@ defmodule Hologram.Auth do
 
     policy = Policy.build(entity.__struct__)
     checker = &check_requirement(&1, &2, &3, source)
+    row = judged_row(entity, operation)
 
-    Evaluator.grants?(policy, operation, entity, acting_user_id(user_or_id), checker)
+    Evaluator.grants?(policy, operation, row, acting_user_id(user_or_id), checker)
   end
 
   defp evaluate_change(user_or_id, :update, %entity_type{} = row, changes, new_row) do
@@ -1562,10 +1567,18 @@ defmodule Hologram.Auth do
     |> Map.fetch!(:fk_constraint)
   end
 
+  # The row a rule reads for the given operation. A create is judged on everything the row is created
+  # with, the links recorded on it included, so its row is marked for linked_rows/4 to add them. The
+  # mark stays on the row when a reference leads back to it. A row read from the database has no
+  # recorded links, so a delegated :create reads it as stored.
+  defp judged_row(entity, :create), do: Map.put(entity, @new_row, true)
+
+  defp judged_row(entity, _operation), do: entity
+
   # The rows one relationship of a row leads to: a stored to-one's row, or nothing when its reference
   # is empty or names a row that is gone, and the rows of a set - a to-many or an inverse, which may
-  # hold one row. A row not created yet - a create asks about one - has no id, so nothing is in any
-  # set of its.
+  # hold one row. A row with no id yet has nothing stored in any set of its. A row being created holds
+  # the links recorded on it too.
   defp linked_rows(row, relationship_name, read_opts, hold_set?) do
     entity_type = row.__struct__
 
@@ -1576,13 +1589,48 @@ defmodule Hologram.Auth do
         |> List.wrap()
 
       row.id == nil ->
-        []
+        with_recorded_links([], row, relationship_name, read_opts)
 
       true ->
         if hold_set?, do: SetLock.hold!(entity_type, row.id)
 
-        EntityOperations.related_rows(entity_type, row.id, relationship_name, read_opts)
+        entity_type
+        |> EntityOperations.related_rows(row.id, relationship_name, read_opts)
+        |> with_recorded_links(row, relationship_name, read_opts)
     end
+  end
+
+  # The given stored rows of a set of the given row, with the targets of the links recorded on a row
+  # being created, in id order, as a set is read. A recorded delete removes nothing, since a new row
+  # has no links, and a target with no row is left out. A link to the row itself leads to the row in
+  # hand.
+  defp with_recorded_links(
+         rows,
+         %entity_type{@new_row => true} = row,
+         relationship_name,
+         read_opts
+       ) do
+    stored_ids = MapSet.new(rows, & &1.id)
+
+    linked =
+      for {{^relationship_name, target_id}, :add} <- row.__meta__.relationship_ops,
+          target_id not in stored_ids,
+          target_type = Entity.related_type(entity_type, relationship_name),
+          target = recorded_target(row, target_type, target_id, read_opts) do
+        target
+      end
+
+    rows
+    |> Enum.concat(linked)
+    |> Enum.sort_by(& &1.id)
+  end
+
+  defp with_recorded_links(rows, _row, _relationship_name, _read_opts), do: rows
+
+  defp recorded_target(%entity_type{id: id} = row, entity_type, id, _read_opts), do: row
+
+  defp recorded_target(_row, target_type, target_id, read_opts) do
+    EntityOperations.get(target_type, target_id, read_opts)
   end
 
   # Enum params are cast to their column's type in SQL rather than the columns to text, so

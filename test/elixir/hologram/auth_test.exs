@@ -58,9 +58,11 @@ defmodule Hologram.AuthTest do
   alias Hologram.Test.Fixtures.Policy.Module5
   alias Hologram.Test.Fixtures.Policy.Module58, as: ChangedProject
   alias Hologram.Test.Fixtures.Policy.Module59, as: ChangedTask
+  alias Hologram.Test.Fixtures.Policy.Module60, as: BlockableLabel
   alias Hologram.Test.Fixtures.Policy.Module64
   alias Hologram.Test.Fixtures.Policy.Module68, as: LoggedInNote
   alias Hologram.Test.Fixtures.Policy.Module69, as: LoggedInOrPublicNote
+  alias Hologram.Test.Fixtures.Policy.Module70, as: LinkedCreate
   alias Hologram.Test.Fixtures.Policy.Module8
   alias Hologram.Test.Fixtures.Policy.Module9, as: SelfParent
   alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersModule18
@@ -1267,6 +1269,114 @@ defmodule Hologram.AuthTest do
       |> DB.create!()
 
       refute can?(user, :create, %Module64{id: id, project_id: id})
+    end
+  end
+
+  describe "can?/3 for the links recorded on a new entity" do
+    defp create_blockable_label(blocked) do
+      %{blocked: blocked}
+      |> BlockableLabel.new()
+      |> DB.create!()
+    end
+
+    defp new_linked(values, labels) do
+      values
+      |> LinkedCreate.new()
+      |> link_labels(labels)
+    end
+
+    defp link_labels(entity, labels) do
+      Enum.reduce(labels, entity, &Query.add_relationship(&2, :labels, &1))
+    end
+
+    setup do
+      [blocked: create_blockable_label(true), open: create_blockable_label(false)]
+    end
+
+    test "a create rule's any sees them", %{blocked: blocked, open: open} do
+      assert can?(nil, :create, new_linked(%{rule: "any"}, [open, blocked]))
+      refute can?(nil, :create, new_linked(%{rule: "any"}, [open]))
+    end
+
+    test "a create rule's none sees them", %{blocked: blocked, open: open} do
+      assert can?(nil, :create, new_linked(%{rule: "none"}, [open]))
+      refute can?(nil, :create, new_linked(%{rule: "none"}, [open, blocked]))
+    end
+
+    test "a create rule's all sees them", %{blocked: blocked, open: open} do
+      assert can?(nil, :create, new_linked(%{rule: "all"}, [open]))
+      refute can?(nil, :create, new_linked(%{rule: "all"}, [open, blocked]))
+    end
+
+    test "leaves out a recorded delete and a target with no row", %{blocked: blocked} do
+      missing_id = Entity.generate_id()
+
+      entity =
+        %{rule: "any"}
+        |> new_linked([missing_id])
+        |> Query.delete_relationship(:labels, blocked)
+
+      refute can?(nil, :create, entity)
+      assert can?(nil, :create, link_labels(entity, [blocked]))
+    end
+
+    test "reads them for an entity with a nil id", %{blocked: blocked, open: open} do
+      assert can?(nil, :create, %{new_linked(%{rule: "any"}, [blocked]) | id: nil})
+      refute can?(nil, :create, %{new_linked(%{rule: "any"}, [open]) | id: nil})
+    end
+
+    test "a link to the entity itself leads to the entity in hand" do
+      entity = LinkedCreate.new(name: "peer", rule: "peers")
+
+      refute can?(nil, :create, entity)
+      assert can?(nil, :create, Query.add_relationship(entity, :peers, entity))
+    end
+
+    test "leaves the new entity out of a set read from another row" do
+      peer =
+        [name: "peer"]
+        |> LinkedCreate.new()
+        |> DB.create!()
+
+      entity =
+        [name: "new", rule: "peers"]
+        |> LinkedCreate.new()
+        |> Query.add_relationship(:peers, peer)
+
+      assert can?(nil, :create, entity)
+
+      holder =
+        [name: "new"]
+        |> LinkedCreate.new()
+        |> DB.create!()
+
+      :ok = EntityOperations.add_relationship(LinkedCreate, holder.id, :peers, peer.id)
+
+      refute can?(nil, :create, entity)
+    end
+
+    test "a rule delegated to the entity itself sees them", %{blocked: blocked, open: open} do
+      id = Entity.generate_id()
+      values = %{id: id, parent_id: id, rule: "delegated"}
+
+      assert can?(nil, :create, new_linked(values, [blocked]))
+      refute can?(nil, :create, new_linked(values, [open]))
+    end
+
+    test "an update rule still reads the set as stored", %{blocked: blocked} do
+      stored =
+        %{rule: "any"}
+        |> LinkedCreate.new()
+        |> DB.create!()
+
+      entity = link_labels(stored, [blocked])
+
+      assert can?(nil, :create, entity)
+      refute can?(nil, :update, entity)
+
+      :ok = EntityOperations.add_relationship(LinkedCreate, stored.id, :labels, blocked.id)
+
+      assert can?(nil, :update, stored)
     end
   end
 

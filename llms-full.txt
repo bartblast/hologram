@@ -51,7 +51,13 @@ Hologram itself doesn't need `Node.js` or `npm`. You need them only if your app 
 Add the Hologram package to your dependencies list in `mix.exs`:
 
 ```elixir
-{:hologram, "~> 0.12"},
+{:hologram, "~> 0.13"},
+```
+
+If your `mix.exs` has `lazy_html` with `only: :test`, which Phoenix 1.8 or newer adds to new apps, remove the `only: :test` part. Hologram needs `lazy_html` in every environment, and `mix deps.get` fails with a "Dependencies have diverged" error otherwise:
+
+```elixir
+{:lazy_html, ">= 0.1.0"},
 ```
 
 #### 2. Fetch Dependencies
@@ -2056,6 +2062,10 @@ A `$click` binding fires on a plain click, but not on a modified one - the modif
 
 The `$click_outside` event fires when a click lands anywhere outside the bound element and its descendants - the gesture behind dismissible UI like dropdowns, popovers, modals, and menus. A click on the element or inside it does nothing. It is usually rendered only while the element is open, behind a conditional, so it listens for outside clicks just then.
 
+Its action runs before the clicked element's own action, unless it has a delay or its component is still running an action that awaits a `Task`. The params of the clicked element still hold the values from before it. Compute a value that depends on the current state, like a toggled flag, in the action and not in the binding.
+
+Take care with a control that opens a picker inside the part of the page that the `$click_outside` action removes. A file input still opens its file dialog, but its `$change` action never runs. A `<select>` can close before the user picks an option. To avoid both, bind `$click_outside` to an element that contains the opening button and the removed part, so that a click on the control isn't an outside click.
+
 ##### Reach Events
 
 The reach events fire when a scroll container is scrolled so one of its edges comes into view - the basis for patterns like infinite scroll, load-more, and pull-to-refresh. Bind them to the scrolling element, one per edge:
@@ -2366,7 +2376,7 @@ DOM events bubble: an event on a nested element also fires the bindings on its a
 </div>
 ```
 
-Hologram never stops propagation on its own - the modifier is the per-binding opt-in. Note that document-level features rely on bubbling: `$click_outside` bindings and `<window>` / `<document>` bindings only see events that bubble all the way up, so an event stopped by `stop_propagation` never reaches them - clicking such an element inside a dismissible popover will not dismiss it. Sometimes that is exactly the point, but keep it in mind when combining the two. The modifier composes with key filters, `allow_default`, `prevent_default`, `debounce`, and `throttle` - on keyboard events, propagation stops only for keys the filter matches.
+Hologram never stops propagation on its own - the modifier is the per-binding opt-in. Note that `<window>` / `<document>` bindings only see events that bubble all the way up, so an event stopped by `stop_propagation` never reaches them. `$click_outside` bindings don't depend on bubbling. They see a click before any element can stop it, so a click on such an element outside an open popover still dismisses it. The modifier composes with key filters, `allow_default`, `prevent_default`, `debounce`, and `throttle` - on keyboard events, propagation stops only for keys the filter matches.
 
 #### Event Flow
 
@@ -6522,6 +6532,16 @@ end
 
 `DB.create` validates the entity and writes it. It returns `{:ok, entity}` with the timestamps filled in, or `{:error, violations}` with the reasons Entities lists, and nothing is written. The entity keeps the ID `new` gave it, so you can point other entities at it before it's written, in the same transaction or action.
 
+To create an entity with related entities in a to-many, like a task with a tag, add them with `add_relationship` before the create:
+
+```elixir
+Task.new(title: "Write the docs", project_id: project.id)
+|> add_relationship(:tags, urgent)
+|> DB.create()
+```
+
+`DB.create` saves the task and its tags together, so when it returns an error, it has saved neither. The `:create` rules check the tags along with the rest of the task, as Access Control describes.
+
 #### Updating Entities
 
 Change an entity with the write stages, which `use Hologram.DB` imports. Each one sets the new value on the entity and records the change in the entity's struct, so the struct remembers what was changed on it. `DB.update` sends those recorded changes to be written, and nothing else. `put_attribute` sets attributes, and a to-one through its `_id` field:
@@ -6564,6 +6584,8 @@ task =
 ```
 
 Adding a link that's already there, or removing one that isn't, changes nothing. The relationship's field keeps what the query read, so read the entity again to see the new links. An inverse can't be written. To move a task to another project, set the task's `project_id`.
+
+`add_relationship` also works on a new entity, before its create, as Creating Entities above shows.
 
 The write stages combine. One `DB.update` writes everything recorded on the entity, values, counters and links, together.
 
@@ -6808,7 +6830,7 @@ The options on one line must all hold at once, so the member's update line needs
 Each operation checks a different version of the entity:
 
 - `:read` checks each stored entity, and a user gets only the ones a line allows.
-- `:create` checks the new entity, with the values it's created with. A to-many the rule reads, like `count(project.tasks)`, doesn't include the entity being created.
+- `:create` checks the new entity, with the values and relationships it's created with. The `:update` lines aren't asked about those relationships. A to-many of the new entity holds the entities added before the create, so with the tags from Writing Data, `allow :create, when: none(tag <- tags, tag.name == "archived")` refuses a task created with the archived tag. A to-many of another entity, like `project.tasks`, doesn't include the entity being created.
 - `:update` checks the entity as stored, before the change. Rules About Changes below shows how to check the values after it.
 - `:delete` checks the entity as stored. Users can't be deleted yet, so a `:delete` line on the user entity type fails the build, as The User Entity in Entities says.
 

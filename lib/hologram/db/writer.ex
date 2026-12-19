@@ -25,7 +25,8 @@ defmodule Hologram.DB.Writer do
   # A rule reads a reference naming no row as nil, and another transaction can commit that row
   # before the write's foreign key check finds it: a write that then lands on it went through on a
   # row no rule judged, so it's refused and rolled back. An update learns which targets were absent
-  # from its own judging; an evaluated create reads every reference it sets before its rule does.
+  # from its own judging; an evaluated create reads every reference it sets and every target it links
+  # before its rule does.
 
   require Hologram.Query
 
@@ -62,6 +63,9 @@ defmodule Hologram.DB.Writer do
   def cancel(job_type, id), do: cancel_row(job_type, id, nil)
 
   # The given revisions are stored in place of the write's stamp, see EntityOperations.create/2.
+  #
+  # The links recorded on the struct are written with the row, under the create's rule alone: it
+  # covers everything the row is created with, so no update rule is asked about them.
   @doc false
   @spec create(struct, %{atom => non_neg_integer}) ::
           {:ok, struct} | {:error, %{atom => list(atom | {atom, any})}}
@@ -82,16 +86,16 @@ defmodule Hologram.DB.Writer do
           # The row being inserted is the struct in hand, so the claim is evaluated against it -
           # inside the transaction the insert runs in, which is what holds the grants the answer
           # rests on, and the related rows its delegations read, until the row lands. The
-          # references are read first: a target found stays locked for the rule, and one missing
-          # refuses the create if it lands. Read after the rule, a target committed in between
-          # would be found while the rule judged it absent.
-          absent = absent_references(stamped)
+          # targets of its references and links are read first: one found stays locked for the
+          # rule, and one missing refuses the create if it lands. Read after the rule, a target
+          # committed in between would be found while the rule judged it absent.
+          absent = absent_targets(stamped)
 
           evaluate_operation!(:create, stamped)
 
           stamped
           |> insert_as(authority, revisions)
-          |> refuse_absent_references!(stamped, absent)
+          |> refuse_absent_targets!(stamped, absent)
         else
           insert_as(stamped, authority, revisions)
         end
@@ -301,6 +305,12 @@ defmodule Hologram.DB.Writer do
 
   defp actor_kind(_job, _actor_id), do: :user
 
+  # The links recorded on a row being created. A recorded delete changes nothing: a new row has no
+  # links to remove.
+  defp added_links(entity) do
+    Map.filter(entity.__meta__.relationship_ops, fn {_key, op} -> op == :add end)
+  end
+
   defp apply_relationship_op(:add, entity_type, id, relationship_name, target_id, opts) do
     EntityOperations.add_relationship(entity_type, id, relationship_name, target_id, opts)
   end
@@ -425,28 +435,34 @@ defmodule Hologram.DB.Writer do
       message: "not allowed to #{operation} #{inspect(row.__struct__)} #{inspect(row.id)}"
   end
 
-  # The reference fields a create sets to an id no row holds yet. Each target found is read FOR KEY
-  # SHARE, the lock the insert's foreign key check takes on it a moment later anyway, so the create
-  # waits on nothing it wouldn't have waited on: the target can't be deleted or re-keyed until the
-  # commit, and the rule's own read of it holds its values. An invalid id is left to the insert,
-  # which answers it with violations, and so is a reference to the row being inserted, which no
+  # The reference fields a create sets to an id no row holds yet, and the to-many relationships it
+  # links such an id by. Each target found is read FOR KEY SHARE, the lock the foreign key check of
+  # the insert or of the link takes on it a moment later anyway, so the create waits on nothing it
+  # wouldn't have waited on: the target can't be deleted or re-keyed until the commit, and the
+  # rule's own read of it holds its values. An invalid id is left to the write, which answers a
+  # reference with violations and raises for a link. So is the id of the row being inserted, which no
   # other transaction can commit and which this read would always find missing: the rule judges that
-  # link on the row in hand. Only a reference to the row's own type can be one: an id the row shares
-  # with a row of another type is read like any other reference, since another transaction can
-  # commit that row.
-  defp absent_references(%entity_type{id: id} = entity) do
-    entity_type.__relationships__()
-    |> Enum.reject(fn {_name, target_type, _opts} -> is_list(target_type) end)
-    |> Enum.flat_map(fn {name, target_type, _opts} ->
-      field = String.to_existing_atom("#{name}_id")
-      target_id = Map.fetch!(entity, field)
+  # target on the row in hand. Only a target of the row's own type can be it: an id the row shares
+  # with a row of another type is read like any other, since another transaction can commit that
+  # row.
+  defp absent_targets(%entity_type{} = entity) do
+    references =
+      for {name, target_type, _opts} <- entity_type.__relationships__(),
+          not is_list(target_type),
+          field = String.to_existing_atom("#{name}_id"),
+          target_id = Map.fetch!(entity, field),
+          target_absent?(entity, target_type, target_id) do
+        field
+      end
 
-      if target_id != nil and not (target_type == entity_type and target_id == id) and
-           Validator.attribute_value_valid?(target_id, :id) and
-           EntityOperations.get(target_type, target_id, lock: :key_share) == nil,
-         do: [field],
-         else: []
-    end)
+    links =
+      for {{name, target_id}, :add} <- Enum.sort(entity.__meta__.relationship_ops),
+          target_type = Entity.related_type(entity_type, name),
+          target_absent?(entity, target_type, target_id) do
+        name
+      end
+
+    references ++ links
   end
 
   # What DB.read answers for the row right after the update, read inside the update's own
@@ -463,15 +479,16 @@ defmodule Hologram.DB.Writer do
     |> DB.read()
   end
 
-  # A create that landed with a reference its rule read as absent landed on a row the rule didn't
-  # judge, so it's refused and rolled back with its oplog entry and its creator's grants. Worded as
-  # the rule's own refusal, since whether a row exists isn't something a refusal may say. A create
-  # the foreign key refused answers with its violations, as it would have anyway.
-  defp refuse_absent_references!({:ok, _created}, entity, [_field | _rest]) do
+  # A create can land with a reference or a link whose target its rule read as absent. The rule
+  # didn't judge that row, so the create is refused and rolled back with its oplog entries and its
+  # creator's grants. Worded as the rule's own refusal, since whether a row exists isn't something a
+  # refusal may say. A create a reference's foreign key refused answers with its violations, as it
+  # would have anyway.
+  defp refuse_absent_targets!({:ok, _created}, entity, [_name | _rest]) do
     raise_denied!(:create, entity)
   end
 
-  defp refuse_absent_references!(result, _entity, _absent), do: result
+  defp refuse_absent_targets!(result, _entity, _absent), do: result
 
   # The fields an update changes, as allow lines name them: an attribute by its name, a to-one by
   # its relationship's rather than its reference field's, a to-many by its own.
@@ -539,10 +556,20 @@ defmodule Hologram.DB.Writer do
     if authority == :rules, do: check_fields!(row, fields, change), else: @not_judged
   end
 
-  defp insert_as(stamped, authority, revisions) do
+  # The row goes first and its links follow, all inside one transaction: a refused value leaves the
+  # links unwritten, and a link that raises takes the row with it.
+  defp insert_as(%entity_type{id: id} = stamped, authority, revisions) do
     cleaned = clean(stamped)
+    links = added_links(stamped)
+    link_opts = stamp_opts(stamped.__meta__.stamp, nil)
 
-    Authority.with_authority(authority, fn -> EntityOperations.create(cleaned, revisions) end)
+    Authority.with_authority(authority, fn ->
+      with {:ok, created} <- EntityOperations.create(cleaned, revisions) do
+        apply_relationship_ops(entity_type, id, links, link_opts)
+
+        {:ok, created}
+      end
+    end)
   end
 
   # The row the given change leaves, for the rules covering the given fields that read it, with the
@@ -636,6 +663,14 @@ defmodule Hologram.DB.Writer do
   defp run_as_server?(%{__meta__: %Metadata{claim: :trust}}), do: true
 
   defp run_as_server?(_entity), do: not Context.session?()
+
+  # Whether a target of the given row being created has no row, locking the one found. See
+  # absent_targets/1 for the ids left out.
+  defp target_absent?(%entity_type{id: id}, target_type, target_id) do
+    not (target_type == entity_type and target_id == id) and
+      Validator.attribute_value_valid?(target_id, :id) and
+      EntityOperations.get(target_type, target_id, lock: :key_share) == nil
+  end
 
   defp update_as(entity_type, id, changes, opts, authority) do
     Authority.with_authority(authority, fn ->

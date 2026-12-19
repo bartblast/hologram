@@ -133,8 +133,8 @@ defmodule Hologram.Query do
 
   @doc """
   Records on the given entity struct that the given to-many relationship gains an edge to the
-  given target entity, and returns the struct - the edge is added when DB.update/1 writes the
-  struct.
+  given target entity, and returns the struct - the edge is added when DB.create/1 or DB.update/1
+  writes the struct.
 
   The entity is an entity struct - one a query read, or one Entity.new/2 constructed. The
   relationship is one of its declared to-many relationships, and the target an entity struct of the
@@ -197,7 +197,8 @@ defmodule Hologram.Query do
   given target entity, and returns the struct - the edge is deleted when DB.update/1 writes the
   struct. add_relationship/3 with the opposite operation: the same arguments, the same recording,
   the same replacement of an earlier operation on the edge, and deleting an edge the relationship
-  does not hold is a no-op at the write.
+  does not hold is a no-op at the write. So it changes nothing when DB.create/1 writes the struct,
+  since a new entity has no edges.
 
   Raises Hologram.MisuseError when the entity is not an entity struct, when the target is neither an
   entity struct nor an id, when it is an entity of another type or one without an id, or when the
