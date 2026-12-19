@@ -201,6 +201,28 @@ defmodule HologramPagesBenchmark.ScenarioTest do
     end
   end
 
+  test "raises on a measurement name of two kinds", %{tmp_dir: tmp_dir} do
+    for steps <- [
+          ~s|[{:wait_synced, "ready"}, {:reload, "ready"}]|,
+          ~s|[{:wait, "ready", 1}, {:reload, "ready"}]|,
+          ~s|[{:repeat, 2, [{:wait, "ready", 1}]}, {:wait_synced, "ready"}]|
+        ] do
+      path = write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/a", steps: #{steps}}]}|)
+
+      assert_raise ArgumentError,
+                   "the scenario at #{path} has a measurement name of two kinds in the steps of " <>
+                     "page /a",
+                   fn -> Scenario.load(path) end
+    end
+  end
+
+  test "takes a measurement name that steps of one kind share", %{tmp_dir: tmp_dir} do
+    steps = ~s|[{:wait, "act", 1}, {:wait, "act", 2}, {:reload, "again"}, {:reload, "again"}]|
+    path = write_scenario!(tmp_dir, ~s|%{pages: [%{path: "/a", steps: #{steps}}]}|)
+
+    assert %{pages: [%{path: "/a"}]} = Scenario.load(path)
+  end
+
   test "raises on a malformed repeat", %{tmp_dir: tmp_dir} do
     for step <- [
           ~s|{:repeat, 0, [{:click, "#a"}]}|,

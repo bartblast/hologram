@@ -141,6 +141,13 @@ defmodule HologramPagesBenchmark.Scenario do
       "needs the steps of page #{page.path} as a list of steps, see scenarios/pages.exs"
     )
 
+    # The browser part keeps one kind of time per name, and would fail only after the builds.
+    check!(
+      one_kind_per_name?(steps),
+      path,
+      "has a measurement name of two kinds in the steps of page #{page.path}"
+    )
+
     check!(
       text?(Map.get(page, :nav_link, "-")),
       path,
@@ -219,6 +226,25 @@ defmodule HologramPagesBenchmark.Scenario do
   end
 
   defp valid_step?(_step), do: false
+
+  # Whether no name stands for two of an action, a synced event and a reload.
+  defp one_kind_per_name?(steps) do
+    names =
+      steps
+      |> Enum.flat_map(&step_names/1)
+      |> Enum.uniq()
+      |> Enum.map(fn {_kind, name} -> name end)
+
+    names == Enum.uniq(names)
+  end
+
+  defp step_names({:wait, action, _total}), do: [{:action, action}]
+
+  defp step_names({kind, name}) when kind in [:reload, :wait_synced], do: [{kind, name}]
+
+  defp step_names({:repeat, _times, steps}), do: Enum.flat_map(steps, &step_names/1)
+
+  defp step_names(_step), do: []
 
   # The steps the browser part can run inside the page.
   defp repeatable_step?({:click, _selector}), do: true
