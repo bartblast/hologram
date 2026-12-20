@@ -9,6 +9,15 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
 
   @moduletag :consistency
 
+  describe "get_cwd/0" do
+    # The client has no file system yet, so it answers {:error, :enoent} (#1532),
+    # whereas the server answers with its working directory.
+    test "working directory" do
+      assert {:ok, cwd} = :file.get_cwd()
+      assert is_list(cwd)
+    end
+  end
+
   describe "native_name_encoding/0" do
     test "returns utf8" do
       assert :file.native_name_encoding() == :utf8
