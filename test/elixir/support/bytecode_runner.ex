@@ -80,6 +80,18 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
+  Decodes a call's result from the JSON the JS side made of it (see `resultJson` in
+  bytecode_runner.mjs). JSON that isn't a result Elixir can read gives a crash, like a JS exception
+  does.
+  """
+  @spec decode_js_result(String.t()) :: js_result_with_stacktrace
+  def decode_js_result(json) do
+    decode_result(json)
+  rescue
+    error -> {:crash, "undecodable result: " <> Exception.message(error)}
+  end
+
+  @doc """
   Returns the keys of the instructions the module's functions use, without module_info/0,1:
   the opcode, or `{opcode, name}` for named instructions like `{:test, :is_list, ...}`.
   """
@@ -201,7 +213,7 @@ defmodule Hologram.Test.BytecodeRunner do
     results =
       for line <- String.split(output, ["\r\n", "\n"]),
           String.starts_with?(line, @result_marker),
-          do: decode_line(String.replace_prefix(line, @result_marker, ""))
+          do: decode_js_result(String.replace_prefix(line, @result_marker, ""))
 
     if length(results) != length(calls) do
       raise "expected #{length(calls)} results from node, got #{length(results)}:\n#{output}"
@@ -783,14 +795,6 @@ defmodule Hologram.Test.BytecodeRunner do
       |> URI.encode(&(URI.char_unreserved?(&1) or &1 in ~c"/:"))
 
     if String.starts_with?(path, "/"), do: "file://" <> path, else: "file:///" <> path
-  end
-
-  # A line node printed that isn't a result Elixir can read crashes its call only, like a JS
-  # exception does.
-  defp decode_line(json) do
-    decode_result(json)
-  rescue
-    error -> {:crash, "undecodable result: " <> Exception.message(error)}
   end
 
   defp decode_result(json) do

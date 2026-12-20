@@ -189,8 +189,9 @@ jobs:
         run: mix compile --all-warnings --warnings-as-errors
 
       # Step: Execute lib Elixir tests, except the ones that run in a job of their own: the
-      # compile task tests (lib_compile_task_tests), the database tests (lib_database_tests)
-      # and the consistency tests (lib_checks). Excluding the database tests also tells the
+      # compile task tests (lib_compile_task_tests), the database tests (lib_database_tests),
+      # the consistency tests (lib_checks) and the stdlib suites (elixir_and_otp_test_suites),
+      # which the test helper excludes by itself. Excluding the database tests also tells the
       # suite's test helper not to boot the database, so this job needs no server.
       # On Linux the literal super carrier is raised from the default 1 GB to 4 GB (reserved
       # address space, not RAM). Erased persistent terms, like the call graph copies that
@@ -956,6 +957,115 @@ jobs:
       - name: Run lib Elixir consistency tests
         timeout-minutes: 10
         run: mix test --warnings-as-errors --only consistency --exclude database
+
+  elixir_and_otp_test_suites:
+    runs-on: ubuntu-latest
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
+    needs: lib_checks
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    timeout-minutes: 20
+    name: Elixir and OTP Test Suites on ubuntu-latest, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    strategy:
+      fail-fast: false
+      # Runs test suites of OTP and Elixir themselves on the client runtime, in headless Chrome.
+      # Their sources are fetched for the installed versions, so the suites differ per version.
+      #
+      # The versions must stay in sync with the lib_tests matrix. These two of its tiers cover
+      # every Elixir and Erlang/OTP version there. The third one is left out, because every job
+      # takes a slot of the 40-job limit.
+      matrix:
+        include:
+          - elixir: "1.19.7"
+            otp: "28.5"
+            node: "24.13.0"
+          - elixir: "1.20.5"
+            otp: "29.2"
+            node: "24.13.0"
+    steps:
+      # Step: Setup Elixir + Erlang/OTP image as the base.
+      - name: Set up Elixir
+        uses: erlef/setup-beam@v1
+        with:
+          hexpm-mirrors: |
+            https://builds.hex.pm
+            https://cdn.jsdelivr.net/hex
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+
+      # Step: Checkout the code.
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Step: Setup Node.js.
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+
+      ### LIB CHECKS ###
+
+      # Step: Restore the lib Elixir dependencies cache.
+      # This job only restores the lib caches, since it runs downloaded test code. The lib checks
+      # and lib tests save them.
+      - name: Restore lib Elixir deps cache
+        uses: actions/cache/restore@v6
+        env:
+          cache-name: cache-lib-elixir-deps
+        with:
+          path: deps
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('mix.lock') }}
+
+      # Step: Restore the lib Elixir build cache.
+      - name: Restore lib Elixir build cache
+        uses: actions/cache/restore@v6
+        env:
+          cache-name: cache-lib-elixir-build
+        with:
+          path: _build
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('mix.lock') }}
+
+      # Step: Download lib Elixir dependencies.
+      # If unchanged, uses the cached version.
+      - name: Download lib Elixir deps
+        uses: nick-fields/retry@v4
+        with:
+          command: mix deps.get
+          timeout_minutes: 3
+          max_attempts: 10
+
+      # Step: Download lib JavaScript dependencies.
+      - name: Download lib JavaScript deps
+        uses: nick-fields/retry@v4
+        with:
+          command: cd assets && npm clean-install
+          shell: bash
+          timeout_minutes: 3
+          max_attempts: 10
+
+      # Step: Compile the lib project.
+      - name: Compile lib project
+        run: mix compile
+
+      # Step: Execute the stdlib suites and the tests of their runner.
+      # The files are named, because selecting by tag alone makes ExUnit load every test file of
+      # the suite before it excludes the tests in them. --exclude database tells the suite's test
+      # helper not to boot the database, so this job needs no server.
+      - name: Run lib stdlib tests
+        timeout-minutes: 10
+        run: mix test --warnings-as-errors --only stdlib --exclude database test/elixir/stdlib test/elixir/support/stdlib_runner_test.exs
+
+      # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
+      - name: Archive ChromeDriver logs
+        # Execute the step if the job has failed or a browser hang was reported, but don't execute it if the job has been canceled.
+        if: ${{ !cancelled() && (failure() || hashFiles('tmp/chromedriver/**/hangs.txt') != '') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: stdlib-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
+          path: tmp/chromedriver
 
   feature_tests:
     runs-on: ubuntu-latest

@@ -1,0 +1,161 @@
+defmodule Hologram.Test.StdlibRunnerTest do
+  use Hologram.Test.BasicCase, async: false
+
+  import ExUnit.CaptureIO
+  import Hologram.Test.StdlibRunner
+
+  alias Hologram.Test.StdlibPage
+  alias Hologram.Test.StdlibSuite
+  alias Wallaby.HTTPClient
+  alias Wallaby.SessionStore
+
+  @moduletag :skip_on_windows
+  @moduletag :stdlib
+  # Chrome's first start on a fresh machine can take minutes.
+  @moduletag timeout: 300_000
+  @moduletag :tmp_dir
+
+  describe "run/4" do
+    test "runs an OTP suite, with a new browser after a case that hangs", %{tmp_dir: tmp_dir} do
+      # Shows that browsers/0 finds a running browser, for the check that none is left. It starts
+      # before the suite is compiled, so it may wait as long as the test may run.
+      browser_seen = Task.async(fn -> wait_until(fn -> browsers() != [] end, 300_000) end)
+
+      statuses =
+        @fixtures_dir
+        |> Path.join("stdlib/runner_SUITE.erl")
+        |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"))
+        |> run_suite(tmp_dir, case_timeout: 1_000, log_dir: tmp_dir, not_run: [:not_run])
+
+      assert [
+               passes: :passed,
+               fails_match:
+                 {:failed, "** (MatchError) no match of right hand side value" <> _rest},
+               misses_function:
+                 {:failed, ":missing_module.missing_function/1 isn't on the client"},
+               returns_failure: {:failed, "returned {:failed, :returned}"},
+               returns_skip: {:skipped, ~c"returned"},
+               throws_skip: {:skipped, ~c"thrown"},
+               loops: {:failed, "no answer within 1000 ms"},
+               never_settles: {:failed, "no answer within 1000 ms"},
+               passes_after_hangs: :passed
+             ] = statuses
+
+      Task.await(browser_seen)
+      wait_until(fn -> browsers() == [] end)
+
+      # A case that fails both times has its error in the result already.
+      refute tmp_dir
+             |> Path.join("hangs.txt")
+             |> File.exists?()
+    end
+
+    test "reports a case that hangs only in its first browser", %{tmp_dir: tmp_dir} do
+      page_path = Path.join(tmp_dir, "page.html")
+      answer = ~s/Promise.resolve('{"ok": {"atom": "ok"}}')/
+
+      write_page(page_path, "name === 'hangs_once' ? new Promise(() => {}) : #{answer}")
+
+      # The second browser gets a page on which every case answers.
+      :telemetry.attach(
+        page_path,
+        [:bandit, :request, :stop],
+        &__MODULE__.handle_request/4,
+        {page_path, answer}
+      )
+
+      on_exit(fn -> :telemetry.detach(page_path) end)
+
+      suite = %StdlibSuite{
+        beam_dir: tmp_dir,
+        cases: [my_suite: :passes, my_suite: :hangs_once],
+        kind: :otp,
+        modules: [:my_suite]
+      }
+
+      {results, output} =
+        with_io(fn -> run(suite, "page.html", tmp_dir, case_timeout: 1_000, log_dir: tmp_dir) end)
+
+      assert [%{name: :passes, status: :passed}, %{name: :hangs_once, status: :passed}] = results
+
+      message =
+        ":my_suite :hangs_once answered only in a second browser: no answer within 1000 ms\n"
+
+      assert output =~ message
+
+      assert tmp_dir
+             |> Path.join("hangs.txt")
+             |> File.read!() == message
+    end
+
+    test "leaves no browser when it's cut off while the browser hangs", %{tmp_dir: tmp_dir} do
+      # Exit callbacks run in reverse order, so this one runs after the runner's.
+      on_exit(fn -> wait_until(fn -> browsers() == [] end) end)
+
+      tmp_dir
+      |> Path.join("page.html")
+      |> write_page("null")
+
+      suite = %StdlibSuite{
+        beam_dir: tmp_dir,
+        cases: [my_suite: :my_case],
+        kind: :otp,
+        modules: [:my_suite]
+      }
+
+      # ChromeDriver refuses the timeout, once the page is loaded.
+      assert_raise MatchError, fn -> run(suite, "page.html", tmp_dir, case_timeout: -1) end
+
+      # ExUnit's cutoff would fail the test, so this leaves behind what it does: a request the
+      # browser never answers. Without one ChromeDriver can still end the browser.
+      [session] = SessionStore.list_sessions_for(owner_pid: self())
+      params = %{args: [], script: "while (true) {}"}
+      spawn(fn -> HTTPClient.request(:post, session.url <> "/execute/async", params) end)
+      Process.sleep(500)
+    end
+
+    test "runs an ExUnit file", %{tmp_dir: tmp_dir} do
+      statuses =
+        @fixtures_dir
+        |> Path.join("stdlib/runner_cases.exs")
+        |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
+        |> run_suite(tmp_dir, [])
+
+      assert [
+               "test calls a hand-ported function": :passed,
+               "test fails an assertion": {:failed, "** (ExUnit.AssertionError)" <> details},
+               "test raises": {:failed, "** (ArgumentError) my message"},
+               "test returns a skip tuple": :passed
+             ] = statuses
+
+      assert details =~ ~s'left:  "ABC"\nright: "abc"'
+    end
+  end
+
+  @doc false
+  @spec handle_request([atom], map, map, {Path.t(), String.t()}) :: :ok
+  def handle_request(_event, _measurements, _metadata, {page_path, answer}),
+    do: write_page(page_path, answer)
+
+  # The browsers this BEAM started, by the switch BrowserSession.start_wallaby/1 gives them.
+  defp browsers do
+    {output, 0} = System.cmd("ps", ["-A", "-ww", "-o", "command="])
+
+    output
+    |> String.split("\n")
+    |> Enum.filter(&(&1 =~ ~r/--hologram-test-run=#{System.pid()}( |$)/))
+  end
+
+  defp run_suite(suite, tmp_dir, opts) do
+    on_exit(fn -> StdlibSuite.unload(suite) end)
+
+    static_dir = Path.join(tmp_dir, "static")
+    page = StdlibPage.build!(suite, static_dir)
+
+    for result <- run(suite, page, static_dir, opts), do: {result.name, result.status}
+  end
+
+  defp write_page(path, answer) do
+    File.write!(path, "<script>globalThis.runCase = (_module, name) => #{answer};</script>")
+  end
+end
