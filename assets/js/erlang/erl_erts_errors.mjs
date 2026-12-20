@@ -51,6 +51,7 @@ const Erlang_Erl_Erts_Errors = {
       not_map: "not a map",
       not_number: "not a number",
       not_pid: "not a pid",
+      not_port: "not a port",
       not_proper_list: "not a proper list",
       not_ref: "not a reference",
       not_string: "not a list of characters",
@@ -560,6 +561,14 @@ const Erlang_Erl_Erts_Errors = {
         return listToSomething(args[0], {notEncodable: "a pid"});
       }
 
+      case "list_to_port": {
+        if (args?.length !== 1) {
+          return [];
+        }
+
+        return listToSomething(args[0], {notEncodable: "a port"});
+      }
+
       case "list_to_ref": {
         if (args?.length !== 1) {
           return [];
@@ -684,6 +693,9 @@ const Erlang_Erl_Erts_Errors = {
 
       case "pid_to_list":
         return ["not_pid"];
+
+      case "port_to_list":
+        return ["not_port"];
 
       case "posixtime_to_universaltime": {
         if (args?.length !== 1) {

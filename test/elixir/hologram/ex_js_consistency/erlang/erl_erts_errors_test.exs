@@ -478,6 +478,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang list_to_port: bad content" do
+      stacktrace = [{:erlang, :list_to_port, [[97]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => ["not a textual representation of ", "a port"]
+             }
+    end
+
+    test "erlang list_to_port: arity instead of args" do
+      stacktrace = [{:erlang, :list_to_port, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
     test "erlang list_to_ref: bad content" do
       stacktrace = [{:erlang, :list_to_ref, [[97]], @error_info}]
 
@@ -1146,6 +1160,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       stacktrace = [{:erlang, :pid_to_list, [:a], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
+    end
+
+    test "erlang port_to_list: not a port" do
+      stacktrace = [{:erlang, :port_to_list, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a port"}
     end
 
     test "erlang posixtime_to_universaltime: arity instead of args" do

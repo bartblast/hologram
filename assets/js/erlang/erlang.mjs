@@ -5022,6 +5022,69 @@ const Erlang = {
   // End list_to_pid/1
   // Deps: []
 
+  // Start list_to_port/1
+  "list_to_port/1": (codePoints) => {
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "list_to_port", [
+        codePoints,
+      ]);
+    };
+
+    if (!Type.isProperList(codePoints)) {
+      raiseBadarg();
+    }
+
+    // The BEAM reads at most 38 characters
+    if (Type.listLength(codePoints) > 38) {
+      raiseBadarg();
+    }
+
+    const segments = [];
+
+    for (const item of Type.listItems(codePoints)) {
+      if (
+        !Type.isInteger(item) ||
+        !Bitstring.isUnicodeScalarValue(Type.integerToBigInt(item))
+      ) {
+        raiseBadarg();
+      }
+
+      segments.push(Type.bitstringSegment(item, {type: "utf8"}));
+    }
+
+    const regex = /^#Port<([0-9]+)\.([0-9]+)>$/;
+    const matches = Bitstring.toText(Type.bitstring(segments)).match(regex);
+
+    if (matches === null) {
+      raiseBadarg();
+    }
+
+    // The BEAM reads the node number into 32 bits and the ID into 64, so larger ones wrap around
+    const localIncarnationId = Number(BigInt.asUintN(32, BigInt(matches[1])));
+    const id = BigInt.asUintN(64, BigInt(matches[2]));
+
+    const portInfo = ERTS.nodeTable.getNodeAndCreation(localIncarnationId);
+
+    if (portInfo === null) {
+      raiseBadarg();
+    }
+
+    // The BEAM limits only the IDs of its own ports, to 60 bits
+    if (localIncarnationId === 0 && id > 0xfffffffffffffffn) {
+      raiseBadarg();
+    }
+
+    // A port ID is a Number, or a BigInt when a Number can't hold it exactly
+    const number = Number(id);
+
+    return Type.port(portInfo.node, [
+      Number.isSafeInteger(number) ? number : id,
+      portInfo.creation,
+    ]);
+  },
+  // End list_to_port/1
+  // Deps: []
+
   // Start list_to_ref/1
   "list_to_ref/1": (codePoints) => {
     const raiseBadarg = () => {
@@ -5828,6 +5891,32 @@ const Erlang = {
     return Bitstring.toCodepoints(Type.bitstring(pidText));
   },
   // End pid_to_list/1
+  // Deps: []
+
+  // Start port_to_list/1
+  "port_to_list/1": (port) => {
+    if (!Type.isPort(port)) {
+      Interpreter.raiseBifError("badarg", "erlang", "port_to_list", [port]);
+    }
+
+    const [id, creation] = port.segments;
+
+    const localIncarnationId = ERTS.nodeTable.getLocalIncarnationId(
+      port.node,
+      creation,
+    );
+
+    return Type.charlist(`#Port<${localIncarnationId}.${id}>`);
+  },
+  // End port_to_list/1
+  // Deps: []
+
+  // The client never has an open port.
+  // Start ports/0
+  "ports/0": () => {
+    return Type.list();
+  },
+  // End ports/0
   // Deps: []
 
   // Start posixtime_to_universaltime/1

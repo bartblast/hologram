@@ -9184,6 +9184,132 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "list_to_port/1" do
+    test "valid textual representation of port" do
+      # The port/1 helper calls list_to_port/1 itself, so the expected port is decoded instead.
+      port = :erlang.binary_to_term(<<131, 120, 119, 13, "nonode@nohost", 11::64, 0::32>>)
+
+      assert :erlang.list_to_port(~c"#Port<0.11>") == port
+    end
+
+    # Client-only: the BEAM knows the node only while it's connected to it
+    # test "textual representation of a server node port"
+
+    # Client-only: the BEAM knows the node only while it's connected to it
+    # test "reads back what port_to_list/1 writes for a server node port"
+
+    test "ID over 2^53" do
+      port = :erlang.list_to_port(~c"#Port<0.9007199254740993>")
+
+      assert :erlang.port_to_list(port) == ~c"#Port<0.9007199254740993>"
+    end
+
+    test "largest ID" do
+      port = :erlang.list_to_port(~c"#Port<0.1152921504606846975>")
+
+      assert :erlang.port_to_list(port) == ~c"#Port<0.1152921504606846975>"
+    end
+
+    test "ID that wraps around at 64 bits" do
+      assert :erlang.list_to_port(~c"#Port<0.18446744073709551621>") == port("0.5")
+    end
+
+    test "local incarnation ID that wraps around at 32 bits" do
+      assert :erlang.list_to_port(~c"#Port<4294967296.5>") == port("0.5")
+    end
+
+    test "38 characters" do
+      zeros = String.duplicate("0", 28)
+
+      assert :erlang.list_to_port(~c"#Port<0.#{zeros}5>") == port("0.5")
+    end
+
+    test "over 38 characters" do
+      zeros = String.duplicate("0", 29)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a port"),
+                   {:erlang, :list_to_port, [~c"#Port<0.#{zeros}5>"]}
+    end
+
+    test "too large ID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a port"),
+                   {:erlang, :list_to_port, [~c"#Port<0.1152921504606846976>"]}
+    end
+
+    # Client-only: the BEAM knows the node only while it's connected to it
+    # test "ID over 60 bits of a server node port"
+
+    test "non-existent local incarnation ID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a port"),
+                   {:erlang, :list_to_port, [~c"#Port<999.5>"]}
+    end
+
+    test "invalid textual representation of port" do
+      for text <- [
+            ~c"",
+            ~c"#Port<0>",
+            ~c"#Port<0.>",
+            ~c"#Port<.5>",
+            ~c"#Port<0.5.6>",
+            ~c"#Port<0.-5>",
+            ~c"#Port<0.5",
+            ~c"#Port<0.5>x",
+            ~c"x#Port<0.5>",
+            ~c"#port<0.5>"
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a textual representation of a port"),
+                     {:erlang, :list_to_port, [text]}
+      end
+    end
+
+    test "not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list"),
+                   {:erlang, :list_to_port, [123]}
+    end
+
+    test "improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list"),
+                   {:erlang, :list_to_port, [[?#, ?P | ?o]]}
+    end
+
+    test "a list that contains a non-integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a port"),
+                   {:erlang, :list_to_port, [[35, :abc, 80]]}
+    end
+
+    test "a list that contains an invalid codepoint" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a port"),
+                   {:erlang, :list_to_port, [[35, 255, 80]]}
+    end
+
+    test "a list that contains a surrogate" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a port"),
+                   {:erlang, :list_to_port, [[35, 0xD800, 80]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.list_to_port(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :list_to_port, [:abc], @erts_info}
+    end
+  end
+
   describe "list_to_ref/1" do
     test "valid textual representation of reference for local node" do
       assert :erlang.list_to_ref(~c"#Ref<0.1.2.3>") == ref("0.1.2.3")
@@ -11460,6 +11586,51 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert top_frame == {:erlang, :pid_to_list, [:abc], @erts_info}
     end
   end
+
+  describe "port_to_list/1" do
+    test "local port" do
+      port = :erlang.binary_to_term(<<131, 120, 119, 13, "nonode@nohost", 11::64, 0::32>>)
+
+      assert :erlang.port_to_list(port) == ~c"#Port<0.11>"
+    end
+
+    test "ID over 2^53" do
+      port =
+        :erlang.binary_to_term(
+          <<131, 120, 119, 13, "nonode@nohost", 9_007_199_254_740_993::64, 0::32>>
+        )
+
+      assert :erlang.port_to_list(port) == ~c"#Port<0.9007199254740993>"
+    end
+
+    test "server node port" do
+      port = :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5::64, 7::32>>)
+
+      assert to_string(:erlang.port_to_list(port)) =~ ~r/^#Port<[1-9]\d*\.5>$/
+    end
+
+    test "not a port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a port"),
+                   {:erlang, :port_to_list, [123]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.port_to_list(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :port_to_list, [:abc], @erts_info}
+    end
+  end
+
+  # Client-only: the BEAM has open ports of its own
+  # describe "ports/0"
 
   describe "posixtime_to_universaltime/1" do
     test "epoch" do

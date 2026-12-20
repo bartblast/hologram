@@ -1160,6 +1160,35 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang list_to_port: bad content", () => {
+      const stacktrace = erlangStacktrace(
+        "list_to_port",
+        Type.list([Type.list([Type.integer(97)])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.list([
+              Type.bitstring("not a textual representation of "),
+              Type.bitstring("a port"),
+            ]),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang list_to_port: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("list_to_port", Type.integer(1));
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang list_to_ref: bad content", () => {
       const stacktrace = erlangStacktrace(
         "list_to_ref",
@@ -2624,6 +2653,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(
         result,
         Type.map([[Type.integer(1), Type.bitstring("not a pid")]]),
+      );
+    });
+
+    it("erlang port_to_list: not a port", () => {
+      const stacktrace = erlangStacktrace(
+        "port_to_list",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a port")]]),
       );
     });
 

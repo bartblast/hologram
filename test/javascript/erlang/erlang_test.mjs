@@ -17524,6 +17524,222 @@ describe("Erlang", () => {
     });
   });
 
+  describe("list_to_port/1", () => {
+    const list_to_port = Erlang["list_to_port/1"];
+
+    beforeEach(() => {
+      ERTS.nodeTable.reset();
+    });
+
+    it("valid textual representation of port", () => {
+      const result = list_to_port(Type.charlist("#Port<0.11>"));
+      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [11, 0]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("textual representation of a server node port", () => {
+      ERTS.nodeTable.getLocalIncarnationId("server1", 5);
+
+      const result = list_to_port(Type.charlist("#Port<1.11>"));
+      const expected = Type.port("server1", [11, 5]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("reads back what port_to_list/1 writes for a server node port", () => {
+      // The client's node with another creation counts as another node.
+      const nodes = [
+        [ERTS.nodeTable.CLIENT_NODE, 1],
+        ["server1", 5],
+      ];
+
+      for (const [node, creation] of nodes) {
+        const port = Type.port(node, [11, creation]);
+        const result = list_to_port(Erlang["port_to_list/1"](port));
+
+        assert.deepStrictEqual(result, port);
+      }
+    });
+
+    it("ID over 2^53", () => {
+      const result = list_to_port(Type.charlist("#Port<0.9007199254740993>"));
+      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+        9007199254740993n,
+        0,
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("largest ID", () => {
+      const result = list_to_port(
+        Type.charlist("#Port<0.1152921504606846975>"),
+      );
+      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+        1152921504606846975n,
+        0,
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("ID that wraps around at 64 bits", () => {
+      const result = list_to_port(
+        Type.charlist("#Port<0.18446744073709551621>"),
+      );
+      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("local incarnation ID that wraps around at 32 bits", () => {
+      const result = list_to_port(Type.charlist("#Port<4294967296.5>"));
+      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("38 characters", () => {
+      const result = list_to_port(Type.charlist(`#Port<0.${"0".repeat(28)}5>`));
+      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("over 38 characters", () => {
+      assertBoxedError(
+        () => list_to_port(Type.charlist(`#Port<0.${"0".repeat(29)}5>`)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a port"),
+      );
+    });
+
+    it("too large ID", () => {
+      assertBoxedError(
+        () => list_to_port(Type.charlist("#Port<0.1152921504606846976>")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a port"),
+      );
+    });
+
+    it("ID over 60 bits of a server node port", () => {
+      ERTS.nodeTable.getLocalIncarnationId("server1", 5);
+
+      const result = list_to_port(
+        Type.charlist("#Port<1.18446744073709551615>"),
+      );
+      const expected = Type.port("server1", [18446744073709551615n, 5]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("non-existent local incarnation ID", () => {
+      assertBoxedError(
+        () => list_to_port(Type.charlist("#Port<999.5>")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a port"),
+      );
+    });
+
+    it("invalid textual representation of port", () => {
+      const texts = [
+        "",
+        "#Port<0>",
+        "#Port<0.>",
+        "#Port<.5>",
+        "#Port<0.5.6>",
+        "#Port<0.-5>",
+        "#Port<0.5",
+        "#Port<0.5>x",
+        "x#Port<0.5>",
+        "#port<0.5>",
+      ];
+
+      for (const text of texts) {
+        assertBoxedError(
+          () => list_to_port(Type.charlist(text)),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a textual representation of a port"),
+        );
+      }
+    });
+
+    it("not a list", () => {
+      assertBoxedError(
+        () => list_to_port(Type.integer(123)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list"),
+      );
+    });
+
+    it("improper list", () => {
+      assertBoxedError(
+        () =>
+          list_to_port(
+            Type.improperList([
+              Type.integer(35),
+              Type.integer(80),
+              Type.integer(111),
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list"),
+      );
+    });
+
+    it("a list that contains a non-integer", () => {
+      assertBoxedError(
+        () =>
+          list_to_port(
+            Type.list([Type.integer(35), Type.atom("abc"), Type.integer(80)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a port"),
+      );
+    });
+
+    it("a list that contains an invalid codepoint", () => {
+      assertBoxedError(
+        () =>
+          list_to_port(
+            Type.list([Type.integer(35), Type.integer(255), Type.integer(80)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a port"),
+      );
+    });
+
+    it("a list that contains a surrogate", () => {
+      assertBoxedError(
+        () =>
+          list_to_port(
+            Type.list([
+              Type.integer(35),
+              Type.integer(0xd800),
+              Type.integer(80),
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a port"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        list_to_port(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("list_to_port", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
   describe("list_to_ref/1", () => {
     const list_to_ref = Erlang["list_to_ref/1"];
 
@@ -21697,6 +21913,68 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("pid_to_list", Type.list([Type.atom("abc")])),
       ]);
+    });
+  });
+
+  describe("port_to_list/1", () => {
+    const port_to_list = Erlang["port_to_list/1"];
+
+    beforeEach(() => {
+      ERTS.nodeTable.reset();
+    });
+
+    it("local port", () => {
+      const result = port_to_list(
+        Type.port(ERTS.nodeTable.CLIENT_NODE, [11, 0]),
+      );
+
+      assert.deepStrictEqual(result, Type.charlist("#Port<0.11>"));
+    });
+
+    it("ID over 2^53", () => {
+      const result = port_to_list(
+        Type.port(ERTS.nodeTable.CLIENT_NODE, [9007199254740993n, 0]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.charlist("#Port<0.9007199254740993>"),
+      );
+    });
+
+    it("server node port", () => {
+      const result = port_to_list(Type.port("a@host", [5, 7]));
+
+      assert.deepStrictEqual(result, Type.charlist("#Port<1.5>"));
+    });
+
+    it("not a port", () => {
+      assertBoxedError(
+        () => port_to_list(Type.integer(123)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a port"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        port_to_list(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("port_to_list", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  // Client-only: the BEAM has open ports of its own
+  describe("ports/0", () => {
+    it("returns an empty list", () => {
+      assert.deepStrictEqual(Erlang["ports/0"](), Type.list());
     });
   });
 
