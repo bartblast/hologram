@@ -2786,10 +2786,14 @@ defmodule Mix.Tasks.Compile.Hologram do
     CallGraph.list_async_mfas(call_graph)
   end
 
-  # A function can enter or leave the set with no edit of its module, when a function it calls is
-  # edited. Its own module and its callers' reach that edit too, so their bundles are rebuilt with
-  # the ones the edit reaches (see CallGraph.list_modules_reaching/2). Turning the setting on or off
-  # rebuilds every bundle (see Hologram.Compiler.build_bundle_inputs/1).
+  # A function can enter or leave the set with no edit of its module, when an edit of a function it
+  # calls, directly or not, changes whether that one can pause or waits for a task. When no protocol
+  # call is between them, its own module and its callers' reach that edit too, so their bundles are
+  # rebuilt with the ones the edit reaches (see CallGraph.list_modules_reaching/2). That walk stops
+  # at protocol functions, so when an edited implementation starts or stops waiting for a task, the
+  # bundles with the functions that reach it only through the protocol can be kept with code compiled
+  # for the old set. Turning the setting on or off rebuilds every bundle (see
+  # Hologram.Compiler.build_bundle_inputs/1).
   defp list_pausable_mfas(erlang_info_plt, async_mfas) do
     if Hologram.pausable_execution?(),
       do: PausableFunctions.list(erlang_info_plt, async_mfas),
