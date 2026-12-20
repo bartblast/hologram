@@ -1384,6 +1384,9 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert result == call_graph
 
+      assert has_vertex?(call_graph, {ArgumentError, :exception, 1})
+      assert has_edge?(call_graph, ArgumentError, {ArgumentError, :exception, 1})
+
       assert has_vertex?(call_graph, {ArgumentError, :message, 1})
       assert has_edge?(call_graph, ArgumentError, {ArgumentError, :message, 1})
     end
