@@ -56,8 +56,6 @@ export default class ERTS {
   // facade, since their bodies are extracted per-MFA into the bundle and can't carry imports.
   static callStack = CallStack;
 
-  static ets = {};
-
   // TODO: add scoped lifecycle / GC for native object registry.
   // Entries are never released because registered objects may be global (e.g. stored on window)
   // and must survive page navigation.
