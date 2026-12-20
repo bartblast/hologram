@@ -19,6 +19,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Derived
   alias Hologram.Entity.Model
@@ -6731,6 +6732,12 @@ defmodule Hologram.CompilerTest do
                js,
                ~s/Interpreter.defineFunctionClauseHeads("Task", "await", 2, "public"/
              )
+
+      # A port can also raise for a private function of its module.
+      assert String.contains?(
+               js,
+               ~s/Interpreter.defineFunctionClauseHeads("String.Tokenizer", "continue", 6, "private"/
+             )
     end
 
     test "renders the clause heads of a subsystem's manually ported functions when it ships", %{
@@ -6914,6 +6921,19 @@ defmodule Hologram.CompilerTest do
         )
 
       assert String.contains?(js, ~s/ERTS.pcre2Version = "#{:re.version()}";/)
+    end
+
+    test "injects the server's answers about Unicode characters" do
+      js =
+        build_runtime_js([], PLT.start(), PLT.start(), @async_sets, [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
+
+      assert String.contains?(
+               js,
+               "ERTS.unicodeLiterals = {identifiers:#{UnicodeLiterals.identifiers()}};"
+             )
     end
 
     # The data model goes into the data model bundle (see build_data_model_js/1), so that a data

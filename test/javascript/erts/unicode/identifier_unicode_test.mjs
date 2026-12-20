@@ -57,10 +57,45 @@ describe("IdentifierUnicode", () => {
     });
   });
 
+  describe("scriptMask()", () => {
+    const unicode = build({names: "Latin,Greek,Han"});
+
+    it("gives each script the bit of its place in the names", () => {
+      assert.equal(unicode.scriptMask(["Latin"]), 1n);
+      assert.equal(unicode.scriptMask(["Greek", "Han"]), 6n);
+      assert.equal(unicode.scriptMask([]), 0n);
+    });
+
+    it("gives every bit for every script", () => {
+      assert.equal(unicode.scriptMask(null), 7n);
+    });
+
+    it("keeps every bit of a long list of names", () => {
+      const names = Array.from(
+        {length: 64},
+        (_value, index) => `Script${index}`,
+      );
+
+      assert.equal(
+        build({names: names.join(",")}).scriptMask(null),
+        18446744073709551615n,
+      );
+    });
+  });
+
   describe("scripts()", () => {
     it("gives the browser's answer for a character that isn't listed", () => {
       assert.deepStrictEqual(build({}).scripts(0xe9), ["Latin"]);
       assert.deepStrictEqual(build({}).scripts(0x03b1), ["Greek"]);
+    });
+
+    it("gives the same answer when asked again", () => {
+      const unicode = build({});
+
+      for (let i = 0; i < 2; i++) {
+        assert.deepStrictEqual(unicode.scripts(0xe9), ["Latin"]);
+        assert.isNull(unicode.scripts(0xd7));
+      }
     });
 
     it("gives the listed character's answer first", () => {

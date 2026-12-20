@@ -27,7 +27,10 @@ const EVERY_SCRIPT_REGEX = /^[\p{scx=Common}\p{scx=Inherited}]/u;
 //
 // Characters below U+0080 have no answers here, since the server handles them in its code.
 export default class IdentifierUnicode {
+  // The browser's answers to scripts() by code point, kept because asking it is slow.
+  #browserScripts = new Map();
   #classes;
+  #names;
   #normalizations;
   #scriptRegexes;
   #scripts;
@@ -37,6 +40,7 @@ export default class IdentifierUnicode {
     this.#normalizations = new Map(identifiers.normalizations);
 
     const names = identifiers.names.split(",");
+    this.#names = names;
 
     this.#scriptRegexes = names.map((name) => [name, $.#scriptRegex(name)]);
 
@@ -64,6 +68,15 @@ export default class IdentifierUnicode {
     return this.#normalizations.get(codePoint) ?? codePoint;
   }
 
+  // Returns the integer the server keeps the given script names as, or null for every script. Each
+  // script has a bit, in the order of the names, starting from the lowest one.
+  scriptMask(scripts) {
+    return (scripts ?? this.#names).reduce(
+      (mask, name) => mask | (1n << BigInt(this.#names.indexOf(name))),
+      0n,
+    );
+  }
+
   // Returns the names of the character's scripts in the server's order, or null when it goes with
   // every script. Takes a character that has a class.
   scripts(codePoint) {
@@ -73,6 +86,17 @@ export default class IdentifierUnicode {
       return listed;
     }
 
+    let scripts = this.#browserScripts.get(codePoint);
+
+    if (scripts === undefined) {
+      scripts = this.#askBrowser(codePoint);
+      this.#browserScripts.set(codePoint, scripts);
+    }
+
+    return scripts;
+  }
+
+  #askBrowser(codePoint) {
     const char = String.fromCodePoint(codePoint);
 
     if (EVERY_SCRIPT_REGEX.test(char)) {

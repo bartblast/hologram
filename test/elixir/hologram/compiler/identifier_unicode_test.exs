@@ -55,6 +55,29 @@ defmodule Hologram.Compiler.IdentifierUnicodeTest do
       end)
     end
 
+    # The client builds the server's scripts bitmap from the places of the names (see scriptMask() in
+    # assets/js/erts/unicode/identifier_unicode.mjs). The server shows it in the arguments of the error
+    # for an improper list. The underscore goes with every script, so the bitmap is the character's own.
+    test "has the names in the order of the server's script bits", %{answers: answers} do
+      for {first, _last, _class, scripts} <- answers.runs do
+        mask =
+          try do
+            String.Tokenizer.tokenize([?_, first | 0])
+          rescue
+            FunctionClauseError ->
+              [{String.Tokenizer, :continue, args, _location} | _rest] = __STACKTRACE__
+              Enum.at(args, 4)
+          end
+
+        expected_mask =
+          (scripts || answers.names)
+          |> Enum.map(fn name -> Enum.find_index(answers.names, &(&1 == name)) end)
+          |> Enum.sum_by(&Integer.pow(2, &1))
+
+        assert {first, mask} == {first, expected_mask}
+      end
+    end
+
     test "gives a character that starts an identifier", %{answers: answers} do
       assert answer(answers, 0x00E9) == {:start, ["Latin"]}
       assert answer(answers, 0x088F) == {:start, ["Arabic"]}
