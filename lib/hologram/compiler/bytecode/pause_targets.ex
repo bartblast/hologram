@@ -5,8 +5,8 @@ defmodule Hologram.Compiler.Bytecode.PauseTargets do
   # Hologram.Compiler.PausableFunctions).
   #
   # Bytecode.list_calls/2 doesn't fit here: it also lists what a function only names, like the
-  # lambdas it makes funs of, the functions it spawns and the formatters of its errors. None of them
-  # runs as a part of the function.
+  # lambdas it makes funs of, the functions its spawn/3 and hibernate/3 calls name and the formatters
+  # of its errors. None of them runs as a part of the function.
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.UnicodeTables
@@ -44,18 +44,20 @@ defmodule Hologram.Compiler.Bytecode.PauseTargets do
   The module's functions the BEAM implements in C have no entry, but a call of one is listed like any
   other, and so is `++` or `--`. The other operators and the guards aren't, since each has an
   instruction of its own and the BEAM implements them all in C. The table lookups of `:unicode_util`
-  call nothing, since each one is compiled as a table search (see
+  call nothing, since each one is compiled to a call on a JS class (see
   `Hologram.Compiler.Bytecode.UnicodeTables`).
   """
   @spec list(BeamFile.t()) :: %{{atom, arity} => targets}
   def list(%BeamFile{module: module} = beam_file) do
-    tables = UnicodeTables.literals(beam_file)
+    lookups = UnicodeTables.lookups(beam_file)
 
     for %{name: name, arity: arity, body: body} <- beam_file.functions,
         not :erlang.is_builtin(module, name, arity),
         into: %{} do
       function = {name, arity}
-      targets = if is_map_key(tables, function), do: MapSet.new(), else: function_targets(body)
+
+      targets =
+        if MapSet.member?(lookups, function), do: MapSet.new(), else: function_targets(body)
 
       {function, targets}
     end

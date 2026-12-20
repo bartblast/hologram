@@ -779,10 +779,59 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
 
       assert_keys(compile_erlang(source), [:make_fun3])
 
-      # A JS port can't call a pausable fun yet (#2303).
-      assert_runs_like_beam(source, [{:map, [:k, [1, 2, 3]]}, {:fold, [:k, [1, 2]]}], tmp_dir,
-        pausable: nil
-      )
+      assert_runs_like_beam(source, [{:map, [:k, [1, 2, 3]]}, {:fold, [:k, [1, 2]]}], tmp_dir)
+    end
+
+    test "an error of a compiled fun goes through the hand-written function that called it",
+         %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_lists_raise).
+      -export([caught/1, uncaught/1]).
+      caught(L) -> K = {k, L}, R = try map(L) catch C:E -> {C, E} end, {K, R, map([1])}.
+      uncaught(L) -> [map(L)].
+      map(L) -> lists:map(fun(X) -> check(X) end, L).
+      check(X) when X > 2 -> throw({big, X});
+      check(0) -> erlang:error(zero);
+      check(X) -> X * 2.
+      """
+
+      calls = [
+        {:caught, [[1, 2]]},
+        {:caught, [[1, 2, 3, 4]]},
+        {:caught, [[1, 0]]},
+        {:uncaught, [[1, 3]]},
+        {:uncaught, [[0]]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "a hand-written function called in a compiled fun that another one called",
+         %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_lists_nested).
+      -export([f/2]).
+      f(K, Ls) ->
+          lists:map(fun(L) -> {K, lists:foldr(fun(X, Acc) -> [{L, pair(X)} | Acc] end, [], L)} end, Ls).
+      pair(X) -> {X, X}.
+      """
+
+      assert_runs_like_beam(source, [{:f, [:k, [[1, 2], [], [3]]]}], tmp_dir)
+    end
+
+    test "a compiled fun that a hand-written function calls runs in the caller's process",
+         %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_lists_process).
+      -export([self/1, dictionary/1]).
+      self(L) -> Self = self(), lists:map(fun(X) -> {X, self() =:= Self} end, L).
+      dictionary(L) ->
+          put(sum, 10),
+          Olds = lists:map(fun(X) -> put(sum, get(sum) + X) end, L),
+          {Olds, get(sum)}.
+      """
+
+      assert_runs_like_beam(source, [{:self, [[1, 2]]}, {:dictionary, [[1, 2, 3]]}], tmp_dir)
     end
 
     test "a fun of a variable module made with erlang:make_fun/3", %{tmp_dir: tmp_dir} do

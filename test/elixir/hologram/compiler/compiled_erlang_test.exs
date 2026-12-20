@@ -10,6 +10,9 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.Compiler.CompiledErlang
+  alias Hologram.Compiler.StringUnicode
+  alias Hologram.Compiler.UnicodeDifferences
+  alias Hologram.Compiler.UnicodeRuns
   alias Hologram.Framework
   alias Hologram.NativeRecord
   alias Hologram.Reflection
@@ -368,7 +371,14 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       end)
 
     assert Enum.sort(compiler_modules()) ==
-             Enum.sort([CompiledErlang, NativeRecord | bytecode_modules])
+             Enum.sort([
+               CompiledErlang,
+               NativeRecord,
+               StringUnicode,
+               UnicodeDifferences,
+               UnicodeRuns
+               | bytecode_modules
+             ])
   end
 
   describe "digest/2" do

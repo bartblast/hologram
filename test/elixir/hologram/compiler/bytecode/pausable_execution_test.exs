@@ -128,5 +128,20 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       assert on_info.skipped == MapSet.new()
       assert CompiledErlang.compiled?(on_info, {:f, 1})
     end
+
+    test "info/2 compiles erlang:hibernate/0 only when pausable execution is on", %{
+      tmp_dir: tmp_dir
+    } do
+      off_info = CompiledErlang.info(:erlang, tmp_dir)
+      enable_pausable_execution()
+      on_info = CompiledErlang.info(:erlang, tmp_dir)
+
+      assert {:hibernate, 0} in off_info.skipped
+      refute CompiledErlang.compiled?(off_info, {:hibernate, 0})
+
+      refute {:hibernate, 0} in on_info.skipped
+      assert on_info.compiled[{:hibernate, 0}] == MapSet.new()
+      assert on_info.pause_targets[{:hibernate, 0}] == :pauses
+    end
   end
 end

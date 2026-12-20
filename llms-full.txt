@@ -9909,7 +9909,7 @@ To report a security vulnerability in Hologram, see the Reporting Vulnerabilitie
 
 ### Bundling
 
-The compiler builds one runtime bundle, which every page loads, one bundle per page, and chunks, which hold the code of struct types and load only when a struct needs them. A page bundle holds the Elixir code the page's client side can reach from its template, its actions and its layout's, compiled to JavaScript. Code that runs only on the server, like `init/3` and commands, is not bundled, but the values it hands to the client can bring code with them, as the sections below describe.
+The compiler builds one runtime bundle, which every page loads, one bundle per page, and chunks, which load only when a page needs them. One chunk holds the regex engine, and the others hold the code of struct types. A page bundle holds the Elixir code the page's client side can reach from its template, its actions and its layout's, compiled to JavaScript. Code that runs only on the server, like `init/3` and commands, is not bundled, but the values it hands to the client can bring code with them, as the sections below describe.
 
 The compiler writes the bundles to Hologram's build dir, `_build/<env>/lib/hologram/priv/static`, so each build environment has its own. `Hologram.Router` serves them under `/hologram/`, and sends a gzip copy to browsers that accept one. A bundle's file name carries a hash of its content, so the browser downloads each bundle once and then uses its cached copy.
 
@@ -9952,6 +9952,8 @@ A struct that client code builds never passes through the server. A page therefo
 
 In an app with a data layer, any entity the browser holds can reach client code, so every page loads the protocol implementations of every entity type, and of `Date`, `DateTime` and `Time` for the fields that hold them, in one chunk. Every entity has `DateTime` fields, so client code that calls a protocol like `String.Chars` loads `DateTime`'s implementation. The three date and time types add about 31 KB, 4.5 KB gzipped.
 
+The regex engine, the code that runs regexes in the browser, is a chunk too. A page loads it when its client code can make a regex, with `~r` or `Regex.compile!/1` for example, or when the server sends it one. If an entity attribute the browser gets has a `format:`, every page loads the engine.
+
 A page mounts once the chunks its state needs have loaded, and an action the server sends runs once its chunks have loaded. The development server speaks HTTP/1.1, so the browser fetches six chunks at a time there. A deployment served over HTTP/2 fetches them in parallel on one connection.
 
 #### Reflection Functions
@@ -9979,7 +9981,7 @@ A component referenced in broadcast code goes into the shared runtime bundle rat
 
 #### Related
 
-To fail the build when a bundle grows past a size, see `max_bundle_size` in the Configuration documentation. The limit covers the runtime bundle, the data model bundle and the page bundles. It does not cover chunks, since the browser loads one only when a struct of its type reaches it.
+To fail the build when a bundle grows past a size, see `max_bundle_size` in the Configuration documentation. The limit covers the runtime bundle, the data model bundle and the page bundles. It does not cover chunks, since a page loads only the ones it needs.
 
 ## Reference
 
@@ -10012,6 +10014,8 @@ Each Elixir and OTP pair has its own statuses and numbers, because the standard 
 The goal is to run the whole Elixir standard library in the browser, so the numbers count every function in it. Processes, ports and nodes have the most left to do: most functions in the Process, Port and Node modules are still todo.
 
 Many "in progress" functions with a high percentage already work fine for web development. The percentage counts dependencies, though, not how often your code needs them. If a function needs a missing one for its main job, like reading a file, it won't work even at a high percentage.
+
+ETS tables work in the browser. A table created in an action stays when the user navigates to another page of the app, and is gone after a full page load. Tables and `:persistent_term` values also stay when a user signs out without a full page load, so delete any that hold the user's data. Browser and server tables are separate, so an action can't read a table created on the server, and server code can't read one created in the browser.
 
 ### Features
 

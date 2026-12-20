@@ -38,6 +38,31 @@ defmodule Hologram.Test.BytecodeRunner do
     "reference" => :reference
   }
 
+  @ordering_terms [
+    -5,
+    -1,
+    0,
+    1,
+    5,
+    6,
+    9_007_199_254_740_990,
+    9_007_199_254_740_991,
+    9_007_199_254_740_992,
+    9_007_199_254_740_993,
+    -9_007_199_254_740_991,
+    -9_007_199_254_740_992,
+    -9_007_199_254_740_993,
+    0.0,
+    -0.0,
+    1.0,
+    5.5,
+    -5.5,
+    9_007_199_254_740_992.0,
+    :a,
+    :b,
+    {1}
+  ]
+
   @type call :: {atom, [term | {:js, String.t()}]}
 
   @type result :: {:ok, term} | {:error, atom, term}
@@ -97,6 +122,24 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
+  Returns the absolute file URL of the file at the given path in the repo, for JS to import it by.
+  """
+  @spec import_url(String.t()) :: String.t()
+  def import_url(path_in_root) do
+    # The URL is absolute, since a path relative to the script breaks when the tmp dir goes through
+    # a symlink (node resolves the script's real path). Path.expand/1 gives forward slashes, also
+    # on Windows, where the URL needs a third slash before the drive letter. Every character but
+    # the unreserved ones and the path and drive separators is escaped, so a # or ? in the path
+    # isn't read as a fragment or query.
+    path =
+      @root
+      |> Path.join(path_in_root)
+      |> URI.encode(&(URI.char_unreserved?(&1) or &1 in ~c"/:"))
+
+    if String.starts_with?(path, "/"), do: "file://" <> path, else: "file:///" <> path
+  end
+
+  @doc """
   Returns the keys of the instructions the module's functions use, without module_info/0,1:
   the opcode, or `{opcode, name}` for named instructions like `{:test, :is_list, ...}`.
   """
@@ -127,7 +170,8 @@ defmodule Hologram.Test.BytecodeRunner do
   `Hologram.Test.MadeFun.build/2`, also inside a list, tuple or map, or `{:js, expression}` for
   pids, ports, refs and other local funs. Pids, ports, refs and funs come back as
   `{:js_term, type, inspect_text}`. A failed node run raises with node's output, and a run past
-  the timeout kills node and raises. Each call starts with an empty mailbox. Options:
+  the timeout kills node and raises. Each call starts with an empty mailbox and an empty process
+  dictionary. Options:
 
     * `:families` - the instruction families to compile with (default: `families/0`, which
       has every family)
@@ -148,12 +192,12 @@ defmodule Hologram.Test.BytecodeRunner do
       (default: `true`)
     * `:pausable` - the functions to compile as pausable: a list of `{module, function, arity}`,
       or `:all` for every compiled function of the run's modules, the one of made-up funs
-      included, except the ones that can't be: functions of the async set, skipped functions,
-      table lookups and the function JS makes made-up funs with, or `:listed` for the ones of
-      `:all` that can pause (see `Hologram.Compiler.PausableFunctions`), worked out from the run's
-      modules alone, so hand ports of a build count as compiled (default: none). A call to a
-      pausable function runs as a process, which starts at the function's entry. A call whose
-      process is left waiting crashes
+      included, except the ones that can't be: functions of the async set, skipped functions
+      and table lookups, or `:listed` for the ones of `:all` that can pause (see
+      `Hologram.Compiler.PausableFunctions`), worked out from the run's modules alone, so hand
+      ports of a build count as compiled (default: none). A call to a pausable function runs as a
+      process, which starts at the function's entry. A call whose process is left waiting, with no
+      timer pending, crashes
     * `:missing` - more `{module, function, arity}` functions the client lacks, stubbed like the
       ones the module refers to, for calls that reach them dynamically (default: none)
     * `:timeout` - the milliseconds the node run may take (default: 30 000)
@@ -293,20 +337,18 @@ defmodule Hologram.Test.BytecodeRunner do
     MapSet.intersection(listed, pausable_mfas(:all, beam_files, opts))
   end
 
-  # JS calls MadeFun.build/2 to make the args, and it can't call a pausable function. A skipped
-  # function is a JS port, which isn't pausable either.
+  # A skipped function is a JS port, which isn't pausable.
   defp pausable_mfas(:all, [%BeamFile{module: main_module} | _rest] = beam_files, opts) do
     async_mfas = Keyword.get(opts, :async_mfas, MapSet.new())
     skipped = Enum.map(opts[:skip] || [], fn {name, arity} -> {main_module, name, arity} end)
 
     for %BeamFile{module: module} = beam_file <- beam_files,
-        tables = UnicodeTables.literals(beam_file),
+        lookups = UnicodeTables.lookups(beam_file),
         %{name: name, arity: arity} <- beam_file.functions,
         mfa = {module, name, arity},
-        mfa != {MadeFun, :build, 2},
         mfa not in skipped,
         not :erlang.is_builtin(module, name, arity),
-        not is_map_key(tables, {name, arity}),
+        not MapSet.member?(lookups, {name, arity}),
         not MapSet.member?(async_mfas, mfa),
         into: MapSet.new(),
         do: mfa
@@ -590,6 +632,19 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
+  Returns the calls that test functions comparing their args by order: each 2-arity function with
+  every pair of the sample terms, and each 1-arity function with every one of them. The terms are
+  small integers, integers at and past both safe limits, floats, atoms and a tuple.
+  """
+  @spec ordering_calls([atom], [atom]) :: [call]
+  def ordering_calls(binary_names, unary_names) do
+    pairs = for left <- @ordering_terms, right <- @ordering_terms, do: [left, right]
+
+    for(name <- binary_names, args <- pairs, do: {name, args}) ++
+      for name <- unary_names, term <- @ordering_terms, do: {name, [term]}
+  end
+
+  @doc """
   Loads the BEAM binary and returns its module. A module whose loaded code is this binary is left
   as it is, and one whose BEAM file on the code path is this binary is loaded from there, so its
   on_load function runs at most once. A preloaded module, like `:erlang`, can't be loaded again, and
@@ -853,20 +908,6 @@ defmodule Hologram.Test.BytecodeRunner do
     binary
     |> beam_file()
     |> without_module_info()
-  end
-
-  # An absolute file URL, since a path relative to the script breaks when the tmp dir goes through
-  # a symlink (node resolves the script's real path). Path.expand/1 gives forward slashes, also on
-  # Windows, where the URL needs a third slash before the drive letter. Every character but the
-  # unreserved ones and the path and drive separators is escaped, so a # or ? in the path isn't
-  # read as a fragment or query.
-  defp import_url(path_in_root) do
-    path =
-      @root
-      |> Path.join(path_in_root)
-      |> URI.encode(&(URI.char_unreserved?(&1) or &1 in ~c"/:"))
-
-    if String.starts_with?(path, "/"), do: "file://" <> path, else: "file:///" <> path
   end
 
   defp decode_result(json) do

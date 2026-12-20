@@ -194,10 +194,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":unicode", %{tmp_dir: tmp_dir} do
-    assert_runs_like_beam_in_both_modes(:unicode, tmp_dir,
-      js_calls_pausable: [characters_to_list_int: 2],
-      other_modules: [:lists, :unicode_util]
-    )
+    assert_runs_like_beam_in_both_modes(:unicode, tmp_dir, other_modules: [:lists, :unicode_util])
   end
 
   test ":string", %{tmp_dir: tmp_dir} do
@@ -283,7 +280,6 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     run =
       assert_runs_like_beam_in_both_modes(:uri_string, tmp_dir,
         args: uri_string_args(),
-        js_calls_pausable: [],
         # These report the first bad part of a map, and the BEAM and the client each number atom keys in
         # the order they first see them, so with several bad parts each can report another one.
         known: %{
@@ -362,17 +358,23 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":elixir_aliases", %{tmp_dir: tmp_dir} do
-    assert_runs_like_beam_in_both_modes(:elixir_aliases, tmp_dir,
-      args: elixir_aliases_args(),
-      other_modules: [:erlang],
-      skipped: [
-        # every call that doesn't raise reaches erlang:get/1, which the client lacks
-        ensure_loaded: 3,
-        # every call that doesn't raise reaches elixir_config:is_bootstrap/0, which this test's
-        # runtime doesn't load
-        inspect: 1
-      ]
-    )
+    run =
+      assert_runs_like_beam_in_both_modes(:elixir_aliases, tmp_dir,
+        args: elixir_aliases_args(),
+        # The generated module c is one of OTP's, which the BEAM loads and the client doesn't have.
+        known: %{{:ensure_loaded, 3} => "by design"},
+        other_modules: [:erlang],
+        skipped: [
+          # every call that doesn't raise reaches elixir_config:is_bootstrap/0, which this test's
+          # runtime doesn't load
+          inspect: 1
+        ]
+      )
+
+    # Only the calls with the module c are known to differ.
+    assert Enum.all?(run.known, fn {{_name, [_meta, module, _env]}, beam, js} ->
+             module == :c and beam == {:ok, :ok} and error_result?(js)
+           end)
   end
 
   # Its other exports write to the running compiler's config server.
@@ -402,22 +404,10 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   # Runs the module as plain code, then with the functions that can pause compiled as pausable (see
   # :listed in BytecodeRunner.run_js/4). Returns the plain run.
-  #
-  # With :js_calls_pausable some calls of the second run reach a pausable function through a
-  # hand-written one, and are skipped until #2303. It lists the functions with no other calls.
   defp assert_runs_like_beam_in_both_modes(module, tmp_dir, opts) do
-    {js_calls_pausable, opts} = Keyword.pop(opts, :js_calls_pausable)
     run = assert_module_runs_like_beam(module, tmp_dir, opts)
 
-    pausable_opts =
-      opts
-      |> Keyword.put(:pausable, :listed)
-      |> Keyword.update(:skipped, js_calls_pausable || [], &(&1 ++ (js_calls_pausable || [])))
-
-    pausable_run = assert_module_runs_like_beam(module, tmp_dir, pausable_opts)
-
-    assert Map.has_key?(pausable_run.skipped_calls, :js_call_to_pausable) ==
-             (js_calls_pausable != nil)
+    assert_module_runs_like_beam(module, tmp_dir, Keyword.put(opts, :pausable, :listed))
 
     run
   end

@@ -6,7 +6,7 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTableLookupsTest do
   alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.CompiledErlang
 
-  # The table lookups of the real unicode_util, compiled as table searches, through the exported
+  # The table lookups of the real unicode_util, compiled to StringUnicode calls, through the exported
   # functions that reach them, compared with the BEAM.
 
   @moduletag :tmp_dir

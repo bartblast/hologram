@@ -35,8 +35,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # to, and error_info_formatters the formatters its literals name in an error_info option, which
   # it calls when it raises through erlang:error/3. names_modules? says whether the module is
   # Elixir-named, which makes the alias atoms it names calls. stacktraces? says whether the code
-  # writes source locations, for client stacktraces. tables maps each table lookup of
-  # :unicode_util compiled as a table search to its table's JS literal (see
+  # writes source locations, for client stacktraces. unicode_lookups holds the table lookups
+  # of :unicode_util, which are compiled to calls on the client's StringUnicode class (see
   # Hologram.Compiler.Bytecode.UnicodeTables).
   @type t :: %Context{
           arity: arity | nil,
@@ -68,7 +68,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           registers: MapSet.t(register),
           resume_labels: [pos_integer],
           stacktraces?: boolean,
-          tables: %{{atom, arity} => String.t()}
+          unicode_lookups: MapSet.t({atom, arity})
         }
 
   # What compiled code calls or refers to: a function of the same module called by its JS name or
@@ -117,7 +117,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
             registers: nil,
             resume_labels: [],
             stacktraces?: true,
-            tables: %{}
+            unicode_lookups: nil
 
   @doc """
   Builds the module-wide context, naming the module's functions f0, f1, ... in BEAM order, with the
@@ -151,7 +151,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
       module: module,
       names_modules?: alias?(module),
       pausable_mfas: pausable_mfas,
-      registers: MapSet.new()
+      registers: MapSet.new(),
+      unicode_lookups: MapSet.new()
     }
   end
 

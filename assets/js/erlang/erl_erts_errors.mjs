@@ -36,6 +36,7 @@ const Erlang_Erl_Erts_Errors = {
       bad_ext_term: "invalid external representation of a term",
       bad_option: "invalid option in list",
       bad_unicode: "invalid UTF8 encoding",
+      beyond_end_time: "exceeds the maximum supported time value",
       non_existing_atom: "not an already existing atom",
       not_atom: "not an atom",
       not_binary: "not a binary",
@@ -90,6 +91,11 @@ const Erlang_Erl_Erts_Errors = {
     };
 
     const mustBeOptionList = (term) => mustBeList(term, "bad_option");
+
+    // Mirrors OTP's maybe_option_list_error/2: a well-formed options list is
+    // blamed only when the argument before it is fine.
+    const maybeOptionListError = (term, previousError) =>
+      previousError === "" ? mustBeOptionList(term) : mustBeList(term);
 
     const mustBeBase = (term) => {
       if (!Type.isInteger(term)) {
@@ -179,6 +185,22 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       return Type.integerToBigInt(term) >= 0n ? "" : "range";
+    };
+
+    const isCause = (name) =>
+      Type.isAtom(cause) && Type.atomToString(cause) === name;
+
+    // Mirrors OTP's must_be_time/2. A valid time gets an error only when it's the cause.
+    const mustBeTime = (term) =>
+      mustBeNonNegInt(term) || (isCause("time") ? "beyond_end_time" : "");
+
+    // Mirrors the destination check of OTP's start_timer clause.
+    const mustBeTimerDestination = (term) => {
+      if (Type.isPid(term)) {
+        return term.node === ERTS.nodeTable.CLIENT_NODE ? "" : "not_local_pid";
+      }
+
+      return Type.isAtom(term) ? "" : "not a pid or an atom";
     };
 
     const mustBeOperation = (term) => {
@@ -412,6 +434,21 @@ const Erlang_Erl_Erts_Errors = {
       case "byte_size":
         return ["not_bitstring"];
 
+      case "cancel_timer":
+      case "read_timer": {
+        if (args?.length === 1) {
+          return ["not_ref"];
+        }
+
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        const refError = Type.isReference(args[0]) ? "" : "not_ref";
+
+        return [refError, maybeOptionListError(args[1], refError)];
+      }
+
       case "ceil":
       case "floor":
         return ["not_number"];
@@ -471,6 +508,11 @@ const Erlang_Erl_Erts_Errors = {
       case "tl":
         return ["not_cons"];
 
+      case "hibernate":
+        return args?.length === 3
+          ? [mustBeAtom(args[0]), mustBeAtom(args[1]), mustBeList(args[2])]
+          : [];
+
       case "insert_element":
       case "setelement": {
         if (args?.length !== 3) {
@@ -495,16 +537,8 @@ const Erlang_Erl_Erts_Errors = {
         }
 
         const floatError = Type.isFloat(args[0]) ? "" : "not_float";
-        const optionsError = mustBeList(args[1]);
 
-        // Mirrors OTP's maybe_option_list_error/2: a well-formed options
-        // list is blamed only when the float argument is fine.
-        return [
-          floatError,
-          floatError === "" && optionsError === ""
-            ? "bad_option"
-            : optionsError,
-        ];
+        return [floatError, maybeOptionListError(args[1], floatError)];
       }
 
       case "integer_to_binary":
@@ -651,8 +685,7 @@ const Erlang_Erl_Erts_Errors = {
           return errors;
         }
 
-        const isBadOpt =
-          Type.isAtom(cause) && Type.atomToString(cause) === "badopt";
+        const isBadOpt = isCause("badopt");
 
         return [
           ...errors,
@@ -723,7 +756,7 @@ const Erlang_Erl_Erts_Errors = {
 
         const [name, opts] = args;
 
-        if (Type.isAtom(cause) && Type.atomToString(cause) === "badopt") {
+        if (isCause("badopt")) {
           return [mustBeTuple(name), "bad_option"];
         }
 
@@ -789,9 +822,7 @@ const Erlang_Erl_Erts_Errors = {
 
         const errors = [mustBeLocalPort(args[0]), mustBeIodata(args[1])];
 
-        return args.length === 3 &&
-          Type.isAtom(cause) &&
-          Type.atomToString(cause) === "badopt"
+        return args.length === 3 && isCause("badopt")
           ? [...errors, mustBeOptionList(args[2])]
           : errors;
       }
@@ -819,7 +850,7 @@ const Erlang_Erl_Erts_Errors = {
           return [];
         }
 
-        return Type.isAtom(cause) && Type.atomToString(cause) === "badtype"
+        return isCause("badtype")
           ? [mustBeLocalPort(args[0])]
           : [mustBeLocalPort(args[0]), "bad_option"];
       }
@@ -840,6 +871,25 @@ const Erlang_Erl_Erts_Errors = {
 
       case "send":
         return args?.length === 2 ? ["bad_destination"] : [];
+
+      case "send_after":
+      case "start_timer": {
+        if (args?.length !== 3 && args?.length !== 4) {
+          return [];
+        }
+
+        const errors = [mustBeTime(args[0]), mustBeTimerDestination(args[1])];
+
+        // OTP's list has no entry for the message, so the error of the options, the 4th argument,
+        // is reported for the 3rd one.
+        if (args.length === 4) {
+          errors.push(
+            isCause("badopt") ? mustBeOptionList(args[3]) : mustBeList(args[3]),
+          );
+        }
+
+        return errors;
+      }
 
       case "set_cookie":
         if (args?.length === 1) {
