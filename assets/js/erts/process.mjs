@@ -22,6 +22,10 @@
 // - trapExit: whether it traps exits, so exit signals become messages (the trap_exit flag).
 // - links: the processes it's linked to, as a map of their PIDs by the PID's map key. The other
 //   process has this one in its links too. Null until the first link, and once it has ended.
+// - monitors: the monitors it made, as a map of the scheduler's monitor entries by the map key of
+//   their reference. Null until the first one, and once it has ended.
+// - monitoredBy: the set of the monitor entries that watch it, oldest first. Each is in its
+//   owner's monitors too. Null until the first one, and once it has ended.
 // - mailbox: the messages sent to it, oldest first. The live ones start at mailboxHead. Null once
 //   it has ended.
 // - mailboxHead: the index in mailbox of the first live message.
@@ -50,6 +54,8 @@ export default class Process {
     this.exitReason = null;
     this.trapExit = false;
     this.links = null;
+    this.monitors = null;
+    this.monitoredBy = null;
     this.mailbox = [];
     this.mailboxHead = 0;
     this.receiveIndex = 0;

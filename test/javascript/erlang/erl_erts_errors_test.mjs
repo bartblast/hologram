@@ -2107,6 +2107,109 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
+    it("erlang monitor: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("monitor", Type.integer(2));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang monitor/2: badtype cause", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([Type.atom("a"), localPid]),
+        "badtype",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid monitor type")]]),
+      );
+    });
+
+    it("erlang monitor/2: process type and not a pid", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([Type.atom("process"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a pid")]]),
+      );
+    });
+
+    it("erlang monitor/2: process type and a pid", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([Type.atom("process"), localPid]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang monitor/2: port type and not a port", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([
+          Type.atom("port"),
+          Type.tuple([Type.atom("a"), Type.atom("b")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a port")]]),
+      );
+    });
+
+    it("erlang monitor/2: port type and a server node port", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([Type.atom("port"), remotePort]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a local port")]]),
+      );
+    });
+
+    it("erlang monitor/2: port type and a name", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([Type.atom("port"), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    // Client-only: OTP's formatter has no clause for this type and crashes, which leaves the error
+    // without a text too.
+    it("erlang monitor/2: time_offset type", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([Type.atom("time_offset"), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang monitor_node: arity instead of args", () => {
       const stacktrace = erlangStacktrace("monitor_node", Type.integer(2));
 

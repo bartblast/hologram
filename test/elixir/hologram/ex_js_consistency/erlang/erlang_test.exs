@@ -10378,6 +10378,180 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "monitor/2" do
+    # The client-only tests have no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    test "monitors a live process, which sends DOWN with its exit reason when it ends" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      ref = :erlang.monitor(:process, pid)
+
+      assert is_reference(ref)
+      refute_received _message
+
+      Process.exit(pid, :my_reason)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :my_reason}
+    end
+
+    test "gives a new reference each time, and each monitor fires" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      ref1 = :erlang.monitor(:process, pid)
+      ref2 = :erlang.monitor(:process, pid)
+
+      assert ref1 != ref2
+
+      Process.exit(pid, :my_reason)
+
+      assert_receive {:DOWN, ^ref1, :process, ^pid, :my_reason}
+      assert_receive {:DOWN, ^ref2, :process, ^pid, :my_reason}
+    end
+
+    test "makes no monitor of the caller on itself" do
+      ref = :erlang.monitor(:process, self())
+
+      assert is_reference(ref)
+      assert :erlang.demonitor(ref, [:info]) === false
+      refute_received _message
+    end
+
+    test "sends DOWN with noproc at once for a process that has ended, or a PID of the client's node from another creation" do
+      {dead_pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^dead_pid, :normal}
+
+      for pid <- [dead_pid, remote_pid(node(), 7)] do
+        ref = :erlang.monitor(:process, pid)
+        assert_receive {:DOWN, ^ref, :process, ^pid, :noproc}
+      end
+    end
+
+    test "sends DOWN with noconnection at once for a process of another node" do
+      pid = remote_pid()
+
+      ref = :erlang.monitor(:process, pid)
+
+      assert_receive {:DOWN, ^ref, :process, ^pid, :noconnection}
+    end
+
+    test "sends DOWN with noproc at once for a name, also given with the client's node" do
+      for type <- [:process, :port], item <- [:my_name, {:my_name, node()}] do
+        ref = :erlang.monitor(type, item)
+        assert_receive {:DOWN, ^ref, ^type, {:my_name, node}, :noproc} when node == node()
+      end
+    end
+
+    test "sends DOWN with noproc at once for a port, also of the client's node from another creation" do
+      name = Atom.to_string(node())
+
+      other_creation_port =
+        :erlang.binary_to_term(<<131, 120, 119, byte_size(name), name::binary, 5::64, 7::32>>)
+
+      for port <- [closed_port(), other_creation_port] do
+        ref = :erlang.monitor(:port, port)
+        assert_receive {:DOWN, ^ref, :port, ^port, :noproc}
+      end
+    end
+
+    test "monitors the time offset with a monitor that never fires" do
+      ref = :erlang.monitor(:time_offset, :clock_service)
+
+      assert is_reference(ref)
+      refute_received _message
+      assert :erlang.demonitor(ref, [:info]) === true
+    end
+
+    test "monitors from a spawned process" do
+      target = spawn(fn -> Process.sleep(:infinity) end)
+      test_pid = self()
+
+      spawn(fn ->
+        ref = :erlang.monitor(:process, target)
+        send(test_pid, {:monitored, ref})
+
+        receive do
+          message -> send(test_pid, {:forwarded, message})
+        end
+      end)
+
+      assert_receive {:monitored, ref}
+      Process.exit(target, :my_reason)
+
+      assert_receive {:forwarded, {:DOWN, ^ref, :process, ^target, :my_reason}}
+    end
+
+    test "raises ArgumentError if the type is not a monitor type" do
+      for type <- [:a, 1] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid monitor type"),
+                     {:erlang, :monitor, [type, self()]}
+      end
+    end
+
+    test "raises ArgumentError if a process item is not a pid, a name or a name on the client's node" do
+      for item <- [
+            1,
+            closed_port(),
+            make_ref(),
+            {:my_name, :a@host},
+            {1, node()},
+            {:my_name, node(), node()}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a pid"),
+                     {:erlang, :monitor, [:process, item]}
+      end
+    end
+
+    test "raises ArgumentError if a port item is not a port, a name or a name on the client's node" do
+      for item <- [1, self(), {:my_name, :a@host}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a port"),
+                     {:erlang, :monitor, [:port, item]}
+      end
+    end
+
+    test "raises ArgumentError if a port item is a port of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a local port"),
+                   {:erlang, :monitor, [:port, remote_port()]}
+    end
+
+    test "raises ArgumentError if a time offset item is not clock_service" do
+      for item <- [:a, self()] do
+        assert_error ArgumentError, "argument error", {:erlang, :monitor, [:time_offset, item]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.monitor(:process, arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :monitor, [:process, 1], @erts_info}
+    end
+
+    test "error frame carries the badtype cause for a bad type" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.monitor(arg, :my_name)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :monitor, [:a, :my_name],
+                [error_info: %{cause: :badtype, module: :erl_erts_errors}]}
+    end
+  end
+
   # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
   # always `hologram_client`.
   describe "monitor_node/2" do

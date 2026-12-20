@@ -575,6 +575,8 @@ describe("Scheduler", () => {
       assert.isNull(Scheduler.lookup(process.pid));
       assert.isNull(process.frames);
       assert.isNull(process.mailbox);
+      assert.isNull(process.monitoredBy);
+      assert.isNull(process.monitors);
       assert.isNull(process.next);
       assert.isNull(process.receiveTimer);
       assert.isNull(process.stack);
@@ -1026,6 +1028,8 @@ describe("Scheduler", () => {
       assert.isNull(process.frames);
       assert.isNull(process.links);
       assert.isNull(process.mailbox);
+      assert.isNull(process.monitoredBy);
+      assert.isNull(process.monitors);
       assert.isNull(process.next);
       assert.isNull(process.receiveTimer);
       assert.isNull(process.stack);
@@ -1724,6 +1728,275 @@ describe("Scheduler", () => {
 
         assert.isFalse(Scheduler.current().trapExit);
         assert.isNull(Scheduler.current().links);
+      });
+    });
+
+    describe("monitors", () => {
+      // Makes a monitor from owner on target, and returns its reference.
+      function monitor(owner, target) {
+        const ref = ERTS.uniqueReference();
+        Scheduler.monitor(owner, target, ref, Type.atom("process"), target.pid);
+
+        return ref;
+      }
+
+      const downMessage = (ref, process, reason) =>
+        Type.tuple([
+          Type.atom("DOWN"),
+          ref,
+          Type.atom("process"),
+          process.pid,
+          reason,
+        ]);
+
+      it("monitor() puts the monitor on both ends", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+
+        const ref = monitor(owner, target);
+        const entry = owner.monitors.get(Type.encodeMapKey(ref));
+
+        assert.deepStrictEqual(entry, {
+          ref,
+          owner,
+          target,
+          type: Type.atom("process"),
+          item: target.pid,
+          key: Type.encodeMapKey(ref),
+        });
+
+        assert.strictEqual(owner.monitors.size, 1);
+        assert.deepStrictEqual([...target.monitoredBy], [entry]);
+        assert.isNull(owner.monitoredBy);
+        assert.isNull(target.monitors);
+      });
+
+      it("monitor() makes no monitor of a process on itself", () => {
+        const process = spawnWaiter();
+
+        monitor(process, process);
+
+        assert.isNull(process.monitors);
+        assert.isNull(process.monitoredBy);
+      });
+
+      it("monitor() throws for a process that ended, and makes no monitor", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        exit(process2, reason);
+
+        for (const [owner, target] of [
+          [process1, process2],
+          [process2, process1],
+        ]) {
+          assert.throw(
+            () => monitor(owner, target),
+            HologramInterpreterError,
+            "can't monitor from or on a process that has ended",
+          );
+        }
+
+        assert.isNull(process1.monitors);
+        assert.isNull(process1.monitoredBy);
+      });
+
+      it("a monitor without a target never fires, and goes when its owner ends", () => {
+        const owner = spawnWaiter();
+        const ref = ERTS.uniqueReference();
+
+        Scheduler.monitor(
+          owner,
+          null,
+          ref,
+          Type.atom("time_offset"),
+          Type.atom("clock_service"),
+        );
+
+        assert.strictEqual(owner.monitors.size, 1);
+
+        exit(owner, reason);
+
+        assertExited(owner, reason);
+      });
+
+      for (const [name, entry, expectedReason] of [
+        ["returns", identity, normal],
+        ["exits", exiter(reason), reason],
+        [
+          "raises",
+          buildThrower(new HologramBoxedError(reason)),
+          Type.tuple([reason, Type.list()]),
+        ],
+        [
+          "throws a JS error",
+          buildThrower(new Error("my error")),
+          Type.tuple([
+            Type.tuple([Type.atom("js_error"), Type.bitstring("my error")]),
+            Type.list(),
+          ]),
+        ],
+      ]) {
+        it(`a process that ${name} sends DOWN with its exit reason, and nothing of the monitor is left`, () => {
+          const owner = spawnWaiter();
+          const target = Scheduler.spawn(entry, []);
+          const ref = monitor(owner, target);
+
+          Scheduler.run();
+
+          assert.deepStrictEqual(liveMessages(owner), [
+            downMessage(ref, target, expectedReason),
+          ]);
+
+          assert.strictEqual(owner.monitors.size, 0);
+          assert.isNull(target.monitoredBy);
+        });
+      }
+
+      it("a process an exit signal ends sends DOWN with the signal's reason", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+        const ref = monitor(owner, target);
+
+        exit(target, kill);
+
+        assertExited(target, killed);
+        assert.deepStrictEqual(liveMessages(owner), [
+          downMessage(ref, target, killed),
+        ]);
+      });
+
+      it("a process ended by its own call sends DOWN", () => {
+        const owner = spawnWaiter();
+        let ref = null;
+
+        const process = runInProcess((self) => {
+          ref = monitor(owner, self);
+          exit(self, reason);
+        });
+
+        assertExited(process, reason);
+        assert.deepStrictEqual(liveMessages(owner), [
+          downMessage(ref, process, reason),
+        ]);
+      });
+
+      it("DOWN wakes an owner that waits for a message", () => {
+        const seen = [];
+        const owner = Scheduler.spawn(
+          receiver(() => true, seen),
+          [],
+        );
+        Scheduler.run();
+        const target = spawnWaiter();
+        const ref = monitor(owner, target);
+
+        exit(target, reason);
+        Scheduler.run();
+
+        assert.strictEqual(owner.status, "done");
+        assert.deepStrictEqual(seen, [downMessage(ref, target, reason)]);
+      });
+
+      it("the EXIT of a link comes before the DOWNs, which come oldest first", () => {
+        const owner = spawnTrappingWaiter();
+        const other = spawnWaiter();
+        const target = spawnWaiter();
+
+        const ref1 = monitor(owner, target);
+        const ref2 = monitor(other, target);
+        const ref3 = monitor(owner, target);
+        Scheduler.link(owner, target);
+
+        exit(target, reason);
+
+        assert.deepStrictEqual(liveMessages(owner), [
+          exitMessage(target, reason),
+          downMessage(ref1, target, reason),
+          downMessage(ref3, target, reason),
+        ]);
+
+        assert.deepStrictEqual(liveMessages(other), [
+          downMessage(ref2, target, reason),
+        ]);
+      });
+
+      it("an owner that goes down along with the process gets no DOWN", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+        monitor(owner, target);
+        Scheduler.link(owner, target);
+
+        exit(target, reason);
+
+        assertExited(target, reason);
+        assertExited(owner, reason);
+      });
+
+      it("an owner that ends takes its monitors away, so they never fire", () => {
+        const owner = spawnWaiter();
+        const other = spawnWaiter();
+        const target = spawnWaiter();
+        monitor(owner, target);
+        const ref = monitor(other, target);
+
+        exit(owner, reason);
+
+        assertExited(owner, reason);
+        assert.deepStrictEqual(
+          [...target.monitoredBy].map((entry) => entry.owner),
+          [other],
+        );
+
+        exit(target, reason);
+
+        assert.deepStrictEqual(liveMessages(other), [
+          downMessage(ref, target, reason),
+        ]);
+      });
+
+      it("the root process gets DOWN like any other", () => {
+        const root = Scheduler.current();
+        const target = spawnWaiter();
+        const ref = monitor(root, target);
+
+        exit(target, reason);
+
+        assert.deepStrictEqual(liveMessages(root), [
+          downMessage(ref, target, reason),
+        ]);
+
+        assert.strictEqual(root.monitors.size, 0);
+      });
+
+      it("a process a link takes down sends DOWN after the process that took it down", () => {
+        const owner = spawnWaiter();
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        const ref2 = monitor(owner, process2);
+        const ref1 = monitor(owner, process1);
+        Scheduler.link(process1, process2);
+
+        exit(process1, reason);
+
+        assertExited(process2, reason);
+
+        assert.deepStrictEqual(liveMessages(owner), [
+          downMessage(ref1, process1, reason),
+          downMessage(ref2, process2, reason),
+        ]);
+      });
+
+      it("a monitor on the root process goes when its owner ends", () => {
+        const root = Scheduler.current();
+        const owner = spawnWaiter();
+        monitor(owner, root);
+
+        assert.strictEqual(root.monitoredBy.size, 1);
+
+        exit(owner, reason);
+
+        assertExited(owner, reason);
+        assert.strictEqual(root.monitoredBy.size, 0);
       });
     });
   });

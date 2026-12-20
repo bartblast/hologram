@@ -939,6 +939,48 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
     end
 
+    test "erlang monitor: arity instead of args" do
+      stacktrace = [{:erlang, :monitor, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang monitor/2: badtype cause" do
+      stacktrace = [{:erlang, :monitor, [:a, self()], @badtype_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid monitor type"}
+    end
+
+    test "erlang monitor/2: process type and not a pid" do
+      stacktrace = [{:erlang, :monitor, [:process, 1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a pid"}
+    end
+
+    test "erlang monitor/2: process type and a pid" do
+      stacktrace = [{:erlang, :monitor, [:process, self()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang monitor/2: port type and not a port" do
+      stacktrace = [{:erlang, :monitor, [:port, {:a, :b}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a port"}
+    end
+
+    test "erlang monitor/2: port type and a server node port" do
+      stacktrace = [{:erlang, :monitor, [:port, remote_port()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a local port"}
+    end
+
+    test "erlang monitor/2: port type and a name" do
+      stacktrace = [{:erlang, :monitor, [:port, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
     test "erlang monitor_node: arity instead of args" do
       stacktrace = [{:erlang, :monitor_node, 2, @error_info}]
 

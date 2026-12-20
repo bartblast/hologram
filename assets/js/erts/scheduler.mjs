@@ -87,6 +87,12 @@ import Type from "../type.mjs";
 // handled from a list (see deliverExitSignals()), and a long chain of links doesn't grow the JS
 // stack.
 //
+// monitor() makes a monitor: its owner watches another process. When that process ends, the owner
+// gets the message {'DOWN', Ref, process, Pid, Reason}, with the exit reason, after the EXIT messages
+// of the links. The monitors on a process fire oldest first, as on the BEAM. A monitor that fired
+// is gone, and so are the monitors a process made when it ends. These signals go on the same list
+// as the exit signals, so a process gets them in the order they were sent.
+//
 // The running process can't be ended in the middle of its code. When a signal it sends ends it too,
 // as when it kills a process it's linked to, exitSignal() throws a ProcessExit once all the signals
 // are delivered. No compiled code catches it, so it reaches the loop, which ends the process.
@@ -214,7 +220,8 @@ function dropTimers(process) {
 }
 
 // Ends a process that isn't switched in, with the reason term it ended for, drops everything that
-// holds the process and adds the exit signals to the processes it was linked to to the given list.
+// holds the process, and adds to the given list the exit signals to the processes it was linked to,
+// then the DOWN signals of the monitors on it.
 // Each later place that holds a process (registered names #2308, ETS #2315) drops it here too.
 function closeProcess(process, status, reason, signals) {
   process.status = status;
@@ -231,6 +238,14 @@ function closeProcess(process, status, reason, signals) {
   process.mailbox = null;
   processTable.delete(process.id);
 
+  if (process.monitors !== null) {
+    for (const entry of process.monitors.values()) {
+      entry.target?.monitoredBy.delete(entry);
+    }
+
+    process.monitors = null;
+  }
+
   if (process.links !== null) {
     const key = Type.encodeMapKey(process.pid);
 
@@ -241,6 +256,21 @@ function closeProcess(process, status, reason, signals) {
     }
 
     process.links = null;
+  }
+
+  if (process.monitoredBy !== null) {
+    for (const entry of process.monitoredBy) {
+      entry.owner.monitors.delete(entry.key);
+      signals.push({
+        from: process.pid,
+        process: entry.owner,
+        reason,
+        kind: "down",
+        entry,
+      });
+    }
+
+    process.monitoredBy = null;
   }
 }
 
@@ -255,7 +285,8 @@ function deliverMessage(process, message) {
 
 // Delivers the exit signals in the list, along with the ones sent by the processes they end, which
 // are added to the list on the way. A signal is {from, process, reason, kind}, like the params of
-// exitSignal(). Returns the reason the running process has to end with, or null when it goes on. It's
+// exitSignal(), or the DOWN signal of a monitor, of kind "down" and with the monitor's entry as
+// entry. Returns the reason the running process has to end with, or null when it goes on. It's
 // the caller that has to end it, since its code is still running.
 function deliverExitSignals(signals) {
   // Null when the loop is between two processes.
@@ -268,6 +299,18 @@ function deliverExitSignals(signals) {
 
     // An earlier signal has ended it.
     if (process.exitReason !== null) {
+      continue;
+    }
+
+    if (signal.kind === "down") {
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      const {ref, type, item} = signal.entry;
+
+      deliverMessage(
+        process,
+        Type.tuple([Type.atom("DOWN"), ref, type, item, signal.reason]),
+      );
+
       continue;
     }
 
@@ -866,6 +909,37 @@ export default class Scheduler {
     }
 
     return processTable.get(number) ?? null;
+  }
+
+  // Makes a monitor from owner, a live process, with the reference ref. target is the live process
+  // it watches, or null when there's nothing to watch, so the monitor never fires. type and item are
+  // what the DOWN message names, like the atom process and the target's PID. Does nothing for a
+  // process and itself, as on the BEAM. Throws when one has ended, since nothing would ever take
+  // that monitor away. The monitor's entry, in the owner's monitors and the target's monitoredBy, is
+  // {ref, owner, target, type, item, key}, with key the map key of ref.
+  static monitor(owner, target, ref, type, item) {
+    if (
+      owner.exitReason !== null ||
+      (target !== null && target.exitReason !== null)
+    ) {
+      throw new HologramInterpreterError(
+        "can't monitor from or on a process that has ended",
+      );
+    }
+
+    if (owner === target) {
+      return;
+    }
+
+    const entry = {ref, owner, target, type, item, key: Type.encodeMapKey(ref)};
+
+    owner.monitors ??= new Map();
+    owner.monitors.set(entry.key, entry);
+
+    if (target !== null) {
+      target.monitoredBy ??= new Set();
+      target.monitoredBy.add(entry);
+    }
   }
 
   // For receive: moves the current process's receive cursor to the next message (loop_rec_end).

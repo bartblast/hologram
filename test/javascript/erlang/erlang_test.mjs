@@ -19649,6 +19649,262 @@ describe("Erlang", () => {
     });
   });
 
+  describe("monitor/2", () => {
+    const monitor = Erlang["monitor/2"];
+    const clientNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+    const clockService = Type.atom("clock_service");
+    const name = Type.atom("my_name");
+    const noproc = Type.atom("noproc");
+    const port = Type.atom("port");
+    const processAtom = Type.atom("process");
+    const reason = Type.atom("my_reason");
+    const remotePid = Type.pid("a@host", [5, 0, 7]);
+    const timeOffset = Type.atom("time_offset");
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    function spawnWaiting() {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.run();
+
+      return process;
+    }
+
+    function deadPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+
+      return process.pid;
+    }
+
+    const downMessage = (ref, type, item, reason) =>
+      Type.tuple([Type.atom("DOWN"), ref, type, item, reason]);
+
+    const mailbox = () => Scheduler.current().mailbox;
+
+    it("monitors a live process, which sends DOWN with its exit reason when it ends", () => {
+      const process = spawnWaiting();
+
+      const ref = monitor(processAtom, process.pid);
+
+      assert.isTrue(Type.isReference(ref));
+      assert.deepStrictEqual(mailbox(), []);
+      assert.strictEqual(process.monitoredBy.size, 1);
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+      assert.deepStrictEqual(mailbox(), [
+        downMessage(ref, processAtom, process.pid, reason),
+      ]);
+
+      assert.strictEqual(Scheduler.current().monitors.size, 0);
+    });
+
+    it("gives a new reference each time, and each monitor fires", () => {
+      const process = spawnWaiting();
+
+      const ref1 = monitor(processAtom, process.pid);
+      const ref2 = monitor(processAtom, process.pid);
+
+      assert.notDeepEqual(ref1, ref2);
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+      assert.deepStrictEqual(mailbox(), [
+        downMessage(ref1, processAtom, process.pid, reason),
+        downMessage(ref2, processAtom, process.pid, reason),
+      ]);
+    });
+
+    it("makes no monitor of the caller on itself", () => {
+      const ref = monitor(processAtom, ERTS.INIT_PID);
+
+      assert.isTrue(Type.isReference(ref));
+      assert.isNull(Scheduler.current().monitors);
+      assert.isNull(Scheduler.current().monitoredBy);
+      assert.deepStrictEqual(mailbox(), []);
+    });
+
+    it("sends DOWN with noproc at once for a process that has ended, or a PID of the client's node from another creation", () => {
+      for (const pid of [
+        deadPid(),
+        Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7]),
+      ]) {
+        const ref = monitor(processAtom, pid);
+
+        assert.deepStrictEqual(
+          mailbox().at(-1),
+          downMessage(ref, processAtom, pid, noproc),
+        );
+      }
+
+      assert.isNull(Scheduler.current().monitors);
+    });
+
+    it("sends DOWN with noconnection at once for a process of another node", () => {
+      const ref = monitor(processAtom, remotePid);
+
+      assert.deepStrictEqual(mailbox(), [
+        downMessage(ref, processAtom, remotePid, Type.atom("noconnection")),
+      ]);
+    });
+
+    it("sends DOWN with noproc at once for a name, also given with the client's node", () => {
+      for (const type of [processAtom, port]) {
+        for (const item of [name, Type.tuple([name, clientNode])]) {
+          const ref = monitor(type, item);
+
+          assert.deepStrictEqual(
+            mailbox().at(-1),
+            downMessage(ref, type, Type.tuple([name, clientNode]), noproc),
+          );
+        }
+      }
+
+      assert.strictEqual(mailbox().length, 4);
+    });
+
+    it("sends DOWN with noproc at once for a port, also of the client's node from another creation", () => {
+      const otherCreationPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 7]);
+
+      for (const item of [closedPort, otherCreationPort]) {
+        const ref = monitor(port, item);
+
+        assert.deepStrictEqual(
+          mailbox().at(-1),
+          downMessage(ref, port, item, noproc),
+        );
+      }
+    });
+
+    it("monitors the time offset with a monitor that never fires", () => {
+      const ref = monitor(timeOffset, clockService);
+
+      assert.isTrue(Type.isReference(ref));
+      assert.deepStrictEqual(mailbox(), []);
+
+      const entry = Scheduler.current().monitors.get(Type.encodeMapKey(ref));
+
+      assert.isNull(entry.target);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(entry.type, timeOffset);
+      assert.deepStrictEqual(entry.item, clockService);
+    });
+
+    it("monitors from a spawned process", () => {
+      const target = spawnWaiting();
+      let ref = null;
+
+      const owner = Scheduler.spawn(() => {
+        ref = monitor(processAtom, target.pid);
+        return Scheduler.pause(() => null);
+      }, []);
+
+      Scheduler.run();
+      Scheduler.exitSignal(ERTS.INIT_PID, target, reason, "exit");
+
+      assert.deepStrictEqual(owner.mailbox, [
+        downMessage(ref, processAtom, target.pid, reason),
+      ]);
+    });
+
+    it("raises ArgumentError if the type is not a monitor type", () => {
+      for (const type of [atomA, Type.integer(1)]) {
+        assertBoxedError(
+          () => monitor(type, ERTS.INIT_PID),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid monitor type"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if a process item is not a pid, a name or a name on the client's node", () => {
+      for (const item of [
+        Type.integer(1),
+        closedPort,
+        Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]),
+        Type.tuple([name, Type.atom("a@host")]),
+        Type.tuple([Type.integer(1), clientNode]),
+        Type.tuple([name, clientNode, clientNode]),
+      ]) {
+        assertBoxedError(
+          () => monitor(processAtom, item),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "not a pid"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if a port item is not a port, a name or a name on the client's node", () => {
+      for (const item of [
+        Type.integer(1),
+        ERTS.INIT_PID,
+        Type.tuple([name, Type.atom("a@host")]),
+      ]) {
+        assertBoxedError(
+          () => monitor(port, item),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "not a port"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if a port item is a port of another node", () => {
+      assertBoxedError(
+        () => monitor(port, remotePort),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a local port"),
+      );
+    });
+
+    it("raises ArgumentError if a time offset item is not clock_service", () => {
+      for (const item of [atomA, ERTS.INIT_PID]) {
+        assertBoxedError(
+          () => monitor(timeOffset, item),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [processAtom, Type.integer(1)];
+
+      assert.deepStrictEqual(catchError(() => monitor(...args)).stacktrace, [
+        ertsErrorFrame("monitor", Type.list(args)),
+      ]);
+    });
+
+    it("error frame carries the badtype cause for a bad type", () => {
+      const args = [atomA, ERTS.INIT_PID];
+
+      assert.deepStrictEqual(catchError(() => monitor(...args)).stacktrace, [
+        ertsErrorFrame("monitor", Type.list(args), "badtype"),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
+      ERTS.scheduler = null;
+
+      for (const type of [processAtom, atomA]) {
+        assert.throw(
+          () => monitor(type, ERTS.INIT_PID),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
   // On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
   // always `hologram_client`.
   describe("monitor_node/2", () => {

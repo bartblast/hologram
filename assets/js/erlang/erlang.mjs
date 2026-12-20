@@ -5643,6 +5643,99 @@ const Erlang = {
   // End min/2
   // Deps: []
 
+  // The client has no distribution, so a monitor on a process of another node fires at once with
+  // noconnection, and it has no live ports, so one on a port fires at once with noproc.
+  // Start monitor/2
+  "monitor/2": (type, item) => {
+    const scheduler = Interpreter.scheduler();
+    const args = [type, item];
+    const typeName = Type.isAtom(type) ? Type.atomToString(type) : null;
+
+    if (!["process", "port", "time_offset"].includes(typeName)) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "monitor",
+        args,
+        "erl_erts_errors",
+        "badtype",
+      );
+    }
+
+    const raiseBadarg = () =>
+      Interpreter.raiseBifError("badarg", "erlang", "monitor", args);
+
+    const current = scheduler.current();
+    const ref = ERTS.uniqueReference();
+    const node = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+
+    const sendDown = (downItem, reason) => {
+      scheduler.send(
+        current.pid,
+        Type.tuple([Type.atom("DOWN"), ref, type, downItem, Type.atom(reason)]),
+      );
+
+      return ref;
+    };
+
+    if (typeName === "time_offset") {
+      if (!Type.isAtom(item) || Type.atomToString(item) !== "clock_service") {
+        raiseBadarg();
+      }
+
+      scheduler.monitor(current, null, ref, type, item);
+
+      return ref;
+    }
+
+    if (typeName === "process" && Type.isPid(item)) {
+      if (item.node !== ERTS.nodeTable.CLIENT_NODE) {
+        return sendDown(item, "noconnection");
+      }
+
+      // A PID of the client's node from another creation has no process, as on the BEAM.
+      const process = scheduler.lookup(item);
+
+      if (process === null) {
+        return sendDown(item, "noproc");
+      }
+
+      scheduler.monitor(current, process, ref, type, item);
+
+      return ref;
+    }
+
+    // A port of the client's node from another creation counts as a port that has closed, as on
+    // the BEAM.
+    if (typeName === "port" && Type.isPort(item)) {
+      if (item.node !== ERTS.nodeTable.CLIENT_NODE) {
+        raiseBadarg();
+      }
+
+      return sendDown(item, "noproc");
+    }
+
+    let name = null;
+
+    if (Type.isAtom(item)) {
+      name = item;
+    } else if (
+      Type.isTuple(item) &&
+      Type.tupleSize(item) === 2 &&
+      Type.isAtom(Type.tupleGet(item, 0)) &&
+      Interpreter.isStrictlyEqual(Type.tupleGet(item, 1), node)
+    ) {
+      name = Type.tupleGet(item, 0);
+    } else {
+      raiseBadarg();
+    }
+
+    // No process or port has a name yet. #2308 looks the name up here.
+    return sendDown(Type.tuple([name, node]), "noproc");
+  },
+  // End monitor/2
+  // Deps: []
+
   // Start monitor_node/2
   "monitor_node/2": (node, flag) => {
     const errorReason = Erlang["_monitor_node_error/2"](node, flag);
