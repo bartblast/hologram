@@ -25,26 +25,28 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   # a server whose Unicode is newer has some new characters before them.
   @plane_3_last 0x3FFFF
 
-  # The questions a browser can answer, which need entries for the listed characters only.
+  # The questions answered from the browser, which need entries for the listed characters only.
   @browser_questions [
     :canonical,
     :casefold,
     :category,
     :compat,
-    :is_control,
-    :is_spacing_mark,
     :lowercase,
     :titlecase,
     :uppercase
   ]
 
-  # The questions whose tables are in the literal whole, each with the answer that's left out.
+  # The questions whose tables are in the literal whole, each with the answer that's left out. No
+  # browser can answer them, except is_control and is_spacing_mark, whose whole tables take fewer
+  # bytes than the listed characters with the unassigned ones.
   @whole_questions %{
     ccc: "0",
     compat_tag: "",
+    is_control: "false",
     is_ext_pict: "false",
     is_extend: "false",
     is_indic_consonant: "false",
+    is_spacing_mark: "false",
     is_wide_cp: "false"
   }
 

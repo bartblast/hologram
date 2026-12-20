@@ -35,9 +35,6 @@ const CATEGORIES = [
   "Cs",
 ].map((code) => ({code, regex: new RegExp(`^\\p{${code}}`, "u")}));
 
-const CONTROL_REGEX = /^[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
-const SPACING_MARK_REGEX = /^\p{Mc}/u;
-
 const HANGUL_L_FIRST = 0x1100;
 const HANGUL_L_LAST = 0x1112;
 const HANGUL_V_FIRST = 0x1161;
@@ -64,8 +61,9 @@ const PAIR_KEY_FACTOR = 0x110000;
 //     - h: whether Hangul L+V pairs compose, and whether LV+T pairs do.
 //
 // An answer comes from the first of these that has one: the question's runs, the answer every
-// unassigned character gets, the browser. The questions no browser can answer have the server's
-// whole tables as their runs, without the characters that get the default answer.
+// unassigned character gets, the browser. The combining class, the compatibility tag and the yes/no
+// questions never ask the browser: their runs are the server's whole tables, without the characters
+// that get the default answer.
 //
 // Every method takes code points in 0..0x10FFFF.
 export default class StringUnicode {
@@ -182,7 +180,7 @@ export default class StringUnicode {
   }
 
   isControl(codePoint) {
-    return this.#boolean("is_control", codePoint, CONTROL_REGEX);
+    return this.#entry("is_control", codePoint) === "true";
   }
 
   // Returns true, false, or "zwj" for the zero width joiner.
@@ -201,7 +199,7 @@ export default class StringUnicode {
   }
 
   isSpacingMark(codePoint) {
-    return this.#boolean("is_spacing_mark", codePoint, SPACING_MARK_REGEX);
+    return this.#entry("is_spacing_mark", codePoint) === "true";
   }
 
   isWideCp(codePoint) {
@@ -303,15 +301,6 @@ export default class StringUnicode {
 
   static #uppercase(codePoint) {
     return $.#toCodePoints(String.fromCodePoint(codePoint).toUpperCase());
-  }
-
-  #boolean(question, codePoint, regex) {
-    const entry = this.#entry(question, codePoint);
-
-    return entry === undefined
-      ? !this.#isUnassigned(codePoint) &&
-          regex.test(String.fromCodePoint(codePoint))
-      : entry === "true";
   }
 
   // An unassigned character maps to itself in the case questions, and has no decomposition. A

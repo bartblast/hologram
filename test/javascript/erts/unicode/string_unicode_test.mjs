@@ -23,15 +23,13 @@ function build(strings, unassigned = nothing) {
 const browserOnly = build({});
 
 describe("StringUnicode", () => {
-  // Each question a browser can answer, with a character, the browser's answer for it, the answer
-  // when it's unassigned, and an entry with its answer.
+  // Each question answered from the browser, with a character, the browser's answer for it, the
+  // answer when it's unassigned, and an entry with its answer.
   const questions = [
     ["canonical", "canonical", 0x00e9, [0x65, 0x0301], [], "1", [0x00ea]],
     ["casefold", "casefold", 0x41, [0x61], [0x41], "1,-1", [0x42, 0x40]],
     ["category", "category", 0x41, "Lu", "Cn", "Sm", "Sm"],
     ["compat", "compat", 0xfb01, [0x66, 0x69], [], "1", [0xfb02]],
-    ["is_control", "isControl", 0x00ad, true, false, "true", true],
-    ["is_spacing_mark", "isSpacingMark", 0x0903, true, false, "true", true],
     ["lowercase", "lowercase", 0x41, [0x61], [0x41], "1", [0x42]],
     ["titlecase", "titlecase", 0x61, [0x41], [0x61], "3", [0x64]],
     ["uppercase", "uppercase", 0x00df, [0x53, 0x53], [0x00df], "1", [0x00e0]],
@@ -108,7 +106,7 @@ describe("StringUnicode", () => {
     assert.isFalse(browserOnly.compose(0xd83d, 0xde00));
   });
 
-  describe("the questions no browser answers", () => {
+  describe("the questions never answered from the browser", () => {
     it("ccc()", () => {
       const unicode = build({ccc: run(0x0301, "230")});
 
@@ -136,16 +134,19 @@ describe("StringUnicode", () => {
       assert.isFalse(unicode.isExtend(0x61));
     });
 
-    for (const [question, method] of [
-      ["is_ext_pict", "isExtPict"],
-      ["is_indic_consonant", "isIndicConsonant"],
-      ["is_wide_cp", "isWideCp"],
+    // The second character really has the property, but isn't in the runs.
+    for (const [question, method, codePoint, unlistedCodePoint] of [
+      ["is_control", "isControl", 0x0000, 0x00ad],
+      ["is_ext_pict", "isExtPict", 0x1f600, 0x1f601],
+      ["is_indic_consonant", "isIndicConsonant", 0x0915, 0x0916],
+      ["is_spacing_mark", "isSpacingMark", 0x0e33, 0x0903],
+      ["is_wide_cp", "isWideCp", 0x1f600, 0x1f601],
     ]) {
       it(`${method}()`, () => {
-        const unicode = build({[question]: run(0x1f600, "true")});
+        const unicode = build({[question]: run(codePoint, "true")});
 
-        assert.isTrue(unicode[method](0x1f600));
-        assert.isFalse(unicode[method](0x1f601));
+        assert.isTrue(unicode[method](codePoint));
+        assert.isFalse(unicode[method](unlistedCodePoint));
       });
     }
   });

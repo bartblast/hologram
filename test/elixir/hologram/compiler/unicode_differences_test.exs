@@ -502,28 +502,35 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
   end
 
   describe "strings_literal/3" do
-    test "has the answers of the listed characters only, for a question browsers answer" do
+    test "has the answers of the listed characters only, for a question answered from the browser" do
       answers =
-        answers(%{is_control: [{0, 9, "true"}, {10, 19, "false"}, {20, @max_code_point, "true"}]})
+        answers(%{category: [{0, 9, "Lu"}, {10, 19, "Ll"}, {20, @max_code_point, "Lu"}]})
 
-      listed = %{is_control: [{3, 4}, {8, 12}, {30, 30}]}
+      listed = %{category: [{3, 4}, {8, 12}, {30, 30}]}
 
       runs =
         UnicodeRuns.literal([
-          {3, 4, "true"},
-          {8, 9, "true"},
-          {10, 12, "false"},
-          {30, 30, "true"}
+          {3, 4, "Lu"},
+          {8, 9, "Lu"},
+          {10, 12, "Ll"},
+          {30, 30, "Lu"}
         ])
 
-      assert strings_literal(answers, [], listed) =~ ",is_control:#{runs}}"
+      assert strings_literal(answers, [], listed) =~ ",category:#{runs}}"
     end
 
-    test "has every answer but the default one, for a question no browser answers" do
-      answers = answers(%{ccc: [{0, 9, "0"}, {10, 19, "230"}, {20, @max_code_point, "0"}]})
-      runs = UnicodeRuns.literal([{10, 19, "230"}])
+    test "has every answer but the default one, for a question with its whole table" do
+      answers =
+        answers(%{
+          ccc: [{0, 9, "0"}, {10, 19, "230"}, {20, @max_code_point, "0"}],
+          is_control: [{0, 31, "true"}, {32, @max_code_point, "false"}]
+        })
 
-      assert strings_literal(answers, [], %{}) =~ ",ccc:#{runs}"
+      ccc_runs = UnicodeRuns.literal([{10, 19, "230"}])
+      control_runs = UnicodeRuns.literal([{0, 31, "true"}])
+
+      assert strings_literal(answers, [], %{}) =~ ",ccc:#{ccc_runs},"
+      assert strings_literal(answers, [], %{}) =~ ",is_control:#{control_runs}}"
     end
 
     test "writes code points relative to the character" do
@@ -542,7 +549,7 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     end
 
     test "leaves out a question the server doesn't have" do
-      refute strings_literal(answers(%{}), [], %{is_spacing_mark: [{5, 5}]}) =~ "is_spacing_mark"
+      refute strings_literal(answers(%{}), [], %{lowercase: [{5, 5}]}) =~ "lowercase"
     end
 
     test "has the listed pairs, with false for one that doesn't compose, and the Hangul flags" do
