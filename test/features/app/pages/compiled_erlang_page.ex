@@ -175,7 +175,10 @@ defmodule HologramFeatureTests.CompiledErlangPage do
 
     {
       argument_error_message(fn -> :maps.intersect_with(bad_arg, %{}, %{}) end),
+      argument_error_message(fn -> :maps.filter(bad_arg, %{}) end),
       argument_error_message(fn -> :binary.replace(bad_arg, "x", "y") end),
+      argument_error_message(fn -> :re.replace(bad_arg, "x", "y") end),
+      argument_error_message(fn -> :re.split(bad_arg, "x") end),
       normalized_error_message(fn -> :base64.decode("abc") end),
       normalized_error_message(&raise_function_clause/0)
     }

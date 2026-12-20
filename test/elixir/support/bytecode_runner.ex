@@ -168,9 +168,10 @@ defmodule Hologram.Test.BytecodeRunner do
   @doc """
   Like `run_js/4`, with a stacktrace in each error result: `{:error, kind, value, stacktrace}`. It
   holds only the top frame, with the error_info map as its only location, or nothing when the
-  error has no frame. The frame is `{nil, nil, nil, location}` when it names no function, like for
-  a term raised with stacktraces off by a call to erlang:error that isn't in compiled code, such as
-  one through apply.
+  error has no frame. The frame is `{nil, nil, nil, location}` when it names no function. With
+  stacktraces off that's the case for the raises the compiler emits itself, like a failed match,
+  case or if, a missing map key or a non-finite float result, and for a call to erlang:error that
+  isn't in compiled code, such as one through apply.
   """
   @spec run_js_with_stacktrace(binary | BeamFile.t(), [call], Path.t(), keyword) ::
           [js_result_with_stacktrace]

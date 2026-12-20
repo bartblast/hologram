@@ -29,6 +29,7 @@ import Erlang_Sets from "../../../assets/js/erlang/sets.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Renderer from "../../../assets/js/renderer.mjs";
@@ -945,7 +946,7 @@ function deriveApplyErrorMessage(stacktrace) {
 // the error_info names instead), and renders the fragments into the message -
 // the positional ones into the multi-argument listing, a general one into the
 // reason-prefixed one-liner. Returns null when no message can be derived (no
-// error_info, no format module, or no fragments).
+// error_info, no format module, a formatter that raises, or no fragments).
 function deriveErrorInfoMessage(reason, stacktrace) {
   if (!Type.isList(stacktrace) || Type.isEmptyList(stacktrace)) {
     return null;
@@ -986,7 +987,20 @@ function deriveErrorInfoMessage(reason, stacktrace) {
     return null;
   }
 
-  const fragments = errorModuleProxy[errorFunKey](reason, stacktrace);
+  let fragments;
+
+  try {
+    fragments = errorModuleProxy[errorFunKey](reason, stacktrace);
+  } catch (error) {
+    if (
+      error instanceof HologramBoxedError &&
+      Type.atomToString(error.kind) === "error"
+    ) {
+      return null;
+    }
+
+    throw error;
+  }
 
   const arity = Type.isInteger(argsOrArity)
     ? Type.integerToNumber(argsOrArity)
