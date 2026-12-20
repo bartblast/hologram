@@ -8,6 +8,7 @@ import {
 
 import {runsLiteral} from "../../support/unicode_runs.mjs";
 
+import CallStack from "../../../../assets/js/erts/call_stack.mjs";
 import Elixir_String_Tokenizer from "../../../../assets/js/elixir/string/tokenizer.mjs";
 import ERTS from "../../../../assets/js/erts.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
@@ -159,6 +160,40 @@ const assertNoContinueClause = (terms, args) =>
         "",
       )}Attempted function clauses (showing 5 out of 5):\n\n    defp continue(-[33 | tail]-, acc, length, ascii_letters?, scriptset, special)\n    defp continue(-[63 | tail]-, acc, length, ascii_letters?, scriptset, special)\n    defp continue(-[64 | tail]-, acc, length, ascii_letters?, scriptset, special)\n    defp continue(-[head | tail] = list-, acc, length, ascii_letters?, scriptset, special)\n    defp continue(-[]-, acc, length, ascii_letters?, scriptset, special)\n`,
   );
+
+// Runs tokenize/1 as a call from my_fun/0 and returns the error's frames, without their locations.
+const stacktraceFrames = (list) => {
+  const frame = {file: null, line: null, errorInfo: null};
+
+  CallStack.reset();
+  CallStack.push({
+    ...frame,
+    module: "MyModule",
+    function: "my_fun",
+    arityOrArgs: 0,
+  });
+
+  CallStack.push({
+    ...frame,
+    module: "String.Tokenizer",
+    function: "tokenize",
+    arityOrArgs: 1,
+  });
+
+  try {
+    Elixir_String_Tokenizer["tokenize/1"](list);
+  } catch (error) {
+    return error.stacktrace.map(({module, function: name, arityOrArgs}) => [
+      module,
+      name,
+      arityOrArgs,
+    ]);
+  } finally {
+    CallStack.reset();
+  }
+
+  throw new Error("expected tokenize/1 to raise");
+};
 
 const successTerms = (kind, acc, rest, length) =>
   Type.tuple([
@@ -529,6 +564,37 @@ describe("Elixir_String_Tokenizer", () => {
         ],
         ["98", "[956, 64, 97]", "3", "false", "1", "[:nfkc, :at]"],
       );
+    });
+
+    it("error for a float and a character from U+0080 up has the frames of the functions that led to it", () => {
+      const list = Type.list([Type.integer(233), Type.float(98.0)]);
+
+      assert.deepStrictEqual(stacktraceFrames(list), [
+        ["unicode", "characters_to_nfc_list", Type.list([list])],
+        ["String.Tokenizer", "validate", 2],
+        ["MyModule", "my_fun", 0],
+      ]);
+    });
+
+    it("error for reading past the last item of an improper list has the frames of the functions that led to it", () => {
+      const list = Type.improperList([Type.integer(97), Type.integer(98)]);
+
+      assert.deepStrictEqual(stacktraceFrames(list), [
+        [
+          "String.Tokenizer",
+          "continue",
+          Type.list([
+            Type.integer(98),
+            Type.list([Type.integer(97)]),
+            Type.integer(1),
+            Type.boolean(true),
+            Type.integer(1),
+            Type.list(),
+          ]),
+        ],
+        ["String.Tokenizer", "tokenize", 1],
+        ["MyModule", "my_fun", 0],
+      ]);
     });
 
     it("raises FunctionClauseError if the argument is not a list", () => {

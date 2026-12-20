@@ -194,14 +194,21 @@ const continueTokens = (terms, tail, state) => {
 
   // The server calls itself with the tail of an improper list, which no clause takes.
   if (tail !== null) {
-    Interpreter.raiseFunctionClauseError("String.Tokenizer", "continue", 6, [
-      tail,
-      Type.list([...acc].reverse()),
-      Type.integer(state.length),
-      Type.boolean(state.asciiLetters),
-      Type.integer(unicode().scriptMask(state.scriptSet)),
-      Type.list(special.map((name) => Type.atom(name))),
-    ]);
+    Interpreter.raiseFunctionClauseError(
+      "String.Tokenizer",
+      "continue",
+      6,
+      [
+        tail,
+        Type.list([...acc].reverse()),
+        Type.integer(state.length),
+        Type.boolean(state.asciiLetters),
+        Type.integer(unicode().scriptMask(state.scriptSet)),
+        Type.list(special.map((name) => Type.atom(name))),
+      ],
+      null,
+      {function: "tokenize", arityOrArgs: 1},
+    );
   }
 
   return null;
@@ -224,11 +231,18 @@ const validate = (state, kind, rest) => {
   let acc = Type.list(state.acc);
 
   if (!asciiLetters) {
-    // The server normalizes the list, which can't have floats.
+    // The server normalizes the list, which can't have floats, in validate/2, which tokenize/1
+    // tail-calls.
     if (state.acc.some((term) => Type.isFloat(term))) {
-      Interpreter.raiseBifError("badarg", "unicode", "characters_to_nfc_list", [
-        acc,
-      ]);
+      Interpreter.raiseBifError(
+        "badarg",
+        "unicode",
+        "characters_to_nfc_list",
+        [acc],
+        "erl_stdlib_errors",
+        null,
+        {function: "validate", arityOrArgs: 2},
+      );
     }
 
     const original = String.fromCodePoint(...state.acc.map(codePointOf));
