@@ -1,11 +1,17 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "../support/helpers.mjs";
+import {
+  assert,
+  defineRuntimeGlobals,
+  sinon,
+  syncFunFixture,
+} from "../support/helpers.mjs";
 
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -1410,6 +1416,262 @@ describe("Scheduler", () => {
 
         assert.strictEqual(process.status, "done");
         assert.deepStrictEqual(seenByCatcher, ["pushed"]);
+      });
+    });
+  });
+
+  describe("funEntry(), applyFunEntry() and applyEntry()", () => {
+    const module = Type.atom("aaa_bbb");
+    const pausable = Type.atom("pausable");
+    const a = Type.atom("a");
+    const b = Type.atom("b");
+    const c = Type.atom("c");
+    const entry = () => null;
+    let pausableFun;
+
+    beforeEach(() => {
+      pausableFun = Interpreter.definePausableFunction(
+        "aaa_bbb",
+        "pausable",
+        2,
+        entry,
+      );
+
+      Interpreter.defineErlangFunction("aaa_bbb", "plain", 2, () => a);
+
+      // Not exported, so it isn't on the module proxy.
+      Interpreter.definePausableFunction("aaa_bbb", "local", 2, entry, false);
+
+      x.push("x0", "x1", "x2");
+    });
+
+    afterEach(() => {
+      delete globalThis.Erlang_Aaa_Bbb;
+    });
+
+    function assertEntry(result, registers) {
+      assert.strictEqual(result, entry);
+      assert.deepStrictEqual(x, registers);
+    }
+
+    function assertNoEntry(result) {
+      assert.isNull(result);
+      assert.deepStrictEqual(x, ["x0", "x1", "x2"]);
+    }
+
+    function buildCapture(functionName, arity = 2, capturedModule = module) {
+      return Interpreter.buildFunctionCapture(
+        capturedModule,
+        Type.atom(functionName),
+        arity,
+      );
+    }
+
+    function buildCompiledFun(arity, env, lambda, funModule = module) {
+      return Type.compiledFunction(
+        funModule,
+        "-my_fun/0-fun-0-",
+        arity,
+        0,
+        12345,
+        env,
+        lambda,
+      );
+    }
+
+    // Each case runs through funEntry() and through applyFunEntry().
+    for (const [name, getEntry] of [
+      ["funEntry()", (fun, args) => Scheduler.funEntry(fun, args)],
+      [
+        "applyFunEntry()",
+        (fun, args) => Scheduler.applyFunEntry(fun, Type.list(args)),
+      ],
+    ]) {
+      describe(name, () => {
+        it("gives the entry of a compiled fun, with the env values after the args", () => {
+          const fun = buildCompiledFun(1, [b, c], pausableFun);
+
+          assertEntry(getEntry(fun, [a]), [a, b, c]);
+        });
+
+        it("gives the entry of a compiled fun with no args and no env", () => {
+          const fun = buildCompiledFun(0, [], pausableFun);
+
+          assertEntry(getEntry(fun, []), ["x0", "x1", "x2"]);
+        });
+
+        it("gives the entry of a compiled fun restored before its code was there", () => {
+          const funModule = `${name}_restored`;
+
+          const fun = buildCompiledFun(
+            1,
+            [b],
+            Interpreter.PENDING_LAMBDA,
+            Type.atom(funModule),
+          );
+
+          Interpreter.defineCompiledLambda(
+            funModule,
+            "-my_fun/0-fun-0-",
+            2,
+            0,
+            12345,
+            pausableFun,
+          );
+
+          assertEntry(getEntry(fun, [a]), [a, b, "x2"]);
+        });
+
+        it("gives the entry of the function a capture names", () => {
+          assertEntry(getEntry(buildCapture("pausable"), [a, b]), [a, b, "x2"]);
+        });
+
+        it("gives the entry of the function of an Elixir module a capture names", () => {
+          const elixirModule = Type.alias("Aaa.Bbb");
+
+          Interpreter.maybeInitModuleProxy("Aaa.Bbb", "Elixir_Aaa_Bbb");
+          globalThis.Elixir_Aaa_Bbb["pausable/2"] = pausableFun;
+
+          try {
+            const fun = buildCapture("pausable", 2, elixirModule);
+            assertEntry(getEntry(fun, [a, b]), [a, b, "x2"]);
+          } finally {
+            delete globalThis.Elixir_Aaa_Bbb;
+          }
+        });
+
+        it("gives null for a plain compiled fun", () => {
+          assertNoEntry(
+            getEntry(
+              buildCompiledFun(1, [b], () => a),
+              [a],
+            ),
+          );
+        });
+
+        it("gives null for a compiled fun without code", () => {
+          const fun = buildCompiledFun(
+            1,
+            [b],
+            Interpreter.PENDING_LAMBDA,
+            Type.atom("no_code"),
+          );
+
+          assertNoEntry(getEntry(fun, [a]));
+        });
+
+        it("gives null for a compiled fun of another version of its module", () => {
+          const funModule = `${name}_versions`;
+
+          const fun = buildCompiledFun(
+            1,
+            [b],
+            Interpreter.PENDING_LAMBDA,
+            Type.atom(funModule),
+          );
+
+          Interpreter.defineCompiledLambda(
+            funModule,
+            "-my_fun/0-fun-0-",
+            2,
+            0,
+            67890,
+            pausableFun,
+          );
+
+          assertNoEntry(getEntry(fun, [a]));
+        });
+
+        it("gives null for a fun encoded from IR", () => {
+          assertNoEntry(
+            getEntry(
+              syncFunFixture(["p"], () => a),
+              [a],
+            ),
+          );
+        });
+
+        it("gives null for a capture of a plain function", () => {
+          assertNoEntry(getEntry(buildCapture("plain"), [a, b]));
+        });
+
+        it("gives null for a capture of a function that isn't exported", () => {
+          assertNoEntry(getEntry(buildCapture("local"), [a, b]));
+        });
+
+        it("gives null for a capture of a missing function", () => {
+          assertNoEntry(getEntry(buildCapture("missing"), [a, b]));
+        });
+
+        it("gives null for a capture of a function of a missing module", () => {
+          const fun = buildCapture("pausable", 2, Type.atom("missing_module"));
+
+          assertNoEntry(getEntry(fun, [a, b]));
+        });
+
+        it("gives null for a wrong number of args", () => {
+          const fun = buildCompiledFun(1, [b], pausableFun);
+
+          assertNoEntry(getEntry(fun, []));
+          assertNoEntry(getEntry(fun, [a, b]));
+          assertNoEntry(getEntry(buildCapture("pausable"), [a]));
+        });
+
+        it("gives null for a term that isn't a fun", () => {
+          assertNoEntry(getEntry(a, [a, b]));
+          assertNoEntry(getEntry(Type.tuple([module, pausable]), [a, b]));
+        });
+      });
+    }
+
+    it("applyFunEntry() gives null for args that aren't a proper list", () => {
+      const fun = buildCapture("pausable");
+
+      assertNoEntry(Scheduler.applyFunEntry(fun, a));
+      assertNoEntry(Scheduler.applyFunEntry(fun, Type.improperList([a, b])));
+    });
+
+    describe("applyEntry()", () => {
+      const args = Type.list([a, b]);
+
+      it("gives the entry of an exported function", () => {
+        assertEntry(Scheduler.applyEntry(module, pausable, args), [a, b, "x2"]);
+      });
+
+      it("gives null for a plain function", () => {
+        assertNoEntry(Scheduler.applyEntry(module, Type.atom("plain"), args));
+      });
+
+      it("gives null for a function that isn't exported", () => {
+        assertNoEntry(Scheduler.applyEntry(module, Type.atom("local"), args));
+      });
+
+      it("gives null for a missing function", () => {
+        assertNoEntry(Scheduler.applyEntry(module, Type.atom("missing"), args));
+
+        assertNoEntry(
+          Scheduler.applyEntry(module, pausable, Type.list([a, b, c])),
+        );
+      });
+
+      it("gives null for a missing module", () => {
+        assertNoEntry(
+          Scheduler.applyEntry(Type.atom("missing_module"), pausable, args),
+        );
+      });
+
+      it("gives null for a module or a function that isn't an atom", () => {
+        const integer = Type.integer(1);
+
+        assertNoEntry(Scheduler.applyEntry(integer, pausable, args));
+        assertNoEntry(Scheduler.applyEntry(module, integer, args));
+      });
+
+      it("gives null for args that aren't a proper list", () => {
+        const improperList = Type.improperList([a, b]);
+
+        assertNoEntry(Scheduler.applyEntry(module, pausable, a));
+        assertNoEntry(Scheduler.applyEntry(module, pausable, improperList));
       });
     });
   });

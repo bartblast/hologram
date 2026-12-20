@@ -179,6 +179,26 @@ function pendingFunFixture(module) {
   );
 }
 
+// Defines :spawn_test.pause/<arity>, a function that can pause: it waits, then returns its args and
+// the value it's resumed with in a tuple.
+function definePausableFixture(arity) {
+  const x = Scheduler.state.x;
+
+  return Interpreter.definePausableFunction(
+    "spawn_test",
+    "pause",
+    arity,
+    () => {
+      const args = x.slice(0, arity);
+
+      return Scheduler.pause(() => {
+        x[0] = Type.tuple([...args, x[0]]);
+        return Scheduler.state.stack.pop();
+      });
+    },
+  );
+}
+
 // Registers a lambda that returns its arg and env value in a tuple.
 function defineLambdaFixture(module, oldUniq) {
   Interpreter.defineCompiledLambda(
@@ -21688,6 +21708,7 @@ describe("Erlang", () => {
       sinon.restore();
       Scheduler.reset();
       ERTS.scheduler = null;
+      delete globalThis.Erlang_Spawn_Test;
     });
 
     function assertNotAFun(term) {
@@ -21823,6 +21844,36 @@ describe("Erlang", () => {
       );
     });
 
+    // Client-only: how a process waits.
+    it("runs a fun that can pause as pausable code", () => {
+      const pid = spawn(
+        Type.compiledFunction(
+          Type.atom("spawn_test"),
+          "pause",
+          0,
+          0,
+          12345,
+          [atomA, atomB],
+          definePausableFixture(2),
+        ),
+      );
+
+      const process = Scheduler.lookup(pid);
+
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+
+      Scheduler.resume(process, [integer1]);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+
+      assert.deepStrictEqual(
+        process.result,
+        Type.tuple([atomA, atomB, integer1]),
+      );
+    });
+
     it("raises ArgumentError if the argument is an integer", () => {
       assertNotAFun(integer1);
     });
@@ -21890,6 +21941,7 @@ describe("Erlang", () => {
       sinon.restore();
       Scheduler.reset();
       ERTS.scheduler = null;
+      delete globalThis.Erlang_Spawn_Test;
     });
 
     it("calls the function with the args in a new process", () => {
@@ -21954,6 +22006,32 @@ describe("Erlang", () => {
           ":spawn_test.wait/0",
           "it was called from code that can't wait for it",
         ),
+      );
+    });
+
+    // Client-only: how a process waits.
+    it("runs a function that can pause as pausable code", () => {
+      definePausableFixture(2);
+
+      const pid = spawn(
+        Type.atom("spawn_test"),
+        Type.atom("pause"),
+        Type.list([atomA, atomB]),
+      );
+
+      const process = Scheduler.lookup(pid);
+
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+
+      Scheduler.resume(process, [integer1]);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+
+      assert.deepStrictEqual(
+        process.result,
+        Type.tuple([atomA, atomB, integer1]),
       );
     });
 

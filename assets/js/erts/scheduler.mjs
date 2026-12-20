@@ -4,6 +4,7 @@ import CallStack from "./call_stack.mjs";
 import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
+import Interpreter from "../interpreter.mjs";
 import NodeTable from "./node_table.mjs";
 import Process from "./process.mjs";
 import Type from "../type.mjs";
@@ -44,6 +45,10 @@ import Type from "../type.mjs";
 //    the call stack frame and returns to the caller, so a return needs no code for it. Before a tail
 //    call, with nothing of its own left on the stack, the function calls Scheduler.dropFrame(),
 //    which takes both away.
+// 9. A call whose target is known only at run time asks funEntry(), applyFunEntry() or applyEntry()
+//    for the target's entry block. With an entry, the args are in the registers, and the block
+//    pushes what it needs after the call and returns the entry. With null, the target can't pause or
+//    the call is a bad one, and the block makes the plain call, which gives the result or raises.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
 // So does, at once, any other thrown value, like a JS error, and anything thrown by a block that has
@@ -158,6 +163,36 @@ function frameMarker() {
   return state.stack.pop();
 }
 
+// Loads the args into x[0..] and returns the entry block of the JS function, or returns null when it
+// has none, which means the function can't pause (see Interpreter.definePausableFunction()).
+function loadEntry(fun, args) {
+  const entry = fun.entry;
+
+  if (entry === undefined) {
+    return null;
+  }
+
+  const x = state.x;
+
+  for (let i = 0; i < args.length; ++i) {
+    x[i] = args[i];
+  }
+
+  return entry;
+}
+
+// The loadEntry() of the function the module's proxy has under the name, or null when it has none.
+// The proxy gives a stub with an entry of its own for a function it doesn't have, so it's asked
+// first.
+function namedFunctionEntry(module, name, args) {
+  const moduleProxy = Interpreter.moduleProxy(module);
+  const key = `${name}/${args.length}`;
+
+  return moduleProxy !== undefined && key in moduleProxy
+    ? loadEntry(moduleProxy[key], args)
+    : null;
+}
+
 // Drops the first live message of the process's mailbox. Like the run queue, the dropped entries are
 // taken out of the array once they are more than half of it.
 function removeFirstMessage(process) {
@@ -216,6 +251,32 @@ function unwind(process, error) {
 export default class Scheduler {
   static state = state;
 
+  // For blocks: the entry block for a call of erlang:apply/3 with the given terms, with the args
+  // loaded into x[0..], or null, with nothing changed, when the function can't pause, doesn't exist
+  // or the terms are invalid. Never raises.
+  static applyEntry(module, name, argsList) {
+    if (
+      !Type.isAtom(module) ||
+      !Type.isAtom(name) ||
+      !Type.isProperList(argsList)
+    ) {
+      return null;
+    }
+
+    return namedFunctionEntry(
+      module,
+      Type.atomToString(name),
+      Type.listToArray(argsList),
+    );
+  }
+
+  // For blocks: the applyEntry() of erlang:apply/2.
+  static applyFunEntry(fun, argsList) {
+    return Type.isProperList(argsList)
+      ? Scheduler.funEntry(fun, Type.listToArray(argsList))
+      : null;
+  }
+
   // The running process, or the root process outside the loop.
   static current() {
     return state.process ?? getRootProcess();
@@ -240,6 +301,29 @@ export default class Scheduler {
       CallStack.push({...fun.frame});
       state.stack.push(frameMarker);
     }
+  }
+
+  // For blocks: the entry block for a call of fun with the args (a JS array of terms), with the args
+  // and then the fun's env values loaded into x[0..], or null, with nothing changed, when the fun
+  // can't pause or can't be called with the args. Never raises.
+  static funEntry(fun, args) {
+    if (!Interpreter.canCallFun(fun, args)) {
+      return null;
+    }
+
+    if (fun.lambda !== null) {
+      return loadEntry(fun.lambda, [...args, ...fun.env]);
+    }
+
+    if (fun.capturedModule !== null) {
+      const module = fun.capturedModule.startsWith(":")
+        ? Type.atom(fun.capturedModule.slice(1))
+        : Type.alias(fun.capturedModule);
+
+      return namedFunctionEntry(module, fun.capturedFunction, args);
+    }
+
+    return null;
   }
 
   // The live process with the given PID, or null when the PID is of a process that ended, never

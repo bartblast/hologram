@@ -5819,6 +5819,12 @@ const Erlang = {
     }
 
     const entry = () => {
+      const funEntry = scheduler.funEntry(fun, []);
+
+      if (funEntry !== null) {
+        return funEntry;
+      }
+
       const result = Interpreter.callAnonymousFunctionSync(fun, []);
       scheduler.state.x[0] = result;
 
@@ -5843,6 +5849,12 @@ const Erlang = {
     }
 
     const entry = () => {
+      const functionEntry = scheduler.applyEntry(module, fun, args);
+
+      if (functionEntry !== null) {
+        return functionEntry;
+      }
+
       const result = Interpreter.applySync(module, fun, args);
       scheduler.state.x[0] = result;
 
