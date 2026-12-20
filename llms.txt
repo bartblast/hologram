@@ -53,7 +53,7 @@
 
 ## Reference
 
-- [Client Runtime](https://hologram.page/reference/client-runtime): Erlang-to-JavaScript porting status, Elixir standard library coverage
+- [Client Runtime](https://hologram.page/reference/client-runtime): Which Elixir standard library functions and Erlang functions run in the browser, per Elixir and OTP version
 - [Features](https://hologram.page/reference/features): Feature implementation status and progress tracking
 - [Roadmap](https://hologram.page/docs/roadmap): Short-term, medium-term, and long-term development goals
 - [Contributing](https://hologram.page/reference/contributing): How to contribute, why contributions go through issues rather than pull requests, where security vulnerabilities go instead
