@@ -7,6 +7,7 @@ defmodule Hologram.Compiler.BytecodeTest do
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.Instructions.Receives
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.NativeRecord
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module1
@@ -538,6 +539,187 @@ defmodule Hologram.Compiler.BytecodeTest do
       |> Enum.map(fn [name, define, function, arity] ->
         {name, define, "#{function}/#{arity}"}
       end)
+    end
+  end
+
+  describe "compile/3 with :pausable_mfas" do
+    @source """
+    -module(pausable_test).
+    -export([a/1, b/1, t/1]).
+    a(X) -> {a_constant, c(X)}.
+    b(X) -> X.
+    c(X) -> b(X).
+    t(F) -> F().
+    """
+
+    @functions MapSet.new(a: 1, b: 1)
+
+    test "lays out the pausable functions next to the plain ones" do
+      js =
+        compile_source(@source,
+          functions: @functions,
+          pausable_mfas: MapSet.new([{:pausable_test, :a, 1}, {:pausable_test, :c, 1}])
+        )
+
+      assert js ==
+               normalize_newlines("""
+               (() => {
+               const $ = Interpreter.scheduler(), X = $.state.x;
+               const c0 = Type.atom("a_constant");
+               const p0 = (label) => {
+               const S = $.state.stack;
+               let x0 = X[0];
+               body: for (;;) {
+               switch (label) {
+               case 2:
+               Interpreter.setFrameLocation("pausable_test.erl", 3);
+               X[0] = x0; S.push(r0_3); return f2.entry;
+               case 3:
+               x0 = Type.tuple([c0, x0]);
+               X[0] = x0; return S.pop();
+               }
+               }
+               };
+               const r0_3 = () => p0(3);
+               const f0 = Interpreter.definePausableFunction("pausable_test", "a", 1, () => {
+               $.enterFrame(f0);
+               return p0(2);
+               });
+               const f1 = Interpreter.defineErlangFunction("pausable_test", "b", 1, (x0) => {
+               return x0;
+               });
+               const f2 = Interpreter.definePausableFunction("pausable_test", "c", 1, () => {
+               $.enterFrame(f2);
+               const S = $.state.stack;
+               let x0 = X[0];
+               Interpreter.markTailCall("pausable_test.erl", 5);
+               X[0] = f1(x0); return S.pop();
+               }, false);
+               })();
+               """)
+    end
+
+    test "gives the same output for an empty set and for a set of other modules' functions" do
+      js = compile_source(@source, [])
+
+      assert compile_source(@source, pausable_mfas: MapSet.new()) == js
+      assert compile_source(@source, pausable_mfas: MapSet.new([{:other, :a, 1}])) == js
+    end
+
+    test "gives a function of the copy set its pausable version and its copy" do
+      mfas = MapSet.new([{:pausable_test, :b, 1}])
+
+      js =
+        compile_source(@source,
+          functions: MapSet.new(b: 1),
+          copy_mfas: mfas,
+          pausable_mfas: mfas
+        )
+
+      assert js =~ ~s/const f1 = Interpreter.definePausableFunction("pausable_test", "b", 1, /
+
+      assert js =~
+               ~s/const w1 = Interpreter.defineErlangFunctionCopy("pausable_test", "b", 1, async/
+    end
+
+    test "raises for a function in the async set too" do
+      mfas = MapSet.new([{:pausable_test, :b, 1}])
+
+      assert_raise ArgumentError,
+                   ":pausable_test.b/1 is in both the pausable set and the async set",
+                   fn -> compile_source(@source, async_mfas: mfas, pausable_mfas: mfas) end
+    end
+
+    test "raises for a bad function that's left out of the output too" do
+      mfas = MapSet.new([{:pausable_test, :b, 1}])
+
+      assert_raise ArgumentError,
+                   ":pausable_test.b/1 is in both the pausable set and the async set",
+                   fn ->
+                     compile_source(@source,
+                       functions: MapSet.new(t: 1),
+                       async_mfas: mfas,
+                       pausable_mfas: mfas
+                     )
+                   end
+    end
+
+    test "raises for a skipped function" do
+      assert_raise ArgumentError,
+                   ":pausable_test.b/1 is in the pausable set, but it's skipped, so it has no " <>
+                     "pausable version",
+                   fn ->
+                     compile_source(@source,
+                       skip: MapSet.new(b: 1),
+                       pausable_mfas: MapSet.new([{:pausable_test, :b, 1}])
+                     )
+                   end
+    end
+
+    test "raises for a BIF, skipped or not" do
+      {:lists, binary, _file} = :code.get_object_code(:lists)
+      beam_file = BeamFile.read(binary)
+
+      for skip <- [MapSet.new(), MapSet.new(member: 2)] do
+        assert_raise ArgumentError,
+                     ":lists.member/2 is in the pausable set, but it's a BIF, so it has no " <>
+                       "pausable version",
+                     fn ->
+                       compile(beam_file, families(),
+                         functions: MapSet.new(reverse: 1),
+                         skip: skip,
+                         pausable_mfas: MapSet.new([{:lists, :member, 2}])
+                       )
+                     end
+      end
+    end
+
+    test "raises for a function compiled as a table search" do
+      {:unicode_util, binary, _file} = :code.get_object_code(:unicode_util)
+
+      assert_raise ArgumentError,
+                   ":unicode_util.lookup_category/1 is in the pausable set, but it's compiled " <>
+                     "as a table search, which can't pause",
+                   fn ->
+                     binary
+                     |> BeamFile.read()
+                     |> compile(families(),
+                       functions: MapSet.new(lookup_category: 1),
+                       pausable_mfas: MapSet.new([{:unicode_util, :lookup_category, 1}])
+                     )
+                   end
+    end
+
+    test "raises for the instructions that have no pausable form yet, only in a pausable function" do
+      sources = [
+        {"call_fun2?_last", "f(F) -> F()."},
+        {"call_fun2?", "f(F) -> {F()}."},
+        {"apply_last", "f(M) -> M:g()."},
+        {"apply", "f(M) -> {M:g()}."},
+        {"call_ext_only", "f(A) -> apply(m, g, A)."},
+        {"call_ext_only", "f(F) -> apply(F, [a | F])."},
+        {"call_ext_last", "f(A) -> m:h(), apply(m, g, A)."},
+        {"call_ext", "f(A) -> {apply(m, g, A)}."},
+        {"try", "f(A) -> try m:g(A) catch _:_ -> a end."},
+        {"catch", "f(A) -> {catch m:g(A)}."},
+        {"wait", "f(A) -> receive A -> A end."}
+      ]
+
+      families = Enum.uniq([Receives | families()])
+
+      for {name, function} <- sources do
+        beam_file = read_source("-module(pausable_test).\n-export([f/1]).\n" <> function)
+
+        assert compile(beam_file, families) =~ "defineErlangFunction"
+
+        error =
+          assert_raise UnsupportedError, fn ->
+            compile(beam_file, families, pausable_mfas: MapSet.new([{:pausable_test, :f, 1}]))
+          end
+
+        assert Exception.message(error) =~
+                 ~r"^the bytecode compiler can't compile the #{name} instruction in a pausable function yet, in :pausable_test\.f/1$"
+      end
     end
   end
 

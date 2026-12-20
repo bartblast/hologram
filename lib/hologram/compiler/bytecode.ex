@@ -17,6 +17,32 @@ defmodule Hologram.Compiler.Bytecode do
   a catch block. The table lookups of `:unicode_util` are the exception: each one searches a table
   built from the module instead (see `Hologram.Compiler.Bytecode.UnicodeTables`).
 
+  ## Pausable functions
+
+  A function of the pausable set runs as blocks of the scheduler loop (see
+  `assets/js/erts/scheduler.mjs` for the rules blocks follow), so its calls live on its process's
+  stack and it can stop in the middle. It's registered with `Interpreter.definePausableFunction`,
+  which takes its entry block. The output of a module with such a function starts with two more
+  constants: `$`, the scheduler, and `X`, the register file that passes arguments and results
+  between blocks.
+
+  A call to a function of the set, other than a tail call, is a split call: it ends the block, and
+  the function goes on in another block after it. This goes for a call to itself too. The block
+  writes the args to `X`, pushes the y registers of the stack frame and then the block to go on with
+  after the call, and returns the callee's entry block. The number of y registers comes from
+  `Hologram.Compiler.Bytecode.FrameSizes`. A call to any other function is the same JS call as in a
+  plain function. A return writes the result to `X[0]` and returns the block popped from the stack.
+  A tail call to a function of the set returns the callee's entry and pushes nothing, and a tail
+  call of a function to itself stays a jump.
+
+  All the code of a function with a split call is in one JS function, `pN` for the function named
+  `fN`, which runs the same loop and switch as a plain function from the label it's given. The case
+  after a split call, its resume label, has a number above the labels of the bytecode, and pops the
+  y registers. The block that enters `pN` at label L is named `rN_L`. A function without a split
+  call has no `pN`: its entry block holds its code.
+
+  ## Instruction families
+
   The layout handles labels and line instructions itself, and first turns each tail fun call
   (call_fun or call_fun2 followed by deallocate and return) into the pseudo-instruction
   call_fun_last or call_fun2_last, as the BEAM loader does. It sends every other instruction to
@@ -52,12 +78,15 @@ defmodule Hologram.Compiler.Bytecode do
        `Hologram.Compiler.Bytecode.SpawnTargets`). An atom operand a family reads itself instead
        of through `Context.operand/2`, like a select_val value, goes through
        `Context.put_alias/2`, which records the Elixir module an Elixir-named module's code names
-       by its alias atom.
+       by its alias atom,
+    8. return from a function in pausable mode by writing the result to `X[0]` and returning
+       `S.pop()`. `return` alone stands only before a call that always raises.
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.FrameSizes
   alias Hologram.Compiler.Bytecode.Instructions
   alias Hologram.Compiler.Bytecode.SpawnTargets
   alias Hologram.Compiler.Bytecode.UnicodeTables
@@ -72,6 +101,19 @@ defmodule Hologram.Compiler.Bytecode do
     Instructions.Exceptions,
     Instructions.Funs,
     Instructions.Records
+  ]
+
+  # The instructions whose pausable form isn't done yet (#2302).
+  @not_pausable [
+    :apply,
+    :apply_last,
+    :call_fun,
+    :call_fun2,
+    :call_fun2_last,
+    :call_fun_last,
+    :catch,
+    :try,
+    :wait
   ]
 
   @register_kinds [:x, :y, :fr]
@@ -99,15 +141,22 @@ defmodule Hologram.Compiler.Bytecode do
       code calls a local function's copy when it has one, and a fun it makes of a local function
       carries the function's copy, or its waiting version looked up at run time when the function
       is left out of the output.
+    * `:pausable_mfas` - the build's pausable set, the functions that run as blocks of the
+      scheduler loop (default: none). A function of the module in it is compiled in pausable mode
+      (see "Pausable functions" in the module docs), with its waiting copy when it's in the copy
+      set too.
 
   Raises `Hologram.Compiler.Bytecode.UnsupportedError` for an instruction or a literal it can't
-  compile yet in a function it compiles, and `ArgumentError` when two families claim one key.
+  compile yet in a function it compiles, and `ArgumentError` when two families claim one key, or
+  when a function of the module in the pausable set is in the async set or in `:skip` too, is a BIF,
+  or is compiled as a table search.
   """
   @spec compile(BeamFile.t(), [module],
           functions: MapSet.t({atom, arity}),
           skip: MapSet.t({atom, arity}),
           async_mfas: MapSet.t(mfa),
-          copy_mfas: MapSet.t(mfa)
+          copy_mfas: MapSet.t(mfa),
+          pausable_mfas: MapSet.t(mfa)
         ) :: String.t()
   def compile(%BeamFile{} = beam_file, families \\ families(), opts \\ []) do
     table = build_table(families)
@@ -115,6 +164,7 @@ defmodule Hologram.Compiler.Bytecode do
     module_context =
       beam_file
       |> new_context(opts)
+      |> check_pausable_functions!(beam_file, opts[:skip] || MapSet.new())
       |> skip_functions(opts[:skip])
       |> keep_needed_functions(opts[:functions], beam_file, table)
 
@@ -131,6 +181,7 @@ defmodule Hologram.Compiler.Bytecode do
 
     IO.iodata_to_binary([
       "(() => {\n",
+      scheduler_js(context),
       constants_js(context),
       Enum.map(beam_file.records, &record_js(&1, beam_file.module)),
       functions_js,
@@ -196,7 +247,8 @@ defmodule Hologram.Compiler.Bytecode do
       Context.new(
         beam_file,
         Keyword.get(opts, :async_mfas, MapSet.new()),
-        Keyword.get(opts, :copy_mfas, MapSet.new())
+        Keyword.get(opts, :copy_mfas, MapSet.new()),
+        Keyword.get(opts, :pausable_mfas, MapSet.new())
       )
 
     %{context | tables: UnicodeTables.literals(beam_file)}
@@ -206,6 +258,47 @@ defmodule Hologram.Compiler.Bytecode do
 
   defp skip_functions(module_context, skip) do
     %{module_context | functions: Map.drop(module_context.functions, MapSet.to_list(skip))}
+  end
+
+  # Callers read the same sets and enter or call a function by them, so compiling one of these in
+  # another mode, or leaving it out, would break its callers. Checked for every function of the
+  # module, BIFs included, since one left out of the output can still have callers.
+  defp check_pausable_functions!(%Context{module: module} = module_context, beam_file, skip) do
+    for %{name: name, arity: arity} <- beam_file.functions,
+        Context.pausable?(module_context, {module, name, arity}),
+        problem = pausable_problem(module_context, {name, arity}, skip) do
+      raise ArgumentError, "#{Exception.format_mfa(module, name, arity)} is in #{problem}"
+    end
+
+    module_context
+  end
+
+  # Why the function can't be in the pausable set, or nil when it can. The build skips BIFs too, so
+  # they're checked before the skipped functions.
+  defp pausable_problem(%Context{module: module} = context, {name, arity} = function, skip) do
+    cond do
+      Context.async?(context, {module, name, arity}) ->
+        "both the pausable set and the async set"
+
+      Map.has_key?(context.tables, function) ->
+        "the pausable set, but it's compiled as a table search, which can't pause"
+
+      :erlang.is_builtin(module, name, arity) ->
+        "the pausable set, but it's a BIF, so it has no pausable version"
+
+      MapSet.member?(skip, function) ->
+        "the pausable set, but it's skipped, so it has no pausable version"
+
+      true ->
+        nil
+    end
+  end
+
+  # The functions of the output that are compiled in pausable mode.
+  defp pausable_functions(context) do
+    for {{name, arity} = function, _js_name} <- context.functions,
+        Context.pausable?(context, {context.module, name, arity}),
+        do: function
   end
 
   # Compiled code calls a local function by its JS name, which only exists inside the module's
@@ -262,9 +355,13 @@ defmodule Hologram.Compiler.Bytecode do
   end
 
   defp mode(context, function) do
-    if Context.async?(context, {context.module, function.name, function.arity}),
-      do: :waiting,
-      else: :plain
+    mfa = {context.module, function.name, function.arity}
+
+    cond do
+      Context.async?(context, mfa) -> :waiting
+      Context.pausable?(context, mfa) -> :pausable
+      true -> :plain
+    end
   end
 
   # Waiting mode calls the same functions, so the calls are those of plain mode.
@@ -331,11 +428,20 @@ defmodule Hologram.Compiler.Bytecode do
           {[], body_js, context}
       end
 
-    params = Enum.map_join(0..(function.arity - 1)//1, ", ", &"x#{&1}")
     exported? = MapSet.member?(exports, key)
 
-    js = [
-      prefix_js,
+    js =
+      if mode == :pausable,
+        do: pausable_function_js(context, js_name, body_js, exported?),
+        else: [prefix_js, direct_function_js(context, js_name, define, body_js, exported?)]
+
+    {js, context}
+  end
+
+  defp direct_function_js(context, js_name, define, body_js, exported?) do
+    params = Enum.map_join(0..(context.arity - 1)//1, ", ", &"x#{&1}")
+
+    [
       "const ",
       js_name,
       " = Interpreter.defineErlang",
@@ -343,30 +449,75 @@ defmodule Hologram.Compiler.Bytecode do
       "(",
       encode_atom(context.module),
       ", ",
-      encode_atom(function.name),
+      encode_atom(context.function),
       ", ",
-      Integer.to_string(function.arity),
-      if(mode == :waiting, do: ", async (", else: ", ("),
+      Integer.to_string(context.arity),
+      if(context.mode == :waiting, do: ", async (", else: ", ("),
       params,
       ") => {\n",
       body_js,
       if(exported?, do: "});\n", else: "}, false);\n")
     ]
+  end
 
-    {js, context}
+  # A function with a split call is entered at its first label and at each resume label, so its code
+  # is in a function of its own, which its blocks call.
+  defp pausable_function_js(context, "f" <> index = js_name, body_js, exported?) do
+    resume_blocks_js =
+      context.resume_labels
+      |> Enum.reverse()
+      |> Enum.map(&"const #{Context.resume_block(context, &1)} = () => p#{index}(#{&1});\n")
+
+    {code_js, entry_js} =
+      case resume_blocks_js do
+        [] ->
+          {[], body_js}
+
+        _blocks ->
+          {["const p#{index} = (label) => {\n", body_js, "};\n", resume_blocks_js],
+           "return p#{index}(#{context.entry});\n"}
+      end
+
+    [
+      code_js,
+      "const ",
+      js_name,
+      " = Interpreter.definePausableFunction(",
+      encode_atom(context.module),
+      ", ",
+      encode_atom(context.function),
+      ", ",
+      Integer.to_string(context.arity),
+      ", () => {\n$.enterFrame(",
+      js_name,
+      ");\n",
+      entry_js,
+      if(exported?, do: "});\n", else: "}, false);\n")
+    ]
   end
 
   defp compile_body(function, function_context, table) do
     body = fold_fun_tail_calls(function.body)
 
     {body_js, context} =
-      Enum.map_reduce(body, function_context, &compile_instruction(&1, &2, table))
+      body
+      |> with_frame_sizes(function_context)
+      |> Enum.map_reduce(function_context, fn {instruction, frame_size}, context ->
+        compile_instruction(instruction, %{context | frame_size: frame_size}, table)
+      end)
 
     loop? =
-      context.jumps? or context.catch != nil or Enum.any?(body, &match?({:label, _label}, &1))
+      context.jumps? or context.catch != nil or context.resume_labels != [] or
+        Enum.any?(body, &match?({:label, _label}, &1))
 
     {[declarations_js(context), if(loop?, do: loop_js(context, body_js), else: body_js)], context}
   end
+
+  # Only split calls need the sizes, and only pausable mode has them.
+  defp with_frame_sizes(body, %Context{mode: :pausable}),
+    do: Enum.zip(body, FrameSizes.list(body))
+
+  defp with_frame_sizes(body, _context), do: Enum.map(body, &{&1, nil})
 
   # erlc gives a fun call no tail form: it always allocates a frame around it, and follows a tail
   # fun call with deallocate and return. The BEAM loader turns those three into one tail call
@@ -395,11 +546,33 @@ defmodule Hologram.Compiler.Bytecode do
        do: {[], context}
 
   defp compile_instruction(instruction, context, table) do
+    if context.mode == :pausable and not_pausable?(instruction) do
+      raise UnsupportedError,
+        message:
+          "the bytecode compiler can't compile the #{key_name(hd(instruction_keys(instruction)))} " <>
+            "instruction in a pausable function yet, " <>
+            "in #{Exception.format_mfa(context.module, context.function, context.arity)}"
+    end
+
     {js, context} = family!(instruction, context, table).encode(instruction, context)
 
     # An instruction with no JS, like allocate, leaves no blank line.
     if IO.iodata_length(js) == 0, do: {[], context}, else: {[js, "\n"], context}
   end
+
+  # erlang:apply/2,3 is a call of a function known only at run time, like the apply instruction.
+  defp not_pausable?({opcode, _arity, {:extfunc, :erlang, :apply, arity}})
+       when opcode in [:call_ext, :call_ext_only] and arity in [2, 3],
+       do: true
+
+  defp not_pausable?({:call_ext_last, _arity, {:extfunc, :erlang, :apply, arity}, _dealloc})
+       when arity in [2, 3],
+       do: true
+
+  defp not_pausable?(instruction) when is_tuple(instruction),
+    do: elem(instruction, 0) in @not_pausable
+
+  defp not_pausable?(_opcode), do: false
 
   defp family!(instruction, context, table) do
     keys = instruction_keys(instruction)
@@ -429,6 +602,13 @@ defmodule Hologram.Compiler.Bytecode do
   defp key_name({opcode, name}), do: "#{opcode} #{name}"
 
   defp key_name(opcode), do: Atom.to_string(opcode)
+
+  # The scheduler never replaces the register file, so it's read once.
+  defp scheduler_js(context) do
+    if pausable_functions(context) == [],
+      do: [],
+      else: "const $ = Interpreter.scheduler(), X = $.state.x;\n"
+  end
 
   defp constants_js(%Context{constant_order: []}), do: []
 
@@ -499,19 +679,39 @@ defmodule Hologram.Compiler.Bytecode do
 
   defp default_js({:default, term}), do: Constant.encode(term)
 
+  # A pausable function has no params: its blocks read the args, or the result of a call in x0, from
+  # the register file. The stack is read in each block, since each process has its own. All the args
+  # are read, as the raise of a function_clause names them without recording them.
+  defp declarations_js(%Context{mode: :pausable} = context) do
+    read = for n <- 0..(max(context.arity, 1) - 1), do: "x#{n} = X[#{n}]"
+
+    others =
+      context.registers
+      |> Enum.reject(fn {kind, n} -> kind == :x and n < max(context.arity, 1) end)
+      |> register_names()
+
+    names = Enum.join(read ++ others ++ Enum.sort(context.locals), ", ")
+    "const S = $.state.stack;\nlet #{names};\n"
+  end
+
   # Params aren't declared, x0 always is: a call writes it even in a function of arity 0.
   defp declarations_js(context) do
     registers =
       context.registers
       |> MapSet.put({:x, 0})
       |> Enum.reject(fn {kind, n} -> kind == :x and n < context.arity end)
-      |> Enum.sort_by(fn {kind, n} -> {Enum.find_index(@register_kinds, &(&1 == kind)), n} end)
-      |> Enum.map(fn {kind, n} -> "#{kind}#{n}" end)
+      |> register_names()
 
     case registers ++ Enum.sort(context.locals) do
       [] -> []
       names -> ["let ", Enum.join(names, ", "), ";\n"]
     end
+  end
+
+  defp register_names(registers) do
+    registers
+    |> Enum.sort_by(fn {kind, n} -> {Enum.find_index(@register_kinds, &(&1 == kind)), n} end)
+    |> Enum.map(fn {kind, n} -> "#{kind}#{n}" end)
   end
 
   defp loop_js(context, body_js) do
@@ -524,7 +724,10 @@ defmodule Hologram.Compiler.Bytecode do
         ["body: for (;;) {\n", switch_js, "}\n"]
       end
 
-    ["let label = #{context.entry};\n", loop_js]
+    # A function with a resume label is given the label to start at.
+    if context.resume_labels == [],
+      do: ["let label = #{context.entry};\n", loop_js],
+      else: loop_js
   end
 
   defp encode_atom(atom) do

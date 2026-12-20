@@ -6,17 +6,23 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.FrameSizes
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
   alias Hologram.NativeRecord
 
   # The state the instruction families get while one function of a module is compiled. functions,
-  # md5, async_mfas, copy_mfas, the constants and lambdas are module-wide; the other fields belong
-  # to the current function. md5 is the module's MD5 (see BeamFile.read/1), or nil. async_mfas
+  # md5, async_mfas, copy_mfas, pausable_mfas, the constants and lambdas are module-wide; the other
+  # fields belong to the current function. md5 is the module's MD5 (see BeamFile.read/1), or nil. async_mfas
   # holds the functions of the build that wait for what they call (the async set), which are
   # compiled as async JS functions. copy_mfas holds the functions of the build that get a waiting
-  # copy besides their plain version (the copy set). mode is :waiting for the code of a function of
-  # the async set or of a waiting copy, which awaits what may wait, and :plain otherwise. functions
+  # copy besides their plain version (the copy set). pausable_mfas holds the functions of the build
+  # that run as blocks of the scheduler loop (the pausable set). mode is :waiting for the code of a
+  # function of the async set or of a waiting copy, which awaits what may wait, :pausable for the
+  # code of a function of the pausable set, and :plain otherwise. In pausable mode, frame_size is the
+  # number of y registers the stack frame has at the current instruction (see
+  # Hologram.Compiler.Bytecode.FrameSizes), and resume_labels holds the labels the function goes on
+  # at after its split calls, newest first. functions
   # maps each compiled function to its JS name. constants maps each interned term to its JS name
   # and encoding, and constant_order lists the terms newest first. lambdas maps each lambda the
   # compiled functions make a fun of to its JS. location is the {file, line} of the last line
@@ -40,6 +46,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           entry: pos_integer | nil,
           error_info_formatters: MapSet.t(mfa),
           fail: pos_integer | nil,
+          frame_size: FrameSizes.size() | nil,
           function: atom | nil,
           functions: %{{atom, arity} => String.t()},
           head_location: BeamFile.location() | nil,
@@ -52,7 +59,9 @@ defmodule Hologram.Compiler.Bytecode.Context do
           mode: mode,
           module: module,
           names_modules?: boolean,
+          pausable_mfas: MapSet.t(mfa),
           registers: MapSet.t(register),
+          resume_labels: [pos_integer],
           tables: %{{atom, arity} => String.t()}
         }
 
@@ -67,7 +76,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # and old uniq erlc gave it.
   @type lambda :: {atom, arity, non_neg_integer, non_neg_integer}
 
-  @type mode :: :plain | :waiting
+  @type mode :: :pausable | :plain | :waiting
 
   @type register :: {:x | :y | :fr, non_neg_integer}
 
@@ -83,6 +92,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
             entry: nil,
             error_info_formatters: nil,
             fail: nil,
+            frame_size: nil,
             function: nil,
             functions: %{},
             head_location: nil,
@@ -95,21 +105,24 @@ defmodule Hologram.Compiler.Bytecode.Context do
             mode: :plain,
             module: nil,
             names_modules?: false,
+            pausable_mfas: nil,
             registers: nil,
+            resume_labels: [],
             tables: %{}
 
   @doc """
   Builds the module-wide context, naming the module's functions f0, f1, ... in BEAM order, with the
-  build's async set and copy set.
+  build's async set, copy set and pausable set.
 
   Functions the BEAM implements in C (BIFs, whose BEAM code is a stub) get no name: they stay
   hand-written.
   """
-  @spec new(BeamFile.t(), MapSet.t(mfa), MapSet.t(mfa)) :: t
+  @spec new(BeamFile.t(), MapSet.t(mfa), MapSet.t(mfa), MapSet.t(mfa)) :: t
   def new(
         %BeamFile{module: module, functions: functions, md5: md5},
         async_mfas \\ MapSet.new(),
-        copy_mfas \\ MapSet.new()
+        copy_mfas \\ MapSet.new(),
+        pausable_mfas \\ MapSet.new()
       ) do
     function_names =
       functions
@@ -128,6 +141,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
       md5: md5,
       module: module,
       names_modules?: alias?(module),
+      pausable_mfas: pausable_mfas,
       registers: MapSet.new()
     }
   end
@@ -150,6 +164,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
         entry: function.entry,
         error_info_formatters: MapSet.new(),
         fail: function.fail,
+        frame_size: nil,
         function: function.name,
         head_location: function.location,
         jumps?: false,
@@ -157,7 +172,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
         locals: MapSet.new(),
         location: function.location,
         mode: mode,
-        registers: MapSet.new()
+        registers: MapSet.new(),
+        resume_labels: []
     }
   end
 
@@ -166,6 +182,13 @@ defmodule Hologram.Compiler.Bytecode.Context do
   """
   @spec async?(t, mfa) :: boolean
   def async?(%Context{async_mfas: async_mfas}, mfa), do: MapSet.member?(async_mfas, mfa)
+
+  @doc """
+  Returns whether the function is in the build's pausable set.
+  """
+  @spec pausable?(t, mfa) :: boolean
+  def pausable?(%Context{pausable_mfas: pausable_mfas}, mfa),
+    do: MapSet.member?(pausable_mfas, mfa)
 
   @doc """
   Returns the JS name of the waiting copy of a function of the module, wN for the function named
@@ -195,7 +218,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
   @spec maybe_await(t, String.t()) :: String.t()
   def maybe_await(%Context{mode: :waiting}, call_js), do: "(await #{call_js})"
 
-  def maybe_await(%Context{mode: :plain}, call_js), do: call_js
+  def maybe_await(%Context{mode: mode}, call_js) when mode in [:pausable, :plain], do: call_js
 
   @doc """
   Returns the JS of an instruction operand: the name of a register, recording it, or the name of
@@ -354,6 +377,31 @@ defmodule Hologram.Compiler.Bytecode.Context do
   @spec local_function(t, mfa) :: String.t()
   def local_function(%Context{functions: functions, module: module}, {module, name, arity}) do
     Map.fetch!(functions, {name, arity})
+  end
+
+  @doc """
+  Returns the JS name of the block that enters the current function at the given resume label, like
+  r0_9 for label 9 of the function named f0.
+  """
+  @spec resume_block(t, pos_integer) :: String.t()
+  def resume_block(%Context{functions: functions, function: name, arity: arity}, label) do
+    "f" <> index = Map.fetch!(functions, {name, arity})
+    "r#{index}_#{label}"
+  end
+
+  @doc """
+  Returns a new label for the current function to go on at after a call that returns to the scheduler
+  loop. It's above every label of the function.
+  """
+  @spec resume_label(t) :: {pos_integer, t}
+  def resume_label(%Context{resume_labels: resume_labels} = context) do
+    label =
+      case resume_labels do
+        [last | _rest] -> last + 1
+        [] -> Enum.max([context.fail | MapSet.to_list(context.labels)]) + 1
+      end
+
+    {label, %{context | resume_labels: [label | resume_labels]}}
   end
 
   @doc """

@@ -93,7 +93,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
   # up at call time. A lambda in the output without a copy has none to carry: its function is in the
   # async set, or never waits. The registered lambda stays the plain one either way, so a fun made
   # in plain code or restored from its saved form can't wait.
-  defp async_lambda_js(%Context{mode: :plain}, _mfa), do: "null"
+  defp async_lambda_js(%Context{mode: mode}, _mfa) when mode in [:pausable, :plain], do: "null"
 
   defp async_lambda_js(context, {module, name, arity}) do
     if Map.has_key?(context.functions, {name, arity}) do

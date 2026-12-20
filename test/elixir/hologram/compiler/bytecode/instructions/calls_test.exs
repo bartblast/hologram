@@ -6,6 +6,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.Instructions
   alias Hologram.Compiler.Bytecode.Instructions.Calls
   alias Hologram.Compiler.Bytecode.Instructions.Moves
 
@@ -38,6 +39,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       @families,
       [async_mfas: MapSet.new([{:m, :f, 1} | async_mfas])] ++ opts
     )
+  end
+
+  # f/1 with the given body, compiled in pausable mode, and g/1, which returns its arg.
+  defp compile_pausable(body, pausable_mfas \\ [], location \\ nil) do
+    :m
+    |> beam_file([function(:f, 1, 2, body, location), function(:g, 1, 4, [:return])])
+    |> Bytecode.compile(@families, pausable_mfas: MapSet.new([{:m, :f, 1} | pausable_mfas]))
   end
 
   defp assert_keys(binary, keys) do
@@ -635,6 +643,383 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
         assert waiting.calls == plain.calls
       end
+    end
+  end
+
+  describe "encoding in pausable mode" do
+    @aaa ~s/(globalThis.Erlang_Aaa ?? Interpreter.missingModule("aaa"))/
+
+    test "return" do
+      assert compile_pausable([:return]) =~
+               "\"f\", 1, () => {\n$.enterFrame(f0);\nconst S = $.state.stack;\nlet x0 = X[0];\n" <>
+                 "X[0] = x0; return S.pop();\n});\n"
+    end
+
+    test "a call to a function of the set ends the block" do
+      body = [
+        {:allocate, 2, 1},
+        {:move, {:x, 0}, {:y, 0}},
+        {:move, {:x, 0}, {:y, 1}},
+        {:call, 1, {:m, :g, 1}},
+        {:deallocate, 2},
+        :return
+      ]
+
+      js = compile_pausable(body, [{:m, :g, 1}], {~c"m.erl", 5})
+
+      assert js =~
+               normalize_newlines("""
+               const p0 = (label) => {
+               const S = $.state.stack;
+               let x0 = X[0], y0, y1;
+               body: for (;;) {
+               switch (label) {
+               case 2:
+               y0 = x0;
+               y1 = x0;
+               Interpreter.setFrameLocation("m.erl", 5);
+               X[0] = x0; S.push(y0, y1, r0_3); return f1.entry;
+               case 3:
+               y1 = S.pop();
+               y0 = S.pop();
+               X[0] = x0; return S.pop();
+               }
+               }
+               };
+               const r0_3 = () => p0(3);
+               const f0 = Interpreter.definePausableFunction("m", "f", 1, () => {
+               $.enterFrame(f0);
+               return p0(2);
+               });
+               """)
+    end
+
+    test "each split call gets a label of its own above the function's labels" do
+      body = [
+        {:call, 1, {:m, :g, 1}},
+        {:jump, {:f, 7}},
+        {:label, 7},
+        {:call, 1, {:m, :g, 1}},
+        :return
+      ]
+
+      js = compile_pausable(body, [{:m, :g, 1}])
+
+      assert js =~
+               "X[0] = x0; S.push(r0_8); return f1.entry;\ncase 8:\n{label = 7; continue body;}"
+
+      assert js =~ "case 7:\nX[0] = x0; S.push(r0_9); return f1.entry;\ncase 9:\nX[0] = x0;"
+      assert js =~ "const r0_8 = () => p0(8);\nconst r0_9 = () => p0(9);\nconst f0 = "
+    end
+
+    test "a trim before a call leaves fewer registers to save" do
+      body = [
+        {:allocate, 2, 1},
+        {:move, {:x, 0}, {:y, 0}},
+        {:move, {:x, 0}, {:y, 1}},
+        {:trim, 1, 1},
+        {:call, 1, {:m, :g, 1}},
+        {:deallocate, 1},
+        :return
+      ]
+
+      assert compile_pausable(body, [{:m, :g, 1}]) =~
+               "y0 = y1;\nX[0] = x0; S.push(y0, r0_3); return f1.entry;\ncase 3:\ny0 = S.pop();\nX[0]"
+    end
+
+    test "a split call that's never reached saves nothing" do
+      body = [:return, {:call, 1, {:m, :g, 1}}, :return]
+
+      assert compile_pausable(body, [{:m, :g, 1}]) =~
+               "S.push(r0_3); return f1.entry;\ncase 3:\nX[0]"
+    end
+
+    test "a split call reached with different frame sizes raises" do
+      body = [
+        {:test, :is_atom, {:f, 7}, [{:x, 0}]},
+        {:allocate, 1, 1},
+        {:label, 7},
+        {:call, 1, {:m, :g, 1}},
+        :return
+      ]
+
+      families = [Instructions.Collections | @families]
+
+      beam_file =
+        beam_file(:m, [function(:f, 1, 2, body), function(:g, 1, 4, [:return])])
+
+      assert_raise ArgumentError,
+                   "the call of :m.g/1 in :m.f/1 is reached with different frame sizes",
+                   fn ->
+                     Bytecode.compile(beam_file, families,
+                       pausable_mfas: MapSet.new([{:m, :f, 1}, {:m, :g, 1}])
+                     )
+                   end
+
+      # Only a split call needs the size.
+      assert Bytecode.compile(beam_file, families, pausable_mfas: MapSet.new([{:m, :f, 1}])) =~
+               "x0 = f1(x0);"
+    end
+
+    test "a call to any other function is a direct call, and leaves the function in one block" do
+      body = [
+        {:call, 1, {:m, :g, 1}},
+        {:call_ext, 1, {:extfunc, :aaa, :bbb, 1}},
+        :return
+      ]
+
+      js = compile_pausable(body)
+
+      assert js =~
+               "let x0 = X[0];\nx0 = f1(x0);\nx0 = #{@aaa}[\"bbb/1\"](x0);\n" <>
+                 "X[0] = x0; return S.pop();\n});\n"
+
+      refute js =~ "p0"
+    end
+
+    test "an external call to a function of the set enters it through the module proxy" do
+      assert compile_pausable(
+               [{:call_ext, 2, {:extfunc, :aaa, :bbb, 2}}, :return],
+               [{:aaa, :bbb, 2}]
+             ) =~
+               ~s/let x0 = X[0], x1;\nbody: for (;;) {\nswitch (label) {\ncase 2:\n/ <>
+                 ~s/X[0] = x0; X[1] = x1; S.push(r0_3); return #{@aaa}["bbb\/2"].entry;\ncase 3:\n/
+    end
+
+    test "tail calls to a function of the set drop the frame and push nothing" do
+      for instruction <- [{:call_last, 1, {:m, :g, 1}, 2}, {:call_only, 1, {:m, :g, 1}}] do
+        assert compile_pausable([instruction], [{:m, :g, 1}], {~c"m.erl", 5}) =~
+                 "let x0 = X[0];\nX[0] = x0; $.dropFrame(); return f1.entry;\n});\n"
+      end
+
+      for instruction <- [
+            {:call_ext_last, 1, {:extfunc, :aaa, :bbb, 1}, 2},
+            {:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}}
+          ] do
+        assert compile_pausable([instruction], [{:aaa, :bbb, 1}]) =~
+                 ~s/X[0] = x0; $.dropFrame(); return #{@aaa}["bbb\/1"].entry;\n});\n/
+      end
+    end
+
+    test "tail calls to any other function run it and return its result" do
+      assert compile_pausable([{:call_only, 1, {:m, :g, 1}}]) =~
+               "Interpreter.markTailCall();\nX[0] = f1(x0); return S.pop();\n"
+
+      assert compile_pausable([{:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}}]) =~
+               ~s/Interpreter.markTailCall();\nX[0] = #{@aaa}["bbb\/1"](x0); return S.pop();\n/
+    end
+
+    test "a self tail call jumps to the entry label" do
+      js = compile_pausable([{:call_only, 1, {:m, :f, 1}}])
+
+      assert js =~ "let label = 2;\nbody: for (;;) {\nswitch (label) {\ncase 2:\n{label = 2;"
+      refute js =~ "dropFrame"
+    end
+
+    test "plain functions of the module stay plain" do
+      assert compile_pausable([:return]) =~
+               ~s/const f1 = Interpreter.defineErlangFunction("m", "g", 1, (x0) => {\nreturn x0;\n/
+    end
+
+    test "every call instruction records the same calls as in plain mode" do
+      beam_file = beam_file(:m, [function(:f, 1, 2, [:return]), function(:g, 1, 4, [:return])])
+      pausable_mfas = MapSet.new([{:m, :f, 1}, {:m, :g, 1}, {:aaa, :bbb, 1}])
+      module_context = Context.new(beam_file, MapSet.new(), MapSet.new(), pausable_mfas)
+      [f, _g] = beam_file.functions
+
+      for instruction <- [
+            {:call, 1, {:m, :g, 1}},
+            {:call_only, 1, {:m, :g, 1}},
+            {:call, 1, {:m, :left_out, 1}},
+            {:call_ext, 1, {:extfunc, :m, :g, 1}},
+            {:call_ext_only, 1, {:extfunc, :m, :g, 1}},
+            {:call_ext, 1, {:extfunc, :aaa, :bbb, 1}},
+            {:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}},
+            {:call_ext, 1, {:extfunc, :lists, :reverse, 1}}
+          ] do
+        {_plain_js, plain} = Calls.encode(instruction, Context.for_function(module_context, f))
+
+        {_pausable_js, pausable} =
+          Calls.encode(instruction, Context.for_function(module_context, f, :pausable))
+
+        assert pausable.calls == plain.calls
+      end
+    end
+  end
+
+  describe "running pausable functions" do
+    @describetag :tmp_dir
+
+    test "body recursion 100,000 deep", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_deep).
+      -export([sum/1]).
+      sum(0) -> 0;
+      sum(N) -> N + sum(N - 1).
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:sum, [100_000]}]
+
+      # Plain functions run out of the JS stack here, so only the pausable ones run.
+      assert run_js(binary, calls, tmp_dir, pausable: :all) == [{:ok, 5_000_050_000}]
+    end
+
+    test "mutual tail calls 100,000 long", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_mutual).
+      -export([even/1]).
+      even(0) -> true;
+      even(N) -> odd(N - 1).
+      odd(0) -> false;
+      odd(N) -> even(N - 1).
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:even, [100_000]}, {:even, [100_001]}]
+
+      assert run_js(binary, calls, tmp_dir, pausable: :all) == [{:ok, true}, {:ok, false}]
+    end
+
+    test "y registers come back after each call, also after a trim", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_regs).
+      -export([f/3]).
+      f(X, Y, Z) -> A = id(X), B = id({A, Y}), C = id(Z), D = id([C | Z]), {B, D, id(Y)}.
+      id(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [:trim])
+      calls = [{:f, [1, 2, 3]}]
+
+      assert run_js(binary, calls, tmp_dir, pausable: :all) == run_beam(binary, calls)
+    end
+
+    test "calls across modules, from pausable code to plain code and back", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_main).
+      -export([f/1, tail/1, plain_tail/1, back/1]).
+      f(X) -> {calls_test_pausable_other:g(X), calls_test_pausable_other:plain(X), X}.
+      tail(X) -> calls_test_pausable_other:g(X).
+      plain_tail(X) -> calls_test_pausable_other:plain(X).
+      back(X) -> {back, X}.
+      """
+
+      other_binary =
+        compile_erlang("""
+        -module(calls_test_pausable_other).
+        -export([g/1, plain/1]).
+        g(X) -> [calls_test_pausable_main:back(X), plain(X)].
+        plain(X) -> {plain, X}.
+        """)
+
+      binary = compile_erlang(source)
+      calls = [{:f, [1]}, {:tail, [2]}, {:plain_tail, [3]}, {:back, [4]}]
+
+      pausable =
+        [{:calls_test_pausable_other, :g, 1}] ++
+          for {name, _args} <- calls, do: {:calls_test_pausable_main, name, 1}
+
+      assert_runs_like_beam(source, calls, tmp_dir,
+        other_modules: [other_binary],
+        pausable: pausable
+      )
+
+      assert run_js(binary, calls, tmp_dir, other_modules: [other_binary], pausable: pausable) ==
+               run_beam(binary, calls, other_modules: [other_binary])
+    end
+
+    test "a missing function of the set raises undef", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_missing).
+      -export([f/1, tail/1]).
+      f(X) -> {calls_test_pausable_missing:nofun(X)}.
+      tail(X) -> calls_test_pausable_missing:nofun(X).
+      """
+
+      binary = compile_erlang(source)
+
+      pausable =
+        for {name, arity} <- [f: 1, tail: 1, nofun: 1],
+            do: {:calls_test_pausable_missing, name, arity}
+
+      assert_runs_like_beam(source, [{:f, [1]}, {:tail, [1]}], tmp_dir, pausable: pausable)
+
+      assert run_js(binary, [{:f, [1]}, {:tail, [1]}], tmp_dir, pausable: pausable) ==
+               List.duplicate({:error, :error, :undef}, 2)
+    end
+
+    test "a remote call of the module's own unexported function raises undef", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_own).
+      -export([exported/1, f/1, local/1, tail/1]).
+      f(X) -> {calls_test_pausable_own:g(X)}.
+      tail(X) -> calls_test_pausable_own:g(X).
+      local(X) -> {g(X), calls_test_pausable_own:exported(X)}.
+      exported(X) -> X.
+      g(X) -> {local, X}.
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:f, [1]}, {:tail, [1]}, {:local, [1]}]
+
+      assert run_js(binary, calls, tmp_dir, pausable: :all) == [
+               {:error, :error, :undef},
+               {:error, :error, :undef},
+               {:ok, {{:local, 1}, 1}}
+             ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    # The process's error keeps the frames on the call stack when it was thrown, which the calls
+    # below read through a function the module calls directly.
+    test "stacktraces hold the frames of the callers and leave out tail callers", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(calls_test_pausable_frames).
+      -export([f/1]).
+      f(X) ->
+          R = tail(X),
+          {R}.
+      tail(X) ->
+          g(X).
+      g(X) ->
+          {id(X), calls_test_pausable_frames_js:trace()}.
+      id(X) ->
+          X.
+      """
+
+      setup_js = """
+      globalThis.Hologram.config.stacktraces = true;
+
+      const {default: CallStack} = await import("#{call_stack_url()}");
+
+      Interpreter.defineErlangFunction("calls_test_pausable_frames_js", "trace", 0, () => {
+        const frames = [];
+        let frame;
+
+        while ((frame = CallStack.pop()) !== undefined) frames.push(frame);
+        frames.toReversed().forEach((frame) => CallStack.push(frame));
+
+        return Type.list(
+          frames
+            .filter((frame) => frame.module === "calls_test_pausable_frames" && !frame.hidden)
+            .map((frame) => Type.tuple([Type.atom(frame.function), Type.integer(frame.line)])),
+        );
+      });
+      """
+
+      assert run_js(compile_erlang(source), [{:f, [1]}, {:f, [2]}], tmp_dir,
+               setup_js: setup_js,
+               pausable: :all
+             ) == [{:ok, {{1, [g: 9, f: 4]}}}, {:ok, {{2, [g: 9, f: 4]}}}]
+    end
+
+    defp call_stack_url do
+      "file://" <> Path.expand("assets/js/erts/call_stack.mjs")
     end
   end
 

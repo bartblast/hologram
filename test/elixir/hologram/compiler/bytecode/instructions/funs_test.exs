@@ -464,7 +464,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
 
       assert_keys(compile_erlang(source), [:make_fun3])
 
-      assert_runs_like_beam(source, [{:map, [:k, [1, 2, 3]]}, {:fold, [:k, [1, 2]]}], tmp_dir)
+      # A JS port can't call a pausable fun yet (#2303).
+      assert_runs_like_beam(source, [{:map, [:k, [1, 2, 3]]}, {:fold, [:k, [1, 2]]}], tmp_dir,
+        pausable: nil
+      )
     end
 
     test "a fun of a variable module made with erlang:make_fun/3", %{tmp_dir: tmp_dir} do

@@ -213,6 +213,14 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     end
   end
 
+  test "pausable?/2" do
+    context = new(@beam_file, MapSet.new(), MapSet.new(), MapSet.new([{:m, :a, 1}]))
+
+    assert pausable?(context, {:m, :a, 1})
+    refute pausable?(context, {:m, :a, 2})
+    refute pausable?(new(@beam_file), {:m, :a, 1})
+  end
+
   test "register/2", %{context: context} do
     assert {"x0", %{registers: registers}} = register(context, {:x, 0})
     assert registers == MapSet.new([{:x, 0}])
@@ -291,6 +299,30 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     test "with a module without a source file", %{context: context} do
       assert tail_call_js(%{context | location: {[], 3}}) ==
                ~s/Interpreter.markTailCall("m\\"n.erl", 3);\n/
+    end
+  end
+
+  test "resume_block/2 is named after the function and the label", %{context: context} do
+    assert resume_block(context, 9) == "r0_9"
+    assert resume_block(for_function(context, @other_function), 12) == "r1_12"
+  end
+
+  describe "resume_label/1" do
+    test "gives new labels above the function's labels", %{context: context} do
+      {first, first_context} = resume_label(context)
+      {second, second_context} = resume_label(first_context)
+
+      assert {first, second} == {5, 6}
+      assert second_context.resume_labels == [6, 5]
+      assert second_context.labels == context.labels
+    end
+
+    test "starts over in the next function", %{context: context} do
+      {_label, with_label} = resume_label(context)
+      next = for_function(with_label, @other_function)
+
+      assert next.resume_labels == []
+      assert {7, _context} = resume_label(next)
     end
   end
 

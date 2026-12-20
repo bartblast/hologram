@@ -470,6 +470,165 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     )
   end
 
+  describe "the :pausable option" do
+    # The module tells which way it's compiled by who runs it: JS runs a plain function as the root
+    # process, and a pausable one runs as a process of its own.
+    @self_source """
+    -module(bytecode_runner_test_pausable).
+    -export([a/0, b/0]).
+    a() -> self().
+    b() -> {self()}.
+    """
+
+    @root {:js_term, :pid, "#PID<0.0.0>"}
+    @spawned {:js_term, :pid, "#PID<0.1.0>"}
+
+    test "is off by default", %{tmp_dir: tmp_dir} do
+      assert run_js(compile_erlang(@self_source), [{:a, []}], tmp_dir) == [{:ok, @root}]
+    end
+
+    test "takes a list of functions", %{tmp_dir: tmp_dir} do
+      pausable = [{:bytecode_runner_test_pausable, :a, 0}]
+      binary = compile_erlang(@self_source)
+
+      assert run_js(binary, [{:a, []}, {:b, []}], tmp_dir, pausable: pausable) ==
+               [{:ok, @spawned}, {:ok, {@root}}]
+    end
+
+    test "takes :all", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@self_source)
+
+      assert run_js(binary, [{:a, []}, {:b, []}], tmp_dir, pausable: :all) ==
+               [{:ok, @spawned}, {:ok, {@spawned}}]
+    end
+
+    test ":all leaves out async and skipped functions", %{tmp_dir: tmp_dir} do
+      setup_js = """
+      Interpreter.defineErlangFunction("bytecode_runner_test_pausable", "b", 0, () => Type.atom("ported"));
+      """
+
+      assert run_js(compile_erlang(@self_source), [{:a, []}, {:b, []}], tmp_dir,
+               async_mfas: MapSet.new([{:bytecode_runner_test_pausable, :a, 0}]),
+               skip: MapSet.new(b: 0),
+               setup_js: setup_js,
+               pausable: :all
+             ) == [{:ok, @root}, {:ok, :ported}]
+    end
+
+    test ":all covers the other modules", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_runner_test_pausable_caller).
+      -export([f/0]).
+      f() -> {bytecode_runner_test_pausable:a()}.
+      """
+
+      assert run_js(compile_erlang(source), [{:f, []}], tmp_dir,
+               other_modules: [compile_erlang(@self_source)],
+               pausable: :all
+             ) == [{:ok, {@spawned}}]
+    end
+
+    test "a made-up fun in the args comes back", %{tmp_dir: tmp_dir} do
+      fun = MadeFun.build(1, {{:value, 1}})
+
+      assert [{:ok, {:js_term, :anonymous_function, _text}}] =
+               run_js(compile_erlang(@identity_source), [{:id, [fun]}], tmp_dir, pausable: :all)
+    end
+
+    test "an error, a JS error and a missing function come back", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_runner_test_pausable_errors).
+      -export([e/1, js/0, m/0]).
+      e(X) -> {erlang:error(X)}.
+      js() -> bytecode_runner_test_js:throws().
+      m() -> calendar:local_time().
+      """
+
+      setup_js = """
+      Interpreter.defineErlangFunction("bytecode_runner_test_js", "throws", 0, () => {
+        throw new Error("broke");
+      });
+      """
+
+      assert run_js(compile_erlang(source), [{:e, [:a]}, {:js, []}, {:m, []}], tmp_dir,
+               setup_js: setup_js,
+               pausable: :all
+             ) == [
+               {:error, :error, :a},
+               {:crash, "Error: broke"},
+               {:missing, {:calendar, :local_time, 0}}
+             ]
+    end
+
+    test "a process left waiting crashes its call only", %{tmp_dir: tmp_dir} do
+      # Entered as a pausable function would be, but it waits for nothing.
+      setup_js = """
+      Interpreter.definePausableFunction("bytecode_runner_test_pausable", "a", 0, () => Scheduler.pause(() => null));
+      """
+
+      assert run_js(compile_erlang(@self_source), [{:a, []}, {:b, []}], tmp_dir,
+               setup_js: setup_js
+             ) == [
+               {:crash, "Error: the call's process is waiting, with nothing left to run"},
+               {:ok, {@root}}
+             ]
+    end
+  end
+
+  describe "assert_runs_like_beam/4 with pausable code" do
+    # Gives another result when it runs in a spawned process, as pausable code does.
+    @differing_source """
+    -module(bytecode_runner_test_second_run).
+    -export([f/0]).
+    f() -> bytecode_runner_test_second_run_js:g().
+    """
+
+    @differing_setup_js """
+    Interpreter.defineErlangFunction("bytecode_runner_test_second_run_js", "g", 0, () =>
+      Type.atom(Scheduler.state.process === null ? "same" : "different"),
+    );
+    """
+
+    defp differing_module do
+      compile_erlang("""
+      -module(bytecode_runner_test_second_run_js).
+      -export([g/0]).
+      g() -> same.
+      """)
+    end
+
+    defp assert_differing_runs(source, tmp_dir, opts \\ []) do
+      load_beam(differing_module())
+
+      assert_runs_like_beam(
+        source,
+        [{:f, []}],
+        tmp_dir,
+        [setup_js: @differing_setup_js] ++ opts
+      )
+    end
+
+    test "runs the calls again as pausable code", %{tmp_dir: tmp_dir} do
+      assert_raise ExUnit.AssertionError,
+                   ~r/gave \{:ok, :different\} on JS as pausable code and \{:ok, :same\} on the BEAM/,
+                   fn -> assert_differing_runs(@differing_source, tmp_dir) end
+    end
+
+    test "leaves the second run out with pausable: nil", %{tmp_dir: tmp_dir} do
+      assert_differing_runs(@differing_source, tmp_dir, pausable: nil)
+    end
+
+    test "leaves the second run out for code that has no pausable form yet", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_runner_test_second_run).
+      -export([f/0]).
+      f() -> try bytecode_runner_test_second_run_js:g() catch _:_ -> a end.
+      """
+
+      assert_differing_runs(source, tmp_dir)
+    end
+  end
+
   test "instruction_keys/1 lists the instructions without module_info/0,1" do
     keys = instruction_keys(compile_erlang(@identity_source))
 
