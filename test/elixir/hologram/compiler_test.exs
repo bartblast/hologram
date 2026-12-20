@@ -9569,6 +9569,27 @@ defmodule Hologram.CompilerTest do
       refute PLT.member?(encode_plt, {Module22, :my_fun, 0})
     end
 
+    test "leaves a chunk with a given pattern maker out of one without", %{
+      ir_plt: ir_plt,
+      opts: opts
+    } do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{Module22, :my_fun, 0}],
+        MapSet.new([Date, Time]) => [{Module18, :my_fun, 0}]
+      }
+
+      result =
+        fold_chunks(
+          mfas_by_signature,
+          ir_plt,
+          PLT.start(),
+          @async_sets,
+          Keyword.put(opts, :pattern_makers, MapSet.new([{Module22, :my_fun, 0}]))
+        )
+
+      assert result.chunks == mfas_by_signature
+    end
+
     test "leaves out a given size of a chunk that is not among the given ones", %{
       ir_plt: ir_plt,
       opts: opts
@@ -9589,7 +9610,7 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "fold_small_chunks/2" do
+  describe "fold_small_chunks/4" do
     test "folds a chain of small chunks into the first chunk that is not small" do
       mfas_by_signature = %{
         MapSet.new([Date]) => [{String.Chars.Date, :to_string, 1}],
@@ -9729,6 +9750,74 @@ defmodule Hologram.CompilerTest do
                MapSet.new([DateTime, Time, Version]) => [
                  {Calendar.ISO, :time_to_string, 4},
                  {String.Chars.Time, :to_string, 1}
+               ]
+             }
+    end
+
+    test "folds no chunk with a pattern maker into one without" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{Module22, :my_fun, 0}],
+        MapSet.new([Date, Time]) => [{Calendar.ISO, :zero_pad, 2}]
+      }
+
+      size_by_signature = %{MapSet.new([Date]) => 300, MapSet.new([Date, Time]) => 4_000}
+      pattern_makers = MapSet.new([{Module22, :my_fun, 0}])
+
+      assert fold_small_chunks(
+               mfas_by_signature,
+               size_by_signature,
+               MapSet.new(),
+               pattern_makers
+             ) == mfas_by_signature
+    end
+
+    test "folds a chunk without a pattern maker into one with" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{String.Chars.Date, :to_string, 1}],
+        MapSet.new([Date, Time]) => [{Module22, :my_fun, 0}]
+      }
+
+      size_by_signature = %{MapSet.new([Date]) => 300, MapSet.new([Date, Time]) => 4_000}
+      pattern_makers = MapSet.new([{Module22, :my_fun, 0}])
+
+      assert fold_small_chunks(
+               mfas_by_signature,
+               size_by_signature,
+               MapSet.new(),
+               pattern_makers
+             ) == %{
+               MapSet.new([Date, Time]) => [
+                 {Module22, :my_fun, 0},
+                 {String.Chars.Date, :to_string, 1}
+               ]
+             }
+    end
+
+    test "folds a chunk with a pattern maker into its smallest superset with one" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{Module22, :my_fun, 0}],
+        MapSet.new([Date, DateTime]) => [{Calendar.ISO, :date_to_string, 3}],
+        MapSet.new([Date, DateTime, Time]) => [{Module18, :my_fun, 0}]
+      }
+
+      size_by_signature = %{
+        MapSet.new([Date]) => 300,
+        MapSet.new([Date, DateTime]) => 4_000,
+        MapSet.new([Date, DateTime, Time]) => 4_000
+      }
+
+      pattern_makers = MapSet.new([{Module18, :my_fun, 0}, {Module22, :my_fun, 0}])
+
+      assert fold_small_chunks(
+               mfas_by_signature,
+               size_by_signature,
+               MapSet.new(),
+               pattern_makers
+             ) == %{
+               MapSet.new([Date, DateTime]) => [{Calendar.ISO, :date_to_string, 3}],
+               MapSet.new([Date, DateTime, Time]) => [
+                 {Module18, :my_fun, 0},
+                 {Module22, :my_fun, 0}
                ]
              }
     end

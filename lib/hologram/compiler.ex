@@ -252,7 +252,7 @@ defmodule Hologram.Compiler do
           | {:component, module}
 
   # A chunk whose rendered definitions are smaller than this many bytes is folded into another
-  # chunk (see fold_small_chunks/3), because shipping it as a file of its own costs more than it
+  # chunk (see fold_small_chunks/4), because shipping it as a file of its own costs more than it
   # holds. The measured part: a bundled chunk with no function is 403 bytes, and the response
   # headers of a static script are about 185 bytes, so a file costs about 590 bytes on the wire
   # before its first function. Rendered definitions minify to about 0.69 of their size (measured on
@@ -2068,7 +2068,7 @@ defmodule Hologram.Compiler do
   Returns the chunks to bundle, by signature, with the size of each chunk given:
 
     * `:chunks` - the given MFAs by signature (see `group_mfas_by_signature/1`) with the small
-      chunks folded into others (see `fold_small_chunks/3`).
+      chunks folded into others (see `fold_small_chunks/4`).
 
     * `:sizes` - the size of each given chunk, keyed by its MFAs: the size of its definitions as
       rendered, which holds the Erlang functions and the protocol dispatchers too, so the encode
@@ -2078,8 +2078,8 @@ defmodule Hologram.Compiler do
   chunk whose functions are the ones it was sized with, and whose modules were not edited since.
   The other chunks are sized: the IR their functions need is built into the IR PLT, the functions
   are encoded into the encode PLT (`encode_reachable_functions/5`) and each chunk is rendered
-  once. Takes the options `create_chunk_entry_files/5` takes, plus `:sizes` and `:held_types`, which
-  `fold_small_chunks/3` takes.
+  once. Takes the options `create_chunk_entry_files/5` takes, plus `:sizes`, and `:held_types` and
+  `:pattern_makers`, which `fold_small_chunks/4` takes.
   """
   @spec fold_chunks(%{MapSet.t(module) => [mfa]}, PLT.t(), PLT.t(), async_sets, T.opts()) ::
           %{chunks: %{MapSet.t(module) => [mfa]}, sizes: %{[mfa] => non_neg_integer}}
@@ -2112,8 +2112,11 @@ defmodule Hologram.Compiler do
       Map.new(mfas_by_signature, fn {signature, mfas} -> {signature, sizes[mfas]} end)
 
     held_types = opts[:held_types] || MapSet.new()
+    pattern_makers = opts[:pattern_makers] || MapSet.new()
 
-    %{chunks: fold_small_chunks(mfas_by_signature, size_by_signature, held_types), sizes: sizes}
+    chunks = fold_small_chunks(mfas_by_signature, size_by_signature, held_types, pattern_makers)
+
+    %{chunks: chunks, sizes: sizes}
   end
 
   @doc """
@@ -2131,6 +2134,11 @@ defmodule Hologram.Compiler do
   `merge_held_chunks/2`), so nothing is folded into it: a small chunk of an unrelated type would
   load on every page. It's never folded away either, since a signature holding all of its types
   would hold a held type, and so be that chunk.
+
+  A chunk that holds one of the given pattern makers (see `CallGraph.list_pattern_makers/1`) is
+  folded only into a chunk that holds one too: each type of a chunk with a pattern maker loads the
+  regex engine, which is far bigger than what a folded chunk saves. A chunk that holds none is folded
+  into either, since its types load the superset, and the engine with it, anyway.
 
   ## Examples
 
@@ -2151,15 +2159,21 @@ defmodule Hologram.Compiler do
   @spec fold_small_chunks(
           %{MapSet.t(module) => [mfa]},
           %{MapSet.t(module) => non_neg_integer},
-          MapSet.t(module)
+          MapSet.t(module),
+          MapSet.t(mfa)
         ) :: %{MapSet.t(module) => [mfa]}
-  def fold_small_chunks(mfas_by_signature, size_by_signature, held_types \\ MapSet.new()) do
+  def fold_small_chunks(
+        mfas_by_signature,
+        size_by_signature,
+        held_types \\ MapSet.new(),
+        pattern_makers \\ MapSet.new()
+      ) do
     {folded_mfas_by_signature, _sizes} =
       size_by_signature
       |> Enum.filter(fn {_signature, size} -> size < @chunk_fold_bound end)
       |> Enum.sort_by(fn {signature, size} -> {size, Enum.sort(signature)} end)
       |> Enum.reduce({mfas_by_signature, size_by_signature}, fn {signature, _size}, acc ->
-        fold_small_chunk(signature, acc, held_types)
+        fold_small_chunk(signature, acc, held_types, pattern_makers)
       end)
 
     folded_mfas_by_signature
@@ -4666,11 +4680,16 @@ defmodule Hologram.Compiler do
     end
   end
 
-  # Merges the chunk of the given signature into its target (see fold_target/2), when it is still
+  # Merges the chunk of the given signature into its target (see fold_target/4), when it is still
   # under the bound with what was folded into it and has one.
-  defp fold_small_chunk(signature, {mfas_by_signature, size_by_signature} = acc, held_types) do
+  defp fold_small_chunk(
+         signature,
+         {mfas_by_signature, size_by_signature} = acc,
+         held_types,
+         pattern_makers
+       ) do
     size = Map.fetch!(size_by_signature, signature)
-    target = fold_target(signature, Map.keys(mfas_by_signature), held_types)
+    target = fold_target(signature, mfas_by_signature, held_types, pattern_makers)
 
     if size < @chunk_fold_bound and target do
       {mfas, remaining_mfas_by_signature} = Map.pop!(mfas_by_signature, signature)
@@ -4687,14 +4706,18 @@ defmodule Hologram.Compiler do
   end
 
   # The signature a small chunk is folded into: its strict superset with the fewest types, the
-  # first by its sorted types among several, leaving out the chunk every page preloads. Nil when
-  # no signature is left.
-  defp fold_target(signature, signatures, held_types) do
-    signatures
-    |> Enum.filter(fn candidate ->
+  # first by its sorted types among several, leaving out the chunk every page preloads and,
+  # for a chunk that makes regex patterns, the chunks that make none. Nil when no signature is left.
+  defp fold_target(signature, mfas_by_signature, held_types, pattern_makers) do
+    makes_patterns? = makes_patterns?(mfas_by_signature[signature], pattern_makers)
+
+    mfas_by_signature
+    |> Enum.filter(fn {candidate, mfas} ->
       candidate != signature and MapSet.subset?(signature, candidate) and
-        MapSet.disjoint?(candidate, held_types)
+        MapSet.disjoint?(candidate, held_types) and
+        (not makes_patterns? or makes_patterns?(mfas, pattern_makers))
     end)
+    |> Enum.map(fn {candidate, _mfas} -> candidate end)
     |> Enum.min_by(&{MapSet.size(&1), Enum.sort(&1)}, fn -> nil end)
   end
 

@@ -946,6 +946,9 @@ defmodule Mix.Tasks.Compile.Hologram do
       chunk_entry_file_opts =
         Keyword.put(entry_file_opts, :runtime_js_binding_modules, runtime_js_binding_modules)
 
+      # Listed on the full graph: the pages' graph has lost the runtime's MFAs.
+      pattern_makers = CallGraph.list_pattern_makers(call_graph)
+
       # The chunks as bundled, by signature, with their sizes: the kept state's when the analysis is
       # kept, else folded from the listing (see Hologram.Compiler.fold_chunks/5).
       %{chunks: chunks, sizes: chunk_sizes} =
@@ -958,6 +961,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           async_sets,
           Keyword.merge(chunk_entry_file_opts,
             held_types: held_types,
+            pattern_makers: pattern_makers,
             sizes:
               reusable_chunk_sizes(
                 cache.chunks,
@@ -968,9 +972,6 @@ defmodule Mix.Tasks.Compile.Hologram do
         )
 
       chunks = Compiler.put_regex_engine_chunk(chunks)
-
-      # Listed on the full graph: the pages' graph has lost the runtime's MFAs.
-      pattern_makers = CallGraph.list_pattern_makers(call_graph)
 
       kept_chunk_bundles_info =
         keep_chunk_bundles(cache.chunks, chunks, bundle_reaching_modules,
