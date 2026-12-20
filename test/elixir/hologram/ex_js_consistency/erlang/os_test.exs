@@ -25,6 +25,80 @@ defmodule Hologram.ExJsConsistency.Erlang.OsTest do
     _error -> hd(wrap_term(__STACKTRACE__))
   end
 
+  # The JS test file also has client-only tests: a valid command raises ArgumentError on the client,
+  # which has no shell, while the BEAM would run it.
+  describe "cmd/1" do
+    for {name, command} <- [
+          {"a binary", "ls"},
+          {"an integer", 5},
+          {"an improper list", [?a | ?b]},
+          {"an improper nested list", [[?a | ?b]]},
+          {"an atom in the list", [:a]},
+          {"a binary in the list", ["a"]},
+          {"a float in the list", [1.0]},
+          {"a negative integer in the list", [-1]},
+          {"a zero before a character", [?a, 0, ?b]},
+          {"a zero before a nested character", [0, [1]]},
+          {"a zero before an improper tail", [0 | 0]},
+          {"an atom with a zero before a character", :"a\0b"},
+          {"an atom after a nested list that ends in a zero", [[0], :a]},
+          {"an improper tail after a nested list that ends in a zero", [[0] | ?a]}
+        ] do
+      test "raises ArgumentError when the command is invalid: #{name}" do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a list of characters"),
+                     {:os, :cmd, [unquote(Macro.escape(command))]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      command = wrap_term(5)
+
+      # The server implements this function in Erlang code inside os.erl, so its frame location also
+      # carries the corresponding file and line, which the client doesn't mirror.
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeExec
+      assert {:os, :cmd, [5], location} = frame_of(fn -> :os.cmd(command) end)
+
+      assert location[:error_info] == %{module: :erl_kernel_errors}
+    end
+  end
+
+  describe "cmd/2" do
+    test "raises ArgumentError when the command is invalid" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of characters"),
+                   {:os, :cmd, ["ls", %{}]}
+    end
+
+    test "raises ArgumentError when the options are not a map" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a map"),
+                   {:os, :cmd, [~c"ls", []]}
+    end
+
+    test "checks the options before the command" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a map"),
+                   {:os, :cmd, [5, :x]}
+    end
+
+    test "checks the command before the option values" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of characters"),
+                   {:os, :cmd, [5, %{max_size: :x}]}
+    end
+
+    test "error frame carries args and error_info" do
+      command = wrap_term(5)
+      options = wrap_term([])
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeExec
+      assert {:os, :cmd, [5, []], location} = frame_of(fn -> :os.cmd(command, options) end)
+
+      assert location[:error_info] == %{cause: :badopt, module: :erl_kernel_errors}
+    end
+  end
+
   describe "env/0" do
     test "lists the variables that were put" do
       name_1 = env_name()

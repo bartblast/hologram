@@ -18594,6 +18594,39 @@ describe("Interpreter", () => {
       );
     });
 
+    it("plants a cause given as a boxed term", () => {
+      const args = [Type.charlist("ls")];
+      const cause = Type.tuple([Type.atom("open_port"), Type.atom("enoent")]);
+
+      let caught;
+
+      try {
+        Interpreter.raiseBifError(
+          "badarg",
+          "os",
+          "cmd",
+          args,
+          "erl_kernel_errors",
+          cause,
+        );
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        caught.stacktrace[0].errorInfo,
+        Type.map([
+          [Type.atom("module"), Type.atom("erl_kernel_errors")],
+          [Type.atom("cause"), cause],
+        ]),
+      );
+
+      assert.equal(
+        boxedErrorMessage(caught),
+        "(ArgumentError) errors were found at the given arguments: no such file or directory (enoent)",
+      );
+    });
+
     it("omits error_info when the format module is null", () => {
       const args = [Type.atom("a"), Type.list()];
 

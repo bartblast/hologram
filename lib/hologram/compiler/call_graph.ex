@@ -359,6 +359,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:maps, :take, 2}, {:maps, :remove, 2}},
     {{:maps, :update, 3}, {:maps, :is_key, 2}},
     {{:maps, :update, 3}, {:maps, :put, 3}},
+    {{:os, :cmd, 1}, {:os, :_cmd_error_cause, 1}},
+    {{:os, :cmd, 2}, {:os, :_cmd_error_cause, 1}},
     {{:os, :perf_counter, 0}, {:erlang, :monotonic_time, 0}},
     {{:os, :system_time, 1}, {:erlang, :_is_valid_time_unit, 1}},
     {{:os, :system_time, 1}, {:erlang, :convert_time_unit, 3}},

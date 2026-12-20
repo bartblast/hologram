@@ -305,9 +305,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   defp assert_os_runs_like_beam(tmp_dir, platform_known \\ %{}) do
-    # The run calls each function that compiles on the BEAM too. cmd/1 and cmd/2 would run drawn strings
-    # in a shell once os:do_cmd/2 compiles, and internal_init_cmd_shell/0 sets the shell they use for
-    # the whole VM.
+    # The run calls each function on the BEAM too. There cmd/1 and cmd/2 would run drawn strings in a
+    # shell, and internal_init_cmd_shell/0 sets the shell they use for the whole VM.
     with_side_effects = [cmd: 1, cmd: 2, internal_init_cmd_shell: 0]
     only = :os.module_info(:exports) -- ([module_info: 0, module_info: 1] ++ with_side_effects)
 
