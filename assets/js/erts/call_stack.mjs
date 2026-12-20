@@ -84,6 +84,11 @@ export default class CallStack {
     ]);
   }
 
+  // Returns the array of the current frames itself, innermost last, not a copy.
+  static frames() {
+    return $.#frames;
+  }
+
   // Hides the innermost frame when it is erlang:<functionName>'s own, which the
   // BEAM never shows, like the frame of apply/2,3 once it has called its target.
   static hideErlangFrame(functionName) {
