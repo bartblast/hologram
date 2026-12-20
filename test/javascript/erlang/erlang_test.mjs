@@ -19136,6 +19136,9 @@ describe("Erlang", () => {
     const atomOk = Type.atom("ok");
     const atomTable = Type.atom("table");
     const atomY = Type.atom("y");
+    const allVars = Type.atom("$$");
+    const var1 = Type.atom("$1");
+    const var2 = Type.atom("$2");
 
     const clause = (head, guards, body) => Type.tuple([head, guards, body]);
 
@@ -19323,6 +19326,432 @@ describe("Erlang", () => {
       const result = match_spec_test(atomA, spec, atomTable);
 
       assertBoxedStrictEqual(result, okResult(Type.bitstring("b")));
+    });
+
+    it("binds the variables of a tuple head", () => {
+      const head = Type.tuple([var1, Type.atom("_"), atomB]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([var1]))]);
+      const term = Type.tuple([atomA, atomX, atomB]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomA));
+    });
+
+    it("returns false if the term is a tuple of another size than the head", () => {
+      const head = Type.tuple([var1]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([atomOk]))]);
+      const term = Type.tuple([atomA, atomB]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("matches a list head", () => {
+      const head = Type.list([var1, var2]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.list([atomA, atomB]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([atomA, atomB])));
+    });
+
+    it("matches an improper list head", () => {
+      const head = Type.improperList([var1, var2]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.improperList([atomA, atomB, atomC]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        okResult(Type.list([atomA, Type.improperList([atomB, atomC])])),
+      );
+    });
+
+    it("doesn't match an integer head against a float", () => {
+      const spec = Type.list([
+        clause(integer1, Type.list(), Type.list([atomOk])),
+      ]);
+      const result = match_spec_test(float1, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("matches a map head against a map with more keys", () => {
+      const head = Type.map([[atomA, var1]]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([var1]))]);
+
+      const term = Type.map([
+        [atomA, integer1],
+        [atomB, integer2],
+      ]);
+
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(integer1));
+    });
+
+    it("matches an empty map head against any map", () => {
+      const spec = Type.list([
+        clause(Type.map(), Type.list(), Type.list([atomOk])),
+      ]);
+
+      const term = Type.map([[atomA, integer1]]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomOk));
+    });
+
+    it("returns false if the term lacks a key of the map head", () => {
+      const head = Type.map([[atomC, Type.atom("_")]]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([atomOk]))]);
+      const term = Type.map([[atomA, integer1]]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("doesn't match a float key of a map head against an integer key", () => {
+      const head = Type.map([[float1, var1]]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([var1]))]);
+      const term = Type.map([[integer1, atomA]]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("returns an error if a key of a map head is a variable", () => {
+      const head = Type.map([[var1, atomA]]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([atomOk]))]);
+      const term = Type.map([[integer1, atomA]]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, errorResult("Variable found in map key."));
+    });
+
+    it("returns an error if a key of a map head is an underscore", () => {
+      const head = Type.map([[Type.atom("_"), atomA]]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([atomOk]))]);
+      const term = Type.map([[integer1, atomA]]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Underscore found in map key."),
+      );
+    });
+
+    it("matches a variable nested in a key of a map head as an atom", () => {
+      const key = Type.tuple([atomA, var1]);
+      const head = Type.map([[key, var2]]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.map([[key, integer1]]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([integer1])));
+    });
+
+    it("returns the error of the last container of a head first", () => {
+      const head = Type.tuple([
+        Type.map([[var1, integer1]]),
+        Type.map([[Type.atom("_"), integer2]]),
+      ]);
+
+      const spec = Type.list([clause(head, Type.list(), Type.list([atomOk]))]);
+      const term = Type.tuple([Type.map(), Type.map()]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Underscore found in map key."),
+      );
+    });
+
+    it("matches a repeated variable against equal terms", () => {
+      const head = Type.tuple([var1, var1]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.tuple([integer1, integer1]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([integer1])));
+    });
+
+    it("doesn't match a repeated variable against different terms", () => {
+      const head = Type.tuple([var1, var1]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.tuple([integer1, float1]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("binds variable $0", () => {
+      const var0 = Type.atom("$0");
+      const spec = Type.list([clause(var0, Type.list(), Type.list([var0]))]);
+      const result = match_spec_test(atomX, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomX));
+    });
+
+    it("matches a dollar atom with a leading zero as an atom", () => {
+      const head = Type.atom("$01");
+      const spec = Type.list([clause(head, Type.list(), Type.list([atomOk]))]);
+      const result = match_spec_test(atomX, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("binds the variable with the largest number", () => {
+      const variable = Type.atom("$2147483647");
+      const spec = Type.list([
+        clause(variable, Type.list(), Type.list([variable])),
+      ]);
+      const result = match_spec_test(atomX, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomX));
+    });
+
+    it("matches a dollar atom with a number past the largest as an atom", () => {
+      const head = Type.atom("$2147483648");
+      const spec = Type.list([clause(head, Type.list(), Type.list([atomOk]))]);
+      const result = match_spec_test(atomX, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("reads a variable number past 32 bits as its wrapped value", () => {
+      const head = Type.tuple([var1, Type.atom("$4294967297")]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.tuple([atomA, atomA]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([atomA])));
+    });
+
+    it("returns the values of the variables in the order of their numbers", () => {
+      const head = Type.tuple([Type.atom("$3"), var1, var2]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.tuple([integer1, atomA, Type.list([atomX])]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        okResult(Type.list([atomA, Type.list([atomX]), integer1])),
+      );
+    });
+
+    it("returns the whole term for $_", () => {
+      const spec = Type.list([
+        clause(var1, Type.list(), Type.list([Type.atom("$_")])),
+      ]);
+
+      const term = Type.tuple([atomA, atomB]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(term));
+    });
+
+    it("returns the body result if a bound variable guard is true", () => {
+      const guards = Type.list([var1]);
+      const spec = Type.list([clause(var1, guards, Type.list([atomOk]))]);
+      const result = match_spec_test(Type.boolean(true), spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomOk));
+    });
+
+    it("returns false if a bound variable guard is not true", () => {
+      const guards = Type.list([var1]);
+      const spec = Type.list([clause(var1, guards, Type.list([atomOk]))]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("returns the unbound variable errors of the guards and the body in order", () => {
+      const guards = Type.list([var2, Type.atom("$3")]);
+      const body = Type.list([Type.atom("$4")]);
+      const spec = Type.list([clause(var1, guards, body)]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult(
+          "Variable $2 is unbound.",
+          "Variable $3 is unbound.",
+          "Variable $4 is unbound.",
+        ),
+      );
+    });
+
+    it("returns an unbound variable error before the error of the list tail", () => {
+      const guards = Type.improperList([var2, atomX]);
+      const spec = Type.list([clause(var1, guards, Type.list([atomOk]))]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult(
+          "Variable $2 is unbound.",
+          "Match expression is not a proper list.",
+        ),
+      );
+    });
+
+    it("renumbers the variables in map keys when a head has a variable numbered 25 or more", () => {
+      const var30 = Type.atom("$30");
+      const head = Type.tuple([
+        Type.map([[Type.tuple([atomA, var30]), integer1]]),
+        var30,
+      ]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+
+      const term = Type.tuple([
+        Type.map([[Type.tuple([atomA, Type.atom("$0")]), integer1]]),
+        integer2,
+      ]);
+
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([integer2])));
+    });
+
+    it("doesn't match the variables in map keys by their old numbers after renumbering", () => {
+      const var30 = Type.atom("$30");
+      const key = Type.tuple([atomA, var30]);
+      const head = Type.tuple([Type.map([[key, integer1]]), var30]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.tuple([Type.map([[key, integer1]]), integer2]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("renumbers the variables in map keys of clauses before the one that has a variable numbered 25 or more", () => {
+      const key = Type.tuple([atomA, var1]);
+
+      const spec = Type.list([
+        clause(
+          Type.tuple([Type.map([[key, integer1]])]),
+          Type.list(),
+          Type.list([atomOk]),
+        ),
+        clause(Type.tuple([Type.atom("$30")]), Type.list(), Type.list([atomX])),
+      ]);
+
+      const term = Type.tuple([Type.map([[key, integer1]])]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomX));
+    });
+
+    it("keeps the order of the variables after renumbering", () => {
+      const head = Type.tuple([Type.atom("$30"), var1]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.tuple([integer1, integer2]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([integer2, integer1])));
+    });
+
+    it("returns an unbound variable error with the old number after renumbering", () => {
+      const head = Type.tuple([Type.atom("$30"), var1]);
+      const body = Type.list([Type.atom("$101")]);
+      const spec = Type.list([clause(head, Type.list(), body)]);
+      const term = Type.tuple([integer1, integer2]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, errorResult("Variable $101 is unbound."));
+    });
+
+    it("renumbers the variables that are only in map keys too", () => {
+      const head = Type.tuple([
+        Type.map([[Type.tuple([atomA, Type.atom("$5")]), integer1]]),
+        Type.atom("$30"),
+      ]);
+
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+
+      const term = Type.tuple([
+        Type.map([[Type.tuple([atomA, Type.atom("$0")]), integer1]]),
+        integer2,
+      ]);
+
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([integer2])));
+    });
+
+    it("doesn't renumber the variables when the largest in a head is $24", () => {
+      const var24 = Type.atom("$24");
+      const key = Type.tuple([atomA, var24]);
+      const head = Type.tuple([Type.map([[key, integer1]]), var24]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.tuple([Type.map([[key, integer1]]), integer2]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([integer2])));
+    });
+
+    it("renumbers the variables when a head has $25", () => {
+      const var25 = Type.atom("$25");
+      const head = Type.tuple([
+        Type.map([[Type.tuple([atomA, var25]), integer1]]),
+        var25,
+      ]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+
+      const term = Type.tuple([
+        Type.map([[Type.tuple([atomA, Type.atom("$0")]), integer1]]),
+        integer2,
+      ]);
+
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([integer2])));
+    });
+
+    it("needs as many keys in the term as in a map head whose keys are the same after renumbering", () => {
+      const head = Type.tuple([
+        Type.map([
+          [Type.tuple([atomA, var1]), var2],
+          [Type.tuple([atomA, Type.atom("$4294967297")]), Type.atom("$3")],
+        ]),
+        Type.atom("$30"),
+      ]);
+
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+
+      const term = Type.tuple([
+        Type.map([[Type.tuple([atomA, Type.atom("$0")]), integer1]]),
+        integer2,
+      ]);
+
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("matches a deeply nested head", () => {
+      const nest = (leaf) => {
+        let term = leaf;
+
+        for (let i = 0; i < Math.floor(DEEP_NESTING / 3); ++i) {
+          term = Type.improperList([
+            Type.map([[atomA, Type.tuple([term])]]),
+            integer1,
+          ]);
+        }
+
+        return term;
+      };
+
+      const spec = Type.list([
+        clause(nest(var1), Type.list(), Type.list([var1])),
+      ]);
+
+      const term = nest(integer2);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(integer2));
     });
 
     it("raises ArgumentError if the third argument is not a valid type", () => {
