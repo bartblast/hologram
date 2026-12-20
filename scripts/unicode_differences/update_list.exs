@@ -70,11 +70,13 @@ defmodule UnicodeDifferencesUpdate do
     dir = Path.join(System.tmp_dir!(), "hologram_unicode_#{suffix}")
     input_path = Path.join(dir, "input.mjs")
 
-    # Node runs the file written here, so the directory must be a new one that nobody else made.
+    # Node runs the file written here, so nobody else may write to the directory. The file is opened as
+    # a new one, in case somebody made it before the directory became private.
     File.mkdir!(dir)
+    File.chmod!(dir, 0o700)
 
     try do
-      File.write!(input_path, input)
+      File.write!(input_path, input, [:exclusive])
 
       node_paths
       |> Enum.map(&Task.async(fn -> run_node(&1, input_path) end))
