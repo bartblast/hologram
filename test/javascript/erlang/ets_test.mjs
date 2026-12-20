@@ -21,7 +21,8 @@ defineRuntimeGlobals();
 // Always update both together.
 
 describe("Erlang_Ets", () => {
-  const ets_delete = Erlang_Ets["delete/1"];
+  const ets_delete_1 = Erlang_Ets["delete/1"];
+  const ets_delete_2 = Erlang_Ets["delete/2"];
   const ets_insert = Erlang_Ets["insert/2"];
   const ets_lookup = Erlang_Ets["lookup/2"];
   const ets_new = Erlang_Ets["new/2"];
@@ -86,21 +87,21 @@ describe("Erlang_Ets", () => {
     it("unnamed table", () => {
       const table = newTable();
 
-      assertBoxedTrue(ets_delete(table));
+      assertBoxedTrue(ets_delete_1(table));
       assert.strictEqual(ERTS.etsTables.find(table, "read"), "id");
     });
 
     it("named table, whose name is free again", () => {
       newTable([namedTable]);
 
-      assertBoxedTrue(ets_delete(tableName));
+      assertBoxedTrue(ets_delete_1(tableName));
       assert.strictEqual(newTable([namedTable]), tableName);
     });
 
     it("public table of another process", () => {
       const {result: table} = runInProcess(() => newTable([atom("public")]));
 
-      assertBoxedTrue(ets_delete(table));
+      assertBoxedTrue(ets_delete_1(table));
       assert.strictEqual(ERTS.etsTables.find(table, "read"), "id");
     });
 
@@ -111,7 +112,7 @@ describe("Erlang_Ets", () => {
         );
 
         assertBoxedError(
-          () => ets_delete(table),
+          () => ets_delete_1(table),
           "ArgumentError",
           buildArgumentErrorMsg(
             1,
@@ -126,7 +127,7 @@ describe("Erlang_Ets", () => {
       newTable();
 
       assertBoxedError(
-        () => ets_delete(tableName),
+        () => ets_delete_1(tableName),
         "ArgumentError",
         buildArgumentErrorMsg(
           1,
@@ -137,10 +138,10 @@ describe("Erlang_Ets", () => {
 
     it("raises ArgumentError if the table was already deleted", () => {
       const table = newTable();
-      ets_delete(table);
+      ets_delete_1(table);
 
       assertBoxedError(
-        () => ets_delete(table),
+        () => ets_delete_1(table),
         "ArgumentError",
         buildArgumentErrorMsg(
           1,
@@ -151,7 +152,7 @@ describe("Erlang_Ets", () => {
 
     it("raises ArgumentError if the reference isn't a table's", () => {
       assertBoxedError(
-        () => ets_delete(ERTS.uniqueReference()),
+        () => ets_delete_1(ERTS.uniqueReference()),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a valid table identifier"),
       );
@@ -159,7 +160,184 @@ describe("Erlang_Ets", () => {
 
     it("raises ArgumentError if the argument is neither an atom nor a reference", () => {
       assertBoxedError(
-        () => ets_delete(integer(1)),
+        () => ets_delete_1(integer(1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom or a table identifier"),
+      );
+    });
+  });
+
+  describe("delete/2", () => {
+    it("deletes all objects with the key and no others", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        const object1 = tuple([a, integer(1)]);
+        const object2 = tuple([a, integer(2)]);
+        const object3 = tuple([b, integer(1)]);
+        ets_insert(table, Type.list([object1, object2, object3]));
+
+        assertBoxedTrue(ets_delete_2(table, a));
+        assert.deepStrictEqual(ets_lookup(table, a), Type.list());
+        assert.deepStrictEqual(ets_lookup(table, b), Type.list([object3]));
+      }
+    });
+
+    it("missing key", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        assertBoxedTrue(ets_delete_2(table, a));
+
+        ets_insert(table, tuple([b]));
+        assertBoxedTrue(ets_delete_2(table, a));
+        assert.deepStrictEqual(ets_lookup(table, b), Type.list([tuple([b])]));
+      }
+    });
+
+    it("keys that are equal but not strictly equal", () => {
+      const object1 = tuple([integer(1), a]);
+      const object2 = tuple([float(1.0), b]);
+
+      for (const type of ["bag", "duplicate_bag", "set"]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, Type.list([object1, object2]));
+
+        assertBoxedTrue(ets_delete_2(table, integer(1)));
+        assert.deepStrictEqual(ets_lookup(table, integer(1)), Type.list());
+
+        assert.deepStrictEqual(
+          ets_lookup(table, float(1.0)),
+          Type.list([object2]),
+        );
+      }
+
+      const table = newTable([atom("ordered_set")]);
+      ets_insert(table, tuple([float(1.0), a]));
+
+      assertBoxedTrue(ets_delete_2(table, integer(1)));
+      assert.deepStrictEqual(ets_lookup(table, float(1.0)), Type.list());
+    });
+
+    it("an object inserted again after its key was deleted", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        const object = tuple([a, integer(2)]);
+        ets_insert(table, tuple([a, integer(1)]));
+        ets_delete_2(table, a);
+
+        assertBoxedTrue(ets_insert(table, object));
+        assert.deepStrictEqual(ets_lookup(table, a), Type.list([object]));
+      }
+    });
+
+    it("doesn't change a list returned earlier", () => {
+      const table = newTable([atom("duplicate_bag")]);
+      const objects = [tuple([a, integer(1)]), tuple([a, integer(2)])];
+      ets_insert(table, Type.list(objects));
+
+      const result = ets_lookup(table, a);
+      ets_delete_2(table, a);
+
+      assert.deepStrictEqual(result, Type.list(objects));
+    });
+
+    it("named table", () => {
+      newTable([namedTable]);
+      ets_insert(tableName, tuple([a]));
+
+      assertBoxedTrue(ets_delete_2(tableName, a));
+      assert.deepStrictEqual(ets_lookup(tableName, a), Type.list());
+    });
+
+    it("keypos other than 1", () => {
+      const table = newTable([tuple([atom("keypos"), integer(2)])]);
+      const object = tuple([a, b]);
+      ets_insert(table, object);
+
+      assertBoxedTrue(ets_delete_2(table, a));
+      assert.deepStrictEqual(ets_lookup(table, b), Type.list([object]));
+
+      assertBoxedTrue(ets_delete_2(table, b));
+      assert.deepStrictEqual(ets_lookup(table, b), Type.list());
+    });
+
+    it("keypos cut to a number below 1", () => {
+      for (const type of TABLE_TYPES) {
+        for (const keypos of [4294967295, 4294967296, 2147483648]) {
+          const table = newTable([
+            atom(type),
+            tuple([atom("keypos"), integer(keypos)]),
+          ]);
+
+          assertBoxedTrue(ets_delete_2(table, a));
+        }
+      }
+    });
+
+    it("public table of another process", () => {
+      const {result: table} = runInProcess(() => {
+        const newTableId = newTable([atom("public")]);
+        ets_insert(newTableId, tuple([a]));
+
+        return newTableId;
+      });
+
+      assertBoxedTrue(ets_delete_2(table, a));
+      assert.deepStrictEqual(ets_lookup(table, a), Type.list());
+    });
+
+    it("raises ArgumentError if the table of another process isn't public", () => {
+      for (const protection of ["protected", "private"]) {
+        const {result: table} = runInProcess(() =>
+          newTable([atom(protection)]),
+        );
+
+        assertBoxedError(
+          () => ets_delete_2(table, a),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "the table identifier refers to an ETS table with insufficient access rights",
+          ),
+        );
+      }
+    });
+
+    it("raises ArgumentError if there's no table with the name", () => {
+      assertBoxedError(
+        () => ets_delete_2(tableName, a),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the table identifier does not refer to an existing ETS table",
+        ),
+      );
+    });
+
+    it("raises ArgumentError if the table was deleted", () => {
+      const table = newTable();
+      ets_delete_1(table);
+
+      assertBoxedError(
+        () => ets_delete_2(table, a),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the table identifier does not refer to an existing ETS table",
+        ),
+      );
+    });
+
+    it("raises ArgumentError if the reference isn't a table's", () => {
+      assertBoxedError(
+        () => ets_delete_2(ERTS.uniqueReference(), a),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid table identifier"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is neither an atom nor a reference", () => {
+      assertBoxedError(
+        () => ets_delete_2(integer(1), a),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not an atom or a table identifier"),
       );
@@ -270,7 +448,7 @@ describe("Erlang_Ets", () => {
 
     it("raises ArgumentError if the table was deleted", () => {
       const table = newTable();
-      ets_delete(table);
+      ets_delete_1(table);
 
       assertBoxedError(
         () => ets_insert(table, tuple([a])),
@@ -501,7 +679,7 @@ describe("Erlang_Ets", () => {
 
     it("raises ArgumentError if the table was deleted", () => {
       const table = newTable();
-      ets_delete(table);
+      ets_delete_1(table);
 
       assertBoxedError(
         () => ets_lookup(table, a),

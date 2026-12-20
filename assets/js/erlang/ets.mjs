@@ -33,6 +33,28 @@ const Erlang_Ets = {
   // End delete/1
   // Deps: []
 
+  // Start delete/2
+  "delete/2": (tableId, key) => {
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "delete",
+        [tableId, key],
+        undefined,
+        table,
+      );
+    }
+
+    table.delete(key);
+
+    return Type.boolean(true);
+  },
+  // End delete/2
+  // Deps: []
+
   // Start insert/2
   "insert/2": (tableId, objectOrObjects) => {
     const raiseBadarg = (cause) =>
