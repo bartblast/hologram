@@ -24,6 +24,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   # The float register ops, which aren't erlang functions, and their JS operators.
   @float_ops %{fadd: "+", fdiv: "/", fmul: "*", fsub: "-"}
 
+  # The BIFs computed in place when both operands are small integers. erlc swaps the operands of >
+  # and =<, so it emits only these two comparisons.
+  @in_place_bifs [:+, :-, :<, :>=]
+
   @doc """
   Returns the instruction keys this family encodes.
   """
@@ -311,13 +315,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     end
   end
 
-  # Small integers are compared in place. erlc swaps the operands of > and =<, so it emits only
-  # these two.
-  defp bif_target(context, name, [_left, _right] = args) when name in [:<, :>=] do
+  defp bif_target(context, name, [_left, _right] = args) when name in @in_place_bifs do
     case SmallIntegers.operands(context, args) do
       {:ok, [left, right], check, args_context} ->
         {general, new_context} = general_bif(args_context, name, [left, right])
-        {"#{check} ? Type.boolean(#{left} #{name} #{right}) : #{general}", new_context}
+        {"#{in_place_js(name, check, left, right)} : #{general}", new_context}
 
       :error ->
         general_bif_target(context, name, args)
@@ -338,6 +340,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {args_js, args_context} = operands(context, args)
     general_bif(args_context, name, args_js)
   end
+
+  # A result past the safe range may be rounded and has to be a BigInt, so the general call gives
+  # it. No operand is -0, so the result isn't either.
+  defp in_place_js(name, check, left, right) when name in [:+, :-] do
+    result = "#{left} #{name} #{right}"
+    "#{check} && Number.isSafeInteger(#{result}) ? #{result}"
+  end
+
+  defp in_place_js(name, check, left, right),
+    do: "#{check} ? Type.boolean(#{left} #{name} #{right})"
 
   defp operands(context, operands),
     do: Enum.map_reduce(operands, context, &Context.operand(&2, &1))

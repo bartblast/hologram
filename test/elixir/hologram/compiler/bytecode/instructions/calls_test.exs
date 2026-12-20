@@ -53,6 +53,18 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     assert Enum.all?(keys, &(&1 in used)), "#{inspect(keys)} not all in #{inspect(used)}"
   end
 
+  # Each 2-arity function with every pair of the terms, and each 1-arity function with every one
+  # of them. The sums and differences are at, just past and far past both safe limits, and back in
+  # the safe range from integers past it. The atom and the tuple are bad arguments.
+  defp add_sub_calls(binary_names, unary_names) do
+    max = 9_007_199_254_740_991
+    integers = [0, 1, -1, 5, max - 1, max, max + 1, max + 2, Integer.pow(2, 70)]
+    terms = Enum.uniq(integers ++ Enum.map(integers, &-/1)) ++ [0.0, -0.0, 2.5, :a, {1}]
+
+    for(name <- binary_names, left <- terms, right <- terms, do: {name, [left, right]}) ++
+      for name <- unary_names, term <- terms, do: {name, [term]}
+  end
+
   describe "encoding" do
     test "return" do
       assert compile([:return]) ==
@@ -344,7 +356,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       assert compile(body, {~c"m.erl", 8}) =~
                ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 8);\n/ <>
-                 ~s/x0 = Erlang["+\/2"](x0, c0);\nreturn x0;\n});\n/
+                 ~s/x0 = typeof x0 === "number" && Number.isSafeInteger(x0 + 1) ? x0 + 1 : / <>
+                 ~s/Erlang["+\/2"](x0, 1);\nreturn x0;\n});\n/
     end
 
     test "gc_bif with a fail label" do
@@ -416,6 +429,56 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         assert compile([{:bif, name, {:f, 0}, [{:x, 0}, literal], {:x, 0}}, :return]) =~
                  ~s/\nx0 = Erlang["#{key}"](x0, c0);\n/
       end
+    end
+
+    test "gc_bif + and - compute small integers in place" do
+      for name <- [:+, :-],
+          {args, check, left, right} <- [
+            {[{:x, 0}, {:y, 1}], ~s/typeof x0 === "number" && typeof y1 === "number"/, "x0",
+             "y1"},
+            {[{:tr, {:x, 0}, :any}, {:integer, 5}], ~s/typeof x0 === "number"/, "x0", "5"},
+            {[{:integer, 5}, {:x, 0}], ~s/typeof x0 === "number"/, "5", "x0"},
+            {[{:x, 0}, {:integer, -5}], ~s/typeof x0 === "number"/, "x0", "-5"}
+          ] do
+        js = compile([{:gc_bif, name, {:f, 0}, 2, args, {:x, 0}}, :return])
+        result = "#{left} #{name} #{right}"
+
+        assert js =~
+                 "\nx0 = #{check} && Number.isSafeInteger(#{result}) ? #{result} : " <>
+                   ~s/Erlang["#{name}\/2"](#{left}, #{right});\nreturn x0;\n/
+
+        refute js =~ "const c0"
+      end
+    end
+
+    test "gc_bif + and - with a fail label keep the try" do
+      for name <- [:+, :-] do
+        body = [
+          {:gc_bif, name, {:f, 3}, 1, [{:x, 0}, {:integer, 5}], {:x, 1}},
+          :return,
+          {:label, 3},
+          :return
+        ]
+
+        assert compile(body) =~
+                 ~s/\ntry { x1 = typeof x0 === "number" && / <>
+                   "Number.isSafeInteger(x0 #{name} 5) ? x0 #{name} 5 : " <>
+                   ~s/Erlang["#{name}\/2"](x0, 5); } catch (error) { / <>
+                   "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                   "{label = 3; continue body;} }\n"
+      end
+    end
+
+    test "gc_bif + and - with a literal that isn't a small integer keep the call" do
+      for name <- [:+, :-], literal <- [{:integer, 9_007_199_254_740_992}, {:float, 1.5}] do
+        body = [{:gc_bif, name, {:f, 0}, 1, [{:x, 0}, literal], {:x, 0}}, :return]
+        assert compile(body) =~ ~s/\nx0 = Erlang["#{name}\/2"](x0, c0);\n/
+      end
+    end
+
+    test "gc_bif unary - keeps the call" do
+      body = [{:gc_bif, :-, {:f, 0}, 1, [{:x, 0}], {:x, 0}}, :return]
+      assert compile(body) =~ ~s/\nx0 = Erlang["-\/1"](x0);\n/
     end
 
     test "fmove from an fr register to an x register boxes the number" do
@@ -1716,6 +1779,63 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       ]
 
       assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "integer addition and subtraction in bodies", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_add_sub).
+      -export([add/2, sub/2, same/1, inc/1, dec/1, add_neg/1, sub_neg/1, from_five/1]).
+      -export([add_max/1, sub_max/1, add_big/1, sub_big/1]).
+      add(X, Y) -> X + Y.
+      sub(X, Y) -> X - Y.
+      same(X) -> X - X.
+      inc(X) -> X + 1.
+      dec(X) -> X - 1.
+      add_neg(X) -> X + -5.
+      sub_neg(X) -> X - -5.
+      from_five(X) -> 5 - X.
+      add_max(X) -> X + 9007199254740991.
+      sub_max(X) -> X - 9007199254740991.
+      add_big(X) -> X + 9007199254740992.
+      sub_big(X) -> X - 9007199254740992.
+      """
+
+      assert_keys(compile_erlang(source), [{:gc_bif, :+}, {:gc_bif, :-}])
+
+      assert_runs_like_beam(
+        source,
+        add_sub_calls(
+          [:add, :sub],
+          [:same, :inc, :dec, :add_neg, :sub_neg, :from_five] ++
+            [:add_max, :sub_max, :add_big, :sub_big]
+        ),
+        tmp_dir,
+        stacktraces: true
+      )
+    end
+
+    test "integer addition and subtraction in guards", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_guard_add_sub).
+      -export([add/2, sub/2, inc/1, from_five/1]).
+      add(X, Y) when X + Y >= 9007199254740991 -> yes; add(_, _) -> no.
+      sub(X, Y) when X - Y >= 9007199254740991 -> yes; sub(_, _) -> no.
+      inc(X) when X + 1 =:= 9007199254740992 -> yes; inc(_) -> no.
+      from_five(X) when 5 - X =:= 0 -> yes; from_five(_) -> no.
+      """
+
+      binary = compile_erlang(source)
+
+      for %{name: name, body: body} <- BeamFile.read(binary).functions,
+          op = %{add: :+, sub: :-, inc: :+, from_five: :-}[name] do
+        assert Enum.any?(
+                 body,
+                 &match?({:gc_bif, ^op, {:f, label}, _, [_, _], _} when label > 0, &1)
+               )
+      end
+
+      calls = add_sub_calls([:add, :sub], [:inc, :from_five])
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
     end
 
     test "ordering comparisons in bodies", %{tmp_dir: tmp_dir} do
