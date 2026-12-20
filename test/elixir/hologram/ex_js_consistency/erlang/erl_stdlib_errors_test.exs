@@ -548,6 +548,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "maps fold: ordered iterator skips its fragment" do
+      fun = fn acc, _key, _value -> acc end
+      stacktrace = [{:maps, :fold, [fun, :b, [[:b, :a] | %{a: 1, b: 2}]], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "maps fold: ordered iterator that names a missing key" do
+      fun = fn acc, _key, _value -> acc end
+      stacktrace = [{:maps, :fold, [fun, :b, [[:a, :c] | %{a: 1, b: 2}]], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               3 => "not a map or an iterator"
+             }
+    end
+
     test "maps from_keys: improper list" do
       stacktrace = [{:maps, :from_keys, [[1 | 2], :a], @error_info}]
 

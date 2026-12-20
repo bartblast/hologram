@@ -20180,6 +20180,49 @@ describe("Renderer", () => {
       );
     });
 
+    it("raises BadMapError when init/2 sets next action that isn't a map", () => {
+      const module =
+        globalThis.Elixir_Hologram_Test_Fixtures_Template_Renderer_ClientOnly_Module1;
+
+      const init = module["init/2"];
+
+      module["init/2"] = () =>
+        Type.componentStruct({nextAction: Type.atom("abc")});
+
+      const node = Type.tuple([
+        Type.atom("component"),
+        Type.alias(
+          "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module1",
+        ),
+        Type.list([
+          Type.tuple([
+            Type.bitstring("cid"),
+            Type.keywordList([
+              [Type.atom("text"), Type.bitstring("my_component")],
+            ]),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      try {
+        assertBoxedError(
+          () =>
+            Renderer.renderDom(
+              node,
+              context,
+              slots,
+              defaultTarget,
+              parentTagName,
+            ),
+          "BadMapError",
+          "expected a map, got:\n\n    :abc\n",
+        );
+      } finally {
+        module["init/2"] = init;
+      }
+    });
+
     it("clears next_action from the component struct in the registry after queueing", () => {
       const cid = Type.bitstring("my_component");
 

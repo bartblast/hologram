@@ -109,6 +109,12 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
       <button $click="callback_compiled_erlang_local"> Callback compiled Erlang local </button>
     </p>
     <p>
+      <button $click="callback_compiled_binary_replace"> Callback compiled binary replace </button>
+    </p>
+    <p>
+      <button $click="callback_compiled_maps_fold"> Callback compiled maps fold </button>
+    </p>
+    <p>
       <button $click="callback_compiled_erlang_remote"> Callback compiled Erlang remote </button>
     </p>
     <p>
@@ -345,6 +351,21 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
   # A map goes through the Enumerable protocol's implementation for maps.
   def action(:callback_enum_map_over_map, _params, component) do
     result = Enum.map(%{a: 1, b: 2}, fn {key, value} -> {key, await_sum(value, 10)} end)
+
+    put_state(component, :result, result)
+  end
+
+  # The compiled binary:replace/3 passes the callback on to the hand-written replace/4.
+  def action(:callback_compiled_binary_replace, _params, component) do
+    result =
+      :binary.replace("abc", "b", fn match -> <<await_sum(:binary.first(match), 1)>> end)
+
+    put_state(component, :result, result)
+  end
+
+  # The compiled maps:fold/3 calls the callback for each entry.
+  def action(:callback_compiled_maps_fold, _params, component) do
+    result = :maps.fold(fn _key, value, acc -> await_sum(value, acc) end, 100, %{a: 1, b: 2})
 
     put_state(component, :result, result)
   end

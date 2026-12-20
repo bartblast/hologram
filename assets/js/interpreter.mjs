@@ -4363,7 +4363,7 @@ export default class Interpreter {
   }
 
   // TODO: inspect structs
-  // Deps: [:lists.sort/1, :maps.to_list/1]
+  // Deps: [:lists.sort/1]
   static #inspectMap(term, depth, results, opts) {
     if (Type.isRange(term)) {
       return Interpreter.#inspectRange(term, depth, results, opts);
@@ -4384,7 +4384,9 @@ export default class Interpreter {
     const pairs = Type.isTrue(optSortMaps)
       ? Array.from(
           Type.listItems(
-            Erlang_Lists["sort/1"](Erlang_Maps["to_list/1"](term)),
+            Erlang_Lists["sort/1"](
+              Type.list(Type.mapEntries(term).map((pair) => Type.tuple(pair))),
+            ),
           ),
           (tuple) => Type.tupleToArray(tuple),
         )
