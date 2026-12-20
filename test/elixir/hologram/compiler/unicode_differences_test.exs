@@ -8,6 +8,8 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
   alias Hologram.Compiler.UnicodeRuns
   alias Hologram.Test.NodeRunner
 
+  @categories %{"Lu" => {:letter, :uppercase}}
+
   @comparer_path Path.expand("../../../../scripts/unicode_differences/compare.mjs", __DIR__)
 
   @tokenizer_path Path.expand("../../../../scripts/unicode_differences/tokenize.mjs", __DIR__)
@@ -494,18 +496,19 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
 
   describe "string_fields/0" do
     test "has the server's answers for the listed characters" do
-      assert string_fields() == string_fields(StringUnicode.answers(), list().strings)
+      assert string_fields() ==
+               string_fields(StringUnicode.answers(), StringUnicode.categories(), list().strings)
     end
   end
 
-  describe "string_fields/2" do
+  describe "string_fields/3" do
     test "has the answers of the listed characters only, for a question answered from the browser" do
       answers =
         answers(%{category: [{0, 9, "Lu"}, {10, 19, "Ll"}, {20, @max_code_point, "Lu"}]})
 
       listed = %{category: [{3, 4}, {8, 12}, {30, 30}]}
 
-      assert string_fields(answers, listed).category ==
+      assert string_fields(answers, @categories, listed).category ==
                UnicodeRuns.literal([
                  {3, 4, "Lu"},
                  {8, 9, "Lu"},
@@ -521,35 +524,52 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
           is_control: [{0, 31, "true"}, {32, @max_code_point, "false"}]
         })
 
-      fields = string_fields(answers, %{})
+      fields = string_fields(answers, @categories, %{})
 
       assert fields.ccc == UnicodeRuns.literal([{10, 19, "230"}])
       assert fields.is_control == UnicodeRuns.literal([{0, 31, "true"}])
     end
 
+    test "leaves out the tag that the client uses without an entry" do
+      compat_tag = [{0, 9, ""}, {10, 19, "compat"}, {20, 29, "noBreak"}, {30, 39, "compat"}]
+
+      assert string_fields(answers(%{compat_tag: compat_tag}), @categories, %{}).compat_tag ==
+               UnicodeRuns.literal([{20, 29, "noBreak"}])
+    end
+
+    test "has the terms of the categories, atoms or tuples, sorted by code" do
+      tuples = %{"Zs" => {:separator, :space}, "Cc" => {:other, :control}}
+      atoms = %{"Zs" => :zs, "Cc" => :cc}
+
+      assert string_fields(answers(%{}), tuples, %{}).categories ==
+               ~s'"Cc other control,Zs separator space"'
+
+      assert string_fields(answers(%{}), atoms, %{}).categories == ~s'"Cc cc,Zs zs"'
+    end
+
     test "writes code points relative to the character" do
       answers = answers(%{uppercase: [{0, 9, [0]}, {10, @max_code_point, [-2, 5]}]})
 
-      assert string_fields(answers, %{uppercase: [{5, 11}]}).uppercase ==
+      assert string_fields(answers, @categories, %{uppercase: [{5, 11}]}).uppercase ==
                UnicodeRuns.literal([{5, 9, "0"}, {10, 11, "-2,5"}])
     end
 
     test "writes an empty list of code points as an empty text" do
       answers = answers(%{canonical: [{0, @max_code_point, []}]})
 
-      assert string_fields(answers, %{canonical: [{5, 5}]}).canonical ==
+      assert string_fields(answers, @categories, %{canonical: [{5, 5}]}).canonical ==
                UnicodeRuns.literal([{5, 5, ""}])
     end
 
     test "has no runs for a question without listed characters" do
-      assert string_fields(answers(%{}), %{}).category == UnicodeRuns.literal([])
+      assert string_fields(answers(%{}), @categories, %{}).category == UnicodeRuns.literal([])
     end
 
     test "leaves out what the server doesn't have" do
       listed = %{lowercase: [{5, 5}], compose: [{10, 11}]}
       is_control = [{0, @max_code_point, "false"}]
 
-      assert string_fields(%{is_control: is_control}, listed) == %{
+      assert string_fields(%{is_control: is_control}, @categories, listed) == %{
                is_control: UnicodeRuns.literal([])
              }
     end
@@ -562,7 +582,7 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
 
       listed = %{compose: [{10, 11}, {10, 12}, {20, 21}]}
 
-      assert string_fields(answers(%{compose: compose}), listed).compose ==
+      assert string_fields(answers(%{compose: compose}), @categories, listed).compose ==
                "{p:[10,1,2,0,2,false,10,1,2],h:[true,false]}"
     end
 
@@ -572,7 +592,7 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
           category: [{0, 9, "Lu"}, {10, 19, "Cn"}, {20, 29, "Lu"}, {30, @max_code_point, "Cn"}]
         })
 
-      assert string_fields(answers, %{category: [{12, 14}]}).unassigned ==
+      assert string_fields(answers, @categories, %{category: [{12, 14}]}).unassigned ==
                UnicodeRuns.literal([{10, 19, ""}, {30, @max_code_point, ""}])
     end
   end

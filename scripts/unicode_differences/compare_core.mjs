@@ -6,8 +6,18 @@
 import IdentifierUnicode from "../../assets/js/erts/unicode/identifier_unicode.mjs";
 import RegexUnicode from "../../assets/js/erts/unicode/regex_unicode.mjs";
 import StringUnicode from "../../assets/js/erts/unicode/string_unicode.mjs";
+import Type from "../../assets/js/type.mjs";
 
 const MAX_CODE_POINT = 0x10ffff;
+
+// The elements of the tuple caseTable() gives.
+const CASE_INDEXES = {uppercase: 0, lowercase: 1, titlecase: 2, casefold: 3};
+
+// StringUnicode remembers every answer, so comparing everything with one instance would take
+// gigabytes of memory, and big maps are slow to fill. A new one is made for each question, and after
+// this many characters, or this many first code points of the pairs.
+const CHARACTERS_PER_CLIENT = 0x4000;
+const PAIR_FIRSTS_PER_CLIENT = 100;
 
 const SURROGATES_FIRST = 0xd800;
 const SURROGATES_LAST = 0xdfff;
@@ -114,11 +124,21 @@ export function compareRegex(answers, literals) {
 // the client literals {strings}. Returns, by question, the sorted ranges of the characters answered
 // differently, each as its first and last code point. For compose it returns the pairs.
 export function compareStrings({compose, ...answers}, literals) {
-  const client = new StringUnicode(literals.strings);
-  const differences = {compose: comparePairs(client, compose, answers)};
+  const differences = {
+    compose: comparePairs(literals.strings, compose, answers),
+  };
+
+  // The server's combining class of each character.
+  const classes = new Uint8Array(MAX_CODE_POINT + 1);
+
+  for (const [first, last, ccc] of answers.ccc) {
+    classes.fill(Number(ccc), first, last + 1);
+  }
 
   for (const [question, runs] of Object.entries(answers)) {
-    differences[question] = compareRuns(client, question, runs);
+    differences[question] = compareRuns(question, runs, () =>
+      answerReader(question, literals.strings, classes),
+    );
   }
 
   return differences;
@@ -131,6 +151,74 @@ function addToRanges(ranges, codePoint) {
     range[1] = codePoint;
   } else {
     ranges.push([codePoint, codePoint]);
+  }
+}
+
+// Returns the function that reads the client's answer to the question about a character out of the
+// terms. The answer has the form of the server's one, with absolute code points, or is null when a
+// term can't be the server's one. The function also takes the server's answer, which only the
+// compatibility tag needs.
+function answerReader(question, literal, classes) {
+  const client = new StringUnicode(literal);
+
+  if (question in CASE_INDEXES) {
+    return (codePoint) => {
+      const mapping = client.caseTable(codePoint)[CASE_INDEXES[question]];
+
+      return Type.isList(mapping) ? Type.listToArray(mapping) : [mapping];
+    };
+  }
+
+  switch (question) {
+    case "canonical":
+      return (codePoint) =>
+        decomposedCodePoints(client.unicodeTable(codePoint)[1], classes);
+
+    case "category": {
+      const codes = new Map(
+        literal.categories.split(",").map((item) => {
+          const [code, ...names] = item.split(" ");
+
+          return [names.join(" "), code];
+        }),
+      );
+
+      return (codePoint) => {
+        const category = client.lookupCategory(codePoint);
+        const atoms = Type.isTuple(category) ? category : [category];
+
+        return (
+          codes.get(atoms.map((atom) => Type.atomToString(atom)).join(" ")) ??
+          null
+        );
+      };
+    }
+
+    case "ccc":
+      return (codePoint) => String(client.unicodeTable(codePoint)[0]);
+
+    case "compat":
+      return (codePoint) => {
+        const compat = client.unicodeTable(codePoint)[2];
+
+        return Type.isList(compat)
+          ? []
+          : decomposedCodePoints(compat[1], classes);
+      };
+
+    // The tag is read out of the decomposition. When only one of the two has a decomposition, the
+    // character is among the differences of compat, so it isn't one of the tag's too.
+    case "compat_tag":
+      return (codePoint, answer) => {
+        const compat = client.unicodeTable(codePoint)[2];
+
+        return Type.isList(compat) || answer === ""
+          ? answer
+          : Type.atomToString(compat[0]);
+      };
+
+    default:
+      return (codePoint) => Type.atomToString(client.is(question, codePoint));
   }
 }
 
@@ -149,7 +237,7 @@ function codePointAt(index) {
 
 // Every pair made of a part of one of the server's pairs or a character with a canonical
 // decomposition, and the Hangul parts at the edges of their ranges.
-function comparePairs(client, {pairs, hangul}, {canonical}) {
+function comparePairs(literal, {pairs, hangul}, {canonical}) {
   const expected = new Map(
     pairs.map(([first, second, composed]) => [`${first} ${second}`, composed]),
   );
@@ -167,14 +255,21 @@ function comparePairs(client, {pairs, hangul}, {canonical}) {
   }
 
   const differences = [];
+  let client = new StringUnicode(literal);
 
   const compare = (first, second, answer) => {
-    if (client.compose(first, second) !== answer) {
+    const composed = client.composePair(first, second);
+
+    if ((Type.isFalse(composed) ? false : composed) !== answer) {
       differences.push([first, second]);
     }
   };
 
-  for (const first of firsts) {
+  for (const [index, first] of [...firsts].entries()) {
+    if (index % PAIR_FIRSTS_PER_CLIENT === 0) {
+      client = new StringUnicode(literal);
+    }
+
     for (const second of seconds) {
       compare(first, second, expected.get(`${first} ${second}`) ?? false);
     }
@@ -211,12 +306,9 @@ function comparePairs(client, {pairs, hangul}, {canonical}) {
   );
 }
 
-function compareRuns(client, question, runs) {
-  const method = question.replace(/_(.)/g, (_match, char) =>
-    char.toUpperCase(),
-  );
-
+function compareRuns(question, runs, buildAnswerFn) {
   const ranges = [];
+  let answerFn;
   let nextCodePoint = 0;
 
   for (const [first, last, answer] of runs) {
@@ -227,7 +319,11 @@ function compareRuns(client, question, runs) {
     nextCodePoint = last + 1;
 
     for (let codePoint = first; codePoint <= last; codePoint++) {
-      if (!isSameAnswer(client[method](codePoint), answer, codePoint)) {
+      if (codePoint % CHARACTERS_PER_CLIENT === 0) {
+        answerFn = buildAnswerFn();
+      }
+
+      if (!isSameAnswer(answerFn(codePoint, answer), answer, codePoint)) {
         addToRanges(ranges, codePoint);
       }
     }
@@ -238,6 +334,16 @@ function compareRuns(client, question, runs) {
   }
 
   return ranges;
+}
+
+// Returns the code points of a decomposition term, or null when a combining class in it isn't the
+// server's one.
+function decomposedCodePoints(decomposition, classes) {
+  const items = Type.listToArray(decomposition);
+
+  return items.every(([ccc, codePoint]) => ccc === classes[codePoint])
+    ? items.map(([_ccc, codePoint]) => codePoint)
+    : null;
 }
 
 // Returns the text of every character but the surrogates, in order.
@@ -262,11 +368,11 @@ function fill(characters, ranges, value) {
 // The server's answer is a word, or a list of code points given as distances from the character.
 function isSameAnswer(clientAnswer, answer, codePoint) {
   return Array.isArray(answer)
-    ? clientAnswer.length === answer.length &&
+    ? clientAnswer?.length === answer.length &&
         answer.every((offset, index) => {
           return clientAnswer[index] === codePoint + offset;
         })
-    : String(clientAnswer) === answer;
+    : clientAnswer === answer;
 }
 
 function normalizedPair(first, second) {

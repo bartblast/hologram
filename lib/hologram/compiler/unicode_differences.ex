@@ -36,18 +36,19 @@ defmodule Hologram.Compiler.UnicodeDifferences do
     :uppercase
   ]
 
-  # The questions whose tables are in the literal whole, each with the answer that's left out. No
-  # browser can answer them, except is_control and is_spacing_mark, whose whole tables take fewer
-  # bytes than the listed characters with the unassigned ones.
+  # The questions whose tables are in the literal whole, each with the answers that are left
+  # out. No browser can answer them, except is_control and is_spacing_mark, whose whole tables take
+  # fewer bytes than the listed characters with the unassigned ones. A compat_tag without an entry is
+  # "compat" when the character has a compatibility decomposition, and there's none otherwise.
   @whole_questions %{
-    ccc: "0",
-    compat_tag: "",
-    is_control: "false",
-    is_ext_pict: "false",
-    is_extend: "false",
-    is_indic_consonant: "false",
-    is_spacing_mark: "false",
-    is_wide_cp: "false"
+    ccc: ["0"],
+    compat_tag: ["", "compat"],
+    is_control: ["false"],
+    is_ext_pict: ["false"],
+    is_extend: ["false"],
+    is_indic_consonant: ["false"],
+    is_spacing_mark: ["false"],
+    is_wide_cp: ["false"]
   }
 
   # The regex properties no supported browser has, whose sets are in the literal whole. Another one
@@ -305,16 +306,21 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   of assets/js/erts/unicode/string_unicode.mjs describes the fields.
   """
   @spec string_fields() :: %{atom => String.t()}
-  def string_fields, do: string_fields(StringUnicode.answers(), list().strings)
+  def string_fields do
+    string_fields(StringUnicode.answers(), StringUnicode.categories(), list().strings)
+  end
 
   @doc """
   Builds the literals of `string_fields/0` from the given answers of
-  `Hologram.Compiler.StringUnicode.answers/1` and the listed characters. A question that isn't among
-  the answers has no field, and one with no listed characters has no entries. The `unassigned` field
-  has every character that the `category` answers have as unassigned.
+  `Hologram.Compiler.StringUnicode.answers/1`, the category terms of
+  `Hologram.Compiler.StringUnicode.categories/1` and the listed characters. A question that isn't
+  among the answers has no field, and one with no listed characters has no entries. With `category`
+  among the answers there are two more fields: `unassigned` has every character that they have as
+  unassigned, and `categories` has the terms.
   """
-  @spec string_fields(%{atom => term}, strings) :: %{atom => String.t()}
-  def string_fields(answers, listed) do
+  @spec string_fields(%{atom => term}, StringUnicode.categories(), strings) ::
+          %{atom => String.t()}
+  def string_fields(answers, categories, listed) do
     fields =
       Map.new(answers, fn
         {:compose, compose} ->
@@ -336,7 +342,7 @@ defmodule Hologram.Compiler.UnicodeDifferences do
           |> unassigned_ranges()
           |> unassigned_literal()
 
-        Map.put(fields, :unassigned, unassigned)
+        Map.merge(fields, %{categories: categories_literal(categories), unassigned: unassigned})
 
       _answers ->
         fields
@@ -398,6 +404,18 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   end
 
   defp answer_text(word, _code_point), do: word
+
+  defp categories_literal(categories) do
+    items =
+      categories
+      |> Enum.sort()
+      |> Enum.map_join(",", fn
+        {code, {name, subname}} -> "#{code} #{name} #{subname}"
+        {code, name} -> "#{code} #{name}"
+      end)
+
+    ~s'"#{items}"'
+  end
 
   # The parts of the runs inside the ranges. Both are sorted and don't overlap.
   defp clip([], _ranges), do: []
@@ -521,9 +539,9 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   end
 
   defp question_runs(question, runs, _listed) when is_map_key(@whole_questions, question) do
-    default = @whole_questions[question]
+    defaults = @whole_questions[question]
 
-    Enum.reject(runs, fn {_first, _last, answer} -> answer == default end)
+    Enum.reject(runs, fn {_first, _last, answer} -> answer in defaults end)
   end
 
   defp question_runs(question, runs, listed) when question in @browser_questions do
