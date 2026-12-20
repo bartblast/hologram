@@ -85,6 +85,9 @@ const CONTAINER_TYPES = new Set([
   "tuple",
 ]);
 
+// The longest timeout a receive can have, in milliseconds, as on the BEAM.
+const MAX_RECEIVE_TIMEOUT = 2 ** 32 - 1;
+
 // The pairs an equality check has put off, the left and the right term of each, one after another.
 // It's kept outside the class, as private static fields are slow in the es2021 bundle.
 const deferredPairs = [];
@@ -1922,6 +1925,7 @@ export default class Interpreter {
   // application defines, so a raise site states it only to depart from that.
   // A null format module omits the error_info entry entirely, for raising
   // identities whose format module isn't carried by the client runtime.
+  // The caller is the one of #raiseInPlaceOfOwnFrame().
   static raiseBifError(
     reason,
     module,
@@ -1929,6 +1933,7 @@ export default class Interpreter {
     args,
     formatModule = BIF_FORMAT_MODULES[module] ?? "erl_stdlib_errors",
     cause = null,
+    caller = null,
   ) {
     let errorInfo = null;
 
@@ -1956,10 +1961,7 @@ export default class Interpreter {
 
     const error = new HologramBoxedError(Interpreter.#boxErrorReason(reason));
 
-    error.stacktrace = [raisingFrame, ...error.stacktrace.slice(1)];
-    error.rederive(Type.list(error.stacktrace.map(CallStack.boxFrame)));
-
-    throw error;
+    Interpreter.#raiseInPlaceOfOwnFrame(error, raisingFrame, caller);
   }
 
   // Raises the error, badarg unless the reason says otherwise (system_limit for a size
@@ -2136,13 +2138,7 @@ export default class Interpreter {
       errorInfo: null,
     };
 
-    error.stacktrace = [raisingFrame, ...error.stacktrace.slice(1)];
-
-    // The FunctionClauseError the struct normalizes to is built from the
-    // raising frame, which the constructor didn't have yet.
-    error.rederive(Interpreter.boxStacktrace(error));
-
-    throw error;
+    Interpreter.#raiseInPlaceOfOwnFrame(error, raisingFrame);
   }
 
   // Raises function_clause from a ported or transpiled function, as the BEAM
@@ -2158,13 +2154,14 @@ export default class Interpreter {
   // FunctionClauseError.blame/2, which reads the args from the raising frame
   // and the clause heads registered under its identity. Heads given here are
   // registered under it first, so a later raise of the caught reason with its
-  // stacktrace finds them too.
+  // stacktrace finds them too. The caller is the one of #raiseInPlaceOfOwnFrame().
   static raiseFunctionClauseError(
     module,
     functionName,
     arity,
     args = null,
     clauseHeads = null,
+    caller = null,
   ) {
     if (clauseHeads !== null && args !== null) {
       const key = `${module}.${functionName}/${arity}`;
@@ -2189,10 +2186,7 @@ export default class Interpreter {
       errorInfo: null,
     };
 
-    error.stacktrace = [raisingFrame, ...error.stacktrace.slice(1)];
-    error.rederive(Interpreter.boxStacktrace(error));
-
-    throw error;
+    Interpreter.#raiseInPlaceOfOwnFrame(error, raisingFrame, caller);
   }
 
   static raiseMatchError(term) {
@@ -2206,8 +2200,8 @@ export default class Interpreter {
   }
 
   // For compiled receive: called when no message matches and the process would have to wait for one
-  // (the wait instruction). A pausable function makes its process wait instead, so only plain code and
-  // waiting copies call it.
+  // (the wait instruction, and wait_timeout when there is time left to wait). A pausable function makes
+  // its process wait instead of running a wait, so only plain code and waiting copies call it for one.
   // TODO: in #2304, remove this with the waiting copies.
   static raiseReceiveWouldWait() {
     // The next receive has to start at the first message.
@@ -2299,6 +2293,34 @@ export default class Interpreter {
   // instruction).
   static receiveReset() {
     Interpreter.scheduler().resetReceive();
+  }
+
+  // For compiled receive: the timeout term of an after clause as a JS number of milliseconds, or
+  // Infinity for the atom infinity. Raises timeout_value for any other term, and makes the next
+  // receive start at the first message then.
+  static receiveTimeout(term) {
+    if (Type.isInteger(term) && term >= 0 && term <= MAX_RECEIVE_TIMEOUT) {
+      return Number(term);
+    }
+
+    if (Type.isAtom(term) && Type.atomToString(term) === "infinity") {
+      return Infinity;
+    }
+
+    Interpreter.receiveReset();
+
+    throw new HologramBoxedError(Type.atom("timeout_value"));
+  }
+
+  // For compiled receive: called when no message matches and the receive has a timeout (the
+  // wait_timeout instruction). With timeout 0 it returns, and the code after it, which starts with
+  // the timeout instruction, runs the after clause. A pausable function makes its process wait
+  // instead, so only plain code and waiting copies call it.
+  // TODO: in #2304, remove this with the waiting copies.
+  static receiveWaitTimeout(term) {
+    if (Interpreter.receiveTimeout(term) !== 0) {
+      Interpreter.raiseReceiveWouldWait();
+    }
   }
 
   static registerJsBindings(bindingsMap) {
@@ -5050,6 +5072,28 @@ export default class Interpreter {
     if (runningFrame) {
       error.stacktrace = [{...runningFrame}, ...outerFrames];
     }
+
+    throw error;
+  }
+
+  // Raises the error with the raising frame in place of the running function's own, which is the
+  // top one of the trace the error captured. A non-null caller is the {function, arityOrArgs} of the
+  // function of the same module that calls the raising one on the server, where its frame is in the
+  // trace too: the running function itself, or one that it tail-calls, which takes its place. The
+  // own frame then stays under the raising one, with these fields. With frame tracking disabled
+  // there is no own frame, so the raising frame stands alone.
+  static #raiseInPlaceOfOwnFrame(error, raisingFrame, caller = null) {
+    const [ownFrame, ...outerFrames] = error.stacktrace;
+
+    if (caller !== null && ownFrame) {
+      outerFrames.unshift({...ownFrame, ...caller});
+    }
+
+    error.stacktrace = [raisingFrame, ...outerFrames];
+
+    // The struct the reason normalizes to is built from the raising frame,
+    // which the constructor didn't have yet.
+    error.rederive(Interpreter.boxStacktrace(error));
 
     throw error;
   }

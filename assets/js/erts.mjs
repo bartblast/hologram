@@ -116,6 +116,10 @@ export default class ERTS {
   // put it in every build.
   static scheduler = null;
 
+  // The server's answers to questions about Unicode characters, which the constructors of the Unicode
+  // classes (see erts/unicode/) take, as {identifiers: ...}. Assigned by the runtime bundle.
+  static unicodeLiterals = null;
+
   static uniqueIntegerSequence = new Sequence();
 
   // The tables the compiled table lookups of :unicode_util search, see UnicodeTables.

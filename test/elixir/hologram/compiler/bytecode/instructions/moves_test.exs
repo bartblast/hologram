@@ -166,11 +166,28 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
     end
 
     test "select_val on integers" do
-      list = [{:integer, -5}, {:f, 3}, {:integer, 100_000_000_000_000_000_000}, {:f, 1}]
+      list = [
+        {:integer, -5},
+        {:f, 3},
+        {:integer, 9_007_199_254_740_991},
+        {:f, 3},
+        {:integer, 9_007_199_254_740_992},
+        {:f, 3},
+        {:integer, -9_007_199_254_740_991},
+        {:f, 3},
+        {:integer, -9_007_199_254_740_992},
+        {:f, 3},
+        {:integer, 100_000_000_000_000_000_000},
+        {:f, 1}
+      ]
 
       assert compile([{:select_val, {:tr, {:x, 0}, :any}, {:f, 3}, {:list, list}}]) =~
-               "\nswitch (Type.isInteger(x0) ? Type.integerToBigInt(x0) : null) {\n" <>
-                 "case -5n: {label = 3; continue body;}\n" <>
+               "\nswitch (x0) {\n" <>
+                 "case -5: {label = 3; continue body;}\n" <>
+                 "case 9007199254740991: {label = 3; continue body;}\n" <>
+                 "case 9007199254740992n: {label = 3; continue body;}\n" <>
+                 "case -9007199254740991: {label = 3; continue body;}\n" <>
+                 "case -9007199254740992n: {label = 3; continue body;}\n" <>
                  "case 100000000000000000000n: " <>
                  ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/ <>
                  "default: {label = 3; continue body;}\n}\n"
@@ -466,21 +483,60 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
     test "select_val on atoms and integers", %{tmp_dir: tmp_dir} do
       source = """
       -module(moves_test_select).
-      -export([sel/1, sel_int/1]).
+      -export([sel/1, sel_int/1, next/1, prev/1]).
       sel(a) -> 1; sel(b) -> 2; sel(c) -> 3.
-      sel_int(-5) -> neg; sel_int(0) -> zero; sel_int(100000000000000000000) -> big;
-      sel_int(_) -> other.
+      sel_int(-5) -> neg; sel_int(0) -> zero; sel_int(1) -> one;
+      sel_int(9007199254740991) -> max_safe; sel_int(9007199254740992) -> above_safe;
+      sel_int(-9007199254740991) -> min_safe; sel_int(-9007199254740992) -> below_safe;
+      sel_int(100000000000000000000) -> big; sel_int(_) -> other.
+      next(X) -> sel_int(X + 1).
+      prev(X) -> sel_int(X - 1).
       """
 
       assert_keys(compile_erlang(source), [:select_val])
 
       sel = for arg <- [:a, :b, :c, :d, 1, "a"], do: {:sel, [arg]}
 
-      sel_int =
-        for arg <- [-5, 0, 100_000_000_000_000_000_000, 5, 0.0, -5.0, :a],
-            do: {:sel_int, [arg]}
+      matched = [
+        -5,
+        0,
+        1,
+        9_007_199_254_740_991,
+        9_007_199_254_740_992,
+        -9_007_199_254_740_991,
+        -9_007_199_254_740_992,
+        100_000_000_000_000_000_000
+      ]
 
-      assert_runs_like_beam(source, sel ++ sel_int, tmp_dir)
+      unmatched = [2, 9_007_199_254_740_993, -9_007_199_254_740_993]
+      floats = [0.0, -0.0, 1.0, -5.0, 9_007_199_254_740_992.0]
+
+      sel_int = for arg <- [:a | matched ++ unmatched ++ floats], do: {:sel_int, [arg]}
+
+      # Integers made at run time, crossing the safe limit in both directions.
+      next =
+        for arg <- [
+              -1,
+              9_007_199_254_740_990,
+              9_007_199_254_740_991,
+              9_007_199_254_740_992,
+              -9_007_199_254_740_992,
+              -9_007_199_254_740_993
+            ],
+            do: {:next, [arg]}
+
+      prev =
+        for arg <- [
+              1,
+              -9_007_199_254_740_990,
+              -9_007_199_254_740_991,
+              -9_007_199_254_740_992,
+              9_007_199_254_740_992,
+              9_007_199_254_740_993
+            ],
+            do: {:prev, [arg]}
+
+      assert_runs_like_beam(source, sel ++ sel_int ++ next ++ prev, tmp_dir)
     end
 
     test "select_val on floats", %{tmp_dir: tmp_dir} do

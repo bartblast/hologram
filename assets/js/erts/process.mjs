@@ -21,6 +21,12 @@
 // - receiveIndex: the receive cursor, the message a receive looks at next, relative to
 //   mailboxHead.
 // - waitingForMessage: whether it waits in a receive for a new message.
+// - receiveTimer: the timer (erts/timer.mjs) of the receive it's in. Null when it's in no receive,
+//   and when the receive has no timeout or hasn't waited yet.
+// - timeoutNext: the block to run, or a label like in next, when the receive it waits in times out.
+//   Null when it doesn't wait in a receive, and when the receive has no timeout.
+// - timers: the set of the scheduler's entries for the active message timers that send to it. Null
+//   until the first one is set, and once it has ended.
 // - frames: its call stack (erts/call_stack.mjs) while it's switched out. Null while it runs, once
 //   it has ended, and always for the root process, whose frames are the call stack installed
 //   outside the scheduler loop.
@@ -41,6 +47,9 @@ export default class Process {
     this.mailboxHead = 0;
     this.receiveIndex = 0;
     this.waitingForMessage = false;
+    this.receiveTimer = null;
+    this.timeoutNext = null;
+    this.timers = null;
     this.frames = [];
     this.dictionary = null;
   }

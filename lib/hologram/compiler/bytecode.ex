@@ -47,7 +47,9 @@ defmodule Hologram.Compiler.Bytecode do
 
   A receive with no matching message pushes the y registers and `p`, and returns
   `$.waitForMessage(label)` with the label of the case that goes back to the receive when a message
-  arrives.
+  arrives. A receive with a timeout returns `$.waitForMessage(label, timeout, timeoutLabel)`, with
+  the label of the case to go on at when the timeout passes. It reads the timeout before it pushes
+  anything, since a bad one raises.
 
   A function with a `try` or a `catch` also saves `handler`, the label of its innermost active
   handler, under the y registers. When it has a split call, `p` is marked with `catches`, so the

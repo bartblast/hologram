@@ -1,15 +1,16 @@
 "use strict";
 
 import {assert} from "../../support/helpers.mjs";
+import {runsLiteral} from "../../support/unicode_runs.mjs";
 
 import StringUnicode from "../../../../assets/js/erts/unicode/string_unicode.mjs";
 
 const noPairs = {p: [], h: [true, true]};
-const nothing = {k: [], r: "", v: ""};
+const nothing = runsLiteral([]);
 
 // Returns the literal of a run of one character.
 function run(codePoint, text) {
-  return {k: [text], r: codePoint.toString(36), v: "0"};
+  return runsLiteral([[codePoint, codePoint, text]]);
 }
 
 function build(strings, unassigned = nothing) {
@@ -124,11 +125,14 @@ describe("StringUnicode", () => {
 
     it("isExtend()", () => {
       const unicode = build({
-        is_extend: {k: ["true", "zwj"], r: "lc 7h9", v: "0 1"},
+        is_extend: runsLiteral([
+          [0x0300, 0x0300, "true"],
+          [0x200d, 0x200d, "zwj"],
+        ]),
       });
 
       assert.isTrue(unicode.isExtend(0x0300));
-      assert.equal(unicode.isExtend(0x300 + 9693), "zwj");
+      assert.equal(unicode.isExtend(0x200d), "zwj");
       assert.isFalse(unicode.isExtend(0x61));
     });
 

@@ -472,6 +472,23 @@ describe("Scheduler", () => {
       assert.isNull(Scheduler.lookup(clientPid(2 ** 28)));
     });
 
+    it("isLocalPid() accepts the PIDs of this client, also when no process has had them", () => {
+      assert.isTrue(Scheduler.isLocalPid(ERTS.INIT_PID));
+      assert.isTrue(Scheduler.isLocalPid(clientPid(99, 3)));
+    });
+
+    it("isLocalPid() rejects a PID of another node", () => {
+      const pid = Type.pid("my_node@my_host", [1, 0, 0]);
+
+      assert.isFalse(Scheduler.isLocalPid(pid));
+    });
+
+    it("isLocalPid() rejects a PID of another creation", () => {
+      const pid = Type.pid(NodeTable.CLIENT_NODE, [1, 0, 1]);
+
+      assert.isFalse(Scheduler.isLocalPid(pid));
+    });
+
     it("drops everything about a process that is done", () => {
       const process = Scheduler.spawn(identity, []);
 
@@ -1056,6 +1073,620 @@ describe("Scheduler", () => {
       );
 
       assert.isFalse(Scheduler.current().waitingForMessage);
+    });
+  });
+
+  describe("receive timeouts", () => {
+    const a = Type.atom("a");
+    const b = Type.atom("b");
+    const timedOut = Type.atom("timed_out");
+
+    let clock;
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      clock.restore();
+    });
+
+    // The block of a receive that timed out. Returns timedOut.
+    function timeoutBlock() {
+      Scheduler.resetReceive();
+      x[0] = timedOut;
+      return state.stack.pop();
+    }
+
+    // Returns a block that receives the first message equal to expected and returns it, or returns
+    // timedOut when the timeout passes. Each message it looks at is pushed to seen.
+    function timedReceiver(expected, timeout, seen = []) {
+      function loop() {
+        const message = Scheduler.peekMessage();
+
+        if (message === undefined) {
+          return Scheduler.waitForMessage(loop, timeout, timeoutBlock);
+        }
+
+        seen.push(message);
+
+        if (message === expected) {
+          Scheduler.removeMessage();
+          x[0] = message;
+          return state.stack.pop();
+        }
+
+        Scheduler.nextMessage();
+        return loop;
+      }
+
+      return loop;
+    }
+
+    it("runs the timeout block when no message arrives in time", () => {
+      const process = Scheduler.spawn(timedReceiver(a, 100), []);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "waiting");
+      assert.strictEqual(process.timeoutNext, timeoutBlock);
+
+      clock.tick(99);
+      assert.strictEqual(process.status, "waiting");
+
+      clock.tick(2);
+      assert.strictEqual(process.status, "runnable");
+      assert.isFalse(process.waitingForMessage);
+      assert.isNull(process.timeoutNext);
+
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, timedOut);
+      assert.isNull(process.receiveTimer);
+    });
+
+    describe("with labels", () => {
+      // Waits with label 5 for a message and label 6 for the timeout, and ends with the label it goes
+      // on at and the saved value.
+      function spawnWaiting(timeout) {
+        return Scheduler.spawn((stack) => {
+          stack.push("saved", (stack, label) => {
+            Scheduler.resetReceive();
+            x[0] = [label, stack.pop()];
+            return stack.pop();
+          });
+
+          return Scheduler.waitForMessage(5, timeout, 6);
+        }, []);
+      }
+
+      it("goes on at the first one when a message arrives in time", () => {
+        const process = spawnWaiting(100);
+        Scheduler.run();
+        Scheduler.send(process.pid, a);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        assert.deepStrictEqual(process.result, [5, "saved"]);
+      });
+
+      it("goes on at the second one when the timeout passes", () => {
+        const process = spawnWaiting(100);
+        Scheduler.run();
+        assert.strictEqual(process.status, "waiting");
+
+        clock.tick(101);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        assert.deepStrictEqual(process.result, [6, "saved"]);
+      });
+
+      it("goes on at the second one at once with timeout 0", () => {
+        const process = spawnWaiting(0);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        assert.deepStrictEqual(process.result, [6, "saved"]);
+      });
+    });
+
+    it("runs a process that timed out on a microtask", async () => {
+      const process = Scheduler.spawn(timedReceiver(a, 100), []);
+      Scheduler.run();
+
+      clock.tick(101);
+      await Promise.resolve();
+
+      assert.strictEqual(process.result, timedOut);
+    });
+
+    it("takes a message that arrives in time and drops the timer", () => {
+      let timerCount = null;
+      let receiveTimer;
+
+      function inspector() {
+        timerCount = clock.countTimers();
+        receiveTimer = Scheduler.current().receiveTimer;
+        return state.stack.pop();
+      }
+
+      function entry() {
+        state.stack.push(inspector);
+        return timedReceiver(a, 100);
+      }
+
+      const process = Scheduler.spawn(entry, []);
+      Scheduler.run();
+      assert.strictEqual(clock.countTimers(), 1);
+
+      clock.tick(50);
+      Scheduler.send(process.pid, a);
+      Scheduler.run();
+
+      assert.strictEqual(process.result, a);
+      assert.strictEqual(timerCount, 0);
+      assert.isNull(receiveTimer);
+    });
+
+    it("keeps the first deadline when a message doesn't match", () => {
+      const process = Scheduler.spawn(timedReceiver(a, 100), []);
+      Scheduler.run();
+
+      clock.tick(60);
+      Scheduler.send(process.pid, b);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "waiting");
+      assert.strictEqual(clock.countTimers(), 1);
+
+      clock.tick(39);
+      assert.strictEqual(process.status, "waiting");
+
+      clock.tick(2);
+      Scheduler.run();
+      assert.strictEqual(process.result, timedOut);
+    });
+
+    it("keeps the deadline when a waiting process is resumed directly", () => {
+      const process = Scheduler.spawn(timedReceiver(a, 100), []);
+      Scheduler.run();
+
+      clock.tick(60);
+      Scheduler.resume(process);
+      assert.isNull(process.timeoutNext);
+
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+
+      clock.tick(41);
+      Scheduler.run();
+      assert.strictEqual(process.result, timedOut);
+    });
+
+    it("takes a matching message when the deadline passes before the woken process runs", () => {
+      const process = Scheduler.spawn(timedReceiver(a, 100), []);
+      Scheduler.run();
+
+      Scheduler.send(process.pid, b);
+      Scheduler.send(process.pid, a);
+
+      const resumeSpy = sinon.spy(Scheduler, "resume");
+      clock.tick(200);
+      sinon.assert.notCalled(resumeSpy);
+
+      Scheduler.run();
+      assert.strictEqual(process.result, a);
+    });
+
+    it("times out when the deadline passes before the woken process runs and no message matches", () => {
+      const seen = [];
+      const process = Scheduler.spawn(timedReceiver(a, 100, seen), []);
+      Scheduler.run();
+
+      Scheduler.send(process.pid, b);
+
+      const resumeSpy = sinon.spy(Scheduler, "resume");
+      clock.tick(200);
+      sinon.assert.notCalled(resumeSpy);
+
+      Scheduler.run();
+      assert.deepStrictEqual(seen, [b]);
+      assert.strictEqual(process.result, timedOut);
+    });
+
+    it("keeps a message that arrives after the timeout in the mailbox", () => {
+      let messages = null;
+
+      function inspector() {
+        messages = liveMessages(Scheduler.current());
+        return state.stack.pop();
+      }
+
+      function entry() {
+        state.stack.push(inspector);
+        return timedReceiver(a, 100);
+      }
+
+      const process = Scheduler.spawn(entry, []);
+      Scheduler.run();
+
+      clock.tick(101);
+      Scheduler.send(process.pid, a);
+      Scheduler.run();
+
+      assert.strictEqual(process.result, timedOut);
+      assert.deepStrictEqual(messages, [a]);
+    });
+
+    it("gives a receive after one that timed out its own deadline", () => {
+      function entry() {
+        state.stack.push(timedReceiver(a, 50));
+        return timedReceiver(a, 100);
+      }
+
+      const process = Scheduler.spawn(entry, []);
+      Scheduler.run();
+
+      clock.tick(101);
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+      assert.strictEqual(clock.countTimers(), 1);
+
+      clock.tick(49);
+      assert.strictEqual(process.status, "waiting");
+
+      clock.tick(2);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, timedOut);
+    });
+
+    it("doesn't wait with timeout 0", () => {
+      const seen = [];
+      const process = Scheduler.spawn(timedReceiver(a, 0, seen), []);
+      Scheduler.send(process.pid, b);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(seen, [b]);
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, timedOut);
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("gives the timeout block for timeout 0 in the root process", () => {
+      assert.strictEqual(
+        Scheduler.waitForMessage(identity, 0, timeoutBlock),
+        timeoutBlock,
+      );
+    });
+
+    it("throws for a timeout above 0 in the root process", () => {
+      assert.throws(
+        () => Scheduler.waitForMessage(identity, 1, timeoutBlock),
+        HologramInterpreterError,
+        "the root process can't wait for a message",
+      );
+
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("sets no timer for an infinite timeout", () => {
+      const process = Scheduler.spawn(timedReceiver(a, Infinity), []);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "waiting");
+      assert.isNull(process.receiveTimer);
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("drops the timer of a process that ends in the middle of a receive", () => {
+      function waiter() {
+        return Scheduler.waitForMessage(identity, 100, timeoutBlock);
+      }
+
+      const process = Scheduler.spawn(waiter, []);
+      Scheduler.run();
+      assert.strictEqual(clock.countTimers(), 1);
+
+      Scheduler.send(process.pid, a);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.isNull(process.receiveTimer);
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("drops the timer of a process that throws in the middle of a receive", () => {
+      function thrower() {
+        Scheduler.waitForMessage(identity, 100, timeoutBlock);
+        throw new Error("my_error");
+      }
+
+      const process = Scheduler.spawn(thrower, []);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      assert.isNull(process.receiveTimer);
+      assert.isNull(process.timeoutNext);
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("reset() drops the timers of all processes", () => {
+      Scheduler.spawn(timedReceiver(a, 100), []);
+      Scheduler.spawn(timedReceiver(a, 200), []);
+      Scheduler.run();
+      assert.strictEqual(clock.countTimers(), 2);
+
+      Scheduler.reset();
+
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+  });
+
+  describe("message timers", () => {
+    const a = Type.atom("a");
+    const b = Type.atom("b");
+    const name = Type.atom("my_name");
+
+    let clock, ref;
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+
+      ref = ERTS.uniqueReference();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      clock.restore();
+    });
+
+    // A reference equal to the given one, but another object.
+    function copyRef(ref) {
+      return Type.reference(ref.node, ref.creation, ref.idWords.slice());
+    }
+
+    // Starts a process that waits for a message and returns the first one.
+    function spawnReceiver() {
+      const process = Scheduler.spawn(
+        receiver(() => true),
+        [],
+      );
+
+      Scheduler.run();
+
+      return process;
+    }
+
+    it("sends the message at the deadline, not before", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+      clock.tick(50);
+
+      Scheduler.startTimer(ref, process.pid, a, 150);
+
+      clock.tick(99);
+      assert.deepStrictEqual(liveMessages(process), []);
+
+      clock.tick(2);
+      assert.deepStrictEqual(liveMessages(process), [a]);
+
+      clock.tick(1_000);
+      assert.deepStrictEqual(liveMessages(process), [a]);
+    });
+
+    it("sends the message for a deadline in the past, but not before startTimer() returns", () => {
+      clock.tick(100);
+      Scheduler.startTimer(ref, ERTS.INIT_PID, a, 50);
+
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+      assert.strictEqual(Scheduler.readTimer(ref), 0);
+
+      clock.tick(1);
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a]);
+    });
+
+    it("wakes a process that waits for a message", async () => {
+      const process = spawnReceiver();
+      Scheduler.startTimer(ref, process.pid, a, 100);
+
+      clock.tick(101);
+      assert.strictEqual(process.status, "runnable");
+
+      await Promise.resolve();
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, a);
+    });
+
+    it("sends the message to the root process", () => {
+      Scheduler.startTimer(ref, ERTS.INIT_PID, a, 100);
+      clock.tick(101);
+
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a]);
+    });
+
+    it("sets no timer for a process that ended", () => {
+      const process = Scheduler.spawn(identity, [1]);
+      Scheduler.run();
+
+      Scheduler.startTimer(ref, process.pid, a, 100);
+
+      assert.strictEqual(clock.countTimers(), 0);
+      assert.isNull(Scheduler.readTimer(ref));
+      assert.isNull(Scheduler.cancelTimer(ref));
+    });
+
+    it("sets a timer for a name", () => {
+      Scheduler.startTimer(ref, name, a, 100);
+      assert.strictEqual(Scheduler.readTimer(ref), 100);
+
+      clock.tick(40);
+      assert.strictEqual(Scheduler.cancelTimer(ref), 60);
+      assert.isNull(Scheduler.readTimer(ref));
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("sends nothing when a timer for a name expires", () => {
+      const sendSpy = sinon.spy(Scheduler, "send");
+      Scheduler.startTimer(ref, name, a, 100);
+
+      clock.tick(101);
+
+      sinon.assert.notCalled(sendSpy);
+      assert.isNull(Scheduler.readTimer(ref));
+    });
+
+    it("readTimer() gives the milliseconds left and keeps the timer running", () => {
+      Scheduler.startTimer(ref, ERTS.INIT_PID, a, 100);
+      assert.strictEqual(Scheduler.readTimer(ref), 100);
+
+      clock.tick(30);
+      assert.strictEqual(Scheduler.readTimer(copyRef(ref)), 70);
+
+      clock.tick(71);
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a]);
+    });
+
+    it("cancelTimer() gives the milliseconds left and stops the timer", () => {
+      Scheduler.startTimer(ref, ERTS.INIT_PID, a, 100);
+
+      clock.tick(30);
+      assert.strictEqual(Scheduler.cancelTimer(copyRef(ref)), 70);
+      assert.strictEqual(clock.countTimers(), 0);
+
+      assert.isNull(Scheduler.cancelTimer(ref));
+      assert.isNull(Scheduler.readTimer(ref));
+
+      clock.tick(1_000);
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+    });
+
+    it("cancelTimer() gives 0 and stops the timer when its deadline has passed but it hasn't expired yet", () => {
+      clock.tick(100);
+      Scheduler.startTimer(ref, ERTS.INIT_PID, a, 50);
+
+      assert.strictEqual(Scheduler.cancelTimer(ref), 0);
+
+      clock.tick(1_000);
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+    });
+
+    it("gives null for a reference that has never had a timer", () => {
+      assert.isNull(Scheduler.readTimer(ref));
+      assert.isNull(Scheduler.cancelTimer(ref));
+    });
+
+    it("gives null for the reference of a timer that expired", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+
+      Scheduler.startTimer(ref, process.pid, a, 100);
+      clock.tick(101);
+
+      assert.isNull(Scheduler.readTimer(ref));
+      assert.isNull(Scheduler.cancelTimer(ref));
+      assert.strictEqual(process.timers.size, 0);
+    });
+
+    it("cancels one of the timers of a process and keeps the others", () => {
+      const otherRef = ERTS.uniqueReference();
+      Scheduler.startTimer(ref, ERTS.INIT_PID, a, 100);
+      Scheduler.startTimer(otherRef, ERTS.INIT_PID, b, 100);
+
+      Scheduler.cancelTimer(ref);
+      assert.strictEqual(Scheduler.readTimer(otherRef), 100);
+
+      clock.tick(101);
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [b]);
+    });
+
+    it("drops the timers to a process that ends, and keeps the ones to other processes", () => {
+      const process = spawnReceiver();
+      const secondRef = ERTS.uniqueReference();
+      const rootRef = ERTS.uniqueReference();
+
+      Scheduler.startTimer(ref, process.pid, a, 100);
+      Scheduler.startTimer(secondRef, process.pid, a, 200);
+      Scheduler.startTimer(rootRef, ERTS.INIT_PID, b, 100);
+
+      Scheduler.send(process.pid, a);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.isNull(process.timers);
+      assert.isNull(Scheduler.readTimer(ref));
+      assert.isNull(Scheduler.cancelTimer(secondRef));
+      assert.strictEqual(Scheduler.readTimer(rootRef), 100);
+      assert.strictEqual(clock.countTimers(), 1);
+    });
+
+    it("drops the timers to a process that fails", () => {
+      function thrower() {
+        Scheduler.startTimer(ref, Scheduler.current().pid, a, 100);
+        throw new Error("my_error");
+      }
+
+      const process = Scheduler.spawn(thrower, []);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      assert.isNull(process.timers);
+      assert.isNull(Scheduler.readTimer(ref));
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("drops both the receive timer and the message timers of a process that ends", () => {
+      function waiter() {
+        return Scheduler.waitForMessage(identity, 100, identity);
+      }
+
+      const process = Scheduler.spawn(waiter, []);
+      Scheduler.run();
+      Scheduler.startTimer(ref, process.pid, a, 200);
+      assert.strictEqual(clock.countTimers(), 2);
+
+      Scheduler.send(process.pid, b);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("keeps a timer set by a process that ended", () => {
+      function starter() {
+        Scheduler.startTimer(ref, ERTS.INIT_PID, a, 100);
+        return state.stack.pop();
+      }
+
+      Scheduler.spawn(starter, []);
+      Scheduler.run();
+
+      clock.tick(101);
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a]);
+    });
+
+    it("reset() drops all timers", () => {
+      const process = spawnReceiver();
+      const rootRef = ERTS.uniqueReference();
+      const nameRef = ERTS.uniqueReference();
+
+      Scheduler.startTimer(ref, process.pid, a, 100);
+      Scheduler.startTimer(rootRef, ERTS.INIT_PID, a, 100);
+      Scheduler.startTimer(nameRef, name, a, 100);
+      assert.strictEqual(clock.countTimers(), 3);
+
+      Scheduler.reset();
+
+      assert.strictEqual(clock.countTimers(), 0);
+      assert.isNull(Scheduler.readTimer(ref));
+      assert.isNull(Scheduler.readTimer(rootRef));
+      assert.isNull(Scheduler.readTimer(nameRef));
     });
   });
 

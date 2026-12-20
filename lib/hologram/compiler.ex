@@ -20,6 +20,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.QueryChains
   alias Hologram.Compiler.QueryExtractor
+  alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.DB.Codec
   alias Hologram.DB.IndexPlan
   alias Hologram.Entity
@@ -120,6 +121,10 @@ defmodule Hologram.Compiler do
     Type
     Utils
   )
+
+  # The private functions the manually ported Elixir functions raise a FunctionClauseError for, as the
+  # server does. Their clause heads are rendered too.
+  @clause_error_private_functions [{String.Tokenizer, :continue}]
 
   # The key of a struct's type in the pairs of a map literal's IR.
   @struct_key_ir %IR.AtomType{value: :__struct__}
@@ -1441,7 +1446,9 @@ defmodule Hologram.Compiler do
 
     ERTS.appVersions = #{render_app_versions(app_versions)};
 
-    ERTS.pcre2Version = #{Jason.encode!(:re.version())};#{module_metadata_registration}#{js_bindings_registration_call}#{subsystem_handles}#{function_defs}#{manually_ported_clause_heads}
+    ERTS.pcre2Version = #{Jason.encode!(:re.version())};
+
+    ERTS.unicodeLiterals = {identifiers:#{UnicodeLiterals.identifiers()}};#{module_metadata_registration}#{js_bindings_registration_call}#{subsystem_handles}#{function_defs}#{manually_ported_clause_heads}
 
     Hologram.run();
 
@@ -3292,8 +3299,9 @@ defmodule Hologram.Compiler do
   @doc """
   Renders the clause heads of the manually ported Elixir functions, from the IR of the functions the
   ports stand in for. The clauses of a port aren't encoded, so without the heads its raise sites have
-  no attempted clauses to report. The heads of the ports an optional subsystem defines are rendered
-  only when it's among the given ones, since without it those ports are never defined.
+  no attempted clauses to report. The heads of the private functions that ports raise errors for are
+  rendered for the same reason. The heads of the ports an optional subsystem defines are rendered only
+  when it's among the given ones, since without it those ports are never defined.
   """
   @spec render_manually_ported_clause_heads(PLT.t(), [map]) :: String.t()
   def render_manually_ported_clause_heads(ir_plt, subsystems) do
@@ -3309,6 +3317,7 @@ defmodule Hologram.Compiler do
       module in optional_modules and module not in shipped_modules
     end)
     |> Enum.map(fn {module, function, _arity} -> {module, function} end)
+    |> Enum.concat(@clause_error_private_functions)
     |> Enum.uniq()
     |> Enum.sort()
     |> Enum.flat_map(fn {module, function} ->

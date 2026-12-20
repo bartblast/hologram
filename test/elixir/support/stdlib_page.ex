@@ -10,6 +10,7 @@ defmodule Hologram.Test.StdlibPage do
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Esbuild
+  alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.Reflection
   alias Hologram.Test.StdlibSuite
 
@@ -188,6 +189,8 @@ defmodule Hologram.Test.StdlibPage do
       Type,
       Utils,
     } = deps;
+
+    ERTS.unicodeLiterals = {identifiers:#{UnicodeLiterals.identifiers()}};
 
     start(#{Jason.encode!(start_opts)});
 
