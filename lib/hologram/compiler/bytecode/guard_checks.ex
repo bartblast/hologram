@@ -24,10 +24,20 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
           | :none
 
   @predicates %{
+    {:+, 1} => [:number],
+    {:-, 1} => [:number],
+    {:abs, 1} => [:number],
     {:and, 2} => [:boolean, :boolean],
+    {:band, 2} => [:integer, :integer],
     {:bit_size, 1} => [:bitstring],
+    {:bnot, 1} => [:integer],
+    {:bor, 2} => [:integer, :integer],
+    {:bxor, 2} => [:integer, :integer],
     {:byte_size, 1} => [:bitstring],
+    {:ceil, 1} => [:number],
+    {:div, 2} => [:integer, :nonzero_integer],
     {:element, 2} => [:integer, :tuple],
+    {:floor, 1} => [:number],
     {:hd, 1} => [:nonempty_list],
     {:is_function, 2} => [:any, :non_negative_integer],
     {:is_map_key, 2} => [:any, :map],
@@ -37,7 +47,10 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
     {:node, 1} => [:node_term],
     {:not, 1} => [:boolean],
     {:or, 2} => [:boolean, :boolean],
+    {:rem, 2} => [:integer, :nonzero_integer],
+    {:round, 1} => [:number],
     {:tl, 1} => [:nonempty_list],
+    {:trunc, 1} => [:number],
     {:tuple_size, 1} => [:tuple],
     {:xor, 2} => [:boolean, :boolean]
   }
@@ -156,7 +169,12 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
 
   defp predicate_js(:non_negative_integer, js), do: "Type.isInteger(#{js}) && #{js} >= 0"
 
+  # An integer 0 is always the JS number 0, never 0n, so !== 0 is exact.
+  defp predicate_js(:nonzero_integer, js), do: "Type.isInteger(#{js}) && #{js} !== 0"
+
   defp predicate_js(:nonempty_list, js), do: "Type.isList(#{js}) && !Type.isEmptyList(#{js})"
+
+  defp predicate_js(:number, js), do: "Type.isNumber(#{js})"
 
   defp predicate_js(:proper_list, js), do: "Type.isProperList(#{js})"
 
@@ -174,7 +192,11 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
 
   defp holds?(:non_negative_integer, term), do: is_integer(term) and term >= 0
 
+  defp holds?(:nonzero_integer, term), do: is_integer(term) and term != 0
+
   defp holds?(:nonempty_list, term), do: is_list(term) and term != []
+
+  defp holds?(:number, term), do: is_number(term)
 
   defp holds?(:proper_list, term), do: proper_list?(term)
 

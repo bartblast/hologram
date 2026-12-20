@@ -613,12 +613,23 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       end
     end
 
-    test "gc_bif *, div and rem with a fail label keep the try" do
-      for {name, in_place} <- [
-            *: "&& Number.isSafeInteger(x0 * 5) ? x0 * 5 + 0",
-            div: "? (x0 - (x0 % 5)) / 5 + 0",
-            rem: "? (x0 % 5) + 0"
-          ] do
+    test "gc_bif * with a fail label keeps the try" do
+      body = [
+        {:gc_bif, :*, {:f, 3}, 1, [{:x, 0}, {:integer, 5}], {:x, 1}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      assert compile(body) =~
+               ~s/\ntry { x1 = typeof x0 === "number" && Number.isSafeInteger(x0 * 5) ? / <>
+                 ~s/x0 * 5 + 0 : Erlang["*\/2"](x0, 5); } catch (error) { / <>
+                 "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                 "{label = 3; continue body;} }\n"
+    end
+
+    test "gc_bif div and rem by a nonzero literal with a fail label check the dividend only" do
+      for {name, in_place} <- [div: "(x0 - (x0 % 5)) / 5 + 0", rem: "(x0 % 5) + 0"] do
         body = [
           {:gc_bif, name, {:f, 3}, 1, [{:x, 0}, {:integer, 5}], {:x, 1}},
           :return,
@@ -626,11 +637,31 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
           :return
         ]
 
-        assert compile(body) =~
-                 ~s/\ntry { x1 = typeof x0 === "number" #{in_place} : / <>
-                   ~s/Erlang["#{name}\/2"](x0, 5); } catch (error) { / <>
-                   "if (!(error instanceof HologramBoxedError)) throw error; " <>
-                   "{label = 3; continue body;} }\n"
+        js = compile(body)
+
+        assert js =~
+                 "\nif (!(Type.isInteger(x0))) {label = 3; continue body;}\n" <>
+                   ~s/x1 = typeof x0 === "number" ? #{in_place} : / <>
+                   ~s/Erlang["#{name}\/2"](x0, 5);\nreturn x0;\n/
+
+        refute js =~ "try {"
+      end
+    end
+
+    test "gc_bif div and rem by a literal 0 with a fail label only jump" do
+      for name <- [:div, :rem] do
+        body = [
+          {:gc_bif, name, {:f, 3}, 1, [{:x, 0}, {:integer, 0}], {:x, 1}},
+          :return,
+          {:label, 3},
+          :return
+        ]
+
+        js = compile(body)
+
+        assert js =~ "case 2:\n{label = 3; continue body;}\nreturn x0;\n"
+        refute js =~ "Erlang["
+        refute js =~ "const c0"
       end
     end
 
@@ -2186,12 +2217,24 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     -module(calls_test_guard_bif).
     -export([a/3, bs/1, bt/1, e/1, f/2, fa/1, g/1, h/1, i/2, mg/2, mk/2, ms/1, n/1, np/0, nr/0,
              nt/2, o/3, s/1, t/1, x/3]).
+    -export([ab/1, ba/2, bn/1, bo/2, bx/2, ce/1, d7/1, dv/2, dz/1, fl/1, ng/1, ps/1, r7/1, rm/2,
+             ro/1, rz/1, tr/1]).
     a(X, Y, Z) when (X and Y) == Z -> yes; a(_, _, _) -> no.
+    ab(X) when abs(X) > 1 -> big; ab(_) -> small.
+    ba(X, Y) when X band Y > 0 -> pos; ba(_, _) -> other.
+    bn(X) when bnot X > 0 -> pos; bn(_) -> other.
+    bo(X, Y) when X bor Y > 0 -> pos; bo(_, _) -> other.
     bs(X) when byte_size(X) > 1 -> long; bs(_) -> short.
     bt(X) when bit_size(X) > 8 -> long; bt(_) -> short.
+    bx(X, Y) when X bxor Y > 0 -> pos; bx(_, _) -> other.
+    ce(X) when ceil(X) > 1 -> big; ce(_) -> small.
+    d7(X) when X div 7 > 0 -> pos; d7(_) -> other.
+    dv(X, Y) when X div Y > 0 -> pos; dv(_, _) -> other.
+    dz(X) when X div 0 > 0 -> pos; dz(_) -> other.
     e(X) when element(1, X) =:= a -> yes; e(_) -> no.
     f(F, A) when is_function(F, A) -> yes; f(_, _) -> no.
     fa(A) -> f(fun(X) -> X end, A).
+    fl(X) when floor(X) > 1 -> big; fl(_) -> small.
     g(X) when length(X) > 2 -> long; g(_) -> short.
     h(X) when hd(X) =:= 1 -> one; h(_) -> other.
     i(I, T) when element(I, T) =:= a -> yes; i(_, _) -> no.
@@ -2199,12 +2242,19 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     mk(K, M) when is_map_key(K, M) =:= true -> has; mk(_, _) -> other.
     ms(X) when map_size(X) > 0 -> nonempty; ms(_) -> empty.
     n(X) when node(X) =:= 'a@host' -> yes; n(_) -> no.
+    ng(X) when -X > 1 -> big; ng(_) -> small.
     np() -> n(self()).
     nr() -> n(make_ref()).
     nt(X, Y) when (not X) == Y -> yes; nt(_, _) -> no.
     o(X, Y, Z) when (X or Y) == Z -> yes; o(_, _, _) -> no.
+    ps(X) when +X > 1 -> big; ps(_) -> small.
+    r7(X) when X rem 7 > 0 -> pos; r7(_) -> other.
+    rm(X, Y) when X rem Y > 0 -> pos; rm(_, _) -> other.
+    ro(X) when round(X) > 1 -> big; ro(_) -> small.
+    rz(X) when X rem 0 > 0 -> pos; rz(_) -> other.
     s(X) when tuple_size(X) > 2 -> big; s(_) -> small.
     t(X) when tl(X) =:= [] -> single; t(_) -> other.
+    tr(X) when trunc(X) > 1 -> big; tr(_) -> small.
     x(X, Y, Z) when (X xor Y) == Z -> yes; x(_, _, _) -> no.
     """
 
@@ -2243,6 +2293,23 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       {:x, [:b, true, false]}
     ]
 
+    # More calls of @guard_bif_source whose guard BIF raises, each name with each argument list.
+    @failing_guard_bif_call_groups [
+      {[:ab, :bn, :ce, :fl, :ng, :ps, :ro, :tr], [[:a], [{}]]},
+      {[:ba, :bo, :bx, :dv, :rm], [[:a, 1], [1, :a], [1.0, 1], [1, 1.0]]},
+      {[:dv, :rm], [[1, 0], [Integer.pow(2, 60), 0]]},
+      {[:bn, :d7, :dz, :r7, :rz], [[1.0], [:a]]},
+      {[:dz, :rz], [[7], [Integer.pow(2, 60)]]}
+    ]
+
+    @failing_guard_bif_calls @failing_guard_bif_calls ++
+                               for(
+                                 {names, args_list} <- @failing_guard_bif_call_groups,
+                                 name <- names,
+                                 args <- args_list,
+                                 do: {name, args}
+                               )
+
     test "guard bifs with fail labels", %{tmp_dir: tmp_dir} do
       bodies =
         @guard_bif_source
@@ -2253,6 +2320,23 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       for {name, bif} <- [
             a: :and,
+            ab: :abs,
+            ba: :band,
+            bn: :bnot,
+            bo: :bor,
+            bx: :bxor,
+            ce: :ceil,
+            d7: :div,
+            dv: :div,
+            dz: :div,
+            fl: :floor,
+            ng: :-,
+            ps: :+,
+            r7: :rem,
+            rm: :rem,
+            ro: :round,
+            rz: :rem,
+            tr: :trunc,
             bs: :byte_size,
             bt: :bit_size,
             e: :element,
@@ -2315,7 +2399,27 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         {:x, [true, false, false]}
       ]
 
-      assert_runs_like_beam(@guard_bif_source, calls ++ @failing_guard_bif_calls, tmp_dir)
+      big = Integer.pow(2, 60)
+
+      number_calls =
+        for name <- [:ab, :ce, :fl, :ng, :ps, :ro, :tr],
+            arg <- [-3, 0, 2, big, -big, -2.5, 0.5, 1.5, 2.5, 1.0e20],
+            do: {name, [arg]}
+
+      integer_calls =
+        for(arg <- [-3, -1, 0, 2, big, -big], do: {:bn, [arg]}) ++
+          for(
+            name <- [:ba, :bo, :bx, :dv, :rm],
+            args <- [[6, 3], [6, -3], [-7, 2], [big, 3], [3, big], [big, -big], [0, 5]],
+            do: {name, args}
+          ) ++
+          for(name <- [:d7, :r7], arg <- [-15, 0, 15, big, -big], do: {name, [arg]})
+
+      assert_runs_like_beam(
+        @guard_bif_source,
+        calls ++ number_calls ++ integer_calls ++ @failing_guard_bif_calls,
+        tmp_dir
+      )
     end
 
     # Any error built in a guard would escape it, so the calls only return when none is built.

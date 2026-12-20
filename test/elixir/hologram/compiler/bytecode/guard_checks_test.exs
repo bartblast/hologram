@@ -172,6 +172,56 @@ defmodule Hologram.Compiler.Bytecode.GuardChecksTest do
       end
     end
 
+    test "number bifs", %{context: context} do
+      for name <- [:abs, :ceil, :floor, :round, :trunc, :-, :+] do
+        assert {:exact, "Type.isNumber(x0)", _context} = check(context, name, [{:x, 0}])
+        assert {:never_raises, ^context} = check(context, name, [{:float, 1.5}])
+        assert {:never_raises, ^context} = check(context, name, [{:integer, -1}])
+        assert {:always_raises, ^context} = check(context, name, [{:atom, :a}])
+      end
+    end
+
+    test "band/2, bor/2 and bxor/2", %{context: context} do
+      for name <- [:band, :bor, :bxor] do
+        assert {:exact, "Type.isInteger(x0) && Type.isInteger(x1)", _context} =
+                 check(context, name, [{:x, 0}, {:x, 1}])
+
+        assert {:exact, "Type.isInteger(x0)", _context} =
+                 check(context, name, [{:x, 0}, {:integer, 9_007_199_254_740_992}])
+
+        assert {:always_raises, ^context} = check(context, name, [{:float, 1.0}, {:x, 0}])
+      end
+    end
+
+    test "bnot/1", %{context: context} do
+      assert {:exact, "Type.isInteger(x0)", _context} = check(context, :bnot, [{:x, 0}])
+      assert {:never_raises, ^context} = check(context, :bnot, [{:integer, 1}])
+      assert {:always_raises, ^context} = check(context, :bnot, [{:float, 1.0}])
+    end
+
+    test "div/2 and rem/2", %{context: context} do
+      for name <- [:div, :rem] do
+        assert {:exact, "Type.isInteger(x0) && Type.isInteger(x1) && x1 !== 0", new_context} =
+                 check(context, name, [{:x, 0}, {:x, 1}])
+
+        assert new_context.registers == MapSet.new([{:x, 0}, {:x, 1}])
+
+        for divisor <- [7, -7, 9_007_199_254_740_992] do
+          assert {:exact, "Type.isInteger(x0)", _context} =
+                   check(context, name, [{:x, 0}, {:integer, divisor}])
+        end
+
+        assert {:exact, "Type.isInteger(x0) && x0 !== 0", _context} =
+                 check(context, name, [{:integer, 7}, {:x, 0}])
+
+        assert {:never_raises, ^context} = check(context, name, [{:integer, 7}, {:integer, 2}])
+
+        for args <- [[{:x, 0}, {:integer, 0}], [{:x, 0}, {:float, 1.0}], [{:float, 1.0}, {:x, 0}]] do
+          assert {:always_raises, ^context} = check(context, name, args)
+        end
+      end
+    end
+
     test "a literal a predicate folds is never interned", %{context: context} do
       assert {:exact, _check, new_context} =
                check(context, :element, [{:integer, 1}, {:x, 0}])
