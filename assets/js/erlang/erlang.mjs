@@ -3614,10 +3614,10 @@ const Erlang = {
       moduleIsAtom: callerFrame?.moduleIsAtom ?? false,
       function: callerFrame?.function ?? null,
       // A list (proper or improper) replaces the caller's arity, any other
-      // term (including :none) keeps it, mirroring the BEAM.
-      arityOrArgs: Type.isList(args)
-        ? args
-        : (callerFrame?.arityOrArgs ?? null),
+      // term (including :none) keeps it, mirroring the BEAM. With no caller
+      // frame the arity is 0, as Elixir's message derivation takes the length
+      // of anything that isn't an integer.
+      arityOrArgs: Type.isList(args) ? args : (callerFrame?.arityOrArgs ?? 0),
       file: callerFrame?.file ?? null,
       line: callerFrame?.line ?? null,
       errorInfo,

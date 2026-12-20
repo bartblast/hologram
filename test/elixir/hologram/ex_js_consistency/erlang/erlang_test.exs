@@ -6044,6 +6044,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert result == %ArgumentError{message: expected_message}
     end
+
+    test "keeps the reason and the args when args is an improper list and error_info is given" do
+      caller = fn -> :erlang.error(:my_reason, wrap_term([1 | 2]), error_info: %{}) end
+
+      {reason, top_frame} =
+        try do
+          caller.()
+        catch
+          :error, reason -> {reason, hd(wrap_term(__STACKTRACE__))}
+        end
+
+      assert reason == :my_reason
+
+      assert {_module, _function, [1 | 2], [file: _file, line: _line, error_info: %{}]} =
+               top_frame
+    end
   end
 
   describe "exit/1" do
@@ -11884,6 +11900,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert result == stacktrace
+    end
+
+    test "keeps the reason and the stacktrace when the top entry has an improper list of args" do
+      stacktrace = [{:my_mod, :my_fun, wrap_term([1 | 2]), []}, {:my_mod, :my_caller, 3, []}]
+
+      result =
+        try do
+          :erlang.raise(:error, :undef, stacktrace)
+        catch
+          :error, reason -> {reason, __STACKTRACE__}
+        end
+
+      assert result == {:undef, stacktrace}
     end
 
     test "preserves a fun stacktrace entry" do

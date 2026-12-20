@@ -11642,10 +11642,54 @@ describe("Erlang", () => {
       );
     });
 
+    it("keeps the reason and the args when args is an improper list and error_info is given", () => {
+      CallStack.push(buildCallerFrame());
+
+      const reason = Type.atom("my_reason");
+      const args = Type.improperList([Type.integer(1), Type.integer(2)]);
+      const errorInfo = Type.map();
+
+      const options = Type.list([
+        Type.tuple([Type.atom("error_info"), errorInfo]),
+      ]);
+
+      const blameSpy = sinon.spy(Elixir_Exception, "blame/3");
+
+      let caught;
+
+      try {
+        error(reason, args, options);
+      } catch (e) {
+        caught = e;
+      } finally {
+        blameSpy.restore();
+      }
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, reason);
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {...buildCallerFrame(), arityOrArgs: args, errorInfo},
+      ]);
+
+      // Exception.blame/3 takes the length of args that aren't an arity,
+      // which an improper list doesn't have.
+      assert.deepStrictEqual(
+        blameSpy.lastCall.args[2],
+        Type.list([
+          CallStack.boxFrame({
+            ...buildCallerFrame(),
+            arityOrArgs: 0,
+            errorInfo,
+          }),
+        ]),
+      );
+    });
+
     // Client-only test with no Elixir consistency twin - a server stacktrace
     // is never empty, while the client call stack is empty whenever frame
     // tracking is disabled.
-    it("attaches an all-null raising frame when the call stack is empty", () => {
+    it("attaches a nameless raising frame with arity 0 when the call stack is empty", () => {
       let caught;
 
       try {
@@ -11659,7 +11703,7 @@ describe("Erlang", () => {
           module: null,
           moduleIsAtom: false,
           function: null,
-          arityOrArgs: null,
+          arityOrArgs: 0,
           file: null,
           line: null,
           errorInfo: null,
@@ -22020,6 +22064,54 @@ describe("Erlang", () => {
       }
 
       assert.equal(caught.stacktrace, stacktrace);
+    });
+
+    it("keeps the reason and the stacktrace when the top entry has an improper list of args", () => {
+      const buildStacktrace = (arityOrArgs) =>
+        Type.list([
+          Type.tuple([
+            Type.atom("my_mod"),
+            Type.atom("my_fun"),
+            arityOrArgs,
+            Type.list(),
+          ]),
+          Type.tuple([
+            Type.atom("my_mod"),
+            Type.atom("my_caller"),
+            Type.integer(3),
+            Type.list(),
+          ]),
+        ]);
+
+      const reason = Type.atom("undef");
+
+      const stacktrace = buildStacktrace(
+        Type.improperList([Type.integer(1), Type.integer(2)]),
+      );
+
+      const normalizeSpy = sinon.spy(Elixir_Exception, "normalize/3");
+
+      let caught;
+
+      try {
+        raise(Type.atom("error"), reason, stacktrace);
+      } catch (e) {
+        caught = e;
+      } finally {
+        normalizeSpy.restore();
+      }
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, reason);
+
+      assert.equal(caught.stacktrace, stacktrace);
+
+      // Exception.normalize/3 takes the length of args that aren't an arity,
+      // which an improper list doesn't have.
+      assert.deepStrictEqual(
+        normalizeSpy.lastCall.args[2],
+        buildStacktrace(Type.integer(0)),
+      );
     });
 
     it("preserves a fun stacktrace entry", () => {

@@ -34,6 +34,7 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       <button $click="run_large_maps"> Run large maps </button>
       <button $click="run_binary"> Run binary </button>
       <button $click="run_erlang"> Run erlang </button>
+      <button $click="run_errors_without_args"> Run errors without args </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -117,6 +118,10 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     put_state(component, :result, erlang_result())
   end
 
+  def action(:run_errors_without_args, _params, component) do
+    put_state(component, :result, errors_without_args_result())
+  end
+
   # replace/3 is compiled from bytecode and calls the hand-written replace/4. The last subject
   # has enough matches to overflow the JavaScript stack in a compiled replace/4.
   def binary_result do
@@ -155,6 +160,18 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       argument_error_message(fn ->
         :erlang.localtime_to_universaltime({{2024, bad_month, 1}, {0, 0, 0}})
       end)
+    }
+  end
+
+  # :base64.decode/1 raises with an error_info option and no args. The args of the last error are an
+  # improper list, whose tail is looked up, so that the type checker and Dialyzer accept the call.
+  def errors_without_args_result do
+    tail = Enum.at([2], 0)
+
+    {
+      caught_error(fn -> :base64.decode("abc") end),
+      rescued_erlang_error(fn -> :base64.decode("abc") end),
+      caught_error(fn -> :erlang.error(:foo, [1 | tail], error_info: %{}) end)
     }
   end
 
@@ -297,11 +314,23 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     error in ArgumentError -> String.split(error.message, "\n  * ")
   end
 
+  defp caught_error(fun) do
+    fun.()
+  catch
+    kind, reason -> {kind, reason}
+  end
+
   defp iterator_entries(iterator) do
     case :maps.next(iterator) do
       {key, value, next_iterator} -> [{key, value} | iterator_entries(next_iterator)]
       :none -> []
     end
+  end
+
+  defp rescued_erlang_error(fun) do
+    fun.()
+  rescue
+    error in ErlangError -> error
   end
 
   defp set_result(version) do
