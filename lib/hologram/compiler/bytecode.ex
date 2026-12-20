@@ -26,7 +26,8 @@ defmodule Hologram.Compiler.Bytecode do
   which is the function's first label when it's not given, so `p` is the function's entry block too.
   It runs the same loop and switch as a plain function. The output of a module with such a function
   starts with two more constants: `$`, the scheduler, and `X`, the register file that passes
-  arguments and results between blocks.
+  arguments and results between blocks. JS code, like a hand-written function, calls such a function
+  like a plain one: the call runs its blocks to the end and returns the result, so it can't wait.
 
   A call to a function of the set, other than a tail call, is a split call: it ends the block, and
   the function goes on in another block after it. This goes for a call to itself too. The block

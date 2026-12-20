@@ -310,8 +310,7 @@ defmodule Hologram.Test.BytecodeRunner do
     MapSet.intersection(listed, pausable_mfas(:all, beam_files, opts))
   end
 
-  # JS calls MadeFun.build/2 to make the args, and it can't call a pausable function. A skipped
-  # function is a JS port, which isn't pausable either.
+  # A skipped function is a JS port, which isn't pausable.
   defp pausable_mfas(:all, [%BeamFile{module: main_module} | _rest] = beam_files, opts) do
     async_mfas = Keyword.get(opts, :async_mfas, MapSet.new())
     skipped = Enum.map(opts[:skip] || [], fn {name, arity} -> {main_module, name, arity} end)
@@ -320,7 +319,6 @@ defmodule Hologram.Test.BytecodeRunner do
         tables = UnicodeTables.literals(beam_file),
         %{name: name, arity: arity} <- beam_file.functions,
         mfa = {module, name, arity},
-        mfa != {MadeFun, :build, 2},
         mfa not in skipped,
         not :erlang.is_builtin(module, name, arity),
         not is_map_key(tables, {name, arity}),
