@@ -3554,6 +3554,13 @@ const Erlang = {
   // End element/2
   // Deps: []
 
+  // Start erase/1
+  "erase/1": (key) => {
+    return ERTS.processDictionary.delete(key) ?? Type.atom("undefined");
+  },
+  // End erase/1
+  // Deps: []
+
   // Start error/1
   "error/1": (reason) => {
     Erlang["error/3"](reason, Type.atom("none"), Type.list());
@@ -4120,6 +4127,13 @@ const Erlang = {
     return Type.boolean(moduleProxy.__exports__.has(`${name}/${arityValue}`));
   },
   // End function_exported/3
+  // Deps: []
+
+  // Start get/1
+  "get/1": (key) => {
+    return ERTS.processDictionary.get(key) ?? Type.atom("undefined");
+  },
+  // End get/1
   // Deps: []
 
   // Start hd/1
@@ -5890,6 +5904,13 @@ const Erlang = {
     ]);
   },
   // End posixtime_to_universaltime/1
+  // Deps: []
+
+  // Start put/2
+  "put/2": (key, value) => {
+    return ERTS.processDictionary.put(key, value) ?? Type.atom("undefined");
+  },
+  // End put/2
   // Deps: []
 
   // Start raise/3

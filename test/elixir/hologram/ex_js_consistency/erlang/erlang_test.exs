@@ -64,6 +64,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5::64, 7::32>>)
   end
 
+  # Gives the fun's result. The new process starts with an empty process dictionary.
+  defp run_in_new_process(fun) do
+    {pid, monitor} = spawn_monitor(fn -> exit({:result, fun.()}) end)
+
+    receive do
+      {:DOWN, ^monitor, :process, ^pid, reason} ->
+        assert {:result, result} = reason
+        result
+    end
+  end
+
   describe "*/2" do
     test "float * float" do
       assert :erlang.*(2.0, 3.0) === 6.0
@@ -5811,6 +5822,98 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "erase/1" do
+    test "returns :undefined for a missing key, leaving the others" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+
+          {:erlang.erase(:b), :erlang.get(:a)}
+        end)
+
+      assert result === {:undefined, 1}
+    end
+
+    test "removes the key and returns its value" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+          :erlang.put(:b, 2)
+
+          {:erlang.erase(:a), :erlang.get(:a), :erlang.get(:b)}
+        end)
+
+      assert result === {1, :undefined, 2}
+    end
+
+    test "returns a stored nil" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, nil)
+
+          {:erlang.erase(:a), :erlang.get(:a)}
+        end)
+
+      assert result === {nil, :undefined}
+    end
+
+    test "returns a stored :undefined" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, :undefined)
+
+          {:erlang.erase(:a), :erlang.get(:a)}
+        end)
+
+      assert result === {:undefined, :undefined}
+    end
+
+    test "returns the last value of an overwritten key" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+          :erlang.put(:a, 2)
+
+          {:erlang.erase(:a), :erlang.get(:a)}
+        end)
+
+      assert result === {2, :undefined}
+    end
+
+    test "treats 1 and 1.0 as different keys" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(1, :a)
+
+          {:erlang.erase(1.0), :erlang.erase(1)}
+        end)
+
+      assert result === {:undefined, :a}
+    end
+
+    test "removes a compound key" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put({:a, [1, 2.0]}, 3)
+
+          {:erlang.erase({:a, [1, 2.0]}), :erlang.get({:a, [1, 2.0]})}
+        end)
+
+      assert result === {3, :undefined}
+    end
+
+    test "leaves the key in the dictionary of another process" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+
+          {run_in_new_process(fn -> :erlang.erase(:a) end), :erlang.get(:a)}
+        end)
+
+      assert result === {:undefined, 1}
+    end
+  end
+
   describe "error/1" do
     test "raises the given reason" do
       reason = %RuntimeError{message: "my message"}
@@ -7271,6 +7374,92 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :function_exported, [1, :f, 1], @erts_info}
+    end
+  end
+
+  describe "get/1" do
+    test "returns :undefined for a missing key" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.get(:a)
+        end)
+
+      assert result === :undefined
+    end
+
+    test "returns the stored value" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+          :erlang.put(:b, 2)
+
+          {:erlang.get(:a), :erlang.get(:b)}
+        end)
+
+      assert result === {1, 2}
+    end
+
+    test "returns a stored nil" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, nil)
+          :erlang.get(:a)
+        end)
+
+      assert result === nil
+    end
+
+    test "returns a stored :undefined" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, :undefined)
+          :erlang.get(:a)
+        end)
+
+      assert result === :undefined
+    end
+
+    test "returns the last value of an overwritten key" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+          :erlang.put(:a, 2)
+          :erlang.get(:a)
+        end)
+
+      assert result === 2
+    end
+
+    test "treats 1 and 1.0 as different keys" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(1, :a)
+
+          {:erlang.get(1), :erlang.get(1.0)}
+        end)
+
+      assert result === {:a, :undefined}
+    end
+
+    test "finds a compound key" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put({:a, [1, 2.0]}, 3)
+          :erlang.get({:a, [1, 2.0]})
+        end)
+
+      assert result === 3
+    end
+
+    test "doesn't see the dictionary of another process" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+
+          {run_in_new_process(fn -> :erlang.get(:a) end), :erlang.get(:a)}
+        end)
+
+      assert result === {:undefined, 1}
     end
   end
 
@@ -11834,6 +12023,93 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :posixtime_to_universaltime, [:a], @erts_info}
+    end
+  end
+
+  describe "put/2" do
+    test "returns :undefined for a missing key" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+        end)
+
+      assert result === :undefined
+    end
+
+    test "stores the value" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+          :erlang.put(:b, 2)
+
+          {:erlang.get(:a), :erlang.get(:b)}
+        end)
+
+      assert result === {1, 2}
+    end
+
+    test "returns a stored nil" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, nil)
+          :erlang.put(:a, 1)
+        end)
+
+      assert result === nil
+    end
+
+    test "returns a stored :undefined" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, :undefined)
+          :erlang.put(:a, 1)
+        end)
+
+      assert result === :undefined
+    end
+
+    test "overwrites the value and returns the previous one" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+
+          {:erlang.put(:a, 2), :erlang.get(:a)}
+        end)
+
+      assert result === {1, 2}
+    end
+
+    test "treats 1 and 1.0 as different keys" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(1, :a)
+
+          {:erlang.put(1.0, :b), :erlang.get(1), :erlang.get(1.0)}
+        end)
+
+      assert result === {:undefined, :a, :b}
+    end
+
+    test "overwrites the value of a compound key" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put({:a, [1, 2.0]}, 3)
+
+          {:erlang.put({:a, [1, 2.0]}, 4), :erlang.get({:a, [1, 2.0]})}
+        end)
+
+      assert result === {3, 4}
+    end
+
+    test "leaves the dictionary of another process as it was" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+
+          {run_in_new_process(fn -> {:erlang.put(:a, 2), :erlang.get(:a)} end), :erlang.get(:a)}
+        end)
+
+      assert result === {{:undefined, 2}, 1}
     end
   end
 

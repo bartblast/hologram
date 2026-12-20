@@ -352,17 +352,23 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":elixir_aliases", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:elixir_aliases, tmp_dir,
-      args: elixir_aliases_args(),
-      other_modules: [:erlang],
-      skipped: [
-        # every call that doesn't raise reaches erlang:get/1, which the client lacks
-        ensure_loaded: 3,
-        # every call that doesn't raise reaches elixir_config:is_bootstrap/0, which this test's
-        # runtime doesn't load
-        inspect: 1
-      ]
-    )
+    run =
+      assert_module_runs_like_beam(:elixir_aliases, tmp_dir,
+        args: elixir_aliases_args(),
+        # The generated module c is one of OTP's, which the BEAM loads and the client doesn't have.
+        known: %{{:ensure_loaded, 3} => "by design"},
+        other_modules: [:erlang],
+        skipped: [
+          # every call that doesn't raise reaches elixir_config:is_bootstrap/0, which this test's
+          # runtime doesn't load
+          inspect: 1
+        ]
+      )
+
+    # Only the calls with the module c are known to differ.
+    assert Enum.all?(run.known, fn {{_name, [_meta, module, _env]}, beam, js} ->
+             module == :c and beam == {:ok, :ok} and error_result?(js)
+           end)
   end
 
   # Its other exports write to the running compiler's config server.
