@@ -18,6 +18,7 @@
           ~r"/_build/",
           ~r"/deps/",
           ~r"/node_modules/",
+          "benchmarks/pages/",
           "benchmarks/sync/",
           "test/cluster/",
           "test/cowboy/",

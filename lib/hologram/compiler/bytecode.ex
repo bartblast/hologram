@@ -109,7 +109,7 @@ defmodule Hologram.Compiler.Bytecode do
           async_mfas: MapSet.t(mfa),
           copy_mfas: MapSet.t(mfa)
         ) :: String.t()
-  def compile(%BeamFile{} = beam_file, families \\ @families, opts \\ []) do
+  def compile(%BeamFile{} = beam_file, families \\ families(), opts \\ []) do
     table = build_table(families)
 
     module_context =
@@ -140,10 +140,15 @@ defmodule Hologram.Compiler.Bytecode do
   end
 
   @doc """
-  Returns the instruction families used by default.
+  Returns the instruction families used by default. The family of sends and receives is one of them
+  only when pausable execution is on (see `Hologram.pausable_execution?/0`), read on each call.
   """
   @spec families() :: [module]
-  def families, do: @families
+  def families do
+    if Hologram.pausable_execution?(),
+      do: [Instructions.Receives | @families],
+      else: @families
+  end
 
   @doc """
   Returns what each function of the given module calls (see `t:Context.call/0`), or `:unsupported`
@@ -158,7 +163,7 @@ defmodule Hologram.Compiler.Bytecode do
   @spec list_calls(BeamFile.t(), [module]) :: %{
           {atom, arity} => MapSet.t(Context.call()) | :unsupported
         }
-  def list_calls(%BeamFile{} = beam_file, families \\ @families) do
+  def list_calls(%BeamFile{} = beam_file, families \\ families()) do
     table = build_table(families)
     module_context = new_context(beam_file)
 

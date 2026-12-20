@@ -8,6 +8,7 @@ import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 // The prefix of the output lines Hologram.Test.BytecodeRunner parses.
@@ -277,6 +278,9 @@ export async function runCalls(module, calls) {
     Interpreter.missingModule(module);
 
   for (const [name, args, isAwaited] of calls) {
+    // So a message an earlier call left isn't in the mailbox.
+    Scheduler.reset();
+
     console.log(
       RESULT_MARKER +
         resultJson(await callResult(moduleProxy, name, args, isAwaited)),

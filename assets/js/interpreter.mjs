@@ -2123,6 +2123,18 @@ export default class Interpreter {
     Interpreter.raiseError("Hologram.MisuseError", message);
   }
 
+  // For compiled receive: called when no message matches and the process would have to wait for one
+  // (the wait instruction).
+  // TODO: in #2302, make the process wait here instead.
+  static raiseReceiveWouldWait() {
+    // The next receive has to start at the first message.
+    Interpreter.receiveReset();
+
+    throw new HologramInterpreterError(
+      "receive has no matching message and would have to wait, which compiled code can't do yet",
+    );
+  }
+
   // Raises in place of a call to a function that runs only on the server, which
   // no bundle defines (see Hologram.Compiler.CallGraph.server_only_mfas/0). The
   // caller is the Module.function/arity text of the function making the call,
@@ -2181,6 +2193,29 @@ export default class Interpreter {
     Interpreter.#raiseFieldBearingError("WithClauseError", [
       [Type.atom("term"), term],
     ]);
+  }
+
+  // For compiled receive: moves on to the next message (the loop_rec_end instruction).
+  static receiveNext() {
+    Interpreter.scheduler().nextMessage();
+  }
+
+  // For compiled receive: the message to match next, or undefined when there are no more messages
+  // (the loop_rec instruction).
+  static receivePeek() {
+    return Interpreter.scheduler().peekMessage();
+  }
+
+  // For compiled receive: takes the message that matched out of the mailbox (the remove_message
+  // instruction). The next receive starts at the first message.
+  static receiveRemove() {
+    Interpreter.scheduler().removeMessage();
+  }
+
+  // For compiled receive: makes the next receive start at the first message (the timeout
+  // instruction).
+  static receiveReset() {
+    Interpreter.scheduler().resetReceive();
   }
 
   static registerJsBindings(bindingsMap) {
@@ -4328,7 +4363,7 @@ export default class Interpreter {
   }
 
   // TODO: inspect structs
-  // Deps: [:lists.sort/1, :maps.to_list/1]
+  // Deps: [:lists.sort/1]
   static #inspectMap(term, depth, results, opts) {
     if (Type.isRange(term)) {
       return Interpreter.#inspectRange(term, depth, results, opts);
@@ -4349,7 +4384,9 @@ export default class Interpreter {
     const pairs = Type.isTrue(optSortMaps)
       ? Array.from(
           Type.listItems(
-            Erlang_Lists["sort/1"](Erlang_Maps["to_list/1"](term)),
+            Erlang_Lists["sort/1"](
+              Type.list(Type.mapEntries(term).map((pair) => Type.tuple(pair))),
+            ),
           ),
           (tuple) => Type.tupleToArray(tuple),
         )

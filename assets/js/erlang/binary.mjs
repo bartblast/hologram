@@ -11,6 +11,10 @@ import Type from "../type.mjs";
 // If the given ported Erlang function calls other Erlang functions, then list such dependencies in the "Deps" comment (see :erlang./=/2 for an example).
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
+// OTP writes replace/4 in Erlang, so it could be compiled from bytecode instead. Its port stays because the compiled
+// version overflows the JS stack on a few thousand matches, until compiled code can pause (#2304). The other functions
+// ported here are C functions, all but the helpers, whose names start with an underscore.
+
 const Erlang_Binary = {
   // Start _aho_corasick_search/3
   "_aho_corasick_search/3": (subject, rootNode, startIndex) => {
@@ -743,7 +747,8 @@ const Erlang_Binary = {
       return Type.atom("nomatch");
     }
 
-    const scopedBytes = subjectBytes.slice(actualStart, actualEnd);
+    // A view, not a copy, since split/3 calls this once per match
+    const scopedBytes = subjectBytes.subarray(actualStart, actualEnd);
     const scopedSubject = Bitstring.fromBytes(scopedBytes);
 
     // Find first pattern match based on algorithm type
@@ -991,59 +996,6 @@ const Erlang_Binary = {
   // End referenced_byte_size/1
   // Deps: []
 
-  // Start replace/3
-  "replace/3": (subject, pattern, replacement) => {
-    try {
-      return Erlang_Binary["replace/4"](
-        subject,
-        pattern,
-        replacement,
-        Type.list(),
-      );
-    } catch (error) {
-      // Re-raise a badarg with this arity's own identity - the BEAM reports
-      // the called function's frame, not the delegate's. Every error OTP's
-      // replace/4 raises is a badarg, so any other one is Hologram's own, like
-      // the error for a callback that can't be waited for, and is carried out
-      // unchanged.
-      if (error.struct && Type.isStruct(error.struct, "ArgumentError")) {
-        Interpreter.raiseBifError("badarg", "binary", "replace", [
-          subject,
-          pattern,
-          replacement,
-        ]);
-      }
-
-      throw error;
-    }
-  },
-  // End replace/3
-  // Deps: [:binary.replace/4]
-
-  // Start async replace/3
-  "replace@async/3": async (subject, pattern, replacement) => {
-    try {
-      return await Erlang_Binary["replace@async/4"](
-        subject,
-        pattern,
-        replacement,
-        Type.list(),
-      );
-    } catch (error) {
-      // As in the sync version, only a badarg gets this arity's identity.
-      if (error.struct && Type.isStruct(error.struct, "ArgumentError")) {
-        Interpreter.raiseBifError("badarg", "binary", "replace", [
-          subject,
-          pattern,
-          replacement,
-        ]);
-      }
-
-      throw error;
-    }
-  },
-  // End async replace/3
-
   // Start replace/4
   "replace/4": (subject, pattern, replacement, options) => {
     // Helpers (alphabetical)
@@ -1102,35 +1054,58 @@ const Erlang_Binary = {
       return {type, data};
     };
 
+    // Returns the insert positions as JS numbers, highest first, or null when
+    // there's nothing to insert. As in OTP, a fun replacement ignores the
+    // option, whatever its value is.
+    const getInsertPositions = (insertReplaced) => {
+      if (isReplacementFunction) {
+        return null;
+      }
+
+      const isPositionList = Type.isProperList(insertReplaced);
+
+      if (!isPositionList && !Type.isInteger(insertReplaced)) {
+        raiseBadarg();
+      }
+
+      const terms = isPositionList
+        ? Array.from(Type.listItems(insertReplaced))
+        : [insertReplaced];
+
+      if (
+        !terms.every(
+          (term) => Type.isInteger(term) && Type.integerToBigInt(term) >= 0n,
+        )
+      ) {
+        raiseBadarg();
+      }
+
+      if (terms.length === 0) {
+        return null;
+      }
+
+      const positions = terms.map((term) => Type.integerToNumber(term));
+      const replacementSize = Bitstring.byteCount(replacement);
+
+      if (positions.some((position) => position > replacementSize)) {
+        raiseBadarg();
+      }
+
+      return positions.sort((a, b) => b - a);
+    };
+
     const insertReplacedAtPositions = (
       replacementBin,
       matchedBytes,
       insertPositions,
     ) => {
-      const positions = Type.isList(insertPositions)
-        ? Array.from(Type.listItems(insertPositions), (p) =>
-            Type.integerToNumber(p),
-          )
-        : [Type.integerToNumber(insertPositions)];
+      const resultBytes = [...Bitstring.toBytes(replacementBin)];
 
-      const repBytes = Bitstring.toBytes(replacementBin);
-      const replacementLength = repBytes.length;
-
-      for (const pos of positions) {
-        if (pos > replacementLength) {
-          raiseBadarg();
-        }
+      for (const position of insertPositions) {
+        resultBytes.splice(position, 0, ...matchedBytes);
       }
 
-      positions.sort((a, b) => b - a);
-
-      let resultBytes = [...repBytes];
-
-      for (const pos of positions) {
-        resultBytes.splice(pos, 0, ...matchedBytes);
-      }
-
-      return new Uint8Array(resultBytes);
+      return Bitstring.fromBytes(resultBytes);
     };
 
     const interleaveReplacement = (partsList, replacementBin) => {
@@ -1144,93 +1119,75 @@ const Erlang_Binary = {
       return Erlang["iolist_to_binary/1"](Type.list(items));
     };
 
+    const isOptionTuple = (option, name) =>
+      Type.isTuple(option) &&
+      Type.tupleSize(option) === 2 &&
+      Type.isAtom(Type.tupleGet(option, 0)) &&
+      Type.atomToString(Type.tupleGet(option, 0)) === name;
+
     // Parses the replace options. Option structure errors (a non-list, an
     // unknown option, a scope value that is not a 2-tuple) raise with the
-    // badopt cause, while recognized options carrying invalid values fail
-    // without one - mirroring which raises OTP's binary.erl tags with
-    // badopt.
+    // badopt cause. The values inside the options are returned unchecked, since
+    // OTP looks only at the last value of a repeated option, and only after
+    // the whole list is parsed.
     const parseReplaceOpts = (opts) => {
-      if (!Type.isList(opts) || Type.isImproperList(opts)) {
+      if (!Type.isProperList(opts)) {
         raiseBadopt();
       }
 
       let global = false;
-      let scopeStart = 0;
-      let scopeLength = null; // null means "until end"
-      let insertReplaced = null;
+      let scope = null; // null means the whole subject
+      let insertReplaced = Type.list();
 
       for (const option of Type.listItems(opts)) {
-        if (Type.isAtom(option)) {
-          if (Type.atomToString(option) === "global") {
-            global = true;
-            continue;
-          }
-
-          raiseBadopt();
+        if (Type.isAtom(option) && Type.atomToString(option) === "global") {
+          global = true;
+          continue;
         }
 
-        const isScopeTuple =
-          Type.isTuple(option) &&
-          Type.tupleSize(option) === 2 &&
-          Type.isAtom(Type.tupleGet(option, 0)) &&
-          Type.atomToString(Type.tupleGet(option, 0)) === "scope";
+        if (isOptionTuple(option, "scope")) {
+          scope = Type.tupleGet(option, 1);
 
-        if (isScopeTuple) {
-          const scopeData = Type.tupleGet(option, 1);
-
-          if (!Type.isTuple(scopeData) || Type.tupleSize(scopeData) !== 2) {
+          if (!Type.isTuple(scope) || Type.tupleSize(scope) !== 2) {
             raiseBadopt();
           }
-
-          const startTerm = Type.tupleGet(scopeData, 0);
-          const lengthTerm = Type.tupleGet(scopeData, 1);
-
-          if (!Type.isInteger(startTerm) || !Type.isInteger(lengthTerm)) {
-            raiseBadarg();
-          }
-
-          if (Type.integerToBigInt(startTerm) < 0n) raiseBadarg();
-
-          scopeStart = Type.integerToNumber(startTerm);
-          scopeLength = Type.integerToNumber(lengthTerm);
 
           continue;
         }
 
-        const isInsertTuple =
-          Type.isTuple(option) &&
-          Type.tupleSize(option) === 2 &&
-          Type.isAtom(Type.tupleGet(option, 0)) &&
-          Type.atomToString(Type.tupleGet(option, 0)) === "insert_replaced";
-
-        if (isInsertTuple) {
-          const insertData = Type.tupleGet(option, 1);
-
-          if (Type.isInteger(insertData)) {
-            if (Type.integerToBigInt(insertData) < 0n) raiseBadarg();
-            insertReplaced = insertData;
-          } else if (Type.isList(insertData)) {
-            // Reject improper lists to match top-level options validation
-            if (Type.isImproperList(insertData)) raiseBadarg();
-
-            for (const item of Type.listItems(insertData)) {
-              if (!Type.isInteger(item) || Type.integerToBigInt(item) < 0n) {
-                raiseBadarg();
-              }
-            }
-
-            insertReplaced = insertData;
-          } else {
-            raiseBadarg();
-          }
-
+        if (isOptionTuple(option, "insert_replaced")) {
+          insertReplaced = Type.tupleGet(option, 1);
           continue;
         }
 
         raiseBadopt();
       }
 
-      return {global, scopeStart, scopeLength, insertReplaced};
+      return {global, scope, insertReplaced};
+    };
+
+    // Returns the scope's start and length as JS numbers. A null length means
+    // "until end".
+    const parseScope = (scope) => {
+      if (scope === null) {
+        return {scopeStart: 0, scopeLength: null};
+      }
+
+      const startTerm = Type.tupleGet(scope, 0);
+      const lengthTerm = Type.tupleGet(scope, 1);
+
+      if (
+        !Type.isInteger(startTerm) ||
+        !Type.isInteger(lengthTerm) ||
+        Type.integerToBigInt(startTerm) < 0n
+      ) {
+        raiseBadarg();
+      }
+
+      return {
+        scopeStart: Type.integerToNumber(startTerm),
+        scopeLength: Type.integerToNumber(lengthTerm),
+      };
     };
 
     const raiseBadarg = () => {
@@ -1253,24 +1210,24 @@ const Erlang_Binary = {
       );
     };
 
-    // Helper closes over isReplacementFunction and replacement for clarity
-    const buildReplacementBytes = (matchedBytes, insertPositionsOpt) => {
+    // Returns what the matched part is replaced with as a term: a binary, or
+    // whatever the replacement fun returns, which is checked only when the
+    // parts are joined.
+    const buildReplacementTerm = (matchedBytes, insertPositions) => {
       if (isReplacementFunction) {
-        let replacementResult;
-
         try {
-          replacementResult = Interpreter.callAnonymousFunctionSync(
-            replacement,
-            [Bitstring.fromBytes(matchedBytes)],
-          );
+          return Interpreter.callAnonymousFunctionSync(replacement, [
+            Bitstring.fromBytes(matchedBytes),
+          ]);
         } catch (error) {
           // OTP's replace/4 ends its body with a catch-all over every kind, so
           // whatever the replacement fun raises, throws or exits with leaves
-          // this function as badarg instead. A fault in the runtime itself is
-          // not one of those and is carried out unchanged, and neither is
-          // Hologram's own misuse error, like the one for a fun that awaits a
-          // task or for a callback inside the fun that can't be waited for,
-          // which nothing raises on the BEAM.
+          // this function as badarg instead, with the badopt cause for a thrown
+          // :badopt, which OTP takes for its own options error. A fault in the
+          // runtime itself is not one of those and is carried out unchanged,
+          // and neither is Hologram's own misuse error, like the one for a fun
+          // that awaits a task or for a callback inside the fun that can't be
+          // waited for, which nothing raises on the BEAM.
           if (
             error instanceof HologramBoxedError &&
             !(
@@ -1278,36 +1235,27 @@ const Erlang_Binary = {
               Type.isStruct(error.struct, "Hologram.MisuseError")
             )
           ) {
+            if (
+              Interpreter.isStrictlyEqual(error.kind, Type.atom("throw")) &&
+              // eslint-disable-next-line hologram/no-term-field-access -- not a term
+              Interpreter.isStrictlyEqual(error.value, Type.atom("badopt"))
+            ) {
+              raiseBadopt();
+            }
+
             raiseBadarg();
           }
 
           throw error;
         }
-
-        if (!Type.isBinary(replacementResult)) {
-          raiseBadarg();
-        }
-
-        return Bitstring.toBytes(replacementResult);
       }
 
-      if (insertPositionsOpt !== null) {
-        return insertReplacedAtPositions(
-          replacement,
-          matchedBytes,
-          insertPositionsOpt,
-        );
-      }
-
-      return Bitstring.toBytes(replacement);
+      return insertReplacedAtPositions(
+        replacement,
+        matchedBytes,
+        insertPositions,
+      );
     };
-
-    // Validate subject is a binary
-    if (!Type.isBinary(subject)) {
-      raiseBadarg();
-    }
-
-    const subjectBytes = Bitstring.toBytes(subject);
 
     // Validate replacement is either binary or function
     const isReplacementBinary = Type.isBinary(replacement);
@@ -1322,13 +1270,18 @@ const Erlang_Binary = {
       raiseBadarg();
     }
 
-    // Parse options
-    const {
-      global,
-      scopeStart,
-      scopeLength,
-      insertReplaced: insertPositionsOpt,
-    } = parseReplaceOpts(options);
+    // The options come before the subject, as in OTP, so an unknown option keeps
+    // its badopt cause when the subject is bad too.
+    const {global, scope, insertReplaced} = parseReplaceOpts(options);
+
+    // Validate subject is a binary
+    if (!Type.isBinary(subject)) {
+      raiseBadarg();
+    }
+
+    const subjectBytes = Bitstring.toBytes(subject);
+
+    const {scopeStart, scopeLength} = parseScope(scope);
 
     const {actualStart, actualEnd, effectiveLength} = computeScopeBounds(
       subject,
@@ -1343,13 +1296,16 @@ const Erlang_Binary = {
     const {type: patternType, data: compiledData} =
       getCompiledData(compiledPattern);
 
+    // Checked before the search, since OTP raises even when nothing matches
+    const insertPositions = getInsertPositions(insertReplaced);
+
     // After pattern validation passes, check if search range is available
     if (scopeLength === 0) {
       return subject;
     }
 
     // Fast-path: static binary replacement without insert_replaced
-    if (!isReplacementFunction && insertPositionsOpt === null) {
+    if (!isReplacementFunction && insertPositions === null) {
       const splitOpts = [];
 
       if (global) splitOpts.push(Type.atom("global"));
@@ -1375,16 +1331,20 @@ const Erlang_Binary = {
       return interleaveReplacement(parts, replacement);
     }
 
-    // Build replacement segments
-    const resultSegments = [];
+    // The parts of the result as terms, joined at the end, so that the
+    // replacement fun is called for every match before a bad result raises.
+    // The parts around the matches are added even when they're empty, as in
+    // OTP, so there's always more than one part to join and the result is a new
+    // binary, never the one the fun returned.
+    const resultParts = [];
 
     // Add the part before the scope (if any)
     if (actualStart > 0) {
-      resultSegments.push(subjectBytes.subarray(0, actualStart));
+      resultParts.push(
+        Bitstring.fromBytes(subjectBytes.subarray(0, actualStart)),
+      );
     }
 
-    // Build replacement segments within the scope
-    const scopedSegments = [];
     const scopedBytes = subjectBytes.subarray(actualStart, actualEnd);
     const scopedSubject = Bitstring.fromBytes(scopedBytes);
 
@@ -1419,23 +1379,18 @@ const Erlang_Binary = {
 
       foundAny = true;
 
-      if (matchStartScoped > cursor) {
-        scopedSegments.push(
+      resultParts.push(
+        Bitstring.fromBytes(
           subjectBytes.subarray(actualStart + cursor, absMatchStart),
-        );
-      }
+        ),
+      );
 
       const matchedBytes = subjectBytes.subarray(
         absMatchStart,
         absMatchStart + matchLength,
       );
 
-      const replacementBytes = buildReplacementBytes(
-        matchedBytes,
-        insertPositionsOpt,
-      );
-
-      scopedSegments.push(replacementBytes);
+      resultParts.push(buildReplacementTerm(matchedBytes, insertPositions));
 
       cursor = matchStartScoped + matchLength;
 
@@ -1448,35 +1403,22 @@ const Erlang_Binary = {
       return subject;
     }
 
-    if (cursor < scopedBytes.length) {
-      scopedSegments.push(
-        subjectBytes.subarray(actualStart + cursor, actualEnd),
-      );
-    }
-
-    // Add the scoped segments to result
-    for (const segment of scopedSegments) {
-      resultSegments.push(segment);
-    }
-
-    // Add the part after the scope (if any)
-    if (actualEnd < subjectBytes.length) {
-      resultSegments.push(subjectBytes.subarray(actualEnd));
-    }
-
-    // Build final result from all segments
-    const resultBytes = new Uint8Array(
-      resultSegments.reduce((sum, seg) => sum + seg.length, 0),
+    // Add the part after the last match, the rest of the subject past the scope
+    // included
+    resultParts.push(
+      Bitstring.fromBytes(subjectBytes.subarray(actualStart + cursor)),
     );
 
-    let offset = 0;
+    try {
+      return Erlang["iolist_to_binary/1"](Type.list(resultParts));
+    } catch (error) {
+      // Only a result of the replacement fun can be anything but iodata
+      if (error instanceof HologramBoxedError) {
+        raiseBadarg();
+      }
 
-    for (const segment of resultSegments) {
-      resultBytes.set(segment, offset);
-      offset += segment.length;
+      throw error;
     }
-
-    return Bitstring.fromBytes(resultBytes);
   },
   // End replace/4
   // Deps: [:erlang.iolist_to_binary/1, :binary.compile_pattern/1, :binary.match/3, :binary.split/3]
@@ -1536,6 +1478,17 @@ const Erlang_Binary = {
       ]);
     };
 
+    const raiseBadopt = () => {
+      Interpreter.raiseBifError(
+        "badarg",
+        "binary",
+        "replace",
+        [subject, pattern, replacement, options],
+        "erl_stdlib_errors",
+        "badopt",
+      );
+    };
+
     const results = [];
 
     for (const matched of matches) {
@@ -1546,20 +1499,25 @@ const Erlang_Binary = {
           matched,
         ]);
       } catch (error) {
-        // Whatever the fun raises, throws or exits with leaves as badarg, but
-        // Hologram's own misuse error, as in the sync version.
+        // Whatever the fun raises, throws or exits with leaves as badarg, with
+        // the badopt cause for a thrown :badopt, but Hologram's own misuse
+        // error, as in the sync version.
         if (
           error instanceof HologramBoxedError &&
           !(error.struct && Type.isStruct(error.struct, "Hologram.MisuseError"))
         ) {
+          if (
+            Interpreter.isStrictlyEqual(error.kind, Type.atom("throw")) &&
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            Interpreter.isStrictlyEqual(error.value, Type.atom("badopt"))
+          ) {
+            raiseBadopt();
+          }
+
           raiseBadarg();
         }
 
         throw error;
-      }
-
-      if (!Type.isBinary(result)) {
-        raiseBadarg();
       }
 
       results.push(result);
@@ -1567,12 +1525,22 @@ const Erlang_Binary = {
 
     let index = 0;
 
-    return Erlang_Binary["replace/4"](
-      subject,
-      pattern,
-      standIn((_matched) => results[index++]),
-      options,
-    );
+    try {
+      return Erlang_Binary["replace/4"](
+        subject,
+        pattern,
+        standIn((_matched) => results[index++]),
+        options,
+      );
+    } catch (error) {
+      // The args passed the first run, so only a result that isn't iodata
+      // raises here, with the stand-in in the error frame
+      if (error instanceof HologramBoxedError) {
+        raiseBadarg();
+      }
+
+      throw error;
+    }
   },
   // End async replace/4
 

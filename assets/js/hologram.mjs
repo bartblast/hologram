@@ -400,17 +400,12 @@ export default class Hologram {
   // elapsed, like any delayed action. The queue is not run here - the mount and the render run it
   // themselves once they are done, and a delayed one enters through scheduleAction's timer, which
   // runs it.
-  // Deps: [:maps.get/3]
   static enqueueActionAfterDelay(
     action,
     epoch = $.registryEpoch,
     actorKeyChanges = $.#actorKeyChanges(),
   ) {
-    const delay = Erlang_Maps["get/3"](
-      Type.atom("delay"),
-      action,
-      Type.integer(0),
-    );
+    const delay = Type.mapGet(action, Type.atom("delay")) ?? Type.integer(0);
 
     if (Type.isInteger(delay) && Type.integerToNumber(delay) === 0) {
       ActionQueue.enqueue(action, epoch, actorKeyChanges);
@@ -442,7 +437,12 @@ export default class Hologram {
     }
 
     const startTime = performance.now();
-    globalThis.Hologram.isProfilingEnabled = true;
+
+    // Profiling logs a line per call of an IR-encoded function and none for a compiled one, so a
+    // benchmark that records timings would measure the logging. See #recordTiming().
+    globalThis.Hologram.isProfilingEnabled = !Array.isArray(
+      globalThis.Hologram.timings,
+    );
 
     const name = Erlang_Maps["get/2"](Type.atom("name"), action);
     const params = Erlang_Maps["get/2"](Type.atom("params"), action);
@@ -728,7 +728,7 @@ export default class Hologram {
   // while preventDefault still takes effect on every event. While a click is held, the returned
   // dispatch only puts the action or command on the list that waits for the release (see
   // holdForClick).
-  // Deps: [:maps.get/2, :maps.get/3]
+  // Deps: [:maps.get/2]
   static handleUiEvent(
     event,
     eventType,
@@ -814,11 +814,8 @@ export default class Hologram {
             return Hologram.executePrefetchPageAction(dispatch, eventTarget);
 
           default: {
-            const delay = Erlang_Maps["get/3"](
-              Type.atom("delay"),
-              dispatch,
-              Type.integer(0),
-            );
+            const delay =
+              Type.mapGet(dispatch, Type.atom("delay")) ?? Type.integer(0);
 
             // Enqueuing directly keeps an undelayed dispatch synchronous on a stable page, unless a
             // click holds it - an idle queue runs it at once - which is what lets a raising action
@@ -1118,26 +1115,23 @@ export default class Hologram {
   }
 
   // Made public to make tests easier
-  // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
+  // Deps: [:maps.get/2, :maps.put/3]
   static queueActionsFromServerInits() {
     for (const [cid, entry] of Type.mapEntries(ComponentRegistry.entries)) {
       const componentStruct = Erlang_Maps["get/2"](Type.atom("struct"), entry);
 
-      const nextAction = Erlang_Maps["get/3"](
-        Type.atom("next_action"),
-        componentStruct,
-        Type.nil(),
-      );
+      const nextAction =
+        Type.mapGet(componentStruct, Type.atom("next_action")) ?? Type.nil();
 
       if (!Type.isNil(nextAction)) {
         ComponentRegistry.clearNextAction(cid);
 
         let actionWithTarget = nextAction;
 
+        // For an action that isn't a map, maps.put/3 raises the badmap error.
         if (
-          Type.isNil(
-            Erlang_Maps["get/3"](Type.atom("target"), nextAction, Type.nil()),
-          )
+          !Type.isMap(nextAction) ||
+          Type.isNil(Type.mapGet(nextAction, Type.atom("target")) ?? Type.nil())
         ) {
           actionWithTarget = Erlang_Maps["put/3"](
             Type.atom("target"),
@@ -1347,6 +1341,8 @@ export default class Hologram {
       $.isRendering = false;
     }
 
+    $.#recordTiming({kind: "render", ms: performance.now() - startTime});
+
     console.log("Hologram: page rendered in", PerformanceTimer.diff(startTime));
 
     // Over the page rather than in it: what the data layer puts in front of the person is its own
@@ -1485,7 +1481,6 @@ export default class Hologram {
 
   // Runs the action once its delay has elapsed. The timer's callback is a new task, so the browser
   // can paint before the action runs, with no delay too.
-  // Deps: [:maps.get/3]
   // The stamp is the page the action belongs to, which every caller knows better than this
   // default does: a DOM dispatch passes the displayed page's epoch, a next action its parent's,
   // and a pushed action the page it was sent to (see schedulePushedAction). The count of changes of
@@ -1498,11 +1493,12 @@ export default class Hologram {
     actorKeyChanges = $.#actorKeyChanges(),
     isPushed = false,
   ) {
-    const delay = Erlang_Maps["get/3"](
-      Type.atom("delay"),
-      action,
-      Type.integer(0),
-    );
+    // The server sends a command's next_action unchecked, so it can be any term.
+    if (!Type.isMap(action)) {
+      Interpreter.raiseFramelessError(["badmap", action]);
+    }
+
+    const delay = Type.mapGet(action, Type.atom("delay")) ?? Type.integer(0);
 
     setTimeout(() => {
       Hologram.enqueueAction(action, epoch, actorKeyChanges, isPushed);
@@ -2145,6 +2141,17 @@ export default class Hologram {
       headVnode.children = headVnode.children.filter(
         (childVnode) => childVnode?.key !== key,
       );
+    }
+  }
+
+  // Records a timing when a benchmark asked for them by putting an array at
+  // globalThis.Hologram.timings before the page script ran. The time is unrounded, and "at" is
+  // the time of the push since the navigation started.
+  static #recordTiming(entry) {
+    const timings = globalThis.Hologram.timings;
+
+    if (Array.isArray(timings)) {
+      timings.push({...entry, at: performance.now()});
     }
   }
 
@@ -3356,7 +3363,7 @@ export default class Hologram {
     $.mountWhenReady(isPageModuleRegistered);
   }
 
-  // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
+  // Deps: [:maps.get/2, :maps.put/3]
   // startedComponentStruct is the struct the action started with (see
   // ComponentRegistry.putComponentStruct).
   static #processActionResult(
@@ -3465,6 +3472,12 @@ export default class Hologram {
 
       globalThis.Hologram.isProfilingEnabled = false;
 
+      $.#recordTiming({
+        kind: "action",
+        name: Type.atomToString(name),
+        ms: performance.now() - startTime,
+      });
+
       console.log(
         "Hologram: action",
         `:${Type.atomToString(name)}`,
@@ -3499,11 +3512,8 @@ export default class Hologram {
         );
       }
 
-      const delay = Erlang_Maps["get/3"](
-        Type.atom("delay"),
-        nextAction,
-        Type.integer(0),
-      );
+      const delay =
+        Type.mapGet(nextAction, Type.atom("delay")) ?? Type.integer(0);
 
       // A next action belongs to whatever page its parent belonged to, so it inherits the
       // parent's stamp rather than reading the epoch afresh. That matters when the next action

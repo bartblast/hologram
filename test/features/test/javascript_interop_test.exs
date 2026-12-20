@@ -225,6 +225,20 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> assert_text(css("#call_result"), "{:mapped, [20, 30, 40]}")
     end
 
+    feature "compiled :binary.replace/3", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback compiled binary replace"))
+      |> assert_text(css("#call_result"), ~s/"acc"/)
+    end
+
+    feature "compiled :maps.fold/3", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback compiled maps fold"))
+      |> assert_text(css("#call_result"), "103")
+    end
+
     feature "Enum.map/2 with &Task.await/1", %{session: session} do
       session
       |> visit(AsyncPage)

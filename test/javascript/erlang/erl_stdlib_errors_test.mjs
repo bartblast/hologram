@@ -1351,6 +1351,53 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("maps fold: ordered iterator skips its fragment", () => {
+      const fun = Type.anonymousFunction(3, [], contextFixture());
+
+      const iterator = Type.improperList([
+        Type.list([Type.atom("b"), Type.atom("a")]),
+        Type.map([
+          [Type.atom("a"), Type.integer(1)],
+          [Type.atom("b"), Type.integer(2)],
+        ]),
+      ]);
+
+      const stacktrace = mapsStacktrace(
+        "fold",
+        Type.list([fun, Type.atom("b"), iterator]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("maps fold: ordered iterator that names a missing key", () => {
+      const fun = Type.anonymousFunction(3, [], contextFixture());
+
+      const iterator = Type.improperList([
+        Type.list([Type.atom("a"), Type.atom("c")]),
+        Type.map([
+          [Type.atom("a"), Type.integer(1)],
+          [Type.atom("b"), Type.integer(2)],
+        ]),
+      ]);
+
+      const stacktrace = mapsStacktrace(
+        "fold",
+        Type.list([fun, Type.atom("b"), iterator]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(3), Type.bitstring("not a map or an iterator")],
+        ]),
+      );
+    });
+
     it("maps from_keys: improper list", () => {
       const stacktrace = mapsStacktrace(
         "from_keys",
