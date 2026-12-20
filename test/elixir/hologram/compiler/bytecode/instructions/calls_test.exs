@@ -420,22 +420,22 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "bif with a fail label and a check of the types only keeps the try after it" do
       body = [
-        {:bif, :binary_part, {:f, 3}, [{:x, 0}, {:integer, 0}, {:integer, 1}], {:x, 1}},
+        {:gc_bif, :float, {:f, 3}, 1, [{:x, 0}], {:x, 1}},
         :return,
         {:label, 3},
         :return
       ]
 
       assert compile(body) =~
-               "case 2:\nif (!(Type.isBinary(x0))) {label = 3; continue body;}\n" <>
-                 ~s/try { x1 = Erlang["binary_part\/3"](x0, c0, c1); } catch (error) { / <>
+               "case 2:\nif (!(Type.isNumber(x0))) {label = 3; continue body;}\n" <>
+                 ~s/try { x1 = Erlang["float\/1"](x0); } catch (error) { / <>
                  "if (!(error instanceof HologramBoxedError)) throw error; " <>
                  "{label = 3; continue body;} }\n"
     end
 
     test "bif with a fail label and literals that pass a check of the types only keeps the try" do
       body = [
-        {:bif, :binary_part, {:f, 3}, [{:literal, "abc"}, {:integer, 0}, {:integer, 1}], {:x, 1}},
+        {:gc_bif, :float, {:f, 3}, 1, [{:integer, 1}], {:x, 1}},
         :return,
         {:label, 3},
         :return
@@ -444,11 +444,45 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       js = compile(body)
 
       assert js =~
-               ~s/case 2:\ntry { x1 = Erlang["binary_part\/3"](c0, c1, c2); } catch (error) { / <>
+               ~s/case 2:\ntry { x1 = Erlang["float\/1"](c0); } catch (error) { / <>
                  "if (!(error instanceof HologramBoxedError)) throw error; " <>
                  "{label = 3; continue body;} }\n"
 
       refute js =~ "Type.is"
+    end
+
+    test "bif with a fail label and binary_part/3 checks the range and has no try" do
+      body = [
+        {:bif, :binary_part, {:f, 3}, [{:x, 0}, {:integer, 1}, {:x, 2}], {:x, 1}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      js = compile(body)
+
+      assert js =~
+               "case 2:\nif (!(Type.isBinary(x0) && Type.isInteger(x2) && " <>
+                 "1 <= Bitstring.byteCount(x0) && x2 >= -1 && " <>
+                 "x2 <= Bitstring.byteCount(x0) - 1)) {label = 3; continue body;}\n" <>
+                 ~s/x1 = Erlang["binary_part\/3"](x0, c0, x2);\nreturn x0;\n/
+
+      refute js =~ "try {"
+    end
+
+    test "bif with a fail label and binary_part/3 out of a literal binary only jumps" do
+      body = [
+        {:bif, :binary_part, {:f, 3}, [{:literal, "abc"}, {:integer, 2}, {:integer, 2}], {:x, 1}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      js = compile(body)
+
+      assert js =~ "case 2:\n{label = 3; continue body;}\nreturn x0;\n"
+      refute js =~ "binary_part"
+      refute js =~ "const c0"
     end
 
     test "gc_bif in a body writes the location first" do
@@ -647,6 +681,40 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                  ~s/x0 * 5 + 0 : Erlang["*\/2"](x0, 5); } catch (error) { / <>
                  "if (!(error instanceof HologramBoxedError)) throw error; " <>
                  "{label = 3; continue body;} }\n"
+    end
+
+    test "gc_bif / with a fail label checks the divisor too and keeps the try" do
+      body = [
+        {:gc_bif, :/, {:f, 3}, 2, [{:x, 0}, {:x, 1}], {:x, 1}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      assert compile(body) =~
+               "\nif (!(Type.isNumber(x0) && Type.isNumber(x1) && " <>
+                 "(Type.isFloat(x1) ? Type.floatToNumber(x1) !== 0 : x1 !== 0))) " <>
+                 "{label = 3; continue body;}\n" <>
+                 ~s/try { x1 = Erlang["\/\/2"](x0, x1); } catch (error) { / <>
+                 "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                 "{label = 3; continue body;} }\n"
+    end
+
+    test "gc_bif / by a literal zero with a fail label only jumps" do
+      for divisor <- [{:integer, 0}, {:float, 0.0}, {:float, -0.0}] do
+        body = [
+          {:gc_bif, :/, {:f, 3}, 1, [{:x, 0}, divisor], {:x, 1}},
+          :return,
+          {:label, 3},
+          :return
+        ]
+
+        js = compile(body)
+
+        assert js =~ "case 2:\n{label = 3; continue body;}\nreturn x0;\n"
+        refute js =~ "Erlang["
+        refute js =~ "const c0"
+      end
     end
 
     test "gc_bif div and rem by a nonzero literal with a fail label check the dividend only" do
@@ -2329,6 +2397,21 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       {[:ad, :fd, :ml, :sb, :sl, :sr], [[:a, 1], [1, :a], [{}, 1.0]]},
       {[:sl, :sr], [[1.0, 1], [1, 1.0]]},
       {[:bp], [[:a, 0, 1], [<<1::3>>, 0, 0], ["abc", 0.0, 1], ["abc", 0, :a], ["abc", 0, 1.0]]},
+      {[:bp],
+       [
+         ["abc", -1, 0],
+         ["abc", -1, 1],
+         ["abc", 4, 0],
+         ["abc", 0, 4],
+         ["abc", 1, 3],
+         ["abc", 3, -4],
+         ["abc", 1, -2],
+         ["abc", Integer.pow(2, 60), 1],
+         ["abc", -Integer.pow(2, 60), 1],
+         ["abc", 1, Integer.pow(2, 60)],
+         ["abc", 1, -Integer.pow(2, 60)]
+       ]},
+      {[:fd], [[1, 0], [1, 0.0], [1, -0.0], [1.0, 0], [Integer.pow(2, 60), 0], [:a, 0]]},
       {[:ba, :bo, :bx, :dv, :rm], [[:a, 1], [1, :a], [1.0, 1], [1, 1.0]]},
       {[:dv, :rm], [[1, 0], [Integer.pow(2, 60), 0]]},
       {[:bn, :d7, :dz, :r7, :rz], [[1.0], [:a]]},
@@ -2456,8 +2539,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
           ) ++
           for(name <- [:d7, :r7], arg <- [-15, 0, 15, big, -big], do: {name, [arg]})
 
-      # Calls whose BIF can still raise after its arguments pass the check: on a float overflow, a
-      # zero divisor, an integer too big for a double or a range outside the binary.
+      # Calls whose BIF can still raise after its arguments pass the check, on a float overflow or
+      # an integer too big for a double, and calls of binary_part/3 that hold.
       huge = Integer.pow(2, 1100)
 
       partial_calls =
@@ -2478,7 +2561,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
           ],
           do: {name, args}
         ) ++
-          for(args <- [[1, 0], [1, 0.0], [1.0, 0], [1.0e308, 0.1], [huge, 2]], do: {:fd, args}) ++
+          for(args <- [[1.0e308, 0.1], [huge, 2], [1, -0.5], [0, 2]], do: {:fd, args}) ++
           for(arg <- [-3, 0, 2, 2.5, big, huge, -huge], do: {:ft, [arg]}) ++
           for(
             name <- [:sl, :sr],
@@ -2488,15 +2571,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
           for(
             args <- [
               ["abc", 1, 1],
+              ["abc", 0, 0],
               ["abc", 0, 3],
+              ["abc", 3, 0],
+              ["abc", 3, -3],
+              ["abc", 1, 2],
+              ["abc", 1, -1],
               ["abc", 2, -1],
-              ["abc", 2, 5],
-              ["abc", 3, -4],
-              ["abc", -1, 1],
-              ["abc", 4, 0],
-              ["abc", big, 1],
-              ["abc", 1, big],
-              ["abc", 1, -big]
+              ["abc", 2, -2],
+              ["", 0, 0]
             ],
             do: {:bp, args}
           )
@@ -2595,8 +2678,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "an error that isn't boxed escapes a guard bif", %{tmp_dir: tmp_dir} do
       source = """
       -module(calls_test_guard_escape).
-      -export([p/3]).
-      p(B, S, L) when binary_part(B, S, L) =:= <<>> -> yes; p(_, _, _) -> no.
+      -export([p/1]).
+      p(X) when float(X) > 1 -> big; p(_) -> small.
       """
 
       binary = compile_erlang(source)
@@ -2604,14 +2687,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       assert Enum.any?(
                bodies.p,
-               &match?({:gc_bif, :binary_part, {:f, label}, _, [_, _, _], _} when label > 0, &1)
+               &match?({:gc_bif, :float, {:f, label}, _, [_], _} when label > 0, &1)
              )
 
-      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "binary_part", 3);/
+      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "float", 1);/
 
-      assert [{:crash, message}] =
-               run_js(binary, [{:p, ["abc", 0, 1]}], tmp_dir, setup_js: setup_js)
-
+      assert [{:crash, message}] = run_js(binary, [{:p, [2]}], tmp_dir, setup_js: setup_js)
       assert message =~ "is not yet ported"
     end
 

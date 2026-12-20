@@ -229,8 +229,8 @@ defmodule Hologram.Compiler.Bytecode.GuardChecksTest do
       assert new_context.constants == context.constants
     end
 
-    test "+/2, -/2, */2 and //2", %{context: context} do
-      for name <- [:+, :-, :*, :/] do
+    test "+/2, -/2 and */2", %{context: context} do
+      for name <- [:+, :-, :*] do
         assert {:partial, "Type.isNumber(x0) && Type.isNumber(x1)", new_context} =
                  check(context, name, [{:x, 0}, {:x, 1}])
 
@@ -244,6 +244,31 @@ defmodule Hologram.Compiler.Bytecode.GuardChecksTest do
         assert check(context, name, [{:float, 1.0e308}, {:integer, 0}]) == :none
         assert {:always_raises, ^context} = check(context, name, [{:atom, :a}, {:x, 0}])
       end
+    end
+
+    test "//2", %{context: context} do
+      assert {:partial,
+              "Type.isNumber(x0) && Type.isNumber(x1) && " <>
+                "(Type.isFloat(x1) ? Type.floatToNumber(x1) !== 0 : x1 !== 0)", new_context} =
+               check(context, :/, [{:x, 0}, {:x, 1}])
+
+      assert new_context.registers == MapSet.new([{:x, 0}, {:x, 1}])
+
+      for divisor <- [{:integer, 2}, {:integer, -9_007_199_254_740_992}, {:float, 1.0e-308}] do
+        assert {:partial, "Type.isNumber(x0)", _context} = check(context, :/, [{:x, 0}, divisor])
+      end
+
+      assert {:partial,
+              "Type.isNumber(x0) && (Type.isFloat(x0) ? Type.floatToNumber(x0) !== 0 : x0 !== 0)",
+              _context} = check(context, :/, [{:integer, 0}, {:x, 0}])
+
+      assert check(context, :/, [{:float, 1.0e308}, {:float, 0.5}]) == :none
+
+      for divisor <- [{:integer, 0}, {:float, 0.0}, {:float, -0.0}, {:atom, :a}] do
+        assert {:always_raises, ^context} = check(context, :/, [{:x, 0}, divisor])
+      end
+
+      assert {:always_raises, ^context} = check(context, :/, [{:atom, :a}, {:x, 0}])
     end
 
     test "float/1", %{context: context} do
@@ -265,18 +290,74 @@ defmodule Hologram.Compiler.Bytecode.GuardChecksTest do
       end
     end
 
-    test "binary_part/3", %{context: context} do
-      assert {:partial, "Type.isBinary(x0) && Type.isInteger(x1) && Type.isInteger(x2)", _context} =
+    test "binary_part/3 with registers", %{context: context} do
+      assert {:exact,
+              "Type.isBinary(x0) && Type.isInteger(x1) && Type.isInteger(x2) && " <>
+                "x1 >= 0 && x1 <= Bitstring.byteCount(x0) && " <>
+                "x2 >= -x1 && x2 <= Bitstring.byteCount(x0) - x1", new_context} =
                check(context, :binary_part, [{:x, 0}, {:x, 1}, {:x, 2}])
 
-      assert {:partial, "Type.isBinary(x0)", new_context} =
-               check(context, :binary_part, [{:x, 0}, {:integer, 0}, {:integer, 1}])
+      assert new_context.registers == MapSet.new([{:x, 0}, {:x, 1}, {:x, 2}])
+      assert new_context.constants == context.constants
+    end
+
+    test "binary_part/3 with a literal start or length", %{context: context} do
+      assert {:exact,
+              "Type.isBinary(x0) && 2 <= Bitstring.byteCount(x0) && " <>
+                "-1 <= Bitstring.byteCount(x0) - 2", new_context} =
+               check(context, :binary_part, [{:x, 0}, {:integer, 2}, {:integer, -1}])
 
       assert new_context.constants == context.constants
 
-      assert check(context, :binary_part, [{:literal, "abc"}, {:integer, 0}, {:integer, 9}]) ==
-               :none
+      assert {:exact,
+              "Type.isBinary(x0) && Type.isInteger(x1) && x1 >= 0 && " <>
+                "x1 <= Bitstring.byteCount(x0) && " <>
+                "9007199254740992n >= -x1 && 9007199254740992n <= Bitstring.byteCount(x0) - x1",
+              _context} =
+               check(context, :binary_part, [{:x, 0}, {:x, 1}, {:integer, 9_007_199_254_740_992}])
 
+      for start <- [-1, -9_007_199_254_740_992] do
+        assert {:always_raises, ^context} =
+                 check(context, :binary_part, [{:x, 0}, {:integer, start}, {:x, 1}])
+      end
+    end
+
+    test "binary_part/3 with a literal binary", %{context: context} do
+      assert {:exact, "Type.isInteger(x0) && Type.isInteger(x1) && " <> relation, _context} =
+               check(context, :binary_part, [{:literal, "abc"}, {:x, 0}, {:x, 1}])
+
+      assert relation == "x0 >= 0 && x0 <= 3 && x1 >= -x0 && x1 <= 3 - x0"
+
+      assert {:exact, "Type.isInteger(x0) && x0 >= -1 && x0 <= 2", _context} =
+               check(context, :binary_part, [{:literal, "abc"}, {:integer, 1}, {:x, 0}])
+
+      for start <- [4, 9_007_199_254_740_992] do
+        assert {:always_raises, ^context} =
+                 check(context, :binary_part, [{:literal, "abc"}, {:integer, start}, {:x, 0}])
+      end
+    end
+
+    test "binary_part/3 with literals only", %{context: context} do
+      for {start, length} <- [{0, 0}, {0, 3}, {3, 0}, {3, -3}, {1, 2}, {2, -2}] do
+        assert {:never_raises, ^context} =
+                 check(context, :binary_part, [
+                   {:literal, "abc"},
+                   {:integer, start},
+                   {:integer, length}
+                 ])
+      end
+
+      for {start, length} <- [{-1, 0}, {4, 0}, {0, 4}, {1, 3}, {3, -4}, {0, -1}] do
+        assert {:always_raises, ^context} =
+                 check(context, :binary_part, [
+                   {:literal, "abc"},
+                   {:integer, start},
+                   {:integer, length}
+                 ])
+      end
+    end
+
+    test "binary_part/3 with a literal of the wrong type", %{context: context} do
       for args <- [
             [{:literal, <<1::3>>}, {:x, 0}, {:x, 1}],
             [{:x, 0}, {:float, 0.0}, {:x, 1}],

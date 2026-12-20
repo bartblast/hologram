@@ -33,6 +33,7 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
     {:abs, 1} => [:number],
     {:and, 2} => [:boolean, :boolean],
     {:band, 2} => [:integer, :integer],
+    {:binary_part, 3} => [:binary, :integer, :integer],
     {:bit_size, 1} => [:bitstring],
     {:bnot, 1} => [:integer],
     {:bor, 2} => [:integer, :integer],
@@ -59,16 +60,14 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
     {:xor, 2} => [:boolean, :boolean]
   }
 
-  # The BIFs that can raise on arguments the predicates pass: +, - and * on a float overflow, / on
-  # a zero divisor or an overflow, float/1 on an integer too big for a double, binary_part/3 on a
-  # range outside the binary. bsl/2 and bsr/2 raise system_limit on a huge shift on the BEAM,
-  # which their ports don't do yet.
+  # The BIFs that can raise on arguments the predicates pass: +, -, * and / on a float overflow or
+  # an integer too big for a double, float/1 on such an integer. bsl/2 and bsr/2 raise
+  # system_limit on a huge shift on the BEAM, which their ports don't do yet.
   @partial_predicates %{
     {:*, 2} => [:number, :number],
     {:+, 2} => [:number, :number],
     {:-, 2} => [:number, :number],
-    {:/, 2} => [:number, :number],
-    {:binary_part, 3} => [:binary, :integer, :integer],
+    {:/, 2} => [:number, :nonzero_number],
     {:bsl, 2} => [:integer, :integer],
     {:bsr, 2} => [:integer, :integer],
     {:float, 1} => [:number]
@@ -188,7 +187,56 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
     {:ok, ["Type.mapHas(#{map}, #{key})"], new_context}
   end
 
+  # The binary is a binary and the start and the length are integers here. The port raises when the
+  # start falls outside 0..n or the range it gives with the length does, n being the byte count.
+  # A BigInt start fails start <= n before -start or n - start runs, so those see only JS numbers,
+  # and a BigInt length compares correctly with them.
+  defp relation_conjuncts(:binary_part, [binary, start, length], context) do
+    size = byte_count(binary)
+    start = bound(start)
+    length = bound(length)
+
+    [
+      {start, :>=, {:known, 0}},
+      {start, :<=, size},
+      {length, :>=, negate(start)},
+      {length, :<=, subtract(size, start)}
+    ]
+    |> Enum.reduce_while({:ok, []}, &put_comparison/2)
+    |> then(fn
+      {:ok, conjuncts} -> {:ok, Enum.reverse(conjuncts), context}
+      :always_raises -> :always_raises
+    end)
+  end
+
   defp relation_conjuncts(_name, _values, context), do: {:ok, [], context}
+
+  defp byte_count({:literal, binary}), do: {:known, byte_size(binary)}
+
+  defp byte_count({:js, js}), do: {:js, "Bitstring.byteCount(#{js})"}
+
+  defp bound({:literal, integer}), do: {:known, integer}
+
+  defp bound({:js, js}), do: {:js, js}
+
+  defp negate({:known, integer}), do: {:known, -integer}
+
+  defp negate({:js, js}), do: {:js, "-#{js}"}
+
+  defp subtract({:known, left}, {:known, right}), do: {:known, left - right}
+
+  defp subtract(left, right), do: {:js, "#{bound_js(left)} - #{bound_js(right)}"}
+
+  defp put_comparison({{:known, left}, operator, {:known, right}}, acc) do
+    if apply(Kernel, operator, [left, right]), do: {:cont, acc}, else: {:halt, :always_raises}
+  end
+
+  defp put_comparison({left, operator, right}, {:ok, conjuncts}),
+    do: {:cont, {:ok, ["#{bound_js(left)} #{operator} #{bound_js(right)}" | conjuncts]}}
+
+  defp bound_js({:known, integer}), do: SmallIntegers.literal(integer)
+
+  defp bound_js({:js, js}), do: js
 
   defp js({:js, js}, context), do: {js, context}
 
@@ -211,6 +259,12 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
 
   # An integer 0 is always the JS number 0, never 0n, so !== 0 is exact.
   defp predicate_js(:nonzero_integer, js), do: "Type.isInteger(#{js}) && #{js} !== 0"
+
+  # -0.0 !== 0 is false in JS, as -0.0 is a zero divisor on the BEAM too.
+  defp predicate_js(:nonzero_number, js),
+    do:
+      "Type.isNumber(#{js}) && " <>
+        "(Type.isFloat(#{js}) ? Type.floatToNumber(#{js}) !== 0 : #{js} !== 0)"
 
   defp predicate_js(:nonempty_list, js), do: "Type.isList(#{js}) && !Type.isEmptyList(#{js})"
 
@@ -235,6 +289,8 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
   defp holds?(:non_negative_integer, term), do: is_integer(term) and term >= 0
 
   defp holds?(:nonzero_integer, term), do: is_integer(term) and term != 0
+
+  defp holds?(:nonzero_number, term), do: is_number(term) and term != 0
 
   defp holds?(:nonempty_list, term), do: is_list(term) and term != []
 
