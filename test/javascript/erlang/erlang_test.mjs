@@ -11617,10 +11617,54 @@ describe("Erlang", () => {
       );
     });
 
+    it("keeps the reason and the args when args is an improper list and error_info is given", () => {
+      CallStack.push(buildCallerFrame());
+
+      const reason = Type.atom("my_reason");
+      const args = Type.improperList([Type.integer(1), Type.integer(2)]);
+      const errorInfo = Type.map();
+
+      const options = Type.list([
+        Type.tuple([Type.atom("error_info"), errorInfo]),
+      ]);
+
+      const normalizeSpy = sinon.spy(Elixir_Exception, "normalize/3");
+
+      let caught;
+
+      try {
+        error(reason, args, options);
+      } catch (e) {
+        caught = e;
+      } finally {
+        normalizeSpy.restore();
+      }
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, reason);
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {...buildCallerFrame(), arityOrArgs: args, errorInfo},
+      ]);
+
+      // Exception.normalize/3 takes the length of args that aren't an arity,
+      // which an improper list doesn't have.
+      assert.deepStrictEqual(
+        normalizeSpy.lastCall.args[2],
+        Type.list([
+          CallStack.boxFrame({
+            ...buildCallerFrame(),
+            arityOrArgs: 0,
+            errorInfo,
+          }),
+        ]),
+      );
+    });
+
     // Client-only test with no Elixir consistency twin - a server stacktrace
     // is never empty, while the client call stack is empty whenever frame
     // tracking is disabled.
-    it("attaches an all-null raising frame when the call stack is empty", () => {
+    it("attaches a nameless raising frame with arity 0 when the call stack is empty", () => {
       let caught;
 
       try {
@@ -11634,7 +11678,7 @@ describe("Erlang", () => {
           module: null,
           moduleIsAtom: false,
           function: null,
-          arityOrArgs: null,
+          arityOrArgs: 0,
           file: null,
           line: null,
           errorInfo: null,

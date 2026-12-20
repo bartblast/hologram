@@ -6032,6 +6032,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert result == %ArgumentError{message: expected_message}
     end
+
+    test "keeps the reason and the args when args is an improper list and error_info is given" do
+      caller = fn -> :erlang.error(:my_reason, wrap_term([1 | 2]), error_info: %{}) end
+
+      {reason, top_frame} =
+        try do
+          caller.()
+        catch
+          :error, reason -> {reason, hd(wrap_term(__STACKTRACE__))}
+        end
+
+      assert reason == :my_reason
+
+      assert {_module, _function, [1 | 2], [file: _file, line: _line, error_info: %{}]} =
+               top_frame
+    end
   end
 
   describe "exit/1" do
