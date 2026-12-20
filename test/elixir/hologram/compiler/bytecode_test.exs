@@ -542,6 +542,147 @@ defmodule Hologram.Compiler.BytecodeTest do
     end
   end
 
+  describe "compile/3 with :pausable_mfas" do
+    @source """
+    -module(pausable_test).
+    -export([a/1, b/1, t/1]).
+    a(X) -> {a_constant, c(X)}.
+    b(X) -> X.
+    c(X) -> b(X).
+    t(F) -> F().
+    """
+
+    @functions MapSet.new(a: 1, b: 1)
+
+    test "lays out the pausable functions next to the plain ones" do
+      js =
+        compile_source(@source,
+          functions: @functions,
+          pausable_mfas: MapSet.new([{:pausable_test, :a, 1}, {:pausable_test, :c, 1}])
+        )
+
+      assert js ==
+               normalize_newlines("""
+               (() => {
+               const $ = Interpreter.scheduler(), X = $.state.x;
+               const c0 = Type.atom("a_constant");
+               const f0 = Interpreter.definePausableFunction("pausable_test", "a", 1, function p(S, label = 2) {
+               let x0 = X[0];
+               body: for (;;) {
+               switch (label) {
+               case 2:
+               Interpreter.setFrameLocation("pausable_test.erl", 3);
+               X[0] = x0; S.push(p, 3); return f2.entry;
+               case 3:
+               x0 = Type.tuple([c0, x0]);
+               X[0] = x0; return S.pop();
+               }
+               }
+               });
+               const f1 = Interpreter.defineErlangFunction("pausable_test", "b", 1, (x0) => {
+               return x0;
+               });
+               const f2 = Interpreter.definePausableFunction("pausable_test", "c", 1, function p(S) {
+               let x0 = X[0];
+               Interpreter.markTailCall("pausable_test.erl", 5);
+               X[0] = f1(x0); return S.pop();
+               }, false);
+               })();
+               """)
+    end
+
+    test "gives the same output for an empty set and for a set of other modules' functions" do
+      js = compile_source(@source, [])
+
+      assert compile_source(@source, pausable_mfas: MapSet.new()) == js
+      assert compile_source(@source, pausable_mfas: MapSet.new([{:other, :a, 1}])) == js
+    end
+
+    test "gives a function of the copy set its pausable version and its copy" do
+      mfas = MapSet.new([{:pausable_test, :b, 1}])
+
+      js =
+        compile_source(@source,
+          functions: MapSet.new(b: 1),
+          copy_mfas: mfas,
+          pausable_mfas: mfas
+        )
+
+      assert js =~ ~s/const f1 = Interpreter.definePausableFunction("pausable_test", "b", 1, /
+
+      assert js =~
+               ~s/const w1 = Interpreter.defineErlangFunctionCopy("pausable_test", "b", 1, async/
+    end
+
+    test "raises for a function in the async set too" do
+      mfas = MapSet.new([{:pausable_test, :b, 1}])
+
+      assert_raise ArgumentError,
+                   ":pausable_test.b/1 is in both the pausable set and the async set",
+                   fn -> compile_source(@source, async_mfas: mfas, pausable_mfas: mfas) end
+    end
+
+    test "raises for a bad function that's left out of the output too" do
+      mfas = MapSet.new([{:pausable_test, :b, 1}])
+
+      assert_raise ArgumentError,
+                   ":pausable_test.b/1 is in both the pausable set and the async set",
+                   fn ->
+                     compile_source(@source,
+                       functions: MapSet.new(t: 1),
+                       async_mfas: mfas,
+                       pausable_mfas: mfas
+                     )
+                   end
+    end
+
+    test "raises for a skipped function" do
+      assert_raise ArgumentError,
+                   ":pausable_test.b/1 is in the pausable set, but it's skipped, so it has no " <>
+                     "pausable version",
+                   fn ->
+                     compile_source(@source,
+                       skip: MapSet.new(b: 1),
+                       pausable_mfas: MapSet.new([{:pausable_test, :b, 1}])
+                     )
+                   end
+    end
+
+    test "raises for a BIF, skipped or not" do
+      {:lists, binary, _file} = :code.get_object_code(:lists)
+      beam_file = BeamFile.read(binary)
+
+      for skip <- [MapSet.new(), MapSet.new(member: 2)] do
+        assert_raise ArgumentError,
+                     ":lists.member/2 is in the pausable set, but it's a BIF, so it has no " <>
+                       "pausable version",
+                     fn ->
+                       compile(beam_file, families(),
+                         functions: MapSet.new(reverse: 1),
+                         skip: skip,
+                         pausable_mfas: MapSet.new([{:lists, :member, 2}])
+                       )
+                     end
+      end
+    end
+
+    test "raises for a function compiled as a table search" do
+      {:unicode_util, binary, _file} = :code.get_object_code(:unicode_util)
+
+      assert_raise ArgumentError,
+                   ":unicode_util.lookup_category/1 is in the pausable set, but it's compiled " <>
+                     "as a table search, which can't pause",
+                   fn ->
+                     binary
+                     |> BeamFile.read()
+                     |> compile(families(),
+                       functions: MapSet.new(lookup_category: 1),
+                       pausable_mfas: MapSet.new([{:unicode_util, :lookup_category, 1}])
+                     )
+                   end
+    end
+  end
+
   describe "compile/3 with :stacktraces?" do
     # The -file attribute gives the functions the path of a source file, as in an Erlang dep.
     @source ~S"""
@@ -599,7 +740,7 @@ defmodule Hologram.Compiler.BytecodeTest do
 
     defp location_marks(js), do: Enum.filter(@location_marks, &String.contains?(js, &1))
 
-    defp async_location_mfas do
+    defp location_mfas do
       beam_file =
         @source
         |> compile_erlang()
@@ -618,9 +759,24 @@ defmodule Hologram.Compiler.BytecodeTest do
     end
 
     test "off leaves out the locations in waiting code" do
-      js = compile_locations(async_mfas: async_location_mfas(), stacktraces?: false)
+      js = compile_locations(async_mfas: location_mfas(), stacktraces?: false)
 
       assert js =~ ~s/Interpreter.defineErlangFunction("location_test", "run", 2, async (/
+      assert location_marks(js) == []
+    end
+
+    # A tail call of a pausable function to another one drops the frame, so it marks nothing.
+    test "off leaves out the locations in pausable code" do
+      opts = [pausable_mfas: location_mfas()]
+
+      assert [stacktraces?: true]
+             |> Enum.concat(opts)
+             |> compile_locations()
+             |> location_marks() == ["Interpreter.setFrameLocation(", ".erl"]
+
+      js = compile_locations([{:stacktraces?, false} | opts])
+
+      assert js =~ ~s/Interpreter.definePausableFunction("location_test", "run", 2, /
       assert location_marks(js) == []
     end
 
