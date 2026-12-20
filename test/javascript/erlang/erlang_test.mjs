@@ -7944,6 +7944,38 @@ describe("Erlang", () => {
         );
       });
 
+      it("gives the original object for the reference of an ETS table", () => {
+        const ref = ERTS.etsTables.create({
+          heir: null,
+          isNamed: false,
+          keypos: 1,
+          name: Type.atom("my_table"),
+          protection: "protected",
+          type: "set",
+        }).id;
+
+        const otherRef = ERTS.uniqueReference();
+
+        try {
+          assert.strictEqual(
+            binary_to_term(Erlang["term_to_binary/1"](ref)),
+            ref,
+          );
+
+          ERTS.etsTables.delete(ERTS.etsTables.find(ref, "write"));
+          assert.strictEqual(
+            binary_to_term(Erlang["term_to_binary/1"](ref)),
+            ref,
+          );
+
+          const result = binary_to_term(Erlang["term_to_binary/1"](otherRef));
+          assert.deepStrictEqual(result, otherRef);
+          assert.notStrictEqual(result, otherRef);
+        } finally {
+          ERTS.etsTables.reset();
+        }
+      });
+
       it("decodes a first ID word over 18 bits in NEWER_REFERENCE_EXT", () => {
         const binary = Bitstring.fromBytes([
           131, 90, 0, 1, 119, 1, 110, 0, 0, 0, 1, 0, 4, 0, 0,
@@ -17825,6 +17857,32 @@ describe("Erlang", () => {
             "not a textual representation of a reference",
           ),
         );
+      }
+    });
+
+    it("gives the original object for the reference of an ETS table", () => {
+      const ref = ERTS.etsTables.create({
+        heir: null,
+        isNamed: false,
+        keypos: 1,
+        name: Type.atom("my_table"),
+        protection: "protected",
+        type: "set",
+      }).id;
+
+      const otherRef = ERTS.uniqueReference();
+
+      try {
+        assert.strictEqual(list_to_ref(Erlang["ref_to_list/1"](ref)), ref);
+
+        ERTS.etsTables.delete(ERTS.etsTables.find(ref, "write"));
+        assert.strictEqual(list_to_ref(Erlang["ref_to_list/1"](ref)), ref);
+
+        const result = list_to_ref(Erlang["ref_to_list/1"](otherRef));
+        assert.deepStrictEqual(result, otherRef);
+        assert.notStrictEqual(result, otherRef);
+      } finally {
+        ERTS.etsTables.reset();
       }
     });
 

@@ -77,7 +77,7 @@ import Type from "../type.mjs";
 // and BytecodeRunner calls, runs as the root process: PID ERTS.INIT_PID (#PID<0.0.0>, number 0),
 // never queued and never ending, with a mailbox but no stack and no entry. Scheduler.current() is
 // the running process, or the root process outside the loop. reset() starts the counter and the
-// table over and makes a new root process.
+// table over, makes a new root process and drops the ETS tables.
 //
 // Each process has its own call stack (erts/call_stack.mjs) and its own dictionary
 // (erts/process_dictionary.mjs). The loop installs a process's frames and dictionary with
@@ -630,6 +630,7 @@ export default class Scheduler {
     state.process = null;
     state.stack = null;
     state.x.length = 0;
+    ERTS.etsTables.reset();
     ProcessDictionary.clear();
   }
 
@@ -766,7 +767,7 @@ export default class Scheduler {
         }
 
         // Dropping everything that holds an ended process. Each later place that holds a process
-        // (links and monitors #2307, registered names #2308, ETS #2315) drops it here too.
+        // (links and monitors #2307, registered names #2308) drops it here too.
         if (process.status === "done" || process.status === "failed") {
           dropTimers(process);
           process.stack = null;
@@ -774,6 +775,7 @@ export default class Scheduler {
           process.dictionary = null;
           process.mailbox = null;
           processTable.delete(process.id);
+          ERTS.etsTables.releaseOwnedBy(process.pid);
         }
       }
     } finally {

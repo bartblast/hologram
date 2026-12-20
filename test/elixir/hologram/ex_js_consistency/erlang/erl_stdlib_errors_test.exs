@@ -18,6 +18,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
     Enum.reduce(1..25_000, leaf, fn _index, iolist -> [1, [1, iolist, 2] | <<2>>] end)
   end
 
+  defp ets_error_info(cause) do
+    [error_info: %{cause: cause, module: :erl_stdlib_errors}]
+  end
+
   describe "format_error/2" do
     test "returns an empty map when the module has no formatter" do
       stacktrace = [{:some_module, :f, [1], @error_info}]
@@ -412,6 +416,292 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       stacktrace = [{:binary, :split, ["abc", "b", [:x]], @error_info}]
 
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{3 => "invalid options"}
+    end
+
+    test "ets delete/1: access cause" do
+      stacktrace = [{:ets, :delete, [:my_table], ets_error_info(:access)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the table identifier refers to an ETS table with insufficient access rights"
+             }
+    end
+
+    test "ets delete/1: id cause" do
+      stacktrace = [{:ets, :delete, [make_ref()], ets_error_info(:id)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the table identifier does not refer to an existing ETS table"
+             }
+    end
+
+    test "ets delete/1: type cause with a reference" do
+      stacktrace = [{:ets, :delete, [make_ref()], ets_error_info(:type)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid table identifier"
+             }
+    end
+
+    test "ets delete/1: type cause with another term" do
+      stacktrace = [{:ets, :delete, [1], ets_error_info(:type)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom or a table identifier"
+             }
+    end
+
+    test "ets delete/2: access cause" do
+      stacktrace = [{:ets, :delete, [:my_table, :a], ets_error_info(:access)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the table identifier refers to an ETS table with insufficient access rights"
+             }
+    end
+
+    test "ets delete/2: id cause" do
+      stacktrace = [{:ets, :delete, [make_ref(), :a], ets_error_info(:id)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the table identifier does not refer to an existing ETS table"
+             }
+    end
+
+    test "ets delete/2: type cause with a reference" do
+      stacktrace = [{:ets, :delete, [make_ref(), :a], ets_error_info(:type)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid table identifier"
+             }
+    end
+
+    test "ets delete/2: type cause with another term" do
+      stacktrace = [{:ets, :delete, [1, :a], ets_error_info(:type)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom or a table identifier"
+             }
+    end
+
+    test "ets insert: access cause" do
+      stacktrace = [{:ets, :insert, [:my_table, {1}], ets_error_info(:access)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the table identifier refers to an ETS table with insufficient access rights"
+             }
+    end
+
+    test "ets insert: bad object with a cause" do
+      stacktrace = [{:ets, :insert, [:my_table, :a], ets_error_info(:id)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the table identifier does not refer to an existing ETS table",
+               2 => "not a tuple"
+             }
+    end
+
+    test "ets insert: empty tuple" do
+      stacktrace = [{:ets, :insert, [:my_table, {}], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{2 => "is an empty tuple"}
+    end
+
+    test "ets insert: id cause" do
+      stacktrace = [{:ets, :insert, [:my_table, []], ets_error_info(:id)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the table identifier does not refer to an existing ETS table"
+             }
+    end
+
+    test "ets insert: improper list" do
+      stacktrace = [{:ets, :insert, [:my_table, [{1} | {2}]], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not a non-empty tuple or a list of non-empty tuples"
+             }
+    end
+
+    test "ets insert: list with an empty tuple" do
+      stacktrace = [{:ets, :insert, [:my_table, [{1}, {}]], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not a non-empty tuple or a list of non-empty tuples"
+             }
+    end
+
+    test "ets insert: list with a term that is not a tuple" do
+      stacktrace = [{:ets, :insert, [:my_table, [{1}, :a]], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not a non-empty tuple or a list of non-empty tuples"
+             }
+    end
+
+    test "ets insert: neither a tuple nor a list" do
+      stacktrace = [{:ets, :insert, [:my_table, :a], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{2 => "not a tuple"}
+    end
+
+    test "ets insert: type cause with a reference" do
+      stacktrace = [{:ets, :insert, [make_ref(), {1}], ets_error_info(:type)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid table identifier"
+             }
+    end
+
+    test "ets insert: type cause with another term" do
+      stacktrace = [{:ets, :insert, [1, {1}], ets_error_info(:type)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom or a table identifier"
+             }
+    end
+
+    test "ets insert: a tuple smaller than keypos gives no fragments" do
+      stacktrace = [{:ets, :insert, [:my_table, {1}], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "ets insert: a list with a tuple smaller than keypos gives no fragments" do
+      stacktrace = [{:ets, :insert, [:my_table, [{1}]], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "ets insert: improper arguments are formatted by the first two" do
+      stacktrace = [{:ets, :insert, [:my_table, {} | :a], ets_error_info(:id)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the table identifier does not refer to an existing ETS table",
+               2 => "is an empty tuple"
+             }
+    end
+
+    test "ets lookup: access cause" do
+      stacktrace = [{:ets, :lookup, [:my_table, :a], ets_error_info(:access)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the table identifier refers to an ETS table with insufficient access rights"
+             }
+    end
+
+    test "ets lookup: id cause" do
+      stacktrace = [{:ets, :lookup, [:my_table, :a], ets_error_info(:id)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the table identifier does not refer to an existing ETS table"
+             }
+    end
+
+    test "ets lookup: table_type cause" do
+      stacktrace = [{:ets, :lookup, [:my_table, :a], ets_error_info(:table_type)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 =>
+                 "the table identifier refers to an ETS table of a type not supported by this operation"
+             }
+    end
+
+    test "ets lookup: type cause with a reference" do
+      stacktrace = [{:ets, :lookup, [make_ref(), :a], ets_error_info(:type)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid table identifier"
+             }
+    end
+
+    test "ets lookup: type cause with another term" do
+      stacktrace = [{:ets, :lookup, [1, :a], ets_error_info(:type)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom or a table identifier"
+             }
+    end
+
+    test "ets lookup: type cause with an arity" do
+      stacktrace = [{:ets, :lookup, 2, ets_error_info(:type)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom or a table identifier"
+             }
+    end
+
+    test "ets new: name already exists" do
+      stacktrace = [{:ets, :new, [:my_table, []], ets_error_info(:already_exists)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "table name already exists"
+             }
+    end
+
+    test "ets new: bad options" do
+      stacktrace = [{:ets, :new, [:my_table, [:abc]], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{2 => "invalid options"}
+    end
+
+    test "ets new: name not an atom" do
+      stacktrace = [{:ets, :new, [1, []], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not an atom"}
+    end
+
+    test "ets new: options not a list" do
+      stacktrace = [{:ets, :new, [:my_table, :abc], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{2 => "not a list"}
+    end
+
+    test "ets new: options an improper list" do
+      stacktrace = [{:ets, :new, [:my_table, [:set | :abc]], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{2 => "not a proper list"}
+    end
+
+    test "ets new: bad name and options" do
+      stacktrace = [{:ets, :new, [1, :abc], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not a list"
+             }
+    end
+
+    test "ets new: bad name with already_exists cause" do
+      stacktrace = [{:ets, :new, [1, []], ets_error_info(:already_exists)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not an atom"}
+    end
+
+    test "ets new: an arity without a cause gives no fragments" do
+      stacktrace = [{:ets, :new, 2, @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "ets new: improper arguments without a cause give no fragments" do
+      stacktrace = [{:ets, :new, [1 | :abc], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "ets unknown functions are formatted by their cause" do
+      stacktrace = [{:ets, :my_fun, [:my_table, :a], ets_error_info(:id)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the table identifier does not refer to an existing ETS table"
+             }
+    end
+
+    test "ets causes about other arguments give no fragments" do
+      for cause <- [:badkey, :default, :keypos, :none, :not_owner, :owner, :position] do
+        stacktrace = [{:ets, :lookup, [:my_table, :a], ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+      end
     end
 
     test "lists keyfind: bad position" do
@@ -1149,6 +1439,63 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                      :match,
                      2,
                      :none
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises CaseClauseError for an unknown ets cause" do
+      stacktrace = [{:ets, :lookup, [:my_table, :a], ets_error_info(:abc)}]
+
+      assert_error CaseClauseError,
+                   build_case_clause_error_msg(:abc),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises CaseClauseError for an ets cause that is not an atom" do
+      stacktrace = [{:ets, :lookup, [:my_table, :a], ets_error_info({:id})}]
+
+      assert_error CaseClauseError,
+                   build_case_clause_error_msg({:id}),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises CaseClauseError for the already_exists ets cause when the frame carries an arity" do
+      stacktrace = [{:ets, :new, 2, ets_error_info(:already_exists)}]
+
+      assert_error CaseClauseError,
+                   build_case_clause_error_msg(:already_exists),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when the ets insert frame carries an arity" do
+      stacktrace = [{:ets, :insert, 2, @error_info}]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.format_objects/2", [
+                     2,
+                     :none
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when the ets insert frame has too few arguments" do
+      stacktrace = [{:ets, :insert, [:my_table], ets_error_info(:id)}]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.format_objects/2", [
+                     [:my_table],
+                     :id
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when the ets insert frame has too few arguments before an improper tail" do
+      stacktrace = [{:ets, :insert, [:my_table | :a], ets_error_info(:id)}]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.format_objects/2", [
+                     [:my_table | :a],
+                     :id
                    ]),
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
     end
