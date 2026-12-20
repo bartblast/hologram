@@ -38,7 +38,8 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
     {:unicode_table, 1} => :unicode_table
   }
 
-  # Hangul composition is algorithmic, in two clause groups of compose_pair/2 (OTP 29+).
+  # Hangul composition is algorithmic, in two clause groups of compose_pair/2 (OTP 28.5.0.9+ and
+  # 29.1.3+).
   @hangul_l_first 0x1100
   @hangul_l_last 0x1112
   @hangul_v_first 0x1161

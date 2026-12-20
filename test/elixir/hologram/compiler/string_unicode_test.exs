@@ -191,10 +191,12 @@ defmodule Hologram.Compiler.StringUnicodeTest do
     end
 
     test "compose", %{answers: %{compose: compose}} do
-      otp_29? = String.to_integer(System.otp_release()) >= 29
+      # Only an OTP whose compose_pair/2 composes Hangul, which patch releases of OTP 28 and 29
+      # brought, keeps a syllable whole after a prepended mark like U+0600.
+      hangul? = :unicode.characters_to_nfc_list([0x0600, 0xAC00]) == [0x0600, 0xAC00]
 
       assert {?e, 0x0301, 0x00E9} in compose.pairs
-      assert compose.hangul == %{lv: otp_29?, lvt: otp_29?}
+      assert compose.hangul == %{lv: hangul?, lvt: hangul?}
       assert map_size(compose) == 2
     end
   end
