@@ -22,7 +22,7 @@ defmodule Hologram.Compiler.StringUnicodeTest do
     |> Enum.map(&(code_point + &1))
   end
 
-  defp runs_table(runs), do: %{runs: runs, out_of_range: nil}
+  defp runs_table(runs), do: %{runs: runs}
 
   # The tables with the given runs of unicode_table/1 and lookup_category/1.
   defp tables(unicode_runs, category_runs) do

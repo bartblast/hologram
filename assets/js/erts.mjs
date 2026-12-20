@@ -9,7 +9,7 @@ import OsEnv from "./erts/os_env.mjs";
 import PromiseRegistry from "./erts/promise_registry.mjs";
 import RegexEngine from "./erts/regex/regex_engine.mjs";
 import RegexPatternRegistry from "./erts/regex_pattern_registry.mjs";
-import UnicodeTables from "./erts/unicode_tables.mjs";
+import StringUnicode from "./erts/unicode/string_unicode.mjs";
 import Sequence from "./common/sequence.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
@@ -111,17 +111,17 @@ export default class ERTS {
   // put it in every build.
   static scheduler = null;
 
+  // The class the compiled table lookups of :unicode_util call, see StringUnicode.
+  // Lazy getter for the same reason as regex: string unicode -> type -> erts is a module cycle.
+  static get StringUnicode() {
+    return StringUnicode;
+  }
+
   // The server's answers to questions about Unicode characters, which the constructors of the Unicode
   // classes (see erts/unicode/) take, as {identifiers: ...}. Assigned by the runtime bundle.
   static unicodeLiterals = null;
 
   static uniqueIntegerSequence = new Sequence();
-
-  // The tables the compiled table lookups of :unicode_util search, see UnicodeTables.
-  // Lazy getter for the same reason as regex: unicode tables -> type -> erts is a module cycle.
-  static get unicodeTables() {
-    return UnicodeTables;
-  }
 
   // Keeps a leading byte order mark, which is data in a binary.
   static utf8Decoder = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});

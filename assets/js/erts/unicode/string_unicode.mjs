@@ -79,7 +79,8 @@ export default class StringUnicode {
   }
 
   // Returns {Upper, Lower, Title, Fold}, each a code point or a list of them. The server leaves out
-  // Title and Fold when they're the same as Upper and Lower, which its callers read the same way.
+  // Title and Fold when they're the same as Upper and Lower. get_case/1 and the four case functions
+  // read both the same way.
   caseTable(codePoint) {
     return (
       this.#memos.case_table.get(codePoint) ??
