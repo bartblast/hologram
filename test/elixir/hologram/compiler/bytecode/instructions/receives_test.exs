@@ -7,9 +7,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
   alias Hologram.Compiler.Bytecode.Instructions.Calls
   alias Hologram.Compiler.Bytecode.Instructions.Moves
   alias Hologram.Compiler.Bytecode.Instructions.Receives
-  alias Hologram.Compiler.Bytecode.UnsupportedError
 
   @families [Moves, Calls, Receives]
+
+  @bad_timeouts [-1, 4_294_967_296, 2 ** 64, :abc, 0.0]
 
   @would_wait_crash "HologramInterpreterError: receive has no matching message and would have " <>
                       "to wait, which compiled code can't do yet"
@@ -110,10 +111,24 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       assert compile([{:wait, {:f, 3}}]) =~ "\nInterpreter.raiseReceiveWouldWait();\n"
     end
 
-    test "wait_timeout can't be compiled yet" do
-      assert_raise UnsupportedError, ~r/can't compile the wait_timeout instruction yet/, fn ->
-        compile([{:wait_timeout, {:f, 3}, {:integer, 1}}])
-      end
+    test "wait_timeout" do
+      js = compile([{:wait_timeout, {:f, 3}, {:x, 0}}])
+
+      assert js =~ "\nInterpreter.receiveWaitTimeout(x0);\n"
+      refute js =~ "setFrameLocation"
+    end
+
+    test "wait_timeout with a constant" do
+      js = compile([{:wait_timeout, {:f, 3}, {:integer, 5}}])
+
+      assert js =~ "\nconst c0 = Type.integer(5n);\n"
+      assert js =~ "\nInterpreter.receiveWaitTimeout(c0);\n"
+    end
+
+    test "wait_timeout writes the location first when it is set" do
+      assert compile([{:wait_timeout, {:f, 3}, {:x, 0}}], {~c"m.erl", 4}) =~
+               ~s/\nInterpreter.setFrameLocation("m.erl", 4);\n/ <>
+                 "Interpreter.receiveWaitTimeout(x0);\n"
     end
   end
 
@@ -242,6 +257,85 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       assert_runs_like_beam(source, [{:f, []}], tmp_dir)
     end
 
+    test "after a variable with an empty mailbox", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_after_var_empty).
+      -export([f/1]).
+      f(T) -> receive M -> {got, M} after T -> none end.
+      """
+
+      assert_keys(compile_erlang(source), [:loop_rec, :timeout, :wait_timeout])
+      assert_runs_like_beam(source, [{:f, [0]}], tmp_dir)
+    end
+
+    test "after a variable with no match leaves the messages for the next receive", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(receives_test_after_var_no_match).
+      -export([f/1]).
+      f(T) ->
+        self() ! a, self() ! b,
+        X = receive c -> c after T -> none end,
+        Y = receive M1 -> M1 end,
+        Z = receive M2 -> M2 end,
+        {X, Y, Z}.
+      """
+
+      assert_keys(compile_erlang(source), [:loop_rec_end, :timeout, :wait_timeout])
+      assert_runs_like_beam(source, [{:f, [0]}], tmp_dir)
+    end
+
+    test "a matching message is taken whatever the timeout is", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_after_var_match).
+      -export([f/1]).
+      f(T) ->
+        self() ! a, self() ! b,
+        X = receive b -> b after T -> none end,
+        Y = receive M -> M end,
+        {X, Y}.
+      """
+
+      calls = [{:f, [0]}, {:f, [1_000]}, {:f, [:infinity]}, {:f, [-1]}, {:f, [:bad]}]
+
+      assert_keys(compile_erlang(source), [:remove_message, :wait_timeout])
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "a bad timeout raises timeout_value", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_bad_timeout).
+      -export([f/1]).
+      f(T) -> receive M -> M after T -> none end.
+      """
+
+      calls = Enum.map(@bad_timeouts, &{:f, [&1]})
+
+      assert run_beam(compile_erlang(source), calls) ==
+               Enum.map(@bad_timeouts, fn _timeout -> {:error, :error, :timeout_value} end)
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "a caught bad timeout leaves the messages for the next receive", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_bad_timeout_caught).
+      -export([f/1]).
+      f(T) ->
+        self() ! a, self() ! b,
+        X = try receive c -> c after T -> none end catch C:E -> {C, E} end,
+        Y = receive M1 -> M1 end,
+        Z = receive M2 -> M2 end,
+        {X, Y, Z}.
+      """
+
+      calls = Enum.map(@bad_timeouts, &{:f, [&1]})
+
+      assert_keys(compile_erlang(source), [:try, :wait_timeout])
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
     test "a receive inside a clause of another receive", %{tmp_dir: tmp_dir} do
       source = """
       -module(receives_test_nested).
@@ -338,6 +432,21 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       assert_raise RuntimeError, ~r/receives_test_would_wait\.f\(\) didn't finish/, fn ->
         run_beam(binary, [{:f, []}], timeout: 50)
       end
+    end
+
+    test "a receive with a timeout that would have to wait", %{tmp_dir: tmp_dir} do
+      binary =
+        compile_erlang("""
+        -module(receives_test_timeout_would_wait).
+        -export([const/0, var/1]).
+        const() -> receive b -> b after 1 -> none end.
+        var(T) -> receive b -> b after T -> none end.
+        """)
+
+      calls = [{:const, []}, {:var, [1]}, {:var, [4_294_967_295]}, {:var, [:infinity]}]
+
+      assert run_js(binary, calls, tmp_dir) ==
+               Enum.map(calls, fn _call -> {:crash, @would_wait_crash} end)
     end
   end
 end

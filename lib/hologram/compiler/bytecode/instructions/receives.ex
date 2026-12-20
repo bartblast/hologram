@@ -10,9 +10,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
   # out of the mailbox. remove_message and timeout both leave the cursor at the first message, so
   # the next receive starts there. Only match and guard code runs between loop_rec and
   # remove_message, so nothing is awaited there in waiting mode.
-  #
-  # wait_timeout isn't claimed, so a function with an after other than 0 or infinity can't be
-  # compiled yet (#2306).
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
@@ -32,7 +29,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
       :remove_message,
       :send,
       :timeout,
-      :wait
+      :wait,
+      :wait_timeout
     ]
   end
 
@@ -85,4 +83,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
   # It always throws, so the jump back to the loop isn't written.
   def encode({:wait, {:f, _label}}, context),
     do: {"Interpreter.raiseReceiveWouldWait();", context}
+
+  # It returns only when the timeout is 0, and then the timeout instruction after it runs. Otherwise
+  # it throws, so the jump back to the loop isn't written.
+  def encode({:wait_timeout, {:f, _label}, src}, context) do
+    {timeout, new_context} = Context.operand(context, src)
+
+    {[Context.location_js(context), "Interpreter.receiveWaitTimeout(#{timeout});"], new_context}
+  end
 end

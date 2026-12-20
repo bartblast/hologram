@@ -85,6 +85,9 @@ const CONTAINER_TYPES = new Set([
   "tuple",
 ]);
 
+// The longest timeout a receive can have, in milliseconds, as on the BEAM.
+const MAX_RECEIVE_TIMEOUT = 2 ** 32 - 1;
+
 // The pairs an equality check has put off, the left and the right term of each, one after another.
 // It's kept outside the class, as private static fields are slow in the es2021 bundle.
 const deferredPairs = [];
@@ -2124,7 +2127,7 @@ export default class Interpreter {
   }
 
   // For compiled receive: called when no message matches and the process would have to wait for one
-  // (the wait instruction).
+  // (the wait instruction, and wait_timeout when there is time left to wait).
   // TODO: in #2302, make the process wait here instead.
   static raiseReceiveWouldWait() {
     // The next receive has to start at the first message.
@@ -2216,6 +2219,33 @@ export default class Interpreter {
   // instruction).
   static receiveReset() {
     Interpreter.scheduler().resetReceive();
+  }
+
+  // For compiled receive: the timeout term of an after clause as a JS number of milliseconds, or
+  // Infinity for the atom infinity. Raises timeout_value for any other term, and makes the next
+  // receive start at the first message then.
+  static receiveTimeout(term) {
+    if (Type.isInteger(term) && term >= 0 && term <= MAX_RECEIVE_TIMEOUT) {
+      return Number(term);
+    }
+
+    if (Type.isAtom(term) && Type.atomToString(term) === "infinity") {
+      return Infinity;
+    }
+
+    Interpreter.receiveReset();
+
+    throw new HologramBoxedError(Type.atom("timeout_value"));
+  }
+
+  // For compiled receive: called when no message matches and the receive has a timeout (the
+  // wait_timeout instruction). With timeout 0 it returns, and the code after it, which starts with
+  // the timeout instruction, runs the after clause.
+  // TODO: in #2302, make the process wait here instead.
+  static receiveWaitTimeout(term) {
+    if (Interpreter.receiveTimeout(term) !== 0) {
+      Interpreter.raiseReceiveWouldWait();
+    }
   }
 
   static registerJsBindings(bindingsMap) {

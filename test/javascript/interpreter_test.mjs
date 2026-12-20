@@ -20283,6 +20283,123 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("receiveTimeout()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns an integer from 0 to 4294967295 as a number", () => {
+      assert.strictEqual(Interpreter.receiveTimeout(Type.integer(0)), 0);
+      assert.strictEqual(Interpreter.receiveTimeout(Type.integer(100)), 100);
+
+      assert.strictEqual(
+        Interpreter.receiveTimeout(Type.integer(4294967295)),
+        4294967295,
+      );
+    });
+
+    it("returns Infinity for the atom infinity", () => {
+      assert.strictEqual(
+        Interpreter.receiveTimeout(Type.atom("infinity")),
+        Infinity,
+      );
+    });
+
+    [
+      ["a negative integer", Type.integer(-1)],
+      ["an integer above 4294967295", Type.integer(4294967296)],
+      ["2^64", Type.integer(2n ** 64n)],
+      ["another atom", Type.atom("abc")],
+      ["a float", Type.float(0.0)],
+      ["the infinity string", Type.bitstring("infinity")],
+    ].forEach(([description, term]) => {
+      it(`raises timeout_value for ${description}`, () => {
+        assertBoxedError(
+          () => Interpreter.receiveTimeout(term),
+          "ErlangError",
+          "Erlang error: :timeout_value",
+        );
+      });
+    });
+
+    it("makes the next receive start at the first message when it raises", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+      Interpreter.receiveNext();
+      Interpreter.receiveNext();
+
+      assert.throw(
+        () => Interpreter.receiveTimeout(Type.integer(-1)),
+        HologramBoxedError,
+      );
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
+    });
+
+    it("doesn't move the receive when the timeout is valid", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+      Interpreter.receiveNext();
+
+      Interpreter.receiveTimeout(Type.integer(100));
+
+      assert.strictEqual(Interpreter.receivePeek(), message2);
+    });
+  });
+
+  describe("receiveWaitTimeout()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns when the timeout is 0", () => {
+      assert.isUndefined(Interpreter.receiveWaitTimeout(Type.integer(0)));
+    });
+
+    [
+      ["a timeout above 0", Type.integer(1)],
+      ["the timeout infinity", Type.atom("infinity")],
+    ].forEach(([description, term]) => {
+      it(`throws for ${description} and makes the next receive start at the first message`, () => {
+        Scheduler.send(ERTS.INIT_PID, message1);
+        Interpreter.receiveNext();
+
+        assert.throw(
+          () => Interpreter.receiveWaitTimeout(term),
+          HologramInterpreterError,
+          "receive has no matching message and would have to wait, which compiled code can't do yet",
+        );
+
+        assert.strictEqual(Interpreter.receivePeek(), message1);
+      });
+    });
+
+    it("raises timeout_value for a bad timeout and makes the next receive start at the first message", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Interpreter.receiveNext();
+
+      assertBoxedError(
+        () => Interpreter.receiveWaitTimeout(Type.float(0.0)),
+        "ErlangError",
+        "Erlang error: :timeout_value",
+      );
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
+    });
+  });
+
   describe("registerJsBindings()", () => {
     const $1 = {name: "import_1"};
     const $2 = {name: "import_2"};
