@@ -155,310 +155,35 @@ defmodule Hologram.Framework do
      ]}
   ]
 
-  @stdlib_macro_deps %{
-    {Agent, :__using__, 1} => [],
-    {Application, :__using__, 1} => [],
-    {Application, :compile_env, 2} => [{Application, :compile_env, 3}],
-    {Application, :compile_env, 3} => [{Application, :compile_env, 4}],
-    {Application, :compile_env!, 2} => [{Application, :compile_env!, 3}],
-    {Bitwise, :__using__, 1} => [],
-    {Config, :config_env, 0} => [{Config, :__env__!, 0}],
-    {Config, :config_target, 0} => [{Config, :__target__!, 0}],
-    {Config, :import_config, 1} => [{Config, :__import__!, 1}],
-    {DynamicSupervisor, :__using__, 1} => [],
-    {GenServer, :__before_compile__, 1} => [],
-    {GenServer, :__using__, 1} => [],
-    {Inspect, :__deriving__, 2} => [],
-    {Inspect.Algebra, :is_doc, 1} => [
-      {Kernel, :==, 2},
-      {Kernel, :and, 2},
-      {Kernel, :elem, 2},
-      {Kernel, :is_binary, 1},
-      {Kernel, :is_list, 1},
-      {Kernel, :is_tuple, 1},
-      {Kernel, :or, 2},
-      {:erlang, :"=:=", 2}
-    ],
-    {Integer, :is_even, 1} => [
-      {Bitwise, :&&&, 2},
-      {Kernel, :==, 2},
-      {Kernel, :and, 2},
-      {Kernel, :is_integer, 1}
-    ],
-    {Integer, :is_odd, 1} => [
-      {Bitwise, :&&&, 2},
-      {Kernel, :==, 2},
-      {Kernel, :and, 2},
-      {Kernel, :is_integer, 1}
-    ],
-    {Kernel, :!, 1} => [{:erlang, :"=:=", 2}],
-    {Kernel, :&&, 2} => [{Kernel.SpecialForms, :case, 2}, {:erlang, :"=:=", 2}],
-    {Kernel, :.., 0} => [
-      {Kernel.SpecialForms, :%, 2},
-      {Kernel.SpecialForms, :%{}, 1},
-      {Range, :new, 3}
-    ],
-    {Kernel, :.., 2} => [
-      {Kernel.SpecialForms, :%, 2},
-      {Kernel.SpecialForms, :%{}, 1},
-      {Range, :new, 2},
-      {:erlang, :>, 2},
-      {:erlang, :map_get, 2}
-    ],
-    {Kernel, :..//, 3} => [
-      {Kernel.SpecialForms, :%, 2},
-      {Kernel.SpecialForms, :%{}, 1},
-      {Range, :new, 3}
-    ],
-    {Kernel, :<>, 2} => [{Kernel.SpecialForms, :unquote_splicing, 1}],
-    {Kernel, :@, 1} => [],
-    {Kernel, :alias!, 1} => [],
-    {Kernel, :and, 2} => [{:erlang, :error, 1}],
-    {Kernel, :binding, 0} => [{Kernel, :binding, 1}],
-    {Kernel, :binding, 1} => [],
-    {Kernel, :dbg, 0} => [{Kernel, :dbg, 2}],
-    {Kernel, :dbg, 1} => [{Kernel, :dbg, 2}],
-    {Kernel, :dbg, 2} => [{Kernel, :binding, 0}],
-    {Kernel, :def, 1} => [{Kernel, :def, 2}],
-    {Kernel, :def, 2} => [],
-    {Kernel, :defdelegate, 2} => [],
-    {Kernel, :defexception, 1} => [],
-    {Kernel, :defguard, 1} => [],
-    {Kernel, :defguardp, 1} => [],
-    {Kernel, :defimpl, 2} => [{Kernel, :defimpl, 3}],
-    {Kernel, :defimpl, 3} => [],
-    {Kernel, :defmacro, 1} => [{Kernel, :defmacro, 2}],
-    {Kernel, :defmacro, 2} => [],
-    {Kernel, :defmacrop, 1} => [{Kernel, :defmacrop, 2}],
-    {Kernel, :defmacrop, 2} => [],
-    {Kernel, :defmodule, 2} => [],
-    {Kernel, :defoverridable, 1} => [],
-    {Kernel, :defp, 1} => [{Kernel, :defp, 2}],
-    {Kernel, :defp, 2} => [],
-    {Kernel, :defprotocol, 2} => [],
-    {Kernel, :defstruct, 1} => [],
-    {Kernel, :destructure, 2} => [{Kernel.SpecialForms, :=, 2}, {Kernel.Utils, :destructure, 2}],
-    {Kernel, :get_and_update_in, 2} => [
-      {Access, :get_and_update, 3},
-      {Kernel.SpecialForms, :fn, 1},
-      {Map, :get_and_update!, 3}
-    ],
-    {Kernel, :get_in, 1} => [
-      {Kernel.SpecialForms, :%{}, 1},
-      {Kernel.SpecialForms, :case, 2},
-      {:erlang, :error, 1}
-    ],
-    {Kernel, :if, 2} => [{Kernel.SpecialForms, :case, 2}, {:erlang, :"=:=", 2}],
-    {Kernel, :in, 2} => [
-      # On Elixir 1.20 "in" expands to Enum.__in__/2, which Elixir 1.19 doesn't have.
-      # Enum.member?/2 stands in for it, since on 1.20 it's a thin wrapper around it.
-      {Enum, :member?, 2},
-      {Kernel, :-, 2},
-      {Kernel.SpecialForms, :=, 2},
-      {:erlang, :<, 2},
-      {:erlang, :"=:=", 2},
-      {:erlang, :"=<", 2},
-      {:erlang, :>, 2},
-      {:erlang, :>=, 2},
-      {:erlang, :is_integer, 1},
-      {:erlang, :rem, 2},
-      {:lists, :foldl, 3},
-      {:lists, :map, 2},
-      {:lists, :member, 2}
-    ],
-    {Kernel, :is_exception, 1} => [
-      {Kernel, :==, 2},
-      {Kernel, :and, 2},
-      {Kernel, :is_atom, 1},
-      {Kernel, :is_map, 1},
-      {Kernel.SpecialForms, :%, 2},
-      {:erlang, :is_map_key, 2},
-      {:erlang, :map_get, 2}
-    ],
-    {Kernel, :is_exception, 2} => [
-      {Kernel, :==, 2},
-      {Kernel, :and, 2},
-      {Kernel, :is_atom, 1},
-      {Kernel, :is_map, 1},
-      {Kernel, :or, 2},
-      {Kernel, :raise, 1},
-      {Kernel.SpecialForms, :%, 2},
-      {Kernel.SpecialForms, :^, 1},
-      {Kernel.SpecialForms, :case, 2},
-      {:erlang, :is_map_key, 2},
-      {:erlang, :map_get, 2}
-    ],
-    {Kernel, :is_nil, 1} => [{Kernel, :==, 2}],
-    {Kernel, :is_non_struct_map, 1} => [
-      {Kernel, :and, 2},
-      {Kernel, :is_atom, 1},
-      {Kernel, :is_map, 1},
-      {Kernel, :not, 1},
-      {Kernel.SpecialForms, :%, 2},
-      {Kernel.SpecialForms, :%{}, 1},
-      {:erlang, :is_map_key, 2},
-      {:erlang, :map_get, 2}
-    ],
-    {Kernel, :is_struct, 1} => [
-      {Kernel, :and, 2},
-      {Kernel, :is_atom, 1},
-      {Kernel, :is_map, 1},
-      {Kernel.SpecialForms, :%, 2},
-      {:erlang, :is_map_key, 2},
-      {:erlang, :map_get, 2}
-    ],
-    {Kernel, :is_struct, 2} => [
-      {Kernel, :==, 2},
-      {Kernel, :and, 2},
-      {Kernel, :is_atom, 1},
-      {Kernel, :is_map, 1},
-      {Kernel, :or, 2},
-      {Kernel, :raise, 1},
-      {Kernel.SpecialForms, :%{}, 1},
-      {Kernel.SpecialForms, :^, 1},
-      {:erlang, :is_map_key, 2},
-      {:erlang, :map_get, 2}
-    ],
-    {Kernel, :match?, 2} => [{Kernel.SpecialForms, :case, 2}],
-    {Kernel, :or, 2} => [
-      {Kernel.SpecialForms, :case, 2},
-      {:erlang, :error, 1}
-    ],
-    {Kernel, :pop_in, 1} => [
-      {Access, :get_and_update, 3},
-      {Access, :pop, 2},
-      {Kernel.SpecialForms, :case, 2},
-      {Map, :get_and_update!, 3}
-    ],
-    {Kernel, :put_in, 2} => [
-      {Kernel.SpecialForms, :fn, 1},
-      {Map, :update!, 3},
-      {:erlang, :element, 2}
-    ],
-    {Kernel, :raise, 1} => [
-      {Kernel.Utils, :raise, 1},
-      {RuntimeError, :exception, 1},
-      {:erlang, :error, 3}
-    ],
-    {Kernel, :raise, 2} => [{:erlang, :error, 1}],
-    {Kernel, :reraise, 2} => [
-      {Kernel.Utils, :raise, 1},
-      {RuntimeError, :exception, 1},
-      {:erlang, :raise, 3}
-    ],
-    {Kernel, :reraise, 3} => [{:erlang, :raise, 3}],
-    {Kernel, :sigil_C, 2} => [],
-    {Kernel, :sigil_D, 2} => [
-      {Kernel.SpecialForms, :%, 2},
-      {Kernel.SpecialForms, :unquote_splicing, 1}
-    ],
-    {Kernel, :sigil_N, 2} => [
-      {Kernel.SpecialForms, :%, 2},
-      {Kernel.SpecialForms, :unquote_splicing, 1}
-    ],
-    {Kernel, :sigil_R, 2} => [{Regex, :compile!, 2}],
-    {Kernel, :sigil_S, 2} => [],
-    {Kernel, :sigil_T, 2} => [
-      {Kernel.SpecialForms, :%, 2},
-      {Kernel.SpecialForms, :unquote_splicing, 1}
-    ],
-    {Kernel, :sigil_U, 2} => [
-      {Kernel.SpecialForms, :%, 2},
-      {Kernel.SpecialForms, :unquote_splicing, 1}
-    ],
-    {Kernel, :sigil_W, 2} => [
-      {String, :split, 1},
-      {String, :to_atom, 1},
-      {String, :to_charlist, 1},
-      {:lists, :map, 2}
-    ],
-    {Kernel, :sigil_c, 2} => [{List, :to_charlist, 1}],
-    {Kernel, :sigil_r, 2} => [{Regex, :compile!, 2}],
-    {Kernel, :sigil_s, 2} => [{Kernel.SpecialForms, :<<>>, 1}],
-    {Kernel, :sigil_w, 2} => [
-      {String, :split, 1},
-      {String, :to_atom, 1},
-      {String, :to_charlist, 1},
-      {:lists, :map, 2}
-    ],
-    {Kernel, :tap, 2} => [{Kernel.SpecialForms, :=, 2}],
-    {Kernel, :then, 2} => [{Kernel.SpecialForms, :., 2}],
-    {Kernel, :to_char_list, 1} => [{Kernel, :to_charlist, 1}],
-    {Kernel, :to_charlist, 1} => [{List.Chars, :to_charlist, 1}],
-    {Kernel, :to_string, 1} => [{String.Chars, :to_string, 1}],
-    {Kernel, :unless, 2} => [{Kernel, :if, 2}],
-    {Kernel, :update_in, 2} => [
-      {Kernel.SpecialForms, :., 2},
-      {Kernel.SpecialForms, :fn, 1},
-      {Map, :update!, 3},
-      {:erlang, :element, 2}
-    ],
-    {Kernel, :use, 1} => [{Kernel, :use, 2}],
-    {Kernel, :use, 2} => [
-      {Kernel.SpecialForms, :., 2},
-      {Kernel.SpecialForms, :require, 2},
-      {Kernel.SpecialForms, :unquote_splicing, 1}
-    ],
-    {Kernel, :var!, 1} => [{Kernel, :var!, 2}],
-    {Kernel, :var!, 2} => [],
-    {Kernel, :|>, 2} => [],
-    {Kernel, :||, 2} => [{Kernel.SpecialForms, :case, 2}, {:erlang, :"=:=", 2}],
-    {Protocol, :def, 1} => [],
-    {Protocol, :derive, 2} => [{Protocol, :derive, 3}],
-    {Protocol, :derive, 3} => [],
-    {Record, :defrecord, 2} => [{Record, :defrecord, 3}],
-    {Record, :defrecord, 3} => [],
-    {Record, :defrecordp, 2} => [{Record, :defrecordp, 3}],
-    {Record, :defrecordp, 3} => [],
-    {Record, :is_record, 1} => [
-      {Kernel, :>, 2},
-      {Kernel, :and, 2},
-      {Kernel, :elem, 2},
-      {Kernel, :is_atom, 1},
-      {Kernel, :is_tuple, 1},
-      {Kernel, :tuple_size, 1}
-    ],
-    {Record, :is_record, 2} => [
-      {Kernel, :==, 2},
-      {Kernel, :>, 2},
-      {Kernel, :and, 2},
-      {Kernel, :elem, 2},
-      {Kernel, :is_atom, 1},
-      {Kernel, :is_tuple, 1},
-      {Kernel, :tuple_size, 1}
-    ],
-    {Supervisor, :__using__, 1} => [],
-    {Task, :__using__, 1} => []
-  }
-
   @stdlib_status_opts [
     in_progress_erlang_funs: [
       {:erlang, :exit, 2}
     ],
-    # Both go when the client supports receive, which Process.sleep/1 is built on
     overrides: %{
+      # The dbg overrides go when :io.put_chars/2 runs on the client. The code dbg expands to always
+      # prints with IO.write/1, which is built on it, so it raises on the client whatever its argument.
+      {Kernel, :dbg, 0} => {:todo, 0},
+      {Kernel, :dbg, 1} => {:todo, 0},
+      {Kernel, :dbg, 2} => {:todo, 0},
+      # Both go when the client supports receive, which Process.sleep/1 is built on
       {Kernel.SpecialForms, :receive, 1} => {:todo, 0},
       {Process, :sleep, 1} => {:todo, 0}
     }
   ]
 
   @doc """
-  Builds a call graph for Elixir standard library with macro dependencies.
-
-  ## Parameters
-
-  - `macro_deps` - Map of macro dependencies where keys are MFA tuples and values are lists of MFA tuples they depend on.
-    Edges from the key to each value in the list will be injected into the call graph.
+  Builds a call graph for Elixir standard library.
 
   ## Returns
 
-  A directed graph containing call relationships between Elixir stdlib functions/macros and their dependencies.
+  A directed graph containing call relationships between Elixir stdlib functions and their dependencies.
+  Macros aren't in it, as the IR has no macro definitions.
   Only includes functions from Elixir stdlib modules (`:elixir` OTP app) and Erlang modules.
   Non-stdlib Elixir modules (e.g., from `:ecto`, `:phoenix`) are filtered out.
   """
-  @spec build_stdlib_call_graph(%{mfa => [mfa]}) :: Digraph.t()
-  def build_stdlib_call_graph(macro_deps) do
-    call_graph = start_stdlib_call_graph(macro_deps)
+  @spec build_stdlib_call_graph :: Digraph.t()
+  def build_stdlib_call_graph do
+    call_graph = start_stdlib_call_graph()
     graph = CallGraph.get_graph(call_graph)
     CallGraph.stop(call_graph)
 
@@ -467,8 +192,8 @@ defmodule Hologram.Framework do
 
   @doc """
   Builds the whole client runtime status of the Elixir standard library and the Erlang functions it
-  depends on, on the running Elixir and Erlang/OTP versions, with the hand-written macro dependencies
-  and labels (see `stdlib_macro_deps/0` and `stdlib_status_opts/0`).
+  depends on, on the running Elixir and Erlang/OTP versions, with the hand-written labels (see
+  `stdlib_status_opts/0`).
 
   ## Parameters
 
@@ -506,11 +231,10 @@ defmodule Hologram.Framework do
              erlang_overview_stats: map
            }, [String.t()]}
   def client_runtime_status(erlang_js_dir) do
-    macro_deps = stdlib_macro_deps()
     opts = stdlib_status_opts()
 
-    stdlib_deps = elixir_stdlib_erlang_deps(macro_deps)
-    availability = erlang_funs_availability(erlang_js_dir, macro_deps)
+    stdlib_deps = elixir_stdlib_erlang_deps()
+    availability = erlang_funs_availability(erlang_js_dir)
 
     elixir_funs_info = elixir_funs_info(availability, stdlib_deps, opts)
 
@@ -536,8 +260,8 @@ defmodule Hologram.Framework do
 
   ## Parameters
 
-  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/2`
-  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/1`
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/1`
+  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/0`
   - `opts` - Keyword list with required keys:
     - `:in_progress_erlang_funs` - List of Erlang MFA tuples currently being ported
     - `:overrides` - Map of Elixir MFA tuples to `{status, progress}` tuples where
@@ -550,6 +274,9 @@ defmodule Hologram.Framework do
   - `:done` - when all its Erlang dependencies are done (see `erlang_funs_info/3`),
   - `:in_progress` - when some of its Erlang dependencies are done or in progress,
   - `:todo` - otherwise.
+
+  A macro without an override is always `:done`, as it has no dependencies (see
+  `elixir_stdlib_erlang_deps/0`).
   """
   @spec elixir_funs_info(
           erlang_funs_availability(),
@@ -602,8 +329,8 @@ defmodule Hologram.Framework do
 
   ## Parameters
 
-  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/2`
-  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/1`
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/1`
+  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/0`
   - `opts` - Keyword list with required keys:
     - `:in_progress_erlang_funs` - List of Erlang MFA tuples currently being worked on
     - `:overrides` - Map of Elixir MFA tuples to `{status, progress}` tuples where
@@ -684,8 +411,8 @@ defmodule Hologram.Framework do
 
   ## Parameters
 
-  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/2`
-  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/1`
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/1`
+  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/0`
   - `opts` - Keyword list with required keys:
     - `:in_progress_erlang_funs` - List of Erlang MFA tuples currently being ported
     - `:overrides` - Map of Elixir MFA tuples to `{status, progress}` tuples where
@@ -730,10 +457,8 @@ defmodule Hologram.Framework do
   which Erlang functions they depend on. Includes both functions and macros. 
   Manually ported functions are excluded.
 
-  ## Parameters
-
-  - `macro_deps` - Map of macro dependencies where keys are MFA tuples and values are lists of MFA tuples they depend on.
-    Edges from the key to each value in the list will be injected into the call graph.
+  A macro has no dependencies. It is expanded when the code compiles, so it always works itself, and
+  the functions called by the code it expands to have their own status.
 
   ## Return Structure
 
@@ -743,13 +468,15 @@ defmodule Hologram.Framework do
 
   ## Example
 
-      iex> deps = elixir_stdlib_erlang_deps(%{{Kernel, :!, 1} => [{:erlang, :"=:=", 2}]})
+      iex> deps = elixir_stdlib_erlang_deps()
       iex> deps[Kernel][{:hd, 1}]
       [{:erlang, :hd, 1}]
+      iex> deps[Kernel][{:to_string, 1}]
+      []
   """
-  @spec elixir_stdlib_erlang_deps(%{mfa => [mfa]}) :: %{module => %{{fun, arity} => [mfa]}}
-  def elixir_stdlib_erlang_deps(macro_deps) do
-    graph = build_stdlib_call_graph(macro_deps)
+  @spec elixir_stdlib_erlang_deps :: %{module => %{{fun, arity} => [mfa]}}
+  def elixir_stdlib_erlang_deps do
+    graph = build_stdlib_call_graph()
 
     # Now query the graph for each documented stdlib function
     elixir_stdlib_module_groups()
@@ -791,7 +518,7 @@ defmodule Hologram.Framework do
   Returns whether each Erlang function of the Elixir standard library's call graph runs on the
   client, on the running Elixir and Erlang/OTP versions.
 
-  The call graph is the one `build_stdlib_call_graph/1` builds, grown with the calls of the
+  The call graph is the one `build_stdlib_call_graph/0` builds, grown with the calls of the
   functions compiled from each Erlang module it reaches (see `Hologram.Compiler.CompiledErlang.info/2`)
   until it reaches no new Erlang module. A function is:
 
@@ -806,8 +533,6 @@ defmodule Hologram.Framework do
   ## Parameters
 
   - `erlang_js_dir` - Path to the directory containing manually ported Erlang functions JavaScript files in the Hologram library
-  - `macro_deps` - Map of macro dependencies where keys are MFA tuples and values are lists of MFA tuples they depend on.
-    Edges from the key to each value in the list will be injected into the call graph.
 
   ## Returns
 
@@ -816,13 +541,13 @@ defmodule Hologram.Framework do
 
   ## Example
 
-      iex> availability = erlang_funs_availability("assets/js/erlang", %{})
+      iex> availability = erlang_funs_availability("assets/js/erlang")
       iex> availability[{:erlang, :+, 2}]
       :available
   """
-  @spec erlang_funs_availability(Path.t(), %{mfa => [mfa]}) :: erlang_funs_availability()
-  def erlang_funs_availability(erlang_js_dir, macro_deps) do
-    call_graph = start_stdlib_call_graph(macro_deps)
+  @spec erlang_funs_availability(Path.t()) :: erlang_funs_availability()
+  def erlang_funs_availability(erlang_js_dir) do
+    call_graph = start_stdlib_call_graph()
     built_modules = grow_erlang_modules(call_graph, erlang_js_dir, %{})
     graph = CallGraph.get_graph(call_graph)
     CallGraph.stop(call_graph)
@@ -860,8 +585,8 @@ defmodule Hologram.Framework do
 
   ## Parameters
 
-  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/2`
-  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/1`
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/1`
+  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/0`
   - `opts` - Keyword list with required keys:
     - `:in_progress_erlang_funs` - List of MFA tuples currently being ported
 
@@ -917,7 +642,7 @@ defmodule Hologram.Framework do
   Erlang/OTP versions. The method of a function is:
 
   - `:auto` - when it is compiled from its BEAM file, even when some function it calls is missing
-    (see `erlang_funs_availability/2`),
+    (see `erlang_funs_availability/1`),
   - `:manual` - when it is ported by hand, or neither ported nor compiled, as porting it by hand is
     the only way left for it.
 
@@ -954,8 +679,8 @@ defmodule Hologram.Framework do
 
   ## Parameters
 
-  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/2`
-  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/1`
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/1`
+  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/0`
   - `opts` - Keyword list with required keys:
     - `:in_progress_erlang_funs` - List of Erlang MFA tuples currently being ported
   """
@@ -1017,22 +742,6 @@ defmodule Hologram.Framework do
   end
 
   @doc """
-  Returns the hand-written macro dependencies of the Elixir standard library: the functions and macros
-  that the code each macro expands to calls, which the call graph can't see.
-
-  ## Returns
-
-  A map where keys are MFA tuples and values are lists of MFA tuples they depend on.
-
-  ## Example
-
-      iex> stdlib_macro_deps()
-      %{{Kernel, :is_nil, 1} => [{Kernel, :==, 2}], ...}
-  """
-  @spec stdlib_macro_deps :: %{mfa => [mfa]}
-  def stdlib_macro_deps, do: @stdlib_macro_deps
-
-  @doc """
   Returns the hand-written labels of the Elixir standard library's status, as the opts that
   `elixir_funs_info/3`, `elixir_modules_info/3`, `elixir_overview_stats/3`, `erlang_funs_info/3` and
   `erlang_overview_stats/3` take.
@@ -1054,8 +763,8 @@ defmodule Hologram.Framework do
 
   ## Parameters
 
-  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/2`
-  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/1`
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/1`
+  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/0`
   - `opts` - The labels, in the form `stdlib_status_opts/0` returns them
 
   ## Returns
@@ -1332,19 +1041,13 @@ defmodule Hologram.Framework do
     Map.new(funs_info, fn {mfa, info} -> {mfa, Map.update!(info, key, &Enum.sort/1)} end)
   end
 
-  # Builds the call graph of the Elixir standard library with the macro edges, without the
-  # vertices of non-stdlib Elixir modules (keeps only :elixir app and Erlang modules).
-  defp start_stdlib_call_graph(macro_deps) do
-    macro_edges =
-      for {from_mfa, to_mfas} <- macro_deps, to_mfa <- to_mfas do
-        {from_mfa, to_mfa}
-      end
-
+  # Builds the call graph of the Elixir standard library without the vertices of non-stdlib
+  # Elixir modules (keeps only :elixir app and Erlang modules).
+  defp start_stdlib_call_graph do
     call_graph =
       build_stdlib_ir_plt()
       |> Compiler.build_call_graph()
       |> CallGraph.remove_manually_ported_mfas()
-      |> CallGraph.add_edges(macro_edges)
 
     non_stdlib_elixir_mfas =
       call_graph

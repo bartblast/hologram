@@ -6,27 +6,7 @@ defmodule Hologram.FrameworkTest do
   alias Hologram.Compiler.Digraph
   alias Hologram.Reflection
 
-  @macro_deps %{
-    {Integer, :is_even, 1} => [
-      {Bitwise, :&&&, 2},
-      {Kernel, :==, 2},
-      {Kernel, :and, 2},
-      {Kernel, :is_integer, 1}
-    ],
-    {Kernel, :and, 2} => [
-      {:erlang, :error, 1}
-    ]
-  }
-
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
-
-  # :erl_tar.table/1 is reached by no Elixir stdlib function.
-  @availability_macro_deps %{
-    {Kernel, :and, 2} => [
-      {:erl_tar, :table, 1},
-      {:framework_test_module_without_beam, :run, 0}
-    ]
-  }
 
   @tmp_dir Reflection.tmp_dir()
 
@@ -35,23 +15,20 @@ defmodule Hologram.FrameworkTest do
   setup_all do
     [
       client_runtime_status: client_runtime_status(@erlang_js_dir),
-      erlang_funs_availability: erlang_funs_availability(@erlang_js_dir, stdlib_macro_deps()),
+      erlang_funs_availability: erlang_funs_availability(@erlang_js_dir),
       erlang_funs_availability_with_removed_ports:
         erlang_funs_availability(
           copy_erlang_js_dir_without_ports(
             "with_removed_ports",
             erlang: [binary_to_atom: 2, binary_part: 3]
-          ),
-          @availability_macro_deps
+          )
         ),
-      stdlib_call_graph: build_stdlib_call_graph(@macro_deps),
-      stdlib_call_graph_without_macro_deps: build_stdlib_call_graph(%{}),
-      stdlib_deps: elixir_stdlib_erlang_deps(stdlib_macro_deps()),
-      stdlib_deps_without_macro_deps: elixir_stdlib_erlang_deps(%{})
+      stdlib_call_graph: build_stdlib_call_graph(),
+      stdlib_deps: elixir_stdlib_erlang_deps()
     ]
   end
 
-  describe "build_stdlib_call_graph/1" do
+  describe "build_stdlib_call_graph/0" do
     test "returns a Digraph struct", %{stdlib_call_graph: result} do
       assert %Digraph{} = result
     end
@@ -69,35 +46,6 @@ defmodule Hologram.FrameworkTest do
       assert Map.has_key?(result.vertices, {:erlang, :hd, 1})
       assert Map.has_key?(result.vertices, {:erlang, :+, 2})
       assert Map.has_key?(result.vertices, {:erlang, :tl, 1})
-    end
-
-    test "includes edges from macro dependencies", %{stdlib_call_graph: result} do
-      # Verify Kernel.and/2 -> :erlang.error/1 edge exists
-      # (from macro_deps: {Kernel, :and, 2} => [{:erlang, :error, 1}])
-      kernel_and_targets = Map.get(result.outgoing_edges, {Kernel, :and, 2}, %{})
-      assert Map.has_key?(kernel_and_targets, {:erlang, :error, 1})
-
-      # Verify Integer.is_even/1 has edges to its dependencies
-      # (from macro_deps: {Integer, :is_even, 1} =>
-      # [{Bitwise, :&&&, 2}, {Kernel, :==, 2}, {Kernel, :and, 2}, {Kernel, :is_integer, 1}])
-      integer_is_even_targets = Map.get(result.outgoing_edges, {Integer, :is_even, 1}, %{})
-      assert Map.has_key?(integer_is_even_targets, {Bitwise, :&&&, 2})
-      assert Map.has_key?(integer_is_even_targets, {Kernel, :==, 2})
-      assert Map.has_key?(integer_is_even_targets, {Kernel, :and, 2})
-      assert Map.has_key?(integer_is_even_targets, {Kernel, :is_integer, 1})
-    end
-
-    test "works with empty macro dependencies", %{
-      stdlib_call_graph_without_macro_deps: result
-    } do
-      assert %Digraph{} = result
-
-      assert map_size(result.vertices) > 0,
-             "Expected graph to have vertices even with empty macro_deps"
-
-      # Verify Kernel.and/2 does NOT have edges to Erlang functions when macro_deps is empty
-      kernel_and_targets = Map.get(result.outgoing_edges, {Kernel, :and, 2}, %{})
-      refute Map.has_key?(kernel_and_targets, {:erlang, :error, 1})
     end
 
     test "removes manually ported Elixir MFAs from graph", %{stdlib_call_graph: result} do
@@ -129,17 +77,6 @@ defmodule Hologram.FrameworkTest do
         assert app == :elixir,
                "Expected #{inspect(module)} to be from :elixir app, got #{inspect(app)}"
       end
-    end
-
-    test "macro dependencies create transitive edges in graph", %{stdlib_call_graph: result} do
-      # Integer.is_even/1 depends on Kernel.and/2 (via macro_deps)
-      # Kernel.and/2 depends on :erlang.error/1 (via macro_deps)
-      # So Integer.is_even/1 should transitively reach :erlang.error/1
-      reachable_from_is_even =
-        CallGraph.unbounded_reachable_mfas(result, [{Integer, :is_even, 1}])
-
-      assert {:erlang, :error, 1} in reachable_from_is_even,
-             "Expected Integer.is_even/1 to transitively reach :erlang.error/1 through Kernel.and/2"
     end
   end
 
@@ -177,15 +114,28 @@ defmodule Hologram.FrameworkTest do
       end
     end
 
-    test "uses the hand-written macro deps", %{client_runtime_status: {status, _warnings}} do
-      # Without them no macro has the calls of the code it expands to.
-      assert status.elixir_funs_info[{Kernel, :is_nil, 1}].dependencies == [{:erlang, :==, 2}]
+    test "every macro without an override is done", %{
+      client_runtime_status: {status, _warnings}
+    } do
+      overrides = Keyword.fetch!(stdlib_status_opts(), :overrides)
+
+      not_done_macros =
+        for {{module, fun, arity} = mfa, info} <- status.elixir_funs_info,
+            macro_exported?(module, fun, arity),
+            not Map.has_key?(overrides, mfa),
+            {info.status, info.progress, info.dependencies} != {:done, 100, []},
+            do: mfa
+
+      assert not_done_macros == []
     end
 
     test "uses the hand-written labels", %{client_runtime_status: {status, _warnings}} do
-      # Without the override it would be done, as a special form has no Erlang dependencies.
+      # Without the overrides they would be done, as macros have no Erlang dependencies.
       assert %{status: :todo, progress: 0, dependencies: []} =
                status.elixir_funs_info[{Kernel.SpecialForms, :receive, 1}]
+
+      assert %{status: :todo, progress: 0, dependencies: []} =
+               status.elixir_funs_info[{Kernel, :dbg, 2}]
 
       assert status.erlang_funs_info[{:erlang, :exit, 2}].status == :in_progress
     end
@@ -408,6 +358,32 @@ defmodule Hologram.FrameworkTest do
       assert result_with_overrides[{Kernel, :hd, 1}].progress == 75
       assert result_with_overrides[{Kernel, :tl, 1}].status == :done
       assert result_with_overrides[{Kernel, :tl, 1}].progress == 100
+    end
+
+    test "macro whose expansion calls unported functions is done with no dependencies", %{
+      opts: opts,
+      stdlib_deps: stdlib_deps
+    } do
+      # The macro expands to a call of String.Chars.to_string/1, which needs missing Erlang functions.
+      availability = build_availability(stdlib_deps)
+
+      result = elixir_funs_info(availability, stdlib_deps, opts)
+
+      assert result[{String.Chars, :to_string, 1}].status == :todo
+
+      assert %{status: :done, progress: 100, dependencies: [], dependencies_count: 0} =
+               result[{Kernel, :to_string, 1}]
+    end
+
+    test "override of a macro wins over its done status", %{opts: opts, stdlib_deps: stdlib_deps} do
+      availability = build_availability(stdlib_deps)
+
+      opts_with_overrides =
+        Keyword.put(opts, :overrides, %{{Kernel, :to_string, 1} => {:todo, 0}})
+
+      result = elixir_funs_info(availability, stdlib_deps, opts_with_overrides)
+
+      assert %{status: :todo, progress: 0} = result[{Kernel, :to_string, 1}]
     end
 
     test "overrides does not affect functions not in the override map", %{
@@ -869,7 +845,7 @@ defmodule Hologram.FrameworkTest do
     end
   end
 
-  describe "elixir_stdlib_erlang_deps/1" do
+  describe "elixir_stdlib_erlang_deps/0" do
     test "returns expected modules", %{stdlib_deps: result} do
       assert is_map(result)
 
@@ -974,24 +950,15 @@ defmodule Hologram.FrameworkTest do
       assert Enum.count(kernel_module_map) > 100
     end
 
-    test "injects macro dependencies into call graph", %{stdlib_deps: result} do
-      # Test that Kernel.and/2 includes the directly specified Erlang dependency
-      kernel_and_deps = result[Kernel][{:and, 2}]
-      assert {:erlang, :error, 1} in kernel_and_deps
+    test "macros have no dependencies", %{stdlib_deps: result} do
+      macros_with_deps =
+        for {module, module_map} <- result,
+            {{fun, arity}, [_mfa | _rest]} <- module_map,
+            macro_exported?(module, fun, arity),
+            do: {module, fun, arity}
 
-      # Test that Integer.is_even/1 includes transitive dependencies through Kernel.and/2
-      integer_is_even_deps = result[Integer][{:is_even, 1}]
-      assert {:erlang, :error, 1} in integer_is_even_deps
-    end
-
-    test "does not inject macro dependencies into call graph when macro_deps is empty", %{
-      stdlib_deps_without_macro_deps: result
-    } do
-      kernel_and_deps = result[Kernel][{:and, 2}]
-      refute {:erlang, :error, 1} in kernel_and_deps
-
-      integer_is_even_deps = result[Integer][{:is_even, 1}]
-      refute {:erlang, :error, 1} in integer_is_even_deps
+      assert macros_with_deps == []
+      assert result[Kernel][{:to_string, 1}] == []
     end
 
     test "filters out internal functions/macros (starting with '__')", %{
@@ -1057,7 +1024,7 @@ defmodule Hologram.FrameworkTest do
     end
   end
 
-  describe "erlang_funs_availability/2" do
+  describe "erlang_funs_availability/1" do
     test "hand-ported function with no edges is available", %{
       erlang_funs_availability: availability
     } do
@@ -1099,23 +1066,6 @@ defmodule Hologram.FrameworkTest do
       # do_concat/2 is private, so only the module's own Erlang code reaches it.
       refute function_exported?(:elixir_aliases, :do_concat, 2)
       assert availability[{:elixir_aliases, :do_concat, 2}] == :available
-    end
-
-    test "function reached only through a macro dep is included", %{
-      erlang_funs_availability: availability,
-      erlang_funs_availability_with_removed_ports: availability_with_macro_deps
-    } do
-      # The other build also lacks two hand ports, but both are C functions, which are never
-      # compiled, so their removal adds no edge.
-      refute Map.has_key?(availability, {:erl_tar, :table, 1})
-      assert Map.has_key?(availability_with_macro_deps, {:erl_tar, :table, 1})
-    end
-
-    test "function of a module with no BEAM file is missing", %{
-      erlang_funs_availability_with_removed_ports: availability
-    } do
-      refute Reflection.module?(:framework_test_module_without_beam)
-      assert availability[{:framework_test_module_without_beam, :run, 0}] == :missing
     end
 
     test "no key is an Elixir function", %{erlang_funs_availability: availability} do
@@ -1289,7 +1239,7 @@ defmodule Hologram.FrameworkTest do
     test "works with the availability of the running Elixir and OTP", %{
       erlang_funs_availability: availability,
       opts: opts,
-      stdlib_deps_without_macro_deps: stdlib_deps
+      stdlib_deps: stdlib_deps
     } do
       result = erlang_funs_info(availability, stdlib_deps, opts)
 
@@ -1592,25 +1542,6 @@ defmodule Hologram.FrameworkTest do
     end
   end
 
-  describe "stdlib_macro_deps/0" do
-    test "maps a macro to what its expansion calls" do
-      assert %{{Kernel, :is_nil, 1} => [{Kernel, :==, 2}]} = stdlib_macro_deps()
-    end
-
-    test "names only functions and macros that exist on the running Elixir and OTP" do
-      missing_mfas =
-        stdlib_macro_deps()
-        |> Enum.flat_map(fn {macro, deps} -> [macro | deps] end)
-        |> Enum.uniq()
-        |> Enum.reject(fn {module, fun, arity} ->
-          Code.ensure_loaded?(module) and
-            (function_exported?(module, fun, arity) or macro_exported?(module, fun, arity))
-        end)
-
-      assert missing_mfas == []
-    end
-  end
-
   describe "stdlib_status_opts/0" do
     test "returns the in progress Erlang functions and the overrides" do
       assert [in_progress_erlang_funs: in_progress_erlang_funs, overrides: overrides] =
@@ -1620,7 +1551,16 @@ defmodule Hologram.FrameworkTest do
       assert overrides[{Process, :sleep, 1}] == {:todo, 0}
     end
 
-    test "overrides are needed, as the compiler doesn't support receive", %{
+    test "dbg overrides are needed, as :io.put_chars/2 doesn't run on the client", %{
+      erlang_funs_availability: availability
+    } do
+      # The code dbg expands to prints with IO.write/1, which calls it.
+      assert availability[{:io, :put_chars, 2}] in [:partial, :missing],
+             ":io.put_chars/2 runs on the client now, so check that dbg works there and remove its " <>
+               "overrides from Hologram.Framework"
+    end
+
+    test "receive overrides are needed, as the compiler doesn't support it", %{
       stdlib_call_graph: graph
     } do
       # An unsupported receive compiles to a call to a local receive/1, which doesn't exist.
@@ -1713,7 +1653,7 @@ defmodule Hologram.FrameworkTest do
 
   # A copy of the Erlang JS dir with the hand ports of the given functions removed, by module.
   defp copy_erlang_js_dir_without_ports(name, removed_ports) do
-    dir = Path.join([@tmp_dir, "tests", "framework", "erlang_funs_availability_2", name])
+    dir = Path.join([@tmp_dir, "tests", "framework", "erlang_funs_availability_1", name])
 
     clean_dir(dir)
     File.cp_r!(@erlang_js_dir, dir)
