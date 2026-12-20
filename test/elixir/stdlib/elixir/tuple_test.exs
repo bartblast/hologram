@@ -2,7 +2,8 @@ defmodule Hologram.Stdlib.Elixir.TupleTest do
   use Hologram.Test.StdlibCase, async: false
 
   @failing [
-    {":erlang.put/2 isn't ported", [:"test optional comma is supported in tuple literals"]}
+    {"self/0 needs pausable execution, which is off",
+     [:"test optional comma is supported in tuple literals"]}
   ]
 
   # The test file of Elixir 1.19 doesn't have this test.

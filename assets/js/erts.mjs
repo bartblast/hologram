@@ -6,6 +6,7 @@ import CallStack from "./erts/call_stack.mjs";
 import NativeObjectRegistry from "./erts/native_object_registry.mjs";
 import NodeTable from "./erts/node_table.mjs";
 import OsEnv from "./erts/os_env.mjs";
+import ProcessDictionary from "./erts/process_dictionary.mjs";
 import PromiseRegistry from "./erts/promise_registry.mjs";
 import RegexEngine from "./erts/regex/regex_engine.mjs";
 import RegexPatternRegistry from "./erts/regex_pattern_registry.mjs";
@@ -62,6 +63,10 @@ export default class ERTS {
   // Entries are never released because registered objects may be global (e.g. stored on window)
   // and must survive page navigation.
   static nativeObjectRegistry = NativeObjectRegistry;
+
+  // The dictionary of the current process. Ported Erlang functions reach it through this facade for
+  // the same reason as callStack.
+  static processDictionary = ProcessDictionary;
 
   // Entries are released via takePromise() when Task.await/1 is called.
   static promiseRegistry = PromiseRegistry;
