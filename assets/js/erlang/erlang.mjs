@@ -5829,6 +5829,30 @@ const Erlang = {
   // End not/1
   // Deps: []
 
+  // OTP's Erlang code waits for the new port with a receive. The client can't open a port, so there's
+  // never one to wait for.
+  // Start open_port/2
+  "open_port/2": (name, opts) => {
+    const reason = Type.atomToString(
+      Erlang_Erts_Internal["open_port/2"](name, opts),
+    );
+
+    if (reason === "badopt") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "open_port",
+        [name, opts],
+        "erl_erts_errors",
+        "badopt",
+      );
+    }
+
+    Interpreter.raiseBifError(reason, "erlang", "open_port", [name, opts]);
+  },
+  // End open_port/2
+  // Deps: [:erts_internal.open_port/2]
+
   // Start or/2
   "or/2": (left, right) => {
     if (!Type.isBoolean(left) || !Type.isBoolean(right)) {

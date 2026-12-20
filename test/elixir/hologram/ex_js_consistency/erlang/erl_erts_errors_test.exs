@@ -1108,6 +1108,83 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang open_port: arity instead of args" do
+      stacktrace = [{:erlang, :open_port, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang open_port: badopt cause, name is a tuple" do
+      stacktrace = [{:erlang, :open_port, [{:spawn, "a"}, [:b]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid option in list"
+             }
+    end
+
+    test "erlang open_port: badopt cause, name is not a tuple" do
+      stacktrace = [{:erlang, :open_port, [:a, [:b]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a tuple",
+               2 => "invalid option in list"
+             }
+    end
+
+    test "erlang open_port: no args option" do
+      stacktrace = [{:erlang, :open_port, [{:spawn, "a"}, [:eof]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid port name"}
+    end
+
+    test "erlang open_port: reason other than badarg" do
+      stacktrace = [{:erlang, :open_port, [{:spawn_executable, "a"}, []], @error_info}]
+
+      assert :erl_erts_errors.format_error(:enoent, stacktrace) == %{1 => "invalid port name"}
+    end
+
+    test "erlang open_port: args option and spawn_executable" do
+      stacktrace = [{:erlang, :open_port, [{:spawn_executable, "a"}, [args: []]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid port name"}
+    end
+
+    test "erlang open_port: args option and another kind of name" do
+      stacktrace = [{:erlang, :open_port, [{:spawn, "a"}, [:eof, {:args, []}]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "must be spawn_executable"
+             }
+    end
+
+    test "erlang open_port: args option and an empty name tuple" do
+      stacktrace = [{:erlang, :open_port, [{}, [args: []]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid port name"}
+    end
+
+    test "erlang open_port: args in a tuple with one element" do
+      stacktrace = [{:erlang, :open_port, [{:spawn, "a"}, [{:args}]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "must be spawn_executable"
+             }
+    end
+
+    test "erlang open_port: args not as the first element of a tuple" do
+      stacktrace = [{:erlang, :open_port, [{:spawn, "a"}, [:args, {}, {:b, :args}]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid port name"}
+    end
+
+    test "erlang open_port: improper list of options with args" do
+      stacktrace = [{:erlang, :open_port, [{:spawn, "a"}, [{:args, []} | :b]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "must be spawn_executable"
+             }
+    end
+
     test "erlang phash: arity instead of args" do
       stacktrace = [{:erlang, :phash, 2, @error_info}]
 

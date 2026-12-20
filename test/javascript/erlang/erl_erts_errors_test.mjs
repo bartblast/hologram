@@ -2544,6 +2544,246 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang open_port: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("open_port", Type.integer(2));
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang open_port: badopt cause, name is a tuple", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn"), Type.bitstring("a")]),
+          Type.list([Type.atom("b")]),
+        ]),
+        badoptErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang open_port: badopt cause, name is not a tuple", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([Type.atom("a"), Type.list([Type.atom("b")])]),
+        badoptErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a tuple")],
+          [Type.integer(2), Type.bitstring("invalid option in list")],
+        ]),
+      );
+    });
+
+    it("erlang open_port: no args option", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn"), Type.bitstring("a")]),
+          Type.list([Type.atom("eof")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid port name")]]),
+      );
+    });
+
+    it("erlang open_port: reason other than badarg", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn_executable"), Type.bitstring("a")]),
+          Type.list(),
+        ]),
+      );
+
+      const result = format_error(Type.atom("enoent"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid port name")]]),
+      );
+    });
+
+    it("erlang open_port: args option and spawn_executable", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn_executable"), Type.bitstring("a")]),
+          Type.list([Type.tuple([Type.atom("args"), Type.list()])]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid port name")]]),
+      );
+    });
+
+    it("erlang open_port: args option and another kind of name", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn"), Type.bitstring("a")]),
+          Type.list([
+            Type.atom("eof"),
+            Type.tuple([Type.atom("args"), Type.list()]),
+          ]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("must be spawn_executable")],
+        ]),
+      );
+    });
+
+    it("erlang open_port: args option and an empty name tuple", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([]),
+          Type.list([Type.tuple([Type.atom("args"), Type.list()])]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid port name")]]),
+      );
+    });
+
+    it("erlang open_port: args in a tuple with one element", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn"), Type.bitstring("a")]),
+          Type.list([Type.tuple([Type.atom("args")])]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("must be spawn_executable")],
+        ]),
+      );
+    });
+
+    it("erlang open_port: args not as the first element of a tuple", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn"), Type.bitstring("a")]),
+          Type.list([
+            Type.atom("args"),
+            Type.tuple([]),
+            Type.tuple([Type.atom("b"), Type.atom("args")]),
+          ]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid port name")]]),
+      );
+    });
+
+    it("erlang open_port: improper list of options with args", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn"), Type.bitstring("a")]),
+          Type.improperList([
+            Type.tuple([Type.atom("args"), Type.list()]),
+            Type.atom("b"),
+          ]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("must be spawn_executable")],
+        ]),
+      );
+    });
+
+    // Client-only, with no Elixir consistency twin - OTP raises here.
+    it("erlang open_port: improper list of options without args", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn"), Type.bitstring("a")]),
+          Type.improperList([
+            Type.atom("eof"),
+            Type.tuple([Type.atom("args"), Type.list()]),
+          ]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    // Client-only, with no Elixir consistency twin - OTP raises here.
+    it("erlang open_port: options are not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn"), Type.bitstring("a")]),
+          Type.atom("b"),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    // Client-only, with no Elixir consistency twin - OTP raises here.
+    it("erlang open_port: name is not a tuple", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([Type.atom("a"), Type.list()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang phash: arity instead of args", () => {
       const stacktrace = erlangStacktrace("phash", Type.integer(2));
 

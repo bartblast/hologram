@@ -191,6 +191,8 @@ const Erlang_Erl_Erts_Errors = {
       return operation >= 0n && operation < 2n ** 32n ? "" : "range";
     };
 
+    const mustBeTuple = (term) => (Type.isTuple(term) ? "" : "not_tuple");
+
     // Mirrors OTP's must_be_time_unit/1, which probes the term with a
     // convert_time_unit call - the client uses the non-raising validity
     // check instead.
@@ -236,7 +238,7 @@ const Erlang_Erl_Erts_Errors = {
         }
       }
 
-      return [indexError, Type.isTuple(tuple) ? "" : "not_tuple"];
+      return [indexError, mustBeTuple(tuple)];
     };
 
     // Mirrors OTP's do_binary_to_atom/3. The unicode validity probe checks
@@ -712,6 +714,47 @@ const Erlang_Erl_Erts_Errors = {
             ? ""
             : "invalid options in map",
         ];
+      }
+
+      case "open_port": {
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        const [name, opts] = args;
+
+        if (Type.isAtom(cause) && Type.atomToString(cause) === "badopt") {
+          return [mustBeTuple(name), "bad_option"];
+        }
+
+        // OTP's formatter crashes here, so there's no text for either argument then.
+        if (!Type.isTuple(name) || !Type.isList(opts)) {
+          return [];
+        }
+
+        const isTaggedWith = (term, tag) =>
+          Type.isTuple(term) &&
+          Type.tupleSize(term) > 0 &&
+          Type.isAtom(Type.tupleGet(term, 0)) &&
+          Type.atomToString(Type.tupleGet(term, 0)) === tag;
+
+        const items = Type.listToArray(opts);
+        const isProper = Type.isProperList(opts);
+
+        const hasArgs = (isProper ? items : items.slice(0, -1)).some((opt) =>
+          isTaggedWith(opt, "args"),
+        );
+
+        // OTP's search for the args option crashes on the tail of an improper list.
+        if (!hasArgs && !isProper) {
+          return [];
+        }
+
+        return hasArgs &&
+          Type.tupleSize(name) > 0 &&
+          !isTaggedWith(name, "spawn_executable")
+          ? ["must be spawn_executable"]
+          : ["invalid port name"];
       }
 
       case "phash":

@@ -10956,6 +10956,114 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "open_port/2" do
+    # A valid {:spawn, _} or {:fd, _, _} opens a port on the BEAM, so only the JavaScript tests have those.
+
+    test "program that does not exist" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":enoent"),
+                   {:erlang, :open_port, [{:spawn_executable, "/nosuch_hologram"}, []]}
+    end
+
+    test "program that does not exist, args option" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":enoent"),
+                   {:erlang, :open_port, [{:spawn_executable, "/nosuch_hologram"}, [args: ["a"]]]}
+    end
+
+    test "driver that does not exist" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid port name"),
+                   {:erlang, :open_port, [{:spawn_driver, "nosuch_hologram"}, []]}
+    end
+
+    test "name is not a tuple" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :open_port, [:abc, []]}
+    end
+
+    test "name is an empty tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid port name"),
+                   {:erlang, :open_port, [{}, []]}
+    end
+
+    test "name of an unknown kind" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid port name"),
+                   {:erlang, :open_port, [{:abc, "nosuch_hologram"}, []]}
+    end
+
+    test "args option for a command" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "must be spawn_executable"),
+                   {:erlang, :open_port, [{:spawn, "nosuch_hologram"}, [args: []]]}
+    end
+
+    test "directory is not a name" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid port name"),
+                   {:erlang, :open_port, [{:spawn_executable, "/nosuch_hologram"}, [cd: 1]]}
+    end
+
+    test "unknown option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid option in list"),
+                   {:erlang, :open_port, [{:spawn_executable, "/nosuch_hologram"}, [:abc]]}
+    end
+
+    test "options are not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid option in list"),
+                   {:erlang, :open_port, [{:spawn_executable, "/nosuch_hologram"}, :abc]}
+    end
+
+    test "options are an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid option in list"),
+                   {:erlang, :open_port,
+                    [{:spawn_executable, "/nosuch_hologram"}, [:binary | :eof]]}
+    end
+
+    test "name is not a tuple and an unknown option" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a tuple"},
+                     {2, "invalid option in list"}
+                   ]),
+                   {:erlang, :open_port, [:abc, [:abc]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term({})
+
+      top_frame =
+        try do
+          :erlang.open_port(arg, [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :open_port, [{}, []], @erts_info}
+    end
+
+    test "error frame carries args and error_info with the badopt cause" do
+      arg = wrap_term({})
+
+      top_frame =
+        try do
+          :erlang.open_port(arg, [:abc])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :open_port, [{}, [:abc]],
+                [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+    end
+  end
+
   describe "or/2" do
     test "true or true" do
       assert apply(:erlang, :or, wrap_term([true, true])) == true

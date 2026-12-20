@@ -20892,6 +20892,201 @@ describe("Erlang", () => {
     });
   });
 
+  describe("open_port/2", () => {
+    const open_port = Erlang["open_port/2"];
+
+    const missingProgram = Type.tuple([
+      Type.atom("spawn_executable"),
+      Type.bitstring("/nosuch_hologram"),
+    ]);
+
+    it("program that does not exist", () => {
+      assertBoxedError(
+        () => open_port(missingProgram, Type.list()),
+        "ErlangError",
+        buildErlangErrorMsg(":enoent"),
+      );
+    });
+
+    it("program that does not exist, args option", () => {
+      assertBoxedError(
+        () =>
+          open_port(
+            missingProgram,
+            Type.list([
+              Type.tuple([Type.atom("args"), Type.list([Type.bitstring("a")])]),
+            ]),
+          ),
+        "ErlangError",
+        buildErlangErrorMsg(":enoent"),
+      );
+    });
+
+    it("driver that does not exist", () => {
+      assertBoxedError(
+        () =>
+          open_port(
+            Type.tuple([
+              Type.atom("spawn_driver"),
+              Type.bitstring("nosuch_hologram"),
+            ]),
+            Type.list(),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid port name"),
+      );
+    });
+
+    it("name is not a tuple", () => {
+      assertBoxedError(
+        () => open_port(atomAbc, Type.list()),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("name is an empty tuple", () => {
+      assertBoxedError(
+        () => open_port(Type.tuple([]), Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid port name"),
+      );
+    });
+
+    it("name of an unknown kind", () => {
+      assertBoxedError(
+        () =>
+          open_port(
+            Type.tuple([Type.atom("abc"), Type.bitstring("nosuch_hologram")]),
+            Type.list(),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid port name"),
+      );
+    });
+
+    it("args option for a command", () => {
+      assertBoxedError(
+        () =>
+          open_port(
+            Type.tuple([Type.atom("spawn"), Type.bitstring("nosuch_hologram")]),
+            Type.list([Type.tuple([Type.atom("args"), Type.list()])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "must be spawn_executable"),
+      );
+    });
+
+    it("directory is not a name", () => {
+      assertBoxedError(
+        () =>
+          open_port(
+            missingProgram,
+            Type.list([Type.tuple([Type.atom("cd"), integer1])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid port name"),
+      );
+    });
+
+    it("unknown option", () => {
+      assertBoxedError(
+        () => open_port(missingProgram, Type.list([atomAbc])),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid option in list"),
+      );
+    });
+
+    it("options are not a list", () => {
+      assertBoxedError(
+        () => open_port(missingProgram, atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid option in list"),
+      );
+    });
+
+    it("options are an improper list", () => {
+      assertBoxedError(
+        () =>
+          open_port(
+            missingProgram,
+            Type.improperList([Type.atom("binary"), Type.atom("eof")]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid option in list"),
+      );
+    });
+
+    it("name is not a tuple and an unknown option", () => {
+      assertBoxedError(
+        () => open_port(atomAbc, Type.list([atomAbc])),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a tuple"],
+          [2, "invalid option in list"],
+        ]),
+      );
+    });
+
+    // Client-only, with no Elixir consistency twin - the BEAM opens a port here.
+    it("command", () => {
+      assertBoxedError(
+        () =>
+          open_port(
+            Type.tuple([Type.atom("spawn"), Type.bitstring("nosuch_hologram")]),
+            Type.list(),
+          ),
+        "ErlangError",
+        buildErlangErrorMsg(":enoent"),
+      );
+    });
+
+    // Client-only, with no Elixir consistency twin - the BEAM opens a port here.
+    it("file descriptors", () => {
+      assertBoxedError(
+        () =>
+          open_port(
+            Type.tuple([Type.atom("fd"), integer0, integer1]),
+            Type.list(),
+          ),
+        "ErlangError",
+        buildErlangErrorMsg(":einval"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        open_port(Type.tuple([]), Type.list());
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("open_port", Type.list([Type.tuple([]), Type.list()])),
+      ]);
+    });
+
+    it("error frame carries args and error_info with the badopt cause", () => {
+      let caught;
+
+      try {
+        open_port(Type.tuple([]), Type.list([atomAbc]));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "open_port",
+          Type.list([Type.tuple([]), Type.list([atomAbc])]),
+          "badopt",
+        ),
+      ]);
+    });
+  });
+
   describe("or/2", () => {
     const orFun = Erlang["or/2"];
 

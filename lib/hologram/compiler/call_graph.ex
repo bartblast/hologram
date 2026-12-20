@@ -317,6 +317,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :nodes, 1}, {:erlang, :_select_nodes, 1}},
     {{:erlang, :nodes, 2}, {:erlang, :_is_valid_node_info_opts, 1}},
     {{:erlang, :nodes, 2}, {:erlang, :_select_nodes, 1}},
+    {{:erlang, :open_port, 2}, {:erts_internal, :open_port, 2}},
     {{:erlang, :phash, 2}, {:erlang, :_make_hash, 1}},
     {{:erlang, :phash2, 1}, {:erlang, :_make_hash2, 1}},
     {{:erlang, :phash2, 2}, {:erlang, :_make_hash2, 1}},
