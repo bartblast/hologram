@@ -1834,6 +1834,90 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang demonitor: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("demonitor", Type.integer(1));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map([]));
+    });
+
+    it("erlang demonitor/1: not a reference", () => {
+      const stacktrace = erlangStacktrace(
+        "demonitor",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a reference")]]),
+      );
+    });
+
+    it("erlang demonitor/2: options not a proper list", () => {
+      const stacktrace = erlangStacktrace(
+        "demonitor",
+        Type.list([
+          ERTS.uniqueReference(),
+          Type.improperList([Type.atom("info"), Type.atom("flush")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("erlang demonitor/2: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "demonitor",
+        Type.list([ERTS.uniqueReference(), Type.list([Type.atom("bad")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang demonitor/2: not a reference and options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "demonitor",
+        Type.list([Type.atom("a"), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a reference")],
+          [Type.integer(2), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
+    it("erlang demonitor/2: bad option not blamed next to a bad reference", () => {
+      const stacktrace = erlangStacktrace(
+        "demonitor",
+        Type.list([Type.atom("a"), Type.list([Type.atom("bad")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a reference")]]),
+      );
+    });
+
     it("erlang float: not a number", () => {
       const stacktrace = erlangStacktrace("float", Type.list([Type.atom("a")]));
 

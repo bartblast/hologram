@@ -71,6 +71,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     )
   end
 
+  # Waits until the DOWN message of the monitor is in the mailbox, and leaves it there.
+  defp wait_for_down(ref) do
+    {:messages, messages} = Process.info(self(), :messages)
+
+    unless Enum.any?(messages, &match?({:DOWN, ^ref, _type, _item, _reason}, &1)) do
+      Process.sleep(1)
+      wait_for_down(ref)
+    end
+  end
+
+  # A reference of the given node, by default another one, in the external term format.
+  defp remote_ref(node \\ :a@host, creation \\ 1) do
+    name = Atom.to_string(node)
+
+    :erlang.binary_to_term(
+      <<131, 90, 3::16, 119, byte_size(name), name::binary, creation::32, 3::32, 2::32, 1::32>>
+    )
+  end
+
   # A port of another node
   defp remote_port do
     :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5::64, 7::32>>)
@@ -5707,6 +5726,249 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :delete_element, [:a, :b], @erts_info}
+    end
+  end
+
+  describe "demonitor/1" do
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    test "takes away a monitor that hasn't fired, so it never fires" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      ref = :erlang.monitor(:process, pid)
+
+      assert :erlang.demonitor(ref) === true
+
+      Process.exit(pid, :my_reason)
+      ref2 = :erlang.monitor(:process, pid)
+      assert_receive {:DOWN, ^ref2, :process, ^pid, _reason}
+      refute_received {:DOWN, ^ref, _type, _item, _reason}
+    end
+
+    test "returns true and leaves the DOWN message after the monitor fired" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      ref = :erlang.monitor(:process, pid)
+      Process.exit(pid, :my_reason)
+      wait_for_down(ref)
+
+      assert :erlang.demonitor(ref) === true
+      assert_received {:DOWN, ^ref, :process, ^pid, :my_reason}
+    end
+
+    test "returns true for a reference of no monitor, also of the client's node from another creation" do
+      for ref <- [make_ref(), remote_ref(node(), 7)] do
+        assert :erlang.demonitor(ref) === true
+      end
+    end
+
+    test "leaves a monitor of another process with the reference" do
+      target = spawn(fn -> Process.sleep(:infinity) end)
+      test_pid = self()
+
+      spawn(fn ->
+        ref = :erlang.monitor(:process, target)
+        send(test_pid, {:monitored, ref})
+        receive do: (message -> send(test_pid, {:forwarded, message}))
+      end)
+
+      assert_receive {:monitored, ref}
+      assert :erlang.demonitor(ref) === true
+
+      Process.exit(target, :my_reason)
+      assert_receive {:forwarded, {:DOWN, ^ref, :process, ^target, :my_reason}}
+    end
+
+    test "raises ArgumentError if the argument is not a reference, or is one of another node" do
+      for ref <- [:a, remote_ref()] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a reference"),
+                     {:erlang, :demonitor, [ref]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.demonitor(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :demonitor, [:a], @erts_info}
+    end
+  end
+
+  describe "demonitor/2" do
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    # Gives a monitor that has fired, with its DOWN message in the caller's mailbox.
+    defp fired_monitor do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      ref = :erlang.monitor(:process, pid)
+      Process.exit(pid, :my_reason)
+      wait_for_down(ref)
+
+      {ref, pid}
+    end
+
+    test "takes away a monitor that hasn't fired, like demonitor/1, with no options" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      ref = :erlang.monitor(:process, pid)
+
+      assert :erlang.demonitor(ref, []) === true
+
+      Process.exit(pid, :my_reason)
+      ref2 = :erlang.monitor(:process, pid)
+      assert_receive {:DOWN, ^ref2, :process, ^pid, _reason}
+      refute_received {:DOWN, ^ref, _type, _item, _reason}
+    end
+
+    test "with info, returns true if it took the monitor away" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      ref = :erlang.monitor(:process, pid)
+
+      assert :erlang.demonitor(ref, [:info]) === true
+    end
+
+    test "with info, returns false after the monitor fired, and leaves the DOWN message" do
+      {ref, pid} = fired_monitor()
+
+      assert :erlang.demonitor(ref, [:info]) === false
+      assert_received {:DOWN, ^ref, :process, ^pid, :my_reason}
+    end
+
+    test "with info, returns false for a reference of no monitor and for a monitor of the caller on itself" do
+      self_ref = :erlang.monitor(:process, self())
+
+      for ref <- [make_ref(), self_ref] do
+        assert :erlang.demonitor(ref, [:info]) === false
+      end
+    end
+
+    test "with info, takes away a monitor of the time offset" do
+      ref = :erlang.monitor(:time_offset, :clock_service)
+
+      assert :erlang.demonitor(ref, [:info]) === true
+      assert :erlang.demonitor(ref, [:info]) === false
+    end
+
+    test "with flush, takes out the first 5-tuple with the reference after the monitor fired" do
+      {ref, _pid} = fired_monitor()
+      other = {:a, make_ref()}
+
+      send(self(), other)
+      send(self(), {:z, ref, 1, 2, 3})
+
+      assert :erlang.demonitor(ref, [:flush]) === true
+      assert {:messages, [^other, {:z, ^ref, 1, 2, 3}]} = Process.info(self(), :messages)
+    end
+
+    test "with flush, takes out only the first 5-tuple with the reference" do
+      ref = make_ref()
+
+      send(self(), {:z, ref, 1, 2, 3})
+      send(self(), {:z, ref, 1, 2, 3})
+
+      assert :erlang.demonitor(ref, [:flush]) === true
+      assert {:messages, [{:z, ^ref, 1, 2, 3}]} = Process.info(self(), :messages)
+    end
+
+    test "with flush, takes nothing out when it took the monitor away" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      ref = :erlang.monitor(:process, pid)
+
+      send(self(), {:z, ref, 1, 2, 3})
+
+      assert :erlang.demonitor(ref, [:flush]) === true
+      assert {:messages, [{:z, ^ref, 1, 2, 3}]} = Process.info(self(), :messages)
+    end
+
+    test "with flush and info, returns false and takes the DOWN message out after the monitor fired" do
+      {ref, _pid} = fired_monitor()
+
+      assert :erlang.demonitor(ref, [:flush, :info]) === false
+      assert {:messages, []} = Process.info(self(), :messages)
+    end
+
+    test "takes repeated options" do
+      assert :erlang.demonitor(make_ref(), [:info, :info, :flush]) === false
+    end
+
+    test "works in a spawned process" do
+      target = spawn(fn -> Process.sleep(:infinity) end)
+      test_pid = self()
+
+      spawn(fn ->
+        ref = :erlang.monitor(:process, target)
+        send(test_pid, {:result, :erlang.demonitor(ref, [:info])})
+      end)
+
+      assert_receive {:result, true}
+    end
+
+    test "raises ArgumentError if the first argument is not a reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a reference"),
+                   {:erlang, :demonitor, [:a, []]}
+    end
+
+    test "raises ArgumentError if the reference is of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid option in list"),
+                   {:erlang, :demonitor, [remote_ref(), [:info]]}
+    end
+
+    test "raises ArgumentError if the options are not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a list"),
+                   {:erlang, :demonitor, [make_ref(), :info]}
+    end
+
+    test "raises ArgumentError if the options are not a proper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a proper list"),
+                   {:erlang, :demonitor, [make_ref(), [:info | :flush]]}
+    end
+
+    test "raises ArgumentError if an option is invalid, and takes no monitor away" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      ref = :erlang.monitor(:process, pid)
+
+      for option <- [:a, {:info, true}, "info"] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid option in list"),
+                     {:erlang, :demonitor, [ref, [:info, option]]}
+      end
+
+      assert :erlang.demonitor(ref, [:info]) === true
+    end
+
+    test "raises ArgumentError that reports all the invalid arguments" do
+      expected_msg = build_multi_argument_error_msg([{1, "not a reference"}, {2, "not a list"}])
+
+      assert_error ArgumentError, expected_msg, {:erlang, :demonitor, [:a, :b]}
+    end
+
+    test "raises ArgumentError that doesn't report an invalid option next to an invalid reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a reference"),
+                   {:erlang, :demonitor, [:a, [:b]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.demonitor(arg, [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :demonitor, [:a, []], @erts_info}
     end
   end
 

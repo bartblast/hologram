@@ -107,6 +107,69 @@ const Erlang = {
   // End _convert_native_time/2
   // Deps: []
 
+  // Shared by demonitor/1 and demonitor/2, which gives the options, null for demonitor/1.
+  // Start _demonitor/2
+  "_demonitor/2": (ref, options) => {
+    const scheduler = Interpreter.scheduler();
+
+    // The BEAM gives no cause for any of these errors.
+    const raiseBadarg = () => {
+      const args = options === null ? [ref] : [ref, options];
+      Interpreter.raiseBifError("badarg", "erlang", "demonitor", args);
+    };
+
+    let hasFlush = false;
+    let hasInfo = false;
+
+    if (options !== null) {
+      if (!Type.isProperList(options)) {
+        raiseBadarg();
+      }
+
+      for (const option of Type.listItems(options)) {
+        if (!Type.isAtom(option)) {
+          raiseBadarg();
+        }
+
+        switch (Type.atomToString(option)) {
+          case "flush":
+            hasFlush = true;
+            break;
+
+          case "info":
+            hasInfo = true;
+            break;
+
+          default:
+            raiseBadarg();
+        }
+      }
+    }
+
+    // A reference of the client's node from another creation is of no monitor, as on the BEAM.
+    if (!Type.isReference(ref) || ref.node !== ERTS.nodeTable.CLIENT_NODE) {
+      raiseBadarg();
+    }
+
+    const current = scheduler.current();
+    const wasActive = scheduler.demonitor(current, ref);
+
+    // The BEAM flushes only when the monitor was gone, since an active one can't have sent its DOWN.
+    if (hasFlush && !wasActive) {
+      scheduler.takeMessage(
+        current,
+        (message) =>
+          Type.isTuple(message) &&
+          Type.tupleSize(message) === 5 &&
+          Interpreter.isStrictlyEqual(Type.tupleGet(message, 1), ref),
+      );
+    }
+
+    return Type.boolean(!hasInfo || wasActive);
+  },
+  // End _demonitor/2
+  // Deps: []
+
   // Returns the term in the external term format, with the version byte, as a Uint8Array.
   // Start _encode_external_term/2
   "_encode_external_term/2": (
@@ -3625,6 +3688,20 @@ const Erlang = {
   },
   // End delete_element/2
   // Deps: []
+
+  // Start demonitor/1
+  "demonitor/1": (ref) => {
+    return Erlang["_demonitor/2"](ref, null);
+  },
+  // End demonitor/1
+  // Deps: [:erlang._demonitor/2]
+
+  // Start demonitor/2
+  "demonitor/2": (ref, options) => {
+    return Erlang["_demonitor/2"](ref, options);
+  },
+  // End demonitor/2
+  // Deps: [:erlang._demonitor/2]
 
   // The client never has distribution started, so there's nothing for this function to act on.
   // Start dist_ctrl_get_data/1

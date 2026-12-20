@@ -661,6 +661,186 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
     end
   end
 
+  describe "demonitor/1,2" do
+    test "before the DOWN takes the monitor away, so it never fires", %{tmp_dir: tmp_dir} do
+      source =
+        source(:monitors_test_demonitor_before, "f/1", """
+        f(Opts) ->
+          Pid = waiting(fun() -> exit(boom) end),
+          Ref = monitor(process, Pid),
+          Result = demonitor(Ref, Opts),
+          OtherRef = monitor(process, Pid),
+          Pid ! go,
+          receive {'DOWN', OtherRef, process, Pid, boom} -> ok end,
+          {Result, receive M -> M after 0 -> none end}.
+        """)
+
+      calls = Enum.map([[], [:info], [:flush], [:flush, :info]], &{:f, [&1]})
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) ==
+               List.duplicate({:ok, {true, :none}}, 4)
+    end
+
+    test "demonitor/1 before the DOWN", %{tmp_dir: tmp_dir} do
+      source =
+        source(:monitors_test_demonitor1, "f/0", """
+        f() ->
+          Pid = waiting(fun() -> exit(boom) end),
+          Ref = monitor(process, Pid),
+          Result = demonitor(Ref),
+          OtherRef = monitor(process, Pid),
+          Pid ! go,
+          receive {'DOWN', OtherRef, process, Pid, boom} -> ok end,
+          {Result, receive M -> M after 0 -> none end}.
+        """)
+
+      assert assert_waits_like_beam(source, [{:f, []}], tmp_dir) == [{:ok, {true, :none}}]
+    end
+
+    test "after the DOWN", %{tmp_dir: tmp_dir} do
+      source =
+        source(:monitors_test_demonitor_after, "f/1, one/0", """
+        f(Opts) ->
+          {Ref, Down} = fired(),
+          Result = demonitor(Ref, Opts),
+          {Result, receive M -> M =:= Down after 0 -> none end}.
+        one() ->
+          {Ref, Down} = fired(),
+          Result = demonitor(Ref),
+          {Result, receive M -> M =:= Down after 0 -> none end}.
+        fired() ->
+          Pid = waiting(fun() -> exit(boom) end),
+          Ref = monitor(process, Pid),
+          Pid ! go,
+          Down = receive {'DOWN', Ref, _, _, _} = D -> D end,
+          self() ! Down,
+          {Ref, Down}.
+        """)
+
+      calls = [{:one, []} | Enum.map([[], [:info], [:flush], [:flush, :info]], &{:f, [&1]})]
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == [
+               {:ok, {true, true}},
+               {:ok, {true, true}},
+               {:ok, {false, true}},
+               {:ok, {true, :none}},
+               {:ok, {false, :none}}
+             ]
+    end
+
+    test "flush takes out only the first 5-tuple with the reference, and only when the monitor was gone",
+         %{tmp_dir: tmp_dir} do
+      source =
+        source(:monitors_test_demonitor_flush, "gone/0, active/0", """
+        gone() ->
+          Ref = make_ref(),
+          self() ! {a, Ref},
+          self() ! {z, Ref, 1, 2, 3},
+          self() ! {y, Ref, 1, 2, 3},
+          Result = demonitor(Ref, [flush]),
+          {Result, messages()}.
+        active() ->
+          Pid = waiting(fun() -> ok end),
+          Ref = monitor(process, Pid),
+          self() ! {z, Ref, 1, 2, 3},
+          Result = demonitor(Ref, [flush, info]),
+          Left = receive M -> M =:= {z, Ref, 1, 2, 3} after 0 -> none end,
+          {Result, Left, messages()}.
+        messages() ->
+          receive M -> [element(1, M) | messages()] after 0 -> [] end.
+        """)
+
+      calls = [{:gone, []}, {:active, []}]
+
+      assert run_beam(compile_erlang(source), calls) ==
+               [{:ok, {true, [:a, :y]}}, {:ok, {true, true, []}}]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "of a reference of another process, of no monitor and of the time offset", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:monitors_test_demonitor_other, "other/0, none/0, time_offset/0", """
+        other() ->
+          Self = self(),
+          Target = waiting(fun() -> ok end),
+          Owner = waiting(fun() ->
+            Self ! {ref, monitor(process, Target)},
+            receive M -> Self ! {owner_got, M} end
+          end),
+          Owner ! go,
+          Ref = receive {ref, R} -> R end,
+          Result = demonitor(Ref, [info]),
+          Target ! go,
+          {Result, receive {owner_got, {'DOWN', Ref, process, Target, normal}} -> fired end}.
+        none() ->
+          {demonitor(make_ref()), demonitor(make_ref(), [info]), demonitor(make_ref(), [flush]),
+           demonitor(monitor(process, self()), [info])}.
+        time_offset() ->
+          Ref = monitor(time_offset, clock_service),
+          {demonitor(Ref, [info]), demonitor(Ref, [info])}.
+        """)
+
+      calls = [{:none, []}, {:time_offset, []}]
+
+      assert run_beam(compile_erlang(source), calls) ==
+               [{:ok, {true, false, true, false}}, {:ok, {true, false}}]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+      assert assert_waits_like_beam(source, [{:other, []}], tmp_dir) == [{:ok, {false, :fired}}]
+    end
+
+    test "with a bad argument", %{tmp_dir: tmp_dir} do
+      source =
+        source(:monitors_test_demonitor_badarg, "f/1", """
+        f(not_ref) -> demonitor(1);
+        f(remote) -> demonitor(remote_ref());
+        f(remote_info) -> demonitor(remote_ref(), [info]);
+        f(not_ref2) -> demonitor(1, []);
+        f(not_list) -> demonitor(make_ref(), info);
+        f(improper) -> demonitor(make_ref(), [info | flush]);
+        f(bad_option) -> demonitor(make_ref(), [info, {flush, true}]).
+        remote_ref() ->
+          binary_to_term(<<131, 90, 3:16, 119, 6, "a@host", 1:32, 3:32, 2:32, 1:32>>).
+        """)
+
+      calls =
+        Enum.map(
+          [:not_ref, :remote, :remote_info, :not_ref2, :not_list, :improper, :bad_option],
+          &{:f, [&1]}
+        )
+
+      assert run_beam(compile_erlang(source), calls) ==
+               List.duplicate({:error, :error, :badarg}, 7)
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "GenServer.call/3 with no timeout to a hand-written server that answers with GenServer.reply/2",
+         %{tmp_dir: tmp_dir} do
+      source =
+        source(:monitors_test_gen_server_call, "f/0", """
+        f() ->
+          Server = spawn(fun() ->
+            receive {'$gen_call', From, {double, N}} -> 'Elixir.GenServer':reply(From, 2 * N) end
+          end),
+          Reply = 'Elixir.GenServer':call(Server, {double, 21}, infinity),
+          {Reply, receive M -> M after 0 -> none end}.
+        """)
+
+      other_modules =
+        Enum.map([GenServer, :gen], fn module ->
+          {^module, binary, _file} = :code.get_object_code(module)
+          binary
+        end)
+
+      assert assert_waits_like_beam(source, [{:f, []}], tmp_dir, other_modules: other_modules) ==
+               [{:ok, {42, :none}}]
+    end
+  end
+
   describe "process_flag/2" do
     test "trap_exit gives the old value", %{tmp_dir: tmp_dir} do
       source =

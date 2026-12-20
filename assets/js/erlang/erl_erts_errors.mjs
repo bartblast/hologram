@@ -438,6 +438,7 @@ const Erlang_Erl_Erts_Errors = {
         return ["not_bitstring"];
 
       case "cancel_timer":
+      case "demonitor":
       case "read_timer": {
         if (args?.length === 1) {
           return ["not_ref"];

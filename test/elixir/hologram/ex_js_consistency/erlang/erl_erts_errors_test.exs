@@ -805,6 +805,47 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang demonitor: arity instead of args" do
+      stacktrace = [{:erlang, :demonitor, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang demonitor/1: not a reference" do
+      stacktrace = [{:erlang, :demonitor, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a reference"}
+    end
+
+    test "erlang demonitor/2: options not a proper list" do
+      stacktrace = [{:erlang, :demonitor, [make_ref(), [:info | :flush]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a proper list"}
+    end
+
+    test "erlang demonitor/2: bad option" do
+      stacktrace = [{:erlang, :demonitor, [make_ref(), [:bad]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid option in list"
+             }
+    end
+
+    test "erlang demonitor/2: not a reference and options not a list" do
+      stacktrace = [{:erlang, :demonitor, [:a, :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a reference",
+               2 => "not a list"
+             }
+    end
+
+    test "erlang demonitor/2: bad option not blamed next to a bad reference" do
+      stacktrace = [{:erlang, :demonitor, [:a, [:bad]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a reference"}
+    end
+
     test "erlang float: not a number" do
       stacktrace = [{:erlang, :float, [:a], @error_info}]
 

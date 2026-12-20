@@ -1998,6 +1998,52 @@ describe("Scheduler", () => {
         assertExited(owner, reason);
         assert.strictEqual(root.monitoredBy.size, 0);
       });
+
+      it("demonitor() takes the monitor away from both ends, so it never fires", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+        const ref = monitor(owner, target);
+
+        assert.isTrue(Scheduler.demonitor(owner, ref));
+        assert.strictEqual(owner.monitors.size, 0);
+        assert.strictEqual(target.monitoredBy.size, 0);
+
+        exit(target, reason);
+
+        assert.deepStrictEqual(liveMessages(owner), []);
+      });
+
+      it("demonitor() takes away a monitor with no target", () => {
+        const owner = spawnWaiter();
+        const ref = ERTS.uniqueReference();
+        Scheduler.monitor(
+          owner,
+          null,
+          ref,
+          Type.atom("time_offset"),
+          Type.atom("clock_service"),
+        );
+
+        assert.isTrue(Scheduler.demonitor(owner, ref));
+        assert.strictEqual(owner.monitors.size, 0);
+      });
+
+      it("demonitor() returns false for a monitor that fired or is of another owner, and for a reference of no monitor", () => {
+        const owner = spawnWaiter();
+        const other = spawnWaiter();
+        const target1 = spawnWaiter();
+        const target2 = spawnWaiter();
+        const firedRef = monitor(owner, target1);
+        const otherRef = monitor(other, target2);
+        exit(target1, reason);
+
+        for (const ref of [firedRef, otherRef, ERTS.uniqueReference()]) {
+          assert.isFalse(Scheduler.demonitor(owner, ref));
+        }
+
+        assert.strictEqual(other.monitors.size, 1);
+        assert.strictEqual(target2.monitoredBy.size, 1);
+      });
     });
   });
 
@@ -2341,6 +2387,54 @@ describe("Scheduler", () => {
       assert.deepStrictEqual(liveMessages(Scheduler.current()), [a, c]);
       assert.strictEqual(Scheduler.current().receiveIndex, 0);
       assert.strictEqual(Scheduler.peekMessage(), a);
+    });
+
+    it("takeMessage() takes out the first matching message and returns true", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.send(ERTS.INIT_PID, b);
+      Scheduler.send(ERTS.INIT_PID, b);
+
+      assert.isTrue(
+        Scheduler.takeMessage(Scheduler.current(), (message) => message === b),
+      );
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a, b]);
+    });
+
+    it("takeMessage() takes out the first live message", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.send(ERTS.INIT_PID, b);
+
+      assert.isTrue(
+        Scheduler.takeMessage(Scheduler.current(), (message) => message === a),
+      );
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [b]);
+      assert.strictEqual(Scheduler.peekMessage(), b);
+    });
+
+    it("takeMessage() returns false and takes nothing out when no message matches", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+
+      assert.isFalse(
+        Scheduler.takeMessage(Scheduler.current(), (message) => message === b),
+      );
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a]);
+    });
+
+    it("takeMessage() moves a receive cursor that is past the message back with it", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.send(ERTS.INIT_PID, b);
+      Scheduler.send(ERTS.INIT_PID, c);
+      Scheduler.send(ERTS.INIT_PID, d);
+      Scheduler.nextMessage();
+      Scheduler.nextMessage();
+
+      Scheduler.takeMessage(Scheduler.current(), (message) => message === b);
+
+      assert.strictEqual(Scheduler.peekMessage(), c);
+
+      Scheduler.takeMessage(Scheduler.current(), (message) => message === d);
+
+      assert.strictEqual(Scheduler.peekMessage(), c);
     });
 
     it("receives a message sent after the mailbox was emptied", () => {

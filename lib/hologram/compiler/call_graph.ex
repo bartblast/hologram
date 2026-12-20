@@ -278,6 +278,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :cancel_timer, 1}, {:erlang, :_stop_or_read_timer, 3}},
     {{:erlang, :cancel_timer, 2}, {:erlang, :_stop_or_read_timer, 3}},
     {{:erlang, :date, 0}, {:erlang, :localtime, 0}},
+    {{:erlang, :demonitor, 1}, {:erlang, :_demonitor, 2}},
+    {{:erlang, :demonitor, 2}, {:erlang, :_demonitor, 2}},
     {{:erlang, :error, 1}, {:erlang, :error, 3}},
     {{:erlang, :error, 2}, {:erlang, :error, 3}},
     {{:erlang, :float_to_binary, 1}, {:erlang, :float_to_binary, 2}},

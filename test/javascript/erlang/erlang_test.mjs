@@ -11236,6 +11236,397 @@ describe("Erlang", () => {
     });
   });
 
+  describe("demonitor/1", () => {
+    const demonitor = Erlang["demonitor/1"];
+    const monitor = Erlang["monitor/2"];
+    const processAtom = Type.atom("process");
+    const reason = Type.atom("my_reason");
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    function spawnWaiting() {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.run();
+
+      return process;
+    }
+
+    const mailbox = () => Scheduler.current().mailbox;
+
+    it("takes away a monitor that hasn't fired, so it never fires", () => {
+      const process = spawnWaiting();
+      const ref = monitor(processAtom, process.pid);
+
+      assert.deepStrictEqual(demonitor(ref), Type.boolean(true));
+      assert.strictEqual(Scheduler.current().monitors.size, 0);
+      assert.strictEqual(process.monitoredBy.size, 0);
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+      assert.deepStrictEqual(mailbox(), []);
+    });
+
+    it("returns true and leaves the DOWN message after the monitor fired", () => {
+      const process = spawnWaiting();
+      const ref = monitor(processAtom, process.pid);
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+      assert.deepStrictEqual(demonitor(ref), Type.boolean(true));
+
+      assert.deepStrictEqual(mailbox(), [
+        Type.tuple([Type.atom("DOWN"), ref, processAtom, process.pid, reason]),
+      ]);
+    });
+
+    it("returns true for a reference of no monitor, also of the client's node from another creation", () => {
+      for (const ref of [
+        ERTS.uniqueReference(),
+        Type.reference(ERTS.nodeTable.CLIENT_NODE, 7, [3, 2, 1]),
+      ]) {
+        assert.deepStrictEqual(demonitor(ref), Type.boolean(true));
+      }
+    });
+
+    it("leaves a monitor of another process with the reference", () => {
+      const target = spawnWaiting();
+      let ref = null;
+
+      const owner = Scheduler.spawn(() => {
+        ref = monitor(processAtom, target.pid);
+        return Scheduler.pause(() => null);
+      }, []);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(demonitor(ref), Type.boolean(true));
+      assert.strictEqual(owner.monitors.size, 1);
+      assert.strictEqual(target.monitoredBy.size, 1);
+    });
+
+    it("raises ArgumentError if the argument is not a reference, or is one of another node", () => {
+      for (const ref of [atomA, Type.reference("a@host", 1, [3, 2, 1])]) {
+        assertBoxedError(
+          () => demonitor(ref),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a reference"),
+        );
+      }
+    });
+
+    it("error frame carries args and error_info", () => {
+      assert.deepStrictEqual(catchError(() => demonitor(atomA)).stacktrace, [
+        ertsErrorFrame("demonitor", Type.list([atomA])),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
+      ERTS.scheduler = null;
+
+      for (const ref of [ERTS.uniqueReference(), atomA]) {
+        assert.throw(
+          () => demonitor(ref),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
+  describe("demonitor/2", () => {
+    const demonitor = Erlang["demonitor/2"];
+    const monitor = Erlang["monitor/2"];
+    const flush = Type.atom("flush");
+    const info = Type.atom("info");
+    const processAtom = Type.atom("process");
+    const reason = Type.atom("my_reason");
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    function spawnWaiting() {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.run();
+
+      return process;
+    }
+
+    const downMessage = (ref, pid) =>
+      Type.tuple([Type.atom("DOWN"), ref, processAtom, pid, reason]);
+
+    const madeUpMessage = (ref) =>
+      Type.tuple([
+        Type.atom("z"),
+        ref,
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+      ]);
+
+    // The live messages, since taking out the first one only moves the mailbox's head.
+    const mailbox = () => {
+      const process = Scheduler.current();
+      return process.mailbox.slice(process.mailboxHead);
+    };
+
+    // Gives a monitor that has fired, with its DOWN message in the caller's mailbox.
+    function firedMonitor() {
+      const process = spawnWaiting();
+      const ref = monitor(processAtom, process.pid);
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+      return {ref, pid: process.pid};
+    }
+
+    it("takes away a monitor that hasn't fired, like demonitor/1, with no options", () => {
+      const process = spawnWaiting();
+      const ref = monitor(processAtom, process.pid);
+
+      assert.deepStrictEqual(demonitor(ref, Type.list()), Type.boolean(true));
+      assert.strictEqual(process.monitoredBy.size, 0);
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+      assert.deepStrictEqual(mailbox(), []);
+    });
+
+    it("with info, returns true if it took the monitor away", () => {
+      const process = spawnWaiting();
+      const ref = monitor(processAtom, process.pid);
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([info])),
+        Type.boolean(true),
+      );
+
+      assert.strictEqual(process.monitoredBy.size, 0);
+    });
+
+    it("with info, returns false after the monitor fired, and leaves the DOWN message", () => {
+      const {ref, pid} = firedMonitor();
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([info])),
+        Type.boolean(false),
+      );
+
+      assert.deepStrictEqual(mailbox(), [downMessage(ref, pid)]);
+    });
+
+    it("with info, returns false for a reference of no monitor and for a monitor of the caller on itself", () => {
+      const selfRef = monitor(processAtom, ERTS.INIT_PID);
+
+      for (const ref of [ERTS.uniqueReference(), selfRef]) {
+        assert.deepStrictEqual(
+          demonitor(ref, Type.list([info])),
+          Type.boolean(false),
+        );
+      }
+    });
+
+    it("with info, takes away a monitor of the time offset", () => {
+      const ref = monitor(Type.atom("time_offset"), Type.atom("clock_service"));
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([info])),
+        Type.boolean(true),
+      );
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([info])),
+        Type.boolean(false),
+      );
+    });
+
+    it("with flush, takes out the first 5-tuple with the reference after the monitor fired", () => {
+      const {ref} = firedMonitor();
+      const other = Type.tuple([atomA, ERTS.uniqueReference()]);
+
+      Scheduler.send(ERTS.INIT_PID, other);
+      Scheduler.send(ERTS.INIT_PID, madeUpMessage(ref));
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([flush])),
+        Type.boolean(true),
+      );
+
+      assert.deepStrictEqual(mailbox(), [other, madeUpMessage(ref)]);
+    });
+
+    it("with flush, takes out only the first 5-tuple with the reference", () => {
+      const ref = ERTS.uniqueReference();
+
+      Scheduler.send(ERTS.INIT_PID, madeUpMessage(ref));
+      Scheduler.send(ERTS.INIT_PID, madeUpMessage(ref));
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([flush])),
+        Type.boolean(true),
+      );
+
+      assert.deepStrictEqual(mailbox(), [madeUpMessage(ref)]);
+    });
+
+    it("with flush, takes nothing out when it took the monitor away", () => {
+      const process = spawnWaiting();
+      const ref = monitor(processAtom, process.pid);
+
+      Scheduler.send(ERTS.INIT_PID, madeUpMessage(ref));
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([flush])),
+        Type.boolean(true),
+      );
+
+      assert.deepStrictEqual(mailbox(), [madeUpMessage(ref)]);
+    });
+
+    it("with flush and info, returns false and takes the DOWN message out after the monitor fired", () => {
+      const {ref} = firedMonitor();
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([flush, info])),
+        Type.boolean(false),
+      );
+
+      assert.deepStrictEqual(mailbox(), []);
+    });
+
+    it("takes repeated options", () => {
+      assert.deepStrictEqual(
+        demonitor(ERTS.uniqueReference(), Type.list([info, info, flush])),
+        Type.boolean(false),
+      );
+    });
+
+    it("works in a spawned process", () => {
+      const target = spawnWaiting();
+      let result = null;
+
+      const owner = Scheduler.spawn(() => {
+        const ref = monitor(processAtom, target.pid);
+        result = demonitor(ref, Type.list([info]));
+
+        return Scheduler.pause(() => null);
+      }, []);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(result, Type.boolean(true));
+      assert.strictEqual(owner.monitors.size, 0);
+      assert.strictEqual(target.monitoredBy.size, 0);
+    });
+
+    it("raises ArgumentError if the first argument is not a reference", () => {
+      assertBoxedError(
+        () => demonitor(atomA, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a reference"),
+      );
+    });
+
+    it("raises ArgumentError if the reference is of another node", () => {
+      assertBoxedError(
+        () =>
+          demonitor(Type.reference("a@host", 1, [3, 2, 1]), Type.list([info])),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError if the options are not a list", () => {
+      assertBoxedError(
+        () => demonitor(ERTS.uniqueReference(), info),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a list"),
+      );
+    });
+
+    it("raises ArgumentError if the options are not a proper list", () => {
+      assertBoxedError(
+        () =>
+          demonitor(ERTS.uniqueReference(), Type.improperList([info, flush])),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError if an option is invalid, and takes no monitor away", () => {
+      const process = spawnWaiting();
+      const ref = monitor(processAtom, process.pid);
+
+      for (const option of [
+        atomA,
+        Type.tuple([info, Type.boolean(true)]),
+        Type.bitstring("info"),
+      ]) {
+        assertBoxedError(
+          () => demonitor(ref, Type.list([info, option])),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "invalid option in list"),
+        );
+      }
+
+      assert.strictEqual(process.monitoredBy.size, 1);
+    });
+
+    it("raises ArgumentError that reports all the invalid arguments", () => {
+      assertBoxedError(
+        () => demonitor(atomA, Type.atom("b")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a reference"],
+          [2, "not a list"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError that doesn't report an invalid option next to an invalid reference", () => {
+      assertBoxedError(
+        () => demonitor(atomA, Type.list([Type.atom("b")])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a reference"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [atomA, Type.list()];
+
+      assert.deepStrictEqual(catchError(() => demonitor(...args)).stacktrace, [
+        ertsErrorFrame("demonitor", Type.list(args)),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
+      ERTS.scheduler = null;
+
+      for (const ref of [ERTS.uniqueReference(), atomA]) {
+        assert.throw(
+          () => demonitor(ref, Type.list()),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
   describe("dist_ctrl_get_data/1", () => {
     const dist_ctrl_get_data = Erlang["dist_ctrl_get_data/1"];
 

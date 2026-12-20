@@ -91,7 +91,8 @@ import Type from "../type.mjs";
 // gets the message {'DOWN', Ref, process, Pid, Reason}, with the exit reason, after the EXIT messages
 // of the links. The monitors on a process fire oldest first, as on the BEAM. A monitor that fired
 // is gone, and so are the monitors a process made when it ends. These signals go on the same list
-// as the exit signals, so a process gets them in the order they were sent.
+// as the exit signals, so a process gets them in the order they were sent. demonitor() takes a
+// monitor away before it fires.
 //
 // The running process can't be ended in the middle of its code. When a signal it sends ends it too,
 // as when it kills a process it's linked to, exitSignal() throws a ProcessExit once all the signals
@@ -122,6 +123,7 @@ import Type from "../type.mjs";
 // process waits until send() gives it a new message. The cursor stays where it was, so the receive
 // looks only at the new messages. Every receive ends with removeMessage() or resetReceive() (or an
 // error that resets the cursor too), so the next receive starts at the first message.
+// takeMessage() takes a message out of a mailbox with no receive, as demonitor's flush option does.
 //
 // A receive can have a timeout: Scheduler.waitForMessage(next, timeout, timeoutNext). The first wait
 // of the receive sets the deadline, and a message that wakes the process but doesn't match leaves it
@@ -838,6 +840,23 @@ export default class Scheduler {
     return state.process ?? getRootProcess();
   }
 
+  // Takes away the monitor that owner made with the reference ref. Returns whether there was one,
+  // false for a monitor that already fired or was taken away, and for a reference of no monitor of
+  // owner's.
+  static demonitor(owner, ref) {
+    const key = Type.encodeMapKey(ref);
+    const entry = owner.monitors?.get(key);
+
+    if (entry === undefined) {
+      return false;
+    }
+
+    owner.monitors.delete(key);
+    entry.target?.monitoredBy.delete(entry);
+
+    return true;
+  }
+
   // For blocks: takes away the running function's call stack frame before a tail call. Does nothing
   // when there is none, as with client stacktraces off.
   static dropFrame() {
@@ -1200,6 +1219,34 @@ export default class Scheduler {
       process.timers ??= new Set();
       process.timers.add(entry);
     }
+  }
+
+  // Takes the first message for which matches() is true out of the live process's mailbox, without a
+  // receive. Returns whether there was one. A receive cursor past the message moves back with it.
+  static takeMessage(process, matches) {
+    const mailbox = process.mailbox;
+
+    for (let index = process.mailboxHead; index < mailbox.length; ++index) {
+      if (!matches(mailbox[index])) {
+        continue;
+      }
+
+      const offset = index - process.mailboxHead;
+
+      if (offset === 0) {
+        removeFirstMessage(process);
+      } else {
+        mailbox.splice(index, 1);
+      }
+
+      if (offset < process.receiveIndex) {
+        --process.receiveIndex;
+      }
+
+      return true;
+    }
+
+    return false;
   }
 
   // Returns the entry block of a compiled function for client stacktraces: it puts a copy of the
