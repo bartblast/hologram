@@ -978,13 +978,16 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
     test "the spawn functions compiled from OTP", %{tmp_dir: tmp_dir} do
       source =
         source(:spawn_test_compiled, "f/1, bad/1", """
-        f(link1) -> exit_of(spawn_link(fun() -> exit(boom) end));
-        f(monitor1) -> down_of(spawn_monitor(fun() -> exit(boom) end));
-        f(monitor3) -> down_of(spawn_monitor(erlang, exit, [boom]));
-        f(opt2) -> down_of(spawn_opt(fun() -> exit(boom) end, [monitor]));
-        f(opt2_link) -> exit_of(spawn_opt(fun() -> exit(boom) end, [link]));
-        f(process_spawn2) -> down_of('Elixir.Process':spawn(fun() -> exit(boom) end, [monitor]));
-        f(process_spawn4) -> exit_of('Elixir.Process':spawn(erlang, exit, [boom], [link])).
+        f(How) ->
+          process_flag(trap_exit, true),
+          spawned(How).
+        spawned(link1) -> exit_of(spawn_link(fun() -> exit(boom) end));
+        spawned(monitor1) -> down_of(spawn_monitor(fun() -> exit(boom) end));
+        spawned(monitor3) -> down_of(spawn_monitor(erlang, exit, [boom]));
+        spawned(opt2) -> down_of(spawn_opt(fun() -> exit(boom) end, [monitor]));
+        spawned(opt2_link) -> exit_of(spawn_opt(fun() -> exit(boom) end, [link]));
+        spawned(process_spawn2) -> down_of('Elixir.Process':spawn(fun() -> exit(boom) end, [monitor]));
+        spawned(process_spawn4) -> exit_of('Elixir.Process':spawn(erlang, exit, [boom], [link])).
         bad(link1) -> spawn_link(fun(X) -> X end);
         bad(link1_not_fun) -> spawn_link(1);
         bad(monitor1) -> spawn_monitor(fun(X) -> X end);
@@ -992,7 +995,6 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
         bad(opt2) -> spawn_opt(1, []);
         bad(opt2_option) -> spawn_opt(fun() -> ok end, [bad]).
         exit_of(Pid) ->
-          process_flag(trap_exit, true),
           receive M -> M =:= {'EXIT', Pid, boom} end.
         down_of({Pid, Ref}) ->
           receive M -> M =:= {'DOWN', Ref, process, Pid, boom} end.
