@@ -1008,20 +1008,20 @@ jobs:
 
       ### LIB CHECKS ###
 
-      # Step: Define how to cache the lib Elixir dependencies.
-      - name: Cache lib Elixir deps
-        id: cache-lib-elixir-deps
-        uses: actions/cache@v6
+      # Step: Restore the lib Elixir dependencies cache.
+      # This job only restores the lib caches, since it runs downloaded test code. The lib checks
+      # and lib tests save them.
+      - name: Restore lib Elixir deps cache
+        uses: actions/cache/restore@v6
         env:
           cache-name: cache-lib-elixir-deps
         with:
           path: deps
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('mix.lock') }}
 
-      # Step: Define how to cache the lib Elixir build.
-      - name: Cache lib Elixir build
-        id: cache-lib-elixir-build
-        uses: actions/cache@v6
+      # Step: Restore the lib Elixir build cache.
+      - name: Restore lib Elixir build cache
+        uses: actions/cache/restore@v6
         env:
           cache-name: cache-lib-elixir-build
         with:
