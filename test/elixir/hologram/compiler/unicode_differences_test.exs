@@ -59,10 +59,10 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
         UnicodeRuns.literal([{200, 209, "start"}, {210, 219, "atom"}, {230, 239, "continue"}])
 
       scripts =
-        UnicodeRuns.literal([{208, 209, "Latin,Han with Bopomofo"}, {210, 211, ""}])
+        UnicodeRuns.literal([{208, 209, "ab"}, {210, 211, ""}])
 
       assert identifiers_literal(answers, [{208, 211}, {220, 225}]) ==
-               ~s'{classes:#{classes},names:["Latin","Han with Bopomofo"],' <>
+               ~s'{classes:#{classes},names:"Latin,Han with Bopomofo",' <>
                  "normalizations:[[181,956],[182,957]],scripts:#{scripts}}"
     end
   end

@@ -18,11 +18,12 @@ const EVERY_SCRIPT_REGEX = /^[\p{scx=Common}\p{scx=Inherited}]/u;
 //   - identifiers:
 //     - classes: the runs (see UnicodeRuns) of all the characters from U+0080 up an identifier can
 //       have, each with its class.
-//     - names: the names of the scripts, in the order the server writes them.
+//     - names: the names of the scripts, separated by commas, in the order the server writes them.
 //     - normalizations: the characters the server replaces with another one, each with that one.
 //       They have no class.
-//     - scripts: the runs of the characters whose scripts a browser can get wrong, each with its
-//       scripts separated by commas, or an empty text for every script.
+//     - scripts: the runs of the characters whose scripts a browser can get wrong, each with the
+//       indexes of its scripts in names, as a number text (see UnicodeRuns), or an empty text for
+//       every script.
 //
 // Characters below U+0080 have no answers here, since the server handles them in its code.
 export default class IdentifierUnicode {
@@ -35,12 +36,18 @@ export default class IdentifierUnicode {
     this.#classes = UnicodeRuns.decode(identifiers.classes);
     this.#normalizations = new Map(identifiers.normalizations);
 
-    this.#scriptRegexes = identifiers.names.map((name) => [
-      name,
-      $.#scriptRegex(name),
-    ]);
+    const names = identifiers.names.split(",");
 
-    this.#scripts = UnicodeRuns.decode(identifiers.scripts);
+    this.#scriptRegexes = names.map((name) => [name, $.#scriptRegex(name)]);
+
+    this.#scripts = UnicodeRuns.decode({
+      k: identifiers.scripts.k.map((text) =>
+        text === ""
+          ? null
+          : UnicodeRuns.numbers(text).map((index) => names[index]),
+      ),
+      r: identifiers.scripts.r,
+    });
   }
 
   // Returns where the character can stand in an identifier, or null when it can't be in one:
@@ -60,10 +67,10 @@ export default class IdentifierUnicode {
   // Returns the names of the character's scripts in the server's order, or null when it goes with
   // every script. Takes a character that has a class.
   scripts(codePoint) {
-    const text = UnicodeRuns.find(this.#scripts, codePoint);
+    const listed = UnicodeRuns.find(this.#scripts, codePoint);
 
-    if (text !== undefined) {
-      return text === "" ? null : text.split(",");
+    if (listed !== undefined) {
+      return listed;
     }
 
     const char = String.fromCodePoint(codePoint);
