@@ -4224,28 +4224,64 @@ describe("Type", () => {
     });
   });
 
-  it("pid()", () => {
-    const result = Type.pid("my_node@my_host", [11, 222, 3]);
+  describe("pid()", () => {
+    beforeEach(() => {
+      NodeTable.reset();
+    });
 
-    const expected = {
-      type: "pid",
-      node: "my_node@my_host",
-      segments: [11, 222, 3],
-    };
+    it("returns a boxed pid", () => {
+      const result = Type.pid("my_node@my_host", [11, 222, 3]);
 
-    assert.deepStrictEqual(result, expected);
+      const expected = {
+        type: "pid",
+        node: "my_node@my_host",
+        segments: [11, 222, 3],
+      };
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("registers another node", () => {
+      Type.pid("my_node@my_host", [11, 222, 3]);
+
+      assert.deepStrictEqual(NodeTable.getKnownNodes(), ["my_node@my_host"]);
+    });
+
+    it("doesn't register the client node", () => {
+      Type.pid(NodeTable.CLIENT_NODE, [11, 222, 3]);
+
+      assert.deepStrictEqual(NodeTable.getKnownNodes(), []);
+    });
   });
 
-  it("port()", () => {
-    const result = Type.port("nonode@nohost", [11, 3]);
+  describe("port()", () => {
+    beforeEach(() => {
+      NodeTable.reset();
+    });
 
-    const expected = {
-      type: "port",
-      node: "nonode@nohost",
-      segments: [11, 3],
-    };
+    it("returns a boxed port", () => {
+      const result = Type.port("nonode@nohost", [11, 3]);
 
-    assert.deepStrictEqual(result, expected);
+      const expected = {
+        type: "port",
+        node: "nonode@nohost",
+        segments: [11, 3],
+      };
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("registers another node", () => {
+      Type.port("my_node@my_host", [11, 3]);
+
+      assert.deepStrictEqual(NodeTable.getKnownNodes(), ["my_node@my_host"]);
+    });
+
+    it("doesn't register the client node", () => {
+      Type.port(NodeTable.CLIENT_NODE, [11, 3]);
+
+      assert.deepStrictEqual(NodeTable.getKnownNodes(), []);
+    });
   });
 
   it("range()", () => {
@@ -4261,17 +4297,35 @@ describe("Type", () => {
     assert.deepStrictEqual(result, expected);
   });
 
-  it("reference()", () => {
-    const result = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+  describe("reference()", () => {
+    beforeEach(() => {
+      NodeTable.reset();
+    });
 
-    const expected = {
-      type: "reference",
-      node: ERTS.nodeTable.CLIENT_NODE,
-      creation: 0,
-      idWords: [1, 2, 3],
-    };
+    it("returns a boxed reference", () => {
+      const result = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
 
-    assert.deepStrictEqual(result, expected);
+      const expected = {
+        type: "reference",
+        node: ERTS.nodeTable.CLIENT_NODE,
+        creation: 0,
+        idWords: [1, 2, 3],
+      };
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("registers another node", () => {
+      Type.reference("my_node@my_host", 0, [1, 2, 3]);
+
+      assert.deepStrictEqual(NodeTable.getKnownNodes(), ["my_node@my_host"]);
+    });
+
+    it("doesn't register the client node", () => {
+      Type.reference(NodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+      assert.deepStrictEqual(NodeTable.getKnownNodes(), []);
+    });
   });
 
   describe("sharedNativeRecordDefinition()", () => {

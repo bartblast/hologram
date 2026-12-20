@@ -1,7 +1,6 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
-import Erlang_Erts_Internal from "../erlang/erts_internal.mjs";
 import Erlang_Maps from "../erlang/maps.mjs";
 import Erlang_Os from "../erlang/os.mjs";
 import Erlang_Zlib from "../erlang/zlib.mjs";
@@ -64,6 +63,50 @@ const Erlang = {
   },
   // End _atom_hash/1
   // Deps: []
+
+  // Converts a time in native units (nanoseconds) to the given unit, rounding down. The caller
+  // checks the unit with _is_valid_time_unit/1 first.
+  // See: docs/erlang_time_functions_porting_strategy.md
+  // Start _convert_native_time/2
+  "_convert_native_time/2": (time, unit) => {
+    const NATIVE_TIME_UNIT = 1_000_000_000n;
+
+    const resolveTimeUnit = () => {
+      if (Type.isInteger(unit)) {
+        return Type.integerToBigInt(unit);
+      }
+
+      switch (Type.atomToString(unit)) {
+        case "microsecond":
+        case "micro_seconds":
+          return 1_000_000n;
+
+        case "millisecond":
+        case "milli_seconds":
+          return 1_000n;
+
+        case "second":
+        case "seconds":
+          return 1n;
+
+        // nanosecond, nano_seconds, native and perf_counter
+        default:
+          return NATIVE_TIME_UNIT;
+      }
+    };
+
+    const timeValue = Type.integerToBigInt(time);
+    const numerator = timeValue * resolveTimeUnit();
+
+    // BigInt division truncates toward zero.
+    const adjustedNumerator =
+      timeValue < 0n ? numerator - (NATIVE_TIME_UNIT - 1n) : numerator;
+
+    return Type.integer(adjustedNumerator / NATIVE_TIME_UNIT);
+  },
+  // End _convert_native_time/2
+  // Deps: []
+
   // Returns the term in the external term format, with the version byte, as a Uint8Array.
   // Start _encode_external_term/2
   "_encode_external_term/2": (
@@ -613,6 +656,18 @@ const Erlang = {
     };
   },
   // End _fun_identity/1
+  // Deps: []
+
+  // Start _is_valid_node_info_opts/1
+  "_is_valid_node_info_opts/1": (opts) =>
+    Type.isMap(opts) &&
+    Type.mapEntries(opts).every(
+      ([key, value]) =>
+        Type.isAtom(key) &&
+        ["connection_id", "node_type"].includes(Type.atomToString(key)) &&
+        Type.isBoolean(value),
+    ),
+  // End _is_valid_node_info_opts/1
   // Deps: []
 
   // Start _is_valid_time_unit/1
@@ -1315,6 +1370,25 @@ const Erlang = {
   // End _md5_hash_blocks/2
   // Deps: []
 
+  // Returns the reason monitor_node/2 and monitor_node/3 raise for the given node and flag, or null
+  // when they're valid. The client has no distribution, so any other node is an error. The client's
+  // own node never goes down, so there's nothing to monitor.
+  // Start _monitor_node_error/2
+  "_monitor_node_error/2": (node, flag) => {
+    if (!Type.isAtom(node)) {
+      return "badarg";
+    }
+
+    // The BEAM checks the node before the flag.
+    if (Type.atomToString(node) !== ERTS.nodeTable.CLIENT_NODE) {
+      return "notalive";
+    }
+
+    return Type.isBoolean(flag) ? null : "badarg";
+  },
+  // End _monitor_node_error/2
+  // Deps: []
+
   // Mirrors the ERTS time_to_parts/2 shape check plus the IN_RANGE bounds
   // that univ_to_seconds, univ_to_local and local_to_univ apply. Returns
   // [year, month, day, hour, minute, second] as BigInts, or null when the
@@ -1387,6 +1461,43 @@ const Erlang = {
     return [year, month, day, hour, minute, second];
   },
   // End _parse_datetime/2
+  // Deps: []
+
+  // Returns the names of the nodes of the given type or list of types, without duplicates and with
+  // the client's own node last, or null when the term is neither. The client never connects to other
+  // nodes, so there are no visible, hidden or connected ones.
+  // Start _select_nodes/1
+  "_select_nodes/1": (nodeTypes) => {
+    if (!Type.isAtom(nodeTypes) && !Type.isProperList(nodeTypes)) {
+      return null;
+    }
+
+    const types = Type.isAtom(nodeTypes)
+      ? [nodeTypes]
+      : Type.listToArray(nodeTypes);
+
+    const validNames = ["connected", "hidden", "known", "this", "visible"];
+    const names = new Set();
+
+    for (const type of types) {
+      const name = Type.isAtom(type) ? Type.atomToString(type) : null;
+
+      if (!validNames.includes(name)) {
+        return null;
+      }
+
+      names.add(name);
+    }
+
+    const nodes = names.has("known") ? ERTS.nodeTable.getKnownNodes() : [];
+
+    if (names.has("known") || names.has("this")) {
+      nodes.push(ERTS.nodeTable.CLIENT_NODE);
+    }
+
+    return nodes;
+  },
+  // End _select_nodes/1
   // Deps: []
 
   // Start */2
@@ -1887,23 +1998,6 @@ const Erlang = {
   // End apply/3
   // Deps: []
 
-  // Start atom_to_binary/1
-  "atom_to_binary/1": (atom) => {
-    try {
-      return Erlang["atom_to_binary/2"](atom, Type.atom("utf8"));
-    } catch (error) {
-      if (error.struct) {
-        // Re-raise with this function's own identity - the BEAM reports the
-        // called function's frame, not the delegate's.
-        Interpreter.raiseBifError("badarg", "erlang", "atom_to_binary", [atom]);
-      }
-
-      throw error;
-    }
-  },
-  // End atom_to_binary/1
-  // Deps: [:erlang.atom_to_binary/2]
-
   // Start atom_to_binary/2
   "atom_to_binary/2": (atom, encoding) => {
     if (!Type.isAtom(atom)) {
@@ -2005,25 +2099,6 @@ const Erlang = {
   // End binary_part/3
   // Deps: []
 
-  // Start binary_to_atom/1
-  "binary_to_atom/1": (binary) => {
-    try {
-      return Erlang["binary_to_atom/2"](binary, Type.atom("utf8"));
-    } catch (error) {
-      if (error.struct) {
-        // Re-raise with this function's own identity - the BEAM reports the
-        // called function's frame, not the delegate's.
-        Interpreter.raiseBifError("badarg", "erlang", "binary_to_atom", [
-          binary,
-        ]);
-      }
-
-      throw error;
-    }
-  },
-  // End binary_to_atom/1
-  // Deps: [:erlang.binary_to_atom/2]
-
   // Start binary_to_atom/2
   "binary_to_atom/2": (binary, encoding) => {
     if (!Type.isBinary(binary)) {
@@ -2042,34 +2117,19 @@ const Erlang = {
       );
     }
 
-    return Type.atom(Bitstring.toText(binary));
+    const text = Bitstring.toText(binary);
+
+    if (text === false) {
+      Interpreter.raiseBifError("badarg", "erlang", "binary_to_atom", [
+        binary,
+        encoding,
+      ]);
+    }
+
+    return Type.atom(text);
   },
   // End binary_to_atom/2
   // Deps: []
-
-  // Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
-  // The client version works exactly the same as binary_to_atom/1.
-  // Start binary_to_existing_atom/1
-  "binary_to_existing_atom/1": (binary) => {
-    try {
-      return Erlang["binary_to_atom/1"](binary);
-    } catch (error) {
-      if (error.struct) {
-        // Re-raise with this function's own identity - the BEAM reports the
-        // called function's frame, not the delegate's.
-        Interpreter.raiseBifError(
-          "badarg",
-          "erlang",
-          "binary_to_existing_atom",
-          [binary],
-        );
-      }
-
-      throw error;
-    }
-  },
-  // End binary_to_existing_atom/1
-  // Deps: [:erlang.binary_to_atom/1]
 
   // Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
   // The client version works exactly the same as binary_to_atom/2.
@@ -2125,41 +2185,6 @@ const Erlang = {
   },
   // End binary_to_float/1
   // Deps: []
-
-  // Start binary_to_integer/1
-  "binary_to_integer/1": (binary) => {
-    try {
-      return Erlang["binary_to_integer/2"](binary, Type.integer(10));
-    } catch (error) {
-      if (error.struct) {
-        // Re-raise with this function's own identity - the BEAM reports the
-        // called function's frame, not the delegate's.
-        Interpreter.raiseBifError("badarg", "erlang", "binary_to_integer", [
-          binary,
-        ]);
-      }
-
-      throw error;
-    }
-  },
-  // End binary_to_integer/1
-  // Deps: [:erlang.binary_to_integer/2]
-
-  // Start binary_to_integer/2
-  "binary_to_integer/2": (binary, base) => {
-    const result = Erlang_Erts_Internal["binary_to_integer/2"](binary, base);
-
-    if (Type.isAtom(result)) {
-      Interpreter.raiseBifError("badarg", "erlang", "binary_to_integer", [
-        binary,
-        base,
-      ]);
-    }
-
-    return result;
-  },
-  // End binary_to_integer/2
-  // Deps: [:erts_internal.binary_to_integer/2]
 
   // Start binary_to_list/1
   "binary_to_list/1": (binary) => {
@@ -3371,73 +3396,6 @@ const Erlang = {
   // End ceil/1
   // Deps: []
 
-  // Start convert_time_unit/3
-  // See: docs/erlang_time_functions_porting_strategy.md
-  "convert_time_unit/3": (time, fromUnit, toUnit) => {
-    // :native and :perf_counter are technically platform-dependent in Erlang/OTP,
-    // but in practice they're nanoseconds on all major platforms (Linux, macOS, Windows).
-    // We standardize on nanoseconds to match typical Erlang behavior while keeping
-    // JS behavior predictable.
-    const NATIVE_TIME_UNIT = 1_000_000_000n;
-    const PERF_COUNTER_TIME_UNIT = 1_000_000_000n;
-
-    const resolveTimeUnit = (unit) => {
-      if (Type.isInteger(unit)) {
-        return Type.integerToBigInt(unit);
-      }
-
-      switch (Type.atomToString(unit)) {
-        case "nanosecond":
-        case "nano_seconds":
-          return 1_000_000_000n;
-
-        case "microsecond":
-        case "micro_seconds":
-          return 1_000_000n;
-
-        case "millisecond":
-        case "milli_seconds":
-          return 1_000n;
-
-        case "second":
-        case "seconds":
-          return 1n;
-
-        case "native":
-          return NATIVE_TIME_UNIT;
-
-        case "perf_counter":
-          return PERF_COUNTER_TIME_UNIT;
-      }
-    };
-
-    if (
-      !Type.isInteger(time) ||
-      !Erlang["_is_valid_time_unit/1"](fromUnit) ||
-      !Erlang["_is_valid_time_unit/1"](toUnit)
-    ) {
-      Interpreter.raiseBifError("badarg", "erlang", "convert_time_unit", [
-        time,
-        fromUnit,
-        toUnit,
-      ]);
-    }
-
-    const fromUnitValue = resolveTimeUnit(fromUnit);
-    const toUnitValue = resolveTimeUnit(toUnit);
-    const timeValue = Type.integerToBigInt(time);
-    const numerator = toUnitValue * timeValue;
-
-    const adjustedNumerator =
-      timeValue < 0n ? numerator - (fromUnitValue - 1n) : numerator;
-
-    const result = adjustedNumerator / fromUnitValue;
-
-    return Type.integer(result);
-  },
-  // End convert_time_unit/3
-  // Deps: [:erlang._is_valid_time_unit/1]
-
   // Start date/0
   // See: docs/erlang_time_functions_porting_strategy.md
   "date/0": () => {
@@ -3474,6 +3432,82 @@ const Erlang = {
     return Type.tuple(data);
   },
   // End delete_element/2
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_get_data/1
+  "dist_ctrl_get_data/1": (handle) => {
+    Interpreter.raiseBifError("notsup", "erlang", "dist_ctrl_get_data", [
+      handle,
+    ]);
+  },
+  // End dist_ctrl_get_data/1
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_get_data_notification/1
+  "dist_ctrl_get_data_notification/1": (handle) => {
+    Interpreter.raiseBifError(
+      "notsup",
+      "erlang",
+      "dist_ctrl_get_data_notification",
+      [handle],
+    );
+  },
+  // End dist_ctrl_get_data_notification/1
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_get_opt/2
+  "dist_ctrl_get_opt/2": (handle, opt) => {
+    Interpreter.raiseBifError("notsup", "erlang", "dist_ctrl_get_opt", [
+      handle,
+      opt,
+    ]);
+  },
+  // End dist_ctrl_get_opt/2
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_input_handler/2
+  "dist_ctrl_input_handler/2": (handle, pid) => {
+    Interpreter.raiseBifError("notsup", "erlang", "dist_ctrl_input_handler", [
+      handle,
+      pid,
+    ]);
+  },
+  // End dist_ctrl_input_handler/2
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_put_data/2
+  "dist_ctrl_put_data/2": (handle, data) => {
+    Interpreter.raiseBifError("badarg", "erlang", "dist_ctrl_put_data", [
+      handle,
+      data,
+    ]);
+  },
+  // End dist_ctrl_put_data/2
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_ctrl_set_opt/3
+  "dist_ctrl_set_opt/3": (handle, opt, value) => {
+    Interpreter.raiseBifError("notsup", "erlang", "dist_ctrl_set_opt", [
+      handle,
+      opt,
+      value,
+    ]);
+  },
+  // End dist_ctrl_set_opt/3
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing for this function to act on.
+  // Start dist_get_stat/1
+  "dist_get_stat/1": (handle) => {
+    Interpreter.raiseBifError("badarg", "erlang", "dist_get_stat", [handle]);
+  },
+  // End dist_get_stat/1
   // Deps: []
 
   // Start div/2
@@ -3965,35 +3999,49 @@ const Erlang = {
   // End floor/1
   // Deps: []
 
-  // Start fun_info/1
-  "fun_info/1": (fun) => {
-    if (!Type.isAnonymousFunction(fun)) {
-      Interpreter.raiseBifError("badarg", "erlang", "fun_info", [fun]);
+  // Start fun_info/2
+  "fun_info/2": (fun, item) => {
+    const validItems = new Set([
+      "arity",
+      "env",
+      "index",
+      "module",
+      "name",
+      "new_index",
+      "new_uniq",
+      "pid",
+      "type",
+      "uniq",
+    ]);
+
+    if (
+      !Type.isAnonymousFunction(fun) ||
+      !Type.isAtom(item) ||
+      !validItems.has(Type.atomToString(item))
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "fun_info", [fun, item]);
     }
 
+    const itemName = Type.atomToString(item);
     const arity = Type.integer(fun.arity);
-
     const isExternal = fun.capturedModule !== null;
 
     if (isExternal) {
       // Erlang modules are prefixed with ":" (e.g. ":erlang"), Elixir modules are not
       const isErlangModule = fun.capturedModule.startsWith(":");
 
-      const module = isErlangModule
-        ? Type.atom(fun.capturedModule.slice(1))
-        : Type.alias(fun.capturedModule);
+      const info = {
+        module: isErlangModule
+          ? Type.atom(fun.capturedModule.slice(1))
+          : Type.alias(fun.capturedModule),
+        name: Type.atom(fun.capturedFunction),
+        arity,
+        env: Type.list(),
+        type: Type.atom("external"),
+      };
 
-      const env = Type.list();
-      const name = Type.atom(fun.capturedFunction);
-      const type = Type.atom("external");
-
-      return Type.list([
-        Type.tuple([Type.atom("module"), module]),
-        Type.tuple([Type.atom("name"), name]),
-        Type.tuple([Type.atom("arity"), arity]),
-        Type.tuple([Type.atom("env"), env]),
-        Type.tuple([Type.atom("type"), type]),
-      ]);
+      // The other items are known only for local funs.
+      return Type.tuple([item, info[itemName] ?? Type.atom("undefined")]);
     }
 
     // A compiled fun made before its code was known gets its name once the code is there.
@@ -4013,73 +4061,23 @@ const Erlang = {
       name = Type.atom("");
     }
 
-    return Type.list([
-      Type.tuple([Type.atom("pid"), ERTS.INIT_PID]),
-      Type.tuple([Type.atom("module"), identity.module]),
-      Type.tuple([Type.atom("new_index"), Type.integer(identity.index)]),
-      Type.tuple([
-        Type.atom("new_uniq"),
-        Bitstring.fromBytes(identity.newUniq),
-      ]),
-      Type.tuple([Type.atom("index"), Type.integer(identity.oldIndex)]),
-      Type.tuple([Type.atom("uniq"), Type.integer(identity.oldUniq)]),
-      Type.tuple([Type.atom("name"), name]),
-      Type.tuple([Type.atom("arity"), arity]),
-      Type.tuple([Type.atom("env"), Type.list(identity.env)]),
-      Type.tuple([Type.atom("type"), Type.atom("local")]),
-    ]);
-  },
-  // End fun_info/1
-  // Deps: [:erlang._fun_identity/1]
+    const info = {
+      pid: ERTS.INIT_PID,
+      module: identity.module,
+      new_index: Type.integer(identity.index),
+      new_uniq: Bitstring.fromBytes(identity.newUniq),
+      index: Type.integer(identity.oldIndex),
+      uniq: Type.integer(identity.oldUniq),
+      name,
+      arity,
+      env: Type.list(identity.env),
+      type: Type.atom("local"),
+    };
 
-  // Start fun_info/2
-  "fun_info/2": (fun, item) => {
-    const validItems = new Set([
-      "arity",
-      "env",
-      "index",
-      "module",
-      "name",
-      "new_index",
-      "new_uniq",
-      "pid",
-      "type",
-      "uniq",
-    ]);
-
-    // Both raises name the same pair of arguments, and the message blames the
-    // first one whenever it isn't a fun - so reading the item first still
-    // reports a bad fun the way the BEAM does, without building the info list.
-    if (!Type.isAtom(item) || !validItems.has(Type.atomToString(item))) {
-      Interpreter.raiseBifError("badarg", "erlang", "fun_info", [fun, item]);
-    }
-
-    let info;
-
-    try {
-      info = Erlang["fun_info/1"](fun);
-    } catch (error) {
-      if (error.struct) {
-        // Re-raise with this function's own identity - the BEAM reports the
-        // called function's frame, not the delegate's.
-        Interpreter.raiseBifError("badarg", "erlang", "fun_info", [fun, item]);
-      }
-
-      throw error;
-    }
-
-    const itemName = Type.atomToString(item);
-
-    for (const tuple of Type.listItems(info)) {
-      if (Type.atomToString(Type.tupleGet(tuple, 0)) === itemName) {
-        return tuple;
-      }
-    }
-
-    return Type.tuple([item, Type.atom("undefined")]);
+    return Type.tuple([item, info[itemName]]);
   },
   // End fun_info/2
-  // Deps: [:erlang.fun_info/1]
+  // Deps: [:erlang._fun_identity/1]
 
   // Start function_exported/3
   "function_exported/3": (module, functionName, arity) => {
@@ -4330,12 +4328,26 @@ const Erlang = {
     // Remap to "not an iodata term" to match OTP's iolist_to_binary/1 behavior.
     try {
       return Erlang["list_to_binary/1"](ioListOrBinary);
-    } catch {
-      raiseBadarg();
+    } catch (error) {
+      // A JavaScript failure, like one to allocate the result, is passed on
+      if (error instanceof HologramBoxedError) {
+        raiseBadarg();
+      }
+
+      throw error;
     }
   },
   // End iolist_to_binary/1
   // Deps: [:erlang.list_to_binary/1]
+
+  // OTP's version is Erlang code that compares the node name with nonode@nohost, so compiled it would
+  // return true for the client's node name.
+  // Start is_alive/0
+  "is_alive/0": () => {
+    return Type.boolean(false);
+  },
+  // End is_alive/0
+  // Deps: []
 
   // Start is_atom/1
   "is_atom/1": (term) => {
@@ -4696,111 +4708,6 @@ const Erlang = {
   // End list_to_float/1
   // Deps: []
 
-  // Start list_to_integer/1
-  "list_to_integer/1": (list) => {
-    try {
-      return Erlang["list_to_integer/2"](list, Type.integer(10n));
-    } catch (error) {
-      if (error.struct) {
-        // Re-raise with this function's own identity - the BEAM reports the
-        // called function's frame, not the delegate's.
-        Interpreter.raiseBifError("badarg", "erlang", "list_to_integer", [
-          list,
-        ]);
-      }
-
-      throw error;
-    }
-  },
-  // End list_to_integer/1
-  // Deps: [:erlang.list_to_integer/2]
-
-  // Start list_to_integer/2
-  "list_to_integer/2": (list, base) => {
-    const raiseBadarg = () => {
-      Interpreter.raiseBifError("badarg", "erlang", "list_to_integer", [
-        list,
-        base,
-      ]);
-    };
-
-    if (!Type.isList(list)) {
-      raiseBadarg();
-    }
-
-    if (!Type.isProperList(list)) {
-      raiseBadarg();
-    }
-
-    if (
-      !Type.isInteger(base) ||
-      Type.integerToBigInt(base) < 2n ||
-      Type.integerToBigInt(base) > 36n
-    ) {
-      raiseBadarg();
-    }
-
-    if (Type.isEmptyList(list)) {
-      raiseBadarg();
-    }
-
-    const codes = [];
-
-    // TODO: consider - use isCharlist() helper instead when it's implemented
-    for (const code of Type.listItems(list)) {
-      if (!Type.isInteger(code)) {
-        raiseBadarg();
-      }
-
-      codes.push(Type.integerToNumber(code));
-    }
-
-    const str = String.fromCharCode(...codes);
-    const baseNum = Type.integerToNumber(base);
-    const strLower = str.toLowerCase();
-    let validPattern;
-
-    if (baseNum <= 10) {
-      const maxDigit = baseNum - 1;
-      validPattern = new RegExp(`^[+-]?[0-${maxDigit}]+$`);
-    } else {
-      const maxLetter = String.fromCharCode(97 + baseNum - 11);
-      validPattern = new RegExp(`^[+-]?[0-9a-${maxLetter}]+$`);
-    }
-
-    if (!validPattern.test(strLower)) {
-      raiseBadarg();
-    }
-
-    // Parse the string to BigInt manually to avoid precision loss with parseInt
-    const bigBase = BigInt(baseNum);
-    let result = 0n;
-    let sign = 1n;
-    let startIndex = 0;
-
-    if (strLower[0] === "-") {
-      sign = -1n;
-      startIndex = 1;
-    } else if (strLower[0] === "+") {
-      startIndex = 1;
-    }
-
-    for (let i = startIndex; i < strLower.length; i++) {
-      const char = strLower[i];
-
-      const digitValue =
-        char >= "0" && char <= "9"
-          ? BigInt(char.charCodeAt(0) - 48) // '0' is 48, so '0' becomes 0
-          : BigInt(char.charCodeAt(0) - 87); // 'a' is 97, so 'a' becomes 10
-
-      result = result * bigBase + digitValue;
-    }
-
-    return Type.integer(sign * result);
-  },
-  // End list_to_integer/2
-  // Deps: []
-
   // Start list_to_pid/1
   "list_to_pid/1": (codePoints) => {
     const raiseBadarg = () => {
@@ -4966,28 +4873,6 @@ const Erlang = {
   },
   // End localtime/0
   // Deps: [:erlang.universaltime/0, :erlang.universaltime_to_localtime/1]
-
-  // Start localtime_to_universaltime/1
-  // See: docs/erlang_time_functions_porting_strategy.md
-  "localtime_to_universaltime/1": (datetime) => {
-    // Checked here so that the error carries the args of this function, not
-    // those of localtime_to_universaltime/2.
-    if (Erlang["_parse_datetime/2"](datetime, 1902) === null) {
-      Interpreter.raiseBifError(
-        "badarg",
-        "erlang",
-        "localtime_to_universaltime",
-        [datetime],
-      );
-    }
-
-    return Erlang["localtime_to_universaltime/2"](
-      datetime,
-      Type.atom("undefined"),
-    );
-  },
-  // End localtime_to_universaltime/1
-  // Deps: [:erlang._parse_datetime/2, :erlang.localtime_to_universaltime/2]
 
   // Ports ERTS's local_to_univ, which calls the C function mktime. The search
   // for the DST state follows mktime from glibc 2.37+, since servers usually run
@@ -5430,6 +5315,57 @@ const Erlang = {
   // End min/2
   // Deps: []
 
+  // Start monitor_node/2
+  "monitor_node/2": (node, flag) => {
+    const errorReason = Erlang["_monitor_node_error/2"](node, flag);
+
+    if (errorReason !== null) {
+      Interpreter.raiseBifError(errorReason, "erlang", "monitor_node", [
+        node,
+        flag,
+      ]);
+    }
+
+    return Type.boolean(true);
+  },
+  // End monitor_node/2
+  // Deps: [:erlang._monitor_node_error/2]
+
+  // Start monitor_node/3
+  "monitor_node/3": (node, flag, opts) => {
+    const args = [node, flag, opts];
+
+    // The BEAM checks the options before the node and the flag.
+    const areOptsValid =
+      Type.isProperList(opts) &&
+      Type.listToArray(opts).every(
+        (opt) =>
+          Type.isAtom(opt) &&
+          Type.atomToString(opt) === "allow_passive_connect",
+      );
+
+    if (!areOptsValid) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "monitor_node",
+        args,
+        "erl_erts_errors",
+        "badopt",
+      );
+    }
+
+    const errorReason = Erlang["_monitor_node_error/2"](node, flag);
+
+    if (errorReason !== null) {
+      Interpreter.raiseBifError(errorReason, "erlang", "monitor_node", args);
+    }
+
+    return Type.boolean(true);
+  },
+  // End monitor_node/3
+  // Deps: [:erlang._monitor_node_error/2]
+
   // Start monotonic_time/0
   // See: docs/erlang_time_functions_porting_strategy.md
   "monotonic_time/0": () => {
@@ -5461,17 +5397,15 @@ const Erlang = {
   // Start monotonic_time/1
   // See: docs/erlang_time_functions_porting_strategy.md
   "monotonic_time/1": (unit) => {
-    // TODO: unit is validated twice - here (for correct arg index in error message)
-    // and in convert_time_unit/3. This could be optimized in the future.
     if (!Erlang["_is_valid_time_unit/1"](unit)) {
       Interpreter.raiseBifError("badarg", "erlang", "monotonic_time", [unit]);
     }
     const nativeTime = Erlang["monotonic_time/0"]();
 
-    return Erlang["convert_time_unit/3"](nativeTime, Type.atom("native"), unit);
+    return Erlang["_convert_native_time/2"](nativeTime, unit);
   },
   // End monotonic_time/1
-  // Deps: [:erlang._is_valid_time_unit/1, :erlang.convert_time_unit/3, :erlang.monotonic_time/0]
+  // Deps: [:erlang._convert_native_time/2, :erlang._is_valid_time_unit/1, :erlang.monotonic_time/0]
 
   // Start node/0
   "node/0": () => {
@@ -5479,6 +5413,77 @@ const Erlang = {
   },
   // End node/0
   // Deps: []
+
+  // Start node/1
+  "node/1": (term) => {
+    if (!Type.isPid(term) && !Type.isPort(term) && !Type.isReference(term)) {
+      Interpreter.raiseBifError("badarg", "erlang", "node", [term]);
+    }
+
+    return Type.atom(term.node);
+  },
+  // End node/1
+  // Deps: []
+
+  // The client never connects to other nodes.
+  // Start nodes/0
+  "nodes/0": () => {
+    return Type.list();
+  },
+  // End nodes/0
+  // Deps: []
+
+  // Start nodes/1
+  "nodes/1": (nodeTypes) => {
+    const nodes = Erlang["_select_nodes/1"](nodeTypes);
+
+    if (nodes === null) {
+      Interpreter.raiseBifError("badarg", "erlang", "nodes", [nodeTypes]);
+    }
+
+    return Type.list(nodes.map((node) => Type.atom(node)));
+  },
+  // End nodes/1
+  // Deps: [:erlang._select_nodes/1]
+
+  // The client never connects to other nodes, so no node has a connection ID.
+  // Start nodes/2
+  "nodes/2": (nodeTypes, opts) => {
+    const nodes = Erlang["_select_nodes/1"](nodeTypes);
+
+    if (nodes === null || !Erlang["_is_valid_node_info_opts/1"](opts)) {
+      Interpreter.raiseBifError("badarg", "erlang", "nodes", [nodeTypes, opts]);
+    }
+
+    const isRequested = (key) => {
+      const value = Type.mapGet(opts, Type.atom(key));
+      return value !== undefined && Type.isTrue(value);
+    };
+
+    const hasConnectionId = isRequested("connection_id");
+    const hasNodeType = isRequested("node_type");
+
+    return Type.list(
+      nodes.map((node) => {
+        const info = [];
+
+        if (hasConnectionId) {
+          info.push([Type.atom("connection_id"), Type.atom("undefined")]);
+        }
+
+        if (hasNodeType) {
+          const nodeType =
+            node === ERTS.nodeTable.CLIENT_NODE ? "this" : "known";
+
+          info.push([Type.atom("node_type"), Type.atom(nodeType)]);
+        }
+
+        return Type.tuple([Type.atom(node), Type.map(info)]);
+      }),
+    );
+  },
+  // End nodes/2
+  // Deps: [:erlang._is_valid_node_info_opts/1, :erlang._select_nodes/1]
 
   // Start not/1
   "not/1": (term) => {
@@ -5768,6 +5773,28 @@ const Erlang = {
   // End send/2
   // Deps: []
 
+  // OTP's version is Erlang code whose guard compares the node with nonode@nohost, so compiled it
+  // would accept the client's node name. Both names are refused here.
+  // Start set_cookie/2
+  "set_cookie/2": (node, cookie) => {
+    if (
+      !Type.isAtom(node) ||
+      ["nonode@nohost", ERTS.nodeTable.CLIENT_NODE].includes(
+        Type.atomToString(node),
+      ) ||
+      !Type.isAtom(cookie)
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "set_cookie", [
+        node,
+        cookie,
+      ]);
+    }
+
+    Erlang["error/1"](Type.atom("distribution_not_started"));
+  },
+  // End set_cookie/2
+  // Deps: [:erlang.error/1]
+
   // Start setelement/3
   "setelement/3": (index, tuple, value) => {
     const raiseBadarg = () => {
@@ -5800,6 +5827,14 @@ const Erlang = {
     return Type.tuple(data);
   },
   // End setelement/3
+  // Deps: []
+
+  // The client never has distribution started, so there's nothing that could change the node's name.
+  // Start setnode/2
+  "setnode/2": (node, creation) => {
+    Interpreter.raiseBifError("badarg", "erlang", "setnode", [node, creation]);
+  },
+  // End setnode/2
   // Deps: []
 
   // Start spawn/1
@@ -6113,17 +6148,15 @@ const Erlang = {
   // Start time_offset/1
   // See: docs/erlang_time_functions_porting_strategy.md
   "time_offset/1": (unit) => {
-    // TODO: unit is validated twice - here (for correct arg index in error message)
-    // and in convert_time_unit/3. This could be optimized in the future.
     if (!Erlang["_is_valid_time_unit/1"](unit)) {
       Interpreter.raiseBifError("badarg", "erlang", "time_offset", [unit]);
     }
     const nativeTime = Erlang["time_offset/0"]();
 
-    return Erlang["convert_time_unit/3"](nativeTime, Type.atom("native"), unit);
+    return Erlang["_convert_native_time/2"](nativeTime, unit);
   },
   // End time_offset/1
-  // Deps: [:erlang._is_valid_time_unit/1, :erlang.convert_time_unit/3, :erlang.time_offset/0]
+  // Deps: [:erlang._convert_native_time/2, :erlang._is_valid_time_unit/1, :erlang.time_offset/0]
 
   // Start timestamp/0
   // See: docs/erlang_time_functions_porting_strategy.md

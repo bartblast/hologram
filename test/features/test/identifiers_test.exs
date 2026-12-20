@@ -32,4 +32,18 @@ defmodule HologramFeatureTests.IdentifiersTest do
     |> click(button("Round trip"))
     |> assert_text(css("#result"), "[true, true, true, true]")
   end
+
+  feature "node functions answer as on a node without distribution", %{session: session} do
+    session
+    |> visit(IdentifiersPage)
+    |> click(button("Read nodes"))
+    |> assert_text(css("#result"), "{false, [], :hologram_client, true, :a@host}")
+  end
+
+  feature "monitoring another node raises", %{session: session} do
+    session
+    |> visit(IdentifiersPage)
+    |> click(button("Monitor other node"))
+    |> assert_text(css("#result"), ~s("Erlang error: :notalive"))
+  end
 end

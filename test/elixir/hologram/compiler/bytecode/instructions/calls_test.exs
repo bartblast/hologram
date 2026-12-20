@@ -947,6 +947,31 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert_runs_like_beam(source, calls, tmp_dir)
     end
 
+    test "node/1 in a guard", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_guard_node).
+      -export([decoded/1, g/1, local/0]).
+      g(X) when node(X) =:= 'a@host' -> yes; g(_) -> no.
+      decoded(Binary) -> g(binary_to_term(Binary)).
+      local() -> g(list_to_pid("<0.11.222>")).
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+      assert Enum.any?(bodies.g, &match?({:bif, :node, {:f, label}, [_], _} when label > 0, &1))
+
+      # NEW_PID_EXT of a@host
+      pid_binary = <<131, 88, 119, 6, "a@host", 11::32, 222::32, 0::32>>
+
+      assert run_beam(binary, [{:decoded, [pid_binary]}]) == [{:ok, :yes}]
+
+      assert_runs_like_beam(
+        source,
+        [{:decoded, [pid_binary]}, {:local, []}, {:g, [:a]}],
+        tmp_dir
+      )
+    end
+
     test "a long self tail loop keeps the JS stack flat", %{tmp_dir: tmp_dir} do
       source = """
       -module(calls_test_count).
