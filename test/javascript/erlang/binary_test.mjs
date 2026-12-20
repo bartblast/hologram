@@ -2680,6 +2680,36 @@ describe("Erlang_Binary", () => {
         binaryErrorFrame("match", Type.list([subject, pattern, options])),
       ]);
     });
+
+    describe("client-only behaviour", () => {
+      it("doesn't copy the subject's bytes", () => {
+        // Bytes rather than text, so that encoding the text isn't counted
+        const subject = Bitstring.fromBytes([97, 98, 99, 97, 98, 99]);
+        const pattern = Bitstring.fromText("bc");
+
+        const options = Type.list([
+          Type.tuple([
+            Type.atom("scope"),
+            Type.tuple([Type.integer(2), Type.integer(4)]),
+          ]),
+        ]);
+
+        const spy = sinon.spy(Uint8Array.prototype, "slice");
+        let result;
+
+        try {
+          result = match(subject, pattern, options);
+          sinon.assert.notCalled(spy);
+        } finally {
+          spy.restore();
+        }
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([Type.integer(4), Type.integer(2)]),
+        );
+      });
+    });
   });
 
   describe("matches/2", () => {

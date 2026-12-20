@@ -747,7 +747,8 @@ const Erlang_Binary = {
       return Type.atom("nomatch");
     }
 
-    const scopedBytes = subjectBytes.slice(actualStart, actualEnd);
+    // A view, not a copy, since split/3 calls this once per match
+    const scopedBytes = subjectBytes.subarray(actualStart, actualEnd);
     const scopedSubject = Bitstring.fromBytes(scopedBytes);
 
     // Find first pattern match based on algorithm type
