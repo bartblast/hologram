@@ -155,6 +155,35 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       end
     end
 
+    test "ordering comparisons compare small integers in place" do
+      for {name, op, general_op} <- [{:is_ge, ">=", "!=="}, {:is_lt, "<", "==="}],
+          {args, check, left, right} <- [
+            {[{:x, 0}, {:y, 1}], ~s/typeof x0 === "number" && typeof y1 === "number"/, "x0",
+             "y1"},
+            {[{:tr, {:x, 0}, :any}, {:integer, 5}], ~s/typeof x0 === "number"/, "x0", "5"},
+            {[{:integer, 5}, {:x, 0}], ~s/typeof x0 === "number"/, "5", "x0"},
+            {[{:x, 0}, {:integer, -5}], ~s/typeof x0 === "number"/, "x0", "-5"}
+          ] do
+        js = compile([{:test, name, {:f, 3}, args}])
+
+        assert js =~
+                 "\nif (!(#{check} ? #{left} #{op} #{right} : " <>
+                   "Interpreter.compareTerms(#{left}, #{right}) #{general_op} -1)) " <>
+                   "{label = 3; continue body;}\n"
+
+        refute js =~ "const c0"
+      end
+    end
+
+    test "ordering comparisons with a literal that isn't a small integer are general" do
+      for {name, general_op} <- [is_ge: "!==", is_lt: "==="],
+          literal <- [{:integer, 9_007_199_254_740_992}, {:float, 1.5}] do
+        assert compile([{:test, name, {:f, 3}, [{:x, 0}, literal]}]) =~
+                 "\nif (!(Interpreter.compareTerms(x0, c0) #{general_op} -1)) " <>
+                   "{label = 3; continue body;}\n"
+      end
+    end
+
     test "select_val on atoms, to a local label and the fail label" do
       list = [{:atom, :a}, {:f, 3}, {:atom, :"b\"c"}, {:f, 4}]
 
@@ -461,6 +490,37 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       calls = for name <- [:eq, :eqx, :lt, :ge], args <- pairs, do: {name, args}
 
       assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "ordering comparisons of integers", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(moves_test_order).
+      -export([lt/2, gt/2, le/2, ge/2, lt_five/1, gt_five/1, le_neg/1, ge_neg/1]).
+      -export([lt_max/1, gt_max/1, le_big/1, ge_big/1]).
+      lt(X, Y) when X < Y -> yes; lt(_, _) -> no.
+      gt(X, Y) when X > Y -> yes; gt(_, _) -> no.
+      le(X, Y) when X =< Y -> yes; le(_, _) -> no.
+      ge(X, Y) when X >= Y -> yes; ge(_, _) -> no.
+      lt_five(X) when X < 5 -> yes; lt_five(_) -> no.
+      gt_five(X) when X > 5 -> yes; gt_five(_) -> no.
+      le_neg(X) when X =< -5 -> yes; le_neg(_) -> no.
+      ge_neg(X) when X >= -5 -> yes; ge_neg(_) -> no.
+      lt_max(X) when X < 9007199254740991 -> yes; lt_max(_) -> no.
+      gt_max(X) when X > 9007199254740991 -> yes; gt_max(_) -> no.
+      le_big(X) when X =< 9007199254740992 -> yes; le_big(_) -> no.
+      ge_big(X) when X >= 9007199254740992 -> yes; ge_big(_) -> no.
+      """
+
+      assert_keys(compile_erlang(source), [{:test, :is_lt}, {:test, :is_ge}])
+
+      assert_runs_like_beam(
+        source,
+        ordering_calls(
+          [:lt, :gt, :le, :ge],
+          [:lt_five, :gt_five, :le_neg, :ge_neg, :lt_max, :gt_max, :le_big, :ge_big]
+        ),
+        tmp_dir
+      )
     end
 
     # A lone /= compiles to is_eq with swapped branches, so ne needs a second guard.

@@ -375,6 +375,49 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert compile(body) =~ ~s/\nx0 = Erlang["=:=\/2"](x0, c0);\n/
     end
 
+    test "ordering bifs compare small integers in place" do
+      for {name, key} <- [<: ~S(\u{3C}/2), >=: ~S(>=/2)],
+          {args, check, left, right} <- [
+            {[{:x, 0}, {:y, 1}], ~s/typeof x0 === "number" && typeof y1 === "number"/, "x0",
+             "y1"},
+            {[{:tr, {:x, 0}, :any}, {:integer, 5}], ~s/typeof x0 === "number"/, "x0", "5"},
+            {[{:integer, 5}, {:x, 0}], ~s/typeof x0 === "number"/, "5", "x0"},
+            {[{:x, 0}, {:integer, -5}], ~s/typeof x0 === "number"/, "x0", "-5"}
+          ] do
+        js = compile([{:bif, name, {:f, 0}, args, {:x, 0}}, :return], {~c"m.erl", 9})
+
+        assert js =~
+                 ~s/\nInterpreter.setFrameLocation("m.erl", 9);\n/ <>
+                   "x0 = #{check} ? Type.boolean(#{left} #{name} #{right}) : " <>
+                   ~s/Erlang["#{key}"](#{left}, #{right});\nreturn x0;\n/
+
+        refute js =~ "const c0"
+      end
+    end
+
+    test "an ordering bif with a fail label keeps the try" do
+      body = [
+        {:bif, :<, {:f, 3}, [{:x, 0}, {:integer, 5}], {:x, 1}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      assert compile(body) =~
+               ~s/\ntry { x1 = typeof x0 === "number" ? Type.boolean(x0 < 5) : / <>
+                 ~s/Erlang["\\u{3C}\/2"](x0, 5); } catch (error) { / <>
+                 "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                 "{label = 3; continue body;} }\n"
+    end
+
+    test "ordering bifs with a literal that isn't a small integer keep the call" do
+      for {name, key} <- [<: ~S(\u{3C}/2), >=: ~S(>=/2)],
+          literal <- [{:integer, 9_007_199_254_740_992}, {:float, 1.5}] do
+        assert compile([{:bif, name, {:f, 0}, [{:x, 0}, literal], {:x, 0}}, :return]) =~
+                 ~s/\nx0 = Erlang["#{key}"](x0, c0);\n/
+      end
+    end
+
     test "fmove from an fr register to an x register boxes the number" do
       body = [{:fmove, {:fr, 0}, {:x, 0}}, :return]
       assert compile(body) =~ ~s/(x0) => {\nlet fr0;\nx0 = Type.float(fr0);\nreturn x0;\n/
@@ -1673,6 +1716,37 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       ]
 
       assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "ordering comparisons in bodies", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_order).
+      -export([lt/2, gt/2, le/2, ge/2, lt_five/1, gt_five/1, le_neg/1, ge_neg/1]).
+      -export([lt_max/1, gt_max/1, le_big/1, ge_big/1]).
+      lt(X, Y) -> X < Y.
+      gt(X, Y) -> X > Y.
+      le(X, Y) -> X =< Y.
+      ge(X, Y) -> X >= Y.
+      lt_five(X) -> X < 5.
+      gt_five(X) -> X > 5.
+      le_neg(X) -> X =< -5.
+      ge_neg(X) -> X >= -5.
+      lt_max(X) -> X < 9007199254740991.
+      gt_max(X) -> X > 9007199254740991.
+      le_big(X) -> X =< 9007199254740992.
+      ge_big(X) -> X >= 9007199254740992.
+      """
+
+      assert_keys(compile_erlang(source), [{:bif, :<}, {:bif, :>=}])
+
+      assert_runs_like_beam(
+        source,
+        ordering_calls(
+          [:lt, :gt, :le, :ge],
+          [:lt_five, :gt_five, :le_neg, :ge_neg, :lt_max, :gt_max, :le_big, :ge_big]
+        ),
+        tmp_dir
+      )
     end
 
     # The BEAM gives nonode@nohost here.

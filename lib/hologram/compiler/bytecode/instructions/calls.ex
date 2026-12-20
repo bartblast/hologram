@@ -6,6 +6,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Blocks
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.SmallIntegers
   alias Hologram.Compiler.Encoder
 
   # Registers are JS locals of the function, so a frame needs no setup, and no GC accounting is
@@ -310,13 +311,32 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     end
   end
 
-  defp bif_target(context, name, args) do
-    arity = length(args)
-    {args, args_context} = operands(context, args)
+  # Small integers are compared in place. erlc swaps the operands of > and =<, so it emits only
+  # these two.
+  defp bif_target(context, name, [_left, _right] = args) when name in [:<, :>=] do
+    case SmallIntegers.operands(context, args) do
+      {:ok, [left, right], check, args_context} ->
+        {general, new_context} = general_bif(args_context, name, [left, right])
+        {"#{check} ? Type.boolean(#{left} #{name} #{right}) : #{general}", new_context}
+
+      :error ->
+        general_bif_target(context, name, args)
+    end
+  end
+
+  defp bif_target(context, name, args), do: general_bif_target(context, name, args)
+
+  defp general_bif(context, name, args_js) do
+    arity = length(args_js)
     key = Encoder.encode_as_string("#{name}/#{arity}")
 
-    {"Erlang[#{key}](#{Enum.join(args, ", ")})",
-     Context.put_call(args_context, {:erlang, name, arity})}
+    {"Erlang[#{key}](#{Enum.join(args_js, ", ")})",
+     Context.put_call(context, {:erlang, name, arity})}
+  end
+
+  defp general_bif_target(context, name, args) do
+    {args_js, args_context} = operands(context, args)
+    general_bif(args_context, name, args_js)
   end
 
   defp operands(context, operands),
