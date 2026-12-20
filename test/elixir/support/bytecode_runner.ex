@@ -167,12 +167,12 @@ defmodule Hologram.Test.BytecodeRunner do
       (default: `true`)
     * `:pausable` - the functions to compile as pausable: a list of `{module, function, arity}`,
       or `:all` for every compiled function of the run's modules, the one of made-up funs
-      included, except the ones that can't be: functions of the async set, skipped functions,
-      table lookups and the function JS makes made-up funs with, or `:listed` for the ones of
-      `:all` that can pause (see `Hologram.Compiler.PausableFunctions`), worked out from the run's
-      modules alone, so hand ports of a build count as compiled (default: none). A call to a
-      pausable function runs as a process, which starts at the function's entry. A call whose
-      process is left waiting, with no timer pending, crashes
+      included, except the ones that can't be: functions of the async set, skipped functions
+      and table lookups, or `:listed` for the ones of `:all` that can pause (see
+      `Hologram.Compiler.PausableFunctions`), worked out from the run's modules alone, so hand
+      ports of a build count as compiled (default: none). A call to a pausable function runs as a
+      process, which starts at the function's entry. A call whose process is left waiting, with no
+      timer pending, crashes
     * `:missing` - more `{module, function, arity}` functions the client lacks, stubbed like the
       ones the module refers to, for calls that reach them dynamically (default: none)
     * `:timeout` - the milliseconds the node run may take (default: 30 000)

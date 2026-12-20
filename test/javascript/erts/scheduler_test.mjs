@@ -3191,6 +3191,20 @@ describe("Scheduler", () => {
         assert.strictEqual(Scheduler.callEntry(combine, [4, 7]), 47);
       });
 
+      it("gives undefined for a missing arg, not what other code left in the registers", () => {
+        x[1] = "stale";
+
+        const entry = (stack) => {
+          x[0] = [x[0], x[1]];
+          return stack.pop();
+        };
+
+        assert.deepStrictEqual(Scheduler.callEntry(entry, ["a"]), [
+          "a",
+          undefined,
+        ]);
+      });
+
       it("runs a function that calls another one", () => {
         function continuation() {
           x[0] = [state.stack.pop(), x[0]];
@@ -3704,6 +3718,52 @@ describe("Scheduler", () => {
         }
       });
 
+      describe("when the unwinding throws too", () => {
+        const overflow = new RangeError("Maximum call stack size exceeded");
+
+        const callers = [
+          ["outside the loop", (fun) => fun()],
+          ["in a running block", runInProcess],
+        ];
+
+        for (const [name, runIn] of callers) {
+          it(`leaves both stacks as they were when popping a frame throws, ${name}`, () => {
+            const thrown = runIn(() => {
+              const popStub = sinon.stub(CallStack, "pop").throws(overflow);
+
+              try {
+                return catchFromCall(buildThrower(error));
+              } finally {
+                popStub.restore();
+              }
+            });
+
+            assert.strictEqual(thrown, overflow);
+          });
+
+          it(`leaves both stacks as they were when looking for a continuation throws, ${name}`, () => {
+            const continuation = () => null;
+
+            Object.defineProperty(continuation, "catches", {
+              get() {
+                throw overflow;
+              },
+            });
+
+            // buildCaller() would read catches itself.
+            const block = (stack) => {
+              stack.push(1, continuation);
+              return buildThrower(error);
+            };
+
+            assert.strictEqual(
+              runIn(() => catchFromCall(block)),
+              overflow,
+            );
+          });
+        }
+      });
+
       it("doesn't run a continuation below the call when the JS caller handles the error", () => {
         function body(stack) {
           x[0] = catchFromCall(buildThrower(error));
@@ -3805,6 +3865,27 @@ describe("Scheduler", () => {
       }, []);
 
       assert.strictEqual(process.status, "done");
+    });
+
+    it("lets run() run processes again in the outer call when called during a nested one", () => {
+      let process = null;
+
+      Scheduler.callEntry((stack) => {
+        Scheduler.callEntry((innerStack) => {
+          Scheduler.reset();
+          return innerStack.pop();
+        }, []);
+
+        assert.strictEqual(state.stack, stack);
+
+        process = Scheduler.spawn(identity, [1]);
+        Scheduler.run();
+
+        return stack.pop();
+      }, []);
+
+      assert.strictEqual(process.status, "done");
+      assert.isNull(state.stack);
     });
 
     it("empties the root process's stack", () => {

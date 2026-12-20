@@ -533,6 +533,8 @@ export default class Scheduler {
     const process = Scheduler.current();
     const stack = process.stack;
     const base = stack.length;
+    const frames = CallStack.frames();
+    const framesBase = frames.length;
     const x = state.x;
 
     const outerStack = state.stack;
@@ -545,6 +547,9 @@ export default class Scheduler {
       for (let i = 0; i < args.length; ++i) {
         x[i] = args[i];
       }
+
+      // Drops the higher registers other code left behind, so a missing arg is undefined.
+      x.length = args.length;
 
       stack.push(callExit);
 
@@ -562,8 +567,20 @@ export default class Scheduler {
 
       return x[0];
     } finally {
+      // Near the JS stack limit the unwinding can overflow too, which leaves entries of the call
+      // behind. No function is called before both stacks are cut, since that could overflow as well.
+      if (stack.length > base) {
+        stack.length = base;
+      }
+
+      if (frames.length > framesBase) {
+        frames.length = framesBase;
+      }
+
       state.stack = outerStack;
-      calling = outerCalling;
+
+      // It's false already when reset() was called during the call, and stays false then.
+      calling = calling && outerCalling;
 
       // Nothing else uses the registers now, so they don't have to hold the terms.
       if (!running && !calling) {
