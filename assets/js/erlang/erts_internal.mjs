@@ -313,6 +313,228 @@ const Erlang_Erts_Internal = {
   // End map_next/3
   // Deps: []
 
+  // Start open_port/2
+  // The client can't run a program or load a driver, so valid arguments answer as for a missing one.
+  "open_port/2": (name, opts) => {
+    const badarg = Type.atom("badarg");
+    const badopt = Type.atom("badopt");
+
+    const isAtomNamed = (term, names) =>
+      Type.isAtom(term) && names.includes(Type.atomToString(term));
+
+    // Fits in a machine word of the BEAM without boxing.
+    const isSmallInteger = (term) =>
+      Type.isInteger(term) && term >= -(2 ** 59) && term < 2 ** 59;
+
+    // A native name is a binary, an atom, or a deep list of code points, without null characters.
+    const isNativeName = (term) => {
+      if (Type.isBinary(term)) {
+        return !Bitstring.toBytes(term).includes(0);
+      }
+
+      if (Type.isAtom(term)) {
+        return !Type.atomToString(term).includes("\0");
+      }
+
+      if (!Type.isList(term)) {
+        return false;
+      }
+
+      // The walk doesn't recurse, as a name can nest deeper than the JS stack allows.
+      const pending = [term];
+
+      while (pending.length > 0) {
+        const item = pending.pop();
+
+        if (Type.isProperList(item)) {
+          for (const nestedItem of Type.listToArray(item)) {
+            pending.push(nestedItem);
+          }
+        } else if (
+          !Type.isInteger(item) ||
+          item === 0 ||
+          !Bitstring.isUnicodeScalarValue(item)
+        ) {
+          return false;
+        }
+      }
+
+      return true;
+    };
+
+    const isEnvEntry = (term) => {
+      if (!Type.isTuple(term) || Type.tupleSize(term) !== 2) {
+        return false;
+      }
+
+      const [envName, envValue] = Type.tupleToArray(term);
+
+      return (
+        !ERTS.osEnv.checkChars(envName, true).error &&
+        (Type.isFalse(envValue) ||
+          !ERTS.osEnv.checkChars(envValue, false).error)
+      );
+    };
+
+    const isBusyLimits = (term) =>
+      isAtomNamed(term, ["disabled"]) ||
+      (Type.isTuple(term) &&
+        Type.tupleSize(term) === 2 &&
+        Type.tupleToArray(term).every(
+          (limit) =>
+            Type.isInteger(limit) && limit >= 1 && limit <= 2n ** 64n - 2n,
+        ));
+
+    const isProperListOf = (term, isValidItem) =>
+      Type.isProperList(term) && Type.listToArray(term).every(isValidItem);
+
+    let dir = Type.list();
+    let hasArgv = false;
+    let hasExitStatus = false;
+    let hasLine = false;
+    let hasPacket = false;
+    let redirectsStderr = false;
+    let usesStdio = true;
+
+    const applyFlag = (flag) => {
+      switch (flag) {
+        case "exit_status":
+          hasExitStatus = true;
+          return true;
+
+        case "line":
+          hasLine = true;
+          return true;
+
+        case "nouse_stdio":
+          usesStdio = false;
+          return true;
+
+        case "stderr_to_stdout":
+          redirectsStderr = true;
+          return true;
+
+        case "stream":
+          hasPacket = false;
+          return true;
+
+        case "use_stdio":
+          usesStdio = true;
+          return true;
+
+        default:
+          return [
+            "binary",
+            "eof",
+            "hide",
+            "in",
+            "out",
+            "overlapped_io",
+          ].includes(flag);
+      }
+    };
+
+    const applySetting = (key, value) => {
+      switch (key) {
+        case "arg0":
+          hasArgv = true;
+          return isNativeName(value);
+
+        case "args":
+          hasArgv = true;
+          return isProperListOf(value, isNativeName);
+
+        case "busy_limits_msgq":
+        case "busy_limits_port":
+          return isBusyLimits(value);
+
+        // Only the last directory counts, so it's checked after all the options.
+        case "cd":
+          dir = value;
+          return true;
+
+        case "env":
+          return isProperListOf(value, isEnvEntry);
+
+        case "line":
+          hasLine = true;
+          return isSmallInteger(value) && value > 0;
+
+        case "packet":
+          hasPacket = true;
+          // The BEAM reads only the low 32 bits of the size.
+          return (
+            isSmallInteger(value) &&
+            [1n, 2n, 4n].includes(BigInt.asIntN(32, BigInt(value)))
+          );
+
+        case "parallelism":
+          return Type.isBoolean(value);
+
+        default:
+          return false;
+      }
+    };
+
+    // Returns false when the option is invalid.
+    const applyOpt = (opt) => {
+      if (Type.isAtom(opt)) {
+        return applyFlag(Type.atomToString(opt));
+      }
+
+      if (!Type.isTuple(opt) || Type.tupleSize(opt) !== 2) {
+        return false;
+      }
+
+      const [key, value] = Type.tupleToArray(opt);
+
+      return Type.isAtom(key) && applySetting(Type.atomToString(key), value);
+    };
+
+    if (
+      !isProperListOf(opts, applyOpt) ||
+      (hasLine && hasPacket) ||
+      (redirectsStderr && !usesStdio)
+    ) {
+      return badopt;
+    }
+
+    if (!Type.isTuple(name)) {
+      return badarg;
+    }
+
+    const [kind, ...kindArgs] = Type.tupleToArray(name);
+
+    const isFd =
+      kindArgs.length === 2 &&
+      isAtomNamed(kind, ["fd"]) &&
+      kindArgs.every(isSmallInteger);
+
+    const isSpawn =
+      kindArgs.length === 1 &&
+      isAtomNamed(kind, ["spawn", "spawn_driver", "spawn_executable"]) &&
+      !Type.isEmptyList(kindArgs[0]) &&
+      isNativeName(kindArgs[0]);
+
+    if (
+      (!isFd && !isSpawn) ||
+      (hasArgv && !isAtomNamed(kind, ["spawn_executable"])) ||
+      !isNativeName(dir) ||
+      (isFd && hasExitStatus)
+    ) {
+      return badarg;
+    }
+
+    // The BEAM's answer for file descriptors it can't use
+    if (isFd) {
+      return Type.atom("einval");
+    }
+
+    return isAtomNamed(kind, ["spawn_driver"]) ? badarg : Type.atom("enoent");
+  },
+  // End open_port/2
+  // Deps: []
+
   // Start perf_counter_unit/0
   "perf_counter_unit/0": () => {
     return Type.integer(1_000_000_000n);
