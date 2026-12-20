@@ -2,6 +2,7 @@ defmodule Hologram.FrameworkTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Framework
 
+  alias Hologram.Commons.StringUtils
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Digraph
   alias Hologram.Reflection
@@ -1669,7 +1670,12 @@ defmodule Hologram.FrameworkTest do
       label = Regex.escape("#{fun}/#{arity}")
       block_regex = ~r"\n *// Start #{label}\n.*?// End #{label}\n *// Deps: [^\n]*"s
 
-      content = File.read!(path)
+      # A Windows checkout has CRLF line breaks
+      content =
+        path
+        |> File.read!()
+        |> StringUtils.normalize_newlines()
+
       assert Regex.match?(block_regex, content)
 
       File.write!(path, Regex.replace(block_regex, content, ""))
