@@ -2,7 +2,8 @@ name: Unicode Check
 
 # Looks every week for new Unicode versions, and for characters that the browsers on GitHub's newest
 # macOS image and the newest server answer differently about and that
-# lib/hologram/compiler/unicode_differences.txt doesn't have. It opens an issue for each new Unicode version and a draft PR for a changed list.
+# lib/hologram/compiler/unicode_differences.txt doesn't have. It opens an issue for each new Unicode
+# version and a draft PR for a changed list.
 #
 # It's apart from the CI workflow, so a new browser or OTP release never fails another branch.
 #
@@ -12,6 +13,13 @@ on:
   pull_request:
     paths:
       - ".github/workflows/unicode-check.yml"
+      - "assets/js/erts/unicode/**"
+      - "lib/hologram/compiler/identifier_unicode.ex"
+      - "lib/hologram/compiler/regex_unicode.ex"
+      - "lib/hologram/compiler/string_unicode.ex"
+      - "lib/hologram/compiler/unicode_differences.ex"
+      - "lib/hologram/compiler/unicode_differences.txt"
+      - "lib/hologram/compiler/unicode_runs.ex"
       - "scripts/unicode_differences/**"
   schedule:
     # Mondays. Browsers release about every 4 weeks. The minute is an odd one, because GitHub delays
@@ -206,7 +214,8 @@ jobs:
   # When the newest OTP or Elixir can't be set up, or Hologram, its test support code or a dependency
   # doesn't compile on it, the job fails, which is news too.
   differences:
-    # Safari's Unicode data comes with macOS, so this needs the newest macOS.
+    # Safari's Unicode data comes with macOS, so this needs the newest macOS. The image's Safari can
+    # be a little behind the newest release, but its Unicode data still is the newest macOS's.
     # TODO: change xcode-27 to macos-latest when that becomes macOS 27.
     runs-on: xcode-27
     needs: base
@@ -216,7 +225,25 @@ jobs:
       changed: ${{ steps.diff.outputs.changed }}
       commit: ${{ steps.diff.outputs.commit }}
     steps:
-      # Step: Setup the newest stable Elixir + Erlang/OTP. "latest" would include release candidates.
+      # Step: Find the newest released Elixir.
+      # "> 0" in the next step would also match the builds of release branches, like 1.21 before
+      # 1.21.0 is out, which setup-beam takes for stable versions.
+      - name: Find the newest Elixir
+        id: elixir
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api repos/elixir-lang/elixir/releases/latest --jq .tag_name)
+
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "The newest Elixir release has an unexpected tag: \"$tag\""
+            exit 1
+          fi
+
+          echo "version=$tag" | tee -a "$GITHUB_OUTPUT"
+
+      # Step: Setup the newest released Elixir + stable Erlang/OTP.
+      # For OTP "> 0" is right: it skips release candidates, which "latest" would include.
       - name: Set up Elixir
         uses: erlef/setup-beam@v1
         env:
@@ -226,7 +253,7 @@ jobs:
           hexpm-mirrors: |
             https://builds.hex.pm
             https://cdn.jsdelivr.net/hex
-          elixir-version: "> 0"
+          elixir-version: ${{ steps.elixir.outputs.version }}
           otp-version: "> 0"
 
       # Step: Checkout the code.
