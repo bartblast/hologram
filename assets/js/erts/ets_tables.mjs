@@ -30,6 +30,17 @@ const deletedIdsCleanup = new FinalizationRegistry((key) => {
   deletedIds.delete(key);
 });
 
+// Puts the table among the tables of its owner.
+function addToOwner(table) {
+  const ownerTables = owned.get(table.owner);
+
+  if (ownerTables === undefined) {
+    owned.set(table.owner, new Set([table]));
+  } else {
+    ownerTables.add(table);
+  }
+}
+
 // The PID object of the running process. Interpreter.scheduler() would throw in a build without
 // pausable execution.
 function currentPid() {
@@ -51,6 +62,16 @@ function isLive(pid) {
     : ERTS.scheduler.lookup(pid) !== null;
 }
 
+// Takes the table out of the tables of its owner.
+function removeFromOwner(table) {
+  const ownerTables = owned.get(table.owner);
+  ownerTables.delete(table);
+
+  if (ownerTables.size === 0) {
+    owned.delete(table.owner);
+  }
+}
+
 export default class EtsTables {
   // Made public to make tests easier
   static deletedIds = deletedIds;
@@ -68,13 +89,12 @@ export default class EtsTables {
     }
 
     const id = isNamed ? name : ERTS.uniqueReference();
-    const owner = currentPid();
 
     const table = new EtsTable({
       ...options,
       heir: heir !== null && isLive(heir.pid) ? heir : null,
       id,
-      owner,
+      owner: currentPid(),
     });
 
     if (isNamed) {
@@ -83,13 +103,7 @@ export default class EtsTables {
       unnamed.set(Type.encodeMapKey(id), table);
     }
 
-    const ownerTables = owned.get(owner);
-
-    if (ownerTables === undefined) {
-      owned.set(owner, new Set([table]));
-    } else {
-      ownerTables.add(table);
-    }
+    addToOwner(table);
 
     return table;
   }
@@ -105,12 +119,7 @@ export default class EtsTables {
       deletedIdsCleanup.register(table.id, key);
     }
 
-    const ownerTables = owned.get(table.owner);
-    ownerTables.delete(table);
-
-    if (ownerTables.size === 0) {
-      owned.delete(table.owner);
-    }
+    removeFromOwner(table);
   }
 
   // Returns the table with the given id when the current process may do the operation ("read" or
@@ -142,6 +151,40 @@ export default class EtsTables {
     return isAccessible(table, operation) ? table : "access";
   }
 
+  // For the scheduler: lets go of the tables of a process that ended, given its own PID object. The
+  // process must be out of the process table, so one that is its own heir counts as ended. A table
+  // goes to its heir when that process is alive, and is deleted otherwise. The heir gets a message
+  // about it when the heir setting has data.
+  static releaseOwnedBy(pid) {
+    for (const table of owned.get(pid) ?? []) {
+      const heir = table.heir;
+
+      const heirProcess =
+        heir === null ? null : ERTS.scheduler.lookup(heir.pid);
+
+      if (heirProcess === null) {
+        $.delete(table);
+        continue;
+      }
+
+      removeFromOwner(table);
+
+      // Not heir.pid, which can be a copy, while owners are compared by identity.
+      table.owner = heirProcess.pid;
+      addToOwner(table);
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      const data = heir.data;
+
+      if (data !== null) {
+        ERTS.scheduler.send(
+          heirProcess.pid,
+          Type.tuple([Type.atom("ETS-TRANSFER"), table.id, pid, data]),
+        );
+      }
+    }
+  }
+
   // Drops all tables and forgets the deleted ones.
   static reset() {
     named.clear();
@@ -150,3 +193,5 @@ export default class EtsTables {
     deletedIds.clear();
   }
 }
+
+const $ = EtsTables;
