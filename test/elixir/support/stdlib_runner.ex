@@ -41,6 +41,7 @@ defmodule Hologram.Test.StdlibRunner do
 
   @doc """
   Runs the suite's cases in order on the given page of the static dir, and returns their results.
+  Has to be called from a test process.
 
   A case that gives no answer in time is run once more in a new browser before it counts as failed,
   since Chrome itself hangs now and then on CI. When the second run gives an answer, the first one's
@@ -60,6 +61,11 @@ defmodule Hologram.Test.StdlibRunner do
     cases = Enum.reject(suite.cases, fn {_module, name} -> name in not_run end)
 
     ensure_wallaby_started()
+
+    # Covers a run that raises or is cut off by ExUnit while its browser hangs, which would leave
+    # Wallaby's session store stuck for the suites after it.
+    test_pid = self()
+    ExUnit.Callbacks.on_exit(fn -> BrowserSession.await_teardown(test_pid) end)
 
     log_dir =
       Keyword.get_lazy(opts, :log_dir, fn ->
