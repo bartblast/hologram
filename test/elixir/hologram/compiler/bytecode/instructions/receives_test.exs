@@ -817,6 +817,372 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
     end
   end
 
+  # A process that hibernated never gives a result, so each call spawns one and returns what it sends.
+  describe "erlang:hibernate/3" do
+    @describetag :tmp_dir
+
+    # The module with only the given functions.
+    defp cut_beam_file(module, names) do
+      {^module, binary, _file} = :code.get_object_code(module)
+      beam_file = BeamFile.read(binary)
+
+      %{beam_file | functions: Enum.filter(beam_file.functions, &(&1.name in names))}
+    end
+
+    test "sleeps until a message arrives, or runs the function at once when one waits", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(receives_test_hibernate3_wake).
+      -export([sleeps/1, waiting/1, skipped/1, woken/2]).
+      sleeps(X) ->
+        Parent = self(),
+        Pid = spawn(fun() ->
+          Parent ! ready,
+          erlang:hibernate(receives_test_hibernate3_wake, woken, [Parent, X])
+        end),
+        receive ready -> ok end,
+        Early = receive M1 -> M1 after 5 -> none end,
+        Pid ! {msg, X},
+        {Early, receive M2 -> M2 end}.
+      waiting(X) ->
+        Parent = self(),
+        spawn(fun() ->
+          self() ! {a, X},
+          self() ! {b, X},
+          erlang:hibernate(receives_test_hibernate3_wake, woken, [Parent, X])
+        end),
+        receive M -> M end.
+      skipped(X) ->
+        Parent = self(),
+        spawn(fun() ->
+          self() ! {a, X},
+          Y = receive other -> other after 0 -> none end,
+          erlang:hibernate(receives_test_hibernate3_wake, woken, [Parent, {X, Y}])
+        end),
+        receive M -> M end.
+      woken(Parent, X) -> Parent ! {woken, X, messages()}.
+      messages() -> receive M -> [M | messages()] after 0 -> [] end.
+      """
+
+      assert_waits_like_beam(source, [sleeps: [1], waiting: [1], skipped: [1]], tmp_dir)
+    end
+
+    # The errors are exits with the reason normal, which the BEAM doesn't log.
+    test "drops the calls and the try around it", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_hibernate3_drops).
+      -export([f/3, woken/2]).
+      f(Depth, Sleeps, Ends) ->
+        Parent = self(),
+        Pid = spawn(fun() ->
+          Parent ! ready,
+          X = try deep(Depth, Parent, Ends)
+              catch _:E -> Parent ! {caught, E}
+              after Parent ! cleaned_up
+              end,
+          Parent ! {returned, X}
+        end),
+        receive ready -> ok end,
+        receive after Sleeps -> ok end,
+        Pid ! go,
+        all().
+      deep(0, Parent, Ends) ->
+        X = erlang:hibernate(receives_test_hibernate3_drops, woken, [Parent, Ends]),
+        Parent ! {returned, X};
+      deep(N, Parent, Ends) ->
+        X = try deep(N - 1, Parent, Ends) catch _:E -> Parent ! {caught, E} end,
+        Parent ! {returned, X}.
+      woken(Parent, Ends) ->
+        Parent ! woken,
+        case Ends of
+          returns -> ok;
+          exits -> exit(normal)
+        end.
+      all() -> receive M -> [M | all()] after 20 -> [] end.
+      """
+
+      calls =
+        for depth <- [0, 2], sleeps <- [0, 5], ends <- [:returns, :exits] do
+          {:f, [depth, sleeps, ends]}
+        end
+
+      assert_waits_like_beam(source, calls, tmp_dir)
+    end
+
+    test "raises badarg in the caller, which goes on when it catches it", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_hibernate3_badarg).
+      -export([caught/4, caught_deep/4, body/3, tail/3, inst_tail/4]).
+      caught(Kept, M, F, A) ->
+        K = {Kept},
+        X = try erlang:hibernate(M, F, A) catch C:E -> {C, E} end,
+        {X, K, Kept}.
+      caught_deep(Kept, M, F, A) ->
+        K = {Kept},
+        X = try tail(M, F, A) catch C:E -> {C, E} end,
+        Y = try body(M, F, A) catch C2:E2 -> {C2, E2} end,
+        {X, Y, K, Kept}.
+      body(M, F, A) -> [erlang:hibernate(M, F, A)].
+      tail(M, F, A) -> erlang:hibernate(M, F, A).
+      inst_tail(Module, M, F, A) -> Module:hibernate(M, F, A).
+      """
+
+      bad_args = [[1, :f, []], [:m, "f", []], [:m, :f, :a], [:m, :f, [1 | 2]]]
+
+      calls =
+        Enum.flat_map(bad_args, fn args ->
+          [
+            caught: [1 | args],
+            caught_deep: [1 | args],
+            body: args,
+            tail: args,
+            inst_tail: [:erlang | args]
+          ]
+        end)
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "stacktraces hold the caller's frames for a badarg", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_hibernate3_badarg_frames).
+      -export([f/2]).
+      f(Kind, M) ->
+          try
+              [call(Kind, M)]
+          catch
+              error:badarg:St ->
+                  [{Mod, F, A, line(L)} || {Mod, F, A, L} <- St,
+                   Mod =:= erlang orelse Mod =:= receives_test_hibernate3_badarg_frames]
+          end.
+      call(body, _M) ->
+          X = erlang:hibernate(1, f, []),
+          [X];
+      call(tail, _M) ->
+          X = tail(),
+          [X];
+      call(inst_tail, M) ->
+          X = inst_tail(M),
+          [X].
+      tail() ->
+          erlang:hibernate(1, f, []).
+      inst_tail(M) ->
+          M:hibernate(1, f, []).
+      line([{line, L} | _]) -> L;
+      line([_ | T]) -> line(T);
+      line([]) -> none.
+      """
+
+      calls = for kind <- [:body, :tail, :inst_tail], do: {:f, [kind, :erlang]}
+
+      assert_runs_like_beam(source, calls, tmp_dir,
+        stacktraces: true,
+        setup_js:
+          ~s/Interpreter.defineErlangFunction("erlang", "hibernate", 3, Erlang["hibernate\/3"]);/
+      )
+    end
+
+    test "stacktraces hold none of the old frames for an error in the function", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(receives_test_hibernate3_frames).
+      -export([f/1, woken/1]).
+      f(Sleeps) ->
+          Parent = self(),
+          Pid = spawn(fun() ->
+              Parent ! ready,
+              receive after 5 - Sleeps -> ok end,
+              [old(Parent)]
+          end),
+          receive ready -> ok end,
+          receive after Sleeps -> ok end,
+          Pid ! go,
+          receive {frames, Frames} -> Frames end.
+      old(Parent) ->
+          [erlang:hibernate(receives_test_hibernate3_frames, woken, [Parent])].
+      woken(Parent) ->
+          Frames =
+              try
+                  [fails(Parent)]
+              catch
+                  error:{badmatch, _}:St ->
+                      [{M, F, A, L} || {M, F, A, [_, {line, L}]} <- St]
+              end,
+          Parent ! {frames, Frames}.
+      fails(X) ->
+          {ok, Y} = X,
+          Y.
+      """
+
+      assert_waits_like_beam(source, [f: [0], f: [5]], tmp_dir, stacktraces: true)
+    end
+
+    test "keeps the process dictionary", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_hibernate3_dictionary).
+      -export([f/1, woken/1]).
+      f(X) ->
+        Parent = self(),
+        Pid = spawn(fun() ->
+          put(key, X),
+          erlang:hibernate(receives_test_hibernate3_dictionary, woken, [Parent])
+        end),
+        Pid ! go,
+        receive M -> M end.
+      woken(Parent) -> Parent ! {got, get(key)}.
+      """
+
+      assert_waits_like_beam(source, [f: [1]], tmp_dir)
+    end
+
+    test "a server that hibernates between messages keeps its state", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_hibernate3_server).
+      -export([f/1, wake_up/1]).
+      f(Xs) ->
+        Pid = spawn(fun() -> loop([]) end),
+        [call(Pid, X) || X <- Xs].
+      call(Pid, X) ->
+        Pid ! {call, self(), X},
+        receive {reply, Y} -> Y end.
+      loop(State) -> erlang:hibernate(receives_test_hibernate3_server, wake_up, [State]).
+      wake_up(State) ->
+        receive {call, From, X} ->
+          From ! {reply, [X | State]},
+          loop([X | State])
+        end.
+      """
+
+      assert_waits_like_beam(source, [f: [[1]], f: [[1, 2, 3, 4]]], tmp_dir)
+    end
+
+    test "the function can be one the BEAM implements in C", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_hibernate3_c_function).
+      -export([f/2, woken/2]).
+      f(Kind, X) ->
+        Parent = self(),
+        Pid = spawn(fun() -> sleep(Kind, Parent, X) end),
+        Pid ! go,
+        receive M -> M end.
+      sleep(send, Parent, X) -> erlang:hibernate(erlang, send, [Parent, {sent, X}]);
+      sleep(apply_fun, Parent, X) ->
+        erlang:hibernate(erlang, apply, [fun woken/2, [Parent, X]]);
+      sleep(apply_mfa, Parent, X) ->
+        erlang:hibernate(erlang, apply, [receives_test_hibernate3_c_function, woken, [Parent, X]]);
+      sleep(hibernate, Parent, X) ->
+        Args = [receives_test_hibernate3_c_function, woken, [Parent, X]],
+        erlang:hibernate(erlang, hibernate, Args).
+      woken(Parent, X) -> Parent ! {woken, X, receive M -> M after 0 -> none end}.
+      """
+
+      calls = for kind <- [:send, :apply_fun, :apply_mfa, :hibernate], do: {:f, [kind, 1]}
+      assert_waits_like_beam(source, calls, tmp_dir)
+    end
+
+    # The call's own process hibernates, since its error is what's tested. The BEAM reports the error
+    # as the reason of an exit signal.
+    @tag :capture_log
+    test "an error of the function, also undef for a missing one, ends the process", %{
+      tmp_dir: tmp_dir
+    } do
+      binary =
+        compile_erlang("""
+        -module(receives_test_hibernate3_fails).
+        -export([f/1, woken/0]).
+        f(Name) ->
+          self() ! go,
+          try erlang:hibernate(receives_test_hibernate3_fails, Name, []) catch _:_ -> caught end.
+        woken() -> error(my_error).
+        """)
+
+      calls = [f: [:woken], f: [:missing]]
+
+      assert [
+               {:error, :exit, {:my_error, _woken_stacktrace}},
+               {:error, :exit, {:undef, _missing_stacktrace}}
+             ] = run_beam(binary, calls)
+
+      assert run_js(binary, calls, tmp_dir, pausable: :all) == [
+               {:error, :error, :my_error},
+               {:error, :error, :undef}
+             ]
+    end
+
+    test "sleeps when it's called through apply/3 or a fun", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_hibernate3_dynamic).
+      -export([f/2, woken/1]).
+      f(Kind, Module) ->
+        Parent = self(),
+        Args = [receives_test_hibernate3_dynamic, woken, [Parent]],
+        Pid = spawn(fun() ->
+          X = try [sleep(Kind, Module, Args)] catch _:E -> E end,
+          Parent ! {returned, X}
+        end),
+        Pid ! go,
+        receive M -> M end.
+      sleep(inst, Module, [M, F, A]) -> [Module:hibernate(M, F, A)];
+      sleep(inst_tail, Module, [M, F, A]) -> Module:hibernate(M, F, A);
+      sleep(applied, Module, Args) -> [apply(Module, hibernate, Args)];
+      sleep(applied_tail, Module, Args) -> apply(Module, hibernate, Args);
+      sleep(made_fun, _Module, Args) -> [call(fun erlang:hibernate/3, Args)];
+      sleep(applied_fun, _Module, Args) -> [apply(fun erlang:hibernate/3, Args)].
+      call(Fun, [M, F, A]) -> Fun(M, F, A).
+      woken(Parent) -> Parent ! {woken, receive M -> M after 0 -> none end}.
+      """
+
+      kinds = [:inst, :inst_tail, :applied, :applied_tail, :made_fun, :applied_fun]
+      assert_waits_like_beam(source, Enum.map(kinds, &{:f, [&1, :erlang]}), tmp_dir)
+    end
+
+    test "sleeps when it's called by Process.hibernate/3 or proc_lib:hibernate/3", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(receives_test_hibernate3_callers).
+      -export([process/1, proc_lib/1, woken/2]).
+      process(X) ->
+        Parent = self(),
+        Pid = spawn(fun() ->
+          'Elixir.Process':hibernate(receives_test_hibernate3_callers, woken, [Parent, X])
+        end),
+        Pid ! go,
+        receive M -> M end.
+      proc_lib(X) ->
+        Parent = self(),
+        Pid = spawn(fun() ->
+          proc_lib:hibernate(receives_test_hibernate3_callers, woken, [Parent, X])
+        end),
+        Pid ! go,
+        receive M -> M end.
+      woken(Parent, X) -> Parent ! {woken, X, receive M -> M after 0 -> none end}.
+      """
+
+      assert_waits_like_beam(source, [process: [1], proc_lib: [1]], tmp_dir,
+        other_modules: [
+          cut_beam_file(Process, [:hibernate]),
+          cut_beam_file(:proc_lib, [:hibernate, :wake_up])
+        ]
+      )
+    end
+
+    test "sleeps on when no message ever comes", %{tmp_dir: tmp_dir} do
+      binary =
+        compile_erlang("""
+        -module(receives_test_hibernate3_stuck).
+        -export([f/0]).
+        f() -> [erlang:hibernate(receives_test_hibernate3_stuck, f, [])].
+        """)
+
+      assert run_js(binary, [{:f, []}], tmp_dir, pausable: :all) == [
+               {:crash, "Error: the call's process is waiting, with nothing left to run"}
+             ]
+    end
+  end
+
   describe "running" do
     @moduletag :tmp_dir
 

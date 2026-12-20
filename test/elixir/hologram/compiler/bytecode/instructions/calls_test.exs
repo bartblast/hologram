@@ -982,6 +982,45 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       end
     end
 
+    test "a call to erlang:hibernate/3 ends the block and enters the scheduler's block" do
+      body = [
+        {:allocate, 1, 3},
+        {:move, {:x, 0}, {:y, 0}},
+        {:call_ext, 3, {:extfunc, :erlang, :hibernate, 3}},
+        {:deallocate, 1},
+        :return
+      ]
+
+      assert compile_pausable(body, [], {~c"m.erl", 5}) =~
+               normalize_newlines("""
+               y0 = x0;
+               Interpreter.setFrameLocation("m.erl", 5);
+               X[0] = x0; X[1] = x1; X[2] = x2; S.push(y0, p, 3); return $.hibernate;
+               case 3:
+               y0 = S.pop();
+               X[0] = x0; return S.pop();
+               """)
+    end
+
+    test "a tail call to erlang:hibernate/3 enters the scheduler's block and keeps the frame" do
+      for instruction <- [
+            {:call_ext_only, 3, {:extfunc, :erlang, :hibernate, 3}},
+            {:call_ext_last, 3, {:extfunc, :erlang, :hibernate, 3}, 1}
+          ] do
+        js = compile_pausable([instruction], [], {~c"m.erl", 5})
+
+        assert js =~
+                 normalize_newlines("""
+                 Interpreter.setFrameLocation("m.erl", 5);
+                 X[0] = x0; X[1] = x1; X[2] = x2; return $.hibernate;
+                 });
+                 """)
+
+        refute js =~ "dropFrame"
+        refute js =~ "S.push"
+      end
+    end
+
     test "plain functions of the module stay plain" do
       assert compile_pausable([:return]) =~
                ~s/const f1 = Interpreter.defineErlangFunction("m", "g", 1, (x0) => {\nreturn x0;\n/
@@ -1004,6 +1043,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext, 1, {:extfunc, :lists, :reverse, 1}},
             {:call_ext, 0, {:extfunc, :erlang, :yield, 0}},
             {:call_ext_only, 0, {:extfunc, :erlang, :yield, 0}},
+            {:call_ext, 3, {:extfunc, :erlang, :hibernate, 3}},
+            {:call_ext_only, 3, {:extfunc, :erlang, :hibernate, 3}},
             {:apply, 1},
             {:apply_last, 1, 0},
             {:call_ext, 2, {:extfunc, :erlang, :apply, 2}},

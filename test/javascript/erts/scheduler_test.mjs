@@ -804,6 +804,152 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("hibernate()", () => {
+    const a = Type.atom("a");
+    const b = Type.atom("b");
+    const fun = Type.atom("woken");
+    const module = Type.atom("hibernate_test");
+
+    let depths;
+
+    // Returns a block that hibernates with the given args, with a frame on the call stack and a
+    // continuation that catches errors and returns [<the saved value>, <the error>].
+    function buildHibernator(args) {
+      const continuation = (stack, _label, thrown) => {
+        x[0] = [stack.pop(), thrown];
+        return stack.pop();
+      };
+
+      continuation.catches = true;
+
+      const hibernator = () => {
+        CallStack.push(buildFrame("caller"));
+        args.forEach((arg, index) => (x[index] = arg));
+
+        return Scheduler.hibernate;
+      };
+
+      return buildCaller(hibernator, continuation, ["saved"]);
+    }
+
+    beforeEach(() => {
+      depths = [];
+
+      // Notes how deep the stacks are and returns its args.
+      Interpreter.definePausableFunction(
+        "hibernate_test",
+        "woken",
+        2,
+        (stack) => {
+          depths.push([stack.length, CallStack.snapshot().length]);
+          x[0] = [x[0], x[1]];
+          return stack.pop();
+        },
+      );
+    });
+
+    afterEach(() => {
+      delete globalThis[Interpreter.moduleJsName("hibernate_test")];
+    });
+
+    it("sleeps with empty stacks until a message arrives, then runs the function", () => {
+      const process = Scheduler.spawn(
+        buildHibernator([module, fun, Type.list([a, b])]),
+        [],
+      );
+
+      const stack = process.stack;
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "waiting");
+      assert.strictEqual(process.stack, stack);
+      assert.strictEqual(stack.length, 1);
+      assert.deepStrictEqual(process.frames, []);
+      assert.deepStrictEqual(depths, []);
+
+      Scheduler.send(process.pid, a);
+      assert.deepStrictEqual(liveMessages(process), [a]);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, [a, b]);
+      assert.deepStrictEqual(depths, [[1, 0]]);
+    });
+
+    it("runs the function at once when a message waits, and leaves the messages", () => {
+      let messages;
+
+      Interpreter.definePausableFunction("hibernate_test", "woken", 0, () => {
+        messages = liveMessages(Scheduler.current());
+        return state.stack.pop();
+      });
+
+      const pauseSpy = sinon.spy(Scheduler, "pause");
+
+      const process = Scheduler.spawn(
+        buildHibernator([module, fun, Type.list()]),
+        [],
+      );
+
+      Scheduler.send(process.pid, a);
+      Scheduler.send(process.pid, b);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(messages, [a, b]);
+      sinon.assert.notCalled(pauseSpy);
+    });
+
+    it("fails the process when the function raises", () => {
+      const error = new HologramBoxedError(Type.atom("my_error"));
+
+      Interpreter.definePausableFunction(
+        "hibernate_test",
+        "woken",
+        0,
+        buildThrower(error),
+      );
+
+      const process = Scheduler.spawn(
+        buildHibernator([module, fun, Type.list()]),
+        [],
+      );
+
+      Scheduler.send(process.pid, a);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      assert.strictEqual(process.error, error);
+    });
+
+    for (const [name, args] of [
+      ["module", [Type.integer(1), fun, Type.list()]],
+      ["function", [module, Type.bitstring("woken"), Type.list()]],
+      ["args term that isn't a list", [module, fun, a]],
+      ["improper args list", [module, fun, Type.improperList([a, b])]],
+    ]) {
+      it(`raises badarg in the caller for an invalid ${name}`, () => {
+        const process = Scheduler.spawn(buildHibernator(args), []);
+
+        // A waiting message makes no difference.
+        Scheduler.send(process.pid, a);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+
+        const [saved, error] = process.result;
+
+        assert.strictEqual(saved, "saved");
+        assert.instanceOf(error, HologramBoxedError);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.deepStrictEqual(error.value, Type.atom("badarg"));
+        assert.deepStrictEqual(depths, []);
+      });
+    }
+  });
+
   describe("yield()", () => {
     it("lets the processes that are ready run before it returns", () => {
       const log = [];
@@ -2303,8 +2449,8 @@ describe("Scheduler", () => {
       delete globalThis.Erlang_Aaa_Bbb;
     });
 
-    function assertEntry(result, registers) {
-      assert.strictEqual(result, entry);
+    function assertEntry(result, registers, expectedEntry = entry) {
+      assert.strictEqual(result, expectedEntry);
       assert.deepStrictEqual(x, registers);
     }
 
@@ -2422,6 +2568,12 @@ describe("Scheduler", () => {
           const fun = buildCapture("yield", 0, Type.atom("erlang"));
 
           assert.strictEqual(getEntry(fun, []), Scheduler.yield);
+        });
+
+        it("gives the scheduler's block for a capture of erlang:hibernate/3", () => {
+          const fun = buildCapture("hibernate", 3, Type.atom("erlang"));
+
+          assertEntry(getEntry(fun, [a, b, c]), [a, b, c], Scheduler.hibernate);
         });
 
         it("gives null for a plain compiled fun", () => {
@@ -2601,6 +2753,39 @@ describe("Scheduler", () => {
         assert.strictEqual(Scheduler.applyEntry(...yieldArgs), Scheduler.yield);
 
         assert.strictEqual(applyApplyEntry(...yieldArgs), Scheduler.yield);
+      });
+
+      it("gives the scheduler's block for erlang:hibernate/3, with the args loaded", () => {
+        const hibernateArgs = [
+          Type.atom("erlang"),
+          Type.atom("hibernate"),
+          Type.list([a, b, c]),
+        ];
+
+        for (const getEntry of [Scheduler.applyEntry, applyApplyEntry]) {
+          assertEntry(
+            getEntry(...hibernateArgs),
+            [a, b, c],
+            Scheduler.hibernate,
+          );
+        }
+      });
+
+      it("gives null for erlang:hibernate/3 when the client doesn't have its port", () => {
+        const port = Erlang["hibernate/3"];
+        delete Erlang["hibernate/3"];
+
+        try {
+          assertNoEntry(
+            Scheduler.applyEntry(
+              Type.atom("erlang"),
+              Type.atom("hibernate"),
+              Type.list([a, b, c]),
+            ),
+          );
+        } finally {
+          Erlang["hibernate/3"] = port;
+        }
       });
 
       it("gives null for erlang:yield/0 when the client doesn't have its port", () => {

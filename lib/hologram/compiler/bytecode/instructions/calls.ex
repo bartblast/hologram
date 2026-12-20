@@ -25,7 +25,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
   # The functions that the BEAM implements in C and that can pause the process, with the names of
   # the scheduler's blocks for them, which pausable code enters instead of calling the ports.
-  @scheduler_blocks %{{:erlang, :yield, 0} => "yield"}
+  @scheduler_blocks %{{:erlang, :hibernate, 3} => "hibernate", {:erlang, :yield, 0} => "yield"}
 
   @doc """
   Returns the instruction keys this family encodes.
