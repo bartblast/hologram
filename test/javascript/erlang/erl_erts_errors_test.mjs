@@ -1511,6 +1511,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang is_integer/3: non-integer bound", () => {
+      const stacktrace = erlangStacktrace(
+        "is_integer",
+        Type.list([Type.integer(5), Type.integer(1), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an integer")]]),
+      );
+    });
+
     it("erlang is_map_key: not a map", () => {
       const stacktrace = erlangStacktrace(
         "is_map_key",

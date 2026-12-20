@@ -4666,6 +4666,22 @@ const Erlang = {
   // End is_integer/1
   // Deps: []
 
+  // Start is_integer/3
+  "is_integer/3": (term, lower, upper) => {
+    if (!Type.isInteger(lower) || !Type.isInteger(upper)) {
+      Interpreter.raiseBifError("badarg", "erlang", "is_integer", [
+        term,
+        lower,
+        upper,
+      ]);
+    }
+
+    // Integers are numbers or BigInts, and <= compares the two exactly, mixed too.
+    return Type.boolean(Type.isInteger(term) && lower <= term && term <= upper);
+  },
+  // End is_integer/3
+  // Deps: []
+
   // Start is_list/1
   "is_list/1": (term) => {
     return Type.boolean(Type.isList(term));

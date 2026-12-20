@@ -15814,6 +15814,110 @@ describe("Erlang", () => {
     });
   });
 
+  describe("is_integer/3", () => {
+    const is_integer = Erlang["is_integer/3"];
+
+    it("integer in range", () => {
+      assertBoxedTrue(is_integer(integer5, integer1, integer10));
+    });
+
+    it("integer equal to the lower bound", () => {
+      assertBoxedTrue(is_integer(integer1, integer1, integer10));
+    });
+
+    it("integer equal to the upper bound", () => {
+      assertBoxedTrue(is_integer(integer10, integer1, integer10));
+    });
+
+    it("integer below the lower bound", () => {
+      assertBoxedFalse(is_integer(integer0, integer1, integer10));
+    });
+
+    it("integer above the upper bound", () => {
+      assertBoxedFalse(is_integer(integer11, integer1, integer10));
+    });
+
+    it("float in range", () => {
+      assertBoxedFalse(is_integer(float5, integer1, integer10));
+    });
+
+    it("non-number", () => {
+      assertBoxedFalse(is_integer(atomAbc, integer1, integer10));
+    });
+
+    it("lower bound above the upper bound", () => {
+      assertBoxedFalse(is_integer(integer5, integer10, integer1));
+    });
+
+    it("big integers in range", () => {
+      const term = Type.integer(2n ** 70n);
+      const upper = Type.integer(2n ** 71n);
+
+      assertBoxedTrue(is_integer(term, integer1, upper));
+    });
+
+    it("big integer above a big upper bound", () => {
+      const term = Type.integer(2n ** 71n + 1n);
+      const upper = Type.integer(2n ** 71n);
+
+      assertBoxedFalse(is_integer(term, integer1, upper));
+    });
+
+    it("small integer between big bounds", () => {
+      const lower = Type.integer(-(2n ** 70n));
+      const upper = Type.integer(2n ** 70n);
+
+      assertBoxedTrue(is_integer(integer0, lower, upper));
+    });
+
+    it("integers next to each other beyond 2^53", () => {
+      const bound = Type.integer(2n ** 60n);
+      const term = Type.integer(2n ** 60n + 1n);
+
+      assertBoxedFalse(is_integer(term, bound, bound));
+    });
+
+    it("raises ArgumentError when the lower bound is not an integer", () => {
+      assertBoxedError(
+        () => is_integer(integer5, atomA, integer10),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when the lower bound is a float", () => {
+      assertBoxedError(
+        () => is_integer(integer5, float1, integer10),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when the upper bound is not an integer", () => {
+      assertBoxedError(
+        () => is_integer(integer5, integer1, atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError for a bad bound when the term is not an integer", () => {
+      assertBoxedError(
+        () => is_integer(atomA, atomA, integer10),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError for a bad upper bound when the lower bound is above it", () => {
+      assertBoxedError(
+        () => is_integer(integer5, integer10, atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+  });
+
   describe("is_list/1", () => {
     const is_list = Erlang["is_list/1"];
 
