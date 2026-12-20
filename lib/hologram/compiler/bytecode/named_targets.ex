@@ -2,8 +2,10 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
   @moduledoc false
 
   # Finds the functions a compiled function names in its erlang:spawn/3 and erlang:hibernate/3
-  # calls. erlc turns an apply/3 with the module, the function and the args list written out into a
-  # call of the function, but leaves such a spawn/3 or hibernate/3 a call with its args in registers.
+  # calls, and in those of the hibernate/3 wrappers in proc_lib and Process, which take the same
+  # args and pass them on, so only their caller's code shows the function. erlc turns an apply/3
+  # with the module, the function and the args list written out into a call of the function, but
+  # leaves such a spawn/3 or hibernate/3 a call with its args in registers.
   #
   # The scan goes through the instructions in order, keeping what each register is known to hold: an
   # atom or a list of a known length. An instruction it doesn't know makes it forget everything, and
@@ -21,7 +23,12 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
   @call_opcodes [:call_ext, :call_ext_last, :call_ext_only]
 
   # The functions that run the function their args name: the module, the function and its args list.
-  @naming_mfas [{:erlang, :hibernate, 3}, {:erlang, :spawn, 3}]
+  @naming_mfas [
+    {:erlang, :hibernate, 3},
+    {:erlang, :spawn, 3},
+    {:proc_lib, :hibernate, 3},
+    {Process, :hibernate, 3}
+  ]
 
   @naming_extfuncs Enum.map(@naming_mfas, &Tuple.insert_at(&1, 0, :extfunc))
 
@@ -52,8 +59,8 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
   end
 
   @doc """
-  Returns the functions that run the function their args name, `:erlang.hibernate/3` and
-  `:erlang.spawn/3`.
+  Returns the functions that run the function their args name: `:erlang.spawn/3`,
+  `:erlang.hibernate/3` and its wrappers in `:proc_lib` and `Process`.
   """
   @spec naming_mfas() :: [mfa]
   def naming_mfas, do: @naming_mfas

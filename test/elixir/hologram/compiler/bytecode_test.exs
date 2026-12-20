@@ -1055,6 +1055,17 @@ defmodule Hologram.Compiler.BytecodeTest do
              }
     end
 
+    test "hibernate/3 of proc_lib and Process with the function written out" do
+      assert calls("""
+             -export([proc_lib/1, process/1]).
+             proc_lib(X) -> proc_lib:hibernate(m, w, [X]).
+             process(X) -> 'Elixir.Process':hibernate(m, w, [X]).
+             """) == %{
+               {:proc_lib, 1} => [{:m, :w, 1}, {:proc_lib, :hibernate, 3}],
+               {:process, 1} => [{Process, :hibernate, 3}, {:m, :w, 1}]
+             }
+    end
+
     test "the function proc_lib:hibernate/3 wakes up in" do
       assert stdlib_calls(:proc_lib)[{:hibernate, 3}] ==
                MapSet.new([{:erlang, :hibernate, 3}, {:proc_lib, :wake_up, 3}])

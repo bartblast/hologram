@@ -109,6 +109,11 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
   end
 
   test "naming_mfas/0" do
-    assert naming_mfas() == [{:erlang, :hibernate, 3}, {:erlang, :spawn, 3}]
+    assert naming_mfas() == [
+             {:erlang, :hibernate, 3},
+             {:erlang, :spawn, 3},
+             {:proc_lib, :hibernate, 3},
+             {Process, :hibernate, 3}
+           ]
   end
 end
