@@ -8,6 +8,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
 
+  # Number.MAX_SAFE_INTEGER, the largest integer a JavaScript Number holds exactly.
+  @max_safe_integer 9_007_199_254_740_991
+
   # The JS predicate of each one-operand type test, with $ standing for the operand.
   # Improper lists are lists too, so a nonempty list is any list but [].
   @type_tests %{
@@ -89,14 +92,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
           &encode_name/1
         )
 
+      # Relies on the form Type.integer gives each integer: a number inside the safe range, a BigInt
+      # beyond it. Floats and all other terms are objects, so they never equal a case value.
       [:integer] ->
-        switch(
-          selector_context,
-          "Type.isInteger(#{selector}) ? Type.integerToBigInt(#{selector}) : null",
-          pairs,
-          fail,
-          &"#{&1}n"
-        )
+        switch(selector_context, selector, pairs, fail, &encode_integer/1)
 
       [:float] ->
         float_chain(selector_context, selector, pairs, fail)
@@ -157,6 +156,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
     {"Type.isRecordTuple(#{term}, #{encode_name(tag)}, #{size})",
      Context.put_alias(term_context, tag)}
   end
+
+  defp encode_integer(value) when abs(value) <= @max_safe_integer, do: Integer.to_string(value)
+
+  defp encode_integer(value), do: "#{value}n"
 
   defp encode_name(atom) do
     atom
