@@ -129,12 +129,21 @@ export default class Interpreter {
           .slice(0, separatorIndex)
           .replace(/@async$/, "");
 
-        return (...args) =>
+        const raiseUndefined = (...args) =>
           Interpreter.raiseUndefinedFunctionError(
             target.__exModule__,
             functionName,
             args,
           );
+
+        // Pausable code enters a function through its entry block, with the args in the registers
+        // (see definePausableFunction()).
+        const arity = Number(key.slice(separatorIndex + 1));
+
+        raiseUndefined.entry = () =>
+          raiseUndefined(...Interpreter.scheduler().state.x.slice(0, arity));
+
+        return raiseUndefined;
       }
 
       // Any other key names no function, so there are no args to carry.
@@ -1185,16 +1194,7 @@ export default class Interpreter {
       moduleProxy.__exports__.add(functionArityStr);
     }
 
-    // A compiled function's waiting copy that only released scripts defined can be stale, as the
-    // function may have changed or left the copy set, so waiting code calls the function itself
-    // again (see waitingFunction()). A key no script defined, like a port's async twin, stays.
-    const copyKey = `${functionName}@async/${arity}`;
-    const scripts = Interpreter.#copyScripts.get(moduleProxy)?.get(copyKey);
-
-    if (scripts && !Interpreter.#isCopyHeld(scripts)) {
-      scripts.clear();
-      delete moduleProxy[copyKey];
-    }
+    Interpreter.#dropStaleCopy(moduleProxy, functionName, arity);
 
     return wrapper;
   }
@@ -1336,6 +1336,57 @@ export default class Interpreter {
 
       throw new HologramInterpreterError(message);
     };
+  }
+
+  // Registers a compiled Erlang function that can pause, and returns it. Its code runs as blocks of
+  // the scheduler loop (see erts/scheduler.mjs), so pausable code calls it by returning its entry
+  // block, and Scheduler.enterFrame() puts a copy of its frame on the call stack. JS code can't
+  // call it, so the function itself, which is what JS code finds on the module proxy, raises. Only
+  // an exported function goes on the module proxy, as in defineErlangFunction().
+  static definePausableFunction(
+    moduleExName,
+    functionName,
+    arity,
+    entry,
+    isExported = true,
+  ) {
+    const moduleJsName = Interpreter.moduleJsName(moduleExName);
+    const functionArityStr = `${functionName}/${arity}`;
+
+    Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
+
+    // TODO: in #2303, start the function as pausable code here instead.
+    const fun = () => {
+      const module = Interpreter.inspect(Type.atom(moduleExName));
+
+      throw new HologramInterpreterError(
+        `JS code can't call ${module}.${functionArityStr}, because it can't start pausable code yet`,
+      );
+    };
+
+    fun.entry = entry;
+
+    fun.frame = {
+      module: moduleExName,
+      moduleIsAtom: true,
+      function: functionName,
+      arityOrArgs: arity,
+      file: null,
+      line: null,
+      errorInfo: null,
+      hidden: false,
+    };
+
+    const moduleProxy = globalThis[moduleJsName];
+
+    if (isExported) {
+      moduleProxy[functionArityStr] = fun;
+      moduleProxy.__exports__.add(functionArityStr);
+    }
+
+    Interpreter.#dropStaleCopy(moduleProxy, functionName, arity);
+
+    return fun;
   }
 
   // Deps: [:maps.get/2]
@@ -3915,6 +3966,19 @@ export default class Interpreter {
       Interpreter.moduleProxy(module) ??
       Interpreter.missingModule(Type.atomToString(module))
     );
+  }
+
+  // A compiled function's waiting copy that only released scripts defined can be stale, as the
+  // function may have changed or left the copy set, so waiting code calls the function itself again
+  // (see waitingFunction()). A key no script defined, like a port's async twin, stays.
+  static #dropStaleCopy(moduleProxy, functionName, arity) {
+    const copyKey = `${functionName}@async/${arity}`;
+    const scripts = Interpreter.#copyScripts.get(moduleProxy)?.get(copyKey);
+
+    if (scripts && !Interpreter.#isCopyHeld(scripts)) {
+      scripts.clear();
+      delete moduleProxy[copyKey];
+    }
   }
 
   // Returns the map's entries sorted by key, or null when the map is nested too
