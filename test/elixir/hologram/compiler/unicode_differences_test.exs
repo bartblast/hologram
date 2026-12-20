@@ -215,6 +215,8 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
                %{client: [], server: []}
     end
 
+    # Takes several seconds, and much longer on a slow CI machine.
+    @tag timeout: 180_000
     test "give the server's answer to every string question for every character", %{
       tmp_dir: tmp_dir
     } do
@@ -229,7 +231,7 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
       """)
 
       {output, status} =
-        NodeRunner.run([@comparer_path, input_path], tmp_dir, "comparing the answers", 30_000)
+        NodeRunner.run([@comparer_path, input_path], tmp_dir, "comparing the answers", 120_000)
 
       assert {status, output} == {0, output}
 

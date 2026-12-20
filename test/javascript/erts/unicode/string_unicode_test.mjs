@@ -87,6 +87,25 @@ describe("StringUnicode", () => {
     }
   });
 
+  it("forgets the terms of a lookup when it remembers too many", () => {
+    const unicode = build({});
+    const term = unicode.caseTable(0x61);
+    const otherLookupTerm = unicode.unicodeTable(0x61);
+
+    for (let i = 1; i < 0x4000; i++) {
+      unicode.caseTable(0x4e00 + i);
+    }
+
+    assert.strictEqual(unicode.caseTable(0x61), term);
+
+    unicode.caseTable(0x4e00);
+    const newTerm = unicode.caseTable(0x61);
+
+    assert.notStrictEqual(newTerm, term);
+    assert.deepStrictEqual(newTerm, term);
+    assert.strictEqual(unicode.unicodeTable(0x61), otherLookupTerm);
+  });
+
   describe("caseTable()", () => {
     it("needs only the case fields and the unassigned characters", () => {
       const unicode = new StringUnicode({

@@ -13,12 +13,6 @@ const MAX_CODE_POINT = 0x10ffff;
 // The elements of the tuple caseTable() gives.
 const CASE_INDEXES = {uppercase: 0, lowercase: 1, titlecase: 2, casefold: 3};
 
-// StringUnicode remembers every answer, so comparing everything with one instance would take
-// gigabytes of memory, and big maps are slow to fill. A new one is made for each question, and after
-// this many characters, or this many first code points of the pairs.
-const CHARACTERS_PER_CLIENT = 0x4000;
-const PAIR_FIRSTS_PER_CLIENT = 100;
-
 const SURROGATES_FIRST = 0xd800;
 const SURROGATES_LAST = 0xdfff;
 const SURROGATES_COUNT = SURROGATES_LAST - SURROGATES_FIRST + 1;
@@ -124,9 +118,8 @@ export function compareRegex(answers, literals) {
 // the client literals {strings}. Returns, by question, the sorted ranges of the characters answered
 // differently, each as its first and last code point. For compose it returns the pairs.
 export function compareStrings({compose, ...answers}, literals) {
-  const differences = {
-    compose: comparePairs(literals.strings, compose, answers),
-  };
+  const client = new StringUnicode(literals.strings);
+  const differences = {compose: comparePairs(client, compose, answers)};
 
   // The server's combining class of each character.
   const classes = new Uint8Array(MAX_CODE_POINT + 1);
@@ -136,8 +129,10 @@ export function compareStrings({compose, ...answers}, literals) {
   }
 
   for (const [question, runs] of Object.entries(answers)) {
-    differences[question] = compareRuns(question, runs, () =>
-      answerReader(question, literals.strings, classes),
+    differences[question] = compareRuns(
+      question,
+      runs,
+      answerReader(question, client, literals.strings.categories, classes),
     );
   }
 
@@ -158,9 +153,7 @@ function addToRanges(ranges, codePoint) {
 // terms. The answer has the form of the server's one, with absolute code points, or is null when a
 // term can't be the server's one. The function also takes the server's answer, which only the
 // compatibility tag needs.
-function answerReader(question, literal, classes) {
-  const client = new StringUnicode(literal);
-
+function answerReader(question, client, categories, classes) {
   if (question in CASE_INDEXES) {
     return (codePoint) => {
       const mapping = client.caseTable(codePoint)[CASE_INDEXES[question]];
@@ -176,7 +169,7 @@ function answerReader(question, literal, classes) {
 
     case "category": {
       const codes = new Map(
-        literal.categories.split(",").map((item) => {
+        categories.split(",").map((item) => {
           const [code, ...names] = item.split(" ");
 
           return [names.join(" "), code];
@@ -237,7 +230,7 @@ function codePointAt(index) {
 
 // Every pair made of a part of one of the server's pairs or a character with a canonical
 // decomposition, and the Hangul parts at the edges of their ranges.
-function comparePairs(literal, {pairs, hangul}, {canonical}) {
+function comparePairs(client, {pairs, hangul}, {canonical}) {
   const expected = new Map(
     pairs.map(([first, second, composed]) => [`${first} ${second}`, composed]),
   );
@@ -255,7 +248,6 @@ function comparePairs(literal, {pairs, hangul}, {canonical}) {
   }
 
   const differences = [];
-  let client = new StringUnicode(literal);
 
   const compare = (first, second, answer) => {
     const composed = client.composePair(first, second);
@@ -265,11 +257,7 @@ function comparePairs(literal, {pairs, hangul}, {canonical}) {
     }
   };
 
-  for (const [index, first] of [...firsts].entries()) {
-    if (index % PAIR_FIRSTS_PER_CLIENT === 0) {
-      client = new StringUnicode(literal);
-    }
-
+  for (const first of firsts) {
     for (const second of seconds) {
       compare(first, second, expected.get(`${first} ${second}`) ?? false);
     }
@@ -306,9 +294,8 @@ function comparePairs(literal, {pairs, hangul}, {canonical}) {
   );
 }
 
-function compareRuns(question, runs, buildAnswerFn) {
+function compareRuns(question, runs, answerFn) {
   const ranges = [];
-  let answerFn;
   let nextCodePoint = 0;
 
   for (const [first, last, answer] of runs) {
@@ -319,10 +306,6 @@ function compareRuns(question, runs, buildAnswerFn) {
     nextCodePoint = last + 1;
 
     for (let codePoint = first; codePoint <= last; codePoint++) {
-      if (codePoint % CHARACTERS_PER_CLIENT === 0) {
-        answerFn = buildAnswerFn();
-      }
-
       if (!isSameAnswer(answerFn(codePoint, answer), answer, codePoint)) {
         addToRanges(ranges, codePoint);
       }

@@ -19,6 +19,9 @@ const HANGUL_S_LAST = 0xd7a3;
 const HANGUL_T_COUNT = 28;
 const HANGUL_VT_COUNT = 588;
 
+// How many terms each lookup remembers. No normal text has that many different characters.
+const MAX_REMEMBERED_TERMS = 0x4000;
+
 const PAIR_KEY_FACTOR = 0x110000;
 
 // Gives the terms that the table lookups of the server's :unicode_util return, from what the browser
@@ -50,8 +53,10 @@ const PAIR_KEY_FACTOR = 0x110000;
 // may be missing: every tag is then "compat". A field is decoded when it's first needed.
 //
 // Every method takes code points in 0..0x10FFFF. It remembers the term it gives, and gives the same
-// one the next time, which is safe because terms are never changed. Each method looks there before it
-// makes a closure, since making one on every call is slower.
+// one the next time, which is safe because terms are never changed. A lookup that remembers too many
+// forgets them all and starts over, so a page that goes through many characters doesn't keep using
+// more memory. Each method looks there before it makes a closure, since making one on every call is
+// slower.
 export default class StringUnicode {
   #categories = null;
   #categoryRegexes = null;
@@ -381,7 +386,13 @@ export default class StringUnicode {
 
   #remember(lookup, key, termFn) {
     const term = termFn();
-    this.#memos[lookup].set(key, term);
+    const memo = this.#memos[lookup];
+
+    if (memo.size === MAX_REMEMBERED_TERMS) {
+      memo.clear();
+    }
+
+    memo.set(key, term);
 
     return term;
   }
