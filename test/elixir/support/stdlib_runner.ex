@@ -87,7 +87,7 @@ defmodule Hologram.Test.StdlibRunner do
       browser = start_browser("http://localhost:#{port}/#{page}", case_timeout)
 
       {results, browser} = Enum.map_reduce(cases, browser, &run_case(&1, &2, suite.kind, log_dir))
-      Wallaby.end_session(browser.session)
+      end_browser(browser)
 
       results
     after
@@ -162,6 +162,14 @@ defmodule Hologram.Test.StdlibRunner do
     |> File.write!(message <> "\n", [:append])
   end
 
+  # Only this session's browser is killed, even when the suite is done, since Chrome may hang at any
+  # time. Ending its session then returns at once. SIGKILL, since a browser that hangs itself may not
+  # act on a request to quit.
+  defp end_browser(browser) do
+    System.cmd("kill", ["-KILL", to_string(browser.os_pid)], stderr_to_stdout: true)
+    Wallaby.end_session(browser.session)
+  end
+
   # In a task, since a browser in an endless loop never answers, not even with a script timeout.
   defp execute(%{case_timeout: case_timeout, session: session}, module, name) do
     params = %{
@@ -201,12 +209,8 @@ defmodule Hologram.Test.StdlibRunner do
     end
   end
 
-  # Only this session's browser is killed. Ending its session then returns at once. SIGKILL, since a
-  # browser that hangs itself may not act on a request to quit.
   defp restart_browser(browser) do
-    System.cmd("kill", ["-KILL", to_string(browser.os_pid)], stderr_to_stdout: true)
-    Wallaby.end_session(browser.session)
-
+    end_browser(browser)
     start_browser(browser.url, browser.case_timeout)
   end
 
