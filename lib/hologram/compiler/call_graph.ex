@@ -206,7 +206,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:binary, :matches, 3}, {:binary, :match, 3}},
     {{:binary, :part, 2}, {:erlang, :binary_part, 3}},
     {{:binary, :part, 3}, {:erlang, :binary_part, 3}},
-    {{:binary, :replace, 3}, {:binary, :replace, 4}},
     {{:binary, :replace, 4}, {:binary, :compile_pattern, 1}},
     {{:binary, :replace, 4}, {:binary, :match, 3}},
     {{:binary, :replace, 4}, {:binary, :split, 3}},
@@ -254,7 +253,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_stdlib_errors, :_format_unicode_error, 2},
      {:erl_stdlib_errors, :_unicode_encoding, 1}},
     {{:erl_stdlib_errors, :_must_be_iodata, 1}, {:erl_stdlib_errors, :_is_iodata, 1}},
-    {{:erl_stdlib_errors, :_must_be_map_or_iter, 1}, {:maps, :is_iterator_valid, 1}},
+    {{:erl_stdlib_errors, :_must_be_map_or_iter, 1}, {:maps, :_iterator_entries, 1}},
     {{:erl_stdlib_errors, :_must_be_pattern, 1}, {:binary, :_is_valid_pattern, 1}},
     {{:erl_stdlib_errors, :_must_be_regexp, 1}, {:erl_stdlib_errors, :_re_compile_error, 1}},
     {{:erl_stdlib_errors, :_re_compile_error, 1}, {:erl_stdlib_errors, :_is_iodata, 1}},
@@ -273,33 +272,23 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :_make_hash, 1}, {:erlang, :_atom_hash, 1}},
     {{:erlang, :_make_hash, 1}, {:erlang, :_make_hash2, 1}},
     {{:erlang, :_make_hash2, 1}, {:erlang, :_atom_hash, 1}},
-    {{:erlang, :atom_to_binary, 1}, {:erlang, :atom_to_binary, 2}},
-    {{:erlang, :binary_to_atom, 1}, {:erlang, :binary_to_atom, 2}},
-    {{:erlang, :binary_to_existing_atom, 1}, {:erlang, :binary_to_atom, 1}},
     {{:erlang, :binary_to_existing_atom, 2}, {:erlang, :binary_to_atom, 2}},
-    {{:erlang, :binary_to_integer, 1}, {:erlang, :binary_to_integer, 2}},
-    {{:erlang, :binary_to_integer, 2}, {:erts_internal, :binary_to_integer, 2}},
     {{:erlang, :binary_to_term, 1}, {:erlang, :_local_term_hash, 1}},
     {{:erlang, :binary_to_term, 1}, {:zlib, :_inflate, 2}},
-    {{:erlang, :convert_time_unit, 3}, {:erlang, :_is_valid_time_unit, 1}},
     {{:erlang, :date, 0}, {:erlang, :localtime, 0}},
     {{:erlang, :error, 1}, {:erlang, :error, 3}},
     {{:erlang, :error, 2}, {:erlang, :error, 3}},
     {{:erlang, :float_to_binary, 1}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :float_to_list, 1}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :float_to_list, 2}, {:erlang, :float_to_binary, 2}},
-    {{:erlang, :fun_info, 1}, {:erlang, :_fun_identity, 1}},
-    {{:erlang, :fun_info, 2}, {:erlang, :fun_info, 1}},
+    {{:erlang, :fun_info, 2}, {:erlang, :_fun_identity, 1}},
     {{:erlang, :integer_to_binary, 1}, {:erlang, :integer_to_binary, 2}},
     {{:erlang, :integer_to_list, 1}, {:erlang, :integer_to_list, 2}},
     {{:erlang, :iolist_to_binary, 1}, {:erlang, :list_to_binary, 1}},
     {{:erlang, :is_map_key, 2}, {:maps, :is_key, 2}},
     {{:erlang, :list_to_existing_atom, 1}, {:erlang, :list_to_atom, 1}},
-    {{:erlang, :list_to_integer, 1}, {:erlang, :list_to_integer, 2}},
     {{:erlang, :localtime, 0}, {:erlang, :universaltime, 0}},
     {{:erlang, :localtime, 0}, {:erlang, :universaltime_to_localtime, 1}},
-    {{:erlang, :localtime_to_universaltime, 1}, {:erlang, :_parse_datetime, 2}},
-    {{:erlang, :localtime_to_universaltime, 1}, {:erlang, :localtime_to_universaltime, 2}},
     {{:erlang, :localtime_to_universaltime, 2}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :map_get, 2}, {:maps, :get, 2}},
     {{:erlang, :md5, 1}, {:erlang, :iolist_to_binary, 1}},
@@ -311,8 +300,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :md5_update, 2}, {:erlang, :iolist_to_binary, 1}},
     {{:erlang, :monitor_node, 2}, {:erlang, :_monitor_node_error, 2}},
     {{:erlang, :monitor_node, 3}, {:erlang, :_monitor_node_error, 2}},
+    {{:erlang, :monotonic_time, 1}, {:erlang, :_convert_native_time, 2}},
     {{:erlang, :monotonic_time, 1}, {:erlang, :_is_valid_time_unit, 1}},
-    {{:erlang, :monotonic_time, 1}, {:erlang, :convert_time_unit, 3}},
     {{:erlang, :monotonic_time, 1}, {:erlang, :monotonic_time, 0}},
     {{:erlang, :nodes, 1}, {:erlang, :_select_nodes, 1}},
     {{:erlang, :nodes, 2}, {:erlang, :_is_valid_node_info_opts, 1}},
@@ -340,8 +329,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :time, 0}, {:erlang, :localtime, 0}},
     {{:erlang, :time_offset, 0}, {:erlang, :monotonic_time, 0}},
     {{:erlang, :time_offset, 0}, {:os, :system_time, 0}},
+    {{:erlang, :time_offset, 1}, {:erlang, :_convert_native_time, 2}},
     {{:erlang, :time_offset, 1}, {:erlang, :_is_valid_time_unit, 1}},
-    {{:erlang, :time_offset, 1}, {:erlang, :convert_time_unit, 3}},
     {{:erlang, :time_offset, 1}, {:erlang, :time_offset, 0}},
     {{:erlang, :timestamp, 0}, {:os, :system_time, 0}},
     {{:erlang, :unique_integer, 1}, {:erlang, :unique_integer, 0}},
@@ -357,15 +346,16 @@ defmodule Hologram.Compiler.CallGraph do
     {{:lists, :keymember, 3}, {:lists, :keyfind, 3}},
     {{:lists, :keysearch, 3}, {:lists, :keyfind, 3}},
     {{:lists, :keysort, 2}, {:erlang, :element, 2}},
-    {{:maps, :take, 2}, {:maps, :get, 3}},
+    {{:maps, :_iterator_entries, 1}, {:erts_internal, :map_next, 3}},
+    {{:maps, :map, 2}, {:maps, :_iterator_entries, 1}},
     {{:maps, :take, 2}, {:maps, :remove, 2}},
     {{:maps, :update, 3}, {:maps, :is_key, 2}},
     {{:maps, :update, 3}, {:maps, :put, 3}},
     {{:os, :cmd, 1}, {:os, :_cmd_error_cause, 1}},
     {{:os, :cmd, 2}, {:os, :_cmd_error_cause, 1}},
     {{:os, :perf_counter, 0}, {:erlang, :monotonic_time, 0}},
+    {{:os, :system_time, 1}, {:erlang, :_convert_native_time, 2}},
     {{:os, :system_time, 1}, {:erlang, :_is_valid_time_unit, 1}},
-    {{:os, :system_time, 1}, {:erlang, :convert_time_unit, 3}},
     {{:os, :system_time, 1}, {:os, :system_time, 0}},
     {{:os, :timestamp, 0}, {:os, :system_time, 0}},
     {{:re, :compile, 1}, {:re, :compile, 2}},
@@ -401,7 +391,6 @@ defmodule Hologram.Compiler.CallGraph do
   # rendered right after the port wherever the port is. An async version calls nothing but what the
   # port calls and the async versions of those, so it has no "Deps" comment of its own.
   @async_ported_erlang_mfas [
-    {:binary, :replace, 3},
     {:binary, :replace, 4},
     {:erlang, :apply, 2},
     {:lists, :filter, 2},
@@ -410,10 +399,7 @@ defmodule Hologram.Compiler.CallGraph do
     {:lists, :map, 2},
     {:lists, :mapfoldl, 3},
     {:lists, :sort, 2},
-    {:maps, :fold, 3},
-    {:maps, :intersect_with, 3},
     {:maps, :map, 2},
-    {:maps, :merge_with, 3},
     {:sets, :filter, 2}
   ]
 
@@ -567,7 +553,6 @@ defmodule Hologram.Compiler.CallGraph do
 
   @mfas_used_by_client_runtime [
     asset_path_registry_class: [
-      {:maps, :get, 3},
       {:maps, :put, 3}
     ],
     client_class: [
@@ -575,7 +560,6 @@ defmodule Hologram.Compiler.CallGraph do
     ],
     component_registry_class: [
       {:maps, :get, 2},
-      {:maps, :get, 3},
       {:maps, :is_key, 2}
     ],
     erlang_term_printer_class: [
@@ -583,7 +567,6 @@ defmodule Hologram.Compiler.CallGraph do
     ],
     hologram_class: [
       {:maps, :get, 2},
-      {:maps, :get, 3},
       {:maps, :put, 3}
     ],
     interpreter_class: [
@@ -604,8 +587,7 @@ defmodule Hologram.Compiler.CallGraph do
       {:erlang, :tl, 1},
       {:lists, :keyfind, 3},
       {:lists, :sort, 1},
-      {:maps, :get, 2},
-      {:maps, :to_list, 1}
+      {:maps, :get, 2}
     ],
     # The auth port raises this by name, the way the renderer raises Hologram.PropError (see
     # renderer_class), so no module atom appears in client-reachable code for the compiler to
@@ -661,7 +643,7 @@ defmodule Hologram.Compiler.CallGraph do
       {Hologram.PropError, :message, 1},
       {Hologram.StateError, :message, 1},
       {String.Chars, :to_string, 1},
-      {:erlang, :binary_to_atom, 1},
+      {:erlang, :binary_to_atom, 2},
       {:erlang, :float_to_binary, 2},
       {:lists, :flatten, 1},
       {:lists, :keyfind, 3},
@@ -669,13 +651,11 @@ defmodule Hologram.Compiler.CallGraph do
       {:lists, :member, 2},
       {:maps, :from_list, 1},
       {:maps, :get, 2},
-      {:maps, :get, 3},
       {:maps, :is_key, 2},
       {:maps, :merge, 2},
       {:maps, :put, 3}
     ],
     type_class: [
-      {:maps, :get, 3},
       {:maps, :is_key, 2}
     ]
   ]

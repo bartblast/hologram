@@ -2021,19 +2021,14 @@ export default class Renderer {
 
   // Returns the debounce window in milliseconds from a modifiers map, or null when there is no
   // debounce modifier.
-  // Deps: [:maps.get/3]
   static #debounceMsFromModifiers(modifiersDom) {
     if (!modifiersDom) {
       return null;
     }
 
-    const debounce = Erlang_Maps["get/3"](
-      Type.atom("debounce"),
-      modifiersDom,
-      null,
-    );
+    const debounce = Type.mapGet(modifiersDom, Type.atom("debounce"));
 
-    return debounce === null ? null : Type.integerToNumber(debounce);
+    return debounce === undefined ? null : Type.integerToNumber(debounce);
   }
 
   // Based on dedupe_attributes/1
@@ -2702,7 +2697,7 @@ export default class Renderer {
   // map per render, the catch nothing until something raises.
   // The new error carries the KeyError's stacktrace, as the server's reraise does, since that's
   // where the template's own frame is - a raise from here would only see the renderer's.
-  // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
+  // Deps: [:maps.get/2, :maps.put/3]
   static #evaluateTemplate(moduleProxy, vars) {
     const markedVars = Erlang_Maps["put/3"](
       Type.atom("__hologram_vars__"),
@@ -2746,9 +2741,9 @@ export default class Renderer {
 
     // The names recorded with its props are this template's own, while what it renders as slot
     // content is rendered by another component, so they are looked up here.
-    const unreadyMap = Erlang_Maps["get/3"](Type.atom(UNREADY_KEY), vars, null);
+    const unreadyMap = Type.mapGet(vars, Type.atom(UNREADY_KEY));
 
-    return unreadyMap === null
+    return unreadyMap === undefined
       ? dom
       : Renderer.#markUnreadyProps(dom, unreadyMap);
   }
@@ -2756,13 +2751,9 @@ export default class Renderer {
   // Decides whether a live event satisfies an attribute's modifier filters. Modifiers are a
   // tagged list; a {:key, values} modifier is matched by the keyboard matcher, and any other
   // kind does not gate dispatch.
-  // Deps: [:maps.get/3]
   static #eventMatchesModifiers(modifiersDom, event) {
-    const keyFilters = Erlang_Maps["get/3"](
-      Type.atom("key"),
-      modifiersDom,
-      Type.list(),
-    );
+    const keyFilters =
+      Type.mapGet(modifiersDom, Type.atom("key")) ?? Type.list();
 
     for (const keyFilter of Type.listItems(keyFilters)) {
       if (!KeyboardEvent.matchesKeyFilter(keyFilter, event)) {
@@ -3406,7 +3397,7 @@ export default class Renderer {
 
   // Tells apart the KeyError a template raises for a var it doesn't have, see #evaluateTemplate.
   // A struct is null when its derivation was skipped or faulted.
-  // Deps: [:maps.get/2, :maps.get/3]
+  // Deps: [:maps.get/2]
   static #isUndefinedVarError(error) {
     if (
       !(error instanceof HologramBoxedError) ||
@@ -3432,9 +3423,7 @@ export default class Renderer {
     return (
       Type.isAtom(Erlang_Maps["get/2"](Type.atom("key"), struct)) &&
       Type.isMap(term) &&
-      Type.isTrue(
-        Erlang_Maps["get/3"](Type.atom("__hologram_vars__"), term, Type.nil()),
-      )
+      Type.isTrue(Type.mapGet(term, Type.atom("__hologram_vars__")))
     );
   }
 
@@ -3446,7 +3435,6 @@ export default class Renderer {
   // holding the item, or nil for a loop the compiler gives no item.
   //
   // WARNING: must match item_key_part/1 on the server.
-  // Deps: [:maps.get/3]
   static #itemKeyPart(source) {
     if (!Type.isTuple(source) || Type.tupleSize(source) !== 1) {
       return null;
@@ -3458,9 +3446,9 @@ export default class Renderer {
       return null;
     }
 
-    const id = Erlang_Maps["get/3"](Type.atom("id"), item, null);
+    const id = Type.mapGet(item, Type.atom("id"));
 
-    if (id === null) {
+    if (id === undefined) {
       return null;
     }
 
@@ -3770,7 +3758,7 @@ export default class Renderer {
     return [componentState, componentEmittedContext, derived];
   }
 
-  // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
+  // Deps: [:maps.get/2, :maps.put/3]
   static #maybeQueueActionFromClientInit(componentStruct, cid) {
     const nextAction = Erlang_Maps["get/2"](
       Type.atom("next_action"),
@@ -3782,13 +3770,11 @@ export default class Renderer {
 
       let actionWithTarget = nextAction;
 
-      const existingTarget = Erlang_Maps["get/3"](
-        Type.atom("target"),
-        nextAction,
-        Type.nil(),
-      );
-
-      if (Type.isNil(existingTarget)) {
+      // For an action that isn't a map, maps.put/3 raises the badmap error.
+      if (
+        !Type.isMap(nextAction) ||
+        Type.isNil(Type.mapGet(nextAction, Type.atom("target")) ?? Type.nil())
+      ) {
         actionWithTarget = Erlang_Maps["put/3"](
           Type.atom("target"),
           cid,
@@ -4006,10 +3992,10 @@ export default class Renderer {
   }
 
   // Based on normalize_prop_name/1
-  // Deps: [:erlang.binary_to_atom/1]
+  // Deps: [:erlang.binary_to_atom/2]
   static #normalizePropName(propDom) {
     return Type.tuple([
-      Erlang["binary_to_atom/1"](Type.tupleGet(propDom, 0)),
+      Erlang["binary_to_atom/2"](Type.tupleGet(propDom, 0), Type.atom("utf8")),
       Type.tupleGet(propDom, 1),
     ]);
   }
@@ -5910,11 +5896,10 @@ export default class Renderer {
   // Based on struct_key_part/1
   //
   // WARNING: must match struct_key_part/1 on the server.
-  // Deps: [:maps.get/3]
   static #structKeyPart(item) {
-    const module = Erlang_Maps["get/3"](Type.atom("__struct__"), item, null);
+    const module = Type.mapGet(item, Type.atom("__struct__"));
 
-    return module !== null && Type.isAtom(module)
+    return module !== undefined && Type.isAtom(module)
       ? `#m${$.#escapeKeyText(Type.atomToString(module))}`
       : "";
   }
@@ -5947,19 +5932,14 @@ export default class Renderer {
 
   // Returns the throttle window in milliseconds from a modifiers map, or null when there is no
   // throttle modifier.
-  // Deps: [:maps.get/3]
   static #throttleMsFromModifiers(modifiersDom) {
     if (!modifiersDom) {
       return null;
     }
 
-    const throttle = Erlang_Maps["get/3"](
-      Type.atom("throttle"),
-      modifiersDom,
-      null,
-    );
+    const throttle = Type.mapGet(modifiersDom, Type.atom("throttle"));
 
-    return throttle === null ? null : Type.integerToNumber(throttle);
+    return throttle === undefined ? null : Type.integerToNumber(throttle);
   }
 
   // Cuts the per-render binding lists back to the lengths #bindingCounts recorded. A listener
@@ -6733,19 +6713,14 @@ export default class Renderer {
   // Returns the within modifier's CSS distance (e.g. "200px", "50%") from a modifiers map, or
   // undefined when there is no within modifier, so the scroll-edge listener falls back to its
   // default within (100%).
-  // Deps: [:maps.get/3]
   static #withinFromModifiers(modifiersDom) {
     if (!modifiersDom) {
       return undefined;
     }
 
-    const within = Erlang_Maps["get/3"](
-      Type.atom("within"),
-      modifiersDom,
-      null,
-    );
+    const within = Type.mapGet(modifiersDom, Type.atom("within"));
 
-    return within === null ? undefined : Bitstring.toText(within);
+    return within === undefined ? undefined : Bitstring.toText(within);
   }
 
   // Based on write_code_children/2

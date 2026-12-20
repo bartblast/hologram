@@ -18,6 +18,7 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.NativeRecord
   alias Hologram.Test.Differential
   alias Hologram.Test.MadeFun
+  alias Hologram.Test.NodeRunner
 
   @root Path.expand("../../..", __DIR__)
 
@@ -77,6 +78,18 @@ defmodule Hologram.Test.BytecodeRunner do
       {:ok, _module, binary} -> binary
       {:ok, _module, binary, _warnings} -> binary
     end
+  end
+
+  @doc """
+  Decodes a call's result from the JSON the JS side made of it (see `resultJson` in
+  bytecode_runner.mjs). JSON that isn't a result Elixir can read gives a crash, like a JS exception
+  does.
+  """
+  @spec decode_js_result(String.t()) :: js_result_with_stacktrace
+  def decode_js_result(json) do
+    decode_result(json)
+  rescue
+    error -> {:crash, "undecodable result: " <> Exception.message(error)}
   end
 
   @doc """
@@ -192,7 +205,8 @@ defmodule Hologram.Test.BytecodeRunner do
       )
     )
 
-    {output, status} = run_node(script_path, tmp_dir, beam_file.module, timeout)
+    {output, status} =
+      NodeRunner.run([script_path], tmp_dir, "running #{inspect(beam_file.module)}", timeout)
 
     if status != 0 do
       raise "node failed with exit status #{status}:\n#{output}"
@@ -201,7 +215,7 @@ defmodule Hologram.Test.BytecodeRunner do
     results =
       for line <- String.split(output, ["\r\n", "\n"]),
           String.starts_with?(line, @result_marker),
-          do: decode_line(String.replace_prefix(line, @result_marker, ""))
+          do: decode_js_result(String.replace_prefix(line, @result_marker, ""))
 
     if length(results) != length(calls) do
       raise "expected #{length(calls)} results from node, got #{length(results)}:\n#{output}"
@@ -444,7 +458,9 @@ defmodule Hologram.Test.BytecodeRunner do
   @doc """
   Loads the BEAM binary and returns its module. A module whose loaded code is this binary is left
   as it is, and one whose BEAM file on the code path is this binary is loaded from there, so its
-  on_load function runs at most once. Reloading a sticky module, like an OTP one, fails, so this
+  on_load function runs at most once. A preloaded module, like `:erlang`, can't be loaded again, and
+  its running code can have another md5 than its BEAM file, so it's left as it is when the binary is
+  the one `:code.get_object_code/1` gives. Reloading a sticky module, like an OTP one, fails, so this
   raises for other code of a sticky module.
   """
   @spec load_beam(binary) :: module
@@ -457,6 +473,9 @@ defmodule Hologram.Test.BytecodeRunner do
 
       :code.is_loaded(module) == false and code_path_md5(module) == md5 ->
         {:module, ^module} = Code.ensure_loaded(module)
+
+      preloaded_object_code?(module, binary) ->
+        :ok
 
       true ->
         load_other_code(module, binary)
@@ -472,6 +491,11 @@ defmodule Hologram.Test.BytecodeRunner do
     else
       _not_found -> nil
     end
+  end
+
+  defp preloaded_object_code?(module, binary) do
+    :code.which(module) == :preloaded and
+      match?({^module, ^binary, _file}, :code.get_object_code(module))
   end
 
   defp load_other_code(module, binary) do
@@ -522,75 +546,6 @@ defmodule Hologram.Test.BytecodeRunner do
 
   defp local_refs(_term, _module, acc), do: acc
 
-  # Runs the script under node, killing it past the timeout, since a compiled loop that never ends
-  # would otherwise hang the test.
-  defp run_node(script_path, tmp_dir, module, timeout) do
-    port =
-      Port.open({:spawn_executable, node!()}, [
-        :binary,
-        :exit_status,
-        :stderr_to_stdout,
-        :hide,
-        args: ["--no-warnings", script_path],
-        cd: tmp_dir
-      ])
-
-    deadline = System.monotonic_time(:millisecond) + timeout
-
-    case collect_port_output(port, deadline, []) do
-      {:exit, output, status} ->
-        {output, status}
-
-      {:timeout, output} ->
-        kill_port_process(port)
-
-        raise "node didn't finish running #{inspect(module)} in #{timeout} ms, so it was " <>
-                "killed. Output so far:\n#{output}"
-    end
-  end
-
-  # The deadline is checked before each receive, since a receive takes queued output before its
-  # after clause, so a node that keeps printing would otherwise run past it.
-  defp collect_port_output(port, deadline, chunks) do
-    remaining = deadline - System.monotonic_time(:millisecond)
-
-    if remaining <= 0 do
-      {:timeout, IO.iodata_to_binary(chunks)}
-    else
-      receive do
-        {^port, {:data, data}} ->
-          collect_port_output(port, deadline, [chunks | data])
-
-        {^port, {:exit_status, status}} ->
-          {:exit, IO.iodata_to_binary(chunks), status}
-      after
-        remaining -> {:timeout, IO.iodata_to_binary(chunks)}
-      end
-    end
-  end
-
-  # Closing the port doesn't stop node, so its OS process is killed, and the port closes once it
-  # exits.
-  defp kill_port_process(port) do
-    with {:os_pid, os_pid} <- Port.info(port, :os_pid) do
-      case :os.type() do
-        {:win32, _name} -> System.cmd("taskkill", ["/F", "/PID", "#{os_pid}"])
-        _unix -> System.cmd("kill", ["-KILL", "#{os_pid}"])
-      end
-    end
-
-    await_port_exit(port)
-  end
-
-  defp await_port_exit(port) do
-    receive do
-      {^port, {:data, _data}} -> await_port_exit(port)
-      {^port, {:exit_status, _status}} -> :ok
-    after
-      5_000 -> Port.close(port)
-    end
-  end
-
   defp beam_has_function?({module, name, arity}) do
     cond do
       :erlang.is_builtin(module, name, arity) -> true
@@ -630,10 +585,6 @@ defmodule Hologram.Test.BytecodeRunner do
     name = if tuple_size(instruction) > 1, do: elem(instruction, 1)
 
     if is_atom(name) and name != nil, do: {opcode, name}, else: opcode
-  end
-
-  defp node! do
-    System.find_executable("node") || raise "node is not on the PATH"
   end
 
   # The minimal window comes first, since imports run in order and the runtime reads window when it
@@ -773,14 +724,6 @@ defmodule Hologram.Test.BytecodeRunner do
       |> URI.encode(&(URI.char_unreserved?(&1) or &1 in ~c"/:"))
 
     if String.starts_with?(path, "/"), do: "file://" <> path, else: "file:///" <> path
-  end
-
-  # A line node printed that isn't a result Elixir can read crashes its call only, like a JS
-  # exception does.
-  defp decode_line(json) do
-    decode_result(json)
-  rescue
-    error -> {:crash, "undecodable result: " <> Exception.message(error)}
   end
 
   defp decode_result(json) do
