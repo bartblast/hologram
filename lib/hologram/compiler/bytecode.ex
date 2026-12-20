@@ -100,8 +100,8 @@ defmodule Hologram.Compiler.Bytecode do
        module, since `list_calls/2` returns only what is recorded (`Context.constant/2` records
        what a constant holds). `list_calls/2` adds the formatter each error_info option in the
        function's constants names to the calls of a function that calls `erlang:error/3`, and
-       the function each `erlang:spawn/3` call names (see
-       `Hologram.Compiler.Bytecode.SpawnTargets`). An atom operand a family reads itself instead
+       the function each `erlang:spawn/3` or `erlang:hibernate/3` call names (see
+       `Hologram.Compiler.Bytecode.NamedTargets`). An atom operand a family reads itself instead
        of through `Context.operand/2`, like a select_val value, goes through
        `Context.put_alias/2`, which records the Elixir module an Elixir-named module's code names
        by its alias atom,
@@ -115,7 +115,7 @@ defmodule Hologram.Compiler.Bytecode do
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.FrameSizes
   alias Hologram.Compiler.Bytecode.Instructions
-  alias Hologram.Compiler.Bytecode.SpawnTargets
+  alias Hologram.Compiler.Bytecode.NamedTargets
   alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
@@ -221,9 +221,10 @@ defmodule Hologram.Compiler.Bytecode do
   @doc """
   Returns what each function of the given module calls (see `t:Context.call/0`), or `:unsupported`
   for a function holding an instruction or a literal that can't be compiled yet. A function that
-  calls `erlang:spawn/3` with the module, the function and the args list written out also calls the
-  function it spawns, when the instructions show it (see `Hologram.Compiler.Bytecode.SpawnTargets`),
-  and one that calls `erlang:error/3` the formatters its error_info options name.
+  calls `erlang:spawn/3` or `erlang:hibernate/3` with the module, the function and the args list
+  written out also calls the function they name, when the instructions show it (see
+  `Hologram.Compiler.Bytecode.NamedTargets`), and one that calls `erlang:error/3` the formatters its
+  error_info options name.
 
   Functions the BEAM implements in C are left out, as in `compile/2`. Any error other
   than `Hologram.Compiler.Bytecode.UnsupportedError` is a bug in the compiler and is raised.
@@ -392,7 +393,7 @@ defmodule Hologram.Compiler.Bytecode do
     calls =
       context.calls
       |> MapSet.union(error_info_formatters(context))
-      |> MapSet.union(spawn_targets(function, context))
+      |> MapSet.union(named_targets(function, context))
 
     {{{function.name, function.arity}, calls}, context}
   rescue
@@ -407,11 +408,12 @@ defmodule Hologram.Compiler.Bytecode do
       else: MapSet.new()
   end
 
-  # The function a spawn/3 call names runs in the new process.
-  defp spawn_targets(function, context) do
-    if MapSet.member?(context.calls, {:erlang, :spawn, 3}) do
+  # The function a spawn/3 call names runs in the new process, and the one a hibernate/3 call names
+  # runs when the process wakes up.
+  defp named_targets(function, context) do
+    if Enum.any?(NamedTargets.naming_mfas(), &MapSet.member?(context.calls, &1)) do
       function.body
-      |> SpawnTargets.list()
+      |> NamedTargets.list()
       |> MapSet.new()
     else
       MapSet.new()

@@ -1,6 +1,6 @@
-defmodule Hologram.Compiler.Bytecode.SpawnTargetsTest do
+defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
   use Hologram.Test.BasicCase, async: true
-  import Hologram.Compiler.Bytecode.SpawnTargets
+  import Hologram.Compiler.Bytecode.NamedTargets
 
   # The registers of spawn(m, w, [x0]), without the call.
   @setup [
@@ -12,12 +12,14 @@ defmodule Hologram.Compiler.Bytecode.SpawnTargetsTest do
   @spawn {:call_ext, 3, {:extfunc, :erlang, :spawn, 3}}
 
   describe "list/1" do
-    test "each external call instruction" do
-      mfa = {:extfunc, :erlang, :spawn, 3}
+    test "each external call instruction, with spawn/3 and hibernate/3" do
+      for function <- [:spawn, :hibernate] do
+        mfa = {:extfunc, :erlang, function, 3}
 
-      assert list_after_setup([{:call_ext, 3, mfa}]) == [{:m, :w, 1}]
-      assert list_after_setup([{:call_ext_last, 3, mfa, 0}]) == [{:m, :w, 1}]
-      assert list_after_setup([{:call_ext_only, 3, mfa}]) == [{:m, :w, 1}]
+        assert list_after_setup([{:call_ext, 3, mfa}]) == [{:m, :w, 1}]
+        assert list_after_setup([{:call_ext_last, 3, mfa, 0}]) == [{:m, :w, 1}]
+        assert list_after_setup([{:call_ext_only, 3, mfa}]) == [{:m, :w, 1}]
+      end
     end
 
     test "call of another function" do
@@ -104,5 +106,9 @@ defmodule Hologram.Compiler.Bytecode.SpawnTargetsTest do
     end
 
     defp list_after_setup(instructions), do: list(@setup ++ instructions)
+  end
+
+  test "naming_mfas/0" do
+    assert naming_mfas() == [{:erlang, :hibernate, 3}, {:erlang, :spawn, 3}]
   end
 end

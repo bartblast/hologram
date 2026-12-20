@@ -1,9 +1,9 @@
-defmodule Hologram.Compiler.Bytecode.SpawnTargets do
+defmodule Hologram.Compiler.Bytecode.NamedTargets do
   @moduledoc false
 
-  # Finds the functions a compiled function names in its erlang:spawn/3 calls. erlc turns an
-  # apply/3 with the module, the function and the args list written out into a call of the function,
-  # but leaves such a spawn/3 a call with its args in registers.
+  # Finds the functions a compiled function names in its erlang:spawn/3 and erlang:hibernate/3
+  # calls. erlc turns an apply/3 with the module, the function and the args list written out into a
+  # call of the function, but leaves such a spawn/3 or hibernate/3 a call with its args in registers.
   #
   # The scan goes through the instructions in order, keeping what each register is known to hold: an
   # atom or a list of a known length. An instruction it doesn't know makes it forget everything, and
@@ -14,11 +14,16 @@ defmodule Hologram.Compiler.Bytecode.SpawnTargets do
   # that always returns it.
   #
   # TODO: in #2299, when Elixir app modules compile from bytecode, take the targets a spelled-out
-  # spawn/3 in Elixir code names from the IR, since this scan can miss them.
+  # spawn/3 or hibernate/3 in Elixir code names from the IR, since this scan can miss them.
 
   alias Hologram.Compiler.Bytecode.BeamFile
 
   @call_opcodes [:call_ext, :call_ext_last, :call_ext_only]
+
+  # The functions that run the function their args name: the module, the function and its args list.
+  @naming_mfas [{:erlang, :hibernate, 3}, {:erlang, :spawn, 3}]
+
+  @naming_extfuncs Enum.map(@naming_mfas, &Tuple.insert_at(&1, 0, :extfunc))
 
   # The instructions that write no register.
   @no_writes [
@@ -37,8 +42,8 @@ defmodule Hologram.Compiler.Bytecode.SpawnTargets do
   ]
 
   @doc """
-  Returns the functions the given instructions spawn with `:erlang.spawn/3`, for the calls whose
-  module, function and number of args are known.
+  Returns the functions the given instructions name in their calls of `naming_mfas/0`, for the calls
+  whose module, function and number of args are known.
   """
   @spec list([BeamFile.instruction()]) :: [mfa]
   def list(instructions) do
@@ -46,9 +51,15 @@ defmodule Hologram.Compiler.Bytecode.SpawnTargets do
     targets
   end
 
+  @doc """
+  Returns the functions that run the function their args name, `:erlang.hibernate/3` and
+  `:erlang.spawn/3`.
+  """
+  @spec naming_mfas() :: [mfa]
+  def naming_mfas, do: @naming_mfas
+
   defp scan(instruction, known)
-       when elem(instruction, 0) in @call_opcodes and
-              elem(instruction, 2) == {:extfunc, :erlang, :spawn, 3},
+       when elem(instruction, 0) in @call_opcodes and elem(instruction, 2) in @naming_extfuncs,
        do: {target(known), %{}}
 
   defp scan({:move, src, dst}, known), do: {[], put(known, dst, value(src, known))}

@@ -45,10 +45,10 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Moves,
     Bytecode.Instructions.Receives,
     Bytecode.Instructions.Records,
+    Bytecode.NamedTargets,
     PauseTargets,
     ProtocolDispatcher,
     Bytecode.ServerOnlyDefaults,
-    Bytecode.SpawnTargets,
     Bytecode.UnicodeTables,
     Bytecode.UnsupportedError,
     NativeRecord
