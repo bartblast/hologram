@@ -2,6 +2,7 @@
 
 import CallStack from "./call_stack.mjs";
 import ERTS from "../erts.mjs";
+import HologramBoxedError from "../errors/boxed_error.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import NodeTable from "./node_table.mjs";
 import Process from "./process.mjs";
@@ -12,16 +13,18 @@ import Type from "../type.mjs";
 // own stack instead of the JS stack.
 //
 // The block contract compiled code follows:
-// 1. A block is a JS function with no parameters. It reads its arguments from the register file
-//    Scheduler.state.x (x[0] is x0) and returns the next block to run.
+// 1. A block is a JS function. It reads its arguments from the register file Scheduler.state.x
+//    (x[0] is x0) and returns the next block to run. The loop calls it with no JS arguments, except
+//    when it runs a handler (see 7).
 // 2. Scheduler.state is {process, stack, x}: the running process, its stack and the register file.
 //    The loop sets process and stack when it switches a process in. The object and the x array are
 //    never replaced, so compiled code may keep them in a local.
 // 3. A call pushes what the caller needs after the call (saved values, then its continuation block)
 //    on state.stack and returns the callee's entry block. A return puts the result in x[0] and
 //    returns state.stack.pop(), the caller's continuation. The frame layout is the compiled code's
-//    choice: the runtime only places the bottom entry, the exit block, which compiled code pops like
-//    any continuation.
+//    choice: the runtime only places the bottom entry, the exit block, and the frame markers (see
+//    8), which compiled code pops like any continuation. Blocks are the only JS functions on the
+//    stack: a saved value is a term or a plain JS value, never a bare function.
 // 4. When a process's first function returns, the exit block records x[0] as the process's result,
 //    marks it done and returns null, which ends the loop for that process.
 // 5. A block that has to wait returns Scheduler.pause(next): the process waits, and next is the
@@ -30,10 +33,22 @@ import Type from "../type.mjs";
 //    resume's values are loaded into x[0..] when the process runs again. A process is switched out
 //    only when it pauses or ends, so the loop never saves registers, and they are cleared when the
 //    loop ends.
+// 7. A continuation that can handle an error thrown while its callee runs has a catches property
+//    set to true. When a block throws a HologramBoxedError, the loop pops the stack down to the
+//    nearest such continuation and calls it with the error as its only argument, with its frame on
+//    top of the stack as after a return. The registers hold nothing it may use then. It handles the
+//    error or throws it again, and then the loop looks further down.
+// 8. The entry block of a compiled function calls Scheduler.enterFrame(fun) first, where fun.frame
+//    is the function's call stack frame. With client stacktraces on, that pushes a copy of the frame
+//    on the call stack and a frame marker on the process's stack. The marker is a block that pops
+//    the call stack frame and returns to the caller, so a return needs no code for it. Before a tail
+//    call, with nothing of its own left on the stack, the function calls Scheduler.dropFrame(),
+//    which takes both away.
 //
-// A block that throws fails its process, with the thrown value as its error. A block that returns
-// null or undefined without pausing or ending its process is a runtime bug, which fails the process
-// too.
+// An error no continuation catches fails its process, with the thrown value as the process's error.
+// So does, at once, any other thrown value, like a JS error, and anything thrown by a block that has
+// already paused or ended its process. A block that returns null or undefined without pausing or
+// ending its process is a runtime bug, which fails the process too.
 //
 // Each process has a PID, and the process table maps it to the process while the process lives. A
 // spawned process gets the PID made from the next number of a counter that starts at 1 (see
@@ -135,6 +150,14 @@ function failProcess(process, error) {
   process.error = error;
 }
 
+// The block enterFrame() puts below everything a function pushes: pops the function's call stack
+// frame when the function returns, and returns to its caller. All functions share it, so that the
+// stack shows where a frame starts.
+function frameMarker() {
+  CallStack.pop();
+  return state.stack.pop();
+}
+
 // Drops the first live message of the process's mailbox. Like the run queue, the dropped entries are
 // taken out of the array once they are more than half of it.
 function removeFirstMessage(process) {
@@ -167,12 +190,56 @@ function takeFromQueue() {
   return process;
 }
 
+// Pops the running process's stack down to the nearest continuation that catches errors, along with
+// the call stack frames of the functions above it. Returns the block that runs the continuation with
+// the error, or null when the error can't be caught.
+function unwind(process, error) {
+  if (process.status !== "running" || !(error instanceof HologramBoxedError)) {
+    return null;
+  }
+
+  const stack = process.stack;
+
+  while (stack.length > 0) {
+    const entry = stack.pop();
+
+    if (entry === frameMarker) {
+      CallStack.pop();
+    } else if (typeof entry === "function" && entry.catches === true) {
+      return () => entry(error);
+    }
+  }
+
+  return null;
+}
+
 export default class Scheduler {
   static state = state;
 
   // The running process, or the root process outside the loop.
   static current() {
     return state.process ?? getRootProcess();
+  }
+
+  // For blocks: takes away the running function's call stack frame before a tail call. Does nothing
+  // when enterFrame() didn't push one.
+  static dropFrame() {
+    const stack = state.stack;
+
+    if (stack[stack.length - 1] === frameMarker) {
+      stack.pop();
+      CallStack.pop();
+    }
+  }
+
+  // For blocks: puts the frame of the function being entered on the call stack until the function
+  // returns, makes a tail call or throws. Does nothing with client stacktraces off.
+  static enterFrame(fun) {
+    if (globalThis.Hologram.config.stacktraces) {
+      // A copy, since each call has its own line and hidden flag.
+      CallStack.push({...fun.frame});
+      state.stack.push(frameMarker);
+    }
   }
 
   // The live process with the given PID, or null when the PID is of a process that ended, never
@@ -322,22 +389,28 @@ export default class Scheduler {
         process.next = null;
         process.status = "running";
 
-        try {
-          while (block !== null && block !== undefined) {
-            block = block();
-          }
+        do {
+          try {
+            while (block !== null && block !== undefined) {
+              block = block();
+            }
 
-          if (process.status === "running") {
-            failProcess(
-              process,
-              new HologramInterpreterError(
-                `a block returned ${block} without pausing or ending its process`,
-              ),
-            );
+            if (process.status === "running") {
+              failProcess(
+                process,
+                new HologramInterpreterError(
+                  `a block returned ${block} without pausing or ending its process`,
+                ),
+              );
+            }
+          } catch (error) {
+            block = unwind(process, error);
+
+            if (block === null) {
+              failProcess(process, error);
+            }
           }
-        } catch (error) {
-          failProcess(process, error);
-        }
+        } while (block !== null && block !== undefined);
 
         // Switching the process out.
         process.frames = CallStack.swap(outsideFrames);
