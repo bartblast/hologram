@@ -19,7 +19,7 @@ defmodule App1.ToolingTest do
 
     assert exit_status == 0
 
-    usage_rules_path = Path.join(@umbrella_root, "deps/hologram/usage-rules.md")
+    usage_rules_path = Path.join(Mix.Project.deps_paths()[:hologram], "usage-rules.md")
     usage_rules = File.read!(usage_rules_path)
 
     content = File.read!(agents_path)

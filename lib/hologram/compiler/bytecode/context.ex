@@ -6,28 +6,37 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.FrameSizes
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
   alias Hologram.NativeRecord
 
   # The state the instruction families get while one function of a module is compiled. functions,
-  # md5, async_mfas, copy_mfas, the constants and lambdas are module-wide; the other fields belong
-  # to the current function. md5 is the module's MD5 (see BeamFile.read/1), or nil. async_mfas
-  # holds the functions of the build that wait for what they call (the async set), which are
-  # compiled as async JS functions. copy_mfas holds the functions of the build that get a waiting
-  # copy besides their plain version (the copy set). mode is :waiting for the code of a function of
-  # the async set or of a waiting copy, which awaits what may wait, and :plain otherwise. functions
-  # maps each compiled function to its JS name. constants maps each interned term to its JS name
-  # and encoding, and constant_order lists the terms newest first. lambdas maps each lambda the
-  # compiled functions make a fun of to its JS. location is the {file, line} of the last line
-  # instruction, or nil, and head_location the line of the function head (its func_info), or nil.
-  # registers holds the registers the function uses, locals the other function-local JS
-  # variables, labels the labels a jump can target, jumps? whether the function jumps to one of
-  # them, catch the JS of the function's catch block, or nil, calls what the function's code
-  # calls or refers to, and error_info_formatters the formatters its literals name in an
-  # error_info option, which it calls when it raises through erlang:error/3. names_modules? says
-  # whether the module is Elixir-named, which makes the alias atoms it names calls. tables maps
-  # each table lookup of :unicode_util compiled as a table search to its table's JS literal (see
+  # md5, async_mfas, copy_mfas, pausable_mfas, stacktraces?, the constants and lambdas are
+  # module-wide; the other fields belong to the current function. md5 is the module's MD5 (see
+  # BeamFile.read/1), or nil. async_mfas holds the functions of the build that wait for what they
+  # call (the async set), which are compiled as async JS functions. copy_mfas holds the functions
+  # of the build that get a waiting copy besides their plain version (the copy set). pausable_mfas
+  # holds the functions of the build that run as blocks of the scheduler loop (the pausable set).
+  # mode is :waiting for the code of a function of the async set or of a waiting copy, which
+  # awaits what may wait, :pausable for the code of a function of the pausable set, and :plain
+  # otherwise. In pausable mode, frame_size is the number of y registers the stack frame has at
+  # the current instruction (see Hologram.Compiler.Bytecode.FrameSizes), and resume_labels holds
+  # the labels the function goes on at after its split calls, newest first. catches? says whether
+  # the function has a try or a catch anywhere, which its split calls and waits have to know
+  # before the code reaches it. functions maps each compiled function to its JS name. constants
+  # maps each interned term to its JS name and encoding, and constant_order lists the terms newest
+  # first. lambdas maps each lambda the compiled functions make a fun of to its JS. location is
+  # the {file, line} of the last line instruction, or nil, and head_location the line of the
+  # function head (its func_info), or nil. registers holds the registers the function uses, locals
+  # the other function-local JS variables, labels the labels a jump can target, last_label the
+  # highest label the function has, jumps? whether the function jumps to one of its labels, catch
+  # the JS of the function's catch block, or nil, calls what the function's code calls or refers
+  # to, and error_info_formatters the formatters its literals name in an error_info option, which
+  # it calls when it raises through erlang:error/3. names_modules? says whether the module is
+  # Elixir-named, which makes the alias atoms it names calls. stacktraces? says whether the code
+  # writes source locations, for client stacktraces. tables maps each table lookup of
+  # :unicode_util compiled as a table search to its table's JS literal (see
   # Hologram.Compiler.Bytecode.UnicodeTables).
   @type t :: %Context{
           arity: arity | nil,
@@ -35,24 +44,30 @@ defmodule Hologram.Compiler.Bytecode.Context do
           copy_mfas: MapSet.t(mfa),
           calls: MapSet.t(call),
           catch: String.t() | nil,
+          catches?: boolean,
           constant_order: [term],
           constants: %{term => {String.t(), String.t()}},
           entry: pos_integer | nil,
           error_info_formatters: MapSet.t(mfa),
           fail: pos_integer | nil,
+          frame_size: FrameSizes.size() | nil,
           function: atom | nil,
           functions: %{{atom, arity} => String.t()},
           head_location: BeamFile.location() | nil,
           jumps?: boolean,
           labels: MapSet.t(pos_integer),
           lambdas: %{lambda => String.t()},
+          last_label: non_neg_integer,
           locals: MapSet.t(String.t()),
           location: BeamFile.location() | nil,
           md5: binary | nil,
           mode: mode,
           module: module,
           names_modules?: boolean,
+          pausable_mfas: MapSet.t(mfa),
           registers: MapSet.t(register),
+          resume_labels: [pos_integer],
+          stacktraces?: boolean,
           tables: %{{atom, arity} => String.t()}
         }
 
@@ -67,7 +82,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # and old uniq erlc gave it.
   @type lambda :: {atom, arity, non_neg_integer, non_neg_integer}
 
-  @type mode :: :plain | :waiting
+  @type mode :: :pausable | :plain | :waiting
 
   @type register :: {:x | :y | :fr, non_neg_integer}
 
@@ -78,38 +93,45 @@ defmodule Hologram.Compiler.Bytecode.Context do
             copy_mfas: nil,
             calls: nil,
             catch: nil,
+            catches?: false,
             constant_order: [],
             constants: %{},
             entry: nil,
             error_info_formatters: nil,
             fail: nil,
+            frame_size: nil,
             function: nil,
             functions: %{},
             head_location: nil,
             jumps?: false,
             labels: nil,
             lambdas: %{},
+            last_label: 0,
             locals: nil,
             location: nil,
             md5: nil,
             mode: :plain,
             module: nil,
             names_modules?: false,
+            pausable_mfas: nil,
             registers: nil,
+            resume_labels: [],
+            stacktraces?: true,
             tables: %{}
 
   @doc """
   Builds the module-wide context, naming the module's functions f0, f1, ... in BEAM order, with the
-  build's async set and copy set.
+  build's async set, copy set and pausable set.
 
   Functions the BEAM implements in C (BIFs, whose BEAM code is a stub) get no name: they stay
   hand-written.
   """
-  @spec new(BeamFile.t(), MapSet.t(mfa), MapSet.t(mfa)) :: t
+  @spec new(BeamFile.t(), MapSet.t(mfa), MapSet.t(mfa), MapSet.t(mfa)) :: t
   def new(
         %BeamFile{module: module, functions: functions, md5: md5},
         async_mfas \\ MapSet.new(),
-        copy_mfas \\ MapSet.new()
+        copy_mfas \\ MapSet.new(),
+        pausable_mfas \\ MapSet.new()
       ) do
     function_names =
       functions
@@ -128,6 +150,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
       md5: md5,
       module: module,
       names_modules?: alias?(module),
+      pausable_mfas: pausable_mfas,
       registers: MapSet.new()
     }
   end
@@ -147,17 +170,21 @@ defmodule Hologram.Compiler.Bytecode.Context do
       | arity: function.arity,
         calls: MapSet.new(),
         catch: nil,
+        catches?: Enum.any?(function.body, &catches?/1),
         entry: function.entry,
         error_info_formatters: MapSet.new(),
         fail: function.fail,
+        frame_size: nil,
         function: function.name,
         head_location: function.location,
         jumps?: false,
         labels: labels,
+        last_label: Enum.max([function.fail | MapSet.to_list(labels)]),
         locals: MapSet.new(),
         location: function.location,
         mode: mode,
-        registers: MapSet.new()
+        registers: MapSet.new(),
+        resume_labels: []
     }
   end
 
@@ -166,6 +193,13 @@ defmodule Hologram.Compiler.Bytecode.Context do
   """
   @spec async?(t, mfa) :: boolean
   def async?(%Context{async_mfas: async_mfas}, mfa), do: MapSet.member?(async_mfas, mfa)
+
+  @doc """
+  Returns whether the function is in the build's pausable set.
+  """
+  @spec pausable?(t, mfa) :: boolean
+  def pausable?(%Context{pausable_mfas: pausable_mfas}, mfa),
+    do: MapSet.member?(pausable_mfas, mfa)
 
   @doc """
   Returns the JS name of the waiting copy of a function of the module, wN for the function named
@@ -195,7 +229,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
   @spec maybe_await(t, String.t()) :: String.t()
   def maybe_await(%Context{mode: :waiting}, call_js), do: "(await #{call_js})"
 
-  def maybe_await(%Context{mode: :plain}, call_js), do: call_js
+  def maybe_await(%Context{mode: mode}, call_js) when mode in [:pausable, :plain], do: call_js
 
   @doc """
   Returns the JS of an instruction operand: the name of a register, recording it, or the name of
@@ -317,8 +351,9 @@ defmodule Hologram.Compiler.Bytecode.Context do
   Returns a statement that jumps to the given label and never falls through.
 
   A jump to the func_info label raises function_clause with the argument registers and the
-  location of the function head, as the BEAM does. A jump to any other label marks the function as one that jumps, so the layout gives
-  it the loop that jumps continue. Raises `ArgumentError` for label 0 and for a label outside the
+  location of the function head, as the BEAM does, or with no location when client stacktraces are
+  off. A jump to any other label marks the function as one that jumps, so the layout gives it the
+  loop that jumps continue. Raises `ArgumentError` for label 0 and for a label outside the
   function: a family handles `{:f, 0}` itself.
   """
   @spec jump(t, non_neg_integer) :: {String.t(), t}
@@ -327,9 +362,10 @@ defmodule Hologram.Compiler.Bytecode.Context do
     args = Enum.map_join(0..(context.arity - 1)//1, ", ", &"x#{&1}")
 
     {file_js, line_js} =
-      case context.head_location do
-        nil -> {"null", "null"}
-        location -> encode_location(context, location)
+      case context do
+        %{stacktraces?: false} -> {"null", "null"}
+        %{head_location: nil} -> {"null", "null"}
+        %{head_location: location} -> encode_location(context, location)
       end
 
     js =
@@ -357,10 +393,41 @@ defmodule Hologram.Compiler.Bytecode.Context do
   end
 
   @doc """
+  Returns a new label for the current function, above every label it has, which code can jump to.
+  """
+  @spec new_label(t) :: {pos_integer, t}
+  def new_label(%Context{labels: labels, last_label: last_label} = context) do
+    label = last_label + 1
+    {label, %{context | labels: MapSet.put(labels, label), last_label: label}}
+  end
+
+  @doc """
+  Returns a new label for the current function to go on at after a call that returns to the scheduler
+  loop. It's above every label the function has.
+  """
+  @spec resume_label(t) :: {pos_integer, t}
+  def resume_label(%Context{last_label: last_label, resume_labels: resume_labels} = context) do
+    label = last_label + 1
+    {label, %{context | last_label: label, resume_labels: [label | resume_labels]}}
+  end
+
+  @doc """
+  Returns the statements that return the given result from the current function. A pausable function
+  returns by leaving its result in X[0] and going on with the label its caller put on the stack.
+  """
+  @spec return_js(t, iodata) :: iodata
+  def return_js(%Context{mode: :pausable}, result), do: ["X[0] = ", result, "; return S.pop();"]
+
+  def return_js(_context, result), do: ["return ", result, ";"]
+
+  @doc """
   Returns the statement that sets the frame's file and line before a call or a raise, so a
-  stacktrace points at the source line. Returns an empty iodata when no line is known.
+  stacktrace points at the source line. Returns an empty iodata when no line is known or client
+  stacktraces are off.
   """
   @spec location_js(t) :: iodata
+  def location_js(%Context{stacktraces?: false}), do: []
+
   def location_js(%Context{location: nil}), do: []
 
   def location_js(%Context{location: location} = context) do
@@ -371,9 +438,11 @@ defmodule Hologram.Compiler.Bytecode.Context do
   @doc """
   Returns the statement that sets the frame's file and line before a tail call and hides the
   frame from stacktraces, since the BEAM drops the caller's frame on a tail call. With no line
-  known, it only hides the frame.
+  known, it only hides the frame. Returns an empty iodata when client stacktraces are off.
   """
-  @spec tail_call_js(t) :: String.t()
+  @spec tail_call_js(t) :: iodata
+  def tail_call_js(%Context{stacktraces?: false}), do: []
+
   def tail_call_js(%Context{location: nil}), do: "Interpreter.markTailCall();\n"
 
   def tail_call_js(%Context{location: location} = context) do
@@ -387,6 +456,10 @@ defmodule Hologram.Compiler.Bytecode.Context do
   """
   @spec set_catch(t, String.t()) :: t
   def set_catch(context, js), do: %{context | catch: js}
+
+  defp catches?({opcode, _tag, _label}) when opcode in [:catch, :try], do: true
+
+  defp catches?(_instruction), do: false
 
   # A module compiled without a source file has the file [], which the BEAM names
   # "<module>.erl" in its stacktraces.

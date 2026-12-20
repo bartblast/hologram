@@ -687,6 +687,13 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       assert info.compiled[{:run, 1}] == MapSet.new(local: {:local, 1}, local: {:ported, 1})
       assert info.compiled[{:local, 1}] == MapSet.new([{:queue, :in, 2}, {:queue, :new, 0}])
+
+      assert Map.keys(info.pause_targets) == Map.keys(info.compiled)
+
+      assert info.pause_targets[{:run, 1}] ==
+               MapSet.new([{module, :local, 1}, {module, :ported, 1}])
+
+      assert info.pause_targets[{:local, 1}] == MapSet.new([{:queue, :in, 2}, {:queue, :new, 0}])
     end
 
     if NativeRecord.supported?() do
@@ -741,6 +748,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       for function <- table_functions do
         assert info.compiled[function] == MapSet.new()
+        assert info.pause_targets[function] == MapSet.new()
       end
     end
 
@@ -772,6 +780,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                beam_path: nil,
                compiled: %{},
                digest: :missing,
+               pause_targets: %{},
                records?: false,
                skipped: MapSet.new()
              }

@@ -6185,14 +6185,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "spawn", [fun]);
     }
 
-    const entry = () => {
-      const result = Interpreter.callAnonymousFunctionSync(fun, []);
-      scheduler.state.x[0] = result;
-
-      return scheduler.state.stack.pop();
-    };
-
-    return scheduler.spawn(entry, []).pid;
+    return scheduler.spawn(() => scheduler.callFun(fun, []), []).pid;
   },
   // End spawn/1
   // Deps: []
@@ -6209,14 +6202,7 @@ const Erlang = {
       ]);
     }
 
-    const entry = () => {
-      const result = Interpreter.applySync(module, fun, args);
-      scheduler.state.x[0] = result;
-
-      return scheduler.state.stack.pop();
-    };
-
-    return scheduler.spawn(entry, []).pid;
+    return scheduler.spawn(() => scheduler.apply(module, fun, args), []).pid;
   },
   // End spawn/3
   // Deps: []
