@@ -2184,17 +2184,36 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     @guard_bif_source """
     -module(calls_test_guard_bif).
-    -export([e/1, g/1, h/1, i/2, s/1, t/1]).
+    -export([a/3, bs/1, bt/1, e/1, f/2, fa/1, g/1, h/1, i/2, mg/2, mk/2, ms/1, n/1, np/0, nr/0,
+             nt/2, o/3, s/1, t/1, x/3]).
+    a(X, Y, Z) when (X and Y) == Z -> yes; a(_, _, _) -> no.
+    bs(X) when byte_size(X) > 1 -> long; bs(_) -> short.
+    bt(X) when bit_size(X) > 8 -> long; bt(_) -> short.
     e(X) when element(1, X) =:= a -> yes; e(_) -> no.
+    f(F, A) when is_function(F, A) -> yes; f(_, _) -> no.
+    fa(A) -> f(fun(X) -> X end, A).
     g(X) when length(X) > 2 -> long; g(_) -> short.
     h(X) when hd(X) =:= 1 -> one; h(_) -> other.
     i(I, T) when element(I, T) =:= a -> yes; i(_, _) -> no.
+    mg(K, M) when map_get(K, M) =:= 1 -> one; mg(_, _) -> other.
+    mk(K, M) when is_map_key(K, M) =:= true -> has; mk(_, _) -> other.
+    ms(X) when map_size(X) > 0 -> nonempty; ms(_) -> empty.
+    n(X) when node(X) =:= 'a@host' -> yes; n(_) -> no.
+    np() -> n(self()).
+    nr() -> n(make_ref()).
+    nt(X, Y) when (not X) == Y -> yes; nt(_, _) -> no.
+    o(X, Y, Z) when (X or Y) == Z -> yes; o(_, _, _) -> no.
     s(X) when tuple_size(X) > 2 -> big; s(_) -> small.
     t(X) when tl(X) =:= [] -> single; t(_) -> other.
+    x(X, Y, Z) when (X xor Y) == Z -> yes; x(_, _, _) -> no.
     """
 
     # The calls of @guard_bif_source whose guard BIF gets arguments it raises for.
     @failing_guard_bif_calls [
+      {:a, [true, :b, true]},
+      {:a, [:b, true, false]},
+      {:bs, [%{}]},
+      {:bt, [%{}]},
       {:e, [{}]},
       {:e, [:a]},
       {:g, [[1, 2, 3 | :t]]},
@@ -2207,9 +2226,21 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       {:i, [Integer.pow(2, 60), {:a}]},
       {:i, [1.0, {:a}]},
       {:i, [1, :a]},
+      {:f, [:a, -1]},
+      {:f, [:a, :b]},
+      {:mg, [:k, %{}]},
+      {:mg, [:k, :a]},
+      {:mk, [:k, :a]},
+      {:ms, [:a]},
+      {:n, [:a]},
+      {:nt, [:a, true]},
+      {:o, [false, :b, false]},
+      {:o, [:b, false, false]},
       {:s, [:a]},
       {:t, [[]]},
-      {:t, [:a]}
+      {:t, [:a]},
+      {:x, [true, :b, true]},
+      {:x, [:b, true, false]}
     ]
 
     test "guard bifs with fail labels", %{tmp_dir: tmp_dir} do
@@ -2221,19 +2252,41 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         |> Map.new(&{&1.name, &1.body})
 
       for {name, bif} <- [
+            a: :and,
+            bs: :byte_size,
+            bt: :bit_size,
             e: :element,
+            f: :is_function,
             g: :length,
             h: :hd,
             i: :element,
+            mg: :map_get,
+            mk: :is_map_key,
+            ms: :map_size,
+            n: :node,
+            nt: :not,
+            o: :or,
             s: :tuple_size,
-            t: :tl
+            t: :tl,
+            x: :xor
           ] do
         assert Enum.any?(bodies[name], &guard_bif?(&1, bif)), "no guard #{bif} in #{name}"
       end
 
       calls = [
+        {:a, [true, true, true]},
+        {:a, [true, false, true]},
+        {:bs, ["ab"]},
+        {:bs, [<<1::9>>]},
+        {:bs, ["a"]},
+        {:bt, ["ab"]},
+        {:bt, [<<1::3>>]},
         {:e, [{:a, 1}]},
         {:e, [{:b, 1}]},
+        {:f, [:a, 0]},
+        {:fa, [0]},
+        {:fa, [1]},
+        {:fa, [Integer.pow(2, 60)]},
         {:g, [[1, 2, 3]]},
         {:g, [[1]]},
         {:h, [[1]]},
@@ -2241,11 +2294,25 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         {:h, [[2]]},
         {:i, [1, {:a}]},
         {:i, [2, {:b, :a}]},
+        {:mg, [:a, %{a: 1}]},
+        {:mg, [:a, %{a: 2}]},
+        {:mk, [:a, %{a: 1}]},
+        {:mk, [:b, %{a: 1}]},
+        {:ms, [%{a: 1}]},
+        {:ms, [%{}]},
+        {:np, []},
+        {:nr, []},
+        {:nt, [true, false]},
+        {:nt, [false, false]},
+        {:o, [false, false, false]},
+        {:o, [true, false, false]},
         {:s, [{1, 2, 3}]},
         {:s, [{1}]},
         {:t, [[1]]},
         {:t, [[1, 2]]},
-        {:t, [[1 | :t]]}
+        {:t, [[1 | :t]]},
+        {:x, [true, true, false]},
+        {:x, [true, false, false]}
       ]
 
       assert_runs_like_beam(@guard_bif_source, calls ++ @failing_guard_bif_calls, tmp_dir)

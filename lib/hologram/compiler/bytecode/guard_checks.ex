@@ -5,8 +5,9 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
   # label, so that it jumps there instead of calling a BIF that would raise. Building the error a
   # guard drops costs far more than the check.
   #
-  # Every check mirrors the raise condition of the BIF's port in assets/js/erlang/erlang.mjs, so a
-  # port that gains a raise path has to update its check here.
+  # Every check mirrors the raise condition of the BIF's port in assets/js/erlang/erlang.mjs (or
+  # maps.mjs for map_get/2 and is_map_key/2), so a port that gains a raise path has to update its
+  # check here.
   #
   # A check is a predicate per argument and, for some BIFs, a relation over the arguments, which
   # comes last, since it reads terms the predicates have checked. A literal argument is checked at
@@ -23,11 +24,22 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
           | :none
 
   @predicates %{
+    {:and, 2} => [:boolean, :boolean],
+    {:bit_size, 1} => [:bitstring],
+    {:byte_size, 1} => [:bitstring],
     {:element, 2} => [:integer, :tuple],
     {:hd, 1} => [:nonempty_list],
+    {:is_function, 2} => [:any, :non_negative_integer],
+    {:is_map_key, 2} => [:any, :map],
     {:length, 1} => [:proper_list],
+    {:map_get, 2} => [:any, :map],
+    {:map_size, 1} => [:map],
+    {:node, 1} => [:node_term],
+    {:not, 1} => [:boolean],
+    {:or, 2} => [:boolean, :boolean],
     {:tl, 1} => [:nonempty_list],
-    {:tuple_size, 1} => [:tuple]
+    {:tuple_size, 1} => [:tuple],
+    {:xor, 2} => [:boolean, :boolean]
   }
 
   @doc """
@@ -39,7 +51,8 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
   - `:none`: the BIF has no check.
 
   A register argument's JS comes from `Hologram.Compiler.Bytecode.Context.operand/2`. A literal
-  argument never goes through it, so no constant is interned for the check.
+  argument goes through it only when a relation needs its JS, which interns the same constant the
+  call does, so no constant is interned for the check alone.
   """
   @spec check(Context.t(), atom, [term]) :: result
   def check(context, name, args) do
@@ -50,10 +63,11 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
   end
 
   defp check(context, name, args, predicates) do
-    {values, new_context} = Enum.map_reduce(args, context, &value/2)
+    {values, values_context} = Enum.map_reduce(args, context, &value/2)
 
     with {:ok, conjuncts} <- predicate_conjuncts(values, predicates),
-         {:ok, relation_conjuncts} <- relation_conjuncts(name, values) do
+         {:ok, relation_conjuncts, new_context} <-
+           relation_conjuncts(name, values, values_context) do
       case conjuncts ++ relation_conjuncts do
         [] -> {:never_raises, new_context}
         all -> {:exact, Enum.join(all, " && "), new_context}
@@ -84,6 +98,8 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
     end)
   end
 
+  defp put_predicate_conjunct({_value, :any}, acc), do: {:cont, acc}
+
   defp put_predicate_conjunct({{:literal, term}, predicate}, acc) do
     if holds?(predicate, term), do: {:cont, acc}, else: {:halt, :always_raises}
   end
@@ -93,25 +109,52 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
 
   # The index is an integer and the tuple a tuple here. A BigInt index compares correctly with a
   # JS number and always falls outside the tuple.
-  defp relation_conjuncts(:element, [{:literal, index}, {:literal, tuple}]) do
-    if index >= 1 and index <= tuple_size(tuple), do: {:ok, []}, else: :always_raises
+  defp relation_conjuncts(:element, [{:literal, index}, {:literal, tuple}], context) do
+    if index >= 1 and index <= tuple_size(tuple), do: {:ok, [], context}, else: :always_raises
   end
 
-  defp relation_conjuncts(:element, [{:literal, index}, {:js, tuple}]) do
+  defp relation_conjuncts(:element, [{:literal, index}, {:js, tuple}], context) do
     if index >= 1,
-      do: {:ok, ["Type.tupleSize(#{tuple}) >= #{SmallIntegers.literal(index)}"]},
+      do: {:ok, ["Type.tupleSize(#{tuple}) >= #{SmallIntegers.literal(index)}"], context},
       else: :always_raises
   end
 
-  defp relation_conjuncts(:element, [{:js, index}, {:literal, tuple}]),
-    do: {:ok, ["#{index} >= 1 && #{index} <= #{tuple_size(tuple)}"]}
+  defp relation_conjuncts(:element, [{:js, index}, {:literal, tuple}], context),
+    do: {:ok, ["#{index} >= 1 && #{index} <= #{tuple_size(tuple)}"], context}
 
-  defp relation_conjuncts(:element, [{:js, index}, {:js, tuple}]),
-    do: {:ok, ["#{index} >= 1 && #{index} <= Type.tupleSize(#{tuple})"]}
+  defp relation_conjuncts(:element, [{:js, index}, {:js, tuple}], context),
+    do: {:ok, ["#{index} >= 1 && #{index} <= Type.tupleSize(#{tuple})"], context}
 
-  defp relation_conjuncts(_name, _values), do: {:ok, []}
+  # The map is a map here. The maps:get/2 port raises badkey exactly when Type.mapGet/2 gives
+  # undefined, which is when Type.mapHas/2 is false.
+  defp relation_conjuncts(:map_get, [{:literal, key}, {:literal, map}], context) do
+    if Map.has_key?(map, key), do: {:ok, [], context}, else: :always_raises
+  end
+
+  defp relation_conjuncts(:map_get, [key, map], context) do
+    {key, key_context} = js(key, context)
+    {map, new_context} = js(map, key_context)
+    {:ok, ["Type.mapHas(#{map}, #{key})"], new_context}
+  end
+
+  defp relation_conjuncts(_name, _values, context), do: {:ok, [], context}
+
+  defp js({:js, js}, context), do: {js, context}
+
+  defp js({:literal, term}, context), do: Context.constant(context, term)
+
+  defp predicate_js(:bitstring, js), do: "Type.isBitstring(#{js})"
+
+  defp predicate_js(:boolean, js), do: "Type.isBoolean(#{js})"
 
   defp predicate_js(:integer, js), do: "Type.isInteger(#{js})"
+
+  defp predicate_js(:map, js), do: "Type.isMap(#{js})"
+
+  defp predicate_js(:node_term, js),
+    do: "(Type.isPid(#{js}) || Type.isPort(#{js}) || Type.isReference(#{js}))"
+
+  defp predicate_js(:non_negative_integer, js), do: "Type.isInteger(#{js}) && #{js} >= 0"
 
   defp predicate_js(:nonempty_list, js), do: "Type.isList(#{js}) && !Type.isEmptyList(#{js})"
 
@@ -119,7 +162,17 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
 
   defp predicate_js(:tuple, js), do: "Type.isTuple(#{js})"
 
+  defp holds?(:bitstring, term), do: is_bitstring(term)
+
+  defp holds?(:boolean, term), do: is_boolean(term)
+
   defp holds?(:integer, term), do: is_integer(term)
+
+  defp holds?(:map, term), do: is_map(term)
+
+  defp holds?(:node_term, term), do: is_pid(term) or is_port(term) or is_reference(term)
+
+  defp holds?(:non_negative_integer, term), do: is_integer(term) and term >= 0
 
   defp holds?(:nonempty_list, term), do: is_list(term) and term != []
 

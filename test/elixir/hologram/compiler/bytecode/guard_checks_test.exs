@@ -81,7 +81,98 @@ defmodule Hologram.Compiler.Bytecode.GuardChecksTest do
                check(context, :element, [{:integer, 3}, {:literal, {:a, :b}}])
     end
 
-    test "a literal is never interned", %{context: context} do
+    test "map_size/1", %{context: context} do
+      assert {:exact, "Type.isMap(x0)", _context} = check(context, :map_size, [{:x, 0}])
+      assert {:never_raises, ^context} = check(context, :map_size, [{:literal, %{}}])
+      assert {:always_raises, ^context} = check(context, :map_size, [{:atom, :a}])
+    end
+
+    test "is_map_key/2", %{context: context} do
+      assert {:exact, "Type.isMap(x1)", new_context} =
+               check(context, :is_map_key, [{:x, 0}, {:x, 1}])
+
+      assert new_context.registers == MapSet.new([{:x, 0}, {:x, 1}])
+
+      assert {:never_raises, _context} =
+               check(context, :is_map_key, [{:x, 0}, {:literal, %{a: 1}}])
+
+      assert {:always_raises, ^context} = check(context, :is_map_key, [{:x, 0}, nil])
+    end
+
+    test "map_get/2 with registers", %{context: context} do
+      assert {:exact, "Type.isMap(x1) && Type.mapHas(x1, x0)", _context} =
+               check(context, :map_get, [{:x, 0}, {:x, 1}])
+    end
+
+    test "map_get/2 with a literal key", %{context: context} do
+      assert {:exact, "Type.isMap(x0) && Type.mapHas(x0, c0)", new_context} =
+               check(context, :map_get, [{:atom, :a}, {:x, 0}])
+
+      assert Map.has_key?(new_context.constants, :a)
+    end
+
+    test "map_get/2 with a literal map", %{context: context} do
+      assert {:exact, "Type.mapHas(c0, x0)", new_context} =
+               check(context, :map_get, [{:x, 0}, {:literal, %{a: 1}}])
+
+      assert Map.has_key?(new_context.constants, %{a: 1})
+      assert {:always_raises, ^context} = check(context, :map_get, [{:x, 0}, {:atom, :a}])
+    end
+
+    test "map_get/2 with literals", %{context: context} do
+      assert {:never_raises, ^context} =
+               check(context, :map_get, [{:atom, :a}, {:literal, %{a: 1}}])
+
+      assert {:always_raises, ^context} =
+               check(context, :map_get, [{:atom, :b}, {:literal, %{a: 1}}])
+    end
+
+    test "byte_size/1 and bit_size/1", %{context: context} do
+      for name <- [:byte_size, :bit_size] do
+        assert {:exact, "Type.isBitstring(x0)", _context} = check(context, name, [{:x, 0}])
+        assert {:never_raises, ^context} = check(context, name, [{:literal, <<1::3>>}])
+        assert {:always_raises, ^context} = check(context, name, [{:integer, 1}])
+      end
+    end
+
+    test "node/1", %{context: context} do
+      assert {:exact, check, _context} = check(context, :node, [{:x, 0}])
+      assert check == "(Type.isPid(x0) || Type.isPort(x0) || Type.isReference(x0))"
+      assert {:always_raises, ^context} = check(context, :node, [{:atom, :a}])
+    end
+
+    test "not/1", %{context: context} do
+      assert {:exact, "Type.isBoolean(x0)", _context} = check(context, :not, [{:x, 0}])
+      assert {:never_raises, ^context} = check(context, :not, [{:atom, true}])
+      assert {:always_raises, ^context} = check(context, :not, [{:atom, :a}])
+    end
+
+    test "and/2, or/2 and xor/2", %{context: context} do
+      for name <- [:and, :or, :xor] do
+        assert {:exact, "Type.isBoolean(x0) && Type.isBoolean(x1)", _context} =
+                 check(context, name, [{:x, 0}, {:x, 1}])
+
+        assert {:exact, "Type.isBoolean(x0)", _context} =
+                 check(context, name, [{:x, 0}, {:atom, false}])
+
+        assert {:always_raises, ^context} = check(context, name, [{:x, 0}, {:atom, :a}])
+      end
+    end
+
+    test "is_function/2", %{context: context} do
+      assert {:exact, "Type.isInteger(x1) && x1 >= 0", new_context} =
+               check(context, :is_function, [{:x, 0}, {:x, 1}])
+
+      assert new_context.registers == MapSet.new([{:x, 0}, {:x, 1}])
+
+      assert {:never_raises, _context} = check(context, :is_function, [{:x, 0}, {:integer, 0}])
+
+      for arity <- [{:integer, -1}, {:float, 1.0}, {:atom, :a}] do
+        assert {:always_raises, ^context} = check(context, :is_function, [{:x, 0}, arity])
+      end
+    end
+
+    test "a literal a predicate folds is never interned", %{context: context} do
       assert {:exact, _check, new_context} =
                check(context, :element, [{:integer, 1}, {:x, 0}])
 
