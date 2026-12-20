@@ -32,6 +32,9 @@ defmodule Hologram.Test.StdlibRunner do
   # How much longer than the script timeout the runner waits, for ChromeDriver to report it.
   @answer_margin 2_000
 
+  # The name of the test's exit callback that kills the current browser. A test has one per name.
+  @kill_callback {__MODULE__, :kill_browser}
+
   @type result :: %{
           module: module,
           name: atom,
@@ -166,8 +169,11 @@ defmodule Hologram.Test.StdlibRunner do
   # time. Ending its session then returns at once. SIGKILL, since a browser that hangs itself may not
   # act on a request to quit.
   defp end_browser(browser) do
-    System.cmd("kill", ["-KILL", to_string(browser.os_pid)], stderr_to_stdout: true)
+    kill_browser(browser.os_pid)
     Wallaby.end_session(browser.session)
+
+    # The browser is gone, and its process id may be given to another process.
+    ExUnit.Callbacks.on_exit(@kill_callback, fn -> :ok end)
   end
 
   # In a task, since a browser in an endless loop never answers, not even with a script timeout.
@@ -209,6 +215,9 @@ defmodule Hologram.Test.StdlibRunner do
     end
   end
 
+  defp kill_browser(os_pid),
+    do: System.cmd("kill", ["-KILL", to_string(os_pid)], stderr_to_stdout: true)
+
   defp restart_browser(browser) do
     end_browser(browser)
     start_browser(browser.url, browser.case_timeout)
@@ -232,6 +241,9 @@ defmodule Hologram.Test.StdlibRunner do
         {^ref, %{"value" => %{"goog:processID" => os_pid}}} -> os_pid
         {^ref, response} -> raise "ChromeDriver gave no browser process id: #{inspect(response)}"
       end
+
+    # For a run that raises or is cut off by ExUnit, since a browser that hangs outlives its session.
+    ExUnit.Callbacks.on_exit(@kill_callback, fn -> kill_browser(os_pid) end)
 
     Wallaby.Browser.visit(session, url)
 

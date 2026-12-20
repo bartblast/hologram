@@ -6,6 +6,8 @@ defmodule Hologram.Test.StdlibRunnerTest do
 
   alias Hologram.Test.StdlibPage
   alias Hologram.Test.StdlibSuite
+  alias Wallaby.HTTPClient
+  alias Wallaby.SessionStore
 
   @moduletag :skip_on_windows
   @moduletag :stdlib
@@ -84,6 +86,32 @@ defmodule Hologram.Test.StdlibRunnerTest do
       assert tmp_dir
              |> Path.join("hangs.txt")
              |> File.read!() == message
+    end
+
+    test "leaves no browser when it's cut off while the browser hangs", %{tmp_dir: tmp_dir} do
+      # Exit callbacks run in reverse order, so this one runs after the runner's.
+      on_exit(fn -> wait_until(fn -> browsers() == [] end) end)
+
+      tmp_dir
+      |> Path.join("page.html")
+      |> write_page("null")
+
+      suite = %StdlibSuite{
+        beam_dir: tmp_dir,
+        cases: [my_suite: :my_case],
+        kind: :otp,
+        modules: [:my_suite]
+      }
+
+      # ChromeDriver refuses the timeout, once the page is loaded.
+      assert_raise MatchError, fn -> run(suite, "page.html", tmp_dir, case_timeout: -1) end
+
+      # ExUnit's cutoff would fail the test, so this leaves behind what it does: a request the
+      # browser never answers. Without one ChromeDriver can still end the browser.
+      [session] = SessionStore.list_sessions_for(owner_pid: self())
+      params = %{args: [], script: "while (true) {}"}
+      spawn(fn -> HTTPClient.request(:post, session.url <> "/execute/async", params) end)
+      Process.sleep(500)
     end
 
     test "runs an ExUnit file", %{tmp_dir: tmp_dir} do
