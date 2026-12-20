@@ -56,6 +56,11 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("a*", []) == {:ok, quantifier(0, nil, "greedy", lit(?a))}
     end
 
+    # The client's parser doesn't skip the \E, so the ? quantifies a quantifier
+    test "a quantifier after \\E after a quantifier" do
+      assert parse("a*\\E?", []) == :error
+    end
+
     test "lazy" do
       assert parse("a+?", []) == {:ok, quantifier(1, nil, "lazy", lit(?a))}
     end
@@ -381,6 +386,188 @@ defmodule Hologram.Regex.ParserTest do
 
     test "a quantified class" do
       assert parse("[a]+", []) == {:ok, quantifier(1, nil, "greedy", {:class, false, [lit(?a)]})}
+    end
+  end
+
+  describe "named groups" do
+    test "angle brackets" do
+      assert parse("(?<n>a)", []) == {:ok, {:group, 1, "n", lit(?a)}}
+    end
+
+    test "quotes" do
+      assert parse("(?'n'a)", []) == {:ok, {:group, 1, "n", lit(?a)}}
+    end
+
+    test "Python syntax" do
+      assert parse("(?P<n>a)", []) == {:ok, {:group, 1, "n", lit(?a)}}
+    end
+
+    test "a non-ASCII name with unicode" do
+      assert parse("(?<é1_>a)", [:unicode]) == {:ok, {:group, 1, "é1_", lit(?a)}}
+    end
+
+    test "numbered after an unnamed group" do
+      assert parse("(a)(?<n>b)", []) ==
+               {:ok, concat([{:group, 1, nil, lit(?a)}, {:group, 2, "n", lit(?b)}])}
+    end
+  end
+
+  describe "options" do
+    test "an option setting" do
+      assert parse("(?i)a", []) == {:ok, concat([{:option_setting, false, "i", ""}, lit(?a)])}
+    end
+
+    test "an option group" do
+      assert parse("(?i:a)", []) == {:ok, {:option_group, false, "i", "", lit(?a)}}
+    end
+
+    test "set and unset letters" do
+      assert parse("(?aDi-sm)", []) == {:ok, {:option_setting, false, "aDi", "sm"}}
+    end
+
+    test "extended up to the end of the enclosing group" do
+      assert parse("((?x) a b) c", []) ==
+               {:ok,
+                concat([
+                  {:group, 1, nil, concat([{:option_setting, false, "x", ""}, lit(?a), lit(?b)])},
+                  lit(?\s),
+                  lit(?c)
+                ])}
+    end
+
+    test "extended inside an option group only" do
+      assert parse("(?x: a) b", []) ==
+               {:ok, concat([{:option_group, false, "x", "", lit(?a)}, lit(?\s), lit(?b)])}
+    end
+
+    test "a reset" do
+      assert parse("(?^) a", [:extended]) ==
+               {:ok, concat([{:option_setting, true, "", ""}, lit(?\s), lit(?a)])}
+    end
+
+    test "a reset with letters" do
+      assert parse("(?^i:a)", []) == {:ok, {:option_group, true, "i", "", lit(?a)}}
+    end
+
+    test "unsetting extended" do
+      assert parse("(?-x) a", [:extended]) ==
+               {:ok, concat([{:option_setting, false, "", "x"}, lit(?\s), lit(?a)])}
+    end
+
+    test "extended_more skips spaces and tabs in a class" do
+      assert parse("(?xx)[a b\t]", []) ==
+               {:ok,
+                concat([
+                  {:option_setting, false, "xx", ""},
+                  {:class, false, [lit(?a), lit(?b)]}
+                ])}
+    end
+
+    test "a space before a first ] with extended_more" do
+      assert parse("(?xx)[ ]]", []) ==
+               {:ok, concat([{:option_setting, false, "xx", ""}, {:class, false, [lit(?])]}])}
+    end
+
+    # The client's parser reads the space as the range end, so the range runs backwards
+    test "a space after a range dash with extended_more" do
+      assert parse("(?xx)[a- b]", []) == :error
+    end
+
+    test "a single x keeps spaces in a class" do
+      assert parse("(?x)[a b]", []) ==
+               {:ok,
+                concat([
+                  {:option_setting, false, "x", ""},
+                  {:class, false, [lit(?a), lit(?\s), lit(?b)]}
+                ])}
+    end
+
+    test "no_auto_capture" do
+      assert parse("(?n)(a)", []) ==
+               {:ok, concat([{:option_setting, false, "n", ""}, {:non_capturing_group, lit(?a)}])}
+    end
+
+    test "unsetting no_auto_capture" do
+      assert parse("(?-n)(a)", [:no_auto_capture]) ==
+               {:ok, concat([{:option_setting, false, "", "n"}, {:group, 1, nil, lit(?a)}])}
+    end
+  end
+
+  describe "lookarounds" do
+    test "positive lookahead" do
+      assert parse("(?=a)", []) == {:ok, {:lookaround, "ahead", false, true, lit(?a)}}
+    end
+
+    test "negative lookahead" do
+      assert parse("(?!a)", []) == {:ok, {:lookaround, "ahead", true, true, lit(?a)}}
+    end
+
+    test "non-atomic positive lookahead" do
+      assert parse("(?*a)", []) == {:ok, {:lookaround, "ahead", false, false, lit(?a)}}
+    end
+
+    test "positive lookbehind" do
+      assert parse("(?<=a)", []) == {:ok, {:lookaround, "behind", false, true, lit(?a)}}
+    end
+
+    test "negative lookbehind" do
+      assert parse("(?<!a)", []) == {:ok, {:lookaround, "behind", true, true, lit(?a)}}
+    end
+
+    test "non-atomic positive lookbehind" do
+      assert parse("(?<*a)", []) == {:ok, {:lookaround, "behind", false, false, lit(?a)}}
+    end
+  end
+
+  describe "alpha assertions" do
+    test "a lookaround" do
+      assert parse("(*pla:a)", []) == {:ok, {:lookaround, "ahead", false, true, lit(?a)}}
+    end
+
+    test "a non-atomic lookbehind" do
+      assert parse("(*naplb:a)", []) == {:ok, {:lookaround, "behind", false, false, lit(?a)}}
+    end
+
+    test "an atomic group" do
+      assert parse("(*atomic:a)", []) == {:ok, {:atomic_group, lit(?a)}}
+    end
+
+    test "a script run" do
+      assert parse("(*sr:ab)", []) == {:ok, {:script_run, false, concat([lit(?a), lit(?b)])}}
+    end
+
+    test "an atomic script run" do
+      assert parse("(*asr:ab)", []) == {:ok, {:script_run, true, concat([lit(?a), lit(?b)])}}
+    end
+  end
+
+  describe "branch reset groups" do
+    test "numbering" do
+      assert parse("(?|(a)|(b))(c)", []) ==
+               {:ok,
+                concat([
+                  {:branch_reset_group,
+                   {:alternation, [{:group, 1, nil, lit(?a)}, {:group, 1, nil, lit(?b)}]}},
+                  {:group, 2, nil, lit(?c)}
+                ])}
+    end
+
+    test "numbering after the branch with the most groups" do
+      assert parse("(?|(a)(b)|(c))(d)", []) ==
+               {:ok,
+                concat([
+                  {:branch_reset_group,
+                   {:alternation,
+                    [
+                      concat([{:group, 1, nil, lit(?a)}, {:group, 2, nil, lit(?b)}]),
+                      {:group, 1, nil, lit(?c)}
+                    ]}},
+                  {:group, 3, nil, lit(?d)}
+                ])}
+    end
+
+    test "one branch" do
+      assert parse("(?|a)", []) == {:ok, {:branch_reset_group, lit(?a)}}
     end
   end
 

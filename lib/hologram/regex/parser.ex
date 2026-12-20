@@ -32,6 +32,26 @@ defmodule Hologram.Regex.Parser do
           }
   end
 
+  # Alpha assertion names accepted in the (*name:...) form, each mapped to the node it produces
+  # without the content.
+  @alpha_assertions %{
+    "asr" => {:script_run, true},
+    "atomic" => {:atomic_group},
+    "atomic_script_run" => {:script_run, true},
+    "napla" => {:lookaround, "ahead", false, false},
+    "naplb" => {:lookaround, "behind", false, false},
+    "negative_lookahead" => {:lookaround, "ahead", true, true},
+    "negative_lookbehind" => {:lookaround, "behind", true, true},
+    "nla" => {:lookaround, "ahead", true, true},
+    "nlb" => {:lookaround, "behind", true, true},
+    "pla" => {:lookaround, "ahead", false, true},
+    "plb" => {:lookaround, "behind", false, true},
+    "positive_lookahead" => {:lookaround, "ahead", false, true},
+    "positive_lookbehind" => {:lookaround, "behind", false, true},
+    "script_run" => {:script_run, false},
+    "sr" => {:script_run, false}
+  }
+
   # Simple single-character escapes valid in all contexts.
   @char_escape_code_points %{?a => 7, ?e => 27, ?f => 12, ?n => 10, ?r => 13, ?t => 9}
 
@@ -133,6 +153,14 @@ defmodule Hologram.Regex.Parser do
 
   defp chars(source, false), do: {:ok, :binary.bin_to_list(source)}
 
+  # Parses the content of a (*name:...) alpha assertion, with the chars past the colon.
+  defp parse_alpha_assertion(word, chars, state) do
+    {content, rest, state} = parse_delimited_content(chars, state)
+    node = @alpha_assertions[word]
+
+    {Tuple.insert_at(node, tuple_size(node), content), rest, state}
+  end
+
   defp parse_alternation(chars, state) do
     {branch, rest, state} = parse_concatenation(chars, state, [])
     parse_alternation_branches(rest, state, [branch])
@@ -169,6 +197,36 @@ defmodule Hologram.Regex.Parser do
       {[], _rest} -> unsupported()
       {digits, [?} | rest]} -> {List.to_integer(digits, radix), rest}
       {_digits, _rest} -> unsupported()
+    end
+  end
+
+  # Parses a (?|...) branch reset group, with the chars past the |. Each top-level branch restarts
+  # group numbering from the same base, matching PCRE2 behavior.
+  defp parse_branch_reset(chars, state) do
+    parse_branch_reset_branches(chars, state, state.group_count, state.group_count, [])
+  end
+
+  defp parse_branch_reset_branches(chars, state, base_group_count, max_group_count, branches) do
+    {branch, rest, state} =
+      parse_concatenation(chars, %{state | group_count: base_group_count}, [])
+
+    max_group_count = max(max_group_count, state.group_count)
+    branches = [branch | branches]
+
+    case rest do
+      [?| | rest] ->
+        parse_branch_reset_branches(rest, state, base_group_count, max_group_count, branches)
+
+      _end ->
+        content =
+          case branches do
+            [branch] -> branch
+            branches -> {:alternation, Enum.reverse(branches)}
+          end
+
+        state = %{state | group_count: max_group_count}
+
+        {{:branch_reset_group, content}, require_group_close(rest), state}
     end
   end
 
@@ -232,6 +290,9 @@ defmodule Hologram.Regex.Parser do
         if not in_quote?, do: check_class_range_end(to_chars)
         {to, after_to} = parse_class_single_code_point(to_chars, in_quote?)
 
+        # The server checked the range order, so a backwards range means the pattern was misread
+        if to < from, do: unsupported()
+
         {{:range, from, to}, after_to, in_quote?}
 
       _no_range ->
@@ -259,6 +320,10 @@ defmodule Hologram.Regex.Parser do
     {chars, in_quote?} = skip_class_quote_markers(chars, in_quote?)
 
     case chars do
+      # Extended-more mode ignores unescaped spaces and tabs in classes
+      [char | rest] when not in_quote? and state.extended_more and char in [?\s, ?\t] ->
+        parse_class_items(rest, state, in_quote?, first?, items)
+
       [] ->
         unsupported()
 
@@ -355,6 +420,12 @@ defmodule Hologram.Regex.Parser do
       {{_min, _max, _mode, _rest}, []} ->
         unsupported()
 
+      # The server checked that the item is repeatable, so one that isn't means the pattern was
+      # misread
+      {{_min, _max, _mode, _rest}, [last_item | _items]}
+      when elem(last_item, 0) in [:quantifier, :anchor, :verb, :match_start_reset] ->
+        unsupported()
+
       {{min, max, mode, rest}, [last_item | items]} ->
         parse_concatenation(rest, state, [{:quantifier, min, max, mode, last_item} | items])
     end
@@ -425,8 +496,7 @@ defmodule Hologram.Regex.Parser do
     {{:literal, code_point}, rest, state}
   end
 
-  # Verbs aren't handled yet.
-  defp parse_group([?* | _rest], _state), do: unsupported()
+  defp parse_group([?* | rest], state), do: parse_verb(rest, state)
 
   defp parse_group(chars, state) do
     {node, rest, inner_state} =
@@ -442,12 +512,20 @@ defmodule Hologram.Regex.Parser do
           parse_capturing_group(chars, state, nil)
       end
 
-    restored_state = %{
-      inner_state
-      | extended: state.extended,
-        extended_more: state.extended_more,
-        no_auto_capture: state.no_auto_capture
-    }
+    # Inline option settings persist to the end of the enclosing group
+    restored_state =
+      case node do
+        {:option_setting, _reset, _set, _unset} ->
+          inner_state
+
+        _other ->
+          %{
+            inner_state
+            | extended: state.extended,
+              extended_more: state.extended_more,
+              no_auto_capture: state.no_auto_capture
+          }
+      end
 
     {node, rest, restored_state}
   end
@@ -463,6 +541,32 @@ defmodule Hologram.Regex.Parser do
     {{:atomic_group, content}, rest, state}
   end
 
+  defp parse_group_extension([char | rest], state) when char in [?=, ?!] do
+    parse_lookaround(rest, state, "ahead", char == ?!, true)
+  end
+
+  # (?* is a non-atomic positive lookahead
+  defp parse_group_extension([?* | rest], state) do
+    parse_lookaround(rest, state, "ahead", false, false)
+  end
+
+  # (?<* is a non-atomic positive lookbehind
+  defp parse_group_extension([?<, char | rest], state) when char in [?=, ?!, ?*] do
+    parse_lookaround(rest, state, "behind", char == ?!, char != ?*)
+  end
+
+  defp parse_group_extension([?< | rest], state), do: parse_named_group(rest, state, ?>)
+
+  defp parse_group_extension([?' | rest], state), do: parse_named_group(rest, state, ?')
+
+  defp parse_group_extension([?P, ?< | rest], state), do: parse_named_group(rest, state, ?>)
+
+  defp parse_group_extension([char | _rest] = chars, state) when char in ~c"iJmnsUxa^-" do
+    parse_option_setting(chars, state)
+  end
+
+  defp parse_group_extension([?| | rest], state), do: parse_branch_reset(rest, state)
+
   # Every other (? form isn't handled yet.
   defp parse_group_extension(_chars, _state), do: unsupported()
 
@@ -473,6 +577,17 @@ defmodule Hologram.Regex.Parser do
       {[], _rest} -> unsupported()
       {digits, rest} -> {List.to_integer(digits, 16), rest}
     end
+  end
+
+  defp parse_lookaround(chars, state, direction, negated?, atomic?) do
+    {content, rest, state} = parse_delimited_content(chars, state)
+    {{:lookaround, direction, negated?, atomic?, content}, rest, state}
+  end
+
+  # Parses a named capturing group, with the chars at the name start.
+  defp parse_named_group(chars, state, terminator) do
+    {name, rest} = parse_subpattern_name(chars, state, terminator)
+    parse_capturing_group(rest, state, name)
   end
 
   defp parse_not_newline_escape([?{, ?U, ?+ | rest], state) do
@@ -500,6 +615,27 @@ defmodule Hologram.Regex.Parser do
     {{:literal, code_point}, rest, state}
   end
 
+  defp parse_option_setting([?^ | chars], state) do
+    {set, rest} = scan_option_letters(chars, [])
+
+    case rest do
+      # A hyphen after (?^ is invalid
+      [?- | _rest] -> unsupported()
+      rest -> finish_option_setting(rest, state, true, set, "")
+    end
+  end
+
+  defp parse_option_setting(chars, state) do
+    case scan_option_letters(chars, []) do
+      {set, [?- | rest]} ->
+        {unset, rest} = scan_option_letters(rest, [])
+        finish_option_setting(rest, state, false, set, unset)
+
+      {set, rest} ->
+        finish_option_setting(rest, state, false, set, "")
+    end
+  end
+
   defp parse_pattern(chars, state) do
     {start_options, chars} = scan_start_options(chars, [])
     {node, rest, state} = parse_alternation(chars, state)
@@ -511,6 +647,18 @@ defmodule Hologram.Regex.Parser do
       {node, state}
     else
       {{:concatenation, start_options ++ concatenation_items(node)}, state}
+    end
+  end
+
+  # Parses a subpattern name followed by the given terminator, with the chars at the name start.
+  # PCRE2 has already checked the name, so in UTF mode any non-ASCII code point counts as a name
+  # char.
+  defp parse_subpattern_name(chars, state, terminator) do
+    name_char? = fn char -> word_char?(char) or (state.unicode and char > 127) end
+
+    case Enum.split_while(chars, name_char?) do
+      {[_char | _chars] = name, [^terminator | rest]} -> {List.to_string(name), rest}
+      _invalid -> unsupported()
     end
   end
 
@@ -539,6 +687,62 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_unicode_property([], _state, _negated?), do: unsupported()
 
+  # Parses a (*VERB) backtracking control verb or a (*name:...) alpha assertion, with the chars
+  # past the *.
+  defp parse_verb(chars, state) do
+    {word_chars, rest} = Enum.split_while(chars, &word_char?/1)
+    word = List.to_string(word_chars)
+
+    case rest do
+      [?: | rest] when is_map_key(@alpha_assertions, word) ->
+        parse_alpha_assertion(word, rest, state)
+
+      # Backtracking control verbs aren't handled yet.
+      _other ->
+        unsupported()
+    end
+  end
+
+  # Applies the parse-affecting inline option letters to the state. The i, m, s and U options only
+  # affect matching and are handled by the engines from the tree.
+  defp apply_option_letters(state, reset?, set, unset) do
+    state
+    |> reset_options(reset?)
+    |> set_options(set)
+    |> unset_options(unset)
+  end
+
+  # (?^ resets i, m, n, s and x to their defaults
+  defp reset_options(state, true) do
+    %{state | extended: false, extended_more: false, no_auto_capture: false}
+  end
+
+  defp reset_options(state, false), do: state
+
+  defp set_options(state, set) do
+    if String.contains?(set, "x") do
+      %{
+        state
+        | extended: true,
+          extended_more: String.contains?(set, "xx"),
+          no_auto_capture: state.no_auto_capture or String.contains?(set, "n")
+      }
+    else
+      %{state | no_auto_capture: state.no_auto_capture or String.contains?(set, "n")}
+    end
+  end
+
+  defp unset_options(state, unset) do
+    unset_x? = String.contains?(unset, "x")
+
+    %{
+      state
+      | extended: state.extended and not unset_x?,
+        extended_more: state.extended_more and not unset_x?,
+        no_auto_capture: state.no_auto_capture and not String.contains?(unset, "n")
+    }
+  end
+
   # A shorthand, a property or a POSIX class can't end a range, matching PCRE2 behavior.
   defp check_class_range_end([?\\, letter | _rest]) when letter in @shorthand_letters do
     unsupported()
@@ -564,6 +768,24 @@ defmodule Hologram.Regex.Parser do
 
   # Scans the (*VERB) option settings at the start of a pattern, stopping at the first construct
   # that isn't a valid start option.
+  # Scans the option letters, an a alone or with one of D, P, S, T and W after it included.
+  defp scan_option_letters([?a, char | rest], letters) when char in ~c"DPSTW" do
+    scan_option_letters(rest, [char, ?a | letters])
+  end
+
+  defp scan_option_letters([char | rest], letters) when char in ~c"aiJmnsUx" do
+    scan_option_letters(rest, [char | letters])
+  end
+
+  defp scan_option_letters(chars, letters) do
+    letters_string =
+      letters
+      |> Enum.reverse()
+      |> List.to_string()
+
+    {letters_string, chars}
+  end
+
   defp scan_start_options([?(, ?* | rest] = chars, start_options) do
     {word, rest} = Enum.split_while(rest, &word_char?/1)
     name = List.to_string(word)
@@ -698,6 +920,20 @@ defmodule Hologram.Regex.Parser do
   defp quantifier_bounds([?{ | rest]), do: try_parse_brace_bounds(rest)
 
   defp quantifier_bounds(_chars), do: nil
+
+  defp finish_option_setting([?: | rest], state, reset?, set, unset) do
+    {content, rest, state} =
+      parse_delimited_content(rest, apply_option_letters(state, reset?, set, unset))
+
+    {{:option_group, reset?, set, unset, content}, rest, state}
+  end
+
+  defp finish_option_setting([?) | rest], state, reset?, set, unset) do
+    state = apply_option_letters(state, reset?, set, unset)
+    {{:option_setting, reset?, set, unset}, rest, state}
+  end
+
+  defp finish_option_setting(_chars, _state, _reset?, _set, _unset), do: unsupported()
 
   defp build_shorthand(letter) do
     {:shorthand, String.downcase(<<letter>>), letter in ?A..?Z}
