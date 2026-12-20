@@ -314,6 +314,53 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a bitstring"}
     end
 
+    test "erlang cancel_timer: arity instead of args" do
+      stacktrace = [{:erlang, :cancel_timer, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang cancel_timer/1: not a reference" do
+      stacktrace = [{:erlang, :cancel_timer, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a reference"}
+    end
+
+    test "erlang cancel_timer/2: options not a list" do
+      stacktrace = [{:erlang, :cancel_timer, [make_ref(), :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a list"}
+    end
+
+    test "erlang cancel_timer/2: options not a proper list" do
+      stacktrace = [{:erlang, :cancel_timer, [make_ref(), [1 | 2]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a proper list"}
+    end
+
+    test "erlang cancel_timer/2: bad option" do
+      stacktrace = [{:erlang, :cancel_timer, [make_ref(), [:bad]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid option in list"
+             }
+    end
+
+    test "erlang cancel_timer/2: not a reference and options not a list" do
+      stacktrace = [{:erlang, :cancel_timer, [:a, :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a reference",
+               2 => "not a list"
+             }
+    end
+
+    test "erlang cancel_timer/2: bad option not blamed next to a bad reference" do
+      stacktrace = [{:erlang, :cancel_timer, [:a, [:bad]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a reference"}
+    end
+
     test "erlang ceil: not a number" do
       stacktrace = [{:erlang, :ceil, [:a], @error_info}]
 

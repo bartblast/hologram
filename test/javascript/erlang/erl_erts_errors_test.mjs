@@ -770,6 +770,104 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang cancel_timer: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("cancel_timer", Type.integer(1));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map([]));
+    });
+
+    it("erlang cancel_timer/1: not a reference", () => {
+      const stacktrace = erlangStacktrace(
+        "cancel_timer",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a reference")]]),
+      );
+    });
+
+    it("erlang cancel_timer/2: options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "cancel_timer",
+        Type.list([ERTS.uniqueReference(), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang cancel_timer/2: options not a proper list", () => {
+      const stacktrace = erlangStacktrace(
+        "cancel_timer",
+        Type.list([
+          ERTS.uniqueReference(),
+          Type.improperList([Type.integer(1), Type.integer(2)]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("erlang cancel_timer/2: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "cancel_timer",
+        Type.list([ERTS.uniqueReference(), Type.list([Type.atom("bad")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang cancel_timer/2: not a reference and options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "cancel_timer",
+        Type.list([Type.atom("a"), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a reference")],
+          [Type.integer(2), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
+    it("erlang cancel_timer/2: bad option not blamed next to a bad reference", () => {
+      const stacktrace = erlangStacktrace(
+        "cancel_timer",
+        Type.list([Type.atom("a"), Type.list([Type.atom("bad")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a reference")]]),
+      );
+    });
+
     it("erlang ceil: not a number", () => {
       const stacktrace = erlangStacktrace("ceil", Type.list([Type.atom("a")]));
 

@@ -279,6 +279,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :binary_to_integer, 2}, {:erts_internal, :binary_to_integer, 2}},
     {{:erlang, :binary_to_term, 1}, {:erlang, :_local_term_hash, 1}},
     {{:erlang, :binary_to_term, 1}, {:zlib, :_inflate, 2}},
+    {{:erlang, :cancel_timer, 1}, {:erlang, :_stop_or_read_timer, 3}},
+    {{:erlang, :cancel_timer, 2}, {:erlang, :_stop_or_read_timer, 3}},
     {{:erlang, :convert_time_unit, 3}, {:erlang, :_is_valid_time_unit, 1}},
     {{:erlang, :date, 0}, {:erlang, :localtime, 0}},
     {{:erlang, :error, 1}, {:erlang, :error, 3}},

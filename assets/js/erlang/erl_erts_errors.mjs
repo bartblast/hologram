@@ -88,6 +88,11 @@ const Erlang_Erl_Erts_Errors = {
 
     const mustBeOptionList = (term) => mustBeList(term, "bad_option");
 
+    // Mirrors OTP's maybe_option_list_error/2: a well-formed options list is
+    // blamed only when the argument before it is fine.
+    const maybeOptionListError = (term, previousError) =>
+      previousError === "" ? mustBeOptionList(term) : mustBeList(term);
+
     const mustBeBase = (term) => {
       if (!Type.isInteger(term)) {
         return "bad_base";
@@ -376,6 +381,20 @@ const Erlang_Erl_Erts_Errors = {
       case "byte_size":
         return ["not_bitstring"];
 
+      case "cancel_timer": {
+        if (args?.length === 1) {
+          return ["not_ref"];
+        }
+
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        const refError = Type.isReference(args[0]) ? "" : "not_ref";
+
+        return [refError, maybeOptionListError(args[1], refError)];
+      }
+
       case "ceil":
       case "floor":
         return ["not_number"];
@@ -456,16 +475,8 @@ const Erlang_Erl_Erts_Errors = {
         }
 
         const floatError = Type.isFloat(args[0]) ? "" : "not_float";
-        const optionsError = mustBeList(args[1]);
 
-        // Mirrors OTP's maybe_option_list_error/2: a well-formed options
-        // list is blamed only when the float argument is fine.
-        return [
-          floatError,
-          floatError === "" && optionsError === ""
-            ? "bad_option"
-            : optionsError,
-        ];
+        return [floatError, maybeOptionListError(args[1], floatError)];
       }
 
       case "integer_to_binary":

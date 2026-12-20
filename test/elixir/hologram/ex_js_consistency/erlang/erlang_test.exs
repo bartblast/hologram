@@ -5476,6 +5476,246 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "cancel_timer/1" do
+    @message {:my_message, 1}
+
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    test "returns the milliseconds left and stops the timer" do
+      ref_1 = :erlang.send_after(60_000, self(), @message)
+
+      assert :erlang.cancel_timer(ref_1) in 1..60_000
+      assert :erlang.read_timer(ref_1) == false
+
+      ref_2 = :erlang.send_after(50, self(), @message)
+      :erlang.cancel_timer(ref_2)
+
+      refute_receive @message, 100
+    end
+
+    test "stops a timer set by start_timer" do
+      ref = :erlang.start_timer(60_000, self(), @message)
+
+      assert :erlang.cancel_timer(ref) in 1..60_000
+      assert :erlang.read_timer(ref) == false
+    end
+
+    test "leaves the other timers running" do
+      ref_1 = :erlang.send_after(60_000, self(), @message)
+      ref_2 = :erlang.send_after(60_000, self(), @message)
+
+      :erlang.cancel_timer(ref_1)
+
+      assert :erlang.read_timer(ref_2) in 1..60_000
+    end
+
+    test "stops a timer set by another process" do
+      parent = self()
+
+      spawn_link(fn -> send(parent, {:ref, :erlang.send_after(60_000, parent, @message)}) end)
+      assert_receive {:ref, ref}, 5_000
+
+      assert :erlang.cancel_timer(ref) in 1..60_000
+    end
+
+    test "returns 0 if the time has passed but the message isn't sent yet" do
+      ref = :erlang.send_after(0, self(), @message)
+
+      # The message can be sent right after the first call, and then the result is false.
+      case :erlang.cancel_timer(ref) do
+        0 -> refute_receive @message, 20
+        false -> assert_receive @message, 5_000
+      end
+    end
+
+    test "returns false if the timer has fired" do
+      ref = :erlang.send_after(0, self(), @message)
+      assert_receive @message, 5_000
+
+      assert :erlang.cancel_timer(ref) == false
+    end
+
+    test "returns false if the timer is already cancelled" do
+      ref = :erlang.send_after(60_000, self(), @message)
+      :erlang.cancel_timer(ref)
+
+      assert :erlang.cancel_timer(ref) == false
+    end
+
+    test "returns false if the timer's process has ended" do
+      {pid, monitor} = spawn_monitor(fn -> receive do: (:stop -> :ok) end)
+      ref = :erlang.send_after(60_000, pid, @message)
+
+      send(pid, :stop)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}, 5_000
+
+      assert :erlang.cancel_timer(ref) == false
+    end
+
+    test "returns false if the reference was never a timer" do
+      assert :erlang.cancel_timer(make_ref()) == false
+    end
+
+    test "returns false if the reference is of another node" do
+      # In the external term format: there is no other way to make one without a second node.
+      ref =
+        :erlang.binary_to_term(
+          <<131, 90, 3::16, 119, 15, "my_node@my_host", 1::32, 3::32, 2::32, 1::32>>
+        )
+
+      assert :erlang.cancel_timer(ref) == false
+    end
+
+    test "raises ArgumentError if the argument is not a reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a reference"),
+                   {:erlang, :cancel_timer, [:a]}
+    end
+
+    test "error frame carries args and error_info without a cause" do
+      assert timer_error_frame(:cancel_timer, [:a]) ==
+               {:erlang, :cancel_timer, [:a], @erts_info}
+    end
+  end
+
+  describe "cancel_timer/2" do
+    @message {:my_message, 1}
+
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
+
+    setup do
+      [ref: :erlang.send_after(60_000, self(), @message)]
+    end
+
+    test "returns the milliseconds left and stops the timer if there are no options", %{ref: ref} do
+      assert :erlang.cancel_timer(ref, []) in 1..60_000
+      assert :erlang.read_timer(ref) == false
+    end
+
+    test "returns false if there are no options and no active timer" do
+      assert :erlang.cancel_timer(make_ref(), []) == false
+    end
+
+    test "returns the milliseconds left with {async, false} and {info, true}", %{ref: ref} do
+      assert :erlang.cancel_timer(ref, async: false, info: true) in 1..60_000
+    end
+
+    test "returns ok with {info, false}, and stops the timer", %{ref: ref} do
+      assert :erlang.cancel_timer(ref, info: false) == :ok
+      assert :erlang.read_timer(ref) == false
+    end
+
+    test "returns ok with {info, false} if there is no active timer" do
+      assert :erlang.cancel_timer(make_ref(), info: false) == :ok
+    end
+
+    test "returns ok and sends the milliseconds left with {async, true}", %{ref: ref} do
+      assert :erlang.cancel_timer(ref, async: true) == :ok
+
+      assert_receive {:cancel_timer, ^ref, time_left}, 5_000
+      assert time_left in 1..60_000
+      assert :erlang.read_timer(ref) == false
+    end
+
+    test "returns ok and sends false with {async, true} if there is no active timer" do
+      ref = make_ref()
+
+      assert :erlang.cancel_timer(ref, async: true) == :ok
+      assert_receive {:cancel_timer, ^ref, false}, 5_000
+    end
+
+    test "sends the {async, true} reply to the caller, not to the timer's process", %{ref: ref} do
+      parent = self()
+
+      spawn_link(fn ->
+        :erlang.cancel_timer(ref, async: true)
+
+        receive do
+          message -> send(parent, {:received, message})
+        end
+      end)
+
+      assert_receive {:received, {:cancel_timer, ^ref, time_left}}, 5_000
+      assert time_left in 1..60_000
+      refute_received {:cancel_timer, _ref, _result}
+    end
+
+    test "sends no reply with both {async, true} and {info, false}", %{ref: ref} do
+      assert :erlang.cancel_timer(ref, async: true, info: false) == :ok
+      refute_receive {:cancel_timer, _ref, _result}, 20
+    end
+
+    test "uses the last one if an option is repeated" do
+      for options <- [[async: true, async: false], [info: false, info: true]] do
+        ref = :erlang.send_after(60_000, self(), @message)
+        assert :erlang.cancel_timer(ref, options) in 1..60_000
+      end
+
+      for options <- [[async: false, async: true], [info: true, info: false]] do
+        ref = :erlang.send_after(60_000, self(), @message)
+        assert :erlang.cancel_timer(ref, options) == :ok
+      end
+    end
+
+    test "raises ArgumentError if the first argument is not a reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a reference"),
+                   {:erlang, :cancel_timer, [:a, []]}
+    end
+
+    test "raises ArgumentError if the options are not a list", %{ref: ref} do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a list"),
+                   {:erlang, :cancel_timer, [ref, :a]}
+
+      assert :erlang.read_timer(ref) in 1..60_000
+    end
+
+    test "raises ArgumentError if the options are not a proper list", %{ref: ref} do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a proper list"),
+                   {:erlang, :cancel_timer, [ref, [{:async, true} | :x]]}
+    end
+
+    test "raises ArgumentError if an option is invalid", %{ref: ref} do
+      for option <- [
+            :async,
+            {:async},
+            {:async, 1},
+            {:info, nil},
+            {:async, true, true},
+            {:abs, true},
+            {"async", true}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid option in list"),
+                     {:erlang, :cancel_timer, [ref, [{:async, true}, option]]}
+      end
+
+      assert :erlang.read_timer(ref) in 1..60_000
+      refute_received {:cancel_timer, _ref, _result}
+    end
+
+    test "raises ArgumentError that reports all the invalid arguments" do
+      expected_msg = build_multi_argument_error_msg([{1, "not a reference"}, {2, "not a list"}])
+
+      assert_error ArgumentError, expected_msg, {:erlang, :cancel_timer, [:a, :b]}
+    end
+
+    test "raises ArgumentError that doesn't report an invalid option next to an invalid reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a reference"),
+                   {:erlang, :cancel_timer, [:a, [:b]]}
+    end
+
+    test "error frame carries args and error_info without a cause" do
+      assert timer_error_frame(:cancel_timer, [:a, [:b]]) ==
+               {:erlang, :cancel_timer, [:a, [:b]], @erts_info}
+    end
+  end
+
   describe "ceil/1" do
     test "rounds positive float with fractional part up" do
       assert :erlang.ceil(1.23) == 2

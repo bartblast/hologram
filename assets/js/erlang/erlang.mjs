@@ -1483,6 +1483,83 @@ const Erlang = {
   // End _start_timer/5
   // Deps: []
 
+  // Stops the timer with the given reference, for the public function with the given name (a JS
+  // string), and returns the milliseconds it had left, or false if the reference has no active
+  // timer. options is a boxed term, or JS null when the public function takes none. With
+  // {async, true} the result is sent to the caller as a message, and with {info, false} it's left
+  // out. Both return ok.
+  // Start _stop_or_read_timer/3
+  "_stop_or_read_timer/3": (functionName, ref, options) => {
+    const scheduler = Interpreter.scheduler();
+
+    // The BEAM gives no cause for any of these errors.
+    const raiseBadarg = () => {
+      const args = options === null ? [ref] : [ref, options];
+      Interpreter.raiseBifError("badarg", "erlang", functionName, args);
+    };
+
+    let isAsync = false;
+    let hasInfo = true;
+
+    if (options !== null) {
+      if (!Type.isProperList(options)) {
+        raiseBadarg();
+      }
+
+      for (const option of Type.listItems(options)) {
+        if (!Type.isTuple(option) || Type.tupleSize(option) !== 2) {
+          raiseBadarg();
+        }
+
+        const [key, value] = Type.tupleToArray(option);
+
+        if (!Type.isAtom(key) || !Type.isBoolean(value)) {
+          raiseBadarg();
+        }
+
+        switch (Type.atomToString(key)) {
+          case "async":
+            isAsync = Type.isTrue(value);
+            break;
+
+          case "info":
+            hasInfo = Type.isTrue(value);
+            break;
+
+          default:
+            raiseBadarg();
+        }
+      }
+    }
+
+    if (!Type.isReference(ref)) {
+      raiseBadarg();
+    }
+
+    const timeLeft = scheduler.cancelTimer(ref);
+
+    if (!hasInfo) {
+      return Type.atom("ok");
+    }
+
+    // 0 is the time left of a timer that is still active.
+    const result =
+      timeLeft === null ? Type.boolean(false) : Type.integer(timeLeft);
+
+    if (!isAsync) {
+      return result;
+    }
+
+    scheduler.send(
+      scheduler.current().pid,
+      Type.tuple([Type.atom(functionName), ref, result]),
+    );
+
+    return Type.atom("ok");
+  },
+  // End _stop_or_read_timer/3
+  // Deps: []
+
   // Start */2
   "*/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
@@ -3449,6 +3526,20 @@ const Erlang = {
   },
   // End byte_size/1
   // Deps: []
+
+  // Start cancel_timer/1
+  "cancel_timer/1": (ref) => {
+    return Erlang["_stop_or_read_timer/3"]("cancel_timer", ref, null);
+  },
+  // End cancel_timer/1
+  // Deps: [:erlang._stop_or_read_timer/3]
+
+  // Start cancel_timer/2
+  "cancel_timer/2": (ref, options) => {
+    return Erlang["_stop_or_read_timer/3"]("cancel_timer", ref, options);
+  },
+  // End cancel_timer/2
+  // Deps: [:erlang._stop_or_read_timer/3]
 
   // Start ceil/1
   "ceil/1": (number) => {
