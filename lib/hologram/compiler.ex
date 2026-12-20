@@ -1279,7 +1279,7 @@ defmodule Hologram.Compiler do
     * `:compiled_erlang_plt` - a PLT that keeps the JS of the Erlang modules compiled for one build,
       shared by its bundles, which all have the same MFA sets (default: none, which compiles
       them for each bundle).
-    * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/2`), which say
+    * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/3`), which say
       which functions are compiled from a BEAM file; without it none is (default: none).
     * `:js_dir` - the directory of Hologram's JavaScript sources, which the page script imports
       from (required).
@@ -1325,7 +1325,7 @@ defmodule Hologram.Compiler do
   holds, so each has a beam to build IR from.
 
   With an Erlang info PLT on the call graph, the walk asks for Erlang modules too. Each one's info
-  (see `CompiledErlang.info/2`) is put into that PLT, and the edges of its compiled functions into the
+  (see `CompiledErlang.info/3`) is put into that PLT, and the edges of its compiled functions into the
   call graph.
   """
   @spec build_reach!(CallGraph.t(), PLT.t(), map) :: [module]
@@ -1348,7 +1348,7 @@ defmodule Hologram.Compiler do
     * `:compiled_erlang_plt` - a PLT that keeps the JS of the Erlang modules compiled for one build,
       shared by its bundles, which all have the same MFA sets (default: none, which compiles
       them for each bundle).
-    * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/2`), which say
+    * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/3`), which say
       which functions are compiled from a BEAM file; without it none is (default: none).
     * `:js_dir` - the directory of Hologram's JavaScript sources, which the runtime script imports
       from (required).
@@ -2375,7 +2375,7 @@ defmodule Hologram.Compiler do
 
   @doc """
   Lists the Erlang modules of the call graph's Erlang info PLT whose digest isn't the one in their
-  entry any more (see `CompiledErlang.digest/2`), sorted: the edited ones, the ones whose BEAM file
+  entry any more (see `CompiledErlang.digest/3`), sorted: the edited ones, the ones whose BEAM file
   is gone, and the ones that have one now and had none.
   """
   @spec list_changed_erlang_modules(CallGraph.t()) :: [module]
@@ -3142,9 +3142,13 @@ defmodule Hologram.Compiler do
   """
   @spec patch_erlang_modules!(CallGraph.t(), PLT.t(), [module]) :: CallGraph.t()
   def patch_erlang_modules!(call_graph, ir_plt, modules) do
+    consolidated_beams = CompiledErlang.consolidated_beams(modules)
+
     infos =
       modules
-      |> TaskUtils.map_concurrently(&{&1, CompiledErlang.info(&1, call_graph.erlang_js_dir)})
+      |> TaskUtils.map_concurrently(
+        &{&1, CompiledErlang.info(&1, call_graph.erlang_js_dir, consolidated_beams)}
+      )
       |> Map.new()
 
     # The compile builds the IR of the edited modules the graph holds, but not of a BEAM-built module
@@ -4033,8 +4037,8 @@ defmodule Hologram.Compiler do
   # Builds a module into the call graph from its info, with its definition IR from the IR PLT when
   # it's a BEAM-built Elixir module, then puts the info into the graph's Erlang info PLT, in that
   # order since the walk never asks again for a module with an entry.
-  defp build_erlang_graph_module!(call_graph, ir_plt, module) do
-    info = CompiledErlang.info(module, call_graph.erlang_js_dir)
+  defp build_erlang_graph_module!(call_graph, ir_plt, module, consolidated_beams) do
+    info = CompiledErlang.info(module, call_graph.erlang_js_dir, consolidated_beams)
     module_def = CallGraph.beam_module_def(call_graph, ir_plt, module)
 
     CallGraph.build_beam_module(call_graph, module, info, module_def)
@@ -4051,9 +4055,11 @@ defmodule Hologram.Compiler do
 
     TaskUtils.map_concurrently(ir_modules, &CallGraph.build_for_module(call_graph, ir_plt, &1))
 
+    consolidated_beams = CompiledErlang.consolidated_beams(beam_modules)
+
     TaskUtils.map_concurrently(
       beam_modules,
-      &build_erlang_graph_module!(call_graph, ir_plt, &1)
+      &build_erlang_graph_module!(call_graph, ir_plt, &1, consolidated_beams)
     )
   end
 

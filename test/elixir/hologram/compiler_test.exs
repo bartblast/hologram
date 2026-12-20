@@ -6282,6 +6282,21 @@ defmodule Hologram.CompilerTest do
       assert CallGraphModule45 in CallGraph.modules(call_graph)
     end
 
+    test "builds a protocol from its consolidated BEAM file while its dir is off the code path",
+         %{
+           build_reach: build_reach
+         } do
+      {_own_beam_path, consolidated_beam_path} =
+        load_protocol_from_own_beam(FallbackProtocol, off_code_path: true)
+
+      {call_graph, _ir_plt} = build_reach.([FallbackProtocol], [{FallbackProtocol, :run, 1}])
+
+      info = PLT.get!(call_graph.erlang_info_plt, FallbackProtocol)
+
+      assert info.beam_path == consolidated_beam_path
+      assert list_changed_erlang_modules(call_graph) == []
+    end
+
     test "gives a module in the set the dynamic calls of its IR", %{build_reach: build_reach} do
       {call_graph, _ir_plt} =
         build_reach.([CallGraphModule47], [{CallGraphModule47, :my_fun_2, 1}])
@@ -12533,6 +12548,23 @@ defmodule Hologram.CompilerTest do
 
       assert PLT.member?(ir_plt, CallGraphModule47)
       assert CallGraph.has_edge?(call_graph, {CallGraphModule47, :my_fun_1, 1}, dynamic_call)
+    end
+
+    test "reads a BEAM-built protocol's consolidated BEAM file while its dir is off the code path" do
+      {_own_beam_path, consolidated_beam_path} =
+        load_protocol_from_own_beam(FallbackProtocol, off_code_path: true)
+
+      call_graph =
+        CallGraph.start(
+          beam_elixir_modules: MapSet.new([FallbackProtocol]),
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir
+        )
+
+      patch_erlang_modules!(call_graph, PLT.start(), [FallbackProtocol])
+
+      info = PLT.get!(call_graph.erlang_info_plt, FallbackProtocol)
+      assert info.beam_path == consolidated_beam_path
     end
 
     test "builds no IR of a BEAM-built Elixir module whose BEAM file is gone" do

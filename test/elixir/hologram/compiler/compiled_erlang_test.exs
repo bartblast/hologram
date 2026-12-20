@@ -1,5 +1,6 @@
 defmodule Hologram.Compiler.CompiledErlangTest do
-  use Hologram.Test.BasicCase, async: true
+  # Not async, since a test takes the consolidated protocols dir off the code path.
+  use Hologram.Test.BasicCase, async: false
   import Hologram.Compiler.CompiledErlang
   import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
 
@@ -9,10 +10,12 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
+  alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Framework
   alias Hologram.NativeRecord
   alias Hologram.Reflection
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Protocol1
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
@@ -122,6 +125,48 @@ defmodule Hologram.Compiler.CompiledErlangTest do
         {:make_fun3, {_module, name, total_arity}, index, old_uniq, _dst, _env} <- function.body,
         into: %{},
         do: {{name, total_arity}, {index, old_uniq}}
+  end
+
+  # The functions of String whose JS is hand-written.
+  defp manually_ported_string_functions do
+    for {String, function, arity} <- CallGraph.manually_ported_elixir_mfas(),
+        into: MapSet.new(),
+        do: {function, arity}
+  end
+
+  # The path of the module's BEAM file in the library's ebin dir, for a protocol the one that isn't
+  # consolidated.
+  defp own_beam_path(module) do
+    :hologram
+    |> :code.lib_dir()
+    |> Path.join("ebin/#{module}.beam")
+    |> String.to_charlist()
+  end
+
+  # Unloads the protocol and takes the consolidated protocols dir off the code path, as it is during
+  # mix compile until Mix puts it there. Puts both back when the test exits. Returns the path of the
+  # protocol's consolidated BEAM file.
+  defp take_consolidated_protocol_off_code_path(protocol) do
+    consolidated_path = :code.which(protocol)
+    consolidated_dir = Path.dirname(consolidated_path)
+
+    # The test build consolidates protocols.
+    assert Path.basename(consolidated_dir) == "consolidated"
+
+    unload = fn ->
+      :code.purge(protocol)
+      :code.delete(protocol)
+    end
+
+    Code.delete_path(consolidated_dir)
+    unload.()
+
+    on_exit(fn ->
+      Code.prepend_path(consolidated_dir)
+      unload.()
+    end)
+
+    consolidated_path
   end
 
   defp write_port(content, module, dir) do
@@ -371,7 +416,17 @@ defmodule Hologram.Compiler.CompiledErlangTest do
              Enum.sort([CompiledErlang, NativeRecord | bytecode_modules])
   end
 
-  describe "digest/2" do
+  describe "consolidated_beams/1" do
+    test "lists the consolidated BEAM files when an Elixir module is given" do
+      assert consolidated_beams([:lists, String]) == Reflection.list_consolidated_beams()
+    end
+
+    test "lists nothing when only Erlang modules are given" do
+      assert consolidated_beams([:lists, :maps]) == %{}
+    end
+  end
+
+  describe "digest/3" do
     setup %{tmp_dir: tmp_dir} = context do
       # Test-only: one module name per test.
       # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
@@ -539,7 +594,54 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     end
   end
 
+  describe "digest/3, Elixir modules" do
+    test "covers the manually ported functions" do
+      path = beam_path(String)
+
+      beam_digest =
+        path
+        |> File.read!()
+        |> :erlang.md5()
+
+      ported = Enum.sort(manually_ported_string_functions())
+      compiler_digests = Enum.map(compiler_modules(), & &1.module_info(:md5))
+      otp_version = {System.otp_release(), :erlang.system_info(:version)}
+
+      expected =
+        {path, beam_digest, [], [], ported, compiler_digests, otp_version, false}
+        |> :erlang.term_to_binary(minor_version: 2)
+        |> :erlang.md5()
+
+      assert ported != []
+      assert digest(String, @erlang_js_dir) == expected
+    end
+
+    test "reads the given consolidated BEAM file" do
+      own_path = own_beam_path(Protocol1)
+
+      assert beam_path(Protocol1) != own_path
+
+      digest = digest(Protocol1, @erlang_js_dir, %{Protocol1 => own_path})
+
+      assert is_binary(digest)
+      assert digest != digest(Protocol1, @erlang_js_dir)
+    end
+
+    test "falls back to the code path when the given consolidated BEAM file is gone" do
+      assert digest(Protocol1, @erlang_js_dir, %{Protocol1 => ~c"/nonexistent/protocol.beam"}) ==
+               digest(Protocol1, @erlang_js_dir)
+    end
+  end
+
   describe "digests/2" do
+    test "reads a protocol's consolidated BEAM file while its dir is off the code path" do
+      consolidated_digest = digest(Protocol1, @erlang_js_dir)
+      take_consolidated_protocol_off_code_path(Protocol1)
+
+      assert beam_path(Protocol1) == own_beam_path(Protocol1)
+      assert digests([Protocol1], @erlang_js_dir) == %{Protocol1 => consolidated_digest}
+    end
+
     @tag :tmp_dir
     test "gives each module's digest", %{tmp_dir: tmp_dir} do
       missing_module = :compiled_erlang_test_nonexistent
@@ -650,7 +752,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     end
   end
 
-  describe "info/2" do
+  describe "info/3" do
     @tag :tmp_dir
     test "splits the functions into compiled ones with their calls and skipped ones", %{
       tmp_dir: tmp_dir
@@ -784,6 +886,61 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                records?: false,
                skipped: MapSet.new()
              }
+    end
+  end
+
+  describe "info/3, Elixir modules" do
+    test "lists a manually ported function as compiled and skipped, with no pause targets" do
+      info = info(String, @erlang_js_dir)
+      ported = manually_ported_string_functions()
+
+      assert {:trim, 1} in ported
+      assert info.digest == digest(String, @erlang_js_dir)
+
+      for function <- ported do
+        assert compiled?(info, function)
+        assert MapSet.member?(info.skipped, function)
+        refute Map.has_key?(info.pause_targets, function)
+      end
+
+      assert {:local, {:trim_leading, 1}} in info.compiled[{:trim, 1}]
+    end
+
+    test "lists the other functions as either compiled or skipped" do
+      info = info(String, @erlang_js_dir)
+
+      compiled =
+        info.compiled
+        |> Map.keys()
+        |> MapSet.new()
+
+      assert MapSet.intersection(compiled, info.skipped) == manually_ported_string_functions()
+      assert compiled?(info, {:split, 2})
+      assert Map.has_key?(info.pause_targets, {:split, 2})
+    end
+
+    test "reads the given consolidated BEAM file" do
+      own_path = own_beam_path(Protocol1)
+      consolidated_beams = %{Protocol1 => own_path}
+
+      info = info(Protocol1, @erlang_js_dir, consolidated_beams)
+
+      assert info.beam_path == own_path
+      assert info.digest == digest(Protocol1, @erlang_js_dir, consolidated_beams)
+
+      # Only the dispatcher that isn't consolidated looks for an implementation that doesn't exist.
+      consolidated_info = info(Protocol1, @erlang_js_dir)
+      impl = {:module, Protocol1.Atom}
+
+      assert impl in info.compiled[{:impl_for, 1}]
+      refute impl in consolidated_info.compiled[{:impl_for, 1}]
+    end
+
+    test "falls back to the code path when the given consolidated BEAM file is gone" do
+      consolidated_beams = %{Protocol1 => ~c"/nonexistent/protocol.beam"}
+
+      assert info(Protocol1, @erlang_js_dir, consolidated_beams) ==
+               info(Protocol1, @erlang_js_dir)
     end
   end
 end

@@ -9,7 +9,7 @@ defmodule Hologram.Compiler.CompileInputs do
   For the modules: the Elixir compile manifest of every loaded application that has one, digested.
   The Elixir compiler rewrites an application's manifest whenever it compiles a module of it and
   leaves it alone otherwise. For the Erlang modules the call graph reaches, which no manifest
-  tells about: the digest of each (see `Hologram.Compiler.CompiledErlang.digest/2`), as the compile
+  tells about: the digest of each (see `Hologram.Compiler.CompiledErlang.digest/3`), as the compile
   built the graph from it. For the JavaScript a bundle inlines: every file and fingerprint pair
   the served bundles recorded for the files esbuild read (see `Hologram.Compiler.bundle/4`), so that
   a file two bundles read at different contents is recorded with both. For the rest of

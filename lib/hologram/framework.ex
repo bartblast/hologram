@@ -520,7 +520,7 @@ defmodule Hologram.Framework do
   client, on the running Elixir and Erlang/OTP versions.
 
   The call graph is the one `build_stdlib_call_graph/0` builds, grown with the calls of the
-  functions compiled from each Erlang module it reaches (see `Hologram.Compiler.CompiledErlang.info/2`)
+  functions compiled from each Erlang module it reaches (see `Hologram.Compiler.CompiledErlang.info/3`)
   until it reaches no new Erlang module. A function is:
 
   - `:missing` - when it is neither ported by hand in the given Erlang JS dir nor compiled from its
