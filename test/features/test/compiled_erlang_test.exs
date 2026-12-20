@@ -148,4 +148,22 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> click(button("Run erlang"))
     |> assert_text(css("#result"), expected)
   end
+
+  # The page sets the config when it loads, so the test changes it after the visit. The browser
+  # prints structs as maps, so the server's result is printed the same way.
+  feature "errors raised without args keep their reason with client stacktraces off", %{
+    session: session
+  } do
+    expected =
+      inspect(CompiledErlangPage.errors_without_args_result(),
+        custom_options: [sort_maps: true],
+        structs: false
+      )
+
+    session
+    |> visit(CompiledErlangPage)
+    |> execute_script("globalThis.Hologram.config.stacktraces = false;")
+    |> click(button("Run errors without args"))
+    |> assert_text(css("#result"), expected)
+  end
 end
