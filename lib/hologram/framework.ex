@@ -1,12 +1,14 @@
 defmodule Hologram.Framework do
   @moduledoc false
 
-  alias Hologram.Commons.PLT
+  alias Hologram.Commons.TaskUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Digraph
   alias Hologram.Reflection
+
+  @type erlang_funs_availability :: %{mfa => :available | :partial | :missing}
 
   @elixir_stdlib_module_groups [
     {"Core",
@@ -95,6 +97,7 @@ defmodule Hologram.Framework do
        Inspect,
        Inspect.Algebra,
        Inspect.Opts,
+       JSON.Encoder,
        List.Chars,
        Protocol,
        String.Chars
@@ -153,48 +156,104 @@ defmodule Hologram.Framework do
      ]}
   ]
 
+  @stdlib_status_opts [
+    in_progress_erlang_funs: [
+      {:erlang, :exit, 2}
+    ],
+    overrides: %{
+      # The dbg overrides go when :io.put_chars/2 runs on the client. The code dbg expands to always
+      # prints with IO.write/1, which is built on it, so it raises on the client whatever its argument.
+      {Kernel, :dbg, 0} => {:todo, 0},
+      {Kernel, :dbg, 1} => {:todo, 0},
+      {Kernel, :dbg, 2} => {:todo, 0},
+      # Both go when the client supports receive, which Process.sleep/1 is built on
+      {Kernel.SpecialForms, :receive, 1} => {:todo, 0},
+      {Process, :sleep, 1} => {:todo, 0}
+    }
+  ]
+
   @doc """
-  Builds a call graph for Elixir standard library with macro dependencies.
-
-  ## Parameters
-
-  - `macro_deps` - Map of macro dependencies where keys are MFA tuples and values are lists of MFA tuples they depend on.
-    Edges from the key to each value in the list will be injected into the call graph.
+  Builds a call graph for Elixir standard library.
 
   ## Returns
 
-  A directed graph containing call relationships between Elixir stdlib functions/macros and their dependencies.
+  A directed graph containing call relationships between Elixir stdlib functions and their dependencies.
+  Macros aren't in it, as the IR has no macro definitions.
   Only includes functions from Elixir stdlib modules (`:elixir` OTP app) and Erlang modules.
   Non-stdlib Elixir modules (e.g., from `:ecto`, `:phoenix`) are filtered out.
   """
-  @spec build_stdlib_call_graph(%{mfa => [mfa]}) :: Digraph.t()
-  def build_stdlib_call_graph(macro_deps) do
-    macro_edges =
-      for {from_mfa, to_mfas} <- macro_deps, to_mfa <- to_mfas do
-        {from_mfa, to_mfa}
-      end
+  @spec build_stdlib_call_graph :: Digraph.t()
+  def build_stdlib_call_graph do
+    call_graph = start_stdlib_call_graph()
+    graph = CallGraph.get_graph(call_graph)
+    CallGraph.stop(call_graph)
 
-    graph =
-      build_stdlib_ir_plt()
-      |> Compiler.build_call_graph()
-      |> CallGraph.remove_manually_ported_mfas()
-      |> CallGraph.add_edges(macro_edges)
-      |> CallGraph.get_graph()
+    graph
+  end
 
-    # Remove non-stdlib Elixir modules (keep only :elixir app and Erlang modules)
-    non_stdlib_elixir_mfas =
-      graph.vertices
-      |> Map.keys()
-      |> Enum.filter(fn
-        {module, _fun, _arity} ->
-          Reflection.elixir_module?(module) &&
-            match?({:ok, app} when app != :elixir, :application.get_application(module))
+  @doc """
+  Builds the whole client runtime status of the Elixir standard library and the Erlang functions it
+  depends on, on the running Elixir and Erlang/OTP versions, with the hand-written labels (see
+  `stdlib_status_opts/0`).
 
-        _non_mfa ->
-          false
-      end)
+  ## Parameters
 
-    Digraph.remove_vertices(graph, non_stdlib_elixir_mfas)
+  - `erlang_js_dir` - Path to the directory containing manually ported Erlang functions JavaScript files in the Hologram library
+
+  ## Returns
+
+  A `{status, warnings}` tuple. The status is a map with the results of `elixir_stdlib_module_groups/0`,
+  `elixir_funs_info/3`, `elixir_modules_info/3`, `elixir_overview_stats/3`, `erlang_funs_info/3` and
+  `erlang_overview_stats/3`, with the `dependencies` and `dependents` lists sorted. Each Erlang function
+  also has its `method` from `erlang_funs_methods/2`. The warnings come from `stdlib_status_warnings/3`.
+
+  ## Example
+
+      iex> {status, warnings} = client_runtime_status("assets/js/erlang")
+      iex> status.elixir_funs_info[{Process, :sleep, 1}].status
+      :todo
+      iex> warnings
+      []
+  """
+  @spec client_runtime_status(Path.t()) ::
+          {%{
+             module_groups: [{String.t(), [module]}],
+             elixir_funs_info: %{mfa => map},
+             elixir_modules_info: %{module => map},
+             elixir_overview_stats: map,
+             erlang_funs_info: %{
+               mfa => %{
+                 status: :done | :in_progress | :todo,
+                 method: :auto | :manual,
+                 dependents: [mfa],
+                 dependents_count: non_neg_integer()
+               }
+             },
+             erlang_overview_stats: map
+           }, [String.t()]}
+  def client_runtime_status(erlang_js_dir) do
+    opts = stdlib_status_opts()
+
+    stdlib_deps = elixir_stdlib_erlang_deps()
+    availability = erlang_funs_availability(erlang_js_dir)
+
+    elixir_funs_info = elixir_funs_info(availability, stdlib_deps, opts)
+
+    erlang_funs_info =
+      availability
+      |> erlang_funs_info(stdlib_deps, opts)
+      |> put_erlang_funs_methods(erlang_js_dir)
+
+    status = %{
+      module_groups: elixir_stdlib_module_groups(),
+      elixir_funs_info: sort_list_values(elixir_funs_info, :dependencies),
+      elixir_modules_info: elixir_modules_info(availability, stdlib_deps, opts),
+      elixir_overview_stats: elixir_overview_stats(availability, stdlib_deps, opts),
+      erlang_funs_info: sort_list_values(erlang_funs_info, :dependents),
+      erlang_overview_stats: erlang_overview_stats(availability, stdlib_deps, opts)
+    }
+
+    {status, stdlib_status_warnings(availability, stdlib_deps, opts)}
   end
 
   @doc """
@@ -202,37 +261,44 @@ defmodule Hologram.Framework do
 
   ## Parameters
 
-  - `erlang_js_dir` - Path to the directory containing manually ported Erlang functions
-  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/1`
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/1`
+  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/0`
   - `opts` - Keyword list with required keys:
-    - `:deferred_elixir_funs` - List of Elixir MFA tuples that are deferred
     - `:in_progress_erlang_funs` - List of Erlang MFA tuples currently being ported
-    - `:deferred_erlang_funs` - List of Erlang MFA tuples that are deferred
     - `:overrides` - Map of Elixir MFA tuples to `{status, progress}` tuples where
-      status is one of `:done`, `:in_progress`, `:todo`, or `:deferred` and progress is 
+      status is one of `:done`, `:in_progress`, or `:todo` and progress is
       an integer between 0 and 100. Both values override the calculated status and progress.
+
+  The status of a function is, in this order of precedence:
+
+  - its status in `:overrides`,
+  - `:done` - when all its Erlang dependencies are done (see `erlang_funs_info/3`),
+  - `:in_progress` - when some of its Erlang dependencies are done or in progress,
+  - `:todo` - otherwise.
+
+  A macro without an override is always `:done`, as it has no dependencies (see
+  `elixir_stdlib_erlang_deps/0`).
   """
-  @spec elixir_funs_info(Path.t(), %{module => %{{fun, arity} => [mfa]}}, keyword()) :: %{
+  @spec elixir_funs_info(
+          erlang_funs_availability(),
+          %{module => %{{fun, arity} => [mfa]}},
+          keyword()
+        ) :: %{
           mfa => %{
-            status: :done | :in_progress | :todo | :deferred,
+            status: :done | :in_progress | :todo,
             progress: non_neg_integer(),
             method: :auto | :manual,
             dependencies: [mfa],
             dependencies_count: non_neg_integer()
           }
         }
-  def elixir_funs_info(erlang_js_dir, stdlib_deps, opts) do
-    deferred_elixir_funs = Keyword.fetch!(opts, :deferred_elixir_funs)
+  def elixir_funs_info(availability, stdlib_deps, opts) do
     in_progress_erlang_funs = Keyword.fetch!(opts, :in_progress_erlang_funs)
-    deferred_erlang_funs = Keyword.fetch!(opts, :deferred_erlang_funs)
     overrides = Keyword.fetch!(opts, :overrides)
 
-    deferred_elixir_funs_set = MapSet.new(deferred_elixir_funs)
-
     erlang_funs_info =
-      erlang_funs_info(erlang_js_dir, stdlib_deps,
-        in_progress_erlang_funs: in_progress_erlang_funs,
-        deferred_erlang_funs: deferred_erlang_funs
+      erlang_funs_info(availability, stdlib_deps,
+        in_progress_erlang_funs: in_progress_erlang_funs
       )
 
     for {module, funs} <- stdlib_deps, {{fun, arity}, erlang_deps} <- funs, into: %{} do
@@ -243,7 +309,6 @@ defmodule Hologram.Framework do
           elixir_mfa,
           erlang_deps,
           erlang_funs_info,
-          deferred_elixir_funs_set,
           overrides
         )
 
@@ -265,44 +330,43 @@ defmodule Hologram.Framework do
 
   ## Parameters
 
-  - `erlang_js_dir` - Path to the directory containing manually ported Erlang functions
-  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/1`
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/1`
+  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/0`
   - `opts` - Keyword list with required keys:
-    - `:deferred_elixir_modules` - List of Elixir modules that are deferred
-    - `:deferred_elixir_funs` - List of Elixir MFA tuples that are deferred
     - `:in_progress_erlang_funs` - List of Erlang MFA tuples currently being worked on
-    - `:deferred_erlang_funs` - List of Erlang MFA tuples that are deferred
     - `:overrides` - Map of Elixir MFA tuples to `{status, progress}` tuples where
-      status is one of `:done`, `:in_progress`, `:todo`, or `:deferred` and progress is 
+      status is one of `:done`, `:in_progress`, or `:todo` and progress is
       an integer between 0 and 100. Both values override the calculated status and progress.
+
+  The status of a module is, in this order of precedence:
+
+  - `:done` - when all its functions are done (see `elixir_funs_info/3`),
+  - `:in_progress` - when some of its functions are done or in progress,
+  - `:todo` - otherwise.
   """
-  @spec elixir_modules_info(Path.t(), %{module => %{{fun, arity} => [mfa]}}, keyword()) :: %{
+  @spec elixir_modules_info(
+          erlang_funs_availability(),
+          %{module => %{{fun, arity} => [mfa]}},
+          keyword()
+        ) :: %{
           module => %{
             group: String.t(),
-            status: :done | :in_progress | :todo | :deferred,
+            status: :done | :in_progress | :todo,
             progress: non_neg_integer(),
             functions: [{atom, arity}],
             all_fun_count: non_neg_integer(),
             done_fun_count: non_neg_integer(),
             in_progress_fun_count: non_neg_integer(),
-            todo_fun_count: non_neg_integer(),
-            deferred_fun_count: non_neg_integer()
+            todo_fun_count: non_neg_integer()
           }
         }
-  def elixir_modules_info(erlang_js_dir, stdlib_deps, opts) do
-    deferred_elixir_modules = Keyword.fetch!(opts, :deferred_elixir_modules)
-    deferred_elixir_funs = Keyword.fetch!(opts, :deferred_elixir_funs)
+  def elixir_modules_info(availability, stdlib_deps, opts) do
     in_progress_erlang_funs = Keyword.fetch!(opts, :in_progress_erlang_funs)
-    deferred_erlang_funs = Keyword.fetch!(opts, :deferred_erlang_funs)
     overrides = Keyword.fetch!(opts, :overrides)
 
-    deferred_elixir_modules_set = MapSet.new(deferred_elixir_modules)
-
     elixir_funs_info =
-      elixir_funs_info(erlang_js_dir, stdlib_deps,
-        deferred_elixir_funs: deferred_elixir_funs,
+      elixir_funs_info(availability, stdlib_deps,
         in_progress_erlang_funs: in_progress_erlang_funs,
-        deferred_erlang_funs: deferred_erlang_funs,
         overrides: overrides
       )
 
@@ -325,9 +389,7 @@ defmodule Hologram.Framework do
           elixir_funs_info[{module, fun, arity}]
         end
 
-      status =
-        calculate_elixir_module_status(module, module_funs_info, deferred_elixir_modules_set)
-
+      status = calculate_elixir_module_status(module_funs_info)
       progress = calculate_elixir_module_progress(module_funs_info)
       fun_counts = aggregate_counts_by_status(module_funs_info, "fun", & &1.status)
 
@@ -340,8 +402,7 @@ defmodule Hologram.Framework do
          all_fun_count: length(funs_and_macros),
          done_fun_count: fun_counts.done_fun_count,
          in_progress_fun_count: fun_counts.in_progress_fun_count,
-         todo_fun_count: fun_counts.todo_fun_count,
-         deferred_fun_count: fun_counts.deferred_fun_count
+         todo_fun_count: fun_counts.todo_fun_count
        }}
     end
   end
@@ -351,34 +412,33 @@ defmodule Hologram.Framework do
 
   ## Parameters
 
-  - `erlang_js_dir` - Path to the directory containing manually ported Erlang functions
-  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/1`
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/1`
+  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/0`
   - `opts` - Keyword list with required keys:
-    - `:deferred_elixir_modules` - List of Elixir modules that are deferred
-    - `:deferred_elixir_funs` - List of Elixir MFA tuples that are deferred
     - `:in_progress_erlang_funs` - List of Erlang MFA tuples currently being ported
-    - `:deferred_erlang_funs` - List of Erlang MFA tuples that are deferred
     - `:overrides` - Map of Elixir MFA tuples to `{status, progress}` tuples where
-      status is one of `:done`, `:in_progress`, `:todo`, or `:deferred` and progress is 
+      status is one of `:done`, `:in_progress`, or `:todo` and progress is
       an integer between 0 and 100. Both values override the calculated status and progress.
   """
-  @spec elixir_overview_stats(Path.t(), %{module => %{{fun, arity} => [mfa]}}, keyword()) :: %{
+  @spec elixir_overview_stats(
+          erlang_funs_availability(),
+          %{module => %{{fun, arity} => [mfa]}},
+          keyword()
+        ) :: %{
           done_fun_count: non_neg_integer(),
           in_progress_fun_count: non_neg_integer(),
           todo_fun_count: non_neg_integer(),
-          deferred_fun_count: non_neg_integer(),
           done_module_count: non_neg_integer(),
           in_progress_module_count: non_neg_integer(),
           todo_module_count: non_neg_integer(),
-          deferred_module_count: non_neg_integer(),
           progress: non_neg_integer()
         }
-  def elixir_overview_stats(erlang_js_dir, stdlib_deps, opts) do
-    elixir_funs_info = elixir_funs_info(erlang_js_dir, stdlib_deps, opts)
+  def elixir_overview_stats(availability, stdlib_deps, opts) do
+    elixir_funs_info = elixir_funs_info(availability, stdlib_deps, opts)
     fun_status_fetcher = fn {_elixir_mfa, %{status: status}} -> status end
     fun_stats = aggregate_counts_by_status(elixir_funs_info, "fun", fun_status_fetcher)
 
-    elixir_modules_info = elixir_modules_info(erlang_js_dir, stdlib_deps, opts)
+    elixir_modules_info = elixir_modules_info(availability, stdlib_deps, opts)
     module_status_fetcher = fn {_module, %{status: status}} -> status end
 
     module_stats =
@@ -398,10 +458,8 @@ defmodule Hologram.Framework do
   which Erlang functions they depend on. Includes both functions and macros. 
   Manually ported functions are excluded.
 
-  ## Parameters
-
-  - `macro_deps` - Map of macro dependencies where keys are MFA tuples and values are lists of MFA tuples they depend on.
-    Edges from the key to each value in the list will be injected into the call graph.
+  A macro has no dependencies. It is expanded when the code compiles, so it always works itself, and
+  the functions called by the code it expands to have their own status.
 
   ## Return Structure
 
@@ -411,13 +469,15 @@ defmodule Hologram.Framework do
 
   ## Example
 
-      iex> deps = elixir_stdlib_erlang_deps(%{{Kernel, :!, 1} => [{Kernel, :in, 2}]})
+      iex> deps = elixir_stdlib_erlang_deps()
       iex> deps[Kernel][{:hd, 1}]
       [{:erlang, :hd, 1}]
+      iex> deps[Kernel][{:to_string, 1}]
+      []
   """
-  @spec elixir_stdlib_erlang_deps(%{mfa => [mfa]}) :: %{module => %{{fun, arity} => [mfa]}}
-  def elixir_stdlib_erlang_deps(macro_deps) do
-    graph = build_stdlib_call_graph(macro_deps)
+  @spec elixir_stdlib_erlang_deps :: %{module => %{{fun, arity} => [mfa]}}
+  def elixir_stdlib_erlang_deps do
+    graph = build_stdlib_call_graph()
 
     # Now query the graph for each documented stdlib function
     elixir_stdlib_module_groups()
@@ -456,39 +516,104 @@ defmodule Hologram.Framework do
   end
 
   @doc """
+  Returns whether each Erlang function of the Elixir standard library's call graph runs on the
+  client, on the running Elixir and Erlang/OTP versions.
+
+  The call graph is the one `build_stdlib_call_graph/0` builds, grown with the calls of the
+  functions compiled from each Erlang module it reaches (see `Hologram.Compiler.CompiledErlang.info/2`)
+  until it reaches no new Erlang module. A function is:
+
+  - `:missing` - when it is neither ported by hand in the given Erlang JS dir nor compiled from its
+    BEAM file,
+  - `:partial` - when it is ported or compiled, but some function it calls, directly or not,
+    through Erlang or Elixir functions, is missing,
+  - `:available` - otherwise.
+
+  Dynamic calls the compiler can't resolve aren't followed. Elixir functions are never missing.
+
+  ## Parameters
+
+  - `erlang_js_dir` - Path to the directory containing manually ported Erlang functions JavaScript files in the Hologram library
+
+  ## Returns
+
+  A map with an entry for every Erlang function in the grown call graph, which holds more than the
+  standard library's functions reach.
+
+  ## Example
+
+      iex> availability = erlang_funs_availability("assets/js/erlang")
+      iex> availability[{:erlang, :+, 2}]
+      :available
+  """
+  @spec erlang_funs_availability(Path.t()) :: erlang_funs_availability()
+  def erlang_funs_availability(erlang_js_dir) do
+    call_graph = start_stdlib_call_graph()
+    built_modules = grow_erlang_modules(call_graph, erlang_js_dir, %{})
+    graph = CallGraph.get_graph(call_graph)
+    CallGraph.stop(call_graph)
+
+    erlang_mfas =
+      graph.vertices
+      |> Map.keys()
+      |> Enum.filter(&erlang_fun_vertex?/1)
+
+    missing_mfas =
+      Enum.reject(erlang_mfas, fn {module, fun, arity} ->
+        %{info: info, hand_ported: hand_ported} = Map.fetch!(built_modules, module)
+
+        MapSet.member?(hand_ported, {fun, arity}) or CompiledErlang.compiled?(info, {fun, arity})
+      end)
+
+    missing_set = MapSet.new(missing_mfas)
+
+    reaching_missing_set =
+      graph
+      |> Digraph.reaching(missing_mfas)
+      |> MapSet.new()
+
+    Map.new(erlang_mfas, fn mfa ->
+      cond do
+        MapSet.member?(missing_set, mfa) -> {mfa, :missing}
+        MapSet.member?(reaching_missing_set, mfa) -> {mfa, :partial}
+        true -> {mfa, :available}
+      end
+    end)
+  end
+
+  @doc """
   Aggregates information about Erlang functions used by Elixir stdlib.
 
   ## Parameters
 
-  - `erlang_js_dir` - Path to the directory containing manually ported Erlang functions
-  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/1`
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/1`
+  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/0`
   - `opts` - Keyword list with required keys:
     - `:in_progress_erlang_funs` - List of MFA tuples currently being ported
-    - `:deferred_erlang_funs` - List of MFA tuples that are deferred
-    
-    Note: `:in_progress` takes precedence over `:deferred` when determining status.
+
+  The status of a function is, in this order of precedence:
+
+  - `:done` - when it is `:available`,
+  - `:in_progress` - when it is in `:in_progress_erlang_funs`,
+  - `:todo` - otherwise, when it is `:partial` or `:missing`.
+
+  Raises when the availability map lacks an Erlang function of `stdlib_deps`.
   """
-  @spec erlang_funs_info(Path.t(), %{module => %{{fun, arity} => [mfa]}}, keyword()) :: %{
+  @spec erlang_funs_info(
+          erlang_funs_availability(),
+          %{module => %{{fun, arity} => [mfa]}},
+          keyword()
+        ) :: %{
           mfa => %{
-            status: :done | :in_progress | :todo | :deferred,
+            status: :done | :in_progress | :todo,
             dependents: [mfa],
             dependents_count: non_neg_integer()
           }
         }
-  def erlang_funs_info(erlang_js_dir, stdlib_deps, opts) do
-    done_erlang_funs_set =
-      erlang_js_dir
-      |> list_ported_erlang_funs()
-      |> MapSet.new()
-
+  def erlang_funs_info(availability, stdlib_deps, opts) do
     in_progress_erlang_funs_set =
       opts
       |> Keyword.fetch!(:in_progress_erlang_funs)
-      |> MapSet.new()
-
-    deferred_erlang_funs_set =
-      opts
-      |> Keyword.fetch!(:deferred_erlang_funs)
       |> MapSet.new()
 
     stdlib_deps
@@ -499,9 +624,8 @@ defmodule Hologram.Framework do
       status =
         calculate_erlang_fun_status(
           erlang_mfa,
-          done_erlang_funs_set,
-          in_progress_erlang_funs_set,
-          deferred_erlang_funs_set
+          Map.fetch!(availability, erlang_mfa),
+          in_progress_erlang_funs_set
         )
 
       {erlang_mfa,
@@ -515,36 +639,73 @@ defmodule Hologram.Framework do
   end
 
   @doc """
+  Returns how each of the given Erlang functions gets to the client, on the running Elixir and
+  Erlang/OTP versions. The method of a function is:
+
+  - `:auto` - when it is compiled from its BEAM file, even when some function it calls is missing
+    (see `erlang_funs_availability/1`),
+  - `:manual` - when it is ported by hand, or neither ported nor compiled, as porting it by hand is
+    the only way left for it.
+
+  ## Parameters
+
+  - `mfas` - List of Erlang MFA tuples
+  - `erlang_js_dir` - Path to the directory containing manually ported Erlang functions JavaScript files in the Hologram library
+
+  ## Example
+
+      iex> erlang_funs_methods([{:elixir_aliases, :concat, 1}, {:lists, :keyfind, 3}], "assets/js/erlang")
+      %{{:elixir_aliases, :concat, 1} => :auto, {:lists, :keyfind, 3} => :manual}
+  """
+  @spec erlang_funs_methods([mfa], Path.t()) :: %{mfa => :auto | :manual}
+  def erlang_funs_methods(mfas, erlang_js_dir) do
+    infos =
+      mfas
+      |> Enum.map(fn {module, _fun, _arity} -> module end)
+      |> Enum.uniq()
+      |> TaskUtils.map_concurrently(&{&1, CompiledErlang.info(&1, erlang_js_dir)})
+      |> Map.new()
+
+    Map.new(mfas, fn {module, fun, arity} = mfa ->
+      if CompiledErlang.compiled?(infos[module], {fun, arity}) do
+        {mfa, :auto}
+      else
+        {mfa, :manual}
+      end
+    end)
+  end
+
+  @doc """
   Returns overview statistics of Erlang functions porting status.
 
   ## Parameters
 
-  - `erlang_js_dir` - Path to the directory containing manually ported Erlang functions
-  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/1`
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/1`
+  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/0`
   - `opts` - Keyword list with required keys:
     - `:in_progress_erlang_funs` - List of Erlang MFA tuples currently being ported
-    - `:deferred_erlang_funs` - List of Erlang MFA tuples that are deferred
   """
-  @spec erlang_overview_stats(Path.t(), %{module => %{{fun, arity} => [mfa]}}, keyword()) :: %{
-          done_count: non_neg_integer(),
-          in_progress_count: non_neg_integer(),
-          todo_count: non_neg_integer(),
-          deferred_count: non_neg_integer(),
+  @spec erlang_overview_stats(
+          erlang_funs_availability(),
+          %{module => %{{fun, arity} => [mfa]}},
+          keyword()
+        ) :: %{
+          done_fun_count: non_neg_integer(),
+          in_progress_fun_count: non_neg_integer(),
+          todo_fun_count: non_neg_integer(),
           progress: non_neg_integer()
         }
-  def erlang_overview_stats(erlang_js_dir, stdlib_deps, opts) do
-    erlang_funs_info = erlang_funs_info(erlang_js_dir, stdlib_deps, opts)
+  def erlang_overview_stats(availability, stdlib_deps, opts) do
+    erlang_funs_info = erlang_funs_info(availability, stdlib_deps, opts)
 
     status_fetcher = fn {_mfa, %{status: status}} -> status end
     stats = aggregate_counts_by_status(erlang_funs_info, "fun", status_fetcher)
 
-    # Deferred functions are excluded from the calculation
-    total_relevant_fun_count =
-      stats.done_fun_count + stats.todo_fun_count + stats.in_progress_fun_count
+    fun_count = map_size(erlang_funs_info)
 
     progress =
-      if total_relevant_fun_count > 0 do
-        round(stats.done_fun_count * 100 / total_relevant_fun_count)
+      if fun_count > 0 do
+        round(stats.done_fun_count * 100 / fun_count)
       else
         0
       end
@@ -581,16 +742,82 @@ defmodule Hologram.Framework do
     end)
   end
 
+  @doc """
+  Returns the hand-written labels of the Elixir standard library's status, as the opts that
+  `elixir_funs_info/3`, `elixir_modules_info/3`, `elixir_overview_stats/3`, `erlang_funs_info/3` and
+  `erlang_overview_stats/3` take.
+
+  ## Example
+
+      iex> stdlib_status_opts()
+      [
+        in_progress_erlang_funs: [{:erlang, :exit, 2}],
+        overrides: %{{Process, :sleep, 1} => {:todo, 0}, ...}
+      ]
+  """
+  @spec stdlib_status_opts :: keyword()
+  def stdlib_status_opts, do: @stdlib_status_opts
+
+  @doc """
+  Returns the warnings about the hand-written labels that the running Elixir and Erlang/OTP versions
+  contradict or don't need.
+
+  ## Parameters
+
+  - `availability` - Map of each Erlang MFA to `:available`, `:partial` or `:missing`, from `erlang_funs_availability/1`
+  - `stdlib_deps` - Precomputed Elixir stdlib Erlang dependencies from `elixir_stdlib_erlang_deps/0`
+  - `opts` - The labels, in the form `stdlib_status_opts/0` returns them
+
+  ## Returns
+
+  A list with a warning for each:
+
+  - in progress Erlang function that no Elixir function depends on,
+  - in progress Erlang function that is `:available`,
+  - overridden Elixir function that doesn't exist.
+  """
+  @spec stdlib_status_warnings(
+          erlang_funs_availability(),
+          %{module => %{{fun, arity} => [mfa]}},
+          keyword()
+        ) :: [String.t()]
+  def stdlib_status_warnings(availability, stdlib_deps, opts) do
+    dependents = dependents_by_erlang_mfa(stdlib_deps)
+    overrides = Keyword.fetch!(opts, :overrides)
+
+    in_progress_warnings =
+      opts
+      |> Keyword.fetch!(:in_progress_erlang_funs)
+      |> Enum.flat_map(fn mfa ->
+        cond do
+          not Map.has_key?(dependents, mfa) ->
+            ["#{format_mfa(mfa)} is labeled in progress but no Elixir function depends on it"]
+
+          availability[mfa] == :available ->
+            ["#{format_mfa(mfa)} is labeled in progress but is done, as it runs on the client"]
+
+          true ->
+            []
+        end
+      end)
+
+    override_warnings =
+      for {{module, fun, arity} = mfa, _override} <- overrides,
+          not match?(%{^module => %{{^fun, ^arity} => _deps}}, stdlib_deps),
+          do: "#{format_mfa(mfa)} has an override but doesn't exist"
+
+    in_progress_warnings ++ override_warnings
+  end
+
   # sobelow_skip ["DOS.BinToAtom"]
   defp aggregate_counts_by_status(items_info, item_type, status_fetcher) do
     Enum.reduce(
       items_info,
-      # credo:disable-for-lines:6 Credo.Check.Warning.UnsafeToAtom
+      # credo:disable-for-lines:5 Credo.Check.Warning.UnsafeToAtom
       %{
         "done_#{item_type}_count": 0,
         "in_progress_#{item_type}_count": 0,
-        "todo_#{item_type}_count": 0,
-        "deferred_#{item_type}_count": 0
+        "todo_#{item_type}_count": 0
       },
       fn item_info, acc ->
         status = status_fetcher.(item_info)
@@ -601,25 +828,15 @@ defmodule Hologram.Framework do
   end
 
   defp build_stdlib_ir_plt do
-    # Build IR PLT for all modules, then filter to only :elixir OTP app modules
-    # This includes both documented stdlib modules AND internal implementation modules
-    # that are part of the Elixir stdlib (e.g., String.Break, Enum.EmptyError)
-    ir_plt = Compiler.build_ir_plt()
-
-    stdlib_ir_items =
-      ir_plt
-      |> PLT.get_all()
-      |> Enum.filter(fn {module, _ir} ->
-        case :application.get_application(module) do
-          {:ok, :elixir} -> true
-          _other -> false
-        end
+    # Build the IR of the :elixir OTP app modules only, which keeps edges from non-stdlib modules out
+    # of the call graph. This includes both documented stdlib modules AND internal implementation
+    # modules that are part of the Elixir stdlib (e.g., String.Break, Enum.EmptyError).
+    stdlib_modules =
+      Enum.filter(Reflection.list_elixir_modules(), fn module ->
+        :application.get_application(module) == {:ok, :elixir}
       end)
 
-    # Build call graph only from :elixir app modules
-    # This ensures we only include edges within stdlib (including internal modules)
-    # and to Erlang modules, without edges from non-stdlib modules
-    PLT.start(items: stdlib_ir_items)
+    Compiler.build_ir_plt(modules: stdlib_modules)
   end
 
   defp calculate_elixir_fun_progress([], _erlang_funs_info), do: 100
@@ -629,18 +846,10 @@ defmodule Hologram.Framework do
     round(done_dep_count * 100 / length(erlang_deps))
   end
 
-  defp calculate_elixir_fun_status(
-         elixir_mfa,
-         erlang_deps,
-         erlang_funs_info,
-         deferred_elixir_funs_set
-       ) do
+  defp calculate_elixir_fun_status(erlang_deps, erlang_funs_info) do
     cond do
       Enum.all?(erlang_deps, &(erlang_funs_info[&1].status == :done)) ->
         :done
-
-      MapSet.member?(deferred_elixir_funs_set, elixir_mfa) ->
-        :deferred
 
       Enum.any?(erlang_deps, &(erlang_funs_info[&1].status in [:done, :in_progress])) ->
         :in_progress
@@ -659,13 +868,10 @@ defmodule Hologram.Framework do
     round(progress_sum / length(elixir_funs_info))
   end
 
-  defp calculate_elixir_module_status(module, elixir_funs_info, deferred_elixir_modules_set) do
+  defp calculate_elixir_module_status(elixir_funs_info) do
     cond do
       Enum.all?(elixir_funs_info, &(&1.status == :done)) ->
         :done
-
-      MapSet.member?(deferred_elixir_modules_set, module) ->
-        :deferred
 
       Enum.any?(elixir_funs_info, &(&1.status in [:done, :in_progress])) ->
         :in_progress
@@ -675,35 +881,26 @@ defmodule Hologram.Framework do
     end
   end
 
-  # Calculate progress as average of non-deferred function progresses
+  # Calculate progress as average of function progresses
   defp calculate_elixir_overall_progress(elixir_funs_info) do
-    non_deferred_funs =
-      Enum.filter(elixir_funs_info, fn {_elixir_mfa, info} -> info.status != :deferred end)
+    fun_count = map_size(elixir_funs_info)
 
-    non_deferred_fun_count = length(non_deferred_funs)
-
-    if non_deferred_fun_count > 0 do
+    if fun_count > 0 do
       total_progress =
-        Enum.reduce(non_deferred_funs, 0, fn {_elixir_mfa, info}, acc ->
+        Enum.reduce(elixir_funs_info, 0, fn {_elixir_mfa, info}, acc ->
           acc + info.progress
         end)
 
-      round(total_progress / non_deferred_fun_count)
+      round(total_progress / fun_count)
     else
       0
     end
   end
 
-  defp calculate_erlang_fun_status(
-         erlang_mfa,
-         done_erlang_funs_set,
-         in_progress_erlang_funs_set,
-         deferred_erlang_funs_set
-       ) do
+  defp calculate_erlang_fun_status(erlang_mfa, availability, in_progress_erlang_funs_set) do
     cond do
-      MapSet.member?(done_erlang_funs_set, erlang_mfa) -> :done
+      availability == :available -> :done
       MapSet.member?(in_progress_erlang_funs_set, erlang_mfa) -> :in_progress
-      MapSet.member?(deferred_erlang_funs_set, erlang_mfa) -> :deferred
       true -> :todo
     end
   end
@@ -729,6 +926,16 @@ defmodule Hologram.Framework do
     end
   end
 
+  # An Erlang function vertex: an MFA of a module without the Elixir prefix, built from its BEAM file
+  # like in the compiler, that is neither a records vertex nor the callback call vertex. A module with
+  # no BEAM file counts too: none of its functions can run on the client.
+  defp erlang_fun_vertex?({module, _fun, _arity} = mfa) do
+    mfa != CallGraph.callback_call_vertex() and not Reflection.alias?(module) and
+      not CallGraph.records_vertex?(mfa)
+  end
+
+  defp erlang_fun_vertex?(_vertex), do: false
+
   # The port files are the library's own. A ported module may not be loaded yet, so its name may not
   # exist as an atom.
   # sobelow_skip ["DOS.StringToAtom"]
@@ -747,6 +954,49 @@ defmodule Hologram.Framework do
     end)
   end
 
+  defp format_mfa({module, fun, arity}) do
+    Exception.format_mfa(module, fun, arity)
+  end
+
+  # Adds the edges of the compiled functions of every Erlang module the call graph's Erlang function
+  # vertices name and that isn't built yet, round after round, until no new Erlang module shows up.
+  # Returns the info and hand-ported functions of each built module.
+  defp grow_erlang_modules(call_graph, erlang_js_dir, built_modules) do
+    new_modules =
+      call_graph
+      |> CallGraph.vertices()
+      |> Enum.filter(&erlang_fun_vertex?/1)
+      |> Enum.map(fn {module, _fun, _arity} -> module end)
+      |> Enum.uniq()
+      |> Enum.reject(&Map.has_key?(built_modules, &1))
+
+    if new_modules == [] do
+      built_modules
+    else
+      newly_built_modules =
+        new_modules
+        |> TaskUtils.map_concurrently(fn module ->
+          info = CompiledErlang.info(module, erlang_js_dir)
+          hand_ported = CompiledErlang.hand_ported_functions(module, erlang_js_dir)
+
+          {module, %{info: info, hand_ported: hand_ported}}
+        end)
+        |> Map.new()
+
+      # Not in the tasks above: the edges are added with a cast, and the messages of different
+      # processes have no guaranteed order, so the next round could read the graph without them.
+      Enum.each(newly_built_modules, fn {module, %{info: info}} ->
+        CallGraph.build_beam_module(call_graph, module, info, nil)
+      end)
+
+      grow_erlang_modules(
+        call_graph,
+        erlang_js_dir,
+        Map.merge(built_modules, newly_built_modules)
+      )
+    end
+  end
+
   # Build a map of module => group
   defp map_module_to_group(module_groups) do
     module_groups
@@ -754,6 +1004,25 @@ defmodule Hologram.Framework do
       Enum.map(modules, fn module -> {module, group} end)
     end)
     |> Enum.into(%{})
+  end
+
+  # A vertex of an Elixir module from an OTP app other than :elixir.
+  defp non_stdlib_elixir_mfa?({module, _fun, _arity}) do
+    Reflection.elixir_module?(module) &&
+      match?({:ok, app} when app != :elixir, :application.get_application(module))
+  end
+
+  defp non_stdlib_elixir_mfa?(_non_mfa), do: false
+
+  defp put_erlang_funs_methods(erlang_funs_info, erlang_js_dir) do
+    methods =
+      erlang_funs_info
+      |> Map.keys()
+      |> erlang_funs_methods(erlang_js_dir)
+
+    Map.new(erlang_funs_info, fn {mfa, info} ->
+      {mfa, Map.put(info, :method, methods[mfa])}
+    end)
   end
 
   defp reachable_erlang_mfas(graph, source_mfa) do
@@ -766,17 +1035,9 @@ defmodule Hologram.Framework do
          elixir_mfa,
          erlang_deps,
          erlang_funs_info,
-         deferred_elixir_funs_set,
          overrides
        ) do
-    calculated_status =
-      calculate_elixir_fun_status(
-        elixir_mfa,
-        erlang_deps,
-        erlang_funs_info,
-        deferred_elixir_funs_set
-      )
-
+    calculated_status = calculate_elixir_fun_status(erlang_deps, erlang_funs_info)
     calculated_progress = calculate_elixir_fun_progress(erlang_deps, erlang_funs_info)
 
     # Apply status and progress overrides if present
@@ -784,5 +1045,26 @@ defmodule Hologram.Framework do
       {override_status, override_progress} -> {override_status, override_progress}
       nil -> {calculated_status, calculated_progress}
     end
+  end
+
+  # The lists come in a different order on each run, which would make equal statuses differ.
+  defp sort_list_values(funs_info, key) do
+    Map.new(funs_info, fn {mfa, info} -> {mfa, Map.update!(info, key, &Enum.sort/1)} end)
+  end
+
+  # Builds the call graph of the Elixir standard library without the vertices of non-stdlib
+  # Elixir modules (keeps only :elixir app and Erlang modules).
+  defp start_stdlib_call_graph do
+    call_graph =
+      build_stdlib_ir_plt()
+      |> Compiler.build_call_graph()
+      |> CallGraph.remove_manually_ported_mfas()
+
+    non_stdlib_elixir_mfas =
+      call_graph
+      |> CallGraph.vertices()
+      |> Enum.filter(&non_stdlib_elixir_mfa?/1)
+
+    CallGraph.remove_vertices(call_graph, non_stdlib_elixir_mfas)
   end
 end

@@ -4776,6 +4776,69 @@ const Erlang = {
   // End list_to_pid/1
   // Deps: []
 
+  // Start list_to_port/1
+  "list_to_port/1": (codePoints) => {
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "list_to_port", [
+        codePoints,
+      ]);
+    };
+
+    if (!Type.isProperList(codePoints)) {
+      raiseBadarg();
+    }
+
+    // The BEAM reads at most 38 characters
+    if (Type.listLength(codePoints) > 38) {
+      raiseBadarg();
+    }
+
+    const segments = [];
+
+    for (const item of Type.listItems(codePoints)) {
+      if (
+        !Type.isInteger(item) ||
+        !Bitstring.isUnicodeScalarValue(Type.integerToBigInt(item))
+      ) {
+        raiseBadarg();
+      }
+
+      segments.push(Type.bitstringSegment(item, {type: "utf8"}));
+    }
+
+    const regex = /^#Port<([0-9]+)\.([0-9]+)>$/;
+    const matches = Bitstring.toText(Type.bitstring(segments)).match(regex);
+
+    if (matches === null) {
+      raiseBadarg();
+    }
+
+    // The BEAM reads the node number into 32 bits and the ID into 64, so larger ones wrap around
+    const localIncarnationId = Number(BigInt.asUintN(32, BigInt(matches[1])));
+    const id = BigInt.asUintN(64, BigInt(matches[2]));
+
+    const portInfo = ERTS.nodeTable.getNodeAndCreation(localIncarnationId);
+
+    if (portInfo === null) {
+      raiseBadarg();
+    }
+
+    // The BEAM limits only the IDs of its own ports, to 60 bits
+    if (localIncarnationId === 0 && id > 0xfffffffffffffffn) {
+      raiseBadarg();
+    }
+
+    // A port ID is a Number, or a BigInt when a Number can't hold it exactly
+    const number = Number(id);
+
+    return Type.port(portInfo.node, [
+      Number.isSafeInteger(number) ? number : id,
+      portInfo.creation,
+    ]);
+  },
+  // End list_to_port/1
+  // Deps: []
+
   // Start list_to_ref/1
   "list_to_ref/1": (codePoints) => {
     const raiseBadarg = () => {
@@ -5496,6 +5559,30 @@ const Erlang = {
   // End not/1
   // Deps: []
 
+  // OTP's Erlang code waits for the new port with a receive. The client can't open a port, so there's
+  // never one to wait for.
+  // Start open_port/2
+  "open_port/2": (name, opts) => {
+    const reason = Type.atomToString(
+      Erlang_Erts_Internal["open_port/2"](name, opts),
+    );
+
+    if (reason === "badopt") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "open_port",
+        [name, opts],
+        "erl_erts_errors",
+        "badopt",
+      );
+    }
+
+    Interpreter.raiseBifError(reason, "erlang", "open_port", [name, opts]);
+  },
+  // End open_port/2
+  // Deps: [:erts_internal.open_port/2]
+
   // Start or/2
   "or/2": (left, right) => {
     if (!Type.isBoolean(left) || !Type.isBoolean(right)) {
@@ -5558,6 +5645,187 @@ const Erlang = {
     return Bitstring.toCodepoints(Type.bitstring(pidText));
   },
   // End pid_to_list/1
+  // Deps: []
+
+  // OTP's Erlang code of port_call/2,3, port_close/1, port_command/2,3, port_connect/2, port_control/3
+  // and port_info/1,2 waits for the port's reply with a receive. The client never has an open port, so
+  // there's never a reply to wait for.
+  // Start port_call/2
+  "port_call/2": (port, data) => {
+    const reason = Type.atomToString(
+      Erlang_Erts_Internal["port_call/3"](port, Type.integer(0), data),
+    );
+
+    Interpreter.raiseBifError(reason, "erlang", "port_call", [port, data]);
+  },
+  // End port_call/2
+  // Deps: [:erts_internal.port_call/3]
+
+  // Start port_call/3
+  "port_call/3": (port, operation, data) => {
+    const reason = Type.atomToString(
+      Erlang_Erts_Internal["port_call/3"](port, operation, data),
+    );
+
+    Interpreter.raiseBifError(reason, "erlang", "port_call", [
+      port,
+      operation,
+      data,
+    ]);
+  },
+  // End port_call/3
+  // Deps: [:erts_internal.port_call/3]
+
+  // Start port_close/1
+  "port_close/1": (port) => {
+    const reason = Type.atomToString(
+      Erlang_Erts_Internal["port_close/1"](port),
+    );
+
+    Interpreter.raiseBifError(reason, "erlang", "port_close", [port]);
+  },
+  // End port_close/1
+  // Deps: [:erts_internal.port_close/1]
+
+  // Start port_command/2
+  "port_command/2": (port, data) => {
+    const reason = Type.atomToString(
+      Erlang_Erts_Internal["port_command/3"](port, data, Type.list()),
+    );
+
+    Interpreter.raiseBifError(reason, "erlang", "port_command", [port, data]);
+  },
+  // End port_command/2
+  // Deps: [:erts_internal.port_command/3]
+
+  // Start port_command/3
+  "port_command/3": (port, data, opts) => {
+    const reason = Type.atomToString(
+      Erlang_Erts_Internal["port_command/3"](port, data, opts),
+    );
+
+    if (reason === "badopt") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "port_command",
+        [port, data, opts],
+        "erl_erts_errors",
+        "badopt",
+      );
+    }
+
+    Interpreter.raiseBifError(reason, "erlang", "port_command", [
+      port,
+      data,
+      opts,
+    ]);
+  },
+  // End port_command/3
+  // Deps: [:erts_internal.port_command/3]
+
+  // Start port_connect/2
+  "port_connect/2": (port, pid) => {
+    const reason = Type.atomToString(
+      Erlang_Erts_Internal["port_connect/2"](port, pid),
+    );
+
+    Interpreter.raiseBifError(reason, "erlang", "port_connect", [port, pid]);
+  },
+  // End port_connect/2
+  // Deps: [:erts_internal.port_connect/2]
+
+  // Start port_control/3
+  "port_control/3": (port, operation, data) => {
+    const reason = Type.atomToString(
+      Erlang_Erts_Internal["port_control/3"](port, operation, data),
+    );
+
+    Interpreter.raiseBifError(reason, "erlang", "port_control", [
+      port,
+      operation,
+      data,
+    ]);
+  },
+  // End port_control/3
+  // Deps: [:erts_internal.port_control/3]
+
+  // The client never has an open port.
+  // Start port_get_data/1
+  "port_get_data/1": (port) => {
+    Interpreter.raiseBifError("badarg", "erlang", "port_get_data", [port]);
+  },
+  // End port_get_data/1
+  // Deps: []
+
+  // Start port_info/1
+  "port_info/1": (port) => {
+    const result = Erlang_Erts_Internal["port_info/1"](port);
+
+    if (Type.atomToString(result) === "badarg") {
+      Interpreter.raiseBifError("badarg", "erlang", "port_info", [port]);
+    }
+
+    return result;
+  },
+  // End port_info/1
+  // Deps: [:erts_internal.port_info/1]
+
+  // Start port_info/2
+  "port_info/2": (port, item) => {
+    const result = Erlang_Erts_Internal["port_info/2"](port, item);
+
+    if (Type.atomToString(result) === "badtype") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "port_info",
+        [port, item],
+        "erl_erts_errors",
+        "badtype",
+      );
+    }
+
+    return result;
+  },
+  // End port_info/2
+  // Deps: [:erts_internal.port_info/2]
+
+  // The client never has an open port.
+  // Start port_set_data/2
+  "port_set_data/2": (port, data) => {
+    Interpreter.raiseBifError("badarg", "erlang", "port_set_data", [
+      port,
+      data,
+    ]);
+  },
+  // End port_set_data/2
+  // Deps: []
+
+  // Start port_to_list/1
+  "port_to_list/1": (port) => {
+    if (!Type.isPort(port)) {
+      Interpreter.raiseBifError("badarg", "erlang", "port_to_list", [port]);
+    }
+
+    const [id, creation] = port.segments;
+
+    const localIncarnationId = ERTS.nodeTable.getLocalIncarnationId(
+      port.node,
+      creation,
+    );
+
+    return Type.charlist(`#Port<${localIncarnationId}.${id}>`);
+  },
+  // End port_to_list/1
+  // Deps: []
+
+  // The client never has an open port.
+  // Start ports/0
+  "ports/0": () => {
+    return Type.list();
+  },
+  // End ports/0
   // Deps: []
 
   // Start posixtime_to_universaltime/1

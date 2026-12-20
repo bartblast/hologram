@@ -90,8 +90,10 @@ export default class HologramBoxedError extends Error {
   // Re-derives the normalized struct, its blamed counterpart and the display
   // message using the given boxed stacktrace. Both derivations may depend on
   // the raising frame's args and error_info, which :erlang.error/3 attaches
-  // only after construction. A throw or an exit has no struct, but its message
-  // shows the stacktrace, which may have been replaced since construction.
+  // only after construction. The struct is what rescue gets, so it's given the
+  // stacktrace only for the reasons rescue passes it for. A throw or an exit has
+  // no struct, but its message shows the stacktrace, which may have been
+  // replaced since construction.
   rederive(boxedStacktrace) {
     if (Type.atomToString(this.kind) !== "error") {
       this.message = $.#report(this);
@@ -108,7 +110,13 @@ export default class HologramBoxedError extends Error {
     HologramBoxedError.#isDeriving = true;
 
     try {
-      this.struct = Interpreter.normalizeError(this.value, derivationTrace);
+      this.struct = Interpreter.normalizeError(
+        this.value,
+        $.#isNormalizedWithStacktrace(this.value)
+          ? derivationTrace
+          : Type.list(),
+      );
+
       this.blamedStruct = Interpreter.blameError(this.value, derivationTrace);
 
       this.type = Interpreter.getErrorType(this);
@@ -173,6 +181,28 @@ export default class HologramBoxedError extends Error {
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       return `(${error.type}) ${error.text}`;
     }
+  }
+
+  // Tells whether rescue normalizes the reason with the stacktrace. Elixir's compiler passes it only
+  // for these reasons (dynamic_normalize/3 in elixir_erl_try.erl), so a rescued exception lacks the
+  // details that the raising frame's error_info would add for any other reason. A clause naming only
+  // KeyError also passes it for {:badkey, key, map}, which normalizes the same either way.
+  static #isNormalizedWithStacktrace(reason) {
+    if (Type.isAtom(reason)) {
+      return ["badarg", "function_clause", "system_limit", "undef"].includes(
+        Type.atomToString(reason),
+      );
+    }
+
+    if (!Type.isTuple(reason) || Type.tupleSize(reason) !== 2) {
+      return false;
+    }
+
+    const tag = Type.tupleGet(reason, 0);
+
+    return (
+      Type.isAtom(tag) && ["badarg", "badkey"].includes(Type.atomToString(tag))
+    );
   }
 
   // The error as it arrived, with no Elixir run to refine it: an exception struct stands as its

@@ -252,33 +252,19 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       args: filelib_args(),
       other_modules: [:filename, :lists, :os, :sets, :unicode, :unicode_util],
       skipped: [
-        # every call reaches file:read_file_info/1, which the client lacks (#1532)
-        file_size: 1,
-        # every call reaches application:get_env/2, which the client lacks, and then
-        # file:read_file_info/1, which the client lacks too (#1532)
+        # every call reaches application:get_env/2, which the client lacks
         find_file: 2,
-        # every call that doesn't raise reaches application:get_env/2, which the client lacks, and then
-        # file:read_file_info/1, which the client lacks too (#1532)
+        # every call that doesn't raise reaches application:get_env/2, which the client lacks
         find_source: 1,
-        # every call reaches application:get_env/2, which the client lacks, and then
-        # file:read_file_info/1, which the client lacks too (#1532)
+        # every call reaches application:get_env/2, which the client lacks
         find_source: 2,
-        # every call that doesn't raise reaches file:list_dir/1 and then file:read_file_info/1, which
-        # the client lacks (#1532)
+        # every call that doesn't raise reaches file:list_dir/1, which the client lacks (#1532)
         fold_files: 5,
-        # every call reaches file:read_file_info/1, which the client lacks (#1532)
-        is_dir: 1,
-        # every call reaches file:read_file_info/1, which the client lacks (#1532)
-        is_file: 1,
-        # every call reaches file:read_file_info/1, which the client lacks (#1532)
-        is_regular: 1,
-        # every call reaches file:read_file_info/1, which the client lacks (#1532)
-        last_modified: 1,
-        # every call that doesn't raise reaches file:list_dir/1, file:read_file_info/1 or
-        # file:read_link_info/1, which the client lacks (#1532)
+        # every call that doesn't raise reaches file:list_dir/1 or file:read_link_info/1, which the
+        # client lacks (#1532)
         wildcard: 1,
-        # every call that doesn't raise reaches file:list_dir/1, file:read_file_info/1 or
-        # file:read_link_info/1, which the client lacks (#1532)
+        # every call that doesn't raise reaches file:list_dir/1 or file:read_link_info/1, which the
+        # client lacks (#1532)
         wildcard: 2
       ]
     )
@@ -405,9 +391,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   defp assert_os_runs_like_beam(tmp_dir, platform_known \\ %{}) do
-    # The run calls each function that compiles on the BEAM too. cmd/1 and cmd/2 would run drawn strings
-    # in a shell once os:do_cmd/2 compiles, and internal_init_cmd_shell/0 sets the shell they use for
-    # the whole VM.
+    # The run calls each function on the BEAM too. There cmd/1 and cmd/2 would run drawn strings in a
+    # shell, and internal_init_cmd_shell/0 sets the shell they use for the whole VM.
     with_side_effects = [cmd: 1, cmd: 2, internal_init_cmd_shell: 0]
     only = :os.module_info(:exports) -- ([module_info: 0, module_info: 1] ++ with_side_effects)
 
@@ -429,11 +414,9 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         ),
       other_modules: [:erlang],
       skipped: [
-        # every call reaches filename:pathtype/1, which this test's runtime doesn't load, and then
-        # file:read_file_info/1, which the client lacks (#1532)
+        # every call reaches filename:pathtype/1, which this test's runtime doesn't load
         find_executable: 1,
-        # every call reaches filename:pathtype/1, which this test's runtime doesn't load, and then
-        # file:read_file_info/1, which the client lacks (#1532)
+        # every call reaches filename:pathtype/1, which this test's runtime doesn't load
         find_executable: 2
       ]
     )

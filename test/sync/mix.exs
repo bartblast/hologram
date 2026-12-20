@@ -14,8 +14,7 @@ defmodule HologramSyncTests.MixProject do
       {:credo, "~> 1.0", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.0", only: [:dev, :test], runtime: false},
       {:hologram,
-       git: "https://github.com/bartblast/hologram.git",
-       ref: "9bcf96b942795da6fa4502a2ce480ef37a603d62"},
+       if(url = System.get_env("HOLOGRAM_GIT"), do: [git: url], else: [path: "../.."])},
       {:jason, "~> 1.0"},
       {:phoenix, "~> 1.7"}
     ]

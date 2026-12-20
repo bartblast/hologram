@@ -18,6 +18,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   @erts_info [error_info: %{module: :erl_erts_errors}]
 
+  defp closed_port, do: port("0.99999")
+
   # Gives a byte 1 for each level, the leaf's bytes, then a byte 2 for each level.
   defp deep_iolist(leaf) do
     nest_deeply(leaf, &[1, [1, &1, 2] | <<2>>], div(@deep_nesting, 2))
@@ -50,6 +52,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   defp nest_deeply(leaf, wrapper, depth \\ @deep_nesting) do
     Enum.reduce(1..depth, leaf, fn _index, term -> wrapper.(term) end)
+  end
+
+  # A PID of another node
+  defp remote_pid do
+    :erlang.binary_to_term(<<131, 88, 119, 6, "a@host", 5::32, 0::32, 7::32>>)
+  end
+
+  # A port of another node
+  defp remote_port do
+    :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5::64, 7::32>>)
   end
 
   describe "*/2" do
@@ -8729,6 +8741,132 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "list_to_port/1" do
+    test "valid textual representation of port" do
+      # The port/1 helper calls list_to_port/1 itself, so the expected port is decoded instead.
+      port = :erlang.binary_to_term(<<131, 120, 119, 13, "nonode@nohost", 11::64, 0::32>>)
+
+      assert :erlang.list_to_port(~c"#Port<0.11>") == port
+    end
+
+    # Client-only: the BEAM knows the node only while it's connected to it
+    # test "textual representation of a server node port"
+
+    # Client-only: the BEAM knows the node only while it's connected to it
+    # test "reads back what port_to_list/1 writes for a server node port"
+
+    test "ID over 2^53" do
+      port = :erlang.list_to_port(~c"#Port<0.9007199254740993>")
+
+      assert :erlang.port_to_list(port) == ~c"#Port<0.9007199254740993>"
+    end
+
+    test "largest ID" do
+      port = :erlang.list_to_port(~c"#Port<0.1152921504606846975>")
+
+      assert :erlang.port_to_list(port) == ~c"#Port<0.1152921504606846975>"
+    end
+
+    test "ID that wraps around at 64 bits" do
+      assert :erlang.list_to_port(~c"#Port<0.18446744073709551621>") == port("0.5")
+    end
+
+    test "local incarnation ID that wraps around at 32 bits" do
+      assert :erlang.list_to_port(~c"#Port<4294967296.5>") == port("0.5")
+    end
+
+    test "38 characters" do
+      zeros = String.duplicate("0", 28)
+
+      assert :erlang.list_to_port(~c"#Port<0.#{zeros}5>") == port("0.5")
+    end
+
+    test "over 38 characters" do
+      zeros = String.duplicate("0", 29)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a port"),
+                   {:erlang, :list_to_port, [~c"#Port<0.#{zeros}5>"]}
+    end
+
+    test "too large ID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a port"),
+                   {:erlang, :list_to_port, [~c"#Port<0.1152921504606846976>"]}
+    end
+
+    # Client-only: the BEAM knows the node only while it's connected to it
+    # test "ID over 60 bits of a server node port"
+
+    test "non-existent local incarnation ID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a port"),
+                   {:erlang, :list_to_port, [~c"#Port<999.5>"]}
+    end
+
+    test "invalid textual representation of port" do
+      for text <- [
+            ~c"",
+            ~c"#Port<0>",
+            ~c"#Port<0.>",
+            ~c"#Port<.5>",
+            ~c"#Port<0.5.6>",
+            ~c"#Port<0.-5>",
+            ~c"#Port<0.5",
+            ~c"#Port<0.5>x",
+            ~c"x#Port<0.5>",
+            ~c"#port<0.5>"
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a textual representation of a port"),
+                     {:erlang, :list_to_port, [text]}
+      end
+    end
+
+    test "not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list"),
+                   {:erlang, :list_to_port, [123]}
+    end
+
+    test "improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list"),
+                   {:erlang, :list_to_port, [[?#, ?P | ?o]]}
+    end
+
+    test "a list that contains a non-integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a port"),
+                   {:erlang, :list_to_port, [[35, :abc, 80]]}
+    end
+
+    test "a list that contains an invalid codepoint" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a port"),
+                   {:erlang, :list_to_port, [[35, 255, 80]]}
+    end
+
+    test "a list that contains a surrogate" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a port"),
+                   {:erlang, :list_to_port, [[35, 0xD800, 80]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.list_to_port(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :list_to_port, [:abc], @erts_info}
+    end
+  end
+
   describe "list_to_ref/1" do
     test "valid textual representation of reference for local node" do
       assert :erlang.list_to_ref(~c"#Ref<0.1.2.3>") == ref("0.1.2.3")
@@ -10261,6 +10399,114 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "open_port/2" do
+    # A valid {:spawn, _} or {:fd, _, _} opens a port on the BEAM, so only the JavaScript tests have those.
+
+    test "program that does not exist" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":enoent"),
+                   {:erlang, :open_port, [{:spawn_executable, "/nosuch_hologram"}, []]}
+    end
+
+    test "program that does not exist, args option" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":enoent"),
+                   {:erlang, :open_port, [{:spawn_executable, "/nosuch_hologram"}, [args: ["a"]]]}
+    end
+
+    test "driver that does not exist" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid port name"),
+                   {:erlang, :open_port, [{:spawn_driver, "nosuch_hologram"}, []]}
+    end
+
+    test "name is not a tuple" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :open_port, [:abc, []]}
+    end
+
+    test "name is an empty tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid port name"),
+                   {:erlang, :open_port, [{}, []]}
+    end
+
+    test "name of an unknown kind" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid port name"),
+                   {:erlang, :open_port, [{:abc, "nosuch_hologram"}, []]}
+    end
+
+    test "args option for a command" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "must be spawn_executable"),
+                   {:erlang, :open_port, [{:spawn, "nosuch_hologram"}, [args: []]]}
+    end
+
+    test "directory is not a name" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid port name"),
+                   {:erlang, :open_port, [{:spawn_executable, "/nosuch_hologram"}, [cd: 1]]}
+    end
+
+    test "unknown option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid option in list"),
+                   {:erlang, :open_port, [{:spawn_executable, "/nosuch_hologram"}, [:abc]]}
+    end
+
+    test "options are not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid option in list"),
+                   {:erlang, :open_port, [{:spawn_executable, "/nosuch_hologram"}, :abc]}
+    end
+
+    test "options are an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid option in list"),
+                   {:erlang, :open_port,
+                    [{:spawn_executable, "/nosuch_hologram"}, [:binary | :eof]]}
+    end
+
+    test "name is not a tuple and an unknown option" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a tuple"},
+                     {2, "invalid option in list"}
+                   ]),
+                   {:erlang, :open_port, [:abc, [:abc]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term({})
+
+      top_frame =
+        try do
+          :erlang.open_port(arg, [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :open_port, [{}, []], @erts_info}
+    end
+
+    test "error frame carries args and error_info with the badopt cause" do
+      arg = wrap_term({})
+
+      top_frame =
+        try do
+          :erlang.open_port(arg, [:abc])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :open_port, [{}, [:abc]],
+                [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+    end
+  end
+
   describe "or/2" do
     test "true or true" do
       assert apply(:erlang, :or, wrap_term([true, true])) == true
@@ -10903,6 +11149,624 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert top_frame == {:erlang, :pid_to_list, [:abc], @erts_info}
     end
   end
+
+  describe "port_call/2" do
+    test "closed local port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_call, [closed_port(), :abc]}
+    end
+
+    test "server node port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_call, [remote_port(), :abc]}
+    end
+
+    test "atom that names no port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_call, [:nosuch_hologram, :abc]}
+    end
+
+    test "not a port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_call, [1, :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.port_call(arg, :abc)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :port_call, [1, :abc], @erts_info}
+    end
+  end
+
+  describe "port_call/3" do
+    test "closed local port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_call, [closed_port(), 0, :abc]}
+    end
+
+    test "server node port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a local port"),
+                   {:erlang, :port_call, [remote_port(), 0, :abc]}
+    end
+
+    test "atom that names no port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_call, [:nosuch_hologram, 0, :abc]}
+    end
+
+    test "not a port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a port"),
+                   {:erlang, :port_call, [1, 0, :abc]}
+    end
+
+    test "operation is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an integer"),
+                   {:erlang, :port_call, [closed_port(), :abc, :abc]}
+    end
+
+    test "operation is out of range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :port_call, [closed_port(), -1, :abc]}
+    end
+
+    test "not a port and the operation is not an integer" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([{1, "not a port"}, {2, "not an integer"}]),
+                   {:erlang, :port_call, [1, :abc, :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.port_call(arg, 0, :abc)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :port_call, [1, 0, :abc], @erts_info}
+    end
+  end
+
+  describe "port_close/1" do
+    test "closed local port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_close, [closed_port()]}
+    end
+
+    test "server node port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a local port"),
+                   {:erlang, :port_close, [remote_port()]}
+    end
+
+    test "atom that names no port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_close, [:nosuch_hologram]}
+    end
+
+    test "not a port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a port"),
+                   {:erlang, :port_close, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.port_close(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :port_close, [1], @erts_info}
+    end
+  end
+
+  describe "port_command/2" do
+    test "closed local port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_command, [closed_port(), "abc"]}
+    end
+
+    test "server node port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a local port"),
+                   {:erlang, :port_command, [remote_port(), "abc"]}
+    end
+
+    test "atom that names no port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_command, [:nosuch_hologram, "abc"]}
+    end
+
+    test "not a port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a port"),
+                   {:erlang, :port_command, [1, "abc"]}
+    end
+
+    test "data is not iodata" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an iodata term"),
+                   {:erlang, :port_command, [closed_port(), :abc]}
+    end
+
+    test "not a port and the data is not iodata" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([{1, "not a port"}, {2, "not an iodata term"}]),
+                   {:erlang, :port_command, [1, :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.port_command(arg, "abc")
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :port_command, [1, "abc"], @erts_info}
+    end
+  end
+
+  describe "port_command/3" do
+    test "closed local port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_command, [closed_port(), "abc", []]}
+    end
+
+    test "closed local port, valid options" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_command, [closed_port(), "abc", [:force, :nosuspend]]}
+    end
+
+    test "server node port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a local port"),
+                   {:erlang, :port_command, [remote_port(), "abc", []]}
+    end
+
+    test "atom that names no port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_command, [:nosuch_hologram, "abc", []]}
+    end
+
+    test "not a port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a port"),
+                   {:erlang, :port_command, [1, "abc", []]}
+    end
+
+    test "data is not iodata" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an iodata term"),
+                   {:erlang, :port_command, [closed_port(), :abc, []]}
+    end
+
+    test "unknown option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :port_command, [closed_port(), "abc", [:abc]]}
+    end
+
+    test "options are not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a list"),
+                   {:erlang, :port_command, [closed_port(), "abc", :abc]}
+    end
+
+    test "options are an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   {:erlang, :port_command, [closed_port(), "abc", [:force | :nosuspend]]}
+    end
+
+    test "all arguments are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a port"},
+                     {2, "not an iodata term"},
+                     {3, "invalid option in list"}
+                   ]),
+                   {:erlang, :port_command, [1, :abc, [:abc]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.port_command(arg, "abc", [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :port_command, [1, "abc", []], @erts_info}
+    end
+
+    test "error frame carries args and error_info with the badopt cause" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.port_command(arg, "abc", [:abc])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :port_command, [1, "abc", [:abc]],
+                [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "port_connect/2" do
+    test "closed local port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_connect, [closed_port(), self()]}
+    end
+
+    test "server node port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a local port"),
+                   {:erlang, :port_connect, [remote_port(), self()]}
+    end
+
+    test "atom that names no port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_connect, [:nosuch_hologram, self()]}
+    end
+
+    test "not a port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a port"),
+                   {:erlang, :port_connect, [1, self()]}
+    end
+
+    test "server node PID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a local pid"),
+                   {:erlang, :port_connect, [closed_port(), remote_pid()]}
+    end
+
+    test "not a PID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a pid"),
+                   {:erlang, :port_connect, [closed_port(), :abc]}
+    end
+
+    test "server node port and PID" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a local port"},
+                     {2, "not a local pid"}
+                   ]),
+                   {:erlang, :port_connect, [remote_port(), remote_pid()]}
+    end
+
+    test "not a port and not a PID" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([{1, "not a port"}, {2, "not a pid"}]),
+                   {:erlang, :port_connect, [1, :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.port_connect(arg, :abc)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :port_connect, [1, :abc], @erts_info}
+    end
+  end
+
+  describe "port_control/3" do
+    test "closed local port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_control, [closed_port(), 0, "abc"]}
+    end
+
+    test "server node port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a local port"),
+                   {:erlang, :port_control, [remote_port(), 0, "abc"]}
+    end
+
+    test "atom that names no port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_control, [:nosuch_hologram, 0, "abc"]}
+    end
+
+    test "not a port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a port"),
+                   {:erlang, :port_control, [1, 0, "abc"]}
+    end
+
+    test "operation is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an integer"),
+                   {:erlang, :port_control, [closed_port(), :abc, "abc"]}
+    end
+
+    test "operation is out of range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :port_control, [closed_port(), -1, "abc"]}
+    end
+
+    test "data is not iodata" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not an iodata term"),
+                   {:erlang, :port_control, [closed_port(), 0, :abc]}
+    end
+
+    test "all arguments are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a port"},
+                     {2, "not an integer"},
+                     {3, "not an iodata term"}
+                   ]),
+                   {:erlang, :port_control, [1, :abc, :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.port_control(arg, 0, "abc")
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :port_control, [1, 0, "abc"], @erts_info}
+    end
+  end
+
+  describe "port_get_data/1" do
+    test "closed local port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_get_data, [closed_port()]}
+    end
+
+    test "server node port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_get_data, [remote_port()]}
+    end
+
+    test "atom that names no port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_get_data, [:nosuch_hologram]}
+    end
+
+    test "not a port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_get_data, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.port_get_data(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :port_get_data, [1], @erts_info}
+    end
+  end
+
+  describe "port_info/1" do
+    test "closed local port" do
+      assert :erlang.port_info(closed_port()) == :undefined
+    end
+
+    test "server node port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a local port"),
+                   {:erlang, :port_info, [remote_port()]}
+    end
+
+    test "atom that names no port" do
+      assert :erlang.port_info(:nosuch_hologram) == :undefined
+    end
+
+    test "not a port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a port"),
+                   {:erlang, :port_info, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.port_info(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :port_info, [1], @erts_info}
+    end
+  end
+
+  describe "port_info/2" do
+    test "closed local port" do
+      assert :erlang.port_info(closed_port(), :id) == :undefined
+    end
+
+    test "server node port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a local port"),
+                   {:erlang, :port_info, [remote_port(), :id]}
+    end
+
+    test "atom that names no port" do
+      assert :erlang.port_info(:nosuch_hologram, :id) == :undefined
+    end
+
+    test "not a port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a port"),
+                   {:erlang, :port_info, [1, :id]}
+    end
+
+    test "unknown item, closed local port" do
+      assert :erlang.port_info(closed_port(), :abc) == :undefined
+    end
+
+    test "unknown item, not a port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a port"),
+                   {:erlang, :port_info, [1, :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.port_info(arg, :id)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :port_info, [1, :id],
+                [error_info: %{cause: :badtype, module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "port_set_data/2" do
+    test "closed local port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_set_data, [closed_port(), :abc]}
+    end
+
+    test "server node port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_set_data, [remote_port(), :abc]}
+    end
+
+    test "atom that names no port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_set_data, [:nosuch_hologram, :abc]}
+    end
+
+    test "not a port" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :port_set_data, [1, :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.port_set_data(arg, :abc)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :port_set_data, [1, :abc], @erts_info}
+    end
+  end
+
+  describe "port_to_list/1" do
+    test "local port" do
+      port = :erlang.binary_to_term(<<131, 120, 119, 13, "nonode@nohost", 11::64, 0::32>>)
+
+      assert :erlang.port_to_list(port) == ~c"#Port<0.11>"
+    end
+
+    test "ID over 2^53" do
+      port =
+        :erlang.binary_to_term(
+          <<131, 120, 119, 13, "nonode@nohost", 9_007_199_254_740_993::64, 0::32>>
+        )
+
+      assert :erlang.port_to_list(port) == ~c"#Port<0.9007199254740993>"
+    end
+
+    test "server node port" do
+      port = :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5::64, 7::32>>)
+
+      assert to_string(:erlang.port_to_list(port)) =~ ~r/^#Port<[1-9]\d*\.5>$/
+    end
+
+    test "not a port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a port"),
+                   {:erlang, :port_to_list, [123]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.port_to_list(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :port_to_list, [:abc], @erts_info}
+    end
+  end
+
+  # Client-only: the BEAM has open ports of its own
+  # describe "ports/0"
 
   describe "posixtime_to_universaltime/1" do
     test "epoch" do
