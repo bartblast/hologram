@@ -103,7 +103,8 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
   describe "literals" do
     @describetag :tmp_dir
 
-    # The list is made with several browsers' Unicode data. Here the one of this Node is checked.
+    # The list is made with several browsers' Unicode data. Here the one of this Node is checked, and
+    # CI runs this file on a Node for each of them.
     # Node's timeout is below ExUnit's own one, so that a Node that hangs gets killed.
     test "give the server's answer to every identifier question for every character", %{
       tmp_dir: tmp_dir
@@ -184,67 +185,78 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
   end
 
   describe "outdated_warning/1" do
-    setup do
-      {major, minor} = list().unicode_version
+    test "compares with the versions of the list" do
+      list_versions = list().unicode_versions
+      versions = %{otp: {99, 0}, elixir: {99, 0, 0}, regex_newer?: true}
 
-      versions = %{
-        otp: {major, minor},
-        elixir: {major, minor, 0},
-        regex_newer?: false
-      }
-
-      [list_version: "#{major}.#{minor}", major: major, minor: minor, versions: versions]
-    end
-
-    test "is nil for the list's version", %{versions: versions} do
-      assert outdated_warning(versions) == nil
-    end
-
-    test "is nil for older versions", %{major: major, versions: versions} do
-      assert outdated_warning(%{versions | otp: {major - 1, 9}, elixir: {major - 1, 9, 0}}) == nil
-    end
-
-    test "is nil for a newer patch version", %{major: major, minor: minor, versions: versions} do
-      assert outdated_warning(%{versions | elixir: {major, minor, 1}}) == nil
-    end
-
-    test "names Erlang/OTP when its version is newer", context do
-      %{list_version: list_version, major: major, versions: versions} = context
-
-      assert outdated_warning(%{versions | otp: {major + 1, 0}}) ==
-               "warning: this version of Hologram supports Unicode up to #{list_version}, " <>
-                 "but Erlang/OTP has Unicode #{major + 1}.0 - update Hologram, " <>
-                 "or the browser may treat some characters differently than the server"
-    end
-
-    test "names Elixir when its version is newer", context do
-      %{list_version: list_version, major: major, minor: minor, versions: versions} = context
-
-      assert outdated_warning(%{versions | elixir: {major, minor + 1, 0}}) ==
-               "warning: this version of Hologram supports Unicode up to #{list_version}, " <>
-                 "but Elixir has Unicode #{major}.#{minor + 1} - update Hologram, " <>
-                 "or the browser may treat some characters differently than the server"
-    end
-
-    test "names the regex engine when it has newer characters", context do
-      %{list_version: list_version, versions: versions} = context
-
-      assert outdated_warning(%{versions | regex_newer?: true}) ==
-               "warning: this version of Hologram supports Unicode up to #{list_version}, " <>
-                 "but the regex engine of Erlang/OTP has characters from a newer version " <>
-                 "- update Hologram, " <>
-                 "or the browser may treat some characters differently than the server"
-    end
-
-    test "names every newer source", %{major: major, versions: versions} do
-      warning = outdated_warning(%{versions | otp: {major + 1, 0}, elixir: {major + 1, 0, 0}})
-
-      assert warning =~
-               "but Erlang/OTP has Unicode #{major + 1}.0 and Elixir has Unicode #{major + 1}.0 -"
+      assert outdated_warning(versions) == outdated_warning(versions, list_versions)
     end
 
     test "is nil for the running server" do
       assert outdated_warning(server_versions()) == nil
+    end
+  end
+
+  describe "outdated_warning/2" do
+    setup do
+      [
+        list_versions: %{otp: {17, 1}, elixir: {18, 1}},
+        versions: %{otp: {17, 1}, elixir: {18, 1, 0}, regex_newer?: false}
+      ]
+    end
+
+    test "is nil for the list's versions", context do
+      assert outdated_warning(context.versions, context.list_versions) == nil
+    end
+
+    test "is nil for older versions", context do
+      versions = %{context.versions | otp: {16, 9}, elixir: {17, 9, 0}}
+
+      assert outdated_warning(versions, context.list_versions) == nil
+    end
+
+    test "is nil for a newer patch version", context do
+      versions = %{context.versions | elixir: {18, 1, 1}}
+
+      assert outdated_warning(versions, context.list_versions) == nil
+    end
+
+    test "names Erlang/OTP when only its version is newer, though not newer than Elixir's one",
+         context do
+      versions = %{context.versions | otp: {18, 0}}
+
+      assert outdated_warning(versions, context.list_versions) ==
+               "warning: this version of Hologram supports Unicode up to 17.1 in Erlang/OTP " <>
+                 "and up to 18.1 in Elixir, but Erlang/OTP has Unicode 18.0 - update Hologram, " <>
+                 "or the browser may treat some characters differently than the server"
+    end
+
+    test "names Elixir when only its version is newer, though not newer than Erlang/OTP's one",
+         context do
+      list_versions = %{otp: {18, 1}, elixir: {17, 1}}
+      versions = %{context.versions | otp: {18, 1}, elixir: {17, 2, 0}}
+
+      assert outdated_warning(versions, list_versions) ==
+               "warning: this version of Hologram supports Unicode up to 18.1 in Erlang/OTP " <>
+                 "and up to 17.1 in Elixir, but Elixir has Unicode 17.2 - update Hologram, " <>
+                 "or the browser may treat some characters differently than the server"
+    end
+
+    test "names the regex engine when it has newer characters", context do
+      versions = %{context.versions | regex_newer?: true}
+
+      assert outdated_warning(versions, context.list_versions) ==
+               "warning: this version of Hologram supports Unicode up to 17.1 in Erlang/OTP " <>
+                 "and up to 18.1 in Elixir, but the regex engine of Erlang/OTP has characters " <>
+                 "from a newer version - update Hologram, " <>
+                 "or the browser may treat some characters differently than the server"
+    end
+
+    test "names every newer source", context do
+      versions = %{context.versions | otp: {19, 0}, elixir: {19, 0, 0}}
+
+      assert outdated_warning(versions, context.list_versions) =~
+               "but Erlang/OTP has Unicode 19.0 and Elixir has Unicode 19.0 -"
     end
   end
 
@@ -253,8 +265,11 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
       text = """
       # A comment.
 
-      unicode_version
+      unicode_version.otp
         17.0
+
+      unicode_version.elixir
+        18.1
 
       unassigned
         0378-0379 0380
@@ -275,7 +290,7 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
 
       parsed = parse(text)
 
-      assert parsed.unicode_version == {17, 0}
+      assert parsed.unicode_versions == %{otp: {17, 0}, elixir: {18, 1}}
       assert parsed.unassigned == [{0x0378, 0x0379}, {0x0380, 0x0380}, {0x10FFFE, 0x10FFFF}]
       assert parsed.strings.category == [{0x0295, 0x0295}]
       assert parsed.strings.compose == [{0x105D2, 0x0307}, {0x113C2, 0x113B8}]
@@ -284,7 +299,7 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     end
 
     test "gives missing entries no items" do
-      parsed = parse("unicode_version\n  17.0\n")
+      parsed = parse("unicode_version.otp\n  17.0\nunicode_version.elixir\n  17.0\n")
 
       assert parsed.unassigned == []
       assert parsed.strings.category == []
@@ -294,8 +309,13 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     end
 
     test "reads Windows line endings" do
-      assert parse("unicode_version\r\n  17.0\r\n\r\nunassigned\r\n  0378\r\n").unassigned ==
-               [{0x0378, 0x0378}]
+      parsed =
+        parse(
+          "unicode_version.otp\r\n  17.0\r\n\r\nunicode_version.elixir\r\n  17.0\r\n\r\n" <>
+            "unassigned\r\n  0378\r\n"
+        )
+
+      assert parsed.unassigned == [{0x0378, 0x0378}]
     end
   end
 

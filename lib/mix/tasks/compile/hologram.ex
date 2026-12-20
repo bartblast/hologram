@@ -56,7 +56,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   ## Unicode
 
   The first run in a VM, when it compiles, prints a warning if Erlang/OTP or Elixir has a newer
-  Unicode version than the one this version of Hologram knows (see
+  Unicode version than the one this version of Hologram knows for it (see
   `Hologram.Compiler.UnicodeDifferences`). A run with nothing to compile prints none, and neither do
   the compiles after it in the same VM.
 

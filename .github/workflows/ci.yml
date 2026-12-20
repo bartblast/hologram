@@ -53,7 +53,7 @@ jobs:
   lib_tests:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
-    timeout-minutes: 45
+    timeout-minutes: 75
     name: Lib Tests (partition ${{ matrix.partition }} of ${{ matrix.partitions }}) on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
@@ -77,6 +77,8 @@ jobs:
       #   packages still use it, so we pin the latest LTS only, matching .tool-versions for
       #   dev/prod/CI parity. Floor rationale: the Web Crypto API requires Node 19+, and a few JS
       #   libs used by the JavaScript tests require Node 20+.
+      # - unicode_nodes marks the tier that also runs the Unicode differences tests on other Node.js
+      #   versions: the Ubuntu one with the highest Elixir and OTP.
       # - Windows only smoke-tests the newest Elixir on the newest OTP: Windows failures are
       #   OS-specific (paths, shell), not Elixir- or OTP-version-specific, so Ubuntu carries full
       #   coverage.
@@ -107,6 +109,7 @@ jobs:
             node: "24.13.0"
             partition: 1
             partitions: 1
+            unicode_nodes: true
           - os: windows-2022
             elixir: "1.20.5"
             otp: "29.2"
@@ -211,6 +214,48 @@ jobs:
         if: matrix.partition == 1
         timeout-minutes: 10
         run: mix test.js
+
+      # Steps: Execute the Unicode differences tests again, on a Node.js for each other Unicode
+      # version supported browsers have. They check lib/hologram/compiler/unicode_differences.txt
+      # with the Unicode data of the Node.js they run on:
+      # - 20.1.0 has Unicode 15.0
+      # - 22.3.0 has Unicode 15.1
+      # - 24.13.0, the matrix one, has Unicode 16.0, and the lib Elixir tests above cover it
+      # - 24.22.2 has Unicode 17.0
+      # When the list moves to a newer Unicode version, add a Node.js that has it here too.
+      # These steps change the job's Node.js, so they must stay the last ones.
+      - name: Set up Node.js 20.1.0
+        if: matrix.unicode_nodes
+        uses: actions/setup-node@v7
+        with:
+          node-version: "20.1.0"
+
+      - name: Run Unicode differences tests on Unicode 15.0
+        if: matrix.unicode_nodes
+        timeout-minutes: 10
+        run: mix test --warnings-as-errors --exclude database test/elixir/hologram/compiler/unicode_differences_test.exs
+
+      - name: Set up Node.js 22.3.0
+        if: matrix.unicode_nodes
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.3.0"
+
+      - name: Run Unicode differences tests on Unicode 15.1
+        if: matrix.unicode_nodes
+        timeout-minutes: 10
+        run: mix test --warnings-as-errors --exclude database test/elixir/hologram/compiler/unicode_differences_test.exs
+
+      - name: Set up Node.js 24.22.2
+        if: matrix.unicode_nodes
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.2"
+
+      - name: Run Unicode differences tests on Unicode 17.0
+        if: matrix.unicode_nodes
+        timeout-minutes: 10
+        run: mix test --warnings-as-errors --exclude database test/elixir/hologram/compiler/unicode_differences_test.exs
 
   lib_compile_task_tests:
     runs-on: ${{ matrix.os }}

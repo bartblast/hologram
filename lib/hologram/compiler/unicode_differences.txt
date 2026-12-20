@@ -1,7 +1,10 @@
 # The characters browsers and servers answer differently about, which the client gets the
 # server's answers for. Written by scripts/unicode_differences/update_list.exs, don't edit.
 
-unicode_version
+unicode_version.otp
+  17.0
+
+unicode_version.elixir
   17.0
 
 unassigned

@@ -55,6 +55,15 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   )
 
   @typedoc """
+  The highest Unicode version of `:unicode_util` and the highest one of Elixir's `String` among the
+  servers the browsers were compared with. They're apart because either can get ahead of the other.
+  """
+  @type list_versions :: %{
+          otp: {non_neg_integer, non_neg_integer},
+          elixir: {non_neg_integer, non_neg_integer}
+        }
+
+  @typedoc """
   Sorted ranges of characters that don't overlap, each with its first and last code point.
   """
   @type ranges :: [{non_neg_integer, non_neg_integer}]
@@ -79,7 +88,7 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   @type strings :: %{atom => ranges | [{non_neg_integer, non_neg_integer}]}
 
   @typedoc """
-  - `unicode_version` - the highest Unicode version of the servers the browsers were compared with
+  - `unicode_versions` - the Unicode versions of the servers the browsers were compared with
   - `unassigned` - the characters unassigned on all of those servers
   - `strings` - the characters some browser answers differently than one of those servers
   - `regex` - the characters that have some regex property in a browser but not on one of those
@@ -89,7 +98,7 @@ defmodule Hologram.Compiler.UnicodeDifferences do
     servers
   """
   @type t :: %{
-          unicode_version: {non_neg_integer, non_neg_integer},
+          unicode_versions: list_versions,
           unassigned: ranges,
           strings: strings,
           regex: ranges,
@@ -145,15 +154,24 @@ defmodule Hologram.Compiler.UnicodeDifferences do
 
   @doc """
   Returns the warning to print when a source of the server's answers has a newer Unicode version than
-  the list, or `nil` when none has. The client could then answer differently than the server about
-  the characters the list doesn't know. Only the major and minor versions count.
+  the list has for that source, or `nil` when none has. The client could then answer differently than
+  the server about the characters the list doesn't know. Only the major and minor versions count.
   """
   @spec outdated_warning(server_versions) :: String.t() | nil
   def outdated_warning(versions) do
-    list_version = list().unicode_version
+    outdated_warning(versions, list().unicode_versions)
+  end
 
+  @doc """
+  Returns the warning of `outdated_warning/1`, given the Unicode versions of the list.
+  """
+  @spec outdated_warning(server_versions, list_versions) :: String.t() | nil
+  def outdated_warning(versions, list_versions) do
     newer_sources =
-      for {name, version} <- [{"Erlang/OTP", versions.otp}, {"Elixir", versions.elixir}],
+      for {name, version, list_version} <- [
+            {"Erlang/OTP", versions.otp, list_versions.otp},
+            {"Elixir", versions.elixir, list_versions.elixir}
+          ],
           major_minor(version) > list_version,
           do: "#{name} has Unicode #{format_version(version)}"
 
@@ -168,7 +186,9 @@ defmodule Hologram.Compiler.UnicodeDifferences do
 
       sources ->
         "warning: this version of Hologram supports Unicode up to " <>
-          "#{format_version(list_version)}, but #{Enum.join(sources, " and ")} - update Hologram, " <>
+          "#{format_version(list_versions.otp)} in Erlang/OTP and up to " <>
+          "#{format_version(list_versions.elixir)} in Elixir, but " <>
+          "#{Enum.join(sources, " and ")} - update Hologram, " <>
           "or the browser may treat some characters differently than the server"
     end
   end
@@ -177,14 +197,11 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   Parses the text of a list. An entry is a line with its name, followed by indented lines with its
   items, separated by spaces. Lines starting with `#` are comments. Code points are hexadecimal: a
   range is written as `first-last`, or as one code point, and a pair as `first+second`. A missing
-  entry has no items.
+  entry has no items, except for the versions, which must be there.
   """
   @spec parse(String.t()) :: t
   def parse(text) do
     entries = parse_entries(text)
-
-    [version] = Map.fetch!(entries, "unicode_version")
-    [major, minor] = String.split(version, ".")
 
     strings =
       Map.new(@browser_questions, &{&1, parse_ranges(entries, "strings.#{&1}")})
@@ -196,7 +213,10 @@ defmodule Hologram.Compiler.UnicodeDifferences do
       end
 
     %{
-      unicode_version: {String.to_integer(major), String.to_integer(minor)},
+      unicode_versions: %{
+        otp: parse_version(entries, "unicode_version.otp"),
+        elixir: parse_version(entries, "unicode_version.elixir")
+      },
       unassigned: parse_ranges(entries, "unassigned"),
       strings: Map.put(strings, :compose, pairs),
       regex: parse_ranges(entries, "regex"),
@@ -443,6 +463,13 @@ defmodule Hologram.Compiler.UnicodeDifferences do
         [first, last] -> {String.to_integer(first, 16), String.to_integer(last, 16)}
       end
     end
+  end
+
+  defp parse_version(entries, name) do
+    [version] = Map.fetch!(entries, name)
+    [major, minor] = String.split(version, ".")
+
+    {String.to_integer(major), String.to_integer(minor)}
   end
 
   # A run for each listed character, with the indexes of its properties. The literal merges them.

@@ -5,7 +5,8 @@
 # answered differently to the list. With --fresh it starts the list over.
 #
 # Usage, once per supported OTP version, and once per Elixir version whose String.Tokenizer gives
-# other answers, with a Node for each Unicode version browsers have:
+# other answers, with a Node for each Unicode version browsers have (CI checks the list on the same
+# ones, see the lib_tests job in .github/workflows/ci.yml):
 #
 #   mix run --no-start scripts/unicode_differences/update_list.exs [--fresh] <node> ...
 #
@@ -37,7 +38,7 @@ defmodule UnicodeDifferencesUpdate do
       |> compare(node_paths)
 
     server_list = %{
-      unicode_version: max(otp_unicode_version(), elixir_unicode_version()),
+      unicode_versions: %{otp: :unicode_util.spec_version(), elixir: elixir_unicode_version()},
       unassigned: unassigned,
       strings: Enum.reduce(differences, %{}, &merge_strings(&1.strings, &2)),
       regex: Enum.reduce(differences, [], &union(&1.regex, &2)),
@@ -139,7 +140,10 @@ defmodule UnicodeDifferencesUpdate do
 
   defp merge(list1, list2) do
     %{
-      unicode_version: max(list1.unicode_version, list2.unicode_version),
+      unicode_versions: %{
+        otp: max(list1.unicode_versions.otp, list2.unicode_versions.otp),
+        elixir: max(list1.unicode_versions.elixir, list2.unicode_versions.elixir)
+      },
       unassigned: intersection(list1.unassigned, list2.unassigned),
       strings: merge_strings(list1.strings, list2.strings),
       regex: union(list1.regex, list2.regex),
@@ -157,13 +161,7 @@ defmodule UnicodeDifferencesUpdate do
     end)
   end
 
-  defp otp_unicode_version do
-    :unicode_util.spec_version()
-  end
-
   defp render(list) do
-    {major, minor} = list.unicode_version
-
     strings =
       for {question, [_item | _rest] = items} <- Enum.sort(list.strings) do
         render_item = if question == :compose, do: &render_pair/1, else: &render_range/1
@@ -184,7 +182,8 @@ defmodule UnicodeDifferencesUpdate do
         # The characters browsers and servers answer differently about, which the client gets the
         # server's answers for. Written by scripts/unicode_differences/update_list.exs, don't edit.
         """,
-        render_entry("unicode_version", ["#{major}.#{minor}"]),
+        render_entry("unicode_version.otp", [render_version(list.unicode_versions.otp)]),
+        render_entry("unicode_version.elixir", [render_version(list.unicode_versions.elixir)]),
         render_entry("unassigned", Enum.map(list.unassigned, &render_range/1))
         | strings ++ other_parts
       ],
@@ -213,6 +212,8 @@ defmodule UnicodeDifferencesUpdate do
   defp render_range({code_point, code_point}), do: hex(code_point)
 
   defp render_range({first, last}), do: "#{hex(first)}-#{hex(last)}"
+
+  defp render_version({major, minor}), do: "#{major}.#{minor}"
 
   defp run_node(node_path, input_path) do
     {output, status} =
