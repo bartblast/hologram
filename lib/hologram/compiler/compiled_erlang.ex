@@ -48,6 +48,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     PauseTargets,
     ProtocolDispatcher,
     Bytecode.ServerOnlyDefaults,
+    Bytecode.SmallIntegers,
     Bytecode.SpawnTargets,
     Bytecode.UnicodeTables,
     Bytecode.UnsupportedError,
