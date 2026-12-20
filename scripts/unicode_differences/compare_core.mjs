@@ -11,7 +11,16 @@ const MAX_CODE_POINT = 0x10ffff;
 
 const SURROGATES_FIRST = 0xd800;
 const SURROGATES_LAST = 0xdfff;
-const SURROGATES_COUNT = SURROGATES_LAST - SURROGATES_FIRST + 1;
+
+// Every character but the surrogates, in ranges whose characters all take the same number of UTF-16
+// units. U+FBFF and U+FC00 are apart because JavaScriptCore takes the two next to each other for a
+// surrogate pair, which says nothing about its Unicode data.
+const TEXT_RANGES = [
+  [0, SURROGATES_FIRST - 1],
+  [SURROGATES_LAST + 1, 0xfbff],
+  [0xfc00, 0xffff],
+  [0x10000, MAX_CODE_POINT],
+];
 
 const HANGUL_LV_FIRSTS = [0x10ff, 0x1100, 0x1112, 0x1113];
 const HANGUL_LV_SECONDS = [0x1160, 0x1161, 0x1175, 0x1176];
@@ -22,11 +31,28 @@ const HANGUL_LVT_FIRSTS = [
 
 const HANGUL_LVT_SECONDS = [0x11a7, 0x11a8, 0x11c2, 0x11c3];
 
+const COMPARERS = {
+  identifiers: compareIdentifiers,
+  regex: compareRegex,
+  strings: compareStrings,
+};
+
+// Takes the server's answers by part, and the client literals. Returns the differences by part.
+// Only the parts that have answers are compared.
+export function compare({answers, literals}) {
+  const differences = Object.entries(answers).map(([part, partAnswers]) => [
+    part,
+    COMPARERS[part](partAnswers, literals),
+  ]);
+
+  return Object.fromEntries(differences);
+}
+
 // Takes the server's answers about identifiers, with its runs as [first, last, class, scripts] and
 // its normalizations as [from, to], and the client literals {identifiers}. Returns the sorted ranges
 // of the characters with another class, normalization or scripts. The scripts are compared only for
 // the characters in the runs.
-export function compareIdentifiers({runs, normalizations}, literals) {
+function compareIdentifiers({runs, normalizations}, literals) {
   const client = new IdentifierUnicode(literals);
   const classes = new Map();
   const normalized = new Map(normalizations);
@@ -62,9 +88,9 @@ export function compareIdentifiers({runs, normalizations}, literals) {
 // Takes the server's ranges of characters by regex property, and the client literals
 // {unassigned, regex}. Returns, by property, the sorted ranges of the characters that have the
 // property for only one of the two. A property without any isn't there.
-export function compareRegex(answers, literals) {
+function compareRegex(answers, literals) {
   const client = new RegexUnicode(literals);
-  const text = everyCharacter();
+  const texts = TEXT_RANGES.map(([first, last]) => textOf(first, last));
   const unassignedRanges = client.unassignedRanges();
   const differences = {};
 
@@ -76,13 +102,17 @@ export function compareRegex(answers, literals) {
     const expected = new Uint8Array(MAX_CODE_POINT + 1);
 
     if (isInBrowser) {
-      for (const match of text.matchAll(
-        new RegExp(`\\p{${property}}+`, "gu"),
-      )) {
-        const lastIndex = match.index + match[0].length - 1;
+      const regex = new RegExp(`\\p{${property}}+`, "gu");
 
-        actual.fill(1, codePointAt(match.index), codePointAt(lastIndex) + 1);
-      }
+      TEXT_RANGES.forEach(([textFirst], index) => {
+        const unitsPerCharacter = textFirst > 0xffff ? 2 : 1;
+
+        for (const match of texts[index].matchAll(regex)) {
+          const first = textFirst + match.index / unitsPerCharacter;
+
+          actual.fill(1, first, first + match[0].length / unitsPerCharacter);
+        }
+      });
     }
 
     fill(actual, removed, 0);
@@ -114,7 +144,7 @@ export function compareRegex(answers, literals) {
 // the client literals {unassigned, strings}. Returns, by question, the sorted ranges of the
 // characters answered differently, each as its first and last code point. For compose it returns
 // the pairs.
-export function compareStrings({compose, ...answers}, literals) {
+function compareStrings({compose, ...answers}, literals) {
   const client = new StringUnicode(literals);
   const differences = {compose: comparePairs(client, compose, answers)};
 
@@ -133,19 +163,6 @@ function addToRanges(ranges, codePoint) {
   } else {
     ranges.push([codePoint, codePoint]);
   }
-}
-
-// Returns the code point the UTF-16 unit at the given index of everyCharacter() is a part of.
-function codePointAt(index) {
-  if (index < SURROGATES_FIRST) {
-    return index;
-  }
-
-  const astralIndex = 0x10000 - SURROGATES_COUNT;
-
-  return index < astralIndex
-    ? index + SURROGATES_COUNT
-    : 0x10000 + ((index - astralIndex) >> 1);
 }
 
 // Every pair made of a part of one of the server's pairs or a character with a canonical
@@ -241,19 +258,6 @@ function compareRuns(client, question, runs) {
   return ranges;
 }
 
-// Returns the text of every character but the surrogates, in order.
-function everyCharacter() {
-  const chars = [];
-
-  for (let codePoint = 0; codePoint <= MAX_CODE_POINT; codePoint++) {
-    if (codePoint < SURROGATES_FIRST || codePoint > SURROGATES_LAST) {
-      chars.push(String.fromCodePoint(codePoint));
-    }
-  }
-
-  return chars.join("");
-}
-
 function fill(characters, ranges, value) {
   for (const [first, last] of ranges) {
     characters.fill(value, first, last + 1);
@@ -272,4 +276,15 @@ function isSameAnswer(clientAnswer, answer, codePoint) {
 
 function normalizedPair(first, second) {
   return String.fromCodePoint(first, second).normalize("NFC").codePointAt(0);
+}
+
+// Returns the text of the characters from the first to the last one, in order.
+function textOf(first, last) {
+  const chars = [];
+
+  for (let codePoint = first; codePoint <= last; codePoint++) {
+    chars.push(String.fromCodePoint(codePoint));
+  }
+
+  return chars.join("");
 }
