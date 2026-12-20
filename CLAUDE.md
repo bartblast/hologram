@@ -1,15 +1,13 @@
 # Hologram
 
-## Test apps and the Hologram dep ref
+## Test apps and the Hologram dep
 
-The test apps under `test/` that depend on Hologram through a git dep (the `git:` entry in their `mix.exs`) build from the commit their ref points at, not from the working tree.
+The test apps under `test/` that depend on Hologram take it as a path dep, so they build from this checkout, uncommitted changes included. A library change needs no change in their `mix.exs` or `mix.lock`.
 
-- The library is the code the git dep builds from (`lib/`, `assets/` and the like). Changes to tests, test apps, docs, llms files, CI or config don't count, and neither do changes to only comments, `@doc` or `@moduledoc` in the library.
-- Bump a test app's ref only when the library changed since the commit the ref points at. A feature test commit never makes another bump needed.
-- Before implementing feature tests, bump the ref in all feature test apps to the last commit that changed the library, then compile the feature test app. Skip the bump when the refs already point there, for example on a second feature test commit with no library change in between.
-- A branch that changes the library ends with a commit that bumps the refs in all test apps to the last commit that changed the library, even when it has no feature tests. That commit skips any test app whose ref already points there. A branch that changes only CI, config or the test apps themselves gets no bump commit.
-- After any bump, update each bumped test app's `mix.lock` by replacing the old Hologram commit hash with the new one. It appears twice on the `hologram` line, and the umbrella apps share `test/umbrella/mix.lock`. For a bump commit, don't run `mix deps.get`, compile the test apps or run their tests: CI does all of that.
-- Before running a test app's tests or checks locally, for example the feature tests right after their bump, run `mix deps.get` in it, then delete the formatter caches by running `find test/*/_build -name cached_dot_formatter -delete` from the repo root. If a format check still asks for parentheses on `attribute`, `allow`, `relationship`, `role` or `policy`, the test app's Hologram copy is stale. Never fix it by formatting the files.
+- Before running a test app after a change to what the compiler keeps between builds, like the call graph or the module infos, delete `_build/<env>/lib/hologram` in the test app's folder (`test/umbrella` for the umbrella apps). Otherwise the app can read the old data back without an error.
+- When the library's `.formatter.exs` changed, delete the formatter caches before checking a test app's format, by running `find test/*/_build -name cached_dot_formatter -delete` from the repo root. If a format check asks for parentheses on `attribute`, `allow`, `relationship`, `role` or `policy`, the cache is stale. Never fix it by formatting the files.
+- CI builds the test apps from the unpacked Hex package instead. `.github/scripts/hologram_package.sh` commits the package to a git repo of its own, and the apps take it as a git dep from the URL in the `HOLOGRAM_GIT` env variable. A file the library needs but `package/0` in `mix.exs` doesn't list fails there, not locally.
+- To run a test app against the package locally, run `RUNNER_TEMP=<absolute dir> GITHUB_ENV=<absolute dir>/env bash .github/scripts/hologram_package.sh` from the repo root, with a new folder outside the repo as `<dir>`. Then set `HOLOGRAM_GIT=file://<absolute dir>/hologram` on each of the app's commands, `mix deps.get` first. It writes a `hologram` line to the app's `mix.lock`: remove that line by hand afterwards and never commit it.
 
 ## Running tests
 
@@ -29,7 +27,7 @@ Run these for each project a change touches: the library from the repo root, a t
 - JavaScript format: `mix format.js`, in the library and the features app. It formats the whole tree, which takes a few seconds.
 - Elixir lint: `mix credo --strict <files>`.
 - JavaScript lint: `mix eslint`, from the repo root. It lints the whole tree, which takes a few seconds.
-- Dialyzer: `mix dialyzer`, when the change touches the project's Elixir code. It always checks the whole project.
+- Dialyzer: `mix dialyzer`, when the change touches the project's Elixir code. It always checks the whole project. In a test app, run `mix dialyzer --force-check`, since a plain run keeps the old Hologram in its PLT while `mix.lock` is unchanged.
 - New Elixir test files: `mix holo.check.test_file_names test/elixir` in the library, `mix holo.check.test_file_names test` in a test app.
 
 ## Bug fixes
@@ -37,7 +35,7 @@ Run these for each project a change touches: the library from the repo root, a t
 New tests for a bug fix must fail without the fix, and fail because of the bug, not a compile error.
 
 - Unit tests: undo the fix by hand, run only the new unit tests, then put the fix back.
-- Feature tests: run only the new feature tests, once on the fix and once with the Hologram dep pinned to the pre-fix commit, then restore the pin.
+- Feature tests: run only the new feature tests, once on the fix and once with the fix undone by hand in the library, then put the fix back. Before each of the two runs, delete `_build/<env>/lib/hologram` in the test app's folder.
 
 ## Docs
 
