@@ -286,9 +286,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   end
 
   # A guard BIF whose arguments have a check (see GuardChecks) jumps to the fail label when the
-  # check fails, so the error the call would raise is never built. Without a check, a boxed error
-  # from the call means the guard failed. Any other JS error is a bug or a function that isn't
-  # ported yet and keeps propagating. No boxed error escapes, so no location is written.
+  # check fails, so the error the call would raise is never built. Without a check, or after one
+  # that doesn't rule out every raise, a boxed error from the call means the guard failed. Any
+  # other JS error is a bug or a function that isn't ported yet and keeps propagating. No boxed
+  # error escapes, so no location is written.
   defp encode_bif(name, {:f, label}, args, dst, context) do
     case GuardChecks.check(context, name, args) do
       {:exact, check, check_context} ->
@@ -302,13 +303,21 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       {:always_raises, check_context} ->
         Context.jump(check_context, label)
 
+      {:partial, check, check_context} ->
+        {assignment, assignment_context} = bif_assignment(check_context, name, args, dst)
+        {jump, new_context} = Context.jump(assignment_context, label)
+        {["if (!(", check, ")) ", jump, "\n", guard_try_js(assignment, jump)], new_context}
+
       :none ->
         {assignment, assignment_context} = bif_assignment(context, name, args, dst)
         {jump, new_context} = Context.jump(assignment_context, label)
-
-        catch_js = "if (!(error instanceof HologramBoxedError)) throw error; "
-        {["try { ", assignment, " } catch (error) { ", catch_js, jump, " }"], new_context}
+        {guard_try_js(assignment, jump), new_context}
     end
+  end
+
+  defp guard_try_js(assignment, jump) do
+    catch_js = "if (!(error instanceof HologramBoxedError)) throw error; "
+    ["try { ", assignment, " } catch (error) { ", catch_js, jump, " }"]
   end
 
   defp bif_assignment(context, name, args, dst) do

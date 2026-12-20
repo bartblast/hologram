@@ -13,6 +13,9 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
   # comes last, since it reads terms the predicates have checked. A literal argument is checked at
   # compile time: one that passes drops its part of the check, one that fails means the call
   # always raises.
+  #
+  # Some BIFs can raise on arguments of the right types too, like + on a float overflow. Their
+  # check covers only the types, so the call keeps its try after it.
 
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.SmallIntegers
@@ -21,6 +24,7 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
           {:exact, String.t(), Context.t()}
           | {:never_raises, Context.t()}
           | {:always_raises, Context.t()}
+          | {:partial, String.t(), Context.t()}
           | :none
 
   @predicates %{
@@ -55,13 +59,30 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
     {:xor, 2} => [:boolean, :boolean]
   }
 
+  # The BIFs that can raise on arguments the predicates pass: +, - and * on a float overflow, / on
+  # a zero divisor or an overflow, float/1 on an integer too big for a double, binary_part/3 on a
+  # range outside the binary. bsl/2 and bsr/2 raise system_limit on a huge shift on the BEAM,
+  # which their ports don't do yet.
+  @partial_predicates %{
+    {:*, 2} => [:number, :number],
+    {:+, 2} => [:number, :number],
+    {:-, 2} => [:number, :number],
+    {:/, 2} => [:number, :number],
+    {:binary_part, 3} => [:binary, :integer, :integer],
+    {:bsl, 2} => [:integer, :integer],
+    {:bsr, 2} => [:integer, :integer],
+    {:float, 1} => [:number]
+  }
+
   @doc """
   Returns the check of the arguments of the given guard BIF:
 
   - `{:exact, check_js, context}`: `check_js` is true exactly when the call doesn't raise.
   - `{:never_raises, context}`: every argument is a literal that passes, so the call can't raise.
   - `{:always_raises, context}`: a literal argument fails, so the call always raises.
-  - `:none`: the BIF has no check.
+  - `{:partial, check_js, context}`: the call always raises when `check_js` is false, and can
+    still raise when it's true.
+  - `:none`: the BIF has no check, or only a partial one that every argument passes.
 
   A register argument's JS comes from `Hologram.Compiler.Bytecode.Context.operand/2`. A literal
   argument goes through it only when a relation needs its JS, which interns the same constant the
@@ -69,9 +90,26 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
   """
   @spec check(Context.t(), atom, [term]) :: result
   def check(context, name, args) do
-    case Map.fetch(@predicates, {name, length(args)}) do
-      {:ok, predicates} -> check(context, name, args, predicates)
-      :error -> :none
+    key = {name, length(args)}
+
+    cond do
+      Map.has_key?(@predicates, key) ->
+        check(context, name, args, @predicates[key])
+
+      Map.has_key?(@partial_predicates, key) ->
+        partial_check(context, name, args, @partial_predicates[key])
+
+      true ->
+        :none
+    end
+  end
+
+  # With every argument a literal that passes, the call can still raise, so it keeps its try alone.
+  defp partial_check(context, name, args, predicates) do
+    case check(context, name, args, predicates) do
+      {:exact, check, new_context} -> {:partial, check, new_context}
+      {:never_raises, _context} -> :none
+      {:always_raises, _context} = result -> result
     end
   end
 
@@ -156,6 +194,8 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
 
   defp js({:literal, term}, context), do: Context.constant(context, term)
 
+  defp predicate_js(:binary, js), do: "Type.isBinary(#{js})"
+
   defp predicate_js(:bitstring, js), do: "Type.isBitstring(#{js})"
 
   defp predicate_js(:boolean, js), do: "Type.isBoolean(#{js})"
@@ -179,6 +219,8 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
   defp predicate_js(:proper_list, js), do: "Type.isProperList(#{js})"
 
   defp predicate_js(:tuple, js), do: "Type.isTuple(#{js})"
+
+  defp holds?(:binary, term), do: is_binary(term)
 
   defp holds?(:bitstring, term), do: is_bitstring(term)
 

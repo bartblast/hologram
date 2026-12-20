@@ -418,7 +418,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       refute js =~ "try {"
     end
 
-    test "bif with a fail label and no check keeps the try" do
+    test "bif with a fail label and a check of the types only keeps the try after it" do
       body = [
         {:bif, :binary_part, {:f, 3}, [{:x, 0}, {:integer, 0}, {:integer, 1}], {:x, 1}},
         :return,
@@ -427,9 +427,28 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       ]
 
       assert compile(body) =~
-               ~s/case 2:\ntry { x1 = Erlang["binary_part\/3"](x0, c0, c1); } catch (error) { / <>
+               "case 2:\nif (!(Type.isBinary(x0))) {label = 3; continue body;}\n" <>
+                 ~s/try { x1 = Erlang["binary_part\/3"](x0, c0, c1); } catch (error) { / <>
                  "if (!(error instanceof HologramBoxedError)) throw error; " <>
                  "{label = 3; continue body;} }\n"
+    end
+
+    test "bif with a fail label and literals that pass a check of the types only keeps the try" do
+      body = [
+        {:bif, :binary_part, {:f, 3}, [{:literal, "abc"}, {:integer, 0}, {:integer, 1}], {:x, 1}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      js = compile(body)
+
+      assert js =~
+               ~s/case 2:\ntry { x1 = Erlang["binary_part\/3"](c0, c1, c2); } catch (error) { / <>
+                 "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                 "{label = 3; continue body;} }\n"
+
+      refute js =~ "Type.is"
     end
 
     test "gc_bif in a body writes the location first" do
@@ -546,7 +565,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       end
     end
 
-    test "gc_bif + and - with a fail label keep the try" do
+    test "gc_bif + and - with a fail label check the types and keep the try" do
       for name <- [:+, :-] do
         body = [
           {:gc_bif, name, {:f, 3}, 1, [{:x, 0}, {:integer, 5}], {:x, 1}},
@@ -556,7 +575,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         ]
 
         assert compile(body) =~
-                 ~s/\ntry { x1 = typeof x0 === "number" && / <>
+                 "\nif (!(Type.isNumber(x0))) {label = 3; continue body;}\n" <>
+                   ~s/try { x1 = typeof x0 === "number" && / <>
                    "Number.isSafeInteger(x0 #{name} 5) ? x0 #{name} 5 : " <>
                    ~s/Erlang["#{name}\/2"](x0, 5); } catch (error) { / <>
                    "if (!(error instanceof HologramBoxedError)) throw error; " <>
@@ -613,7 +633,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       end
     end
 
-    test "gc_bif * with a fail label keeps the try" do
+    test "gc_bif * with a fail label checks the types and keeps the try" do
       body = [
         {:gc_bif, :*, {:f, 3}, 1, [{:x, 0}, {:integer, 5}], {:x, 1}},
         :return,
@@ -622,7 +642,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       ]
 
       assert compile(body) =~
-               ~s/\ntry { x1 = typeof x0 === "number" && Number.isSafeInteger(x0 * 5) ? / <>
+               "\nif (!(Type.isNumber(x0))) {label = 3; continue body;}\n" <>
+                 ~s/try { x1 = typeof x0 === "number" && Number.isSafeInteger(x0 * 5) ? / <>
                  ~s/x0 * 5 + 0 : Erlang["*\/2"](x0, 5); } catch (error) { / <>
                  "if (!(error instanceof HologramBoxedError)) throw error; " <>
                  "{label = 3; continue body;} }\n"
@@ -2219,11 +2240,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
              nt/2, o/3, s/1, t/1, x/3]).
     -export([ab/1, ba/2, bn/1, bo/2, bx/2, ce/1, d7/1, dv/2, dz/1, fl/1, ng/1, ps/1, r7/1, rm/2,
              ro/1, rz/1, tr/1]).
+    -export([ad/2, bp/3, fd/2, ft/1, ml/2, sb/2, sl/2, sr/2]).
     a(X, Y, Z) when (X and Y) == Z -> yes; a(_, _, _) -> no.
     ab(X) when abs(X) > 1 -> big; ab(_) -> small.
+    ad(X, Y) when X + Y > 1 -> big; ad(_, _) -> small.
     ba(X, Y) when X band Y > 0 -> pos; ba(_, _) -> other.
     bn(X) when bnot X > 0 -> pos; bn(_) -> other.
     bo(X, Y) when X bor Y > 0 -> pos; bo(_, _) -> other.
+    bp(B, S, L) when binary_part(B, S, L) =:= <<"b">> -> yes; bp(_, _, _) -> no.
     bs(X) when byte_size(X) > 1 -> long; bs(_) -> short.
     bt(X) when bit_size(X) > 8 -> long; bt(_) -> short.
     bx(X, Y) when X bxor Y > 0 -> pos; bx(_, _) -> other.
@@ -2234,12 +2258,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     e(X) when element(1, X) =:= a -> yes; e(_) -> no.
     f(F, A) when is_function(F, A) -> yes; f(_, _) -> no.
     fa(A) -> f(fun(X) -> X end, A).
+    fd(X, Y) when X / Y > 1 -> big; fd(_, _) -> small.
+    ft(X) when float(X) > 1 -> big; ft(_) -> small.
     fl(X) when floor(X) > 1 -> big; fl(_) -> small.
     g(X) when length(X) > 2 -> long; g(_) -> short.
     h(X) when hd(X) =:= 1 -> one; h(_) -> other.
     i(I, T) when element(I, T) =:= a -> yes; i(_, _) -> no.
     mg(K, M) when map_get(K, M) =:= 1 -> one; mg(_, _) -> other.
     mk(K, M) when is_map_key(K, M) =:= true -> has; mk(_, _) -> other.
+    ml(X, Y) when X * Y > 1 -> big; ml(_, _) -> small.
     ms(X) when map_size(X) > 0 -> nonempty; ms(_) -> empty.
     n(X) when node(X) =:= 'a@host' -> yes; n(_) -> no.
     ng(X) when -X > 1 -> big; ng(_) -> small.
@@ -2253,6 +2280,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     ro(X) when round(X) > 1 -> big; ro(_) -> small.
     rz(X) when X rem 0 > 0 -> pos; rz(_) -> other.
     s(X) when tuple_size(X) > 2 -> big; s(_) -> small.
+    sb(X, Y) when X - Y > 1 -> big; sb(_, _) -> small.
+    sl(X, Y) when X bsl Y > 1 -> big; sl(_, _) -> small.
+    sr(X, Y) when X bsr Y > 1 -> big; sr(_, _) -> small.
     t(X) when tl(X) =:= [] -> single; t(_) -> other.
     tr(X) when trunc(X) > 1 -> big; tr(_) -> small.
     x(X, Y, Z) when (X xor Y) == Z -> yes; x(_, _, _) -> no.
@@ -2295,7 +2325,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     # More calls of @guard_bif_source whose guard BIF raises, each name with each argument list.
     @failing_guard_bif_call_groups [
-      {[:ab, :bn, :ce, :fl, :ng, :ps, :ro, :tr], [[:a], [{}]]},
+      {[:ab, :bn, :ce, :fl, :ft, :ng, :ps, :ro, :tr], [[:a], [{}]]},
+      {[:ad, :fd, :ml, :sb, :sl, :sr], [[:a, 1], [1, :a], [{}, 1.0]]},
+      {[:sl, :sr], [[1.0, 1], [1, 1.0]]},
+      {[:bp], [[:a, 0, 1], [<<1::3>>, 0, 0], ["abc", 0.0, 1], ["abc", 0, :a], ["abc", 0, 1.0]]},
       {[:ba, :bo, :bx, :dv, :rm], [[:a, 1], [1, :a], [1.0, 1], [1, 1.0]]},
       {[:dv, :rm], [[1, 0], [Integer.pow(2, 60), 0]]},
       {[:bn, :d7, :dz, :r7, :rz], [[1.0], [:a]]},
@@ -2321,6 +2354,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       for {name, bif} <- [
             a: :and,
             ab: :abs,
+            ad: :+,
+            bp: :binary_part,
+            fd: :/,
+            ft: :float,
+            ml: :*,
+            sb: :-,
+            sl: :bsl,
+            sr: :bsr,
             ba: :band,
             bn: :bnot,
             bo: :bor,
@@ -2415,9 +2456,54 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
           ) ++
           for(name <- [:d7, :r7], arg <- [-15, 0, 15, big, -big], do: {name, [arg]})
 
+      # Calls whose BIF can still raise after its arguments pass the check: on a float overflow, a
+      # zero divisor, an integer too big for a double or a range outside the binary.
+      huge = Integer.pow(2, 1100)
+
+      partial_calls =
+        for(
+          name <- [:ad, :sb, :ml, :fd],
+          args <- [
+            [1, 2],
+            [3, 1],
+            [big, 3],
+            [-big, big],
+            [1.5, 2],
+            [2, 1.5],
+            [1.0e308, 1.0e308],
+            [-1.0e308, 1.0e308],
+            [1.0e308, 10.0],
+            [huge, 1.0],
+            [1.0, huge]
+          ],
+          do: {name, args}
+        ) ++
+          for(args <- [[1, 0], [1, 0.0], [1.0, 0], [1.0e308, 0.1], [huge, 2]], do: {:fd, args}) ++
+          for(arg <- [-3, 0, 2, 2.5, big, huge, -huge], do: {:ft, [arg]}) ++
+          for(
+            name <- [:sl, :sr],
+            args <- [[1, 2], [5, 1], [big, 3], [-5, 1], [3, -1], [1, 70], [-big, -2]],
+            do: {name, args}
+          ) ++
+          for(
+            args <- [
+              ["abc", 1, 1],
+              ["abc", 0, 3],
+              ["abc", 2, -1],
+              ["abc", 2, 5],
+              ["abc", 3, -4],
+              ["abc", -1, 1],
+              ["abc", 4, 0],
+              ["abc", big, 1],
+              ["abc", 1, big],
+              ["abc", 1, -big]
+            ],
+            do: {:bp, args}
+          )
+
       assert_runs_like_beam(
         @guard_bif_source,
-        calls ++ number_calls ++ integer_calls ++ @failing_guard_bif_calls,
+        calls ++ number_calls ++ integer_calls ++ partial_calls ++ @failing_guard_bif_calls,
         tmp_dir
       )
     end
