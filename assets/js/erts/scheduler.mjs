@@ -14,42 +14,54 @@ import Type from "../type.mjs";
 // own stack instead of the JS stack.
 //
 // The block contract compiled code follows:
-// 1. A block is a JS function. It reads its arguments from the register file Scheduler.state.x
-//    (x[0] is x0) and returns the next block to run. The loop calls it with no JS arguments, except
-//    when it runs a handler (see 7).
+// 1. A block is a JS function the loop calls with the running process's stack. It reads its
+//    arguments from the register file Scheduler.state.x (x[0] is x0) and returns the next block to
+//    run. Or it returns a label, a JS number: the next block is then the function on top of the
+//    stack, which the loop pops and calls with the stack and the label. All the blocks of a compiled
+//    function are one JS function, which starts at the label it's given, or at its first one when
+//    given none, so it's the function's entry block too.
 // 2. Scheduler.state is {process, stack, x}: the running process, its stack and the register file.
 //    The loop sets process and stack when it switches a process in. The object and the x array are
 //    never replaced, so compiled code may keep them in a local.
-// 3. A call pushes what the caller needs after the call (saved values, then its continuation block)
-//    on state.stack and returns the callee's entry block. A return puts the result in x[0] and
-//    returns state.stack.pop(), the caller's continuation. The frame layout is the compiled code's
-//    choice: the runtime only places the bottom entry, the exit block, and the frame markers (see
-//    8), which compiled code pops like any continuation. Blocks are the only JS functions on the
-//    stack: a saved value is a term or a plain JS value, never a bare function.
+// 3. A call pushes what the caller needs after the call (saved values, then its continuation) on the
+//    stack and returns the callee's entry block. The continuation is a block, or a function and then
+//    the label to call it with. A return puts the result in x[0] and returns stack.pop(), which is
+//    the caller's continuation block or its label. The frame layout is the compiled code's choice:
+//    the runtime only places the bottom entry, the exit block, and the frame markers (see 8), which
+//    compiled code pops like any continuation. Blocks are the only JS functions on the stack: a
+//    saved value is a term or a plain JS value, never a bare function. A saved value may be a JS
+//    number too, like a handler's label. It's never taken for a continuation's label, because a
+//    block pops its own saved values before it returns stack.pop().
 // 4. When a process's first function returns, the exit block records x[0] as the process's result,
 //    marks it done and returns null, which ends the loop for that process.
 // 5. A block that has to wait returns Scheduler.pause(next): the process waits, and next is the
-//    block it runs when Scheduler.resume(process, values) wakes it.
+//    block it runs when Scheduler.resume(process, values) wakes it. Like a returned block, next can
+//    be a label, with its function on top of the stack.
 // 6. Registers aren't kept across a pause. A block that pauses keeps on the stack what it needs, and
 //    resume's values are loaded into x[0..] when the process runs again. A process is switched out
 //    only when it pauses or ends, so the loop never saves registers, and they are cleared when the
 //    loop ends.
-// 7. A continuation that can handle an error thrown while its callee runs has a catches property
-//    set to true. When a block throws a HologramBoxedError, the loop pops the stack down to the
-//    nearest such continuation and calls it with the error as its only argument, with its frame on
-//    top of the stack as after a return. The registers hold nothing it may use then. It handles the
-//    error or throws it again, and then the loop looks further down.
-// 8. The entry block of a compiled function calls Scheduler.enterFrame(fun) first, where fun.frame
-//    is the function's call stack frame. With client stacktraces on, that pushes a copy of the frame
-//    on the call stack and a frame marker on the process's stack. The marker is a block that pops
-//    the call stack frame and returns to the caller, so a return needs no code for it. Before a tail
-//    call, with nothing of its own left on the stack, the function calls Scheduler.dropFrame(),
-//    which takes both away.
-// 9. A call whose target is known only at run time asks funEntry(), applyFunEntry() or applyEntry()
-//    for the target's entry block. When the target is erlang:apply/2,3 itself, the entry is the one
-//    of the function it calls. With an entry, the args are in the registers, and the block
-//    pushes what it needs after the call and returns the entry. With null, the target can't pause or
-//    the call is a bad one, and the block makes the plain call, which gives the result or raises.
+// 7. A function that can handle an error thrown while its callee runs has a catches property set to
+//    true, and a call always pushes it with a label. When a block throws a HologramBoxedError, the
+//    loop pops the stack down to the nearest such function and calls it with the stack, the label
+//    that was above it and the error, with its frame on top of the stack as after a return. The
+//    registers hold nothing it may use then. It handles the error or throws it again, and then the
+//    loop looks further down.
+// 8. With client stacktraces on, the entry block of a compiled function is the one tracedEntry()
+//    makes. It pushes a copy of the function's call stack frame on the call stack and a frame marker
+//    on the process's stack, and goes on in the function. The marker is a block that pops the call
+//    stack frame and returns to the caller, so a return needs no code for it. Before a tail call,
+//    with nothing of its own left on the stack, the function calls Scheduler.dropFrame(), which
+//    takes both away. With client stacktraces off there are no markers.
+// 9. A call whose target is known only at run time pushes what the caller needs after it, and
+//    returns what callFun(), applyFun() or apply() returns: the target's entry block, or, for a
+//    target that can't pause, the caller's continuation, with the result of the plain call in x[0].
+//    A bad call raises. When the target is erlang:apply/2,3 itself, the function it calls counts as
+//    the target. A tail call pushes nothing and uses callFunLast(), applyFunLast() or applyLast(),
+//    which drop the caller's frame the way the BEAM does. A function that catches errors itself
+//    mustn't push before a call that may raise in the same block, since its saved values would stay
+//    on the stack. It asks funEntry(), applyFunEntry() or applyEntry() for the entry block first,
+//    then either pushes and returns the entry, or, with null, makes the plain call.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
 // So does, at once, any other thrown value, like a JS error, and anything thrown by a block that has
@@ -156,17 +168,41 @@ function failProcess(process, error) {
   process.error = error;
 }
 
-// The block enterFrame() puts below everything a function pushes: pops the function's call stack
-// frame when the function returns, and returns to its caller. All functions share it, so that the
-// stack shows where a frame starts.
-function frameMarker() {
-  CallStack.pop();
+// Ends a block with the result of a plain call: returns from it to the continuation on the stack.
+function finishPlainCall(result) {
+  state.x[0] = result;
   return state.stack.pop();
 }
 
-// Loads the args into x[0..] and returns the entry block of the JS function, or returns null when it
-// has none, which means the function can't pause (see Interpreter.definePausableFunction()).
-function loadEntry(fun, args) {
+// The block tracedEntry() puts below everything a function pushes: pops the function's call stack
+// frame when the function returns, and returns to its caller. All functions share it, so that the
+// stack shows where a frame starts.
+function frameMarker(stack) {
+  CallStack.pop();
+  return stack.pop();
+}
+
+// The funEntry() of a fun that Interpreter.canCallFun() accepted with the args.
+function callableFunEntry(fun, args) {
+  if (fun.lambda !== null) {
+    return loadEntry(fun.lambda, args, fun.env);
+  }
+
+  if (fun.capturedModule !== null) {
+    const module = fun.capturedModule.startsWith(":")
+      ? Type.atom(fun.capturedModule.slice(1))
+      : Type.alias(fun.capturedModule);
+
+    return namedFunctionEntry(module, fun.capturedFunction, args);
+  }
+
+  return null;
+}
+
+// Loads the args, then the env values of a fun, into x[0..] and returns the entry block of the JS
+// function, or returns null when it has none, which means the function can't pause (see
+// Interpreter.definePausableFunction()).
+function loadEntry(fun, args, env = []) {
   const entry = fun.entry;
 
   if (entry === undefined) {
@@ -177,6 +213,10 @@ function loadEntry(fun, args) {
 
   for (let i = 0; i < args.length; ++i) {
     x[i] = args[i];
+  }
+
+  for (let i = 0; i < env.length; ++i) {
+    x[args.length + i] = env[i];
   }
 
   return entry;
@@ -236,15 +276,16 @@ function takeFromQueue() {
   return process;
 }
 
-// Pops the running process's stack down to the nearest continuation that catches errors, along with
-// the call stack frames of the functions above it. Returns the block that runs the continuation with
-// the error, or null when the error can't be caught.
+// Pops the running process's stack down to the nearest function that catches errors, along with the
+// call stack frames of the functions above it. Returns the block that runs the function with its
+// label and the error, or null when the error can't be caught.
 function unwind(process, error) {
   if (process.status !== "running" || !(error instanceof HologramBoxedError)) {
     return null;
   }
 
   const stack = process.stack;
+  let above;
 
   while (stack.length > 0) {
     const entry = stack.pop();
@@ -252,8 +293,11 @@ function unwind(process, error) {
     if (entry === frameMarker) {
       CallStack.pop();
     } else if (typeof entry === "function" && entry.catches === true) {
-      return () => entry(error);
+      const label = above;
+      return () => entry(stack, label, error);
     }
+
+    above = entry;
   }
 
   return null;
@@ -261,6 +305,16 @@ function unwind(process, error) {
 
 export default class Scheduler {
   static state = state;
+
+  // For blocks: ends the block with a call of erlang:apply/3 with the given terms. Returns the
+  // function's entry block, with the args loaded into x[0..], or makes the plain call when the
+  // function can't pause, and returns the continuation on the stack. A bad call raises.
+  static apply(module, name, argsList) {
+    return (
+      Scheduler.applyEntry(module, name, argsList) ??
+      finishPlainCall(Interpreter.applySync(module, name, argsList))
+    );
+  }
 
   // For blocks: the entry block for a call of erlang:apply/3 with the given terms, with the args
   // loaded into x[0..], or null, with nothing changed, when the function can't pause, doesn't exist
@@ -281,11 +335,77 @@ export default class Scheduler {
     );
   }
 
+  // For blocks: the apply() of erlang:apply/2.
+  static applyFun(fun, argsList) {
+    return (
+      Scheduler.applyFunEntry(fun, argsList) ??
+      finishPlainCall(Erlang["apply/2"](fun, argsList))
+    );
+  }
+
   // For blocks: the applyEntry() of erlang:apply/2.
   static applyFunEntry(fun, argsList) {
     return Type.isProperList(argsList)
       ? Scheduler.funEntry(fun, Type.listToArray(argsList))
       : null;
+  }
+
+  // For blocks: the applyFun() of a tail call. The block calls Interpreter.markTailCall() first.
+  static applyFunLast(fun, argsList) {
+    const entry = Scheduler.applyFunEntry(fun, argsList);
+
+    if (entry !== null) {
+      Scheduler.dropFrame();
+      return entry;
+    }
+
+    return finishPlainCall(Erlang["apply/2"](fun, argsList));
+  }
+
+  // For blocks: the apply() of a tail call. The block calls Interpreter.markTailCall() first.
+  static applyLast(module, name, argsList) {
+    const entry = Scheduler.applyEntry(module, name, argsList);
+
+    if (entry !== null) {
+      Scheduler.dropFrame();
+      return entry;
+    }
+
+    return finishPlainCall(Interpreter.applySync(module, name, argsList));
+  }
+
+  // For blocks: ends the block with a call of fun with the args (a JS array of terms). Returns the
+  // fun's entry block, with the args and then the fun's env values loaded into x[0..], or makes the
+  // plain call when the fun can't pause, and returns the continuation on the stack. A bad call
+  // raises.
+  static callFun(fun, args) {
+    if (!Interpreter.canCallFun(fun, args)) {
+      Interpreter.raiseFunCallError(fun, args);
+    }
+
+    return (
+      callableFunEntry(fun, args) ??
+      finishPlainCall(Interpreter.callCheckedFunSync(fun, args))
+    );
+  }
+
+  // For blocks: the callFun() of a tail call. A bad call keeps the caller's frame, as in
+  // Interpreter.callFunLast().
+  static callFunLast(fun, args) {
+    if (!Interpreter.canCallFun(fun, args)) {
+      Interpreter.raiseFunCallError(fun, args);
+    }
+
+    const entry = callableFunEntry(fun, args);
+
+    if (entry !== null) {
+      Scheduler.dropFrame();
+      return entry;
+    }
+
+    Interpreter.markTailCall();
+
+    return finishPlainCall(Interpreter.callCheckedFunSync(fun, args));
   }
 
   // The running process, or the root process outside the loop.
@@ -294,7 +414,7 @@ export default class Scheduler {
   }
 
   // For blocks: takes away the running function's call stack frame before a tail call. Does nothing
-  // when enterFrame() didn't push one.
+  // when there is none, as with client stacktraces off.
   static dropFrame() {
     const stack = state.stack;
 
@@ -304,37 +424,13 @@ export default class Scheduler {
     }
   }
 
-  // For blocks: puts the frame of the function being entered on the call stack until the function
-  // returns, makes a tail call or throws. Does nothing with client stacktraces off.
-  static enterFrame(fun) {
-    if (globalThis.Hologram.config.stacktraces) {
-      // A copy, since each call has its own line and hidden flag.
-      CallStack.push({...fun.frame});
-      state.stack.push(frameMarker);
-    }
-  }
-
   // For blocks: the entry block for a call of fun with the args (a JS array of terms), with the args
   // and then the fun's env values loaded into x[0..], or null, with nothing changed, when the fun
   // can't pause or can't be called with the args. Never raises.
   static funEntry(fun, args) {
-    if (!Interpreter.canCallFun(fun, args)) {
-      return null;
-    }
-
-    if (fun.lambda !== null) {
-      return loadEntry(fun.lambda, [...args, ...fun.env]);
-    }
-
-    if (fun.capturedModule !== null) {
-      const module = fun.capturedModule.startsWith(":")
-        ? Type.atom(fun.capturedModule.slice(1))
-        : Type.alias(fun.capturedModule);
-
-      return namedFunctionEntry(module, fun.capturedFunction, args);
-    }
-
-    return null;
+    return Interpreter.canCallFun(fun, args)
+      ? callableFunEntry(fun, args)
+      : null;
   }
 
   // The live process with the given PID, or null when the PID is of a process that ended, never
@@ -406,8 +502,8 @@ export default class Scheduler {
     state.x.length = 0;
   }
 
-  // For blocks: makes the running process wait, with next as the block to run when it's resumed.
-  // The block returns what this returns.
+  // For blocks: makes the running process wait, with next as the block (or label) to run when it's
+  // resumed. The block returns what this returns.
   static pause(next) {
     const process = state.process;
     process.status = "waiting";
@@ -480,6 +576,7 @@ export default class Scheduler {
           process.x = null;
         }
 
+        const stack = process.stack;
         let block = process.next;
         process.next = null;
         process.status = "running";
@@ -487,7 +584,10 @@ export default class Scheduler {
         do {
           try {
             while (block !== null && block !== undefined) {
-              block = block();
+              block =
+                typeof block === "number"
+                  ? stack.pop()(stack, block)
+                  : block(stack);
             }
 
             if (process.status === "running") {
@@ -573,9 +673,23 @@ export default class Scheduler {
     return process;
   }
 
-  // For receive: makes the running process wait for a new message, with next as the block to run
-  // when one arrives. The block returns what this returns. The receive cursor stays where it is, so
-  // the receive looks only at the messages that arrive from now on. The root process can't wait.
+  // Returns the entry block of a compiled function for client stacktraces: it puts a copy of the
+  // frame on the call stack until the function returns, makes a tail call or throws, and goes on in
+  // the given block. See Interpreter.definePausableFunction().
+  static tracedEntry(frame, block) {
+    return (stack) => {
+      // A copy, since each call has its own line and hidden flag.
+      CallStack.push({...frame});
+      stack.push(frameMarker);
+
+      return block(stack);
+    };
+  }
+
+  // For receive: makes the running process wait for a new message, with next as the block (or label)
+  // to run when one arrives. The block returns what this returns. The receive cursor stays where it
+  // is, so the receive looks only at the messages that arrive from now on. The root process can't
+  // wait.
   static waitForMessage(next) {
     const process = state.process;
 

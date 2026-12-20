@@ -2,6 +2,7 @@
 
 import {
   assert,
+  assertBoxedError,
   defineRuntimeGlobals,
   sinon,
   syncFunFixture,
@@ -20,6 +21,9 @@ defineRuntimeGlobals();
 
 const state = Scheduler.state;
 const x = state.x;
+
+// The label buildCaller() pushes a continuation that catches errors with.
+const CATCHER_LABEL = 7;
 
 // Returns its argument.
 function identity() {
@@ -49,10 +53,16 @@ function buildFrame(functionName) {
 }
 
 // Returns a block that calls the function with the given entry block and continues with the
-// continuation, with saved values below it on the stack.
+// continuation, with saved values below it on the stack. A continuation that catches errors is
+// pushed with a label.
 function buildCaller(entry, continuation, saved = []) {
   return () => {
     state.stack.push(...saved, continuation);
+
+    if (continuation.catches) {
+      state.stack.push(CATCHER_LABEL);
+    }
+
     return entry;
   };
 }
@@ -60,9 +70,9 @@ function buildCaller(entry, continuation, saved = []) {
 // Returns a continuation that catches errors and returns {caught: <the error>}, or
 // {returned: <the result>} when its callee returns.
 function buildCatcher() {
-  const catcher = (thrown) => {
+  const catcher = (stack, _label, thrown) => {
     x[0] = thrown === undefined ? {returned: x[0]} : {caught: thrown};
-    return state.stack.pop();
+    return stack.pop();
   };
 
   catcher.catches = true;
@@ -513,6 +523,106 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("labels", () => {
+    it("runs the function on top of the stack with the stack and the returned label", () => {
+      const fun = sinon.spy(identity);
+
+      const process = Scheduler.spawn(() => {
+        state.stack.push(fun);
+        return 3;
+      }, [123]);
+
+      const stack = process.stack;
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, 123);
+      sinon.assert.calledOnceWithExactly(fun, stack, 3);
+    });
+
+    it("runs a block that isn't a label with the stack only", () => {
+      const fun = sinon.spy(identity);
+      const process = Scheduler.spawn(fun, []);
+      const stack = process.stack;
+
+      Scheduler.run();
+
+      sinon.assert.calledOnceWithExactly(fun, stack);
+    });
+
+    it("goes on in one function at the label pushed with it, with saved numbers below", () => {
+      // sum(n) = n + sum(n - 1), sum(0) = 0, where n is saved as a JS number.
+      function sum(stack, label = 1) {
+        switch (label) {
+          case 1:
+            if (x[0] === 0) {
+              return stack.pop();
+            }
+
+            stack.push(x[0], sum, 2);
+            x[0] = x[0] - 1;
+            return sum;
+
+          case 2:
+            x[0] = stack.pop() + x[0];
+            return stack.pop();
+        }
+      }
+
+      const process = Scheduler.spawn(sum, [100_000]);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, 5_000_050_000);
+    });
+
+    it("pause() takes a label", () => {
+      const process = Scheduler.spawn((stack) => {
+        stack.push("saved", (stack, label) => {
+          x[0] = [stack.pop(), label, x[0]];
+          return stack.pop();
+        });
+
+        return Scheduler.pause(4);
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "waiting");
+
+      Scheduler.resume(process, ["my value"]);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, ["saved", 4, "my value"]);
+    });
+
+    it("waitForMessage() takes a label", () => {
+      const message = Type.atom("my_message");
+
+      const process = Scheduler.spawn((stack) => {
+        stack.push("saved", (stack, label) => {
+          x[0] = [stack.pop(), label, Scheduler.peekMessage()];
+          return stack.pop();
+        });
+
+        return Scheduler.waitForMessage(5);
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "waiting");
+
+      Scheduler.send(process.pid, message);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, ["saved", 5, message]);
+    });
+  });
+
   describe("pause() and resume()", () => {
     it("pauses a process and continues it at the given block with the resume values", () => {
       const process = Scheduler.spawn(pauser, []);
@@ -956,12 +1066,16 @@ describe("Scheduler", () => {
       );
     });
 
-    it("runs the nearest continuation that catches errors with the error", () => {
+    it("runs the nearest continuation that catches errors with its label and the error", () => {
+      const innerCatcher = sinon.spy(buildCatcher());
+      innerCatcher.catches = true;
+
       const outerCatcher = sinon.spy(buildCatcher());
       outerCatcher.catches = true;
 
-      const inner = buildCaller(buildThrower(error), buildCatcher());
+      const inner = buildCaller(buildThrower(error), innerCatcher);
       const process = Scheduler.spawn(buildCaller(inner, outerCatcher), []);
+      const stack = process.stack;
 
       Scheduler.run();
 
@@ -970,8 +1084,15 @@ describe("Scheduler", () => {
       assert.isNull(process.error);
       assert.isFalse(consoleErrorStub.called);
 
+      sinon.assert.calledOnceWithExactly(
+        innerCatcher,
+        stack,
+        CATCHER_LABEL,
+        error,
+      );
+
       // Run as a plain continuation, once the inner one has handled the error.
-      sinon.assert.calledOnceWithExactly(outerCatcher);
+      sinon.assert.calledOnceWithExactly(outerCatcher, stack, CATCHER_LABEL);
     });
 
     it("drops the continuations that don't catch errors and the saved values above the one that does", () => {
@@ -999,11 +1120,11 @@ describe("Scheduler", () => {
     });
 
     it("leaves the frame of the continuation that catches the error on the stack", () => {
-      function catcher(thrown) {
-        const saved2 = state.stack.pop();
-        const saved1 = state.stack.pop();
+      function catcher(stack, _label, thrown) {
+        const saved2 = stack.pop();
+        const saved1 = stack.pop();
         x[0] = [saved1, saved2, thrown];
-        return state.stack.pop();
+        return stack.pop();
       }
 
       catcher.catches = true;
@@ -1020,7 +1141,7 @@ describe("Scheduler", () => {
     });
 
     it("runs the next continuation that catches errors when one throws the error again", () => {
-      const rethrower = sinon.spy((thrown) => {
+      const rethrower = sinon.spy((_stack, _label, thrown) => {
         throw thrown;
       });
 
@@ -1028,12 +1149,19 @@ describe("Scheduler", () => {
 
       const inner = buildCaller(buildThrower(error), rethrower);
       const process = Scheduler.spawn(buildCaller(inner, buildCatcher()), []);
+      const stack = process.stack;
 
       Scheduler.run();
 
       assert.strictEqual(process.status, "done");
       assert.strictEqual(process.result.caught, error);
-      sinon.assert.calledOnceWithExactly(rethrower, error);
+
+      sinon.assert.calledOnceWithExactly(
+        rethrower,
+        stack,
+        CATCHER_LABEL,
+        error,
+      );
     });
 
     it("goes on with the blocks the continuation that catches the error returns", () => {
@@ -1155,19 +1283,12 @@ describe("Scheduler", () => {
     });
   });
 
-  describe("enterFrame() and dropFrame()", () => {
-    // Returns a function as the interpreter defines it, whose entry block enters the function's
-    // frame and runs body.
+  describe("tracedEntry() and dropFrame()", () => {
+    // Returns a function as the interpreter defines it with client stacktraces on.
     function buildFunction(functionName, body) {
-      const fun = {
-        frame: buildFrame(functionName),
-        entry: () => {
-          Scheduler.enterFrame(fun);
-          return body();
-        },
-      };
+      const frame = buildFrame(functionName);
 
-      return fun;
+      return {frame, entry: Scheduler.tracedEntry(frame, body)};
     }
 
     function frameNames() {
@@ -1179,13 +1300,17 @@ describe("Scheduler", () => {
       return state.stack.pop();
     }
 
-    describe("with client stacktraces on", () => {
-      beforeEach(() => {
-        globalThis.Hologram.config.stacktraces = true;
-      });
+    describe("with traced entries", () => {
+      it("runs the function's block with the stack", () => {
+        const body = sinon.spy(identity);
+        const fun = buildFunction("my_fun", body);
+        const process = Scheduler.spawn(fun.entry, []);
+        const stack = process.stack;
 
-      afterEach(() => {
-        globalThis.Hologram.config.stacktraces = false;
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        sinon.assert.calledOnceWithExactly(body, stack);
       });
 
       it("keeps the frame of a function until it returns", () => {
@@ -1331,7 +1456,7 @@ describe("Scheduler", () => {
 
         catcher.catches = true;
 
-        function rethrower(thrown) {
+        function rethrower(_stack, _label, thrown) {
           seenByRethrower = frameNames();
           throw thrown;
         }
@@ -1365,27 +1490,27 @@ describe("Scheduler", () => {
       });
     });
 
-    describe("with client stacktraces off", () => {
-      it("enterFrame() and dropFrame() change nothing", () => {
+    describe("with untraced entries", () => {
+      it("dropFrame() changes nothing", () => {
         let seenFrames = null;
-        let seenStacks = null;
+        let seenStack = null;
 
-        const fun = buildFunction("my_fun", () => {
-          const stackAfterEnter = state.stack.slice();
-          seenFrames = frameNames();
+        const process = Scheduler.spawn(() => {
+          // Pushed straight on the call stack, so a pop dropFrame() shouldn't make would show.
+          CallStack.push(buildFrame("pushed"));
           Scheduler.dropFrame();
-          seenStacks = [stackAfterEnter, state.stack.slice()];
+          seenFrames = frameNames();
+          seenStack = state.stack.slice();
           return state.stack.pop();
-        });
+        }, []);
 
-        const process = Scheduler.spawn(fun.entry, []);
         const stackBefore = process.stack.slice();
 
         Scheduler.run();
 
         assert.strictEqual(process.status, "done");
-        assert.deepStrictEqual(seenFrames, []);
-        assert.deepStrictEqual(seenStacks, [stackBefore, stackBefore]);
+        assert.deepStrictEqual(seenFrames, ["pushed"]);
+        assert.deepStrictEqual(seenStack, stackBefore);
       });
 
       it("leaves the call stack alone when an error is caught", () => {
@@ -1398,18 +1523,15 @@ describe("Scheduler", () => {
 
         catcher.catches = true;
 
-        const thrower = buildFunction("thrower", () => {
-          throw new HologramBoxedError(
-            Type.atom("my_reason"),
-            Type.atom("throw"),
-          );
-        });
+        const thrower = buildThrower(
+          new HologramBoxedError(Type.atom("my_reason"), Type.atom("throw")),
+        );
 
         const process = Scheduler.spawn(() => {
           // Pushed straight on the call stack, so a pop the scheduler shouldn't make would show.
           CallStack.push(buildFrame("pushed"));
-          state.stack.push(catcher);
-          return thrower.entry;
+          state.stack.push(catcher, CATCHER_LABEL);
+          return thrower;
         }, []);
 
         Scheduler.run();
@@ -1762,6 +1884,198 @@ describe("Scheduler", () => {
         assertNoEntry(Scheduler.applyEntry(module, pausable, a));
         assertNoEntry(Scheduler.applyEntry(module, pausable, improperList));
       });
+    });
+  });
+
+  describe("dynamic calls", () => {
+    const module = Type.atom("aaa_bbb");
+    const a = Type.atom("a");
+    const b = Type.atom("b");
+    const c = Type.atom("c");
+    const entry = () => null;
+    const continuation = () => null;
+
+    beforeEach(() => {
+      Interpreter.definePausableFunction("aaa_bbb", "pausable", 2, entry);
+
+      Interpreter.defineErlangFunction("aaa_bbb", "plain", 2, (arg1, arg2) =>
+        Type.tuple([arg2, arg1]),
+      );
+
+      // The calls run inside a block, which finds the caller's continuation on the stack.
+      state.stack = ["saved", continuation];
+    });
+
+    afterEach(() => {
+      state.stack = null;
+      delete globalThis.Erlang_Aaa_Bbb;
+    });
+
+    function buildCapture(functionName) {
+      return Interpreter.buildFunctionCapture(
+        module,
+        Type.atom(functionName),
+        2,
+      );
+    }
+
+    // Puts a frame and its marker on the stacks, as the entry of the calling function does.
+    function enterCaller() {
+      Scheduler.tracedEntry(buildFrame("caller"), () => null)(state.stack);
+    }
+
+    const cases = [
+      [
+        "callFun",
+        (caller, functionName, args) =>
+          Scheduler[caller](buildCapture(functionName), args),
+      ],
+      [
+        "applyFun",
+        (caller, functionName, args) =>
+          Scheduler[caller](buildCapture(functionName), Type.list(args)),
+      ],
+      [
+        "apply",
+        (caller, functionName, args) =>
+          Scheduler[caller](module, Type.atom(functionName), Type.list(args)),
+      ],
+    ];
+
+    for (const [name, call] of cases) {
+      for (const caller of [name, `${name}Last`]) {
+        describe(`${caller}()`, () => {
+          it("returns the entry of a function that can pause, with the args in the registers", () => {
+            assert.strictEqual(call(caller, "pausable", [a, b]), entry);
+            assert.deepStrictEqual(x, [a, b]);
+            assert.deepStrictEqual(state.stack, ["saved", continuation]);
+          });
+
+          it("returns the continuation after the call of a plain function, with the result in x0", () => {
+            assert.strictEqual(call(caller, "plain", [a, b]), continuation);
+            assert.deepStrictEqual(x, [Type.tuple([b, a])]);
+            assert.deepStrictEqual(state.stack, ["saved"]);
+          });
+
+          it("returns the label on top of the stack after the call of a plain function", () => {
+            state.stack.push(3);
+
+            assert.strictEqual(call(caller, "plain", [a, b]), 3);
+            assert.deepStrictEqual(state.stack, ["saved", continuation]);
+          });
+
+          it("raises for a missing function, with nothing changed", () => {
+            assertBoxedError(
+              () => call(caller, "missing", [a, b]),
+              "UndefinedFunctionError",
+              "function :aaa_bbb.missing/2 is undefined or private",
+            );
+
+            assert.deepStrictEqual(x, []);
+            assert.deepStrictEqual(state.stack, ["saved", continuation]);
+          });
+        });
+      }
+
+      describe(`${name}() in a function with a frame`, () => {
+        it("keeps the caller's frame for a function that can pause", () => {
+          enterCaller();
+          const stackBefore = state.stack.slice();
+
+          assert.strictEqual(call(name, "pausable", [a, b]), entry);
+          assert.deepStrictEqual(state.stack, stackBefore);
+          assert.strictEqual(CallStack.peek().function, "caller");
+          assert.isFalse(CallStack.peek().hidden);
+        });
+      });
+
+      describe(`${name}Last() in a function with a frame`, () => {
+        it("drops the caller's frame before a function that can pause", () => {
+          enterCaller();
+
+          assert.strictEqual(call(`${name}Last`, "pausable", [a, b]), entry);
+          assert.deepStrictEqual(state.stack, ["saved", continuation]);
+          assert.deepStrictEqual(CallStack.snapshot(), []);
+        });
+
+        it("returns through the frame marker after the call of a plain function", () => {
+          enterCaller();
+
+          const marker = call(`${name}Last`, "plain", [a, b]);
+
+          assert.deepStrictEqual(state.stack, ["saved", continuation]);
+          assert.strictEqual(marker(state.stack), continuation);
+          assert.deepStrictEqual(CallStack.snapshot(), []);
+        });
+      });
+    }
+
+    for (const caller of ["callFun", "callFunLast"]) {
+      describe(`${caller}()`, () => {
+        it("puts the env values of a compiled fun after the args", () => {
+          const fun = Type.compiledFunction(
+            module,
+            "-my_fun/0-fun-0-",
+            1,
+            0,
+            12345,
+            [b, c],
+            globalThis.Erlang_Aaa_Bbb["pausable/2"],
+          );
+
+          assert.strictEqual(Scheduler[caller](fun, [a]), entry);
+          assert.deepStrictEqual(x, [a, b, c]);
+        });
+
+        it("raises for a term that isn't a fun and for a wrong number of args", () => {
+          enterCaller();
+
+          assertBoxedError(
+            () => Scheduler[caller](a, []),
+            "BadFunctionError",
+            "expected a function, got: :a",
+          );
+
+          assertBoxedError(
+            () => Scheduler[caller](buildCapture("pausable"), [a]),
+            "BadArityError",
+            "&:aaa_bbb.pausable/2 with arity 2 called with 1 argument (:a)",
+          );
+
+          // The BEAM raises both from the calling function.
+          assert.isFalse(CallStack.peek().hidden);
+        });
+
+        it("checks the fun once", () => {
+          const checkSpy = sinon.spy(Interpreter, "canCallFun");
+
+          Scheduler[caller](buildCapture("pausable"), [a, b]);
+          sinon.assert.calledOnce(checkSpy);
+
+          checkSpy.resetHistory();
+
+          Scheduler[caller](
+            syncFunFixture(["p"], () => a),
+            [b],
+          );
+
+          sinon.assert.calledOnce(checkSpy);
+        });
+      });
+    }
+
+    it("callFunLast() hides the caller's frame while a plain fun runs, unlike callFun()", () => {
+      enterCaller();
+      const fun = syncFunFixture(["p"], () =>
+        CallStack.peek().hidden ? a : b,
+      );
+
+      state.stack.push(continuation);
+      Scheduler.callFun(fun, [c]);
+      assert.deepStrictEqual(x, [b]);
+
+      Scheduler.callFunLast(fun, [c]);
+      assert.deepStrictEqual(x, [a]);
     });
   });
 

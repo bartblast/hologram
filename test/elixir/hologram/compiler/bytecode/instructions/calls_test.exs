@@ -651,8 +651,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "return" do
       assert compile_pausable([:return]) =~
-               "\"f\", 1, () => {\n$.enterFrame(f0);\nconst S = $.state.stack;\nlet x0 = X[0];\n" <>
-                 "X[0] = x0; return S.pop();\n});\n"
+               "\"f\", 1, function p(S) {\nlet x0 = X[0];\nX[0] = x0; return S.pop();\n});\n"
     end
 
     test "a call to a function of the set ends the block" do
@@ -669,8 +668,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       assert js =~
                normalize_newlines("""
-               const p0 = (label) => {
-               const S = $.state.stack;
+               const f0 = Interpreter.definePausableFunction("m", "f", 1, function p(S, label = 2) {
                let x0 = X[0], y0, y1;
                body: for (;;) {
                switch (label) {
@@ -678,18 +676,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                y0 = x0;
                y1 = x0;
                Interpreter.setFrameLocation("m.erl", 5);
-               X[0] = x0; S.push(y0, y1, r0_3); return f1.entry;
+               X[0] = x0; S.push(y0, y1, p, 3); return f1.entry;
                case 3:
                y1 = S.pop();
                y0 = S.pop();
                X[0] = x0; return S.pop();
                }
                }
-               };
-               const r0_3 = () => p0(3);
-               const f0 = Interpreter.definePausableFunction("m", "f", 1, () => {
-               $.enterFrame(f0);
-               return p0(2);
                });
                """)
     end
@@ -706,10 +699,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       js = compile_pausable(body, [{:m, :g, 1}])
 
       assert js =~
-               "X[0] = x0; S.push(r0_8); return f1.entry;\ncase 8:\n{label = 7; continue body;}"
+               "X[0] = x0; S.push(p, 8); return f1.entry;\ncase 8:\n{label = 7; continue body;}"
 
-      assert js =~ "case 7:\nX[0] = x0; S.push(r0_9); return f1.entry;\ncase 9:\nX[0] = x0;"
-      assert js =~ "const r0_8 = () => p0(8);\nconst r0_9 = () => p0(9);\nconst f0 = "
+      assert js =~ "case 7:\nX[0] = x0; S.push(p, 9); return f1.entry;\ncase 9:\nX[0] = x0;"
     end
 
     test "a trim before a call leaves fewer registers to save" do
@@ -724,14 +716,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       ]
 
       assert compile_pausable(body, [{:m, :g, 1}]) =~
-               "y0 = y1;\nX[0] = x0; S.push(y0, r0_3); return f1.entry;\ncase 3:\ny0 = S.pop();\nX[0]"
+               "y0 = y1;\nX[0] = x0; S.push(y0, p, 3); return f1.entry;\ncase 3:\ny0 = S.pop();\nX[0]"
     end
 
-    test "a split call that's never reached saves nothing" do
+    test "a split call that's never reached saves no registers" do
       body = [:return, {:call, 1, {:m, :g, 1}}, :return]
 
       assert compile_pausable(body, [{:m, :g, 1}]) =~
-               "S.push(r0_3); return f1.entry;\ncase 3:\nX[0]"
+               "S.push(p, 3); return f1.entry;\ncase 3:\nX[0]"
     end
 
     test "a split call reached with different frame sizes raises" do
@@ -774,7 +766,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                "let x0 = X[0];\nx0 = f1(x0);\nx0 = #{@aaa}[\"bbb/1\"](x0);\n" <>
                  "X[0] = x0; return S.pop();\n});\n"
 
-      refute js =~ "p0"
+      refute js =~ "label"
     end
 
     test "an external call to a function of the set enters it through the module proxy" do
@@ -783,7 +775,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                [{:aaa, :bbb, 2}]
              ) =~
                ~s/let x0 = X[0], x1;\nbody: for (;;) {\nswitch (label) {\ncase 2:\n/ <>
-                 ~s/X[0] = x0; X[1] = x1; S.push(r0_3); return #{@aaa}["bbb\/2"].entry;\ncase 3:\n/
+                 ~s/X[0] = x0; X[1] = x1; S.push(p, 3); return #{@aaa}["bbb\/2"].entry;\ncase 3:\n/
     end
 
     test "tail calls to a function of the set drop the frame and push nothing" do
@@ -812,11 +804,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "a self tail call jumps to the entry label" do
       js = compile_pausable([{:call_only, 1, {:m, :f, 1}}])
 
-      assert js =~ "let label = 2;\nbody: for (;;) {\nswitch (label) {\ncase 2:\n{label = 2;"
+      assert js =~
+               "function p(S, label = 2) {\nlet x0 = X[0];\nbody: for (;;) {\nswitch (label) {\ncase 2:\n{label = 2;"
+
       refute js =~ "dropFrame"
     end
 
-    test "apply enters a function that can pause and calls any other in the same block" do
+    test "apply ends the block and goes on at the resume label" do
       body = [
         {:allocate, 2, 3},
         {:move, {:x, 0}, {:y, 0}},
@@ -832,31 +826,22 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                normalize_newlines("""
                y1 = x0;
                Interpreter.setFrameLocation("m.erl", 5);
-               { const next = $.applyEntry(x1, x2, Type.list([x0])); if (next !== null) { S.push(y0, y1, r0_3); return next; } }
-               x0 = Interpreter.applySync(x1, x2, Type.list([x0]));
-               {label = 4; continue body;}
+               S.push(y0, y1, p, 3); return $.apply(x1, x2, Type.list([x0]));
                case 3:
                y1 = S.pop();
                y0 = S.pop();
-               case 4:
                X[0] = x0; return S.pop();
-               }
-               }
-               };
-               const r0_3 = () => p0(3);
-               const f0 = \
                """)
     end
 
-    test "apply with nothing to save goes on at the resume label either way" do
+    test "apply with nothing to save pushes only the function and the resume label" do
       assert compile_pausable([{:apply, 0}, :return]) =~
                normalize_newlines("""
                let x0 = X[0], x1;
                body: for (;;) {
                switch (label) {
                case 2:
-               { const next = $.applyEntry(x0, x1, Type.list([])); if (next !== null) { S.push(r0_3); return next; } }
-               x0 = Interpreter.applySync(x0, x1, Type.list([]));
+               S.push(p, 3); return $.apply(x0, x1, Type.list([]));
                case 3:
                X[0] = x0; return S.pop();
                """)
@@ -876,10 +861,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       js = compile_pausable(body, [{:m, :g, 1}])
 
       labels = for [_match, label] <- Regex.scan(~r/^case (\d+):$/m, js), do: label
-      assert labels == ["2", "3", "4", "5", "6", "7"]
-
-      assert js =~
-               "const r0_3 = () => p0(3);\nconst r0_5 = () => p0(5);\nconst r0_6 = () => p0(6);\nconst f0"
+      assert labels == ["2", "3", "4", "5"]
     end
 
     test "an apply reached with different frame sizes raises" do
@@ -904,33 +886,25 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "an external call to erlang:apply/2,3 is compiled like apply" do
       assert compile_pausable([{:call_ext, 2, {:extfunc, :erlang, :apply, 2}}, :return]) =~
-               "{ const next = $.applyFunEntry(x0, x1); if (next !== null) { S.push(r0_3); return next; } }\n" <>
-                 "x0 = Erlang[\"apply/2\"](x0, x1);\ncase 3:\n"
+               "case 2:\nS.push(p, 3); return $.applyFun(x0, x1);\ncase 3:\n"
 
       assert compile_pausable([{:call_ext, 3, {:extfunc, :erlang, :apply, 3}}, :return]) =~
-               "{ const next = $.applyEntry(x0, x1, x2); if (next !== null) { S.push(r0_3); return next; } }\n" <>
-                 "x0 = Interpreter.applySync(x0, x1, x2);\ncase 3:\n"
+               "case 2:\nS.push(p, 3); return $.apply(x0, x1, x2);\ncase 3:\n"
     end
 
-    test "a tail apply drops the frame only to enter a function that can pause" do
-      apply_js = "Interpreter.applySync(x1, x2, Type.list([x0]))"
-      apply_2_js = "Erlang[\"apply/2\"](x0, x1)"
-      apply_3_js = "Interpreter.applySync(x0, x1, x2)"
-
-      for {instruction, entry_js, call_js} <- [
-            {{:apply_last, 1, 0}, "$.applyEntry(x1, x2, Type.list([x0]))", apply_js},
-            {{:call_ext_only, 2, {:extfunc, :erlang, :apply, 2}}, "$.applyFunEntry(x0, x1)",
-             apply_2_js},
-            {{:call_ext_last, 3, {:extfunc, :erlang, :apply, 3}, 0}, "$.applyEntry(x0, x1, x2)",
-             apply_3_js}
+    test "a tail apply pushes nothing and leaves the function in one block" do
+      for {instruction, call_js} <- [
+            {{:apply_last, 1, 0}, "$.applyLast(x1, x2, Type.list([x0]))"},
+            {{:call_ext_only, 2, {:extfunc, :erlang, :apply, 2}}, "$.applyFunLast(x0, x1)"},
+            {{:call_ext_last, 3, {:extfunc, :erlang, :apply, 3}, 0}, "$.applyLast(x0, x1, x2)"}
           ] do
         js = compile_pausable([instruction], [], {~c"m.erl", 5})
 
         assert js =~
-                 "{ const next = #{entry_js}; if (next !== null) { $.dropFrame(); return next; } }\n" <>
-                   "Interpreter.markTailCall(\"m.erl\", 5);\nX[0] = #{call_js}; return S.pop();\n});\n"
+                 "Interpreter.markTailCall(\"m.erl\", 5);\nreturn #{call_js};\n});\n"
 
-        refute js =~ "p0"
+        refute js =~ "label"
+        refute js =~ "S.push"
       end
     end
 
@@ -1285,8 +1259,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       one = Function.capture(module, :one, 1)
 
       setup_js = """
-      globalThis.Hologram.config.stacktraces = true;
-
       for (const key of ["apply/2", "apply/3", "error/1", "error/3"]) {
         const [name, arity] = key.split("/");
         Interpreter.defineErlangFunction("erlang", name, Number(arity), Erlang[key]);
@@ -1332,10 +1304,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
           for via <- three_args_vias, args <- three_args, do: [via, args]
 
       trace_calls = Enum.map(calls, &{:trace, &1})
-      plain_results = run_js(binary, trace_calls, tmp_dir, setup_js: setup_js)
+      plain_results = run_js(binary, trace_calls, tmp_dir, stacktraces: true, setup_js: setup_js)
 
-      assert run_js(binary, trace_calls, tmp_dir, setup_js: setup_js, pausable: :all) ==
-               plain_results
+      assert run_js(binary, trace_calls, tmp_dir,
+               stacktraces: true,
+               setup_js: setup_js,
+               pausable: :all
+             ) == plain_results
 
       frames =
         for {:ok, {_reason, stacktrace}} <- plain_results,
@@ -1381,6 +1356,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       setup_js = frames_js(:calls_test_pausable_frames)
 
       assert run_js(compile_erlang(source), [{:f, [1]}, {:f, [2]}], tmp_dir,
+               stacktraces: true,
                setup_js: setup_js,
                pausable: :all
              ) == [{:ok, {{1, [g: 9, f: 4]}}}, {:ok, {{2, [g: 9, f: 4]}}}]
@@ -1416,14 +1392,22 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       body_result = {:ok, {{[[g: 16, via: 10, f: 4]]}}}
       expected = [tail_result, tail_result, tail_result, body_result]
 
-      assert run_js(binary, calls, tmp_dir, setup_js: frames_js(module), pausable: :all) ==
+      assert run_js(binary, calls, tmp_dir,
+               stacktraces: true,
+               setup_js: frames_js(module),
+               pausable: :all
+             ) ==
                expected
 
       # With a plain g/1, the calls are plain ones.
       pausable =
         for {name, arity} <- [f: 2, via: 2, inst: 2, ext: 2, funs: 2], do: {module, name, arity}
 
-      assert run_js(binary, calls, tmp_dir, setup_js: frames_js(module), pausable: pausable) ==
+      assert run_js(binary, calls, tmp_dir,
+               stacktraces: true,
+               setup_js: frames_js(module),
+               pausable: pausable
+             ) ==
                expected
     end
   end
@@ -1982,8 +1966,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
           )
 
       setup_js = """
-      globalThis.Hologram.config.stacktraces = true;
-
       for (const key of ["apply/3", "atom_to_list/1", "error/1", "error/3", "exit/1", "throw/1"]) {
         const [name, arity] = key.split("/");
         Interpreter.defineErlangFunction("erlang", name, Number(arity), Erlang[key]);
@@ -1991,6 +1973,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       """
 
       assert_runs_like_beam(source, Enum.map(calls, &{:t, Tuple.to_list(&1)}), tmp_dir,
+        stacktraces: true,
         setup_js: setup_js
       )
     end
@@ -2029,8 +2012,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert_keys(compile_erlang(source), [:apply_last, :call_ext_only])
 
       setup_js = """
-      globalThis.Hologram.config.stacktraces = true;
-
       for (const key of ["apply/3", "error/1", "error/3"]) {
         const [name, arity] = key.split("/");
         Interpreter.defineErlangFunction("erlang", name, Number(arity), Erlang[key]);
@@ -2039,7 +2020,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       calls = for kind <- [:apply_last, :erlang_apply], do: {:t, [kind, :lists, :nofun]}
 
-      assert_runs_like_beam(source, calls, tmp_dir, setup_js: setup_js)
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true, setup_js: setup_js)
     end
 
     test "stacktraces leave out a caller whose tail call raised undef", %{tmp_dir: tmp_dir} do
@@ -2080,8 +2061,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert {:apply_last, 1, 0} in bodies.mida
 
       setup_js = """
-      globalThis.Hologram.config.stacktraces = true;
-
       for (const key of ["apply/3", "error/1", "error/3"]) {
         const [name, arity] = key.split("/");
         Interpreter.defineErlangFunction("erlang", name, Number(arity), Erlang[key]);
@@ -2090,7 +2069,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       calls = for kind <- [:direct, :apply], do: {:t, [kind, :nomod]}
 
-      assert_runs_like_beam(source, calls, tmp_dir, setup_js: setup_js)
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true, setup_js: setup_js)
     end
 
     test "a call to a module the client doesn't have raises undef", %{tmp_dir: tmp_dir} do

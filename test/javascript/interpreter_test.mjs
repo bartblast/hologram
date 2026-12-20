@@ -9896,13 +9896,12 @@ describe("Interpreter", () => {
       );
 
       assert.strictEqual(fun.entry, entry);
-      assert.deepStrictEqual(fun.frame, frame);
 
       assert.isFalse("my_fun_a/2" in globalThis.Erlang_Aaa_Bbb);
       assert.deepStrictEqual(globalThis.Erlang_Aaa_Bbb.__exports__, new Set());
     });
 
-    it("gives the function its entry block and its call stack frame", () => {
+    it("makes the function's code its entry block with client stacktraces off", () => {
       const fun = Interpreter.definePausableFunction(
         "aaa_bbb",
         "my_fun_a",
@@ -9911,7 +9910,57 @@ describe("Interpreter", () => {
       );
 
       assert.strictEqual(fun.entry, entry);
-      assert.deepStrictEqual(fun.frame, frame);
+    });
+
+    it("gives the function an entry block that pushes its frame with client stacktraces on", () => {
+      const code = sinon.spy(() => null);
+      const stack = [];
+      let fun;
+
+      ERTS.scheduler = Scheduler;
+      globalThis.Hologram.config.stacktraces = true;
+
+      try {
+        fun = Interpreter.definePausableFunction(
+          "aaa_bbb",
+          "my_fun_a",
+          2,
+          code,
+        );
+      } finally {
+        ERTS.scheduler = null;
+        globalThis.Hologram.config.stacktraces = false;
+      }
+
+      try {
+        fun.entry(stack);
+
+        assert.deepStrictEqual(CallStack.snapshot(), [frame]);
+        assert.strictEqual(stack.length, 1);
+        sinon.assert.calledOnceWithExactly(code, stack);
+      } finally {
+        CallStack.reset();
+      }
+    });
+
+    it("marks the code as catching errors only when told to", () => {
+      const define = (code, ...opts) =>
+        Interpreter.definePausableFunction(
+          "aaa_bbb",
+          "my_fun_a",
+          2,
+          code,
+          ...opts,
+        );
+
+      const plain = () => null;
+      const catching = () => null;
+
+      define(plain, true);
+      define(catching, true, true);
+
+      assert.isUndefined(plain.catches);
+      assert.isTrue(catching.catches);
     });
 
     it("raises when JS code calls the function", () => {

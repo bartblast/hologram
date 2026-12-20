@@ -565,31 +565,23 @@ defmodule Hologram.Compiler.BytecodeTest do
                (() => {
                const $ = Interpreter.scheduler(), X = $.state.x;
                const c0 = Type.atom("a_constant");
-               const p0 = (label) => {
-               const S = $.state.stack;
+               const f0 = Interpreter.definePausableFunction("pausable_test", "a", 1, function p(S, label = 2) {
                let x0 = X[0];
                body: for (;;) {
                switch (label) {
                case 2:
                Interpreter.setFrameLocation("pausable_test.erl", 3);
-               X[0] = x0; S.push(r0_3); return f2.entry;
+               X[0] = x0; S.push(p, 3); return f2.entry;
                case 3:
                x0 = Type.tuple([c0, x0]);
                X[0] = x0; return S.pop();
                }
                }
-               };
-               const r0_3 = () => p0(3);
-               const f0 = Interpreter.definePausableFunction("pausable_test", "a", 1, () => {
-               $.enterFrame(f0);
-               return p0(2);
                });
                const f1 = Interpreter.defineErlangFunction("pausable_test", "b", 1, (x0) => {
                return x0;
                });
-               const f2 = Interpreter.definePausableFunction("pausable_test", "c", 1, () => {
-               $.enterFrame(f2);
-               const S = $.state.stack;
+               const f2 = Interpreter.definePausableFunction("pausable_test", "c", 1, function p(S) {
                let x0 = X[0];
                Interpreter.markTailCall("pausable_test.erl", 5);
                X[0] = f1(x0); return S.pop();

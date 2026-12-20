@@ -127,6 +127,8 @@ defmodule Hologram.Test.BytecodeRunner do
     * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
       compiled with the same families and put before the main module's JS (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
+    * `:stacktraces` - whether client stacktraces are on, from before the modules' JS, as an app
+      sets them (default: `false`)
     * `:js_args` - whether a `{:js, expression}` arg is JS, or a plain tuple like any other term
       (default: `true`)
     * `:pausable` - the functions to compile as pausable: a list of `{module, function, arity}`,
@@ -189,6 +191,7 @@ defmodule Hologram.Test.BytecodeRunner do
       script_js(
         beam_file.module,
         Enum.map(pausables, &modules_js(beam_file, other_beam_files, made_fun?, opts, &1)),
+        Keyword.get(opts, :stacktraces, false),
         Keyword.get(opts, :setup_js, ""),
         Enum.split_with(imports, &beam_has_function?/1),
         calls,
@@ -319,14 +322,13 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
-  Returns the `:setup_js` that turns client stacktraces on and defines `bytecode_runner_js:frames/0`,
-  which returns a `{function, line}` for each visible call stack frame of the module, newest first.
+  Returns the `:setup_js` that defines `bytecode_runner_js:frames/0`, which returns a
+  `{function, line}` for each visible call stack frame of the module, newest first. The run needs
+  `stacktraces: true` too.
   """
   @spec frames_js(module) :: String.t()
   def frames_js(module) do
     """
-    globalThis.Hologram.config.stacktraces = true;
-
     const {default: CallStack} = await import("#{import_url("assets/js/erts/call_stack.mjs")}");
 
     Interpreter.defineErlangFunction("bytecode_runner_js", "frames", 0, () => {
@@ -770,6 +772,7 @@ defmodule Hologram.Test.BytecodeRunner do
   defp script_js(
          module,
          [first_modules_js | later_modules_js],
+         stacktraces?,
          setup_js,
          {stubbed_imports, absent_imports},
          calls,
@@ -808,6 +811,7 @@ defmodule Hologram.Test.BytecodeRunner do
     defineRuntimeGlobals();
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
     ERTS.scheduler = Scheduler;
+    globalThis.Hologram.config.stacktraces = #{stacktraces?};
 
     #{first_modules_js}
     #{setup_js}

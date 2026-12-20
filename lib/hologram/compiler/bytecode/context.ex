@@ -22,7 +22,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # code of a function of the pausable set, and :plain otherwise. In pausable mode, frame_size is the
   # number of y registers the stack frame has at the current instruction (see
   # Hologram.Compiler.Bytecode.FrameSizes), and resume_labels holds the labels the function goes on
-  # at after its split calls and waits, newest first. catches? says whether the function has a try
+  # at after its split calls, newest first. catches? says whether the function has a try
   # or a catch anywhere, which its split calls and waits have to know before the code reaches it. functions
   # maps each compiled function to its JS name. constants maps each interned term to its JS name
   # and encoding, and constant_order lists the terms newest first. lambdas maps each lambda the
@@ -387,16 +387,6 @@ defmodule Hologram.Compiler.Bytecode.Context do
   end
 
   @doc """
-  Returns the JS name of the block that enters the current function at the given resume label, like
-  r0_9 for label 9 of the function named f0.
-  """
-  @spec resume_block(t, pos_integer) :: String.t()
-  def resume_block(%Context{functions: functions, function: name, arity: arity}, label) do
-    "f" <> index = Map.fetch!(functions, {name, arity})
-    "r#{index}_#{label}"
-  end
-
-  @doc """
   Returns a new label for the current function, above every label it has, which code can jump to.
   """
   @spec new_label(t) :: {pos_integer, t}
@@ -417,7 +407,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   @doc """
   Returns the statements that return the given result from the current function. A pausable function
-  returns by leaving its result in X[0] and going on with the block its caller put on the stack.
+  returns by leaving its result in X[0] and going on with the label its caller put on the stack.
   """
   @spec return_js(t, iodata) :: iodata
   def return_js(%Context{mode: :pausable}, result), do: ["X[0] = ", result, "; return S.pop();"]

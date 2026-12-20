@@ -312,11 +312,6 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     end
   end
 
-  test "resume_block/2 is named after the function and the label", %{context: context} do
-    assert resume_block(context, 9) == "r0_9"
-    assert resume_block(for_function(context, @other_function), 12) == "r1_12"
-  end
-
   describe "resume_label/1" do
     test "gives new labels above the function's labels", %{context: context} do
       {first, first_context} = resume_label(context)

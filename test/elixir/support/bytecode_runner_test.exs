@@ -264,6 +264,23 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              [{:ok, :replaced}]
   end
 
+  test ":stacktraces is set before the module's JS, and off by default", %{tmp_dir: tmp_dir} do
+    # A pausable function reads it when it's defined, and its entry block is its code, p, only when
+    # it's off.
+    setup_js = """
+    const entryName = Erlang_Bytecode_Runner_Test_Identity["id/1"].entry.name;
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "entry_name", 0, () => Type.atom(entryName));
+    """
+
+    beam = compile_erlang(@identity_source)
+    opts = [setup_js: setup_js, pausable: [{:bytecode_runner_test_identity, :id, 1}]]
+
+    assert run_js(beam, [{:entry_name, []}], tmp_dir, opts) == [{:ok, :p}]
+
+    assert run_js(beam, [{:entry_name, []}], tmp_dir, [{:stacktraces, true} | opts]) ==
+             [{:ok, :""}]
+  end
+
   test "the JS runtime has the BEAM's PCRE2 version", %{tmp_dir: tmp_dir} do
     source = """
     -module(bytecode_runner_test_pcre2_version).

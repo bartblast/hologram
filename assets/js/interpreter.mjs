@@ -499,16 +499,7 @@ export default class Interpreter {
       Interpreter.raiseFunCallError(fun, argsArray);
     }
 
-    // A compiled fun's lambda pushes its own frame.
-    if (fun.lambda !== null) {
-      return Interpreter.#callCompiledFun(fun, argsArray);
-    }
-
-    return Interpreter.#callAnonymousFunctionClauses(
-      fun,
-      fun.clauses,
-      argsArray,
-    );
+    return Interpreter.#callCheckedFun(fun, argsArray);
   }
 
   // The callAnonymousFunction() waiting code makes. A closure built in waiting code runs its
@@ -561,14 +552,37 @@ export default class Interpreter {
   // it raises an error that says so instead. The caller, when given, is the text that names the
   // function making the call.
   static callAnonymousFunctionSync(fun, argsArray, caller = null) {
+    if (!Interpreter.canCallFun(fun, argsArray)) {
+      Interpreter.raiseFunCallError(fun, argsArray);
+    }
+
+    return Interpreter.callCheckedFunSync(fun, argsArray, caller);
+  }
+
+  // The callAnonymousFunctionSync() of a fun that canCallFun() accepted with the args.
+  static callCheckedFunSync(fun, argsArray, caller = null) {
     const mark = ActionLock.mark();
-    const result = Interpreter.callAnonymousFunction(fun, argsArray);
+    const result = Interpreter.#callCheckedFun(fun, argsArray);
 
     if (result instanceof Promise) {
       Interpreter.raiseCallbackCantWaitError(result, fun, caller, mark);
     }
 
     return result;
+  }
+
+  // The callAnonymousFunction() of a fun that canCallFun() accepted with the args.
+  static #callCheckedFun(fun, argsArray) {
+    // A compiled fun's lambda pushes its own frame.
+    if (fun.lambda !== null) {
+      return Interpreter.#callCompiledFun(fun, argsArray);
+    }
+
+    return Interpreter.#callAnonymousFunctionClauses(
+      fun,
+      fun.clauses,
+      argsArray,
+    );
   }
 
   // Calls the lambda of a compiled fun that canCallFun() accepted, or its waiting copy when waiting
@@ -688,7 +702,7 @@ export default class Interpreter {
 
     Interpreter.markTailCall();
 
-    return Interpreter.callAnonymousFunctionSync(fun, argsArray);
+    return Interpreter.callCheckedFunSync(fun, argsArray);
   }
 
   // The callFunLast() waiting code makes: the fun runs its waiting version, as in
@@ -1339,16 +1353,21 @@ export default class Interpreter {
   }
 
   // Registers a compiled Erlang function that can pause, and returns it. Its code runs as blocks of
-  // the scheduler loop (see erts/scheduler.mjs), so pausable code calls it by returning its entry
-  // block, and Scheduler.enterFrame() puts a copy of its frame on the call stack. JS code can't
-  // call it, so the function itself, which is what JS code finds on the module proxy, raises. Only
-  // an exported function goes on the module proxy, as in defineErlangFunction().
+  // the scheduler loop (see erts/scheduler.mjs), which are all the one JS function given here as
+  // code. catches tells whether it handles the errors of the functions it calls. Pausable code
+  // calls the function by returning its entry block. JS code can't call it, so the function itself,
+  // which is what JS code finds on the module proxy, raises. Only an exported function goes on the
+  // module proxy, as in defineErlangFunction().
+  //
+  // Client stacktraces are read here, once, and not on each call, which would make calls slower. So
+  // Hologram.config and ERTS.scheduler have to be set before the functions are defined.
   static definePausableFunction(
     moduleExName,
     functionName,
     arity,
-    entry,
+    code,
     isExported = true,
+    catches = false,
   ) {
     const moduleJsName = Interpreter.moduleJsName(moduleExName);
     const functionArityStr = `${functionName}/${arity}`;
@@ -1364,18 +1383,26 @@ export default class Interpreter {
       );
     };
 
-    fun.entry = entry;
+    if (catches) {
+      code.catches = true;
+    }
 
-    fun.frame = {
-      module: moduleExName,
-      moduleIsAtom: true,
-      function: functionName,
-      arityOrArgs: arity,
-      file: null,
-      line: null,
-      errorInfo: null,
-      hidden: false,
-    };
+    if (globalThis.Hologram.config.stacktraces) {
+      const frame = {
+        module: moduleExName,
+        moduleIsAtom: true,
+        function: functionName,
+        arityOrArgs: arity,
+        file: null,
+        line: null,
+        errorInfo: null,
+        hidden: false,
+      };
+
+      fun.entry = Interpreter.scheduler().tracedEntry(frame, code);
+    } else {
+      fun.entry = code;
+    }
 
     const moduleProxy = globalThis[moduleJsName];
 

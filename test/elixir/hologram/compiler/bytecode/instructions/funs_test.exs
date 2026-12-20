@@ -7,6 +7,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions.Calls
   alias Hologram.Compiler.Bytecode.Instructions.Collections
+  alias Hologram.Compiler.Bytecode.Instructions.Exceptions
   alias Hologram.Compiler.Bytecode.Instructions.Funs
   alias Hologram.Compiler.Bytecode.Instructions.Moves
 
@@ -35,7 +36,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
   defp compile_pausable(body, location \\ nil) do
     :m
     |> beam_file([function(:f, 1, 2, body, location), function(:g, 3, 4, [:return])])
-    |> Bytecode.compile([Collections | @families], pausable_mfas: MapSet.new([{:m, :f, 1}]))
+    |> Bytecode.compile([Collections, Exceptions | @families],
+      pausable_mfas: MapSet.new([{:m, :f, 1}])
+    )
   end
 
   # The lines of the JS that register a lambda.
@@ -341,7 +344,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
   end
 
   describe "pausable mode" do
-    test "a fun call enters a fun that can pause and calls any other in the same block" do
+    test "a fun call ends the block and goes on at the resume label" do
       for instruction <- [{:call_fun, 1}, {:call_fun2, {:atom, :safe}, 1, {:x, 1}}] do
         body = [
           {:allocate, 2, 2},
@@ -357,28 +360,24 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
                  normalize_newlines("""
                  y1 = x0;
                  Interpreter.setFrameLocation("m.erl", 8);
-                 { const next = $.funEntry(x1, [x0]); if (next !== null) { S.push(y0, y1, r0_3); return next; } }
-                 x0 = Interpreter.callFun(x1, [x0]);
-                 {label = 4; continue body;}
+                 S.push(y0, y1, p, 3); return $.callFun(x1, [x0]);
                  case 3:
                  y1 = S.pop();
                  y0 = S.pop();
-                 case 4:
                  x0 = y1;
                  X[0] = x0; return S.pop();
                  """)
       end
     end
 
-    test "a fun call with nothing to save goes on at the resume label either way" do
+    test "a fun call with nothing to save pushes only the function and the resume label" do
       assert compile_pausable([{:call_fun, 1}, :return]) =~
                normalize_newlines("""
                let x0 = X[0], x1;
                body: for (;;) {
                switch (label) {
                case 2:
-               { const next = $.funEntry(x1, [x0]); if (next !== null) { S.push(r0_3); return next; } }
-               x0 = Interpreter.callFun(x1, [x0]);
+               S.push(p, 3); return $.callFun(x1, [x0]);
                case 3:
                X[0] = x0; return S.pop();
                """)
@@ -396,25 +395,56 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
 
       assert compile_pausable(body) =~
                normalize_newlines("""
-               { const next = $.funEntry(y0, [x0]); if (next !== null) { S.push(y0, r0_3); return next; } }
-               x0 = Interpreter.callFun(y0, [x0]);
+               S.push(y0, p, 3); return $.callFun(y0, [x0]);
+               case 3:
+               y0 = S.pop();
                """)
     end
 
-    test "a tail fun call drops the frame only to enter a fun that can pause" do
+    test "a tail fun call pushes nothing and leaves the function in one block" do
       for instruction <- [{:call_fun, 1}, {:call_fun2, {:atom, :safe}, 1, {:x, 1}}] do
         js = compile_pausable([instruction, {:deallocate, 0}, :return], {~c"m.erl", 8})
 
         assert js =~
                  normalize_newlines("""
-                 { const next = $.funEntry(x1, [x0]); if (next !== null) { $.dropFrame(); return next; } }
                  Interpreter.setFrameLocation("m.erl", 8);
-                 X[0] = Interpreter.callFunLast(x1, [x0]); return S.pop();
+                 return $.callFunLast(x1, [x0]);
                  });
                  """)
 
-        refute js =~ "p0"
+        refute js =~ "label"
+        refute js =~ "S.push"
       end
+    end
+
+    test "a fun call in a function with a try pushes nothing before a plain call" do
+      body = [
+        {:allocate, 2, 2},
+        {:move, {:x, 0}, {:y, 0}},
+        {:try, {:y, 1}, {:f, 7}},
+        {:call_fun, 1},
+        {:try_end, {:y, 1}},
+        {:deallocate, 2},
+        :return,
+        {:label, 7},
+        {:try_case, {:y, 1}},
+        {:deallocate, 2},
+        :return
+      ]
+
+      assert compile_pausable(body, {~c"m.erl", 8}) =~
+               normalize_newlines("""
+               Interpreter.setFrameLocation("m.erl", 8);
+               { const next = $.funEntry(x1, [x0]); if (next !== null) { S.push(handler, y0, y1, p, 8); return next; } }
+               x0 = Interpreter.callFun(x1, [x0]);
+               {label = 9; continue body;}
+               case 8:
+               y1 = S.pop();
+               y0 = S.pop();
+               handler = S.pop();
+               if (thrown !== undefined) throw thrown;
+               case 9:
+               """)
     end
 
     test "a fun call reached with different frame sizes raises" do
@@ -607,7 +637,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
 
       # With a plain g/1, the fun calls are plain ones.
       for pausable <- [:all, [{module, :f, 1}, {module, :via, 2}]] do
-        assert run_js(binary, calls, tmp_dir, setup_js: frames_js(module), pausable: pausable) ==
+        assert run_js(binary, calls, tmp_dir,
+                 stacktraces: true,
+                 setup_js: frames_js(module),
+                 pausable: pausable
+               ) ==
                  [{:ok, {[[g: 12, f: 4]]}}, {:ok, {{[[g: 12, via: 9, f: 4]]}}}]
       end
     end
@@ -1017,8 +1051,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
         end ++ [{:t, [:fg, :ok]}, {:t, [:fg, :raise]}]
 
       setup_js = """
-      globalThis.Hologram.config.stacktraces = true;
-
       for (const key of ["apply/2", "error/1"]) {
         const [name, arity] = key.split("/");
         Interpreter.defineErlangFunction("erlang", name, Number(arity), Erlang[key]);
@@ -1026,6 +1058,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       """
 
       assert_runs_like_beam(source, calls, tmp_dir,
+        stacktraces: true,
         setup_js: setup_js,
         beam_results: interpreter_results()
       )

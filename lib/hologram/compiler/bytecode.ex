@@ -21,41 +21,43 @@ defmodule Hologram.Compiler.Bytecode do
 
   A function of the pausable set runs as blocks of the scheduler loop (see
   `assets/js/erts/scheduler.mjs` for the rules blocks follow), so its calls live on its process's
-  stack and it can stop in the middle. It's registered with `Interpreter.definePausableFunction`,
-  which takes its entry block. The output of a module with such a function starts with two more
-  constants: `$`, the scheduler, and `X`, the register file that passes arguments and results
-  between blocks.
+  stack and it can stop in the middle. All its blocks are one JS function, `p(S, label)`, registered
+  with `Interpreter.definePausableFunction`. It takes the process's stack and the label to start at,
+  which is the function's first label when it's not given, so `p` is the function's entry block too.
+  It runs the same loop and switch as a plain function. The output of a module with such a function
+  starts with two more constants: `$`, the scheduler, and `X`, the register file that passes
+  arguments and results between blocks.
 
   A call to a function of the set, other than a tail call, is a split call: it ends the block, and
   the function goes on in another block after it. This goes for a call to itself too. The block
-  writes the args to `X`, pushes the y registers of the stack frame and then the block to go on with
-  after the call, and returns the callee's entry block. The number of y registers comes from
-  `Hologram.Compiler.Bytecode.FrameSizes`. A call to any other function is the same JS call as in a
-  plain function. A return writes the result to `X[0]` and returns the block popped from the stack.
-  A tail call to a function of the set returns the callee's entry and pushes nothing, and a tail
-  call of a function to itself stays a jump.
+  writes the args to `X`, pushes the y registers of the stack frame, then `p` and the label to go on
+  at after the call, and returns the callee's entry block. The number of y registers comes from
+  `Hologram.Compiler.Bytecode.FrameSizes`. The case after the split call, its resume label, has a
+  number above the labels of the bytecode, and pops the y registers. A call to any other function is
+  the same JS call as in a plain function. A return writes the result to `X[0]` and returns what it
+  pops from the stack, the caller's label, which makes the scheduler pop the caller's `p` and run it
+  at that label. A tail call to a function of the set returns the callee's entry and pushes nothing,
+  and a tail call of a function to itself stays a jump.
 
-  A fun call or an apply is a split call only when its target can pause, which is known at run time:
-  the block asks the scheduler for the target's entry block. With none, like for a plain function or
-  a bad call, it makes the JS call of a plain function and goes on in the same block.
+  A fun call or an apply is a split call too, as whether its target can pause is known only at run
+  time. Outside a function with a `try` or a `catch` (see below), it returns what `$.callFun`,
+  `$.applyFun` or `$.apply` returns: the target's entry block, or, after the plain call of a
+  target that can't pause, the label the function goes on at. A tail call of this kind returns
+  what `$.callFunLast`, `$.applyFunLast` or `$.applyLast` returns.
 
-  A receive with no matching message pushes the y registers too, and returns
-  `$.waitForMessage(block)` with the block that goes back to the receive when a message arrives.
-
-  All the code of a function with a split call or a receive that waits is in one JS function, `pN`
-  for the function named `fN`, which runs the same loop and switch as a plain function from the
-  label it's given. The case after a split call or a wait, its resume label, has a number above the
-  labels of the bytecode, and pops the y registers. After a fun call or an apply that saves any, a
-  further case follows, where the function goes on when the call didn't split. The block that enters
-  `pN` at label L is named `rN_L`. A function without a split call or a wait has no `pN`: its entry
-  block holds its code.
+  A receive with no matching message pushes the y registers and `p`, and returns
+  `$.waitForMessage(label)` with the label of the case that goes back to the receive when a message
+  arrives.
 
   A function with a `try` or a `catch` also saves `handler`, the label of its innermost active
-  handler, under the y registers, and its `rN_L` blocks are marked with `catches`, so the scheduler
-  gives them an error the callee raises. The case after the split call then throws the error again
-  inside the JS `try` around the switch, whose catch block goes to the handler, or throws the error
-  on when none is active, as for an error of a plain call. With `handler` to pop, the further case
-  after a fun call or an apply is always there.
+  handler, under the y registers. When it has a split call, `p` is marked with `catches`, so the
+  scheduler gives it an error the callee raises as its third argument, `thrown`. The case after
+  the split call then throws the error again inside the JS `try` around the switch, whose catch
+  block goes to the handler, or throws the error on when none is active, as for an error of a
+  plain call. A fun call or an apply in such a function pushes nothing before it knows the target
+  can pause, since the catch block would find it still on the stack when a plain call raises. It
+  asks the scheduler for the target's entry block first. With none, it makes the plain call in the
+  same block and jumps over the code that pops what was saved, to a further case after it.
 
   ## Instruction families
 
@@ -436,7 +438,7 @@ defmodule Hologram.Compiler.Bytecode do
 
     js =
       if mode == :pausable,
-        do: pausable_function_js(context, js_name, body_js, exported?),
+        do: pausable_function_js(function, context, js_name, body_js, exported?),
         else: [prefix_js, direct_function_js(context, js_name, define, body_js, exported?)]
 
     {js, context}
@@ -464,28 +466,27 @@ defmodule Hologram.Compiler.Bytecode do
     ]
   end
 
-  # A function with a split call or a receive that waits is entered at its first label and at each
-  # resume label, so its code is in a function of its own, which its blocks call.
-  defp pausable_function_js(context, "f" <> index = js_name, body_js, exported?) do
-    resume_blocks_js =
-      context.resume_labels
-      |> Enum.reverse()
-      |> Enum.map(&resume_block_js(context, "p" <> index, &1))
+  # The scheduler calls the JS function with the process's stack to enter the function, with a label
+  # too to go on after a split call or a wait, and, when the function catches errors, with the error
+  # its callee raised.
+  defp pausable_function_js(function, context, js_name, body_js, exported?) do
+    catches? = context.catches? and context.resume_labels != []
 
-    params = if context.catches?, do: "label, thrown", else: "label"
+    params =
+      cond do
+        catches? -> "S, label = #{context.entry}, thrown"
+        loop?(function, context) -> "S, label = #{context.entry}"
+        true -> "S"
+      end
 
-    {code_js, entry_js} =
-      case resume_blocks_js do
-        [] ->
-          {[], body_js}
-
-        _blocks ->
-          {["const p#{index} = (#{params}) => {\n", body_js, "};\n", resume_blocks_js],
-           "return p#{index}(#{context.entry});\n"}
+    optional_args_js =
+      cond do
+        catches? -> ", #{exported?}, true"
+        exported? -> ""
+        true -> ", false"
       end
 
     [
-      code_js,
       "const ",
       js_name,
       " = Interpreter.definePausableFunction(",
@@ -494,22 +495,15 @@ defmodule Hologram.Compiler.Bytecode do
       encode_atom(context.function),
       ", ",
       Integer.to_string(context.arity),
-      ", () => {\n$.enterFrame(",
-      js_name,
-      ");\n",
-      entry_js,
-      if(exported?, do: "});\n", else: "}, false);\n")
+      ", function p(",
+      params,
+      ") {\n",
+      body_js,
+      "}",
+      optional_args_js,
+      ");\n"
     ]
   end
-
-  # With catches set, the scheduler runs the block with an error the callee raised.
-  defp resume_block_js(%Context{catches?: true} = context, code, label) do
-    block = Context.resume_block(context, label)
-    "const #{block} = (thrown) => #{code}(#{label}, thrown);\n#{block}.catches = true;\n"
-  end
-
-  defp resume_block_js(context, code, label),
-    do: "const #{Context.resume_block(context, label)} = () => #{code}(#{label});\n"
 
   defp compile_body(function, function_context, table) do
     body = fold_fun_tail_calls(function.body)
@@ -521,11 +515,15 @@ defmodule Hologram.Compiler.Bytecode do
         compile_instruction(instruction, %{context | frame_size: frame_size}, table)
       end)
 
-    loop? =
-      context.jumps? or context.catch != nil or context.resume_labels != [] or
-        Enum.any?(body, &match?({:label, _label}, &1))
+    code_js = if loop?(function, context), do: loop_js(context, body_js), else: body_js
 
-    {[declarations_js(context), if(loop?, do: loop_js(context, body_js), else: body_js)], context}
+    {[declarations_js(context), code_js], context}
+  end
+
+  # Whether the function's code is in the loop and switch over labels.
+  defp loop?(function, context) do
+    context.jumps? or context.catch != nil or context.resume_labels != [] or
+      Enum.any?(function.body, &match?({:label, _label}, &1))
   end
 
   # Only split calls and waits need the sizes, and only pausable mode has them.
@@ -672,9 +670,8 @@ defmodule Hologram.Compiler.Bytecode do
 
   defp default_js({:default, term}), do: Constant.encode(term)
 
-  # A pausable function has no params: its blocks read the args, or the result of a call in x0, from
-  # the register file. The stack is read in each block, since each process has its own. All the args
-  # are read, as the raise of a function_clause names them without recording them.
+  # The blocks of a pausable function read the args, or the result of a call in x0, from the register
+  # file. All the args are read, as the raise of a function_clause names them without recording them.
   defp declarations_js(%Context{mode: :pausable} = context) do
     read = for n <- 0..(max(context.arity, 1) - 1), do: "x#{n} = X[#{n}]"
 
@@ -684,7 +681,7 @@ defmodule Hologram.Compiler.Bytecode do
       |> register_names()
 
     names = Enum.join(read ++ others ++ Enum.sort(context.locals), ", ")
-    "const S = $.state.stack;\nlet #{names};\n"
+    "let #{names};\n"
   end
 
   # Params aren't declared, x0 always is: a call writes it even in a function of arity 0.
@@ -717,10 +714,10 @@ defmodule Hologram.Compiler.Bytecode do
         ["body: for (;;) {\n", switch_js, "}\n"]
       end
 
-    # A function with a resume label is given the label to start at.
-    if context.resume_labels == [],
-      do: ["let label = #{context.entry};\n", loop_js],
-      else: loop_js
+    # In pausable mode the label to start at is a param.
+    if context.mode == :pausable,
+      do: loop_js,
+      else: ["let label = #{context.entry};\n", loop_js]
   end
 
   defp encode_atom(atom) do

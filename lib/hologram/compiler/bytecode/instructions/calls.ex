@@ -349,24 +349,36 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     end
   end
 
-  # The call whose function is known only at run time is given as the JS of the plain call and the JS
-  # that asks for the function's entry block, which only pausable code uses.
-  defp encode_apply(%Context{mode: :pausable} = context, {call_js, entry_js, call_context}) do
-    {js, new_context} = Blocks.split_dynamic_call(call_context, entry_js, call_js, "the apply")
+  # The call whose function is known only at run time is given as the JS of the plain call, and the
+  # name and the args of the scheduler function that makes it in pausable code.
+  defp encode_apply(
+         %Context{mode: :pausable} = context,
+         {plain_js, {name, args_js}, call_context}
+       ) do
+    target_js = %{
+      call: "$.#{name}(#{args_js})",
+      entry: "$.#{name}Entry(#{args_js})",
+      plain: plain_js
+    }
+
+    {js, new_context} = Blocks.split_dynamic_call(call_context, target_js, "the apply")
     {[Context.location_js(context), js], new_context}
   end
 
-  defp encode_apply(context, {call_js, _entry_js, call_context}) do
+  defp encode_apply(context, {plain_js, _scheduler_call, call_context}) do
     {x0, new_context} = Context.register(call_context, {:x, 0})
-    {[Context.location_js(context), x0, " = ", call_js, ";"], new_context}
+    {[Context.location_js(context), x0, " = ", plain_js, ";"], new_context}
   end
 
   # The BEAM drops the caller's frame whatever apply calls, a BIF included.
-  defp encode_tail_apply(context, {call_js, entry_js, new_context}) do
-    enter_js = if context.mode == :pausable, do: Blocks.dynamic_tail_call_js(entry_js), else: []
+  defp encode_tail_apply(
+         %Context{mode: :pausable} = context,
+         {_plain_js, {name, args_js}, new_context}
+       ),
+       do: {[Context.tail_call_js(context), "return $.#{name}Last(#{args_js});"], new_context}
 
-    {[enter_js, Context.tail_call_js(context), Context.return_js(context, call_js)], new_context}
-  end
+  defp encode_tail_apply(context, {plain_js, _scheduler_call, new_context}),
+    do: {[Context.tail_call_js(context), Context.return_js(context, plain_js)], new_context}
 
   # The args are in x0..x(n-1), the module in x(n) and the function in x(n+1).
   defp apply_call(context, arity) do
@@ -379,7 +391,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
   defp erlang_apply(context, 2) do
     {call_js, new_context} = external_target(context, :erlang, :apply, 2)
-    {call_js, "$.applyFunEntry(x0, x1)", new_context}
+    {call_js, {"applyFun", "x0, x1"}, new_context}
   end
 
   defp erlang_apply(context, 3) do
@@ -390,7 +402,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   end
 
   defp apply_function(context, module, name, args_list) do
-    {apply_js(context, module, name, args_list), "$.applyEntry(#{module}, #{name}, #{args_list})",
+    {apply_js(context, module, name, args_list), {"apply", "#{module}, #{name}, #{args_list}"},
      put_external_call(context, {:erlang, :apply, 3})}
   end
 

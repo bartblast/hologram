@@ -142,8 +142,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
 
       assert js =~
                normalize_newlines("""
-               const p0 = (label) => {
-               const S = $.state.stack;
+               const f0 = Interpreter.definePausableFunction("m", "f", 1, function p(S, label = 2) {
                let x0 = X[0], y0, y1;
                body: for (;;) {
                switch (label) {
@@ -155,7 +154,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
                Interpreter.receiveRemove();
                X[0] = x0; return S.pop();
                case 5:
-               S.push(y0, y1); return $.waitForMessage(r0_6);
+               S.push(y0, y1, p); return $.waitForMessage(6);
                case 6:
                y1 = S.pop();
                y0 = S.pop();
@@ -164,16 +163,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
                X[0] = x0; return S.pop();
                }
                }
-               };
-               const r0_6 = () => p0(6);
+               });
                """)
     end
 
-    test "wait without y registers pushes nothing" do
+    test "wait without y registers pushes only the function" do
       js = compile_pausable([{:allocate, 0, 0}, {:wait, {:f, 3}}])
 
       assert js =~
-               "case 2:\nreturn $.waitForMessage(r0_4);\ncase 4:\n{label = 3; continue body;}\n"
+               "case 2:\nS.push(p); return $.waitForMessage(4);\ncase 4:\n{label = 3; continue body;}\n"
     end
 
     test "wait in a function with a try saves the handler too" do
@@ -189,8 +187,25 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
         ])
 
       assert js =~
-               "S.push(handler, y0); return $.waitForMessage(r0_6);\ncase 6:\n" <>
+               "S.push(handler, y0, p); return $.waitForMessage(6);\ncase 6:\n" <>
                  "y0 = S.pop();\nhandler = S.pop();\n{label = 5; continue body;}\n"
+    end
+
+    test "wait as the only pause of a function with a try takes no thrown error" do
+      js =
+        compile_pausable([
+          {:allocate, 1, 0},
+          {:try, {:y, 0}, {:f, 4}},
+          {:label, 5},
+          {:wait, {:f, 5}},
+          {:label, 4},
+          {:try_case, {:y, 0}},
+          {:deallocate, 1}
+        ])
+
+      assert js =~ "function p(S, label = 2) {"
+      refute js =~ "thrown"
+      refute js =~ ", true);"
     end
 
     test "wait reached with different frame sizes raises" do
@@ -334,6 +349,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       """
 
       assert run_js(compile_erlang(source), [{:f, []}], tmp_dir,
+               stacktraces: true,
                setup_js: frames_js(:receives_test_pausable_frames),
                pausable: :all
              ) == [{:ok, [[[[frames: 19, wait: 12, f: 6]]], [[frames: 19, f: 7]]]}]

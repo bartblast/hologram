@@ -263,15 +263,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
 
       assert js =~
                normalize_newlines("""
-               const p0 = (label, thrown) => {
-               const S = $.state.stack;
+               const f0 = Interpreter.definePausableFunction("m", "f", 1, function p(S, label = 2, thrown) {
                let x0 = X[0], x1, x2, y0, y1, caught, handler;
                body: for (;;) try {
                switch (label) {
                case 2:
                y0 = x0;
                y1 = handler; handler = 3;
-               X[0] = x0; S.push(handler, y0, y1, r0_4); return f1.entry;
+               X[0] = x0; S.push(handler, y0, y1, p, 4); return f1.entry;
                case 4:
                y1 = S.pop();
                y0 = S.pop();
@@ -289,13 +288,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
                label = handler;
                continue body;
                }
-               };
-               const r0_4 = (thrown) => p0(4, thrown);
-               r0_4.catches = true;
-               const f0 = Interpreter.definePausableFunction("m", "f", 1, () => {
-               $.enterFrame(f0);
-               return p0(2);
-               });
+               }, true, true);
                """)
     end
 
@@ -314,11 +307,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
 
       for label <- [4, 5] do
         assert js =~
-                 "S.push(handler, y0, r0_#{label}); return f1.entry;\ncase #{label}:\n" <>
+                 "S.push(handler, y0, p, #{label}); return f1.entry;\ncase #{label}:\n" <>
                    "y0 = S.pop();\nhandler = S.pop();\nif (thrown !== undefined) throw thrown;\n"
-
-        assert js =~ "const r0_#{label} = (thrown) => p0(#{label}, thrown);\n"
-        assert js =~ "\nr0_#{label}.catches = true;\n"
       end
     end
 
@@ -336,7 +326,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
 
       assert js =~
                normalize_newlines("""
-               { const next = $.applyEntry(x0, x1, Type.list([])); if (next !== null) { S.push(handler, r0_4); return next; } }
+               { const next = $.applyEntry(x0, x1, Type.list([])); if (next !== null) { S.push(handler, p, 4); return next; } }
                x0 = Interpreter.applySync(x0, x1, Type.list([]));
                {label = 5; continue body;}
                case 4:
@@ -346,7 +336,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
                """)
     end
 
-    test "a function with a try and no split call stays in its entry block" do
+    test "a function with a try and no split call takes no error and isn't marked to get one" do
       js =
         compile_pausable([
           {:allocate, 1, 1},
@@ -357,8 +347,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
           :return
         ])
 
-      assert js =~ "$.enterFrame(f0);\nconst S = $.state.stack;\nlet x0 = X[0], "
-      refute js =~ "p0"
+      assert js =~ ~s/"f", 1, function p(S, label = 2) {\nlet x0 = X[0], /
+      assert js =~ "\ncontinue body;\n}\n});\n"
       refute js =~ "thrown"
     end
   end
@@ -617,7 +607,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
       assert_runs_like_beam(
         source,
         for(kind <- [:after, :clause, :raise], do: {:t, [kind]}),
-        tmp_dir, setup_js: "globalThis.Hologram.config.stacktraces = true;")
+        tmp_dir,
+        stacktraces: true
+      )
     end
 
     test "the call stack is right after an error is caught", %{tmp_dir: tmp_dir} do
@@ -648,6 +640,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
 
       for pausable <- [nil, :all] do
         assert run_js(compile_erlang(source), [{:f, [3]}], tmp_dir,
+                 stacktraces: true,
                  setup_js: frames_js(module),
                  pausable: pausable
                ) == [
@@ -938,9 +931,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
 
       assert_keys(compile_erlang(source), [{:bif, :raise}])
 
-      assert_runs_like_beam(source, [{:t, [:a]}], tmp_dir,
-        setup_js: "globalThis.Hologram.config.stacktraces = true;"
-      )
+      assert_runs_like_beam(source, [{:t, [:a]}], tmp_dir, stacktraces: true)
     end
 
     test "erlang:raise/3 with the caught stacktrace", %{tmp_dir: tmp_dir} do
@@ -1050,9 +1041,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
 
       calls = for {kind, arg} <- [match: :a, clause: "b", error: :c], do: {:t, [kind, arg]}
 
-      assert_runs_like_beam(source, calls, tmp_dir,
-        setup_js: "globalThis.Hologram.config.stacktraces = true;"
-      )
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
     end
 
     test "compiled code catches function_clause by its atom", %{tmp_dir: tmp_dir} do
