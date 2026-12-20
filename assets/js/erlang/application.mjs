@@ -14,6 +14,8 @@ const Erlang_Application = {
   // with no entry - a ported Erlang module, or any module at all when the
   // setting is off - is :undefined here, the same answer the BEAM gives for a
   // module it can't place.
+  // Hand-ported, not compiled: OTP's version reads the application controller's
+  // ETS table ac_tab with ets:match (#2316), and nothing fills it on the client.
   // Start get_application/1
   "get_application/1": (module) => {
     if (!Type.isAtom(module)) {
@@ -38,6 +40,8 @@ const Erlang_Application = {
   // none of the rest of its specification. Every other key is :undefined, which
   // is what the BEAM answers for a key an application doesn't define, and for
   // an application it doesn't know at all.
+  // Hand-ported, not compiled: OTP's version reads the application controller's
+  // ETS table ac_tab with ets:match (#2316), and nothing fills it on the client.
   // Start get_key/2
   "get_key/2": (app, key) => {
     if (

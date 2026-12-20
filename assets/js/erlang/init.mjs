@@ -12,6 +12,7 @@ const Erlang_Init = {
   // - :progname returns {:ok, [[~c"hologram"]]}
   // - :root returns {:ok, [[~c"/"]]}
   // - Any other flag returns :error
+  // Hand-ported, not compiled: OTP's version asks the init process, which the client doesn't run (#2640).
   // Start get_argument/1
   "get_argument/1": (flag) => {
     if (!Type.isAtom(flag)) {

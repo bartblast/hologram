@@ -9,6 +9,8 @@ import Type from "../type.mjs";
 
 const Erlang_Code = {
   // This function is simplified - it returns either {:module, MyModule} or {:error, :nofile}.
+  // Hand-ported, not compiled: OTP's version asks the code server about a module that isn't loaded
+  // yet, and the client runs no code server (#2640). A loaded one only needs erlang:module_loaded/1.
   // Start ensure_loaded/1
   "ensure_loaded/1": (module) => {
     if (!Type.isAtom(module)) {
