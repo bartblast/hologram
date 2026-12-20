@@ -417,16 +417,19 @@ defmodule Hologram.Compiler.UnicodeDifferences do
 
   defp complement([{_first, last} | rest], _next_first), do: complement(rest, last + 1)
 
-  # A listed pair that doesn't compose on this server gives false.
+  # A listed pair that doesn't compose on this server gives false. The numbers are written as
+  # differences, which gzips smaller than the code points themselves.
   defp compose_literal(%{pairs: pairs, hangul: %{lv: lv?, lvt: lvt?}}, listed_pairs) do
     composed = Map.new(pairs, fn {first, second, composed} -> {{first, second}, composed} end)
 
-    items =
-      Enum.map_join(listed_pairs, ",", fn {first, second} = pair ->
-        "#{first},#{second},#{Map.get(composed, pair, false)}"
+    {items, _last_first} =
+      Enum.map_reduce(listed_pairs, 0, fn {first, second} = pair, previous_first ->
+        composed_item = if composed[pair], do: composed[pair] - first, else: false
+
+        {"#{first - previous_first},#{second - first},#{composed_item}", first}
       end)
 
-    "{p:[#{items}],h:[#{lv?},#{lvt?}]}"
+    "{p:[#{Enum.join(items, ",")}],h:[#{lv?},#{lvt?}]}"
   end
 
   defp format_version(version) do

@@ -529,7 +529,7 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     test "writes code points relative to the character" do
       answers = answers(%{uppercase: [{0, 9, [0]}, {10, @max_code_point, [-2, 5]}]})
 
-      runs = UnicodeRuns.literal([{5, 9, "@0"}, {10, 11, "@-2,@5"}])
+      runs = UnicodeRuns.literal([{5, 9, "0"}, {10, 11, "-2,5"}])
 
       assert strings_literal(answers, [], %{uppercase: [{5, 11}]}) =~ ",uppercase:#{runs}}"
     end
@@ -552,9 +552,14 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
       }
 
       literal =
-        strings_literal(answers(%{compose: compose}), [], %{compose: [{10, 11}, {10, 12}]})
+        strings_literal(answers(%{compose: compose}), [], %{
+          compose: [{10, 11}, {10, 12}, {20, 21}]
+        })
 
-      assert String.starts_with?(literal, "{compose:{p:[10,11,12,10,12,false],h:[true,false]},")
+      assert String.starts_with?(
+               literal,
+               "{compose:{p:[10,1,2,0,2,false,10,1,2],h:[true,false]},"
+             )
     end
 
     test "has the unassigned characters missing from the unassigned literal" do

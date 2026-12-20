@@ -56,7 +56,12 @@ const PAIR_KEY_FACTOR = 0x110000;
 //   - unassigned: the runs of the characters unassigned on the server.
 //   - strings: the server's answers for the characters a browser can get wrong, as runs by
 //     question (see UnicodeRuns), with the composing pairs under "compose" and, when :unicode_util
-//     lacks more characters than the first literal has, the runs of those under "unassigned".
+//     lacks more characters than the first literal has, the runs of those under "unassigned". The
+//     value of "compose" is {p, h}:
+//     - p: three items for each pair: its first code point minus the one of the previous pair (0 for
+//       the first pair), its second code point minus its first one, and the composed code point minus
+//       its first one, or false when the pair doesn't compose.
+//     - h: whether Hangul L+V pairs compose, and whether LV+T pairs do.
 //
 // An answer comes from the first of these that has one: the question's runs, the answer every
 // unassigned character gets, the browser. The questions no browser can answer have the server's
@@ -85,11 +90,15 @@ export default class StringUnicode {
 
     this.#hangul = {lv: compose.h[0], lvt: compose.h[1]};
     this.#pairs = new Map();
+    let first = 0;
 
     for (let i = 0; i < compose.p.length; i += 3) {
+      const composed = compose.p[i + 2];
+      first += compose.p[i];
+
       this.#pairs.set(
-        $.#pairKey(compose.p[i], compose.p[i + 1]),
-        compose.p[i + 2],
+        $.#pairKey(first, first + compose.p[i + 1]),
+        composed !== false && first + composed,
       );
     }
   }

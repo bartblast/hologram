@@ -26,15 +26,15 @@ describe("StringUnicode", () => {
   // Each question a browser can answer, with a character, the browser's answer for it, the answer
   // when it's unassigned, and an entry with its answer.
   const questions = [
-    ["canonical", "canonical", 0x00e9, [0x65, 0x0301], [], "@1", [0x00ea]],
-    ["casefold", "casefold", 0x41, [0x61], [0x41], "@1,66", [0x42, 66]],
+    ["canonical", "canonical", 0x00e9, [0x65, 0x0301], [], "1", [0x00ea]],
+    ["casefold", "casefold", 0x41, [0x61], [0x41], "1,-1", [0x42, 0x40]],
     ["category", "category", 0x41, "Lu", "Cn", "Sm", "Sm"],
-    ["compat", "compat", 0xfb01, [0x66, 0x69], [], "@1", [0xfb02]],
+    ["compat", "compat", 0xfb01, [0x66, 0x69], [], "1", [0xfb02]],
     ["is_control", "isControl", 0x00ad, true, false, "true", true],
     ["is_spacing_mark", "isSpacingMark", 0x0903, true, false, "true", true],
-    ["lowercase", "lowercase", 0x41, [0x61], [0x41], "@1", [0x42]],
-    ["titlecase", "titlecase", 0x61, [0x41], [0x61], "@3", [0x64]],
-    ["uppercase", "uppercase", 0x00df, [0x53, 0x53], [0x00df], "@1", [0x00e0]],
+    ["lowercase", "lowercase", 0x41, [0x61], [0x41], "1", [0x42]],
+    ["titlecase", "titlecase", 0x61, [0x41], [0x61], "3", [0x64]],
+    ["uppercase", "uppercase", 0x00df, [0x53, 0x53], [0x00df], "1", [0x00e0]],
   ];
 
   for (const [
@@ -175,18 +175,27 @@ describe("StringUnicode", () => {
     });
 
     it("gives the listed answer first", () => {
-      const unicode = new StringUnicode({
-        unassigned: run(0x65, ""),
-        strings: {
+      // U+0065 U+0301 gives U+0041, and U+0061 U+0301 gives false.
+      const unicode = build(
+        {
           compose: {
-            p: [0x65, 0x0301, 0x41, 0x61, 0x0301, false],
+            p: [0x65, 0x029c, -0x24, -4, 0x02a0, false],
             h: [true, true],
           },
         },
-      });
+        run(0x65, ""),
+      );
 
       assert.equal(unicode.compose(0x65, 0x0301), 0x41);
       assert.isFalse(unicode.compose(0x61, 0x0301));
+    });
+
+    it("reads listed pairs with the same first code point", () => {
+      // U+0061 U+0062 gives U+0063, and U+0061 U+0300 gives false.
+      const unicode = composing([0x61, 1, 2, 0, 0x029f, false]);
+
+      assert.equal(unicode.compose(0x61, 0x62), 0x63);
+      assert.isFalse(unicode.compose(0x61, 0x0300));
     });
 
     it("gives false when a part or the result is unassigned", () => {
