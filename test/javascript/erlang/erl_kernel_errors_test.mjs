@@ -30,6 +30,25 @@ function osStacktrace(functionName, argsOrArity) {
   ]);
 }
 
+function formatCmdError(argsOrArity, cause) {
+  const cmdErrorInfo = Type.map([
+    [Type.atom("module"), Type.atom("erl_kernel_errors")],
+    [Type.atom("cause"), cause],
+  ]);
+
+  return Erlang_Erl_Kernel_Errors["format_error/2"](
+    Type.atom("badarg"),
+    Type.list([
+      Type.tuple([
+        Type.atom("os"),
+        Type.atom("cmd"),
+        argsOrArity,
+        Type.keywordList([[Type.atom("error_info"), cmdErrorInfo]]),
+      ]),
+    ]),
+  );
+}
+
 function formatOsError(functionName, args) {
   return Erlang_Erl_Kernel_Errors["format_error/2"](
     Type.atom("badarg"),
@@ -104,6 +123,87 @@ describe("Erlang_Erl_Kernel_Errors", () => {
       const result = format_error(Type.atom("badarg"), stacktrace);
 
       assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("os cmd: the shell is missing", () => {
+      const cause = Type.tuple([Type.atom("open_port"), Type.atom("enoent")]);
+
+      const expected = Type.map([
+        [
+          Type.atom("general"),
+          Type.bitstring("no such file or directory (enoent)"),
+        ],
+      ]);
+
+      const command = Type.charlist("ls");
+
+      assert.deepStrictEqual(
+        formatCmdError(Type.list([command]), cause),
+        expected,
+      );
+
+      assert.deepStrictEqual(
+        formatCmdError(Type.list([command, Type.map()]), cause),
+        expected,
+      );
+
+      assert.deepStrictEqual(formatCmdError(Type.integer(1), cause), expected);
+    });
+
+    it("os cmd: the shell fails to start for a reason that isn't a POSIX error", () => {
+      const result = formatCmdError(
+        Type.list([Type.charlist("ls")]),
+        Type.tuple([Type.atom("open_port"), Type.atom("badarg")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.atom("general"),
+            Type.bitstring("open_port failed with reason: badarg"),
+          ],
+        ]),
+      );
+    });
+
+    // Client-only, with no Elixir consistency twin - OTP's formatter crashes here.
+    it("os cmd: the shell fails to start for a reason that isn't an atom", () => {
+      const result = formatCmdError(
+        Type.list([Type.charlist("ls")]),
+        Type.tuple([Type.atom("open_port"), Type.integer(1)]),
+      );
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("os cmd: not a list of characters", () => {
+      const expected = Type.map([
+        [Type.integer(1), Type.bitstring("not a list of characters")],
+      ]);
+
+      assert.deepStrictEqual(formatOsError("cmd", [Type.integer(5)]), expected);
+
+      assert.deepStrictEqual(
+        formatOsError("cmd", [Type.integer(5), Type.map()]),
+        expected,
+      );
+    });
+
+    it("os cmd: not a map", () => {
+      const result = formatCmdError(
+        Type.list([Type.charlist("ls"), Type.list()]),
+        Type.atom("badopt"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a map")]]),
+      );
+    });
+
+    it("os cmd: arity without a clause", () => {
+      assert.deepStrictEqual(formatOsError("cmd", []), Type.map());
     });
 
     it("os getenv: not a proper list", () => {

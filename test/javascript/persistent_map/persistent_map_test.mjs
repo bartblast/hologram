@@ -305,6 +305,19 @@ describe("PersistentMap", () => {
     });
   });
 
+  it("reads back a port key with a BigInt ID in both layouts", () => {
+    const port = () => Type.port("nonode@nohost", [2n ** 53n + 1n, 0]);
+    const otherPort = Type.port("nonode@nohost", [2n ** 53n + 3n, 0]);
+
+    for (const count of [5, 40]) {
+      const map = PersistentMap.put(fromIntegers(count), port(), atom("v"));
+
+      assert.equal(PersistentMap.size(map), count + 1);
+      assert.deepStrictEqual(PersistentMap.get(map, port()), atom("v"));
+      assert.isFalse(PersistentMap.has(map, otherPort));
+    }
+  });
+
   describe("deeply nested keys", () => {
     for (const shape of DEEP_TERM_SHAPES) {
       it(`${shape}, in both layouts`, () => {

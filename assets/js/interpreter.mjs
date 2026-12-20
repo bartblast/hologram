@@ -1839,9 +1839,10 @@ export default class Interpreter {
   // BIF frame, not both - which also lets it carry a different identity
   // (e.g. :maps.get/2 reporting as :erlang.map_get/2).
   // To keep raise sites small, the reason is given unboxed and args is a
-  // plain array of boxed terms. A non-null cause is an unboxed atom planted
-  // as the error_info map's cause entry, refining the formatter's diagnosis
-  // the way OTP raise sites do (e.g. :binary.replace/4 planting :badopt).
+  // plain array of boxed terms. A non-null cause is an unboxed atom or a
+  // boxed term planted as the error_info map's cause entry, refining the
+  // formatter's diagnosis the way OTP raise sites do (e.g. :binary.replace/4
+  // planting :badopt).
   // The format module defaults to the one the raising module's OTP
   // application defines, so a raise site states it only to depart from that.
   // A null format module omits the error_info entry entirely, for raising
@@ -1860,7 +1861,10 @@ export default class Interpreter {
       const errorInfoData = [[Type.atom("module"), Type.atom(formatModule)]];
 
       if (cause !== null) {
-        errorInfoData.push([Type.atom("cause"), Type.atom(cause)]);
+        errorInfoData.push([
+          Type.atom("cause"),
+          typeof cause === "string" ? Type.atom(cause) : cause,
+        ]);
       }
 
       errorInfo = Type.map(errorInfoData);

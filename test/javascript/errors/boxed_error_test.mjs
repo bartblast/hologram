@@ -170,6 +170,70 @@ describe("HologramBoxedError", () => {
     });
   });
 
+  describe("stacktrace the struct derives from", () => {
+    const stacktrace = Type.list([CallStack.boxFrame(myModuleFrame)]);
+
+    // Names in the message how many frames the derivation was given.
+    const fakeDerivation = (_reason, stacktrace) =>
+      Type.errorStruct("MyType", `frames: ${Type.listLength(stacktrace)}`);
+
+    const taggedTuple = (tag, ...terms) =>
+      Type.tuple([Type.atom(tag), ...terms]);
+
+    beforeEach(() => {
+      sinon.stub(Interpreter, "normalizeError").callsFake(fakeDerivation);
+      sinon.stub(Interpreter, "blameError").callsFake(fakeDerivation);
+    });
+
+    afterEach(() => {
+      Interpreter.normalizeError.restore();
+      Interpreter.blameError.restore();
+    });
+
+    const passedReasons = [
+      Type.atom("badarg"),
+      Type.atom("function_clause"),
+      Type.atom("system_limit"),
+      Type.atom("undef"),
+      taggedTuple("badarg", Type.integer(1)),
+      taggedTuple("badkey", Type.atom("a")),
+    ];
+
+    const notPassedReasons = [
+      Type.atom("badarith"),
+      Type.atom("badkey"),
+      Type.atom("enoent"),
+      Type.integer(1),
+      Type.tuple([]),
+      Type.tuple([Type.integer(1), Type.integer(2)]),
+      taggedTuple("badarg"),
+      taggedTuple("badarg", Type.integer(1), Type.integer(2)),
+      taggedTuple("badkey", Type.atom("a"), Type.map()),
+      taggedTuple("badmap", Type.integer(1)),
+      taggedTuple("undef", Type.integer(1)),
+    ];
+
+    for (const [reasons, title, frameCount] of [
+      [passedReasons, "is the raising one", 1],
+      [notPassedReasons, "is empty", 0],
+    ]) {
+      for (const reason of reasons) {
+        it(`${title} for ${Interpreter.inspect(reason)}`, () => {
+          const error = new HologramBoxedError(reason);
+          error.rederive(stacktrace);
+
+          assert.deepStrictEqual(
+            error.struct,
+            Type.errorStruct("MyType", `frames: ${frameCount}`),
+          );
+
+          // The report of an error nobody rescues has the details for any reason.
+          assert.equal(boxedErrorMessage(error), "(MyType) frames: 1");
+        });
+      }
+    }
+  });
+
   describe("error raised while another error derives", () => {
     let normalizeErrorStub;
 

@@ -11,24 +11,25 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.NativeRecord
 
   # The state the instruction families get while one function of a module is compiled. functions,
-  # md5, async_mfas, copy_mfas, the constants and lambdas are module-wide; the other fields belong
-  # to the current function. md5 is the module's MD5 (see BeamFile.read/1), or nil. async_mfas
-  # holds the functions of the build that wait for what they call (the async set), which are
-  # compiled as async JS functions. copy_mfas holds the functions of the build that get a waiting
-  # copy besides their plain version (the copy set). mode is :waiting for the code of a function of
-  # the async set or of a waiting copy, which awaits what may wait, and :plain otherwise. functions
-  # maps each compiled function to its JS name. constants maps each interned term to its JS name
-  # and encoding, and constant_order lists the terms newest first. lambdas maps each lambda the
-  # compiled functions make a fun of to its JS. location is the {file, line} of the last line
-  # instruction, or nil, and head_location the line of the function head (its func_info), or nil.
-  # registers holds the registers the function uses, locals the other function-local JS
-  # variables, labels the labels a jump can target, jumps? whether the function jumps to one of
-  # them, catch the JS of the function's catch block, or nil, calls what the function's code
-  # calls or refers to, and error_info_formatters the formatters its literals name in an
-  # error_info option, which it calls when it raises through erlang:error/3. names_modules? says
-  # whether the module is Elixir-named, which makes the alias atoms it names calls. tables maps
-  # each table lookup of :unicode_util compiled as a table search to its table's JS literal (see
-  # Hologram.Compiler.Bytecode.UnicodeTables).
+  # md5, async_mfas, copy_mfas, stacktraces?, the constants and lambdas are module-wide; the other
+  # fields belong to the current function. md5 is the module's MD5 (see BeamFile.read/1), or nil.
+  # async_mfas holds the functions of the build that wait for what they call (the async set),
+  # which are compiled as async JS functions. copy_mfas holds the functions of the build that get
+  # a waiting copy besides their plain version (the copy set). mode is :waiting for the code of a
+  # function of the async set or of a waiting copy, which awaits what may wait, and :plain
+  # otherwise. functions maps each compiled function to its JS name. constants maps each interned
+  # term to its JS name and encoding, and constant_order lists the terms newest first. lambdas
+  # maps each lambda the compiled functions make a fun of to its JS. location is the {file, line}
+  # of the last line instruction, or nil, and head_location the line of the function head (its
+  # func_info), or nil. registers holds the registers the function uses, locals the other
+  # function-local JS variables, labels the labels a jump can target, jumps? whether the function
+  # jumps to one of them, catch the JS of the function's catch block, or nil, calls what the
+  # function's code calls or refers to, and error_info_formatters the formatters its literals name
+  # in an error_info option, which it calls when it raises through erlang:error/3. names_modules?
+  # says whether the module is Elixir-named, which makes the alias atoms it names calls.
+  # stacktraces? says whether the code writes source locations, for client stacktraces. tables
+  # maps each table lookup of :unicode_util compiled as a table search to its table's JS literal
+  # (see Hologram.Compiler.Bytecode.UnicodeTables).
   @type t :: %Context{
           arity: arity | nil,
           async_mfas: MapSet.t(mfa),
@@ -53,6 +54,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           module: module,
           names_modules?: boolean,
           registers: MapSet.t(register),
+          stacktraces?: boolean,
           tables: %{{atom, arity} => String.t()}
         }
 
@@ -96,6 +98,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
             module: nil,
             names_modules?: false,
             registers: nil,
+            stacktraces?: true,
             tables: %{}
 
   @doc """
@@ -317,8 +320,9 @@ defmodule Hologram.Compiler.Bytecode.Context do
   Returns a statement that jumps to the given label and never falls through.
 
   A jump to the func_info label raises function_clause with the argument registers and the
-  location of the function head, as the BEAM does. A jump to any other label marks the function as one that jumps, so the layout gives
-  it the loop that jumps continue. Raises `ArgumentError` for label 0 and for a label outside the
+  location of the function head, as the BEAM does, or with no location when client stacktraces are
+  off. A jump to any other label marks the function as one that jumps, so the layout gives it the
+  loop that jumps continue. Raises `ArgumentError` for label 0 and for a label outside the
   function: a family handles `{:f, 0}` itself.
   """
   @spec jump(t, non_neg_integer) :: {String.t(), t}
@@ -327,9 +331,10 @@ defmodule Hologram.Compiler.Bytecode.Context do
     args = Enum.map_join(0..(context.arity - 1)//1, ", ", &"x#{&1}")
 
     {file_js, line_js} =
-      case context.head_location do
-        nil -> {"null", "null"}
-        location -> encode_location(context, location)
+      case context do
+        %{stacktraces?: false} -> {"null", "null"}
+        %{head_location: nil} -> {"null", "null"}
+        %{head_location: location} -> encode_location(context, location)
       end
 
     js =
@@ -358,9 +363,12 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   @doc """
   Returns the statement that sets the frame's file and line before a call or a raise, so a
-  stacktrace points at the source line. Returns an empty iodata when no line is known.
+  stacktrace points at the source line. Returns an empty iodata when no line is known or client
+  stacktraces are off.
   """
   @spec location_js(t) :: iodata
+  def location_js(%Context{stacktraces?: false}), do: []
+
   def location_js(%Context{location: nil}), do: []
 
   def location_js(%Context{location: location} = context) do
@@ -371,9 +379,11 @@ defmodule Hologram.Compiler.Bytecode.Context do
   @doc """
   Returns the statement that sets the frame's file and line before a tail call and hides the
   frame from stacktraces, since the BEAM drops the caller's frame on a tail call. With no line
-  known, it only hides the frame.
+  known, it only hides the frame. Returns an empty iodata when client stacktraces are off.
   """
-  @spec tail_call_js(t) :: String.t()
+  @spec tail_call_js(t) :: iodata
+  def tail_call_js(%Context{stacktraces?: false}), do: []
+
   def tail_call_js(%Context{location: nil}), do: "Interpreter.markTailCall();\n"
 
   def tail_call_js(%Context{location: location} = context) do

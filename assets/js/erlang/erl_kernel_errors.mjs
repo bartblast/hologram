@@ -24,6 +24,7 @@ const Erlang_Erl_Kernel_Errors = {
       not_atom: "not an atom",
       not_charlist: "not a list of characters",
       not_list: "not a list",
+      not_map: "not a map",
       not_proper_list: "not a proper list",
       zero_in_list:
         '"\\0" characters is not allowed in environment variable names or values',
@@ -65,6 +66,41 @@ const Erlang_Erl_Kernel_Errors = {
     // accepted argument gives OTP's [], which leaves its position unnamed.
     const mustBeEnvChars = (term, isName) =>
       ERTS.osEnv.checkChars(term, isName).error ?? "";
+
+    // Mirrors OTP's maybe_posix_message/1, with the text of only the POSIX error the client gives.
+    const openPortMessage = (reason) =>
+      reason === "enoent"
+        ? "no such file or directory (enoent)"
+        : `open_port failed with reason: ${reason}`;
+
+    if (funName === "cmd") {
+      if (
+        Type.isTuple(cause) &&
+        Type.tupleSize(cause) === 2 &&
+        Interpreter.isStrictlyEqual(
+          Type.tupleGet(cause, 0),
+          Type.atom("open_port"),
+        )
+      ) {
+        const reason = Type.tupleGet(cause, 1);
+
+        // OTP's formatter crashes on a reason that isn't an atom, which Elixir turns into the plain
+        // "argument error" text.
+        return Type.isAtom(reason)
+          ? [{general: openPortMessage(Type.atomToString(reason))}]
+          : [];
+      }
+
+      if (args?.length === 1) {
+        return ["not_charlist"];
+      }
+
+      if (args?.length === 2) {
+        return Type.isAtom(cause) && Type.atomToString(cause) === "badopt"
+          ? ["", "not_map"]
+          : ["not_charlist"];
+      }
+    }
 
     if (funName === "getenv" && args?.length >= 1) {
       return [mustBeEnvChars(args[0], true)];

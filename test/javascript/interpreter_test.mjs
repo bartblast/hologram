@@ -11,6 +11,7 @@ import {
   buildBadFunctionErrorMsg,
   buildCantWaitErrorMsg,
   buildCaseClauseErrorMsg,
+  buildErlangErrorMsg,
   buildFunctionClauseErrorMsg,
   buildMatchErrorMsg,
   buildUndefinedFunctionErrorMsg,
@@ -18594,6 +18595,39 @@ describe("Interpreter", () => {
       );
     });
 
+    it("plants a cause given as a boxed term", () => {
+      const args = [Type.charlist("ls")];
+      const cause = Type.tuple([Type.atom("open_port"), Type.atom("enoent")]);
+
+      let caught;
+
+      try {
+        Interpreter.raiseBifError(
+          "badarg",
+          "os",
+          "cmd",
+          args,
+          "erl_kernel_errors",
+          cause,
+        );
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        caught.stacktrace[0].errorInfo,
+        Type.map([
+          [Type.atom("module"), Type.atom("erl_kernel_errors")],
+          [Type.atom("cause"), cause],
+        ]),
+      );
+
+      assert.equal(
+        boxedErrorMessage(caught),
+        "(ArgumentError) errors were found at the given arguments: no such file or directory (enoent)",
+      );
+    });
+
     it("omits error_info when the format module is null", () => {
       const args = [Type.atom("a"), Type.list()];
 
@@ -21332,6 +21366,75 @@ describe("Interpreter", () => {
         result,
         Type.errorStruct("ArgumentError", "argument error"),
       );
+    });
+
+    describe("bare reason raised with error details", () => {
+      // Gives an ErlangError the details of the raising frame, which the test double of
+      // Exception.normalize/3 leaves out.
+      const normalizeWithDetails = (kind, reason, stacktrace) => {
+        const struct = normalize.wrappedMethod(kind, reason, stacktrace);
+
+        return Type.isStruct(struct, "ErlangError") &&
+          !Type.isEmptyList(stacktrace)
+          ? Type.errorStruct("ErlangError", "with details")
+          : struct;
+      };
+
+      const rescueMessage = (body) =>
+        Interpreter.try(
+          body,
+          [
+            {
+              variable: Type.variablePattern("e"),
+              modules: [],
+              body: (context) => Elixir_Exception["message/1"](context.vars.e),
+            },
+          ],
+          [],
+          [],
+          null,
+          context,
+        );
+
+      let normalize;
+
+      beforeEach(() => {
+        normalize = sinon
+          .stub(Elixir_Exception, "normalize/3")
+          .callsFake(normalizeWithDetails);
+      });
+
+      afterEach(() => {
+        normalize.restore();
+      });
+
+      it("rescues it normalized with the stacktrace", () => {
+        const result = rescueMessage(() =>
+          Erlang["atom_to_list/1"](Type.integer(1)),
+        );
+
+        assert.deepStrictEqual(
+          result,
+          Type.bitstring(buildArgumentErrorMsg(1, "not an atom")),
+        );
+      });
+
+      it("rescues it normalized without the stacktrace", () => {
+        const result = rescueMessage(() =>
+          Erlang["open_port/2"](
+            Type.tuple([
+              Type.atom("spawn_executable"),
+              Type.bitstring("/nosuch_hologram"),
+            ]),
+            Type.list(),
+          ),
+        );
+
+        assert.deepStrictEqual(
+          result,
+          Type.bitstring(buildErlangErrorMsg(":enoent")),
+        );
+      });
     });
 
     // Case not possible on the server - normalizing a reason there always
