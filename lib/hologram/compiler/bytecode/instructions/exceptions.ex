@@ -16,6 +16,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Exceptions do
   # flow (x0 holds the value) and the catch block (caught holds the error) reach, so catch_end
   # turns a caught error into the catch's value only when there is one.
   #
+  # Pausable functions. An active handler is kept across a call that returns to the scheduler loop,
+  # and an error the callee raises is thrown again inside the JS try (see
+  # Hologram.Compiler.Bytecode.Blocks), so the encoding is the same. caught is never set at a call,
+  # as the first instruction at a handler's label takes it.
+  #
   # Rethrows. A handler's raw stacktrace is the caught error itself, so bif raise and raw_raise
   # raise again with it: the error as it was when its class and reason are unchanged, else a new
   # error carrying its stacktrace.

@@ -130,6 +130,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   alias Hologram.Compiler.CompileInputs
   alias Hologram.Compiler.DataModelInputs
   alias Hologram.Compiler.Esbuild
+  alias Hologram.Compiler.PausableFunctions
   alias Hologram.Compiler.Tracer
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.DB.IndexPlan
@@ -630,7 +631,11 @@ defmodule Mix.Tasks.Compile.Hologram do
       async_copy_mfas =
         list_async_copy_mfas(cache.encoding_inputs, call_graph, async_mfas, graph_unchanged?)
 
-      async_sets = %{copy_mfas: async_copy_mfas, mfas: async_mfas}
+      mfa_sets = %{
+        async_mfas: async_mfas,
+        copy_mfas: async_copy_mfas,
+        pausable_mfas: list_pausable_mfas(call_graph.erlang_info_plt, async_mfas)
+      }
 
       copy_changed_modules = copy_changed_modules(cache.encoding_inputs, async_copy_mfas)
 
@@ -949,7 +954,7 @@ defmodule Mix.Tasks.Compile.Hologram do
               runtime_mfas,
               ir_plt,
               encode_plt,
-              async_sets,
+              mfa_sets,
               app_versions,
               entry_file_opts
             )
@@ -969,7 +974,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           chunk_mfas_by_signature,
           ir_plt,
           encode_plt,
-          async_sets,
+          mfa_sets,
           Keyword.merge(chunk_entry_file_opts,
             held_types: held_types,
             sizes:
@@ -998,7 +1003,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           chunks_to_build,
           ir_plt,
           encode_plt,
-          async_sets,
+          mfa_sets,
           chunk_entry_file_opts
         )
 
@@ -1105,7 +1110,6 @@ defmodule Mix.Tasks.Compile.Hologram do
         # batch reaches it first. Stopped with the supervisor.
         analyses: PLT.start(supervisor: sup),
         app_versions: app_versions,
-        async_sets: async_sets,
         call_graph: call_graph_for_pages,
         chunk_entry_files_info: chunk_entry_files_info,
         chunk_sizes: chunk_sizes,
@@ -1122,6 +1126,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         left_mfas_plt: left_mfas_plt,
         links: links,
         listed_mfas_by_page: Map.new(unrecorded_mfas_by_page),
+        mfa_sets: mfa_sets,
         module_info_plt: new_module_info_plt,
         opts: opts,
         page_mfas_plt: cache.page_mfas_plt,
@@ -1131,7 +1136,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         runtime_types: runtime_analysis.types,
         subsystems: subsystems,
         supervisor: sup,
-        waiting_graph: build_waiting_graph(pages_to_rebuild, call_graph, async_sets)
+        waiting_graph: build_waiting_graph(pages_to_rebuild, call_graph, mfa_sets)
       }
 
       # The chunk registry names the chunks the kept state names until the first batch replaces
@@ -1351,10 +1356,10 @@ defmodule Mix.Tasks.Compile.Hologram do
   # page is rebuilt: nothing reads it then. A page's copies change only with an edit its waiting code
   # reaches, which the pages' keep check sees, or with the copies of its own modules (see
   # copy_changed_modules/2), so a kept page's bundle holds the copies it would be built with now.
-  defp build_waiting_graph([], _call_graph, _async_sets), do: nil
+  defp build_waiting_graph([], _call_graph, _mfa_sets), do: nil
 
-  defp build_waiting_graph(_pages_to_rebuild, call_graph, async_sets) do
-    CallGraph.build_waiting_graph(call_graph, async_sets)
+  defp build_waiting_graph(_pages_to_rebuild, call_graph, mfa_sets) do
+    CallGraph.build_waiting_graph(call_graph, mfa_sets)
   end
 
   # The graph the pages are listed on: the runtime's copy without the runtime's MFAs, since every page
@@ -1495,7 +1500,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       |> Compiler.create_page_entry_files(
         context.ir_plt,
         context.encode_plt,
-        context.async_sets,
+        context.mfa_sets,
         context.runtime_js_binding_modules,
         Keyword.put(context.entry_file_opts, :waiting_graph, context.waiting_graph)
       )
@@ -1572,13 +1577,13 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # The entry files of the given chunks (see Hologram.Compiler.create_chunk_entry_files/5), the IR
   # their functions read built first. None for no chunk.
-  defp create_chunk_entry_files(chunks, _ir_plt, _encode_plt, _async_sets, _opts)
+  defp create_chunk_entry_files(chunks, _ir_plt, _encode_plt, _mfa_sets, _opts)
        when chunks == %{},
        do: []
 
-  defp create_chunk_entry_files(chunks, ir_plt, encode_plt, async_sets, opts) do
+  defp create_chunk_entry_files(chunks, ir_plt, encode_plt, mfa_sets, opts) do
     build_chunk_ir!(chunks, ir_plt, opts[:module_info_plt])
-    Compiler.create_chunk_entry_files(chunks, ir_plt, encode_plt, async_sets, opts)
+    Compiler.create_chunk_entry_files(chunks, ir_plt, encode_plt, mfa_sets, opts)
   end
 
   # Drops the encodings of the functions that the bundles of before held and no bundle holds now: an
@@ -1999,12 +2004,12 @@ defmodule Mix.Tasks.Compile.Hologram do
   # again folds them with the kept sizes it can reuse (see reusable_chunk_sizes/3), so that a
   # chunk whose functions and modules are untouched is not rendered again, nor its IR built or its
   # functions encoded in a new VM.
-  defp fold_chunks(true, kept_chunks, _listed, _ir_plt, _encode_plt, _async_sets, _opts) do
+  defp fold_chunks(true, kept_chunks, _listed, _ir_plt, _encode_plt, _mfa_sets, _opts) do
     %{chunks: kept_chunks.mfas_by_signature, sizes: kept_chunks.sizes}
   end
 
-  defp fold_chunks(false, _kept_chunks, listed, ir_plt, encode_plt, async_sets, opts) do
-    Compiler.fold_chunks(listed, ir_plt, encode_plt, async_sets, opts)
+  defp fold_chunks(false, _kept_chunks, listed, ir_plt, encode_plt, mfa_sets, opts) do
+    Compiler.fold_chunks(listed, ir_plt, encode_plt, mfa_sets, opts)
   end
 
   # Returns the removed pages.
@@ -2804,6 +2809,20 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   defp list_async_mfas(_kept_inputs, call_graph, _graph_unchanged?) do
     CallGraph.list_async_mfas(call_graph)
+  end
+
+  # A function can enter or leave the set with no edit of its module, when an edit of a function it
+  # calls, directly or not, changes whether that one can pause or waits for a task. When no protocol
+  # call is between them, its own module and its callers' reach that edit too, so their bundles are
+  # rebuilt with the ones the edit reaches (see CallGraph.list_modules_reaching/2). That walk stops
+  # at protocol functions, so when an edited implementation starts or stops waiting for a task, the
+  # bundles with the functions that reach it only through the protocol can be kept with code compiled
+  # for the old set. Turning the setting on or off rebuilds every bundle (see
+  # Hologram.Compiler.build_bundle_inputs/1).
+  defp list_pausable_mfas(erlang_info_plt, async_mfas) do
+    if Hologram.pausable_execution?(),
+      do: PausableFunctions.list(erlang_info_plt, async_mfas),
+      else: MapSet.new()
   end
 
   # A batch's pages are listed here rather than before the first batch, so the open tab's page is
