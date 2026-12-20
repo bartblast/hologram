@@ -2,7 +2,6 @@
 
 "use strict";
 
-import ERTS from "../../erts.mjs";
 import RegexAnalyzer, {
   resolveGroupNumbers,
   walkAst,
@@ -16,6 +15,8 @@ import {
   POSIX_SETS,
   SHORTHAND_SETS,
 } from "./regex_char_sets.mjs";
+
+import {ERTS} from "./regex_deps.mjs";
 
 import {
   newlineLengthAt,
