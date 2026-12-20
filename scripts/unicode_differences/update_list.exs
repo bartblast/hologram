@@ -62,10 +62,16 @@ defmodule UnicodeDifferencesUpdate do
   end
 
   defp compare(input, node_paths) do
-    dir = Path.join(System.tmp_dir!(), "hologram_unicode_#{System.unique_integer([:positive])}")
+    suffix =
+      8
+      |> :crypto.strong_rand_bytes()
+      |> Base.encode16(case: :lower)
+
+    dir = Path.join(System.tmp_dir!(), "hologram_unicode_#{suffix}")
     input_path = Path.join(dir, "input.mjs")
 
-    File.mkdir_p!(dir)
+    # Node runs the file written here, so the directory must be a new one that nobody else made.
+    File.mkdir!(dir)
 
     try do
       File.write!(input_path, input)
