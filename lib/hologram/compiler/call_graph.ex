@@ -329,6 +329,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :send_after, 4}, {:erlang, :_start_timer, 5}},
     {{:erlang, :set_cookie, 2}, {:erlang, :error, 1}},
     {{:erlang, :split_binary, 2}, {:erlang, :byte_size, 1}},
+    {{:erlang, :spawn_link, 3}, {:erlang, :_spawn_with_options, 5}},
+    {{:erlang, :spawn_opt, 4}, {:erlang, :_spawn_with_options, 5}},
     {{:erlang, :start_timer, 3}, {:erlang, :_start_timer, 5}},
     {{:erlang, :start_timer, 4}, {:erlang, :_start_timer, 5}},
     {{:erlang, :system_time, 0}, {:os, :system_time, 0}},

@@ -14138,6 +14138,259 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "spawn_link/3" do
+    # The client-only tests have no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
+
+    test "links the new process to the caller before it runs" do
+      # It sleeps, so the link is still there when it's read.
+      pid = :erlang.spawn_link(:timer, :sleep, [1000])
+
+      assert {:links, [self_pid]} = Process.info(self(), :links)
+      assert self_pid == pid
+    end
+
+    test "sends the caller an exit signal when the new process ends" do
+      Process.flag(:trap_exit, true)
+
+      pid = :erlang.spawn_link(:erlang, :exit, [:boom])
+
+      assert_receive {:EXIT, ^pid, :boom}
+    end
+
+    test "raises ArgumentError if the first argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :spawn_link, [123, :a, []]}
+    end
+
+    test "raises ArgumentError if the second argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an atom"),
+                   {:erlang, :spawn_link, [:erlang, 123, []]}
+    end
+
+    test "raises ArgumentError if the third argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a list"),
+                   {:erlang, :spawn_link, [:erlang, :a, 123]}
+    end
+
+    test "raises ArgumentError if the third argument is not a proper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   {:erlang, :spawn_link, [:erlang, :a, [1 | 2]]}
+    end
+
+    test "raises ArgumentError that reports all the invalid arguments" do
+      expected_msg =
+        build_multi_argument_error_msg([
+          {1, "not an atom"},
+          {2, "not an atom"},
+          {3, "not a list"}
+        ])
+
+      assert_error ArgumentError, expected_msg, {:erlang, :spawn_link, [1, 2, 3]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:bad)
+
+      top_frame =
+        try do
+          :erlang.spawn_link(:m, :f, arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :spawn_link, [:m, :f, :bad], @erts_info}
+    end
+  end
+
+  describe "spawn_opt/4" do
+    # The client-only tests have no counterpart here:
+    # "throws for {link, Opts} and {monitor, Opts} with options, after checking the other options and the arguments"
+    # "raises ArgumentError for a scheduler other than 0 and 1"
+    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
+
+    test "with no options spawns the process without a link or a monitor" do
+      pid = :erlang.spawn_opt(:erlang, :is_atom, [:a], [])
+
+      assert is_pid(pid)
+      assert Process.info(self(), :links) == {:links, []}
+      assert Process.info(self(), :monitors) == {:monitors, []}
+    end
+
+    test "with link links the new process to the caller before it runs" do
+      # It sleeps, so the link is still there when it's read.
+      pid = :erlang.spawn_opt(:timer, :sleep, [1000], [:link])
+
+      assert {:links, [self_pid]} = Process.info(self(), :links)
+      assert self_pid == pid
+    end
+
+    test "with monitor returns the PID and the monitor's reference, and monitors the new process before it runs" do
+      {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], [:monitor])
+
+      assert is_reference(ref)
+      assert Process.info(self(), :links) == {:links, []}
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+    end
+
+    test "with link and monitor gives the EXIT before the DOWN" do
+      Process.flag(:trap_exit, true)
+
+      for options <- [[:link, :monitor], [:monitor, :link], [{:monitor, []}, {:link, []}]] do
+        {pid, ref} = :erlang.spawn_opt(:erlang, :exit, [:boom], options)
+
+        assert_receive message_1
+        assert_receive message_2
+
+        assert message_1 == {:EXIT, pid, :boom}
+        assert message_2 == {:DOWN, ref, :process, pid, :boom}
+      end
+    end
+
+    test "takes each option" do
+      max_heap_map = %{
+        size: 233,
+        kill: true,
+        error_logger: false,
+        include_shared_binaries: true,
+        other: 1
+      }
+
+      option_lists = [
+        [priority: :low],
+        [priority: :normal],
+        [priority: :high],
+        [priority: :max],
+        [min_heap_size: 0],
+        [min_heap_size: 1000],
+        [min_bin_vheap_size: 46_422],
+        [max_heap_size: 0],
+        [min_heap_size: 1000, max_heap_size: 0],
+        [max_heap_size: 2 ** 59 - 1],
+        [max_heap_size: max_heap_map],
+        [fullsweep_after: 0],
+        [fullsweep_after: 2 ** 59 - 1],
+        [message_queue_data: :off_heap],
+        [message_queue_data: :on_heap],
+        [async_dist: true],
+        [async_dist: false],
+        [scheduler: 0],
+        [scheduler: 1]
+      ]
+
+      for options <- option_lists do
+        assert is_pid(:erlang.spawn_opt(:erlang, :is_atom, [:a], options))
+      end
+
+      assert Process.info(self(), :links) == {:links, []}
+      assert Process.info(self(), :monitors) == {:monitors, []}
+    end
+
+    test "raises ArgumentError if an option is invalid" do
+      option_lists = [
+        [:a],
+        [:reply],
+        [reply_tag: :a],
+        [link: :a],
+        [link: [:a]],
+        [{:link, [], 1}],
+        [monitor: [:a]],
+        [monitor: [alias: :a]],
+        [monitor: [{:tag, :a} | :a]],
+        [priority: :a],
+        [min_heap_size: -1],
+        [min_heap_size: 2 ** 59],
+        [min_bin_vheap_size: -1],
+        [max_heap_size: -1],
+        [max_heap_size: 232],
+        [max_heap_size: 2 ** 59],
+        [max_heap_size: 1.0],
+        [max_heap_size: %{}],
+        [max_heap_size: %{kill: true}],
+        [max_heap_size: %{size: 0, kill: 1}],
+        [max_heap_size: %{size: 5}],
+        [min_heap_size: 1000, max_heap_size: 500],
+        [max_heap_size: 500, min_heap_size: 1000],
+        [fullsweep_after: -1],
+        [message_queue_data: :a],
+        [async_dist: 1],
+        [scheduler: -1],
+        [scheduler: :a]
+      ]
+
+      for options <- option_lists do
+        assert_error ArgumentError,
+                     build_argument_error_msg(4, "invalid spawn option"),
+                     {:erlang, :spawn_opt, [:erlang, :is_atom, [:a], options]}
+      end
+    end
+
+    test "raises ArgumentError if the fourth argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(4, "not a list"),
+                   {:erlang, :spawn_opt, [:erlang, :is_atom, [:a], :link]}
+    end
+
+    test "raises ArgumentError if the fourth argument is not a proper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(4, "not a proper list"),
+                   {:erlang, :spawn_opt, [:erlang, :is_atom, [:a], [:link | :monitor]]}
+    end
+
+    test "raises ArgumentError if the first argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :spawn_opt, [123, :is_atom, [:a], []]}
+    end
+
+    test "raises ArgumentError if the second argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an atom"),
+                   {:erlang, :spawn_opt, [:erlang, 123, [:a], []]}
+    end
+
+    test "raises ArgumentError if the third argument is not a proper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   {:erlang, :spawn_opt, [:erlang, :is_atom, [1 | 2], []]}
+    end
+
+    test "raises ArgumentError that reports the invalid arguments and the invalid option" do
+      expected_msg =
+        build_multi_argument_error_msg([
+          {1, "not an atom"},
+          {2, "not an atom"},
+          {3, "not a list"},
+          {4, "invalid spawn option"}
+        ])
+
+      assert_error ArgumentError, expected_msg, {:erlang, :spawn_opt, [1, 2, 3, [:a]]}
+    end
+
+    test "error frame carries args and error_info, with the badopt cause for an invalid option" do
+      bad_args = wrap_term([:m, :f, :a, []])
+      bad_options = wrap_term([:erlang, :is_atom, [:a], [:a]])
+
+      for {args, error_info} <- [
+            {bad_args, @erts_info},
+            {bad_options, [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+          ] do
+        top_frame =
+          try do
+            apply(:erlang, :spawn_opt, args)
+          rescue
+            _error -> hd(wrap_term(__STACKTRACE__))
+          end
+
+        assert top_frame == {:erlang, :spawn_opt, args, error_info}
+      end
+    end
+  end
+
   describe "split_binary/2" do
     test "splits binary at position 0" do
       binary = "0123456789"

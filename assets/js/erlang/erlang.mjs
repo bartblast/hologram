@@ -1563,6 +1563,225 @@ const Erlang = {
   // End _select_nodes/1
   // Deps: []
 
+  // Spawns a process that applies module:fun to args, for the public function with the given name
+  // (a JS string), and returns its PID, or {Pid, Ref} with the monitor option. options is a boxed
+  // list of spawn_opt options, or JS null for spawn_link, which links and takes none. The link and
+  // the monitor are made before the new process runs. The client has no heaps and one scheduler, so
+  // the options for those are only checked. A heap size is a BEAM small integer (below 2^59), and
+  // the BEAM rounds min_heap_size up to a size of its heap table before it compares it with
+  // max_heap_size, which isn't done here.
+  // Start _spawn_with_options/5
+  "_spawn_with_options/5": (functionName, module, fun, args, options) => {
+    const scheduler = Interpreter.scheduler();
+
+    const raiseBadarg = (cause) => {
+      const errorArgs = [module, fun, args];
+
+      if (options !== null) {
+        errorArgs.push(options);
+      }
+
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        functionName,
+        errorArgs,
+        undefined,
+        cause,
+      );
+    };
+
+    const raiseBadopt = () => raiseBadarg("badopt");
+
+    const isAtomIn = (term, names) =>
+      Type.isAtom(term) && names.includes(Type.atomToString(term));
+
+    // The BEAM's largest small integer is 2^59 - 1.
+    const isSize = (term) =>
+      Type.isInteger(term) &&
+      Type.integerToBigInt(term) >= 0n &&
+      Type.integerToBigInt(term) < 2n ** 59n;
+
+    const itemsOf = (list) => {
+      if (!Type.isProperList(list)) {
+        raiseBadopt();
+      }
+
+      return Type.listToArray(list);
+    };
+
+    const isMonitorOption = (option) => {
+      if (isAtomIn(option, ["priority"])) {
+        return true;
+      }
+
+      if (!Type.isTuple(option) || Type.tupleSize(option) !== 2) {
+        return false;
+      }
+
+      const [key, value] = Type.tupleToArray(option);
+
+      return (
+        isAtomIn(key, ["tag"]) ||
+        (isAtomIn(key, ["alias"]) &&
+          isAtomIn(value, ["explicit_unalias", "demonitor", "reply_demonitor"]))
+      );
+    };
+
+    // The max_heap_size option's size, or null when the value isn't valid.
+    const maxHeapSize = (value) => {
+      if (!Type.isMap(value)) {
+        return isSize(value) ? Type.integerToBigInt(value) : null;
+      }
+
+      const size = Type.mapGet(value, Type.atom("size"));
+
+      const hasBadFlag = [
+        "kill",
+        "error_logger",
+        "include_shared_binaries",
+      ].some((flag) => {
+        const flagValue = Type.mapGet(value, Type.atom(flag));
+        return flagValue !== undefined && !Type.isBoolean(flagValue);
+      });
+
+      return size !== undefined && isSize(size) && !hasBadFlag
+        ? Type.integerToBigInt(size)
+        : null;
+    };
+
+    let isLink = options === null;
+    let isMonitor = false;
+    let unportedCase = null;
+    let minHeapSize = 0n;
+    let maxSize = 0n;
+
+    if (options !== null) {
+      for (const option of itemsOf(options)) {
+        if (isAtomIn(option, ["link"])) {
+          isLink = true;
+          continue;
+        }
+
+        if (isAtomIn(option, ["monitor"])) {
+          isMonitor = true;
+          continue;
+        }
+
+        if (!Type.isTuple(option) || Type.tupleSize(option) !== 2) {
+          raiseBadopt();
+        }
+
+        const [key, value] = Type.tupleToArray(option);
+        let isValid;
+
+        switch (Type.isAtom(key) ? Type.atomToString(key) : null) {
+          case "link": {
+            const items = itemsOf(value);
+            isValid = items.every((item) => isAtomIn(item, ["priority"]));
+            isLink = true;
+
+            if (items.length > 0) {
+              unportedCase ??= "{link, Opts} with options";
+            }
+
+            break;
+          }
+
+          case "monitor": {
+            const items = itemsOf(value);
+            isValid = items.every(isMonitorOption);
+            isMonitor = true;
+
+            if (items.length > 0) {
+              unportedCase ??= "{monitor, Opts} with options";
+            }
+
+            break;
+          }
+
+          case "priority":
+            isValid = isAtomIn(value, ["low", "normal", "high", "max"]);
+            break;
+
+          case "min_heap_size":
+            isValid = isSize(value);
+            minHeapSize = isValid ? Type.integerToBigInt(value) : 0n;
+            break;
+
+          case "min_bin_vheap_size":
+          case "fullsweep_after":
+            isValid = isSize(value);
+            break;
+
+          case "max_heap_size":
+            maxSize = maxHeapSize(value);
+            isValid = maxSize !== null;
+            break;
+
+          case "message_queue_data":
+            isValid = isAtomIn(value, ["off_heap", "on_heap"]);
+            break;
+
+          case "async_dist":
+            isValid = Type.isBoolean(value);
+            break;
+
+          // The client runs its processes on one scheduler, so it takes 0 and 1, as a BEAM with one does.
+          case "scheduler":
+            isValid = isSize(value) && Type.integerToBigInt(value) <= 1n;
+            break;
+
+          default:
+            isValid = false;
+        }
+
+        if (!isValid) {
+          raiseBadopt();
+        }
+      }
+    }
+
+    // The BEAM's smallest heap is 233 words.
+    if (maxSize !== 0n && (maxSize < 233n || maxSize < minHeapSize)) {
+      raiseBadopt();
+    }
+
+    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
+      raiseBadarg();
+    }
+
+    if (unportedCase !== null) {
+      Interpreter.raiseNotYetPortedError(
+        "erlang",
+        "spawn_opt",
+        4,
+        unportedCase,
+      );
+    }
+
+    const current = scheduler.current();
+    const process = scheduler.spawn(
+      () => scheduler.apply(module, fun, args),
+      [],
+    );
+
+    if (isLink) {
+      scheduler.link(current, process);
+    }
+
+    if (!isMonitor) {
+      return process.pid;
+    }
+
+    const ref = ERTS.uniqueReference();
+    scheduler.monitor(current, process, ref, Type.atom("process"), process.pid);
+
+    return Type.tuple([process.pid, ref]);
+  },
+  // End _spawn_with_options/5
+  // Deps: []
+
   // Sets a timer that sends the message to dest, for the public function with the given name (a JS
   // string), and returns the timer's reference. start_timer sends {timeout, Ref, Message} instead of
   // the message itself. options is a boxed term, or JS null when the public function takes none.
@@ -6667,6 +6886,32 @@ const Erlang = {
   },
   // End spawn/3
   // Deps: []
+
+  // Start spawn_link/3
+  "spawn_link/3": (module, fun, args) => {
+    return Erlang["_spawn_with_options/5"](
+      "spawn_link",
+      module,
+      fun,
+      args,
+      null,
+    );
+  },
+  // End spawn_link/3
+  // Deps: [:erlang._spawn_with_options/5]
+
+  // Start spawn_opt/4
+  "spawn_opt/4": (module, fun, args, options) => {
+    return Erlang["_spawn_with_options/5"](
+      "spawn_opt",
+      module,
+      fun,
+      args,
+      options,
+    );
+  },
+  // End spawn_opt/4
+  // Deps: [:erlang._spawn_with_options/5]
 
   // Start split_binary/2
   "split_binary/2": (binary, position) => {

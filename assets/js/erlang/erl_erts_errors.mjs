@@ -143,6 +143,15 @@ const Erlang_Erl_Erts_Errors = {
 
     const mustBeAtom = (term) => (Type.isAtom(term) ? "" : "not_atom");
 
+    const mustBeFun = (term) =>
+      Type.isAnonymousFunction(term) ? "" : "not_fun";
+
+    const mustBeMfArgs = (module, fun, args) => [
+      mustBeAtom(module),
+      mustBeAtom(fun),
+      mustBeList(args),
+    ];
+
     const mustBeBoolean = (term) => (Type.isBoolean(term) ? "" : "bad_boolean");
 
     // OTP refuses only nonode@nohost, the name of a node without distribution. The client's own name
@@ -948,16 +957,55 @@ const Erlang_Erl_Erts_Errors = {
           ? [mustBeLiveNode(args[0]), mustBeAtom(args[1])]
           : [];
 
-      case "spawn": {
-        if (args?.length === 1) {
-          return ["not_fun"];
-        }
+      case "spawn":
+      case "spawn_link":
+      case "spawn_monitor": {
+        switch (args?.length) {
+          case 1:
+            return ["not_fun"];
 
-        if (args?.length !== 3) {
+          case 2:
+            return [mustBeAtom(args[0]), mustBeFun(args[1])];
+
+          case 3:
+            return mustBeMfArgs(...args);
+
+          case 4:
+            return [mustBeAtom(args[0]), ...mustBeMfArgs(...args.slice(1))];
+
+          default:
+            return [];
+        }
+      }
+
+      case "spawn_opt": {
+        if (args === null || args.length < 2 || args.length > 5) {
           return [];
         }
 
-        return [mustBeAtom(args[0]), mustBeAtom(args[1]), mustBeList(args[2])];
+        const options = args[args.length - 1];
+
+        const optionsError = isCause("badopt")
+          ? mustBeList(options, "invalid spawn option")
+          : "";
+
+        switch (args.length) {
+          case 2:
+            return [mustBeFun(args[0]), optionsError];
+
+          case 3:
+            return [mustBeAtom(args[0]), mustBeFun(args[1]), optionsError];
+
+          case 4:
+            return [...mustBeMfArgs(...args.slice(0, 3)), optionsError];
+
+          default:
+            return [
+              mustBeAtom(args[0]),
+              ...mustBeMfArgs(...args.slice(1, 4)),
+              optionsError,
+            ];
+        }
       }
 
       case "split_binary": {

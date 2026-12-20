@@ -25717,6 +25717,458 @@ describe("Erlang", () => {
     });
   });
 
+  describe("spawn_link/3", () => {
+    const spawnLink = Erlang["spawn_link/3"];
+    const boom = Type.atom("boom");
+    const erlang = Type.atom("erlang");
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("links the new process to the caller before it runs", () => {
+      const parent = Scheduler.current();
+      const pid = spawnLink(erlang, Type.atom("is_atom"), Type.list([atomA]));
+      const process = Scheduler.lookup(pid);
+
+      assert.strictEqual(process.status, "runnable");
+      assert.deepStrictEqual([...parent.links.values()], [pid]);
+      assert.deepStrictEqual([...process.links.values()], [parent.pid]);
+    });
+
+    it("sends the caller an exit signal when the new process ends", () => {
+      Scheduler.current().trapExit = true;
+
+      const pid = spawnLink(erlang, Type.atom("exit"), Type.list([boom]));
+      Scheduler.run();
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [
+        Type.tuple([Type.atom("EXIT"), pid, boom]),
+      ]);
+    });
+
+    it("raises ArgumentError if the first argument is not an atom", () => {
+      assertBoxedError(
+        () => spawnLink(integer123, atomA, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not an atom", () => {
+      assertBoxedError(
+        () => spawnLink(erlang, integer123, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the third argument is not a list", () => {
+      assertBoxedError(
+        () => spawnLink(erlang, atomA, integer123),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a list"),
+      );
+    });
+
+    it("raises ArgumentError if the third argument is not a proper list", () => {
+      assertBoxedError(
+        () => spawnLink(erlang, atomA, Type.improperList([integer1, integer2])),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError that reports all the invalid arguments", () => {
+      assertBoxedError(
+        () => spawnLink(integer1, integer2, integer3),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not an atom"],
+          [2, "not an atom"],
+          [3, "not a list"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [Type.atom("m"), Type.atom("f"), Type.atom("bad")];
+      let caught;
+
+      try {
+        spawnLink(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("spawn_link", Type.list(args)),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
+      ERTS.scheduler = null;
+
+      for (const args of [
+        [erlang, atomA, Type.list()],
+        [integer1, integer2, integer3],
+      ]) {
+        assert.throw(
+          () => spawnLink(...args),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
+  describe("spawn_opt/4", () => {
+    const spawnOpt = Erlang["spawn_opt/4"];
+    const boom = Type.atom("boom");
+    const erlang = Type.atom("erlang");
+    const isAtom = Type.atom("is_atom");
+    const args = Type.list([atomA]);
+    const link = Type.atom("link");
+    const monitor = Type.atom("monitor");
+
+    const option = (key, value) => Type.tuple([Type.atom(key), value]);
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("with no options spawns the process without a link or a monitor", () => {
+      const pid = spawnOpt(erlang, isAtom, args, Type.list());
+      const process = Scheduler.lookup(pid);
+
+      assert.isTrue(Type.isPid(pid));
+      assert.strictEqual(process.status, "runnable");
+      assert.isNull(process.links);
+      assert.isNull(process.monitoredBy);
+      assert.isNull(Scheduler.current().links);
+    });
+
+    it("with link links the new process to the caller before it runs", () => {
+      const parent = Scheduler.current();
+      const pid = spawnOpt(erlang, isAtom, args, Type.list([link]));
+      const process = Scheduler.lookup(pid);
+
+      assert.strictEqual(process.status, "runnable");
+      assert.deepStrictEqual([...parent.links.values()], [pid]);
+      assert.deepStrictEqual([...process.links.values()], [parent.pid]);
+    });
+
+    it("with monitor returns the PID and the monitor's reference, and monitors the new process before it runs", () => {
+      const result = spawnOpt(erlang, isAtom, args, Type.list([monitor]));
+      const [pid, ref] = Type.tupleToArray(result);
+      const process = Scheduler.lookup(pid);
+
+      assert.strictEqual(process.status, "runnable");
+      assert.isTrue(Type.isReference(ref));
+      assert.strictEqual(process.monitoredBy.size, 1);
+      assert.isNull(process.links);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [
+        Type.tuple([
+          Type.atom("DOWN"),
+          ref,
+          Type.atom("process"),
+          pid,
+          Type.atom("normal"),
+        ]),
+      ]);
+    });
+
+    it("with link and monitor gives the EXIT before the DOWN", () => {
+      Scheduler.current().trapExit = true;
+
+      for (const options of [
+        [link, monitor],
+        [monitor, link],
+        [option("monitor", Type.list()), option("link", Type.list())],
+      ]) {
+        const result = spawnOpt(
+          erlang,
+          Type.atom("exit"),
+          Type.list([boom]),
+          Type.list(options),
+        );
+
+        const [pid, ref] = Type.tupleToArray(result);
+        Scheduler.run();
+
+        assert.deepStrictEqual(Scheduler.current().mailbox.splice(0), [
+          Type.tuple([Type.atom("EXIT"), pid, boom]),
+          Type.tuple([Type.atom("DOWN"), ref, Type.atom("process"), pid, boom]),
+        ]);
+      }
+    });
+
+    it("takes each option", () => {
+      const maxHeapMap = Type.map([
+        [Type.atom("size"), Type.integer(233)],
+        [Type.atom("kill"), Type.boolean(true)],
+        [Type.atom("error_logger"), Type.boolean(false)],
+        [Type.atom("include_shared_binaries"), Type.boolean(true)],
+        [Type.atom("other"), integer1],
+      ]);
+
+      const optionLists = [
+        [option("priority", Type.atom("low"))],
+        [option("priority", Type.atom("normal"))],
+        [option("priority", Type.atom("high"))],
+        [option("priority", Type.atom("max"))],
+        [option("min_heap_size", integer0)],
+        [option("min_heap_size", Type.integer(1000))],
+        [option("min_bin_vheap_size", Type.integer(46422))],
+        [option("max_heap_size", integer0)],
+        [
+          option("min_heap_size", Type.integer(1000)),
+          option("max_heap_size", integer0),
+        ],
+        [option("max_heap_size", Type.integer(2n ** 59n - 1n))],
+        [option("max_heap_size", maxHeapMap)],
+        [option("fullsweep_after", integer0)],
+        [option("fullsweep_after", Type.integer(2n ** 59n - 1n))],
+        [option("message_queue_data", Type.atom("off_heap"))],
+        [option("message_queue_data", Type.atom("on_heap"))],
+        [option("async_dist", Type.boolean(true))],
+        [option("async_dist", Type.boolean(false))],
+        [option("scheduler", integer0)],
+        [option("scheduler", integer1)],
+      ];
+
+      for (const options of optionLists) {
+        const pid = spawnOpt(erlang, isAtom, args, Type.list(options));
+        const process = Scheduler.lookup(pid);
+
+        assert.isTrue(Type.isPid(pid));
+        assert.isNull(process.links);
+        assert.isNull(process.monitoredBy);
+      }
+    });
+
+    // Client-only: the BEAM takes them.
+    it("throws for {link, Opts} and {monitor, Opts} with options, after checking the other options and the arguments", () => {
+      const linkOpts = option("link", Type.list([Type.atom("priority")]));
+
+      const monitorOpts = option("monitor", Type.list([option("tag", atomA)]));
+
+      for (const [opts, unportedCase] of [
+        [linkOpts, "{link, Opts} with options"],
+        [monitorOpts, "{monitor, Opts} with options"],
+      ]) {
+        assert.throw(
+          () => spawnOpt(erlang, isAtom, args, Type.list([opts])),
+          HologramInterpreterError,
+          `Function :erlang.spawn_opt/4 is not yet ported for ${unportedCase}.\n`,
+        );
+
+        assertBoxedError(
+          () => spawnOpt(erlang, isAtom, args, Type.list([opts, atomA])),
+          "ArgumentError",
+          buildArgumentErrorMsg(4, "invalid spawn option"),
+        );
+
+        assertBoxedError(
+          () => spawnOpt(integer1, isAtom, args, Type.list([opts])),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not an atom"),
+        );
+      }
+
+      assert.strictEqual(Scheduler.lookup(Scheduler.pidFor(1)), null);
+    });
+
+    // Client-only: the BEAM takes up to its number of schedulers.
+    it("raises ArgumentError for a scheduler other than 0 and 1", () => {
+      assertBoxedError(
+        () =>
+          spawnOpt(
+            erlang,
+            isAtom,
+            args,
+            Type.list([option("scheduler", integer2)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "invalid spawn option"),
+      );
+    });
+
+    it("raises ArgumentError if an option is invalid", () => {
+      const optionLists = [
+        [atomA],
+        [Type.atom("reply")],
+        [option("reply_tag", atomA)],
+        [option("link", atomA)],
+        [option("link", Type.list([atomA]))],
+        [Type.tuple([link, Type.list(), integer1])],
+        [option("monitor", Type.list([atomA]))],
+        [option("monitor", Type.list([option("alias", atomA)]))],
+        [option("monitor", Type.improperList([option("tag", atomA), atomA]))],
+        [option("priority", atomA)],
+        [option("min_heap_size", Type.integer(-1))],
+        [option("min_heap_size", Type.integer(2n ** 59n))],
+        [option("min_bin_vheap_size", Type.integer(-1))],
+        [option("max_heap_size", Type.integer(-1))],
+        [option("max_heap_size", Type.integer(232))],
+        [option("max_heap_size", Type.integer(2n ** 59n))],
+        [option("max_heap_size", float1)],
+        [option("max_heap_size", Type.map())],
+        [
+          option(
+            "max_heap_size",
+            Type.map([[Type.atom("kill"), Type.boolean(true)]]),
+          ),
+        ],
+        [
+          option(
+            "max_heap_size",
+            Type.map([
+              [Type.atom("size"), integer0],
+              [Type.atom("kill"), integer1],
+            ]),
+          ),
+        ],
+        [option("max_heap_size", Type.map([[Type.atom("size"), integer5]]))],
+        [
+          option("min_heap_size", Type.integer(1000)),
+          option("max_heap_size", Type.integer(500)),
+        ],
+        [
+          option("max_heap_size", Type.integer(500)),
+          option("min_heap_size", Type.integer(1000)),
+        ],
+        [option("fullsweep_after", Type.integer(-1))],
+        [option("message_queue_data", atomA)],
+        [option("async_dist", integer1)],
+        [option("scheduler", Type.integer(-1))],
+        [option("scheduler", atomA)],
+      ];
+
+      for (const options of optionLists) {
+        assertBoxedError(
+          () => spawnOpt(erlang, isAtom, args, Type.list(options)),
+          "ArgumentError",
+          buildArgumentErrorMsg(4, "invalid spawn option"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the fourth argument is not a list", () => {
+      assertBoxedError(
+        () => spawnOpt(erlang, isAtom, args, link),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "not a list"),
+      );
+    });
+
+    it("raises ArgumentError if the fourth argument is not a proper list", () => {
+      assertBoxedError(
+        () =>
+          spawnOpt(erlang, isAtom, args, Type.improperList([link, monitor])),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not an atom", () => {
+      assertBoxedError(
+        () => spawnOpt(integer123, isAtom, args, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not an atom", () => {
+      assertBoxedError(
+        () => spawnOpt(erlang, integer123, args, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the third argument is not a proper list", () => {
+      assertBoxedError(
+        () =>
+          spawnOpt(
+            erlang,
+            isAtom,
+            Type.improperList([integer1, integer2]),
+            Type.list(),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError that reports the invalid arguments and the invalid option", () => {
+      assertBoxedError(
+        () => spawnOpt(integer1, integer2, integer3, Type.list([atomA])),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not an atom"],
+          [2, "not an atom"],
+          [3, "not a list"],
+          [4, "invalid spawn option"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info, with the badopt cause for an invalid option", () => {
+      const badArgs = [Type.atom("m"), Type.atom("f"), atomA, Type.list()];
+      const badOptions = [erlang, isAtom, args, Type.list([atomA])];
+
+      for (const [callArgs, cause] of [
+        [badArgs, null],
+        [badOptions, "badopt"],
+      ]) {
+        let caught;
+
+        try {
+          spawnOpt(...callArgs);
+        } catch (e) {
+          caught = e;
+        }
+
+        assert.deepStrictEqual(caught.stacktrace, [
+          ertsErrorFrame("spawn_opt", Type.list(callArgs), cause),
+        ]);
+      }
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
+      ERTS.scheduler = null;
+
+      for (const callArgs of [
+        [erlang, isAtom, args, Type.list()],
+        [integer1, integer2, integer3, atomA],
+      ]) {
+        assert.throw(
+          () => spawnOpt(...callArgs),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
   describe("split_binary/2", () => {
     const split_binary = Erlang["split_binary/2"];
 

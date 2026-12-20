@@ -841,6 +841,191 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
     end
   end
 
+  describe "spawn_link/3 and spawn_opt/4" do
+    test "spawn_link/3 links the new process", %{tmp_dir: tmp_dir} do
+      source =
+        source(:spawn_test_spawn_link, "f/0", """
+        f() ->
+          process_flag(trap_exit, true),
+          Pid = spawn_link(erlang, exit, [boom]),
+          receive M -> M =:= {'EXIT', Pid, boom} end.
+        """)
+
+      assert assert_waits_like_beam(source, [{:f, []}], tmp_dir) == [{:ok, true}]
+    end
+
+    test "with link and monitor, the EXIT comes before the DOWN", %{tmp_dir: tmp_dir} do
+      source =
+        source(:spawn_test_spawn_opt_order, "f/1", """
+        f(Opts) ->
+          process_flag(trap_exit, true),
+          {Pid, Ref} = spawn_opt(erlang, exit, [boom], Opts),
+          First = receive A -> A end,
+          Second = receive B -> B end,
+          {First =:= {'EXIT', Pid, boom}, Second =:= {'DOWN', Ref, process, Pid, boom}}.
+        """)
+
+      calls =
+        Enum.map(
+          [[:link, :monitor], [:monitor, :link], [{:monitor, []}, {:link, []}]],
+          &{:f, [&1]}
+        )
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) ==
+               List.duplicate({:ok, {true, true}}, 3)
+    end
+
+    test "with each option", %{tmp_dir: tmp_dir} do
+      source =
+        source(:spawn_test_spawn_opt_options, "f/1", """
+        f(Opts) ->
+          case spawn_opt(erlang, is_atom, [1], Opts) of
+            {Pid, Ref} when is_pid(Pid), is_reference(Ref) -> pid_and_ref;
+            Pid when is_pid(Pid) -> pid
+          end.
+        """)
+
+      max_heap_map = %{size: 233, kill: true, error_logger: false, include_shared_binaries: true}
+
+      monitor_options = [[:monitor], [{:monitor, []}], [:link, :link, :monitor, :monitor]]
+
+      other_options = [
+        [],
+        [:link],
+        [{:link, []}],
+        [{:priority, :low}, {:priority, :normal}, {:priority, :high}, {:priority, :max}],
+        [{:min_heap_size, 0}, {:min_heap_size, 1000}],
+        [{:min_bin_vheap_size, 46_422}],
+        [{:max_heap_size, 0}],
+        [{:min_heap_size, 1000}, {:max_heap_size, 0}],
+        [{:max_heap_size, 2 ** 59 - 1}],
+        [{:max_heap_size, max_heap_map}],
+        [{:max_heap_size, %{size: 0, other: 1}}],
+        [{:fullsweep_after, 0}, {:fullsweep_after, 2 ** 59 - 1}],
+        [{:message_queue_data, :off_heap}, {:message_queue_data, :on_heap}],
+        [{:async_dist, true}, {:async_dist, false}],
+        [{:scheduler, 0}, {:scheduler, 1}]
+      ]
+
+      calls = Enum.map(monitor_options ++ other_options, &{:f, [&1]})
+
+      assert run_beam(compile_erlang(source), calls) ==
+               List.duplicate({:ok, :pid_and_ref}, length(monitor_options)) ++
+                 List.duplicate({:ok, :pid}, length(other_options))
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "with a bad option or argument", %{tmp_dir: tmp_dir} do
+      source =
+        source(:spawn_test_spawn_opt_badarg, "f/1, link/3, opt/3", """
+        f(Opts) -> spawn_opt(erlang, is_atom, [1], Opts).
+        link(M, F, A) -> spawn_link(M, F, A).
+        opt(M, F, A) -> spawn_opt(M, F, A, []).
+        """)
+
+      options = [
+        :link,
+        [:link | :monitor],
+        [:bad],
+        [:reply],
+        [{:reply_tag, :t}],
+        [{:link, :x}],
+        [{:link, [:x]}],
+        [{:link, [], 1}],
+        [{:monitor, [:x]}],
+        [{:monitor, [{:alias, :x}]}],
+        [{:monitor, [{:tag, 1} | :x]}],
+        [{:priority, :x}],
+        [{:min_heap_size, -1}],
+        [{:min_heap_size, 2 ** 59}],
+        [{:min_bin_vheap_size, -1}],
+        [{:max_heap_size, -1}],
+        [{:max_heap_size, 232}],
+        [{:max_heap_size, 2 ** 59}],
+        [{:max_heap_size, 1.0}],
+        [{:max_heap_size, %{}}],
+        [{:max_heap_size, %{kill: true}}],
+        [{:max_heap_size, %{size: 0, kill: 1}}],
+        [{:max_heap_size, %{size: 5}}],
+        [{:min_heap_size, 1000}, {:max_heap_size, 500}],
+        [{:max_heap_size, 500}, {:min_heap_size, 1000}],
+        [{:fullsweep_after, -1}],
+        [{:message_queue_data, :x}],
+        [{:async_dist, 1}],
+        [{:scheduler, -1}],
+        [{:scheduler, :x}],
+        [{:scheduler, 100_000}]
+      ]
+
+      calls =
+        Enum.map(options, &{:f, [&1]}) ++
+          [
+            {:link, [1, :f, []]},
+            {:link, [:m, 1, []]},
+            {:link, [:m, :f, :x]},
+            {:link, [:m, :f, [1 | 2]]},
+            {:opt, [1, :f, []]},
+            {:opt, [:m, :f, [1 | 2]]}
+          ]
+
+      assert run_beam(compile_erlang(source), calls) ==
+               List.duplicate({:error, :error, :badarg}, length(calls))
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "the spawn functions compiled from OTP", %{tmp_dir: tmp_dir} do
+      source =
+        source(:spawn_test_compiled, "f/1, bad/1", """
+        f(link1) -> exit_of(spawn_link(fun() -> exit(boom) end));
+        f(monitor1) -> down_of(spawn_monitor(fun() -> exit(boom) end));
+        f(monitor3) -> down_of(spawn_monitor(erlang, exit, [boom]));
+        f(opt2) -> down_of(spawn_opt(fun() -> exit(boom) end, [monitor]));
+        f(opt2_link) -> exit_of(spawn_opt(fun() -> exit(boom) end, [link]));
+        f(process_spawn2) -> down_of('Elixir.Process':spawn(fun() -> exit(boom) end, [monitor]));
+        f(process_spawn4) -> exit_of('Elixir.Process':spawn(erlang, exit, [boom], [link])).
+        bad(link1) -> spawn_link(fun(X) -> X end);
+        bad(link1_not_fun) -> spawn_link(1);
+        bad(monitor1) -> spawn_monitor(fun(X) -> X end);
+        bad(monitor3) -> spawn_monitor(1, f, []);
+        bad(opt2) -> spawn_opt(1, []);
+        bad(opt2_option) -> spawn_opt(fun() -> ok end, [bad]).
+        exit_of(Pid) ->
+          process_flag(trap_exit, true),
+          receive M -> M =:= {'EXIT', Pid, boom} end.
+        down_of({Pid, Ref}) ->
+          receive M -> M =:= {'DOWN', Ref, process, Pid, boom} end.
+        """)
+
+      other_modules =
+        Enum.map([:erlang, Process], fn module ->
+          {^module, binary, _file} = :code.get_object_code(module)
+          binary
+        end)
+
+      calls =
+        Enum.map(
+          [:link1, :monitor1, :monitor3, :opt2, :opt2_link, :process_spawn2, :process_spawn4],
+          &{:f, [&1]}
+        )
+
+      assert assert_waits_like_beam(source, calls, tmp_dir, other_modules: other_modules) ==
+               List.duplicate({:ok, true}, length(calls))
+
+      bad_calls =
+        Enum.map(
+          [:link1, :link1_not_fun, :monitor1, :monitor3, :opt2, :opt2_option],
+          &{:bad, [&1]}
+        )
+
+      assert run_beam(compile_erlang(source), bad_calls) ==
+               List.duplicate({:error, :error, :badarg}, length(bad_calls))
+
+      assert_runs_like_beam(source, bad_calls, tmp_dir, other_modules: other_modules)
+    end
+  end
+
   describe "process_flag/2" do
     test "trap_exit gives the old value", %{tmp_dir: tmp_dir} do
       source =
