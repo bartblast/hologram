@@ -48,6 +48,8 @@ const Erlang_Erl_Erts_Errors = {
       not_iolist: "not an iolist term",
       not_list: "not a list",
       not_live_node: "the node name is not part of a distributed system",
+      not_local_pid: "not a local pid",
+      not_local_port: "not a local port",
       not_map: "not a map",
       not_number: "not a number",
       not_pid: "not a pid",
@@ -143,6 +145,26 @@ const Erlang_Erl_Erts_Errors = {
       )
         ? "not_live_node"
         : mustBeAtom(term);
+
+    // The client's node name with another creation counts as another node. OTP compares only the names.
+    const isLocal = (term) =>
+      term.node === ERTS.nodeTable.CLIENT_NODE && term.segments.at(-1) === 0;
+
+    const mustBeLocalPid = (term) => {
+      if (!Type.isPid(term)) {
+        return "not_pid";
+      }
+
+      return isLocal(term) ? "" : "not_local_pid";
+    };
+
+    const mustBeLocalPort = (term) => {
+      if (Type.isPort(term)) {
+        return isLocal(term) ? "" : "not_local_port";
+      }
+
+      return Type.isAtom(term) ? "" : "not_port";
+    };
 
     const mustBeInt = (term) => (Type.isInteger(term) ? "" : "not_integer");
 
@@ -693,6 +715,28 @@ const Erlang_Erl_Erts_Errors = {
 
       case "pid_to_list":
         return ["not_pid"];
+
+      case "port_close":
+        return args?.length === 1 ? [mustBeLocalPort(args[0])] : [];
+
+      case "port_connect":
+        return args?.length === 2
+          ? [mustBeLocalPort(args[0]), mustBeLocalPid(args[1])]
+          : [];
+
+      case "port_info": {
+        if (args?.length === 1) {
+          return [mustBeLocalPort(args[0])];
+        }
+
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        return Type.isAtom(cause) && Type.atomToString(cause) === "badtype"
+          ? [mustBeLocalPort(args[0])]
+          : [mustBeLocalPort(args[0]), "bad_option"];
+      }
 
       case "port_to_list":
         return ["not_port"];

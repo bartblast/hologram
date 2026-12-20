@@ -231,6 +231,10 @@ function ertsErrorFrame(functionName, args, cause = null) {
 }
 
 describe("Erlang", () => {
+  const closedPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [99999, 0]);
+  const remotePort = Type.port("a@host", [5, 7]);
+  const unknownName = Type.atom("nosuch_hologram");
+
   // The expected bytes are what :erlang.term_to_binary/1,2 gives on OTP 29.2.
   describe("_encode_external_term/2", () => {
     const decode = (bytes) =>
@@ -21912,6 +21916,357 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("pid_to_list", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("port_close/1", () => {
+    const port_close = Erlang["port_close/1"];
+
+    it("closed local port", () => {
+      assertBoxedError(
+        () => port_close(closedPort),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("server node port", () => {
+      assertBoxedError(
+        () => port_close(remotePort),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a local port"),
+      );
+    });
+
+    it("atom that names no port", () => {
+      assertBoxedError(
+        () => port_close(unknownName),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("not a port", () => {
+      assertBoxedError(
+        () => port_close(integer1),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a port"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        port_close(integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("port_close", Type.list([integer1])),
+      ]);
+    });
+  });
+
+  describe("port_connect/2", () => {
+    const port_connect = Erlang["port_connect/2"];
+
+    const localPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 1, 0]);
+    const remotePid = Type.pid("a@host", [5, 0, 7]);
+
+    it("closed local port", () => {
+      assertBoxedError(
+        () => port_connect(closedPort, localPid),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("server node port", () => {
+      assertBoxedError(
+        () => port_connect(remotePort, localPid),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a local port"),
+      );
+    });
+
+    it("atom that names no port", () => {
+      assertBoxedError(
+        () => port_connect(unknownName, localPid),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("not a port", () => {
+      assertBoxedError(
+        () => port_connect(integer1, localPid),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a port"),
+      );
+    });
+
+    it("server node PID", () => {
+      assertBoxedError(
+        () => port_connect(closedPort, remotePid),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a local pid"),
+      );
+    });
+
+    it("not a PID", () => {
+      assertBoxedError(
+        () => port_connect(closedPort, atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a pid"),
+      );
+    });
+
+    it("server node port and PID", () => {
+      assertBoxedError(
+        () => port_connect(remotePort, remotePid),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a local port"],
+          [2, "not a local pid"],
+        ]),
+      );
+    });
+
+    it("not a port and not a PID", () => {
+      assertBoxedError(
+        () => port_connect(integer1, atomAbc),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a port"],
+          [2, "not a pid"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        port_connect(integer1, atomAbc);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("port_connect", Type.list([integer1, atomAbc])),
+      ]);
+    });
+  });
+
+  describe("port_get_data/1", () => {
+    const port_get_data = Erlang["port_get_data/1"];
+
+    it("closed local port", () => {
+      assertBoxedError(
+        () => port_get_data(closedPort),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("server node port", () => {
+      assertBoxedError(
+        () => port_get_data(remotePort),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("atom that names no port", () => {
+      assertBoxedError(
+        () => port_get_data(unknownName),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("not a port", () => {
+      assertBoxedError(
+        () => port_get_data(integer1),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        port_get_data(integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("port_get_data", Type.list([integer1])),
+      ]);
+    });
+  });
+
+  describe("port_info/1", () => {
+    const port_info = Erlang["port_info/1"];
+
+    it("closed local port", () => {
+      const result = port_info(closedPort);
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("server node port", () => {
+      assertBoxedError(
+        () => port_info(remotePort),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a local port"),
+      );
+    });
+
+    it("atom that names no port", () => {
+      const result = port_info(unknownName);
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("not a port", () => {
+      assertBoxedError(
+        () => port_info(integer1),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a port"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        port_info(integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("port_info", Type.list([integer1])),
+      ]);
+    });
+  });
+
+  describe("port_info/2", () => {
+    const port_info = Erlang["port_info/2"];
+
+    it("closed local port", () => {
+      const result = port_info(closedPort, Type.atom("id"));
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("server node port", () => {
+      assertBoxedError(
+        () => port_info(remotePort, Type.atom("id")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a local port"),
+      );
+    });
+
+    it("atom that names no port", () => {
+      const result = port_info(unknownName, Type.atom("id"));
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("not a port", () => {
+      assertBoxedError(
+        () => port_info(integer1, Type.atom("id")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a port"),
+      );
+    });
+
+    it("unknown item, closed local port", () => {
+      const result = port_info(closedPort, atomAbc);
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("unknown item, not a port", () => {
+      assertBoxedError(
+        () => port_info(integer1, atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a port"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        port_info(integer1, Type.atom("id"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "port_info",
+          Type.list([integer1, Type.atom("id")]),
+          "badtype",
+        ),
+      ]);
+    });
+  });
+
+  describe("port_set_data/2", () => {
+    const port_set_data = Erlang["port_set_data/2"];
+
+    it("closed local port", () => {
+      assertBoxedError(
+        () => port_set_data(closedPort, atomAbc),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("server node port", () => {
+      assertBoxedError(
+        () => port_set_data(remotePort, atomAbc),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("atom that names no port", () => {
+      assertBoxedError(
+        () => port_set_data(unknownName, atomAbc),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("not a port", () => {
+      assertBoxedError(
+        () => port_set_data(integer1, atomAbc),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        port_set_data(integer1, atomAbc);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("port_set_data", Type.list([integer1, atomAbc])),
       ]);
     });
   });

@@ -5893,6 +5893,82 @@ const Erlang = {
   // End pid_to_list/1
   // Deps: []
 
+  // OTP's Erlang code of port_close/1, port_connect/2 and port_info/1,2 waits for the port's reply
+  // with a receive. The client never has an open port, so there's never a reply to wait for.
+  // Start port_close/1
+  "port_close/1": (port) => {
+    const reason = Type.atomToString(
+      Erlang_Erts_Internal["port_close/1"](port),
+    );
+
+    Interpreter.raiseBifError(reason, "erlang", "port_close", [port]);
+  },
+  // End port_close/1
+  // Deps: [:erts_internal.port_close/1]
+
+  // Start port_connect/2
+  "port_connect/2": (port, pid) => {
+    const reason = Type.atomToString(
+      Erlang_Erts_Internal["port_connect/2"](port, pid),
+    );
+
+    Interpreter.raiseBifError(reason, "erlang", "port_connect", [port, pid]);
+  },
+  // End port_connect/2
+  // Deps: [:erts_internal.port_connect/2]
+
+  // The client never has an open port.
+  // Start port_get_data/1
+  "port_get_data/1": (port) => {
+    Interpreter.raiseBifError("badarg", "erlang", "port_get_data", [port]);
+  },
+  // End port_get_data/1
+  // Deps: []
+
+  // Start port_info/1
+  "port_info/1": (port) => {
+    const result = Erlang_Erts_Internal["port_info/1"](port);
+
+    if (Type.atomToString(result) === "badarg") {
+      Interpreter.raiseBifError("badarg", "erlang", "port_info", [port]);
+    }
+
+    return result;
+  },
+  // End port_info/1
+  // Deps: [:erts_internal.port_info/1]
+
+  // Start port_info/2
+  "port_info/2": (port, item) => {
+    const result = Erlang_Erts_Internal["port_info/2"](port, item);
+
+    if (Type.atomToString(result) === "badtype") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "port_info",
+        [port, item],
+        "erl_erts_errors",
+        "badtype",
+      );
+    }
+
+    return result;
+  },
+  // End port_info/2
+  // Deps: [:erts_internal.port_info/2]
+
+  // The client never has an open port.
+  // Start port_set_data/2
+  "port_set_data/2": (port, data) => {
+    Interpreter.raiseBifError("badarg", "erlang", "port_set_data", [
+      port,
+      data,
+    ]);
+  },
+  // End port_set_data/2
+  // Deps: []
+
   // Start port_to_list/1
   "port_to_list/1": (port) => {
     if (!Type.isPort(port)) {
