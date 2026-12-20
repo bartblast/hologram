@@ -24,6 +24,7 @@ describe("Process", () => {
     assert.strictEqual(process.status, "runnable");
     assert.isNull(process.result);
     assert.isNull(process.error);
+    assert.isNull(process.exitReason);
     assert.deepStrictEqual(process.mailbox, []);
     assert.strictEqual(process.mailboxHead, 0);
     assert.strictEqual(process.receiveIndex, 0);

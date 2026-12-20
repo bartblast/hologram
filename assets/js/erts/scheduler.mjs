@@ -70,6 +70,11 @@ import Type from "../type.mjs";
 // already paused or ended its process. A block that returns null or undefined without pausing or
 // ending its process is a runtime bug, which fails the process too.
 //
+// endProcess() is the only place a process ends. It keeps why the process ended, as the exit reason
+// the BEAM gives, and drops everything that holds the process. A process that failed with an error,
+// a throw or a JS error logs a crash report (see logCrash()). One that returned or failed with an
+// exit logs nothing.
+//
 // Each process has a PID, and the process table maps it to the process while the process lives. A
 // spawned process gets the PID made from the next number of a counter that starts at 1 (see
 // pidFor()), and is the table's entry for that number. Code that runs outside the loop, like actions
@@ -163,9 +168,17 @@ function dropReceiveTimer(process) {
   }
 }
 
+// The boxed stacktrace for the exit reason and the crash report of a boxed error. Empty with client
+// stacktraces off, when an error can still carry the frame that raised it or a trace given to
+// erlang:raise/3.
+function crashStacktrace(error) {
+  return globalThis.Hologram.config.stacktraces
+    ? Interpreter.boxStacktrace(error)
+    : Type.list();
+}
+
 // Drops every timer of a process, for when it ends: the one of its current receive and the message
-// timers set to send to it. Each place that ends a process has to call it, also when the process
-// isn't running (#2307).
+// timers set to send to it.
 function dropTimers(process) {
   dropReceiveTimer(process);
 
@@ -177,6 +190,25 @@ function dropTimers(process) {
 
     process.timers = null;
   }
+}
+
+// Ends a process that isn't switched in, with the reason term it ended for, and drops everything
+// that holds the process. Each later place that holds a process (registered names #2308, ETS #2315)
+// drops it here too.
+function endProcess(process, status, reason) {
+  process.status = status;
+  process.exitReason = reason;
+  process.next = null;
+  process.x = null;
+  process.waitingForMessage = false;
+
+  dropTimers(process);
+  process.timeoutNext = null;
+
+  process.stack = null;
+  process.frames = null;
+  process.mailbox = null;
+  processTable.delete(process.id);
 }
 
 function enqueue(process) {
@@ -206,6 +238,7 @@ function getRootProcess() {
   return rootProcess;
 }
 
+// Marks the process done. The loop then ends it.
 function exitBlock() {
   const process = state.process;
   process.result = state.x[0];
@@ -214,10 +247,37 @@ function exitBlock() {
   return null;
 }
 
+// Marks the process failed. The loop then ends it.
 function failProcess(process, error) {
   process.status = "failed";
-  process.next = null;
   process.error = error;
+}
+
+// The exit reason of a process that failed with the thrown value, as on the BEAM. The BEAM has no
+// case for a thrown value that isn't a boxed error, so that one gives {{js_error, Message}, []}.
+function failureReason(error) {
+  if (!isBoxedError(error)) {
+    const message = Type.bitstring(jsErrorParts(error).message);
+
+    return Type.tuple([
+      Type.tuple([Type.atom("js_error"), message]),
+      Type.list(),
+    ]);
+  }
+
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  const value = error.value;
+
+  switch (Type.atomToString(error.kind)) {
+    case "exit":
+      return value;
+
+    case "throw":
+      return Type.tuple([nocatchReason(value), crashStacktrace(error)]);
+
+    default:
+      return Type.tuple([value, crashStacktrace(error)]);
+  }
 }
 
 // Ends a block with the result of a plain call: returns from it to the continuation on the stack.
@@ -232,6 +292,31 @@ function finishPlainCall(result) {
 function frameMarker(stack) {
   CallStack.pop();
   return stack.pop();
+}
+
+// The text a crash report gives for a boxed error, in the format of Elixir's Logger. A throw nobody
+// caught is reported as the error {nocatch, Value}, with the stacktrace of the throw.
+function formatCrash(error) {
+  try {
+    const reported =
+      Type.atomToString(error.kind) === "throw"
+        ? // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          new HologramBoxedError(nocatchReason(error.value))
+        : error;
+
+    return Interpreter.formatBoxedError({
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      type: reported.type,
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      text: reported.text,
+      stacktrace: crashStacktrace(error),
+    });
+  } catch {
+    // Formatting runs transpiled Elixir, which can raise on a term that resists it. That mustn't
+    // stop the loop, so the report gives what the error already says about itself.
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    return `** (${error.type}) ${error.text}`;
+  }
 }
 
 // Calls the lambda of a compiled fun that Interpreter.canCallFun() accepted with the args. The
@@ -268,6 +353,28 @@ function callableFunEntry(fun, args) {
   return null;
 }
 
+// Whether a thrown value is a boxed error. JS code can throw anything, and checking the class of some
+// values throws, like for a revoked proxy.
+function isBoxedError(error) {
+  try {
+    return error instanceof HologramBoxedError;
+  } catch {
+    return false;
+  }
+}
+
+// The name and the message of a thrown value that isn't a boxed error. JS code can throw anything,
+// also a value that can't be turned into a string.
+function jsErrorParts(error) {
+  try {
+    return error instanceof Error
+      ? {name: String(error.name), message: String(error.message)}
+      : {name: "throw", message: String(error)};
+  } catch {
+    return {name: "throw", message: "unprintable JavaScript value"};
+  }
+}
+
 // Loads the args, then the env values of a fun, into x[0..] and returns the entry block of the JS
 // function, or returns null when it has none, which means the function can't pause (see
 // Interpreter.definePausableFunction()).
@@ -289,6 +396,23 @@ function loadEntry(fun, args, env = []) {
   }
 
   return entry;
+}
+
+// Logs the crash report of a process that failed with the thrown value. An exit isn't a crash, so it
+// logs nothing. The report of a value that isn't a boxed error has the value itself as well, so its
+// JS stack isn't lost.
+function logCrash(process, error) {
+  const title = `Process ${inspectPid(process.pid)} raised an exception`;
+
+  if (!isBoxedError(error)) {
+    const {name, message} = jsErrorParts(error);
+
+    // With more than one argument the first one is a format string, and the message can have a % in
+    // it.
+    console.error("%s", `${title}\n** (${name}) ${message}`, error);
+  } else if (Type.atomToString(error.kind) !== "exit") {
+    console.error(`${title}\n${formatCrash(error)}`);
+  }
 }
 
 // The loadEntry() of the function the module's proxy has under the name, or null when it has none.
@@ -323,6 +447,11 @@ function handleReceiveTimeout(process) {
 
   process.next = process.timeoutNext;
   Scheduler.resume(process);
+}
+
+// The reason the BEAM gives for a throw nobody caught.
+function nocatchReason(value) {
+  return Type.tuple([Type.atom("nocatch"), value]);
 }
 
 // Drops the first live message of the process's mailbox. Like the run queue, the dropped entries are
@@ -361,7 +490,7 @@ function takeFromQueue() {
 // call stack frames of the functions above it. Returns the block that runs the function with its
 // label and the error, or null when the error can't be caught.
 function unwind(process, error) {
-  if (process.status !== "running" || !(error instanceof HologramBoxedError)) {
+  if (process.status !== "running" || !isBoxedError(error)) {
     return null;
   }
 
@@ -745,22 +874,11 @@ export default class Scheduler {
         state.process = null;
         state.stack = null;
 
-        if (process.status === "failed") {
-          // So a crash isn't silent. #2307 replaces this with the BEAM's crash report.
-          console.error(
-            `Hologram: process ${inspectPid(process.pid)} failed`,
-            process.error,
-          );
-        }
-
-        // Dropping everything that holds an ended process. Each later place that holds a process
-        // (links and monitors #2307, registered names #2308, ETS #2315) drops it here too.
-        if (process.status === "done" || process.status === "failed") {
-          dropTimers(process);
-          process.stack = null;
-          process.frames = null;
-          process.mailbox = null;
-          processTable.delete(process.id);
+        if (process.status === "done") {
+          endProcess(process, "done", Type.atom("normal"));
+        } else if (process.status === "failed") {
+          endProcess(process, "failed", failureReason(process.error));
+          logCrash(process, process.error);
         }
       }
     } finally {

@@ -488,39 +488,6 @@ describe("Scheduler", () => {
       assert.isFalse(Scheduler.isLocalPid(pid));
     });
 
-    it("drops everything about a process that is done", () => {
-      const process = Scheduler.spawn(identity, []);
-
-      Scheduler.run();
-
-      assert.isNull(Scheduler.lookup(process.pid));
-      assert.isNull(process.mailbox);
-      assert.isNull(process.stack);
-      assert.isFalse(consoleErrorStub.called);
-    });
-
-    it("drops everything about a process that failed and logs its failure once", () => {
-      const error = new Error("my error");
-
-      function thrower() {
-        throw error;
-      }
-
-      const process = Scheduler.spawn(thrower, []);
-
-      Scheduler.run();
-
-      assert.isNull(Scheduler.lookup(process.pid));
-      assert.isNull(process.mailbox);
-      assert.isNull(process.stack);
-
-      sinon.assert.calledOnceWithExactly(
-        consoleErrorStub,
-        "Hologram: process #PID<0.1.0> failed",
-        error,
-      );
-    });
-
     it("keeps a waiting process in the table", () => {
       const process = Scheduler.spawn(pauser, []);
 
@@ -539,6 +506,427 @@ describe("Scheduler", () => {
         Scheduler.pidFor(2 ** 28 * 3 + 5),
         clientPid(5, 3),
       );
+    });
+  });
+
+  describe("ended processes", () => {
+    beforeEach(() => {
+      globalThis.Hologram.config.stacktraces = true;
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.config.stacktraces = false;
+    });
+
+    const nocatch = (value) => Type.tuple([Type.atom("nocatch"), value]);
+
+    // The report's stacktrace and the boxed one of an error raised under buildFrame("my_fun").
+    const stacktraceText = "    MyModule.my_fun/0\n";
+
+    const boxedStacktrace = Type.list([
+      Type.tuple([
+        Type.alias("MyModule"),
+        Type.atom("my_fun"),
+        Type.integer(0),
+        Type.list(),
+      ]),
+    ]);
+
+    // Runs a process that fails with the error made by build, with a call stack frame or without.
+    function failWith(build, {framed = false} = {}) {
+      const process = Scheduler.spawn(() => {
+        if (framed) {
+          CallStack.push(buildFrame("my_fun"));
+        }
+
+        throw build();
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+
+      return process;
+    }
+
+    function boxedError(value, kind = "error") {
+      return () => new HologramBoxedError(value, Type.atom(kind));
+    }
+
+    // An error the way compiled code raises it, with the frame that raised it in its stacktrace also
+    // when there is no call stack.
+    function raisedError() {
+      try {
+        Erlang["error/1"](Type.errorStruct("MyError", "my message"));
+      } catch (error) {
+        return error;
+      }
+    }
+
+    function revokedProxy() {
+      const {proxy, revoke} = Proxy.revocable({}, {});
+      revoke();
+
+      return proxy;
+    }
+
+    function assertNothingLeft(process) {
+      assert.isNull(Scheduler.lookup(process.pid));
+      assert.isNull(process.frames);
+      assert.isNull(process.mailbox);
+      assert.isNull(process.next);
+      assert.isNull(process.receiveTimer);
+      assert.isNull(process.stack);
+      assert.isNull(process.timeoutNext);
+      assert.isNull(process.timers);
+      assert.isFalse(process.waitingForMessage);
+      assert.isNull(process.x);
+    }
+
+    describe("exitReason", () => {
+      it("is null while the process lives", () => {
+        const process = Scheduler.spawn(pauser, []);
+        assert.isNull(process.exitReason);
+
+        Scheduler.run();
+        assert.isNull(process.exitReason);
+      });
+
+      it("is normal for a process that returned", () => {
+        const process = Scheduler.spawn(identity, [Type.integer(1)]);
+
+        Scheduler.run();
+
+        assert.deepStrictEqual(process.exitReason, Type.atom("normal"));
+      });
+
+      it("is the reason of an exit", () => {
+        const reason = Type.atom("my_reason");
+        const process = failWith(boxedError(reason, "exit"), {framed: true});
+
+        assert.strictEqual(process.exitReason, reason);
+      });
+
+      it("is the raw reason and the stacktrace for an error", () => {
+        const process = failWith(boxedError(Type.atom("badarg")), {
+          framed: true,
+        });
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([Type.atom("badarg"), boxedStacktrace]),
+        );
+      });
+
+      it("is the exception struct and the stacktrace for a raise", () => {
+        const struct = Type.errorStruct("MyError", "my message");
+        const process = failWith(boxedError(struct), {framed: true});
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([struct, boxedStacktrace]),
+        );
+      });
+
+      it("is nocatch with the value and the stacktrace for a throw", () => {
+        const process = failWith(boxedError(Type.atom("t"), "throw"), {
+          framed: true,
+        });
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([nocatch(Type.atom("t")), boxedStacktrace]),
+        );
+      });
+
+      it("has an empty stacktrace for an error without frames", () => {
+        const process = failWith(boxedError(Type.atom("badarg")));
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([Type.atom("badarg"), Type.list()]),
+        );
+      });
+
+      it("keeps a stacktrace that is already boxed", () => {
+        const process = failWith(() => {
+          const error = new HologramBoxedError(Type.atom("badarg"));
+          error.stacktrace = boxedStacktrace;
+
+          return error;
+        });
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([Type.atom("badarg"), boxedStacktrace]),
+        );
+      });
+
+      it("is js_error with the message for a JS error", () => {
+        const process = failWith(() => new TypeError("my error"), {
+          framed: true,
+        });
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([
+            Type.tuple([Type.atom("js_error"), Type.bitstring("my error")]),
+            Type.list(),
+          ]),
+        );
+      });
+
+      it("is js_error with the value as text for a thrown JS value that isn't an error", () => {
+        const process = failWith(() => "my value");
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([
+            Type.tuple([Type.atom("js_error"), Type.bitstring("my value")]),
+            Type.list(),
+          ]),
+        );
+      });
+
+      it("is js_error with a fixed text for a thrown JS value that can't be turned into a string", () => {
+        const process = failWith(() => Object.create(null));
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([
+            Type.tuple([
+              Type.atom("js_error"),
+              Type.bitstring("unprintable JavaScript value"),
+            ]),
+            Type.list(),
+          ]),
+        );
+      });
+
+      it("has an empty stacktrace for an already boxed one with client stacktraces off", () => {
+        globalThis.Hologram.config.stacktraces = false;
+
+        const process = failWith(() => {
+          const error = new HologramBoxedError(Type.atom("badarg"));
+          error.stacktrace = boxedStacktrace;
+
+          return error;
+        });
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([Type.atom("badarg"), Type.list()]),
+        );
+      });
+
+      it("has an empty stacktrace for a raised error with client stacktraces off", () => {
+        globalThis.Hologram.config.stacktraces = false;
+        const process = failWith(raisedError);
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([Type.errorStruct("MyError", "my message"), Type.list()]),
+        );
+      });
+    });
+
+    describe("crash report", () => {
+      it("gives the banner and the stacktrace of an error", () => {
+        failWith(boxedError(Type.errorStruct("MyError", "my message")), {
+          framed: true,
+        });
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          `Process #PID<0.1.0> raised an exception\n** (MyError) my message\n${stacktraceText}`,
+        );
+      });
+
+      it("gives the banner alone for an error without a stacktrace", () => {
+        failWith(boxedError(Type.errorStruct("MyError", "my message")));
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "Process #PID<0.1.0> raised an exception\n** (MyError) my message",
+        );
+      });
+
+      it("gives the banner alone for a raised error with client stacktraces off", () => {
+        globalThis.Hologram.config.stacktraces = false;
+        failWith(raisedError);
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "Process #PID<0.1.0> raised an exception\n** (MyError) my message",
+        );
+      });
+
+      it("gives a throw as a nocatch error with the stacktrace of the throw", () => {
+        failWith(boxedError(Type.atom("t"), "throw"), {framed: true});
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          `Process #PID<0.1.0> raised an exception\n** (ErlangError) Erlang error: {:nocatch, :t}\n${stacktraceText}`,
+        );
+      });
+
+      it("gives the banner alone for a throw without a stacktrace", () => {
+        // A frame outside the process mustn't show in its report.
+        CallStack.push(buildFrame("outside"));
+        failWith(boxedError(Type.atom("t"), "throw"));
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "Process #PID<0.1.0> raised an exception\n** (ErlangError) Erlang error: {:nocatch, :t}",
+        );
+      });
+
+      it("gives the name and the message of a JS error, and the error itself", () => {
+        const process = failWith(() => new TypeError("my error"));
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "%s",
+          "Process #PID<0.1.0> raised an exception\n** (TypeError) my error",
+          process.error,
+        );
+      });
+
+      it("gives the message of a JS error as it is when it has a format specifier", () => {
+        const process = failWith(() => new Error("bad %s width"));
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "%s",
+          "Process #PID<0.1.0> raised an exception\n** (Error) bad %s width",
+          process.error,
+        );
+      });
+
+      it("gives a thrown JS value that isn't an error", () => {
+        failWith(() => "my value");
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "%s",
+          "Process #PID<0.1.0> raised an exception\n** (throw) my value",
+          "my value",
+        );
+      });
+
+      it("gives a fixed text for a thrown JS value that can't be turned into a string", () => {
+        const value = Object.create(null);
+        failWith(() => value);
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "%s",
+          "Process #PID<0.1.0> raised an exception\n** (throw) unprintable JavaScript value",
+          value,
+        );
+      });
+
+      it("is logged for a thrown JS value whose class can't be checked, and the loop goes on", () => {
+        const process1 = Scheduler.spawn(buildThrower(revokedProxy()), []);
+        const process2 = Scheduler.spawn(identity, [2]);
+
+        Scheduler.run();
+
+        assert.strictEqual(process1.status, "failed");
+        assert.strictEqual(process2.status, "done");
+        sinon.assert.calledOnce(consoleErrorStub);
+
+        assert.strictEqual(
+          consoleErrorStub.firstCall.args[1],
+          "Process #PID<0.1.0> raised an exception\n** (throw) unprintable JavaScript value",
+        );
+      });
+
+      it("falls back to what the error says about itself when formatting it fails, and the loop goes on", () => {
+        sinon.stub(Interpreter, "formatBoxedError").throws(new Error("boom"));
+
+        const process1 = Scheduler.spawn(
+          buildThrower(
+            new HologramBoxedError(Type.atom("t"), Type.atom("throw")),
+          ),
+          [],
+        );
+
+        const process2 = Scheduler.spawn(identity, [2]);
+
+        Scheduler.run();
+
+        assert.strictEqual(process1.status, "failed");
+        assert.strictEqual(process2.status, "done");
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "Process #PID<0.1.0> raised an exception\n** (throw) :t",
+        );
+      });
+
+      it("isn't logged for an exit", () => {
+        failWith(boxedError(Type.atom("my_reason"), "exit"), {framed: true});
+
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+
+      it("isn't logged for a process that returned", () => {
+        Scheduler.spawn(identity, []);
+        Scheduler.run();
+
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+    });
+
+    describe("cleanup", () => {
+      it("leaves nothing of a process that returned", () => {
+        const process = Scheduler.spawn(identity, []);
+
+        Scheduler.run();
+
+        assertNothingLeft(process);
+      });
+
+      it("leaves nothing of a process that failed", () => {
+        assertNothingLeft(failWith(() => new Error("my error")));
+      });
+
+      it("leaves nothing of a process whose crash report can't be logged", () => {
+        consoleErrorStub.throws(new Error("boom"));
+
+        const process = Scheduler.spawn(
+          buildThrower(new Error("my error")),
+          [],
+        );
+
+        assert.throw(() => Scheduler.run(), "boom");
+
+        assertNothingLeft(process);
+      });
+
+      it("leaves nothing of a process that failed after it started to wait for a message", () => {
+        const process = Scheduler.spawn(() => {
+          Scheduler.waitForMessage(identity, 1_000, identity);
+          throw new Error("my error");
+        }, []);
+
+        Scheduler.run();
+
+        assertNothingLeft(process);
+      });
+
+      it("leaves nothing of a process that failed after it resumed itself", () => {
+        const process = Scheduler.spawn(() => {
+          Scheduler.pause(identity);
+          Scheduler.resume(state.process, [1]);
+          throw new Error("my error");
+        }, []);
+
+        Scheduler.run();
+
+        assertNothingLeft(process);
+      });
     });
   });
 

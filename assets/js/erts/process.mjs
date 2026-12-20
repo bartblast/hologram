@@ -15,6 +15,8 @@
 // - status: "runnable", "running", "waiting", "done" or "failed".
 // - result: the value it ended with when done. Null until then.
 // - error: the value thrown when it failed. Null until then.
+// - exitReason: the reason term it ended with, as on the BEAM: normal when done, and when it failed,
+//   the reason of the exit or {Reason, Stacktrace}. Null until then.
 // - mailbox: the messages sent to it, oldest first. The live ones start at mailboxHead. Null once
 //   it has ended.
 // - mailboxHead: the index in mailbox of the first live message.
@@ -40,6 +42,7 @@ export default class Process {
     this.status = "runnable";
     this.result = null;
     this.error = null;
+    this.exitReason = null;
     this.mailbox = [];
     this.mailboxHead = 0;
     this.receiveIndex = 0;
