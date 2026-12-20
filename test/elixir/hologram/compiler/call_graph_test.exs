@@ -53,6 +53,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module45
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module46
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module47
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module48
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module5
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module6
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module7
@@ -1014,6 +1015,25 @@ defmodule Hologram.Compiler.CallGraphTest do
       build(call_graph, ir, Module1)
 
       refute has_edge?(call_graph, {Module1, :my_fun, 1}, callback_call_vertex())
+    end
+
+    test "tuple type IR, which is an exported regex pattern", %{empty_call_graph: call_graph} do
+      ir = %IR.TupleType{
+        data: [
+          %IR.AtomType{value: :re_exported_pattern},
+          %IR.StringType{value: "header"},
+          %IR.StringType{value: "abc"},
+          %IR.ListType{data: [%IR.AtomType{value: Module1}]},
+          %IR.StringType{value: "compiled"}
+        ]
+      }
+
+      assert build(call_graph, ir, :vertex_1) == call_graph
+
+      assert sorted_edges(call_graph) == [
+               {:vertex_1, Module1},
+               {:vertex_1, {:re, :import, 1}}
+             ]
     end
 
     test "function definition IR, with a remote call without args on a runtime module", %{
@@ -5456,6 +5476,99 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       refute {Module24, :__changeset__, 0} in result
       refute {Module24, :__schema__, 2} in result
+    end
+  end
+
+  describe "list_pattern_makers/1" do
+    setup %{full_call_graph: call_graph} do
+      [pattern_makers: list_pattern_makers(call_graph)]
+    end
+
+    test "includes a function with a regex literal", %{pattern_makers: result} do
+      assert {Module48, :plain_regex, 0} in result
+    end
+
+    test "includes a function with a regex literal with the E modifier", %{
+      pattern_makers: result
+    } do
+      assert {Module48, :exported_regex_inline, 0} in result
+    end
+
+    test "includes a function that reads such a regex from a module attribute", %{
+      pattern_makers: result
+    } do
+      assert {Module48, :exported_regex_from_attribute, 0} in result
+    end
+
+    # The function that compiles the string is the one in Regex, so a page that calls
+    # Regex.compile!/1 or interpolates into ~r holds a maker through it.
+    test "includes the function Regex.compile!/1 and an interpolated regex compile with", %{
+      full_call_graph: call_graph,
+      pattern_makers: result
+    } do
+      assert has_edge?(call_graph, {Module48, :compile_dynamic, 1}, {Regex, :compile!, 1})
+      assert has_edge?(call_graph, {Module48, :interpolated_regex, 1}, {Regex, :compile!, 2})
+
+      assert has_edge?(call_graph, {Regex, :compile!, 1}, {Regex, :compile!, 2})
+      assert has_edge?(call_graph, {Regex, :compile!, 2}, {Regex, :compile, 2})
+      assert has_edge?(call_graph, {Regex, :compile, 2}, {Regex, :do_compile, 2})
+
+      assert {Regex, :do_compile, 2} in result
+    end
+
+    test "includes a function that captures :re.compile/2", %{pattern_makers: result} do
+      assert {Module48, :capture_compile, 0} in result
+    end
+
+    test "includes a function that gives :re a pattern as a string", %{pattern_makers: result} do
+      assert {Module48, :replace_3, 1} in result
+      assert {Module48, :replace_4, 1} in result
+      assert {Module48, :run_2, 1} in result
+      assert {Module48, :run_3, 1} in result
+      assert {Module48, :split_2, 1} in result
+      assert {Module48, :split_3, 1} in result
+    end
+
+    test "excludes the functions that only run a pattern", %{pattern_makers: result} do
+      refute {Module48, :run_regex, 2} in result
+      refute {Regex, :do_run, 3} in result
+      refute {Regex, :maybe_import_pattern, 1} in result
+      refute {Regex, :safe_run, 3} in result
+    end
+
+    # Before Elixir 1.20.5 Regex.safe_run/3 calls :re.run/3 itself, and since then it does so through
+    # Regex.do_run/3. The edges are added by hand, so both shapes are checked on every version.
+    test "excludes the function that calls :re.run/3 in Regex, whatever the Elixir version", %{
+      empty_call_graph: call_graph
+    } do
+      call_graph
+      |> add_edge({Regex, :safe_run, 3}, {:re, :run, 3})
+      |> add_edge({Regex, :do_run, 3}, {:re, :run, 3})
+      |> add_edge({Module48, :run_3, 1}, {:re, :run, 3})
+
+      assert list_pattern_makers(call_graph) == MapSet.new([{Module48, :run_3, 1}])
+    end
+
+    test "excludes the functions of :re", %{full_call_graph: call_graph, pattern_makers: result} do
+      assert has_edge?(call_graph, {:re, :import, 1}, {:re, :compile, 2})
+
+      refute Enum.any?(result, &match?({:re, _function, _arity}, &1))
+    end
+
+    test "includes none of the runtime's functions in an app with no pages", %{ir_plt: ir_plt} do
+      call_graph = Compiler.build_bundle_call_graph!(ir_plt)
+      pattern_makers = list_pattern_makers(call_graph)
+
+      runtime_mfas =
+        call_graph
+        |> clone()
+        |> remove_manually_ported_mfas()
+        |> list_runtime_mfas()
+
+      # Without it, the runtime would run no regex and the check below would prove nothing.
+      assert {Regex, :safe_run, 3} in runtime_mfas
+
+      assert Enum.filter(runtime_mfas, &(&1 in pattern_makers)) == []
     end
   end
 

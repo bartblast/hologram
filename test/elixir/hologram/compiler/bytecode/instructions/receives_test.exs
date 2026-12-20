@@ -373,13 +373,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
     @describetag :tmp_dir
 
     # The plain run shows that the call's process has to wait, and the pausable one that it does.
-    defp assert_waits_like_beam(source, calls, tmp_dir) do
+    # The options are for the JS runs only.
+    defp assert_waits_like_beam(source, calls, tmp_dir, opts \\ []) do
       binary = compile_erlang(source)
 
-      assert run_js(binary, calls, tmp_dir) ==
+      assert run_js(binary, calls, tmp_dir, opts) ==
                Enum.map(calls, fn _call -> {:crash, @would_wait_crash} end)
 
-      assert run_js(binary, calls, tmp_dir, pausable: :all) == run_beam(binary, calls)
+      assert run_js(binary, calls, tmp_dir, [{:pausable, :all} | opts]) == run_beam(binary, calls)
     end
 
     test "a process waits and gets its message", %{tmp_dir: tmp_dir} do
@@ -658,6 +659,161 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
                 "HologramInterpreterError: JS code can't call " <>
                   ":receives_test_pausable_js_caller.g/0, because it can't start pausable code yet"}
              ]
+    end
+  end
+
+  describe "erlang:hibernate/0" do
+    @describetag :tmp_dir
+
+    # The erlang module with only hibernate/0, so it doesn't replace the hand ports of the others.
+    defp hibernate_beam_file do
+      {:erlang, binary, _file} = :code.get_object_code(:erlang)
+      beam_file = BeamFile.read(binary)
+      functions = Enum.filter(beam_file.functions, &(&1.name == :hibernate and &1.arity == 0))
+
+      %{beam_file | functions: functions}
+    end
+
+    test "is compiled as a wait for a message" do
+      beam_file = %BeamFile{
+        module: :erlang,
+        exports: MapSet.new([{:hibernate, 0}]),
+        functions: [
+          %{
+            name: :hibernate,
+            arity: 0,
+            entry: 2,
+            fail: 1,
+            location: nil,
+            body: [{:call_ext_only, 0, {:extfunc, :erlang, :hibernate, 0}}]
+          }
+        ]
+      }
+
+      js =
+        Bytecode.compile(beam_file, @families,
+          pausable_mfas: MapSet.new([{:erlang, :hibernate, 0}])
+        )
+
+      assert js ==
+               normalize_newlines("""
+               (() => {
+               const $ = Interpreter.scheduler(), X = $.state.x;
+               const c0 = Type.atom("ok");
+               const f0 = Interpreter.definePausableFunction("erlang", "hibernate", 0, function p(S, label = 2) {
+               let x0 = X[0];
+               body: for (;;) {
+               switch (label) {
+               case 2:
+               x0 = Interpreter.receivePeek(); if (x0 === undefined) {label = 3; continue body;}
+               x0 = c0;
+               X[0] = x0; return S.pop();
+               case 3:
+               S.push(p); return $.waitForMessage(4);
+               case 4:
+               {label = 2; continue body;}
+               }
+               }
+               });
+               })();
+               """)
+    end
+
+    test "returns at once when a message waits, and leaves the messages", %{tmp_dir: tmp_dir} do
+      binary =
+        compile_erlang("""
+        -module(receives_test_hibernate_message).
+        -export([f/0]).
+        f() ->
+          self() ! a, self() ! b,
+          X = erlang:hibernate(),
+          Y = receive M1 -> M1 end,
+          Z = erlang:hibernate(),
+          {X, Y, Z, receive M2 -> M2 end}.
+        """)
+
+      calls = [{:f, []}]
+      opts = [other_modules: [hibernate_beam_file()]]
+      expected = run_beam(binary, calls)
+
+      assert expected == [{:ok, {:ok, :a, :ok, :b}}]
+      assert run_js(binary, calls, tmp_dir, opts) == expected
+      assert run_js(binary, calls, tmp_dir, [{:pausable, :all} | opts]) == expected
+    end
+
+    test "sleeps until a message arrives", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_hibernate_sleep).
+      -export([f/1]).
+      f(X) ->
+        Parent = self(),
+        spawn(fun() -> Parent ! {msg, X} end),
+        Y = erlang:hibernate(),
+        {Y, X, receive M -> M after 0 -> none end}.
+      """
+
+      assert_waits_like_beam(source, [{:f, [1]}], tmp_dir, other_modules: [hibernate_beam_file()])
+    end
+
+    test "sleeps when it's called through apply/3 or a fun", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_hibernate_dynamic).
+      -export([applied/1, made_fun/0, call/1]).
+      applied(Module) ->
+        send_later(self()),
+        X = apply(Module, hibernate, []),
+        {X, receive M -> M after 0 -> none end}.
+      made_fun() ->
+        send_later(self()),
+        X = call(fun erlang:hibernate/0),
+        {X, receive M -> M after 0 -> none end}.
+      call(Fun) -> [Fun()].
+      send_later(To) -> spawn(fun() -> To ! msg end).
+      """
+
+      assert_waits_like_beam(source, [{:applied, [:erlang]}, {:made_fun, []}], tmp_dir,
+        other_modules: [hibernate_beam_file()]
+      )
+    end
+
+    # The loop has the shape of the one of gen_server, which can't be compiled before #2306.
+    test "a server that hibernates between messages keeps its state", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_hibernate_server).
+      -export([f/1]).
+      f(Xs) ->
+        Pid = spawn(fun() -> loop([]) end),
+        [call(Pid, X) || X <- Xs].
+      call(Pid, X) ->
+        Pid ! {call, self(), X},
+        receive {reply, Y} -> Y end.
+      loop(State) ->
+        receive Msg -> handle(Msg, State)
+        after 0 -> erlang:hibernate(), wake_up(State)
+        end.
+      wake_up(State) -> receive Msg -> handle(Msg, State) end.
+      handle({call, From, X}, State) ->
+        From ! {reply, [X | State]},
+        loop([X | State]).
+      """
+
+      assert_waits_like_beam(source, [{:f, [[1]]}, {:f, [[1, 2, 3, 4]]}], tmp_dir,
+        other_modules: [hibernate_beam_file()]
+      )
+    end
+
+    test "sleeps on when no message ever comes", %{tmp_dir: tmp_dir} do
+      binary =
+        compile_erlang("""
+        -module(receives_test_hibernate_stuck).
+        -export([f/0]).
+        f() -> [erlang:hibernate()].
+        """)
+
+      assert run_js(binary, [{:f, []}], tmp_dir,
+               other_modules: [hibernate_beam_file()],
+               pausable: :all
+             ) == [{:crash, "Error: the call's process is waiting, with nothing left to run"}]
     end
   end
 

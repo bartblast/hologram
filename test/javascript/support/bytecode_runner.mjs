@@ -317,7 +317,8 @@ export async function runCalls(module, calls) {
     Interpreter.missingModule(module);
 
   for (const [name, args, isAwaited] of calls) {
-    // So a message or a timer an earlier call left doesn't reach this one.
+    // So a message or a timer an earlier call left doesn't reach this one, and a key it put isn't in
+    // the process dictionary.
     Scheduler.reset();
 
     console.log(

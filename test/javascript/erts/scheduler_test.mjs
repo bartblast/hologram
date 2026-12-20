@@ -16,6 +16,7 @@ import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
+import ProcessDictionary from "../../../assets/js/erts/process_dictionary.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -2881,6 +2882,169 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("process dictionaries", () => {
+    const key = Type.atom("my_key");
+    const outsideValue = Type.integer(1);
+    const insideValue = Type.integer(2);
+
+    it("gives a spawned process its own empty dictionary", () => {
+      ProcessDictionary.put(key, outsideValue);
+
+      let seen = null;
+
+      function inspector() {
+        seen = ProcessDictionary.entries();
+        return state.stack.pop();
+      }
+
+      Scheduler.spawn(inspector, []);
+      Scheduler.run();
+
+      assert.deepStrictEqual(seen, []);
+      assert.deepStrictEqual(ProcessDictionary.entries(), [
+        [key, outsideValue],
+      ]);
+    });
+
+    it("keeps a paused process's dictionary until it resumes, hidden from other processes", () => {
+      let seenOnResume = null;
+
+      function afterPause() {
+        seenOnResume = ProcessDictionary.entries();
+        return state.stack.pop();
+      }
+
+      function putThenPause() {
+        ProcessDictionary.put(key, insideValue);
+        return Scheduler.pause(afterPause);
+      }
+
+      const pausing = Scheduler.spawn(putThenPause, []);
+      Scheduler.run();
+
+      assert.deepStrictEqual(
+        pausing.dictionary,
+        Type.map([[key, insideValue]]),
+      );
+
+      assert.deepStrictEqual(ProcessDictionary.entries(), []);
+
+      let seenInBetween = null;
+
+      function inspector() {
+        seenInBetween = ProcessDictionary.entries();
+        return state.stack.pop();
+      }
+
+      Scheduler.spawn(inspector, []);
+      Scheduler.resume(pausing);
+      Scheduler.run();
+
+      assert.deepStrictEqual(seenInBetween, []);
+      assert.deepStrictEqual(seenOnResume, [[key, insideValue]]);
+      assert.strictEqual(pausing.status, "done");
+      assert.deepStrictEqual(ProcessDictionary.entries(), []);
+    });
+
+    it("holds no dictionary in a process while it runs", () => {
+      let seen;
+
+      function afterPause() {
+        seen = Scheduler.current().dictionary;
+        return state.stack.pop();
+      }
+
+      function putThenPause() {
+        ProcessDictionary.put(key, insideValue);
+        return Scheduler.pause(afterPause);
+      }
+
+      const process = Scheduler.spawn(putThenPause, []);
+      Scheduler.run();
+      Scheduler.resume(process);
+      Scheduler.run();
+
+      assert.isNull(seen);
+    });
+
+    // The root's dictionary is null when it's empty.
+    for (const [description, outsideEntries] of [
+      ["filled", [[key, outsideValue]]],
+      ["empty", []],
+    ]) {
+      it(`leaves the root's ${description} dictionary as it was after the loop`, () => {
+        for (const [entryKey, value] of outsideEntries) {
+          ProcessDictionary.put(entryKey, value);
+        }
+
+        function putThenReturn() {
+          ProcessDictionary.put(key, insideValue);
+          return state.stack.pop();
+        }
+
+        Scheduler.spawn(putThenReturn, []);
+        Scheduler.run();
+
+        assert.deepStrictEqual(ProcessDictionary.entries(), outsideEntries);
+      });
+
+      it(`leaves the root's ${description} dictionary as it was when a process fails`, () => {
+        for (const [entryKey, value] of outsideEntries) {
+          ProcessDictionary.put(entryKey, value);
+        }
+
+        function putThenThrow() {
+          ProcessDictionary.put(key, insideValue);
+          throw new Error("boom");
+        }
+
+        const process = Scheduler.spawn(putThenThrow, []);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "failed");
+        assert.deepStrictEqual(ProcessDictionary.entries(), outsideEntries);
+      });
+
+      it(`puts the root's ${description} dictionary back when the loop throws with a process switched in`, () => {
+        for (const [entryKey, value] of outsideEntries) {
+          ProcessDictionary.put(entryKey, value);
+        }
+
+        const process = Scheduler.spawn(identity, []);
+        process.dictionary = Type.map([[key, insideValue]]);
+
+        // Reading the values to load into the registers throws.
+        process.x = {
+          get length() {
+            throw new Error("boom");
+          },
+        };
+
+        assert.throws(() => Scheduler.run(), "boom");
+        assert.deepStrictEqual(ProcessDictionary.entries(), outsideEntries);
+      });
+    }
+
+    it("drops the dictionary of a process that ended", () => {
+      function putThenReturn() {
+        ProcessDictionary.put(key, insideValue);
+        return state.stack.pop();
+      }
+
+      function putThenThrow() {
+        ProcessDictionary.put(key, insideValue);
+        throw new Error("boom");
+      }
+
+      const done = Scheduler.spawn(putThenReturn, []);
+      const failed = Scheduler.spawn(putThenThrow, []);
+      Scheduler.run();
+
+      assert.isNull(done.dictionary);
+      assert.isNull(failed.dictionary);
+    });
+  });
+
   describe("drains", () => {
     it("runs a spawned process on a microtask", async () => {
       const process = Scheduler.spawn(identity, [123]);
@@ -3001,6 +3165,14 @@ describe("Scheduler", () => {
 
       assert.notStrictEqual(Scheduler.current(), root);
       assert.strictEqual(Scheduler.current().pid, ERTS.INIT_PID);
+    });
+
+    it("empties the root process's dictionary", () => {
+      ProcessDictionary.put(Type.atom("my_key"), Type.integer(1));
+
+      Scheduler.reset();
+
+      assert.deepStrictEqual(ProcessDictionary.entries(), []);
     });
 
     it("clears the registers, keeping the same array", () => {
