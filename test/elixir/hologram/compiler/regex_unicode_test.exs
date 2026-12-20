@@ -19,6 +19,9 @@ defmodule Hologram.Compiler.RegexUnicodeTest do
                         0x10FFF0..0x10FFFF
                       ])
 
+  @max_code_point 0x10FFFF
+  @every_code_point [{0, @max_code_point}]
+
   setup_all do
     [data: build()]
   end
@@ -66,6 +69,20 @@ defmodule Hologram.Compiler.RegexUnicodeTest do
   defp set(data, group_id, key) do
     group = data.groups[group_id]
     Enum.at(group.sets, Map.fetch!(group.names, key))
+  end
+
+  defp union(sets) do
+    sets
+    |> Enum.concat()
+    |> Enum.sort()
+    |> Enum.reduce([], fn
+      {first, last}, [{merged_first, merged_last} | rest] when first <= merged_last + 1 ->
+        [{merged_first, max(merged_last, last)} | rest]
+
+      range, merged ->
+        [range | merged]
+    end)
+    |> Enum.reverse()
   end
 
   defp words(0), do: [""]
@@ -262,5 +279,107 @@ defmodule Hologram.Compiler.RegexUnicodeTest do
 
   test "build/0, version", %{data: data} do
     assert data.version == :re.version()
+  end
+
+  describe "property_names/0" do
+    test "has every property of the data once, but the bidi classes and the special ones", %{
+      data: data
+    } do
+      names = property_names()
+
+      assert Enum.uniq(names) == names
+
+      known_names = for {name, _set} <- property_sets([{0x41, 0x41}]), do: name
+
+      # Each name stands for the ones with the same set in the data. A bare script name is the same
+      # property as the one with "scx=".
+      expected_sets =
+        for group_id <- [:core, :scripts, :script_extensions, :binary_properties],
+            {key, index} <- data.groups[group_id].names,
+            key not in ["xan", "xps", "xsp", "xuc", "xwd"],
+            into: MapSet.new(),
+            do: {group_id, index}
+
+      sets =
+        for name <- known_names, into: MapSet.new() do
+          key =
+            name
+            |> String.replace("_", "")
+            |> String.downcase()
+
+          Enum.find_value(data.groups, fn {group_id, group} ->
+            if index = group.names[key], do: {group_id, index}
+          end)
+        end
+
+      assert sets == expected_sets
+      assert length(known_names) == MapSet.size(sets)
+    end
+
+    test "leaves out special properties that are made of other ones" do
+      [{"L", l}, {"Mn", mn}, {"N", n}, {"Pc", pc}, {"space", space}] =
+        property_sets(@every_code_point, ["L", "Mn", "N", "Pc", "space"])
+
+      sets =
+        @every_code_point
+        |> property_sets(["Xan", "Xps", "Xsp", "Xuc", "Xwd"])
+        |> Map.new()
+
+      assert sets["Xan"] == union([l, n])
+      assert sets["Xwd"] == union([l, mn, n, pc])
+      assert sets["Xps"] == union([space, [{0x180E, 0x180E}]])
+      assert sets["Xsp"] == sets["Xps"]
+      assert sets["Xuc"] == [{?$, ?$}, {?@, ?@}, {?`, ?`}, {0xA0, @max_code_point}]
+    end
+  end
+
+  describe "property_sets/2" do
+    test "has the sets of the data, for every code point", %{data: data} do
+      for {name, group_id, key} <- [
+            {"Lu", :core, "lu"},
+            {"LC", :core, "l&"},
+            {"sc=Grek", :scripts, "sc=greek"},
+            {"scx=Grek", :script_extensions, "greek"},
+            {"space", :binary_properties, "whitespace"}
+          ] do
+        assert property_sets(@every_code_point, [name]) == [{name, set(data, group_id, key)}]
+      end
+    end
+
+    test "has only code points of the given ranges" do
+      # A, B, C and a, then the first letters encoded in 2, 3 and 4 bytes.
+      ranges = [{0x41, 0x43}, {0x61, 0x61}, {0xC0, 0xC1}, {0x1E00, 0x1E01}, {0x10400, 0x10401}]
+
+      assert property_sets(ranges, ["Lu", "Ll", "Nd"]) == [
+               {"Lu", [{0x41, 0x43}, {0xC0, 0xC1}, {0x1E00, 0x1E00}, {0x10400, 0x10401}]},
+               {"Ll", [{0x61, 0x61}, {0x1E01, 0x1E01}]},
+               {"Nd", []}
+             ]
+    end
+
+    test "joins ranges where the encoding gets longer" do
+      assert property_sets([{0x7E, 0x81}, {0x7FE, 0x801}, {0xFFFE, 0x10001}], ["Any"]) ==
+               [{"Any", [{0x7E, 0x81}, {0x7FE, 0x801}, {0xFFFE, 0x10001}]}]
+    end
+
+    test "joins ranges over the surrogates" do
+      assert property_sets([{0xD7FF, 0xE000}], ["Any"]) == [{"Any", [{0xD7FF, 0xE000}]}]
+    end
+
+    test "has nothing for surrogates only" do
+      assert property_sets([{0xD800, 0xDFFF}], ["Any"]) == [{"Any", []}]
+    end
+
+    test "has empty sets for no ranges" do
+      assert property_sets([], ["Any", "Lu"]) == [{"Any", []}, {"Lu", []}]
+    end
+
+    test "leaves out a name that :re refuses" do
+      assert property_sets([{0x41, 0x41}], ["Lu", "Letter"]) == [{"Lu", [{0x41, 0x41}]}]
+    end
+  end
+
+  test "unassigned/0", %{data: data} do
+    assert unassigned() == set(data, :core, "cn")
   end
 end

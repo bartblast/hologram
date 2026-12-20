@@ -10,6 +10,123 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Os = {
+  // Returns the cause in the error of cmd/1,2: none (null) for a command that isn't valid, as in
+  // OTP's private validate/1, otherwise the one of a failed start of the shell.
+  // Start _cmd_error_cause/1
+  "_cmd_error_cause/1": (command) => {
+    // The walks don't recurse, as a command can nest deeper than the JS stack allows.
+
+    // OTP removes the zeros at the end with string:trim/3, which fails on a term that isn't
+    // character data, also where the walk for zeros below doesn't look.
+    const isCharacterData = (list) => {
+      const pending = [list];
+
+      while (pending.length > 0) {
+        const term = pending.pop();
+
+        if (Type.isList(term)) {
+          const items = Type.listToArray(term);
+
+          if (!Type.isProperList(term) && !Type.isBinary(items.at(-1))) {
+            return false;
+          }
+
+          for (const item of items) {
+            pending.push(item);
+          }
+        } else if (!Type.isInteger(term) && !Type.isBinary(term)) {
+          return false;
+        }
+      }
+
+      return true;
+    };
+
+    // Only zeros can follow a zero, up to the end of the list it's in. What comes after that list
+    // isn't checked.
+    const hasZerosOnlyAtEnd = (list) => {
+      const openLists = [{items: Type.listToArray(list), index: 0}];
+      let zeroDepth = 0;
+
+      while (openLists.length > 0) {
+        const openList = openLists.at(-1);
+
+        if (openList.index === openList.items.length) {
+          if (openLists.length === zeroDepth) {
+            return true;
+          }
+
+          openLists.pop();
+          continue;
+        }
+
+        const item = openList.items[openList.index++];
+
+        if (Type.isList(item)) {
+          openLists.push({items: Type.listToArray(item), index: 0});
+        } else if (!Type.isInteger(item) || item < 0) {
+          return false;
+        } else if (zeroDepth > 0) {
+          if (item > 0) {
+            return false;
+          }
+        } else if (item === 0) {
+          zeroDepth = openLists.length;
+        }
+      }
+
+      return true;
+    };
+
+    const chars = Type.isAtom(command)
+      ? Type.charlist(Type.atomToString(command))
+      : command;
+
+    const isValid =
+      Type.isList(chars) && isCharacterData(chars) && hasZerosOnlyAtEnd(chars);
+
+    return isValid
+      ? Type.tuple([Type.atom("open_port"), Type.atom("enoent")])
+      : null;
+  },
+  // End _cmd_error_cause/1
+  // Deps: []
+
+  // The Erlang code of cmd/1,2 waits for the command's output with a receive. The client has no
+  // shell to start, so it never has to wait. It gives the error of a missing program, though a Unix
+  // BEAM gives a live port even when the shell is missing.
+  // Start cmd/1
+  "cmd/1": (command) => {
+    Interpreter.raiseBifError(
+      "badarg",
+      "os",
+      "cmd",
+      [command],
+      "erl_kernel_errors",
+      Erlang_Os["_cmd_error_cause/1"](command),
+    );
+  },
+  // End cmd/1
+  // Deps: [:os._cmd_error_cause/1]
+
+  // Start cmd/2
+  "cmd/2": (command, options) => {
+    const cause = Type.isMap(options)
+      ? Erlang_Os["_cmd_error_cause/1"](command)
+      : "badopt";
+
+    Interpreter.raiseBifError(
+      "badarg",
+      "os",
+      "cmd",
+      [command, options],
+      "erl_kernel_errors",
+      cause,
+    );
+  },
+  // End cmd/2
+  // Deps: [:os._cmd_error_cause/1]
+
   // Start env/0
   // Names come in code point order. The BEAM's order follows the shape of its own tree of names,
   // which can't be matched.
@@ -115,10 +232,10 @@ const Erlang_Os = {
     }
     const nativeTime = Erlang_Os["system_time/0"]();
 
-    return Erlang["convert_time_unit/3"](nativeTime, Type.atom("native"), unit);
+    return Erlang["_convert_native_time/2"](nativeTime, unit);
   },
   // End system_time/1
-  // Deps: [:erlang._is_valid_time_unit/1, :erlang.convert_time_unit/3, :os.system_time/0]
+  // Deps: [:erlang._convert_native_time/2, :erlang._is_valid_time_unit/1, :os.system_time/0]
 
   // Start timestamp/0
   // See: docs/erlang_time_functions_porting_strategy.md

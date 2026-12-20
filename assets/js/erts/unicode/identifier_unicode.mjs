@@ -1,0 +1,95 @@
+"use strict";
+
+import UnicodeRuns from "./runs.mjs";
+
+// The scripts no browser knows, which stand for writing systems that mix several scripts. Their
+// characters are the ones of the scripts listed here (UTS 39, 5.1).
+const COMBINED_SCRIPTS = {
+  "Han with Bopomofo": ["Han", "Bopomofo"],
+  Japanese: ["Han", "Hiragana", "Katakana"],
+  Korean: ["Han", "Hangul"],
+};
+
+const EVERY_SCRIPT_REGEX = /^[\p{scx=Common}\p{scx=Inherited}]/u;
+
+// Answers what Elixir's String.Tokenizer asks about the characters of an identifier the way the
+// server does, from what the browser knows and the literal Hologram.Compiler.UnicodeDifferences
+// builds:
+//   - identifiers:
+//     - classes: the runs (see UnicodeRuns) of all the characters from U+0080 up an identifier can
+//       have, each with its class.
+//     - names: the names of the scripts, in the order the server writes them.
+//     - normalizations: the characters the server replaces with another one, each with that one.
+//       They have no class.
+//     - scripts: the runs of the characters whose scripts a browser can get wrong, each with its
+//       scripts separated by commas, or an empty text for every script.
+//
+// Characters below U+0080 have no answers here, since the server handles them in its code.
+export default class IdentifierUnicode {
+  #classes;
+  #normalizations;
+  #scriptRegexes;
+  #scripts;
+
+  constructor({identifiers}) {
+    this.#classes = UnicodeRuns.decode(identifiers.classes);
+    this.#normalizations = new Map(identifiers.normalizations);
+
+    this.#scriptRegexes = identifiers.names.map((name) => [
+      name,
+      $.#scriptRegex(name),
+    ]);
+
+    this.#scripts = UnicodeRuns.decode(identifiers.scripts);
+  }
+
+  // Returns where the character can stand in an identifier, or null when it can't be in one:
+  //   - "start": anywhere.
+  //   - "atom": anywhere, but the identifier it starts is only good as an atom.
+  //   - "continue": anywhere but at the start.
+  classOf(codePoint) {
+    return UnicodeRuns.find(this.#classes, codePoint) ?? null;
+  }
+
+  // Returns the code point the server puts in the identifier in place of the given one, which is the
+  // given one for nearly every character.
+  normalize(codePoint) {
+    return this.#normalizations.get(codePoint) ?? codePoint;
+  }
+
+  // Returns the names of the character's scripts in the server's order, or null when it goes with
+  // every script. Takes a character that has a class.
+  scripts(codePoint) {
+    const text = UnicodeRuns.find(this.#scripts, codePoint);
+
+    if (text !== undefined) {
+      return text === "" ? null : text.split(",");
+    }
+
+    const char = String.fromCodePoint(codePoint);
+
+    if (EVERY_SCRIPT_REGEX.test(char)) {
+      return null;
+    }
+
+    return this.#scriptRegexes
+      .filter(([_name, regex]) => regex?.test(char))
+      .map(([name]) => name);
+  }
+
+  // Returns the regex that matches a character of the script, or null when the browser doesn't know
+  // the script.
+  static #scriptRegex(name) {
+    const properties = (COMBINED_SCRIPTS[name] ?? [name]).map(
+      (script) => `\\p{scx=${script}}`,
+    );
+
+    try {
+      return new RegExp(`^[${properties.join("")}]`, "u");
+    } catch {
+      return null;
+    }
+  }
+}
+
+const $ = IdentifierUnicode;

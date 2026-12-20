@@ -901,11 +901,11 @@ const Erlang_Erl_Stdlib_Errors = {
   // Mirrors OTP's private must_be_map_or_iter/1.
   // Start _must_be_map_or_iter/1
   "_must_be_map_or_iter/1": (term) =>
-    Type.isMap(term) || Type.isTrue(Erlang_Maps["is_iterator_valid/1"](term))
+    Type.isMap(term) || Erlang_Maps["_iterator_entries/1"](term).isValid
       ? ""
       : "not_map_or_iterator",
   // End _must_be_map_or_iter/1
-  // Deps: [:maps.is_iterator_valid/1]
+  // Deps: [:maps._iterator_entries/1]
 
   // Mirrors OTP's private must_be_non_neg_integer/1, which resolves to
   // must_be_integer/3 with a range of 0 to infinity.

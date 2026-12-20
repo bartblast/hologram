@@ -47,6 +47,20 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
       |> assert_text(css("#result"), ~s/{:rescued_normalized, "argument error"}/)
     end
 
+    feature "bare reason normalized with the stacktrace", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Rescue reason with stacktrace"))
+      |> assert_text(css("#result"), ~S(* 1st argument: not an atom\n"))
+    end
+
+    feature "bare reason normalized without the stacktrace", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Rescue reason without stacktrace"))
+      |> assert_text(css("#result"), ~s("Erlang error: :enoent"))
+    end
+
     feature "reraise re-raises the rescued exception", %{session: session} do
       assert_client_error session,
                           ArgumentError,
@@ -193,11 +207,11 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
 
   describe "__STACKTRACE__" do
     # The line `raise "boom"` sits on in app/pages/control_flow/try_page.ex.
-    @raise_line 448
+    @raise_line 474
 
     # The line `raise "bang"` sits on in app/pages/control_flow/try_page.ex -
     # the raise site reraise has to preserve, not the clause re-raising it.
-    @reraise_line 356
+    @reraise_line 358
 
     feature "holds the frame the error was raised in", %{session: session} do
       expected =

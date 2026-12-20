@@ -45,6 +45,184 @@ describe("Erlang_Os", () => {
     return null;
   };
 
+  // The commands that aren't valid, shared by the cmd/1 and cmd/2 tests.
+  const int = Type.integer;
+  const list = Type.list;
+
+  const invalidCommands = [
+    ["a binary", Type.bitstring("ls")],
+    ["an integer", int(5)],
+    ["an improper list", Type.improperList([int(97), int(98)])],
+    ["an improper nested list", list([Type.improperList([int(97), int(98)])])],
+    ["an atom in the list", list([Type.atom("a")])],
+    ["a binary in the list", list([Type.bitstring("a")])],
+    ["a float in the list", list([Type.float(1.0)])],
+    ["a negative integer in the list", list([int(-1)])],
+    ["a zero before a character", list([int(97), int(0), int(98)])],
+    ["a zero before a nested character", list([int(0), list([int(1)])])],
+    ["a zero before an improper tail", Type.improperList([int(0), int(0)])],
+    ["an atom with a zero before a character", Type.atom("a\0b")],
+    [
+      "an atom after a nested list that ends in a zero",
+      list([list([int(0)]), Type.atom("a")]),
+    ],
+    [
+      "an improper tail after a nested list that ends in a zero",
+      Type.improperList([list([int(0)]), int(97)]),
+    ],
+  ];
+
+  // Client-only, with no Elixir consistency twin - the BEAM would run these commands in a shell,
+  // while the client, which has none, gives the error of a missing program.
+  const validCommands = [
+    ["a charlist", Type.charlist("ls")],
+    ["an atom", Type.atom("ls")],
+    ["an empty list", list()],
+    ["an empty atom", Type.atom("")],
+    ["nested lists", list([int(97), list([int(98), list()]), int(99)])],
+    ["an integer over the last code point", list([int(0x110000)])],
+    ["a big integer", list([int(2n ** 64n)])],
+    ["zeros at the end", list([int(97), int(0), list([int(0), list()])])],
+    ["an atom with a zero at the end", Type.atom("a\0")],
+    [
+      "a character after a nested list that ends in a zero",
+      list([list([int(97), int(0)]), int(98)]),
+    ],
+    [
+      "a binary after a nested list that ends in a zero",
+      list([list([int(0)]), Type.bitstring("b")]),
+    ],
+    [
+      "a binary tail after a nested list that ends in a zero",
+      Type.improperList([list([int(0)]), Type.bitstring("b")]),
+    ],
+  ];
+
+  const noShellMsg =
+    "errors were found at the given arguments: no such file or directory (enoent)";
+
+  const cmdFrame = (args, cause) => ({
+    module: "os",
+    function: "cmd",
+    arityOrArgs: Type.list(args),
+    file: null,
+    line: null,
+    errorInfo: Type.map([
+      [Type.atom("module"), Type.atom("erl_kernel_errors")],
+      ...(cause ? [[Type.atom("cause"), cause]] : []),
+    ]),
+  });
+
+  const noShellCause = Type.tuple([
+    Type.atom("open_port"),
+    Type.atom("enoent"),
+  ]);
+
+  describe("cmd/1", () => {
+    const cmd = Erlang_Os["cmd/1"];
+
+    for (const [name, command] of invalidCommands) {
+      it(`raises ArgumentError when the command is invalid: ${name}`, () => {
+        assertBoxedError(
+          () => cmd(command),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a list of characters"),
+        );
+      });
+    }
+
+    for (const [name, command] of validCommands) {
+      it(`raises ArgumentError when the command is valid: ${name}`, () => {
+        assertBoxedError(() => cmd(command), "ArgumentError", noShellMsg);
+      });
+    }
+
+    // Client-only, with no Elixir consistency twin - the BEAM has no such stack limit.
+    it("checks a deeply nested command", () => {
+      let command = list([int(97)]);
+
+      for (let i = 0; i < 100_000; ++i) {
+        command = list([command]);
+      }
+
+      assert.deepStrictEqual(
+        Erlang_Os["_cmd_error_cause/1"](command),
+        noShellCause,
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const command = int(5);
+      const error = catchError(() => cmd(command));
+
+      assert.deepStrictEqual(error.stacktrace, [cmdFrame([command], null)]);
+    });
+
+    // Client-only, see validCommands.
+    it("error frame carries the cause when the command is valid", () => {
+      const command = Type.charlist("ls");
+      const error = catchError(() => cmd(command));
+
+      assert.deepStrictEqual(error.stacktrace, [
+        cmdFrame([command], noShellCause),
+      ]);
+    });
+  });
+
+  describe("cmd/2", () => {
+    const cmd = Erlang_Os["cmd/2"];
+
+    it("raises ArgumentError when the command is invalid", () => {
+      assertBoxedError(
+        () => cmd(Type.bitstring("ls"), Type.map()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list of characters"),
+      );
+    });
+
+    it("raises ArgumentError when the options are not a map", () => {
+      assertBoxedError(
+        () => cmd(Type.charlist("ls"), list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a map"),
+      );
+    });
+
+    it("checks the options before the command", () => {
+      assertBoxedError(
+        () => cmd(int(5), Type.atom("x")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a map"),
+      );
+    });
+
+    it("checks the command before the option values", () => {
+      assertBoxedError(
+        () => cmd(int(5), Type.map([[Type.atom("max_size"), Type.atom("x")]])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list of characters"),
+      );
+    });
+
+    // Client-only, see validCommands.
+    it("raises ArgumentError when the command is valid", () => {
+      assertBoxedError(
+        () => cmd(Type.charlist("ls"), Type.map()),
+        "ArgumentError",
+        noShellMsg,
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [int(5), list()];
+      const error = catchError(() => cmd(...args));
+
+      assert.deepStrictEqual(error.stacktrace, [
+        cmdFrame(args, Type.atom("badopt")),
+      ]);
+    });
+  });
+
   describe("env/0", () => {
     const env = Erlang_Os["env/0"];
     const putenv = Erlang_Os["putenv/2"];
