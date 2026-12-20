@@ -120,8 +120,10 @@ defmodule Hologram.Compiler.CallGraph do
   @dump_version 6
 
   # Edges for dynamic dispatch: the caller reads the callee module from data
-  # (e.g. a struct's calendar field), so static IR analysis can't see the
-  # target. Each edge points at the known implementation.
+  # (e.g. a struct's calendar field) or gets it passed in as an argument
+  # (e.g. the exception module elixir_errors:raise/3 is given), so static IR
+  # analysis can't see the target. Each edge points at the known
+  # implementation.
   @dynamic_dispatch_edges [
     {{Date, :day_of_era, 1}, {Calendar.ISO, :day_of_era, 3}},
     {{Date, :day_of_week, 2}, {Calendar.ISO, :day_of_week, 4}},
@@ -165,7 +167,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{Time, :new, 5}, {Calendar.ISO, :valid_time?, 4}},
     {{Time, :shift, 2}, {Calendar.ISO, :shift_time, 5}},
     {{Time, :to_day_fraction, 1}, {Calendar.ISO, :time_to_day_fraction, 4}},
-    {{Time, :to_string, 1}, {Calendar.ISO, :time_to_string, 4}}
+    {{Time, :to_string, 1}, {Calendar.ISO, :time_to_string, 4}},
+    {{:elixir_errors, :compile_error, 3}, {CompileError, :exception, 1}},
+    {{:elixir_errors, :parse_error, 5}, {MismatchedDelimiterError, :exception, 1}},
+    {{:elixir_errors, :parse_error, 5}, {SyntaxError, :exception, 1}},
+    {{:elixir_errors, :parse_error, 5}, {TokenMissingError, :exception, 1}}
   ]
 
   # Each group names the client-runtime mechanism that needs its edges.
