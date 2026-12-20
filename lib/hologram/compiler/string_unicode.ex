@@ -69,6 +69,11 @@ defmodule Hologram.Compiler.StringUnicode do
   @type answer :: String.t() | [integer]
 
   @typedoc """
+  The term a server uses for each general category, by the category's two-letter code.
+  """
+  @type categories :: %{String.t() => atom | {atom, atom}}
+
+  @typedoc """
   The pairs of code points that compose, as `{first, second, composed}`, and whether each group of
   Hangul pairs (L+V, LV+T) composes by formula. No other pair composes.
   """
@@ -107,6 +112,41 @@ defmodule Hologram.Compiler.StringUnicode do
     |> Map.merge(category_answers(tables))
     |> Map.merge(character_answers(tables))
     |> Map.merge(compose_answers(tables))
+  end
+
+  @doc """
+  Returns the terms this server uses for the general categories (see `categories/1`).
+  """
+  @spec categories() :: categories
+  def categories, do: categories(UnicodeTables.tables())
+
+  @doc """
+  Returns the terms the given tables of `:unicode_util` use for the general categories, by the
+  two-letter code. It raises if a category has two terms, since the client knows one for each.
+  """
+  @spec categories(UnicodeTables.tables()) :: categories
+  def categories(tables) do
+    unicode_terms =
+      for {_first, {_ccc, _canonical, _compat, term}} <- table_templates(tables, :unicode_table),
+          term != :lookup_category,
+          do: term
+
+    lookup_terms = for {_first, term} <- table_templates(tables, :lookup_category), do: term
+
+    (unicode_terms ++ lookup_terms)
+    |> Enum.uniq()
+    |> Enum.reduce(%{}, fn term, categories ->
+      code = category_code!(term)
+
+      case categories do
+        %{^code => other_term} ->
+          raise ArgumentError,
+                "the category #{code} has two terms: #{inspect(other_term)} and #{inspect(term)}"
+
+        _categories ->
+          Map.put(categories, code, term)
+      end
+    end)
   end
 
   defp case_answers(%{{:case_table, 1} => _table} = tables) do
@@ -237,6 +277,13 @@ defmodule Hologram.Compiler.StringUnicode do
       {first, next_first - 1, fun.(template)}
     end)
     |> merge_runs()
+  end
+
+  defp table_templates(tables, name) do
+    case tables do
+      %{{^name, 1} => %{runs: runs}} -> runs
+      _tables -> []
+    end
   end
 
   defp validate_decomposition_classes!(tables) do

@@ -238,6 +238,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_stdlib_errors, :_format_binary_error, 3}, {:erl_stdlib_errors, :_must_be_pattern, 1}},
     {{:erl_stdlib_errors, :_format_binary_error, 3}, {:erl_stdlib_errors, :_must_be_position, 1}},
     {{:erl_stdlib_errors, :_format_error_map, 3}, {:erl_stdlib_errors, :_expand_error, 1}},
+    {{:erl_stdlib_errors, :_format_ets_error, 3}, {:erl_stdlib_errors, :_must_be_list, 1}},
     {{:erl_stdlib_errors, :_format_lists_error, 2}, {:erl_stdlib_errors, :_must_be_list, 1}},
     {{:erl_stdlib_errors, :_format_maps_error, 2}, {:erl_stdlib_errors, :_must_be_fun, 2}},
     {{:erl_stdlib_errors, :_format_maps_error, 2}, {:erl_stdlib_errors, :_must_be_list, 1}},
@@ -261,6 +262,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_stdlib_errors, :_unicode_char_data, 1}, {:unicode, :_chardata_to_utf8_binary, 1}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_binary_error, 3}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_error_map, 3}},
+    {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_ets_error, 3}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_lists_error, 2}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_maps_error, 2}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_math_error, 2}},
@@ -398,6 +400,9 @@ defmodule Hologram.Compiler.CallGraph do
   # callbacks. Waiting code calls it, so a callback that awaits a task is waited for, and it's
   # rendered right after the port wherever the port is. An async version calls nothing but what the
   # port calls and the async versions of those, so it has no "Deps" comment of its own.
+  # TODO: in #2304, compile these functions instead of using their ports once pausable execution is
+  # on, since a callback a port calls can't wait. :erlang.apply/2 stays a port, since pausable code
+  # doesn't go through it.
   @async_ported_erlang_mfas [
     {:binary, :replace, 4},
     {:erlang, :apply, 2},
@@ -537,6 +542,7 @@ defmodule Hologram.Compiler.CallGraph do
     {IO, :warn_once, 3},
     {Kernel, :inspect, 1},
     {Kernel, :inspect, 2},
+    {Protocol.UndefinedError, :message, 1},
     {String, :contains?, 2},
     {String, :downcase, 1},
     {String, :downcase, 2},
@@ -627,13 +633,16 @@ defmodule Hologram.Compiler.CallGraph do
     manually_ported_io_module: [
       {:erlang, :iolist_to_binary, 1}
     ],
+    manually_ported_protocol_undefined_error_module: [
+      {Kernel, :inspect, 2}
+    ],
     # Raised by name, for the reason given at manually_ported_auth_module.
     manually_ported_router_helpers_module: [
       {Hologram.AssetNotFoundError, :message, 1}
     ],
     # A declared format is baked as its source and its options, and the model compiles it into a
-    # pattern the first time it reads the type - reached through a module proxy like the port's
-    # own call. It rides in through the encoded-regex edge as well, which is a coupling rather
+    # pattern on the format's first check - reached through a module proxy like the port's own
+    # call. It rides in through the encoded-regex edge as well, which is a coupling rather
     # than a guarantee: the model is a reader in its own right.
     model_class: [
       {:re, :compile, 2}
@@ -679,6 +688,28 @@ defmodule Hologram.Compiler.CallGraph do
   # vertex. A module named only as a value, whose vertex the walk of build_reach/3 reaches, is built
   # when it has one of them: otherwise building it would add no edge to that vertex.
   @module_vertex_edge_flags [:component?, :ecto_schema?, :exception?, :page?, :struct?]
+
+  # The functions of :re that make a pattern, or compile the one they're given when it's a string.
+  @pattern_making_mfas [
+    {:re, :compile, 1},
+    {:re, :compile, 2},
+    {:re, :import, 1},
+    {:re, :replace, 3},
+    {:re, :replace, 4},
+    {:re, :run, 2},
+    {:re, :run, 3},
+    {:re, :split, 2},
+    {:re, :split, 3}
+  ]
+
+  # The functions that call one of @pattern_making_mfas only with a pattern that exists: the regex
+  # they're given was made by another function. Which of them call :re depends on the Elixir version:
+  # Regex.safe_run/3 does before 1.20.5, and Regex.do_run/3 does since then.
+  @pattern_running_mfas [
+    {Regex, :do_run, 3},
+    {Regex, :maybe_import_pattern, 1},
+    {Regex, :safe_run, 3}
+  ]
 
   # The functions that run only on the server: the SQL surface, which reads the database through
   # the driver and hands back names for SQL text. A page whose client code reaches one would have
@@ -963,6 +994,18 @@ defmodule Hologram.Compiler.CallGraph do
     add_edge(call_graph, from_vertex, to_vertex)
 
     build(call_graph, args, from_vertex)
+  end
+
+  # A regex literal with the E modifier holds an exported pattern, a plain tuple that the client
+  # imports when the regex runs. The edge stands for that import, which the code doesn't name.
+  def build(
+        call_graph,
+        %IR.TupleType{data: [%IR.AtomType{value: :re_exported_pattern} | _rest] = data},
+        from_vertex
+      ) do
+    call_graph
+    |> add_edge(from_vertex, {:re, :import, 1})
+    |> build(data, from_vertex)
   end
 
   def build(call_graph, list, from_vertex) when is_list(list) do
@@ -1503,6 +1546,25 @@ defmodule Hologram.Compiler.CallGraph do
       call_graph.pid,
       &list_modules_reaching_in_graph(&1, target_modules, call_graph.module_info_plt)
     )
+  end
+
+  @doc """
+  Returns the functions that can make a regex pattern: those that compile or import one, or give
+  `:re` a pattern that can be a string. A function that only runs a pattern made elsewhere, like
+  `Regex.safe_run/3`, is not among them, and neither are the functions of `:re` itself.
+
+  Must be called on the original call graph, which holds the edges to `:re`: the pages' graph loses
+  them along with the runtime's MFAs (see `remove_runtime_mfas!/2`).
+
+  A call on `:re` through a module known only at runtime is not detected.
+  """
+  @spec list_pattern_makers(t) :: MapSet.t(mfa)
+  def list_pattern_makers(call_graph) do
+    call_graph
+    |> list_callers(@pattern_making_mfas)
+    |> MapSet.reject(fn {module, _function, _arity} = caller ->
+      module == :re or caller in @pattern_running_mfas
+    end)
   end
 
   @doc """

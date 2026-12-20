@@ -9290,7 +9290,7 @@ describe("Hologram", () => {
   });
 
   describe("handleBeforeunloadEvent()", () => {
-    let executeActionStub, saveEtsStub, savePageSnapshotStub;
+    let executeActionStub, savePageSnapshotStub;
 
     const actionSpecDom = Type.keywordList([
       [Type.atom("text"), Type.bitstring("my_action")],
@@ -9298,10 +9298,8 @@ describe("Hologram", () => {
 
     beforeEach(() => {
       ActionQueue.entries = [];
-      Hologram.isEtsRestored = true;
 
       executeActionStub = sinon.stub(Hologram, "executeAction");
-      saveEtsStub = sinon.stub(Hologram, "saveEts");
       savePageSnapshotStub = sinon.stub(BackForward, "savePageSnapshot");
 
       const event = new window.MouseEvent("click");
@@ -9312,7 +9310,6 @@ describe("Hologram", () => {
     afterEach(() => {
       Hologram.releaseClickHold();
       ActionQueue.entries = [];
-      Hologram.isEtsRestored = false;
       sinon.restore();
     });
 
@@ -9323,16 +9320,11 @@ describe("Hologram", () => {
 
       sinon.assert.calledOnce(executeActionStub);
       sinon.assert.calledOnceWithExactly(savePageSnapshotStub, true);
-      sinon.assert.calledOnce(saveEtsStub);
 
-      sinon.assert.callOrder(
-        executeActionStub,
-        savePageSnapshotStub,
-        saveEtsStub,
-      );
+      sinon.assert.callOrder(executeActionStub, savePageSnapshotStub);
     });
 
-    it("saves the page and the ETS tables when a held action raises", () => {
+    it("saves the page when a held action raises", () => {
       executeActionStub.throws(new Error("action failed"));
 
       assert.throws(
@@ -9342,7 +9334,6 @@ describe("Hologram", () => {
       );
 
       sinon.assert.calledOnceWithExactly(savePageSnapshotStub, true);
-      sinon.assert.calledOnce(saveEtsStub);
     });
   });
 
@@ -11874,102 +11865,6 @@ describe("Hologram", () => {
     });
   });
 
-  // jsdom has no OPFS, so the tables go through session storage.
-  describe("restoreEts()", () => {
-    const tables = {my_table: Type.atom("my_value")};
-
-    const store = (record) =>
-      sessionStorage.setItem(
-        "hologram_ets",
-        Serializer.serialize(record, "client"),
-      );
-
-    beforeEach(() => {
-      IdentityTracker.init("1.tag-1");
-      ERTS.ets = {};
-    });
-
-    afterEach(() => {
-      clearIdentityTracker();
-      ERTS.ets = {};
-      sessionStorage.clear();
-    });
-
-    it("takes in tables stored for the identity the document was rendered for", async () => {
-      store({identityTag: "1.tag-1", tables: tables});
-
-      await Hologram.restoreEts();
-
-      assert.deepStrictEqual(ERTS.ets, tables);
-    });
-
-    // They can hold another user's data.
-    it("leaves the tables empty when they were stored for another identity", async () => {
-      store({identityTag: "2.tag-2", tables: tables});
-
-      await Hologram.restoreEts();
-
-      assert.deepStrictEqual(ERTS.ets, {});
-    });
-
-    // Stored after the identity changed under them, so they can hold what two identities put in
-    // them.
-    it("leaves the tables empty when they were stored with no identity tag", async () => {
-      store({identityTag: null, tables: tables});
-
-      await Hologram.restoreEts();
-
-      assert.deepStrictEqual(ERTS.ets, {});
-    });
-
-    it("leaves the tables empty when they were stored before stored tables were tagged", async () => {
-      store(tables);
-
-      await Hologram.restoreEts();
-
-      assert.deepStrictEqual(ERTS.ets, {});
-    });
-
-    // The fun's code is in a page bundle that isn't loaded yet.
-    it("keeps every table when one holds a compiled fun whose lambda isn't registered yet", async () => {
-      const module = "hologram_test_restore_ets_module";
-
-      const fun = Type.compiledFunction(
-        Type.atom(module),
-        "-my_fun/0-fun-0-",
-        1,
-        0,
-        12345,
-        [Type.integer(2)],
-        Interpreter.PENDING_LAMBDA,
-      );
-
-      store({
-        identityTag: "1.tag-1",
-        tables: {fun_table: fun, my_table: Type.atom("my_value")},
-      });
-
-      await Hologram.restoreEts();
-
-      assert.deepStrictEqual(Object.keys(ERTS.ets), ["fun_table", "my_table"]);
-      assert.deepStrictEqual(ERTS.ets.my_table, Type.atom("my_value"));
-
-      Interpreter.defineCompiledLambda(
-        module,
-        "-my_fun/0-fun-0-",
-        2,
-        0,
-        12345,
-        (...args) => Type.tuple(args),
-      );
-
-      assert.deepStrictEqual(
-        Interpreter.callAnonymousFunction(ERTS.ets.fun_table, [Type.atom("x")]),
-        Type.tuple([Type.atom("x"), Type.integer(2)]),
-      );
-    });
-  });
-
   describe("run()", () => {
     const errorPageModule = Type.atom(
       "Elixir.Hologram.Test.Fixtures.DocumentErrorPage",
@@ -12248,47 +12143,6 @@ describe("Hologram", () => {
 
       assert.equal(Hologram.bootState, "failed");
       sinon.assert.calledOnceWithExactly(waiter, "failed");
-    });
-  });
-
-  // jsdom has no OPFS, so the tables go through session storage.
-  describe("saveEts()", () => {
-    const tables = {my_table: Type.atom("my_value")};
-
-    const storedRecord = () =>
-      Deserializer.deserialize(sessionStorage.getItem("hologram_ets"));
-
-    let consoleErrorStub;
-
-    beforeEach(() => {
-      IdentityTracker.init("1.tag-1");
-      ERTS.ets = tables;
-      consoleErrorStub = sinon.stub(console, "error");
-    });
-
-    afterEach(() => {
-      consoleErrorStub.restore();
-      clearIdentityTracker();
-      ERTS.ets = {};
-      sessionStorage.clear();
-    });
-
-    it("stamps the tables with the identity the document was rendered for", async () => {
-      await Hologram.saveEts();
-
-      const record = storedRecord();
-
-      assert.equal(record.identityTag, "1.tag-1");
-      assert.deepStrictEqual(record.tables, tables);
-    });
-
-    // The tables live for the whole document, so they can hold what both identities put in them.
-    it("stamps the tables with no identity tag when the identity changed since the document was loaded", async () => {
-      IdentityTracker.observe("2.tag-2");
-
-      await Hologram.saveEts();
-
-      assert.isNull(storedRecord().identityTag);
     });
   });
 

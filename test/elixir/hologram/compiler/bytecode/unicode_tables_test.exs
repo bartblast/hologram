@@ -1,8 +1,9 @@
 defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Compiler.Bytecode.UnicodeTables
-  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, run_beam: 2, run_js: 4]
 
+  alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.CompiledErlang
 
@@ -11,6 +12,15 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
   @copy_module :holo_uu_test
 
   @max_code_point 0x10FFFF
+
+  @grapheme_lookups [
+    :is_control,
+    :is_ext_pict,
+    :is_extend,
+    :is_indic_consonant,
+    :is_spacing_mark,
+    :is_wide_cp
+  ]
 
   @lv_corners [{0x1100, 0x1161}, {0x1100, 0x1175}, {0x1112, 0x1161}, {0x1112, 0x1175}]
 
@@ -39,9 +49,31 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
     [binary: binary, tables: tables()]
   end
 
+  defp assert_same_as_beam(binary, calls, tmp_dir, opts \\ []) do
+    # Has functions unicode_util calls that have no port, like reverse/1.
+    {:lists, lists, _path} = :code.get_object_code(:lists)
+
+    js_results = run_js(binary, calls, tmp_dir, [other_modules: [lists]] ++ opts)
+
+    assert js_results == run_beam(binary, calls)
+  end
+
   defp call(module, name, args), do: apply(module, name, args)
 
   defp call_copy(name, args), do: call(@copy_module, name, args)
+
+  # The functions of the module with an instruction that names the given function, sorted.
+  defp callers(binary, {name, arity} = function) do
+    mfa = {:unicode_util, name, arity}
+
+    callers =
+      for caller <- BeamFile.read(binary).functions,
+          {caller.name, caller.arity} != function,
+          Enum.any?(caller.body, &(is_tuple(&1) and mfa in Tuple.to_list(&1))),
+          do: {caller.name, caller.arity}
+
+    Enum.sort(callers)
+  end
 
   defp compose(pairs, hangul, a, b), do: Map.get(pairs, {a, b}) || hangul_compose(hangul, a, b)
 
@@ -72,6 +104,22 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
   defp decode(template, cp) when is_list(template), do: Enum.map(template, &decode(&1, cp))
 
   defp decode(template, _cp), do: template
+
+  # The names of the fields the instance of the given lookups gets.
+  defp fields(lookups, lookup_compiled? \\ false) do
+    js = instance_js(lookups, lookup_compiled?)
+
+    assert [_js, fields_js] =
+             Regex.run(~r/\Aconst unicode = new ERTS\.StringUnicode\(\{(.*)\}\);\n\z/, js)
+
+    # The strings are cut first, since the text in them can look like a field.
+    fields_js
+    |> String.replace(~r/"[^"]*"/, "")
+    |> then(&Regex.scan(~r/(?:\A|,)(\w+):/, &1, capture: :all_but_first))
+    |> List.flatten()
+    |> Enum.map(&String.to_existing_atom/1)
+    |> List.delete(:h)
+  end
 
   defp hangul_compose(%{lv: true}, l, v) when l in 0x1100..0x1112 and v in 0x1161..0x1175 do
     0xAC00 + (l - 0x1100) * 588 + (v - 0x1161) * 28
@@ -160,93 +208,92 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
     end
   end
 
-  describe "function_js/3" do
-    test "a unary lookup" do
-      assert function_js({:is_wide_cp, 1}, "{L}", "f3") == {
-               "let f3Table;\n",
-               "return ERTS.unicodeTables.lookup(f3Table ??= ERTS.unicodeTables.decode({L}), x0);\n"
-             }
-    end
+  describe "function_js/1" do
+    test "each lookup" do
+      assert function_js({:case_table, 1}) == "return unicode.caseTable(x0);\n"
+      assert function_js({:compose_pair, 2}) == "return unicode.composePair(x0, x1);\n"
+      assert function_js({:lookup_category, 1}) == "return unicode.lookupCategory(x0);\n"
+      assert function_js({:unicode_table, 1}) == "return unicode.unicodeTable(x0);\n"
 
-    test "compose_pair/2" do
-      assert function_js({:compose_pair, 2}, "{L}", "f12") == {
-               "let f12Table;\n",
-               "return ERTS.unicodeTables.compose(f12Table ??= ERTS.unicodeTables.decode({L}), " <>
-                 "x0, x1);\n"
-             }
+      for name <- @grapheme_lookups do
+        assert function_js({name, 1}) == ~s'return unicode.is("#{name}", x0);\n'
+      end
     end
 
     test "raises for a function that isn't a table lookup" do
-      assert_raise ArgumentError,
-                   "{:subcat_letter, 1} isn't a table lookup of :unicode_util",
-                   fn ->
-                     function_js({:subcat_letter, 1}, "{L}", "f3")
-                   end
+      assert_raise KeyError, fn -> function_js({:subcat_letter, 1}) end
     end
   end
 
-  describe "literal/1" do
-    test "a table of constant values" do
-      table = %{runs: [{0, false}, {10, true}, {15, false}], out_of_range: false}
-
-      assert literal(table) == ~S|{k:["false","true"],s:[0,10,5],v:[0,1,0],o:[0]}|
+  describe "instance_js/2" do
+    test "no instance without a lookup" do
+      assert instance_js([], false) == ""
+      assert instance_js([], true) == ""
     end
 
-    test "relative integers are holes with their offsets after the skeleton index" do
-      table = %{
-        runs: [
-          {0, {{:relative, 0}, {:relative, 0}}},
-          {65, {{:relative, 0}, {:relative, 32}}},
-          {91, {3, [{0, {:relative, -10}}, {230, {:relative, 7}}], [], {:other, :control}}}
-        ],
-        out_of_range: {{:relative, 0}, {:relative, 0}}
-      }
+    test "the fields of each lookup" do
+      assert fields(case_table: 1) == [
+               :casefold,
+               :lowercase,
+               :titlecase,
+               :unassigned,
+               :uppercase
+             ]
 
-      assert literal(table) ==
-               ~S|{k:["{@,@}","{3,[{0,@},{230,@}],[],{other,control}}"],s:[0,65,26],| <>
-                 ~S|v:[0,0,0,0,0,32,1,-10,7],o:[0,0,0]}|
+      assert fields(compose_pair: 2) == [:compose, :unassigned]
+      assert fields(lookup_category: 1) == [:categories, :category, :unassigned]
+      assert fields(unicode_table: 1) == [:canonical, :ccc, :compat, :unassigned]
     end
 
-    test "an out-of-range value no run has gets its own skeleton" do
-      table = %{runs: [{0, true}], out_of_range: {0, [], [], :lookup_category}}
-
-      assert literal(table) == ~S|{k:["true","{0,[],[],lookup_category}"],s:[0],v:[0],o:[1]}|
+    test "only its own field for a grapheme lookup", %{tables: tables} do
+      for name <- @grapheme_lookups, Map.has_key?(tables, {name, 1}) do
+        assert fields([{name, 1}]) == [name]
+      end
     end
 
-    test "quotes atoms that aren't bare, escaping backslashes and quotes" do
-      table = %{
-        runs: [{0, {:"Quoted atom", :"it's", :"a\\b", :noBreak, :x@y, :""}}],
-        out_of_range: false
-      }
+    test "the tags of compatibility decompositions only for unicode_table/1 with lookup/1" do
+      assert fields([unicode_table: 1], true) == [
+               :canonical,
+               :ccc,
+               :compat,
+               :compat_tag,
+               :unassigned
+             ]
 
-      assert literal(table) ==
-               ~S|{k:["{'Quoted atom','it\\'s','a\\\\b',noBreak,x@y,''}","false"],| <>
-                 ~S|s:[0],v:[0],o:[1]}|
+      assert fields([case_table: 1, lookup_category: 1], true) ==
+               fields([case_table: 1, lookup_category: 1], false)
     end
 
-    test "compose_pair/2's pairs with the first code points as differences, then the flags" do
-      table = %{
-        pairs: [{0x41, 0x300, 0xC0}, {0x41, 0x301, 0xC1}, {0x45, 0x301, 0xC9}],
-        hangul: %{lv: true, lvt: false},
-        out_of_range: false
-      }
-
-      assert literal(table) == "{p:[65,768,192,0,769,193,4,769,201],h:[true,false]}"
+    test "each field once for more lookups" do
+      assert fields(lookup_category: 1, unicode_table: 1) == [
+               :canonical,
+               :categories,
+               :category,
+               :ccc,
+               :compat,
+               :unassigned
+             ]
     end
   end
 
-  describe "literals/1" do
-    test "the literal of each table of :unicode_util", %{binary: binary, tables: tables} do
-      expected = Map.new(tables, fn {function, table} -> {function, literal(table)} end)
+  describe "lookups/1" do
+    test "the table lookups :unicode_util defines", %{binary: binary, tables: tables} do
+      assert lookups(BeamFile.read(binary)) ==
+               MapSet.new(tables, fn {function, _table} -> function end)
+    end
 
-      assert literals(BeamFile.read(binary)) == expected
+    test "only the ones the given functions have", %{binary: binary} do
+      beam_file = BeamFile.read(binary)
+      functions = Enum.filter(beam_file.functions, &(&1.name in [:gc, :is_control]))
+
+      assert lookups(%{beam_file | functions: functions}) == MapSet.new(is_control: 1)
     end
 
     test "none for :unicode_util without the table lookups", %{binary: binary} do
       beam_file = BeamFile.read(binary)
       functions = Enum.reject(beam_file.functions, &Map.has_key?(tables(), {&1.name, &1.arity}))
 
-      assert literals(%{beam_file | functions: functions}) == %{}
+      assert lookups(%{beam_file | functions: functions}) == MapSet.new()
     end
 
     test "none for a :unicode_util other than the one the tables are built from" do
@@ -257,11 +304,11 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
         is_control(_) -> true.
         """)
 
-      assert literals(BeamFile.read(binary)) == %{}
+      assert lookups(BeamFile.read(binary)) == MapSet.new()
     end
 
     test "none for a :unicode_util BeamFile built by hand", %{binary: binary} do
-      assert literals(%{BeamFile.read(binary) | md5: nil}) == %{}
+      assert lookups(%{BeamFile.read(binary) | md5: nil}) == MapSet.new()
     end
 
     test "none for another module with a function named like a table lookup" do
@@ -272,7 +319,114 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
         case_table(X) -> X.
         """)
 
-      assert literals(BeamFile.read(binary)) == %{}
+      assert lookups(BeamFile.read(binary)) == MapSet.new()
+    end
+  end
+
+  # The client's unicode_table/1 gives the right tag of a compatibility decomposition only when
+  # lookup/1 is compiled, and its category slot is always lookup_category, which lookup_category/1
+  # then answers. Its case_table/1 always gives a 4-tuple, which subcat_letter/1 misreads, so only
+  # lookup_category/1, which the client answers itself, may call that one. A new function that calls
+  # one of them can read more, so check what it reads before adding it here.
+  describe "callers in :unicode_util" do
+    test "case_table/1", %{binary: binary} do
+      assert callers(binary, {:case_table, 1}) == [
+               casefold: 1,
+               get_case: 1,
+               lowercase: 1,
+               subcat_letter: 1,
+               titlecase: 1,
+               uppercase: 1
+             ]
+    end
+
+    test "subcat_letter/1", %{binary: binary} do
+      assert callers(binary, {:subcat_letter, 1}) == [lookup_category: 1]
+    end
+
+    test "unicode_table/1", %{binary: binary} do
+      callers = callers(binary, {:unicode_table, 1})
+
+      # category/1 is new in OTP 29. It reads the category only.
+      assert List.delete(callers, {:category, 1}) == [
+               compose: 1,
+               compose_compat: 1,
+               compose_compat_many: 4,
+               compose_many: 4,
+               decompose: 1,
+               decompose_1: 1,
+               decompose_compat: 1,
+               decompose_compat_1: 1,
+               lookup: 1
+             ]
+    end
+
+    test "lookup_category/1", %{binary: binary} do
+      assert callers(binary, {:lookup_category, 1}) == [category: 2]
+    end
+  end
+
+  describe "in compiled code" do
+    @describetag :tmp_dir
+
+    test "the whole module", %{binary: binary, tmp_dir: tmp_dir} do
+      js =
+        binary
+        |> BeamFile.read()
+        |> Bytecode.compile()
+
+      assert [instance_js] = Regex.run(~r/^const unicode = .*$/m, js)
+      assert instance_js =~ "compat_tag:"
+      refute js =~ "unicodeTables"
+
+      # A letter with a canonical decomposition, one with a tagged compatibility decomposition, an
+      # unassigned character and an emoji.
+      calls =
+        Enum.map([0xE9, 0xFB01, 0xB2, 0x378, 0x1F600], &{:lookup, [&1]}) ++
+          [{:nfkd, [[0xFB01, 0xB2]]}, {:uppercase, [[?a]]}, {:gc, [[?e, 0x301, ?a]]}]
+
+      assert_same_as_beam(binary, calls, tmp_dir)
+    end
+
+    test "a module with only some functions", %{binary: binary, tmp_dir: tmp_dir} do
+      beam_file = BeamFile.read(binary)
+      functions = MapSet.new(nfd: 1, uppercase: 1)
+      js = Bytecode.compile(beam_file, Bytecode.families(), functions: functions)
+
+      assert [instance_js] = Regex.run(~r/^const unicode = .*$/m, js)
+      assert instance_js =~ "canonical:"
+      assert instance_js =~ "uppercase:"
+      refute instance_js =~ "compat_tag:"
+      refute instance_js =~ "categories:"
+
+      calls = [{:nfd, [[0xE9, ?a]]}, {:nfd, [[0xAC01]]}, {:uppercase, [[?a, 0xDF]]}]
+
+      assert_same_as_beam(binary, calls, tmp_dir, functions: functions)
+    end
+
+    test "a module without a lookup", %{binary: binary} do
+      js =
+        binary
+        |> BeamFile.read()
+        |> Bytecode.compile(Bytecode.families(), functions: MapSet.new(spec_version: 0))
+
+      refute js =~ "StringUnicode"
+    end
+
+    test "another module with functions named like table lookups" do
+      js =
+        """
+        -module(unicode_tables_test_named).
+        -export([lookup/1, unicode_table/1]).
+        lookup(X) -> unicode_table(X).
+        unicode_table(X) -> {X}.
+        """
+        |> compile_erlang()
+        |> BeamFile.read()
+        |> Bytecode.compile()
+
+      refute js =~ "unicode."
+      refute js =~ "StringUnicode"
     end
   end
 

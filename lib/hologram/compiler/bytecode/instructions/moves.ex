@@ -5,11 +5,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.SmallIntegers
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
-
-  # Number.MAX_SAFE_INTEGER, the largest integer a JavaScript Number holds exactly.
-  @max_safe_integer 9_007_199_254_740_991
 
   # The JS predicate of each one-operand type test, with $ standing for the operand.
   # Improper lists are lists too, so a nonempty list is any list but [].
@@ -41,6 +39,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
     is_ne: "!Interpreter.isEqual($1, $2)",
     is_ne_exact: "!Interpreter.isStrictlyEqual($1, $2)"
   }
+
+  # The JS operator each exact comparison with an integer literal is done with.
+  @exact_ops %{is_eq_exact: "===", is_ne_exact: "!=="}
+
+  # The JS operator of each ordering comparison, which small integers are compared with in place.
+  @ordering_ops %{is_ge: ">=", is_lt: "<"}
 
   @tests Map.keys(@type_tests) ++
            Map.keys(@comparisons) ++ [:is_function2, :is_tagged_tuple, :test_arity]
@@ -95,7 +99,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
       # Relies on the form Type.integer gives each integer: a number inside the safe range, a BigInt
       # beyond it. Floats and all other terms are objects, so they never equal a case value.
       [:integer] ->
-        switch(selector_context, selector, pairs, fail, &encode_integer/1)
+        switch(selector_context, selector, pairs, fail, &SmallIntegers.literal/1)
 
       [:float] ->
         float_chain(selector_context, selector, pairs, fail)
@@ -115,16 +119,35 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
     switch(tuple_context, "Type.tupleSize(#{tuple})", pairs, fail, &Integer.to_string/1)
   end
 
-  defp condition(name, [left, right], context) when is_map_key(@comparisons, name) do
-    {[left, right], new_context} = operands(context, [left, right])
-
-    js =
-      @comparisons[name]
-      |> String.replace("$1", left)
-      |> String.replace("$2", right)
-
-    {js, new_context}
+  defp comparison(name, left, right) do
+    @comparisons[name]
+    |> String.replace("$1", left)
+    |> String.replace("$2", right)
   end
+
+  # Relies on the form of integer terms, as select_val does.
+  defp condition(name, [operand, {:integer, value}], context) when is_map_key(@exact_ops, name) do
+    {js, new_context} = Context.operand(context, operand)
+    {"#{js} #{@exact_ops[name]} #{SmallIntegers.literal(value)}", new_context}
+  end
+
+  defp condition(name, [{:integer, _value} = literal, operand], context)
+       when is_map_key(@exact_ops, name),
+       do: condition(name, [operand, literal], context)
+
+  defp condition(name, args, context) when is_map_key(@ordering_ops, name) do
+    case SmallIntegers.operands(context, args) do
+      {:ok, [left, right], check, new_context} ->
+        {"#{check} ? #{left} #{@ordering_ops[name]} #{right} : #{comparison(name, left, right)}",
+         new_context}
+
+      :error ->
+        general_condition(name, args, context)
+    end
+  end
+
+  defp condition(name, args, context) when is_map_key(@comparisons, name),
+    do: general_condition(name, args, context)
 
   defp condition(name, [arg], context) when is_map_key(@type_tests, name) do
     {js, new_context} = Context.operand(context, arg)
@@ -157,10 +180,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
      Context.put_alias(term_context, tag)}
   end
 
-  defp encode_integer(value) when abs(value) <= @max_safe_integer, do: Integer.to_string(value)
-
-  defp encode_integer(value), do: "#{value}n"
-
   defp encode_name(atom) do
     atom
     |> Atom.to_string()
@@ -183,6 +202,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
 
     {fail_jump, new_context} = Context.jump(branches_context, fail)
     {[branches, fail_jump], new_context}
+  end
+
+  defp general_condition(name, args, context) do
+    {[left, right], new_context} = operands(context, args)
+    {comparison(name, left, right), new_context}
   end
 
   defp switch(context, discriminant, pairs, fail, encode_value) do

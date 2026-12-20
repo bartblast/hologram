@@ -6,6 +6,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Blocks
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.SmallIntegers
   alias Hologram.Compiler.Encoder
 
   # Registers are JS locals of the function, so a frame needs no setup, and no GC accounting is
@@ -20,12 +21,19 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     :test_heap
   ]
 
+  # The JS operator each exact comparison with an integer literal is done with.
+  @exact_ops %{"=:=": "===", "=/=": "!=="}
+
   # The float register ops, which aren't erlang functions, and their JS operators.
   @float_ops %{fadd: "+", fdiv: "/", fmul: "*", fsub: "-"}
 
   # The functions that the BEAM implements in C and that can pause the process, with the names of
   # the scheduler's blocks for them, which pausable code enters instead of calling the ports.
   @scheduler_blocks %{{:erlang, :hibernate, 3} => "hibernate", {:erlang, :yield, 0} => "yield"}
+
+  # The BIFs computed in place when both operands are small integers. erlc swaps the operands of >
+  # and =<, so it emits only these two comparisons.
+  @in_place_bifs [:*, :+, :-, :<, :>=]
 
   @doc """
   Returns the instruction keys this family encodes.
@@ -339,14 +347,74 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     end
   end
 
-  defp bif_target(context, name, args) do
-    arity = length(args)
-    {args, args_context} = operands(context, args)
+  # An integer term is a JS number or a BigInt, depending only on its value, and every other term is
+  # an object, so === with the literal's JS is exact and no general call is needed.
+  defp bif_target(context, name, [operand, {:integer, value}])
+       when is_map_key(@exact_ops, name) do
+    {js, new_context} = Context.operand(context, operand)
+    {"Type.boolean(#{js} #{@exact_ops[name]} #{SmallIntegers.literal(value)})", new_context}
+  end
+
+  defp bif_target(context, name, [{:integer, _value} = literal, operand])
+       when is_map_key(@exact_ops, name),
+       do: bif_target(context, name, [operand, literal])
+
+  defp bif_target(context, name, [_left, _right] = args) when name in @in_place_bifs,
+    do: in_place_bif_target(context, name, args)
+
+  # Only a literal divisor is known not to be 0, which has to raise.
+  defp bif_target(context, name, [_dividend, {:integer, divisor}] = args)
+       when name in [:div, :rem] and divisor != 0,
+       do: in_place_bif_target(context, name, args)
+
+  defp bif_target(context, name, args), do: general_bif_target(context, name, args)
+
+  defp general_bif(context, name, args_js) do
+    arity = length(args_js)
     key = Encoder.encode_as_string("#{name}/#{arity}")
 
-    {"Erlang[#{key}](#{Enum.join(args, ", ")})",
-     Context.put_call(args_context, {:erlang, name, arity})}
+    {"Erlang[#{key}](#{Enum.join(args_js, ", ")})",
+     Context.put_call(context, {:erlang, name, arity})}
   end
+
+  defp general_bif_target(context, name, args) do
+    {args_js, args_context} = operands(context, args)
+    general_bif(args_context, name, args_js)
+  end
+
+  defp in_place_bif_target(context, name, args) do
+    case SmallIntegers.operands(context, args) do
+      {:ok, [left, right], check, args_context} ->
+        {general, new_context} = general_bif(args_context, name, [left, right])
+        {"#{in_place_js(name, check, left, right)} : #{general}", new_context}
+
+      :error ->
+        general_bif_target(context, name, args)
+    end
+  end
+
+  # A result past the safe range may be rounded and has to be a BigInt, so the general call gives
+  # it. No operand is -0, so the result isn't either.
+  defp in_place_js(name, check, left, right) when name in [:+, :-] do
+    result = "#{left} #{name} #{right}"
+    "#{check} && Number.isSafeInteger(#{result}) ? #{result}"
+  end
+
+  # JS gives -0 for a zero product with a negative operand, and + 0 turns it into 0.
+  defp in_place_js(:*, check, left, right) do
+    result = "#{left} * #{right}"
+    "#{check} && Number.isSafeInteger(#{result}) ? #{result} + 0"
+  end
+
+  # The same as Type.integerDiv and Type.integerRem, with + 0 for a -0 result. The result is never
+  # larger than the dividend, so it's always in the safe range.
+  defp in_place_js(:div, check, left, right),
+    do: "#{check} ? (#{left} - (#{left} % #{right})) / #{right} + 0"
+
+  defp in_place_js(:rem, check, left, right), do: "#{check} ? (#{left} % #{right}) + 0"
+
+  defp in_place_js(name, check, left, right),
+    do: "#{check} ? Type.boolean(#{left} #{name} #{right})"
 
   defp operands(context, operands),
     do: Enum.map_reduce(operands, context, &Context.operand(&2, &1))

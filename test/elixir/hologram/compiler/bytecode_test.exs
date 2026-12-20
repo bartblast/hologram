@@ -666,12 +666,12 @@ defmodule Hologram.Compiler.BytecodeTest do
       end
     end
 
-    test "raises for a function compiled as a table search" do
+    test "raises for a table lookup of :unicode_util" do
       {:unicode_util, binary, _file} = :code.get_object_code(:unicode_util)
 
       assert_raise ArgumentError,
-                   ":unicode_util.lookup_category/1 is in the pausable set, but it's compiled " <>
-                     "as a table search, which can't pause",
+                   ":unicode_util.lookup_category/1 is in the pausable set, but it's a Unicode " <>
+                     "table lookup, which can't pause",
                    fn ->
                      binary
                      |> BeamFile.read()

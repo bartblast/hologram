@@ -637,12 +637,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
              ) == [{:ok, [[[[frames: 14, wait: 10, f: 4]]], [[frames: 14, f: 5]]]}]
     end
 
-    test "JS code can't call a function with a receive", %{tmp_dir: tmp_dir} do
+    test "a function JS code calls takes a message that came, but can't wait for one",
+         %{tmp_dir: tmp_dir} do
       source = """
       -module(receives_test_pausable_js_caller).
-      -export([f/0, g/0]).
-      f() -> [receives_test_js:call()].
-      g() -> receive M -> M end.
+      -export([f/1, g/0]).
+      f(Messages) -> send(Messages), [receives_test_js:call()].
+      g() -> receive {a, X} -> X end.
+      send([]) -> ok;
+      send([M | Ms]) -> self() ! M, send(Ms).
       """
 
       setup_js = """
@@ -651,13 +654,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       );
       """
 
-      assert run_js(compile_erlang(source), [{:f, []}], tmp_dir,
+      assert run_js(compile_erlang(source), [{:f, [[:b, {:a, 1}]]}, {:f, [[]]}], tmp_dir,
                setup_js: setup_js,
                pausable: :all
              ) == [
+               {:ok, [1]},
                {:crash,
-                "HologramInterpreterError: JS code can't call " <>
-                  ":receives_test_pausable_js_caller.g/0, because it can't start pausable code yet"}
+                "HologramInterpreterError: a function JS code calls can't wait for a message"}
              ]
     end
   end

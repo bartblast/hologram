@@ -84,7 +84,7 @@ function codePointsText(list, input, codePoint) {
 
   return codePoints.join() === input.join()
     ? ""
-    : codePoints.map((item) => `@${item - codePoint}`).join(",");
+    : codePoints.map((item) => item - codePoint).join(",");
 }
 
 function resultText(input, codePoint) {

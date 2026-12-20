@@ -8,6 +8,7 @@ import {
   deepTermFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
+  sinon,
 } from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
@@ -967,6 +968,32 @@ describe("Deserializer", () => {
         it("nested", () => {
           testNestedDeserialization(term);
         });
+
+        it("gives the original object for the reference of an ETS table", () => {
+          const ref = ERTS.etsTables.create({
+            heir: null,
+            isNamed: false,
+            keypos: 1,
+            name: Type.atom("my_table"),
+            protection: "protected",
+            type: "set",
+          }).id;
+
+          const otherRef = ERTS.uniqueReference();
+
+          try {
+            assert.strictEqual(deserialize(serialize(ref, "client")), ref);
+
+            ERTS.etsTables.delete(ERTS.etsTables.find(ref, "write"));
+            assert.strictEqual(deserialize(serialize(ref, "client")), ref);
+
+            const result = deserialize(serialize(otherRef, "client"));
+            assert.deepStrictEqual(result, otherRef);
+            assert.notStrictEqual(result, otherRef);
+          } finally {
+            ERTS.etsTables.reset();
+          }
+        });
       });
 
       describe("Regex struct", () => {
@@ -1019,6 +1046,36 @@ describe("Deserializer", () => {
 
           assert.isNotNull(registryEntry);
           assert.equal(registryEntry.captureCount, 1);
+        });
+
+        it("compiles the pattern once, when it first runs", () => {
+          const compileSpy = sinon.spy(Erlang_Re, "compile/2");
+
+          try {
+            const ref = buildRef(106);
+
+            const term = buildRegexStruct(
+              buildRePattern(ref),
+              "a(b+)",
+              Type.list(),
+            );
+
+            deserialize(serialize(term));
+
+            sinon.assert.notCalled(compileSpy);
+
+            for (let i = 0; i < 2; i++) {
+              Erlang_Re["run/3"](
+                Type.bitstring("abbc"),
+                buildRePattern(ref),
+                Type.list(),
+              );
+            }
+
+            sinon.assert.calledOnce(compileSpy);
+          } finally {
+            compileSpy.restore();
+          }
         });
 
         it("the registered pattern is runnable", () => {
@@ -1092,6 +1149,27 @@ describe("Deserializer", () => {
           deserialize(serialize(term));
 
           assert.strictEqual(ERTS.regexPatternRegistry.get(ref), existingEntry);
+        });
+
+        it("skips registration for a known ref whose pattern isn't compiled yet", () => {
+          const ref = buildRef(107);
+
+          const term = buildRegexStruct(
+            buildRePattern(ref),
+            "a(b+)",
+            Type.list(),
+          );
+
+          const putSpy = sinon.spy(ERTS.regexPatternRegistry, "put");
+
+          try {
+            deserialize(serialize(term));
+            deserialize(serialize(term));
+
+            sinon.assert.calledOnce(putSpy);
+          } finally {
+            putSpy.restore();
+          }
         });
       });
 

@@ -20,6 +20,7 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       <button $click="run_app_module"> Run app module </button>
       <button $click="run_otp_module"> Run OTP module </button>
       <button $click="run_unicode"> Run Unicode </button>
+      <button $click="run_unicode_differences"> Run browser differences </button>
       <button $click="run_elixir_aliases"> Run elixir_aliases </button>
       <button $click="run_elixir_config"> Run elixir_config </button>
       <button $click="run_tokenizer"> Run tokenizer </button>
@@ -57,6 +58,10 @@ defmodule HologramFeatureTests.CompiledErlangPage do
 
   def action(:run_unicode, _params, component) do
     put_state(component, :result, unicode_result())
+  end
+
+  def action(:run_unicode_differences, _params, component) do
+    put_state(component, :result, unicode_differences_result())
   end
 
   # Module.concat/1 and Module.safe_concat/1 call :elixir_aliases, which has no hand-written port.
@@ -311,8 +316,55 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     }
   end
 
-  # String, :string and :unicode_util functions that reach the Unicode
-  # lookups of :unicode_util, which compile from bytecode to table searches.
+  # Characters of lib/hologram/compiler/unicode_differences.txt, which a browser alone can get
+  # wrong, each group next to ordinary ones. The results are code points, since the page could
+  # show the characters themselves differently.
+  def unicode_differences_result do
+    binaries = [
+      :string.uppercase("ß"),
+      :string.titlecase("ß"),
+      :string.casefold("ß"),
+      :string.lowercase("İ")
+    ]
+
+    {
+      {
+        :string.uppercase([0x019B, ?a]),
+        :string.lowercase([0xA7DC, ?A]),
+        :string.titlecase([0x01C4]),
+        :string.titlecase([?a]),
+        :string.casefold([0x13A0, ?A])
+      },
+      Enum.map(binaries, &String.to_charlist/1),
+      {
+        # Canonical decomposition and the pair it composes from
+        :unicode_util.nfd([0x105C9]),
+        :unicode_util.nfkc([0x105D2, 0x0307]),
+        # Compatibility decomposition
+        :unicode_util.nfkd([0xA7F1]),
+        :unicode_util.nfkc([0xA7F1]),
+        # The vulgar fraction one half, whose decomposition has the tag :fraction
+        :unicode_util.nfd([0x00BD]),
+        :unicode_util.nfkd([0x00BD]),
+        :unicode_util.nfkc([0x00BD])
+      },
+      {
+        :unicode_util.lookup(0x088F),
+        :unicode_util.lookup(0x00BD),
+        # Unassigned
+        :unicode_util.lookup(0x0378)
+      },
+      {
+        # Devanagari KA with the spacing mark AA
+        grapheme_code_points("\u{0915}\u{093E}a"),
+        # A combining mark doesn't join a control character
+        grapheme_code_points("a\u{0001}\u{0301}\r\n")
+      }
+    }
+  end
+
+  # String, :string and :unicode_util functions that reach the Unicode lookups of :unicode_util.
+  # The browser answers them, with the server's answers for the characters they differ about.
   def unicode_result do
     # ZWJ family emoji with skin tones
     family = "\u{1F468}\u{1F3FD}\u{200D}\u{1F469}\u{1F3FD}\u{200D}\u{1F467}\u{1F3FD}"
@@ -351,6 +403,12 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     fun.()
   catch
     kind, reason -> {kind, reason}
+  end
+
+  defp grapheme_code_points(string) do
+    string
+    |> String.graphemes()
+    |> Enum.map(&String.to_charlist/1)
   end
 
   defp iterator_entries(iterator) do

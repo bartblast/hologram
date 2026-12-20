@@ -1,42 +1,12 @@
 "use strict";
 
+import Type from "../../type.mjs";
 import UnicodeRuns from "./runs.mjs";
 
-const CATEGORIES = [
-  "Lo",
-  "Ll",
-  "Lu",
-  "So",
-  "Mn",
-  "Po",
-  "Sm",
-  "No",
-  "Nd",
-  "Mc",
-  "Lm",
-  "Cn",
-  "Co",
-  "Cf",
-  "Nl",
-  "Sk",
-  "Ps",
-  "Pe",
-  "Cc",
-  "Sc",
-  "Lt",
-  "Pd",
-  "Zs",
-  "Me",
-  "Pi",
-  "Pf",
-  "Pc",
-  "Zl",
-  "Zp",
-  "Cs",
-].map((code) => ({code, regex: new RegExp(`^\\p{${code}}`, "u")}));
-
-const CONTROL_REGEX = /^[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
-const SPACING_MARK_REGEX = /^\p{Mc}/u;
+// The two-letter codes of the general categories. Their regexes are tried in this order, so roughly
+// the more often a text has characters of a category, the earlier it is.
+const CATEGORY_CODES =
+  "LoLlLuSoMnPoSmNoNdMcLmCnCoCfNlSkPsPeCcScLtPdZsMePiPfPcZlZpCs";
 
 const HANGUL_L_FIRST = 0x1100;
 const HANGUL_L_LAST = 0x1112;
@@ -49,202 +19,159 @@ const HANGUL_S_LAST = 0xd7a3;
 const HANGUL_T_COUNT = 28;
 const HANGUL_VT_COUNT = 588;
 
+// How many terms each lookup remembers. No normal text has that many different characters.
+const MAX_REMEMBERED_TERMS = 0x4000;
+
 const PAIR_KEY_FACTOR = 0x110000;
 
-// Answers the questions string functions ask about characters the way the server's :unicode_util
-// does, from what the browser knows and the literals Hologram.Compiler.UnicodeDifferences builds:
+// Gives the terms that the table lookups of the server's :unicode_util return, from what the browser
+// knows and the fields Hologram.Compiler.UnicodeDifferences builds:
+//   - a field for each question about a character, like "uppercase": the server's answers for the
+//     characters a browser can get wrong, as runs (see UnicodeRuns).
 //   - unassigned: the runs of the characters unassigned on the server.
-//   - strings: the server's answers for the characters a browser can get wrong, as runs by
-//     question (see UnicodeRuns), with the composing pairs under "compose" and, when :unicode_util
-//     lacks more characters than the first literal has, the runs of those under "unassigned".
+//   - categories: the server's term for each general category, separated by commas: the two-letter
+//     code, then the name of an atom, like "Lu lu", or the names of the atoms of a tuple, like
+//     "Lu letter uppercase".
+//   - compose: the composing pairs, as {p, h}:
+//     - p: three items for each pair: its first code point minus the one of the previous pair (0 for
+//       the first pair), its second code point minus its first one, and the composed code point minus
+//       its first one, or false when the pair doesn't compose.
+//     - h: whether Hangul L+V pairs compose, and whether LV+T pairs do.
 //
 // An answer comes from the first of these that has one: the question's runs, the answer every
-// unassigned character gets, the browser. The questions no browser can answer have the server's
-// whole tables as their runs, without the characters that get the default answer.
+// unassigned character gets, the browser. The combining class, the compatibility tag and the yes/no
+// questions never ask the browser: their runs are the server's whole tables, without the characters
+// that get the default answer.
 //
-// Every method takes code points in 0..0x10FFFF.
+// Only the fields that the called methods need have to be there:
+//   - caseTable(): uppercase, lowercase, titlecase, casefold, unassigned
+//   - composePair(): compose, unassigned
+//   - is(): the question's own one
+//   - lookupCategory(): category, categories, unassigned
+//   - unicodeTable(): canonical, compat, ccc, unassigned, and compat_tag when the tags matter
+// A missing one raises an error, because the browser's answer alone could be wrong. Only compat_tag
+// may be missing: every tag is then "compat". A field is decoded when it's first needed.
+//
+// Every method takes code points in 0..0x10FFFF. It remembers the term it gives, and gives the same
+// one the next time, which is safe because terms are never changed. A lookup that remembers too many
+// forgets them all and starts over, so a page that goes through many characters doesn't keep using
+// more memory. Each method looks there before it makes a closure, since making one on every call is
+// slower.
 export default class StringUnicode {
-  #hangul;
-  #pairs;
+  #categories = null;
+  #categoryRegexes = null;
+  #fields;
+
+  // The terms by code point, or by the key of a pair.
+  #memos = {
+    case_table: new Map(),
+    compose_pair: new Map(),
+    is_control: new Map(),
+    is_ext_pict: new Map(),
+    is_extend: new Map(),
+    is_indic_consonant: new Map(),
+    is_spacing_mark: new Map(),
+    is_wide_cp: new Map(),
+    lookup_category: new Map(),
+    unicode_table: new Map(),
+  };
+
+  #pairs = null;
   #runs = {};
-  #stringsUnassigned;
-  #unassigned;
 
-  constructor({unassigned, strings}) {
-    const {compose, unassigned: stringsUnassigned, ...questions} = strings;
-
-    this.#unassigned = UnicodeRuns.decode(unassigned);
-
-    this.#stringsUnassigned = stringsUnassigned
-      ? UnicodeRuns.decode(stringsUnassigned)
-      : null;
-
-    for (const [question, literal] of Object.entries(questions)) {
-      this.#runs[question] = UnicodeRuns.decode(literal);
-    }
-
-    this.#hangul = {lv: compose.h[0], lvt: compose.h[1]};
-    this.#pairs = new Map();
-
-    for (let i = 0; i < compose.p.length; i += 3) {
-      this.#pairs.set(
-        $.#pairKey(compose.p[i], compose.p[i + 1]),
-        compose.p[i + 2],
-      );
-    }
+  constructor(fields) {
+    this.#fields = fields;
   }
 
-  // Returns the full canonical decomposition, empty when there is none. Hangul syllables have none
-  // here, since :unicode_util decomposes them by formula.
-  canonical(codePoint) {
-    return this.#codePoints("canonical", codePoint, false, $.#canonical);
-  }
-
-  casefold(codePoint) {
-    return this.#codePoints("casefold", codePoint, true, $.#casefold);
-  }
-
-  // Returns the two-letter code of the general category.
-  category(codePoint) {
+  // Returns {Upper, Lower, Title, Fold}, each a code point or a list of them. The server leaves out
+  // Title and Fold when they're the same as Upper and Lower. get_case/1 and the four case functions
+  // read both the same way.
+  caseTable(codePoint) {
     return (
-      this.#entry("category", codePoint) ??
-      (this.#isUnassigned(codePoint) ? "Cn" : $.#category(codePoint))
+      this.#memos.case_table.get(codePoint) ??
+      this.#remember("case_table", codePoint, () =>
+        Type.tuple([
+          this.#mapping("uppercase", codePoint, $.#uppercase),
+          this.#mapping("lowercase", codePoint, $.#lowercase),
+          this.#mapping("titlecase", codePoint, $.#uppercase),
+          this.#mapping("casefold", codePoint, $.#casefold),
+        ]),
+      )
     );
-  }
-
-  // Returns the canonical combining class.
-  ccc(codePoint) {
-    return Number(this.#entry("ccc", codePoint) ?? 0);
-  }
-
-  // Returns the full compatibility decomposition, empty when there is none or it's the same as the
-  // canonical one.
-  compat(codePoint) {
-    return this.#codePoints("compat", codePoint, false, $.#compat);
-  }
-
-  // Returns the tag of the compatibility decomposition, like "noBreak", empty when there is none.
-  compatTag(codePoint) {
-    return this.#entry("compat_tag", codePoint) ?? "";
   }
 
   // Returns the code point the pair composes to, or false.
-  compose(first, second) {
-    const listed = this.#pairs.get($.#pairKey(first, second));
+  composePair(first, second) {
+    const key = $.#pairKey(first, second);
 
-    if (listed !== undefined) {
-      return listed;
-    }
-
-    if (
-      first >= HANGUL_L_FIRST &&
-      first <= HANGUL_L_LAST &&
-      second >= HANGUL_V_FIRST &&
-      second <= HANGUL_V_LAST
-    ) {
-      return (
-        this.#hangul.lv &&
-        HANGUL_S_FIRST +
-          (first - HANGUL_L_FIRST) * HANGUL_VT_COUNT +
-          (second - HANGUL_V_FIRST) * HANGUL_T_COUNT
-      );
-    }
-
-    if (
-      first >= HANGUL_S_FIRST &&
-      first <= HANGUL_S_LAST &&
-      (first - HANGUL_S_FIRST) % HANGUL_T_COUNT === 0 &&
-      second >= HANGUL_T_FIRST &&
-      second <= HANGUL_T_LAST
-    ) {
-      return this.#hangul.lvt && first + second - (HANGUL_T_FIRST - 1);
-    }
-
-    const composed = $.#compose(first, second);
-
-    // Checked last, because few pairs compose.
     return (
-      composed !== false &&
-      !this.#isUnassigned(first) &&
-      !this.#isUnassigned(second) &&
-      !this.#isUnassigned(composed) &&
-      composed
+      this.#memos.compose_pair.get(key) ??
+      this.#remember("compose_pair", key, () => {
+        const composed = this.#composed(first, second);
+
+        return composed === false ? Type.boolean(false) : composed;
+      })
     );
   }
 
-  isControl(codePoint) {
-    return this.#boolean("is_control", codePoint, CONTROL_REGEX);
+  // Returns the answer to a yes/no question, like "is_control": true or false, or zwj for the zero
+  // width joiner in "is_extend".
+  is(question, codePoint) {
+    return (
+      this.#memos[question].get(codePoint) ??
+      this.#remember(question, codePoint, () =>
+        Type.atom(this.#entry(question, codePoint) ?? "false"),
+      )
+    );
   }
 
-  // Returns true, false, or "zwj" for the zero width joiner.
-  isExtend(codePoint) {
-    const entry = this.#entry("is_extend", codePoint);
+  // Returns the general category, the way the server spells it.
+  lookupCategory(codePoint) {
+    return (
+      this.#memos.lookup_category.get(codePoint) ??
+      this.#remember("lookup_category", codePoint, () => {
+        this.#categories ??= $.#decodeCategories(this.#fields.categories);
 
-    return entry === "zwj" ? entry : entry === "true";
+        return this.#categories.get(this.#categoryCode(codePoint));
+      })
+    );
   }
 
-  isExtPict(codePoint) {
-    return this.#entry("is_ext_pict", codePoint) === "true";
+  // Returns {CCC, Canonical, Compat, lookup_category}: the canonical combining class and the full
+  // decompositions. Compat is empty when there is none or it's the same as the canonical one. The
+  // last element makes the server's code get the category from lookup_category/1.
+  unicodeTable(codePoint) {
+    return (
+      this.#memos.unicode_table.get(codePoint) ??
+      this.#remember("unicode_table", codePoint, () => {
+        const compat = this.#decomposition("compat", codePoint, $.#compat);
+
+        return Type.tuple([
+          this.#ccc(codePoint),
+          this.#decomposition("canonical", codePoint, $.#canonical),
+          Type.isEmptyList(compat)
+            ? compat
+            : Type.tuple([this.#compatTag(codePoint), compat]),
+          Type.atom("lookup_category"),
+        ]);
+      })
+    );
   }
 
-  isIndicConsonant(codePoint) {
-    return this.#entry("is_indic_consonant", codePoint) === "true";
-  }
-
-  isSpacingMark(codePoint) {
-    return this.#boolean("is_spacing_mark", codePoint, SPACING_MARK_REGEX);
-  }
-
-  isWideCp(codePoint) {
-    return this.#entry("is_wide_cp", codePoint) === "true";
-  }
-
-  lowercase(codePoint) {
-    return this.#codePoints("lowercase", codePoint, true, $.#lowercase);
-  }
-
-  titlecase(codePoint) {
-    return this.#codePoints("titlecase", codePoint, true, $.#uppercase);
-  }
-
-  uppercase(codePoint) {
-    return this.#codePoints("uppercase", codePoint, true, $.#uppercase);
-  }
-
-  static #canonical(codePoint) {
-    if ($.#isSurrogateOrHangulSyllable(codePoint)) {
-      return [];
-    }
-
-    const char = String.fromCodePoint(codePoint);
+  static #canonical(char) {
     const decomposed = char.normalize("NFD");
 
-    return decomposed === char ? [] : $.#toCodePoints(decomposed);
+    return decomposed === char ? "" : decomposed;
   }
 
-  static #casefold(codePoint) {
-    return $.#toCodePoints(
-      String.fromCodePoint(codePoint).toUpperCase().toLowerCase(),
-    );
+  static #casefold(char) {
+    return char.toUpperCase().toLowerCase();
   }
 
-  static #category(codePoint) {
-    const char = String.fromCodePoint(codePoint);
-
-    return CATEGORIES.find(({regex}) => regex.test(char)).code;
-  }
-
-  static #compat(codePoint) {
-    if ($.#isSurrogateOrHangulSyllable(codePoint)) {
-      return [];
-    }
-
-    const char = String.fromCodePoint(codePoint);
+  static #compat(char) {
     const decomposed = char.normalize("NFKD");
 
-    return decomposed === char.normalize("NFD")
-      ? []
-      : $.#toCodePoints(decomposed);
+    return decomposed === char.normalize("NFD") ? "" : decomposed;
   }
 
   // The browser normalizes the whole string, so a composed character counts only when it comes from
@@ -269,19 +196,42 @@ export default class StringUnicode {
     );
   }
 
+  // Returns the term of each category by its two-letter code.
+  static #decodeCategories(text) {
+    return new Map(
+      text.split(",").map((item) => {
+        const [code, ...names] = item.split(" ");
+        const atoms = names.map((name) => Type.atom(name));
+
+        return [code, atoms.length === 1 ? atoms[0] : Type.tuple(atoms)];
+      }),
+    );
+  }
+
+  // Returns the composed code point, or false, by the key of the pair.
+  static #decodePairs(items) {
+    const pairs = new Map();
+    let first = 0;
+
+    for (let i = 0; i < items.length; i += 3) {
+      const composed = items[i + 2];
+      first += items[i];
+
+      pairs.set(
+        $.#pairKey(first, first + items[i + 1]),
+        composed !== false && first + composed,
+      );
+    }
+
+    return pairs;
+  }
+
   static #isSurrogate(codePoint) {
     return codePoint >= 0xd800 && codePoint <= 0xdfff;
   }
 
-  static #isSurrogateOrHangulSyllable(codePoint) {
-    return (
-      $.#isSurrogate(codePoint) ||
-      (codePoint >= HANGUL_S_FIRST && codePoint <= HANGUL_S_LAST)
-    );
-  }
-
-  static #lowercase(codePoint) {
-    return $.#toCodePoints(String.fromCodePoint(codePoint).toLowerCase());
+  static #lowercase(char) {
+    return char.toLowerCase();
   }
 
   static #pairKey(first, second) {
@@ -292,56 +242,159 @@ export default class StringUnicode {
     return Array.from(string, (char) => char.codePointAt(0));
   }
 
-  static #uppercase(codePoint) {
-    return $.#toCodePoints(String.fromCodePoint(codePoint).toUpperCase());
+  static #uppercase(char) {
+    return char.toUpperCase();
   }
 
-  #boolean(question, codePoint, regex) {
-    const entry = this.#entry(question, codePoint);
-
-    return entry === undefined
-      ? !this.#isUnassigned(codePoint) &&
-          regex.test(String.fromCodePoint(codePoint))
-      : entry === "true";
-  }
-
-  // An unassigned character maps to itself in the case questions, and has no decomposition. A
-  // character the browser maps to an unassigned one maps to itself too, since a newer Unicode version
-  // can give a new uppercase to an old character. Decompositions never change that way.
-  #codePoints(question, codePoint, mapsToItself, browserFn) {
-    const entry = this.#entry(question, codePoint);
+  #categoryCode(codePoint) {
+    const entry = this.#entry("category", codePoint);
 
     if (entry !== undefined) {
-      return UnicodeRuns.codePoints(entry, codePoint);
+      return entry;
     }
 
     if (this.#isUnassigned(codePoint)) {
-      return mapsToItself ? [codePoint] : [];
+      return "Cn";
     }
 
-    const answer = browserFn(codePoint);
+    this.#categoryRegexes ??= CATEGORY_CODES.match(/../g).map((code) => [
+      code,
+      new RegExp(`\\p{${code}}`, "u"),
+    ]);
 
-    return mapsToItself &&
-      answer.some(
-        (mapped) => mapped !== codePoint && this.#isUnassigned(mapped),
-      )
-      ? [codePoint]
-      : answer;
+    const char = String.fromCodePoint(codePoint);
+
+    return this.#categoryRegexes.find(([_code, regex]) => regex.test(char))[0];
   }
 
-  // Returns undefined when the question has no entry for the character, or no runs at all.
-  #entry(question, codePoint) {
-    const runs = this.#runs[question];
+  #ccc(codePoint) {
+    return Number(this.#entry("ccc", codePoint) ?? 0);
+  }
 
-    return runs && UnicodeRuns.find(runs, codePoint);
+  #compatTag(codePoint) {
+    return Type.atom(
+      (this.#fields.compat_tag && this.#entry("compat_tag", codePoint)) ??
+        "compat",
+    );
+  }
+
+  // Returns the code point the pair composes to, or the JS false.
+  #composed(first, second) {
+    this.#pairs ??= $.#decodePairs(this.#fields.compose.p);
+
+    const listed = this.#pairs.get($.#pairKey(first, second));
+
+    if (listed !== undefined) {
+      return listed;
+    }
+
+    if (
+      first >= HANGUL_L_FIRST &&
+      first <= HANGUL_L_LAST &&
+      second >= HANGUL_V_FIRST &&
+      second <= HANGUL_V_LAST
+    ) {
+      return (
+        this.#fields.compose.h[0] &&
+        HANGUL_S_FIRST +
+          (first - HANGUL_L_FIRST) * HANGUL_VT_COUNT +
+          (second - HANGUL_V_FIRST) * HANGUL_T_COUNT
+      );
+    }
+
+    if (
+      first >= HANGUL_S_FIRST &&
+      first <= HANGUL_S_LAST &&
+      (first - HANGUL_S_FIRST) % HANGUL_T_COUNT === 0 &&
+      second >= HANGUL_T_FIRST &&
+      second <= HANGUL_T_LAST
+    ) {
+      return this.#fields.compose.h[1] && first + second - (HANGUL_T_FIRST - 1);
+    }
+
+    const composed = $.#compose(first, second);
+
+    // Checked last, because few pairs compose.
+    return (
+      composed !== false &&
+      !this.#isUnassigned(first) &&
+      !this.#isUnassigned(second) &&
+      !this.#isUnassigned(composed) &&
+      composed
+    );
+  }
+
+  // Returns the full decomposition as a list of {CCC, CodePoint} tuples, empty when there is none. An
+  // unassigned character has none, and Hangul syllables have none here, since :unicode_util
+  // decomposes them by formula.
+  #decomposition(question, codePoint, browserFn) {
+    const entry = this.#entry(question, codePoint);
+    let codePoints = [];
+
+    if (entry !== undefined) {
+      codePoints = UnicodeRuns.codePoints(entry, codePoint);
+    } else if (
+      !$.#isSurrogate(codePoint) &&
+      !(codePoint >= HANGUL_S_FIRST && codePoint <= HANGUL_S_LAST) &&
+      !this.#isUnassigned(codePoint)
+    ) {
+      codePoints = $.#toCodePoints(browserFn(String.fromCodePoint(codePoint)));
+    }
+
+    return Type.list(
+      codePoints.map((item) => Type.tuple([this.#ccc(item), item])),
+    );
+  }
+
+  // Returns undefined when the field has no run with the character.
+  #entry(field, codePoint) {
+    this.#runs[field] ??= UnicodeRuns.decode(this.#fields[field]);
+
+    return UnicodeRuns.find(this.#runs[field], codePoint);
   }
 
   #isUnassigned(codePoint) {
-    return (
-      UnicodeRuns.find(this.#unassigned, codePoint) !== undefined ||
-      (this.#stringsUnassigned !== null &&
-        UnicodeRuns.find(this.#stringsUnassigned, codePoint) !== undefined)
-    );
+    return this.#entry("unassigned", codePoint) !== undefined;
+  }
+
+  // Returns the code point the character maps to, or the list of them when there are more. An
+  // unassigned character maps to itself. A character the browser maps to an unassigned one maps to
+  // itself too, since a newer Unicode version can give a new uppercase to an old character.
+  // Decompositions never change that way.
+  #mapping(question, codePoint, browserFn) {
+    const entry = this.#entry(question, codePoint);
+    let codePoints;
+
+    if (entry !== undefined) {
+      codePoints = UnicodeRuns.codePoints(entry, codePoint);
+    } else if (this.#isUnassigned(codePoint)) {
+      return codePoint;
+    } else {
+      codePoints = $.#toCodePoints(browserFn(String.fromCodePoint(codePoint)));
+
+      if (
+        codePoints.some(
+          (mapped) => mapped !== codePoint && this.#isUnassigned(mapped),
+        )
+      ) {
+        return codePoint;
+      }
+    }
+
+    return codePoints.length === 1 ? codePoints[0] : Type.list(codePoints);
+  }
+
+  #remember(lookup, key, termFn) {
+    const term = termFn();
+    const memo = this.#memos[lookup];
+
+    if (memo.size === MAX_REMEMBERED_TERMS) {
+      memo.clear();
+    }
+
+    memo.set(key, term);
+
+    return term;
   }
 }
 
