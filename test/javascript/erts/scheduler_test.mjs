@@ -769,6 +769,17 @@ describe("Scheduler", () => {
       assert.isNull(process.stack);
     });
 
+    it("pause() throws for the root process", () => {
+      assert.throws(
+        () => Scheduler.pause(identity),
+        HologramInterpreterError,
+        "the root process can't pause",
+      );
+
+      assert.strictEqual(Scheduler.current().status, "running");
+      assert.isNull(Scheduler.current().next);
+    });
+
     it("throws when resuming a runnable process", () => {
       const process = Scheduler.spawn(identity, []);
 
@@ -1073,6 +1084,15 @@ describe("Scheduler", () => {
       );
 
       assert.isFalse(Scheduler.current().waitingForMessage);
+    });
+
+    it("waitForMessage() moves the cursor back to the first message when it throws for the root process", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.nextMessage();
+
+      assert.throws(() => Scheduler.waitForMessage(identity));
+
+      assert.strictEqual(Scheduler.peekMessage(), a);
     });
   });
 
@@ -3419,6 +3439,136 @@ describe("Scheduler", () => {
         "runnable",
         true,
       ]);
+    });
+
+    describe("code that would have to wait", () => {
+      const message = Type.atom("my_message");
+      const timedOut = Type.atom("timed_out");
+
+      const callers = [
+        ["the root process", "the root process", (fun) => fun()],
+        ["a spawned process", "a function JS code calls", runInProcess],
+      ];
+
+      let clock;
+
+      beforeEach(() => {
+        clock = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout", "performance"],
+        });
+      });
+
+      afterEach(() => {
+        Scheduler.reset();
+        clock.restore();
+      });
+
+      // Returns a block that looks at every message in the mailbox, takes none, and then waits.
+      function refusingReceiver(timeout) {
+        function loop() {
+          if (Scheduler.peekMessage() === undefined) {
+            return Scheduler.waitForMessage(loop, timeout, timeoutBlock);
+          }
+
+          Scheduler.nextMessage();
+          return loop;
+        }
+
+        return loop;
+      }
+
+      function timeoutBlock(stack) {
+        Scheduler.resetReceive();
+        x[0] = timedOut;
+        return stack.pop();
+      }
+
+      for (const [name, subject, runIn] of callers) {
+        describe(`in ${name}`, () => {
+          for (const timeout of [Infinity, 100]) {
+            it(`throws for a receive with timeout ${timeout}, and ends the receive`, () => {
+              runIn(() => {
+                const process = Scheduler.current();
+                const stackBefore = process.stack.slice();
+                Scheduler.send(process.pid, message);
+
+                assert.throws(
+                  () => Scheduler.callEntry(refusingReceiver(timeout), []),
+                  HologramInterpreterError,
+                  `${subject} can't wait for a message`,
+                );
+
+                assert.strictEqual(process.status, "running");
+                assert.isNull(process.next);
+                assert.isFalse(process.waitingForMessage);
+                assert.isNull(process.receiveTimer);
+                assert.isNull(process.timeoutNext);
+                assert.strictEqual(clock.countTimers(), 0);
+                assert.deepStrictEqual(process.stack, stackBefore);
+                assert.strictEqual(Scheduler.peekMessage(), message);
+              });
+            });
+          }
+
+          it("runs the timeout block of a receive with timeout 0", () => {
+            const result = runIn(() =>
+              Scheduler.callEntry(refusingReceiver(0), []),
+            );
+
+            assert.strictEqual(result, timedOut);
+          });
+
+          it("throws for pause(), with the process unchanged", () => {
+            runIn(() => {
+              const process = Scheduler.current();
+
+              assert.throws(
+                () => Scheduler.callEntry(pauser, []),
+                HologramInterpreterError,
+                `${subject} can't pause`,
+              );
+
+              assert.strictEqual(process.status, "running");
+              assert.isNull(process.next);
+            });
+          });
+        });
+      }
+
+      it("fails the process when the JS caller lets the error through, past the continuations that catch errors", () => {
+        function body() {
+          return Scheduler.callEntry(refusingReceiver(Infinity), []);
+        }
+
+        const process = Scheduler.spawn(buildCaller(body, buildCatcher()), []);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "failed");
+        assert.instanceOf(process.error, HologramInterpreterError);
+      });
+
+      it("lets the process wait after the call", () => {
+        function body() {
+          assert.throws(() =>
+            Scheduler.callEntry(refusingReceiver(Infinity), []),
+          );
+
+          return receiver(() => true);
+        }
+
+        const process = Scheduler.spawn(body, []);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "waiting");
+
+        Scheduler.send(process.pid, message);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        assert.strictEqual(process.result, message);
+      });
     });
 
     describe("frames", () => {

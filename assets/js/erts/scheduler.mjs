@@ -41,7 +41,8 @@ import Type from "../type.mjs";
 //    marks it done and returns null, which ends the loop for that process.
 // 5. A block that has to wait returns Scheduler.pause(next): the process waits, and next is the
 //    block it runs when Scheduler.resume(process, values) wakes it. Like a returned block, next can
-//    be a label, with its function on top of the stack.
+//    be a label, with its function on top of the stack. The root process can't pause, and no process
+//    can during a call from JS, so pause() raises then.
 // 6. Registers aren't kept across a pause. A block that pauses keeps on the stack what it needs, and
 //    resume's values are loaded into x[0..] when the process runs again. A process is switched out
 //    only when it pauses or ends, so the loop never saves registers, and they are cleared when the
@@ -81,6 +82,10 @@ import Type from "../type.mjs";
 // stack, above what's there, with its call stack, dictionary and mailbox. An error that no
 // continuation of the call catches is thrown to the JS code, and the continuations below the call
 // can catch it only when that code lets it through. No other process runs during a call.
+//
+// A call from JS can't wait, since the JS code under it can't stop in the middle. A receive in it can
+// take a message that is in the mailbox and can have timeout 0, but pause(), and waitForMessage() when
+// it would wait, raise a HologramInterpreterError. Compiled code can't catch that error.
 //
 // Each process has a PID, and the process table maps it to the process while the process lives. A
 // spawned process gets the PID made from the next number of a counter that starts at 1 (see
@@ -201,6 +206,11 @@ function dropTimers(process) {
 // The block callEntry() puts below everything a call pushes: ends the call, with its result in x[0].
 function callExit() {
   return null;
+}
+
+// Whether the running code can pause: it runs in a spawned process, and not in a call from JS.
+function canPause() {
+  return state.process !== null && !calling;
 }
 
 function enqueue(process) {
@@ -346,6 +356,16 @@ function handleReceiveTimeout(process) {
 
   process.next = process.timeoutNext;
   Scheduler.resume(process);
+}
+
+// Raises for code that canPause() is false for. The action is what it can't do.
+// TODO: in #2304, add an entry that starts a process and gives its result later, for actions and
+// other callbacks the page starts, so they can wait.
+function raiseCantPause(action) {
+  const subject =
+    state.process === null ? "the root process" : "a function JS code calls";
+
+  throw new HologramInterpreterError(`${subject} can't ${action}`);
 }
 
 // Drops the first live message of the process's mailbox. Like the run queue, the dropped entries are
@@ -729,8 +749,13 @@ export default class Scheduler {
   }
 
   // For blocks: makes the running process wait, with next as the block (or label) to run when it's
-  // resumed. The block returns what this returns.
+  // resumed. The block returns what this returns. Raises in the root process and in a call from JS,
+  // which can't pause.
   static pause(next) {
+    if (!canPause()) {
+      raiseCantPause("pause");
+    }
+
     const process = state.process;
     process.status = "waiting";
     process.next = next;
@@ -950,13 +975,12 @@ export default class Scheduler {
 
   // For receive: makes the running process wait for a new message, with next as the block (or label)
   // to run when one arrives. The block returns what this returns. The receive cursor stays where it
-  // is, so the receive looks only at the messages that arrive from now on. The root process can't
-  // wait.
+  // is, so the receive looks only at the messages that arrive from now on. Raises in the root process
+  // and in a call from JS, which can't wait, and ends the receive then.
   //
   // timeout is how long the receive can wait, in milliseconds, and timeoutNext is the block (or
   // label) to run when that time has passed. The time counts from the receive's first wait, so timeout
-  // is ignored on the later ones. A receive with timeout 0 never waits, so the root process can do it
-  // too.
+  // is ignored on the later ones. A receive with timeout 0 never waits, so it never raises.
   static waitForMessage(next, timeout = Infinity, timeoutNext = null) {
     const process = Scheduler.current();
 
@@ -964,10 +988,10 @@ export default class Scheduler {
       return timeoutNext;
     }
 
-    if (state.process === null) {
-      throw new HologramInterpreterError(
-        "the root process can't wait for a message",
-      );
+    if (!canPause()) {
+      // The process may live on, and its next receive has to start at the first message.
+      Scheduler.resetReceive();
+      raiseCantPause("wait for a message");
     }
 
     if (process.receiveTimer !== null) {

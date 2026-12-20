@@ -398,6 +398,9 @@ defmodule Hologram.Compiler.CallGraph do
   # callbacks. Waiting code calls it, so a callback that awaits a task is waited for, and it's
   # rendered right after the port wherever the port is. An async version calls nothing but what the
   # port calls and the async versions of those, so it has no "Deps" comment of its own.
+  # TODO: in #2304, compile these functions instead of using their ports once pausable execution is
+  # on, since a callback a port calls can't wait. :erlang.apply/2 stays a port, since pausable code
+  # doesn't go through it.
   @async_ported_erlang_mfas [
     {:binary, :replace, 4},
     {:erlang, :apply, 2},
