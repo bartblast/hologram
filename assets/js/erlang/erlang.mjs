@@ -5893,8 +5893,35 @@ const Erlang = {
   // End pid_to_list/1
   // Deps: []
 
-  // OTP's Erlang code of port_close/1, port_connect/2 and port_info/1,2 waits for the port's reply
-  // with a receive. The client never has an open port, so there's never a reply to wait for.
+  // OTP's Erlang code of port_call/2,3, port_close/1, port_command/2,3, port_connect/2, port_control/3
+  // and port_info/1,2 waits for the port's reply with a receive. The client never has an open port, so
+  // there's never a reply to wait for.
+  // Start port_call/2
+  "port_call/2": (port, data) => {
+    const reason = Type.atomToString(
+      Erlang_Erts_Internal["port_call/3"](port, Type.integer(0), data),
+    );
+
+    Interpreter.raiseBifError(reason, "erlang", "port_call", [port, data]);
+  },
+  // End port_call/2
+  // Deps: [:erts_internal.port_call/3]
+
+  // Start port_call/3
+  "port_call/3": (port, operation, data) => {
+    const reason = Type.atomToString(
+      Erlang_Erts_Internal["port_call/3"](port, operation, data),
+    );
+
+    Interpreter.raiseBifError(reason, "erlang", "port_call", [
+      port,
+      operation,
+      data,
+    ]);
+  },
+  // End port_call/3
+  // Deps: [:erts_internal.port_call/3]
+
   // Start port_close/1
   "port_close/1": (port) => {
     const reason = Type.atomToString(
@@ -5906,6 +5933,43 @@ const Erlang = {
   // End port_close/1
   // Deps: [:erts_internal.port_close/1]
 
+  // Start port_command/2
+  "port_command/2": (port, data) => {
+    const reason = Type.atomToString(
+      Erlang_Erts_Internal["port_command/3"](port, data, Type.list()),
+    );
+
+    Interpreter.raiseBifError(reason, "erlang", "port_command", [port, data]);
+  },
+  // End port_command/2
+  // Deps: [:erts_internal.port_command/3]
+
+  // Start port_command/3
+  "port_command/3": (port, data, opts) => {
+    const reason = Type.atomToString(
+      Erlang_Erts_Internal["port_command/3"](port, data, opts),
+    );
+
+    if (reason === "badopt") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "port_command",
+        [port, data, opts],
+        "erl_erts_errors",
+        "badopt",
+      );
+    }
+
+    Interpreter.raiseBifError(reason, "erlang", "port_command", [
+      port,
+      data,
+      opts,
+    ]);
+  },
+  // End port_command/3
+  // Deps: [:erts_internal.port_command/3]
+
   // Start port_connect/2
   "port_connect/2": (port, pid) => {
     const reason = Type.atomToString(
@@ -5916,6 +5980,21 @@ const Erlang = {
   },
   // End port_connect/2
   // Deps: [:erts_internal.port_connect/2]
+
+  // Start port_control/3
+  "port_control/3": (port, operation, data) => {
+    const reason = Type.atomToString(
+      Erlang_Erts_Internal["port_control/3"](port, operation, data),
+    );
+
+    Interpreter.raiseBifError(reason, "erlang", "port_control", [
+      port,
+      operation,
+      data,
+    ]);
+  },
+  // End port_control/3
+  // Deps: [:erts_internal.port_control/3]
 
   // The client never has an open port.
   // Start port_get_data/1

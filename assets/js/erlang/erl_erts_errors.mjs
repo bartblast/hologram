@@ -166,6 +166,11 @@ const Erlang_Erl_Erts_Errors = {
       return Type.isAtom(term) ? "" : "not_port";
     };
 
+    // OTP probes the term with iolist_size/1 - the client uses the
+    // non-raising validity check instead.
+    const mustBeIodata = (term) =>
+      Erlang_Erl_Stdlib_Errors["_is_iodata/1"](term) ? "" : "not_iodata";
+
     const mustBeInt = (term) => (Type.isInteger(term) ? "" : "not_integer");
 
     const mustBeNonNegInt = (term) => {
@@ -174,6 +179,16 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       return Type.integerToBigInt(term) >= 0n ? "" : "range";
+    };
+
+    const mustBeOperation = (term) => {
+      if (!Type.isInteger(term)) {
+        return "not_integer";
+      }
+
+      const operation = Type.integerToBigInt(term);
+
+      return operation >= 0n && operation < 2n ** 32n ? "" : "range";
     };
 
     // Mirrors OTP's must_be_time_unit/1, which probes the term with a
@@ -716,12 +731,40 @@ const Erlang_Erl_Erts_Errors = {
       case "pid_to_list":
         return ["not_pid"];
 
+      case "port_call":
+        return args?.length === 3
+          ? [mustBeLocalPort(args[0]), mustBeOperation(args[1])]
+          : [];
+
       case "port_close":
         return args?.length === 1 ? [mustBeLocalPort(args[0])] : [];
+
+      case "port_command": {
+        if (args?.length !== 2 && args?.length !== 3) {
+          return [];
+        }
+
+        const errors = [mustBeLocalPort(args[0]), mustBeIodata(args[1])];
+
+        return args.length === 3 &&
+          Type.isAtom(cause) &&
+          Type.atomToString(cause) === "badopt"
+          ? [...errors, mustBeOptionList(args[2])]
+          : errors;
+      }
 
       case "port_connect":
         return args?.length === 2
           ? [mustBeLocalPort(args[0]), mustBeLocalPid(args[1])]
+          : [];
+
+      case "port_control":
+        return args?.length === 3
+          ? [
+              mustBeLocalPort(args[0]),
+              mustBeOperation(args[1]),
+              mustBeIodata(args[2]),
+            ]
           : [];
 
       case "port_info": {
@@ -835,12 +878,7 @@ const Erlang_Erl_Erts_Errors = {
           return [];
         }
 
-        // OTP probes the data with iolist_size/1 - the client uses the
-        // non-raising validity check instead.
-        return [
-          checkMd5Context(args[0]),
-          Erlang_Erl_Stdlib_Errors["_is_iodata/1"](args[1]) ? "" : "not_iodata",
-        ];
+        return [checkMd5Context(args[0]), mustBeIodata(args[1])];
       }
 
       case "term_to_binary": {

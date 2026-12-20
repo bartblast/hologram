@@ -2671,6 +2671,95 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang port_call: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("port_call", Type.integer(3));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_call: two args", () => {
+      const stacktrace = erlangStacktrace(
+        "port_call",
+        Type.list([Type.integer(1), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_call: closed local port and the lowest operation", () => {
+      const stacktrace = erlangStacktrace(
+        "port_call",
+        Type.list([localPort, Type.integer(0), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_call: closed local port and the highest operation", () => {
+      const stacktrace = erlangStacktrace(
+        "port_call",
+        Type.list([localPort, Type.integer(4294967295), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_call: server node port and a negative operation", () => {
+      const stacktrace = erlangStacktrace(
+        "port_call",
+        Type.list([remotePort, Type.integer(-1), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a local port")],
+          [Type.integer(2), Type.bitstring("out of range")],
+        ]),
+      );
+    });
+
+    it("erlang port_call: not a port and a too large operation", () => {
+      const stacktrace = erlangStacktrace(
+        "port_call",
+        Type.list([Type.integer(1), Type.integer(4294967296), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a port")],
+          [Type.integer(2), Type.bitstring("out of range")],
+        ]),
+      );
+    });
+
+    it("erlang port_call: operation is not an integer", () => {
+      const stacktrace = erlangStacktrace(
+        "port_call",
+        Type.list([localPort, Type.float(1.0), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not an integer")]]),
+      );
+    });
+
     it("erlang port_close: arity instead of args", () => {
       const stacktrace = erlangStacktrace("port_close", Type.integer(1));
 
@@ -2741,6 +2830,123 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang port_command: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("port_command", Type.integer(2));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_command/2: closed local port and iodata", () => {
+      const stacktrace = erlangStacktrace(
+        "port_command",
+        Type.list([
+          localPort,
+          Type.list([Type.bitstring("a"), Type.integer(98)]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_command/2: server node port and not iodata", () => {
+      const stacktrace = erlangStacktrace(
+        "port_command",
+        Type.list([remotePort, Type.list([Type.integer(256)])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a local port")],
+          [Type.integer(2), Type.bitstring("not an iodata term")],
+        ]),
+      );
+    });
+
+    it("erlang port_command/3: badopt cause, unknown option", () => {
+      const stacktrace = erlangStacktrace(
+        "port_command",
+        Type.list([
+          Type.integer(1),
+          Type.atom("a"),
+          Type.list([Type.atom("b")]),
+        ]),
+        badoptErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a port")],
+          [Type.integer(2), Type.bitstring("not an iodata term")],
+          [Type.integer(3), Type.bitstring("invalid option in list")],
+        ]),
+      );
+    });
+
+    it("erlang port_command/3: badopt cause, options are not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "port_command",
+        Type.list([localPort, Type.bitstring("a"), Type.atom("b")]),
+        badoptErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang port_command/3: badopt cause, options are an improper list", () => {
+      const stacktrace = erlangStacktrace(
+        "port_command",
+        Type.list([
+          localPort,
+          Type.bitstring("a"),
+          Type.improperList([Type.atom("b"), Type.atom("c")]),
+        ]),
+        badoptErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("erlang port_command/3: no badopt cause", () => {
+      const stacktrace = erlangStacktrace(
+        "port_command",
+        Type.list([
+          Type.integer(1),
+          Type.atom("a"),
+          Type.list([Type.atom("b")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a port")],
+          [Type.integer(2), Type.bitstring("not an iodata term")],
+        ]),
+      );
+    });
+
     it("erlang port_connect: arity instead of args", () => {
       const stacktrace = erlangStacktrace("port_connect", Type.integer(2));
 
@@ -2805,6 +3011,60 @@ describe("Erlang_Erl_Erts_Errors", () => {
         Type.map([
           [Type.integer(1), Type.bitstring("not a port")],
           [Type.integer(2), Type.bitstring("not a pid")],
+        ]),
+      );
+    });
+
+    it("erlang port_control: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("port_control", Type.integer(3));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_control: closed local port, valid operation and iodata", () => {
+      const stacktrace = erlangStacktrace(
+        "port_control",
+        Type.list([localPort, Type.integer(0), Type.bitstring("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_control: server node port, operation out of range and not iodata", () => {
+      const stacktrace = erlangStacktrace(
+        "port_control",
+        Type.list([remotePort, Type.integer(-1), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a local port")],
+          [Type.integer(2), Type.bitstring("out of range")],
+          [Type.integer(3), Type.bitstring("not an iodata term")],
+        ]),
+      );
+    });
+
+    it("erlang port_control: not a port and the operation is not an integer", () => {
+      const stacktrace = erlangStacktrace(
+        "port_control",
+        Type.list([Type.integer(1), Type.atom("a"), Type.bitstring("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a port")],
+          [Type.integer(2), Type.bitstring("not an integer")],
         ]),
       );
     });

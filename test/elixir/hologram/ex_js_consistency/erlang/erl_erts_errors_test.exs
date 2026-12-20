@@ -1174,6 +1174,54 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
     end
 
+    test "erlang port_call: arity instead of args" do
+      stacktrace = [{:erlang, :port_call, 3, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_call: two args" do
+      stacktrace = [{:erlang, :port_call, [1, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_call: closed local port and the lowest operation" do
+      stacktrace = [{:erlang, :port_call, [port("0.99999"), 0, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_call: closed local port and the highest operation" do
+      stacktrace = [{:erlang, :port_call, [port("0.99999"), 4_294_967_295, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_call: server node port and a negative operation" do
+      stacktrace = [{:erlang, :port_call, [remote_port(), -1, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a local port",
+               2 => "out of range"
+             }
+    end
+
+    test "erlang port_call: not a port and a too large operation" do
+      stacktrace = [{:erlang, :port_call, [1, 4_294_967_296, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a port",
+               2 => "out of range"
+             }
+    end
+
+    test "erlang port_call: operation is not an integer" do
+      stacktrace = [{:erlang, :port_call, [port("0.99999"), 1.0, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not an integer"}
+    end
+
     test "erlang port_close: arity instead of args" do
       stacktrace = [{:erlang, :port_close, 1, @error_info}]
 
@@ -1207,6 +1255,60 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a port"}
     end
 
+    test "erlang port_command: arity instead of args" do
+      stacktrace = [{:erlang, :port_command, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_command/2: closed local port and iodata" do
+      stacktrace = [{:erlang, :port_command, [port("0.99999"), ["a", 98]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_command/2: server node port and not iodata" do
+      stacktrace = [{:erlang, :port_command, [remote_port(), [256]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a local port",
+               2 => "not an iodata term"
+             }
+    end
+
+    test "erlang port_command/3: badopt cause, unknown option" do
+      stacktrace = [{:erlang, :port_command, [1, :a, [:b]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a port",
+               2 => "not an iodata term",
+               3 => "invalid option in list"
+             }
+    end
+
+    test "erlang port_command/3: badopt cause, options are not a list" do
+      stacktrace = [{:erlang, :port_command, [port("0.99999"), "a", :b], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a list"}
+    end
+
+    test "erlang port_command/3: badopt cause, options are an improper list" do
+      stacktrace = [
+        {:erlang, :port_command, [port("0.99999"), "a", [:b | :c]], @badopt_error_info}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a proper list"}
+    end
+
+    test "erlang port_command/3: no badopt cause" do
+      stacktrace = [{:erlang, :port_command, [1, :a, [:b]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a port",
+               2 => "not an iodata term"
+             }
+    end
+
     test "erlang port_connect: arity instead of args" do
       stacktrace = [{:erlang, :port_connect, 2, @error_info}]
 
@@ -1237,6 +1339,37 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
                1 => "not a port",
                2 => "not a pid"
+             }
+    end
+
+    test "erlang port_control: arity instead of args" do
+      stacktrace = [{:erlang, :port_control, 3, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_control: closed local port, valid operation and iodata" do
+      stacktrace = [{:erlang, :port_control, [port("0.99999"), 0, "a"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_control: server node port, operation out of range and not iodata" do
+      stacktrace = [{:erlang, :port_control, [remote_port(), -1, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a local port",
+               2 => "out of range",
+               3 => "not an iodata term"
+             }
+    end
+
+    test "erlang port_control: not a port and the operation is not an integer" do
+      stacktrace = [{:erlang, :port_control, [1, :a, "a"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a port",
+               2 => "not an integer"
              }
     end
 
