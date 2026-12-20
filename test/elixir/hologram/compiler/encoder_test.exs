@@ -5048,6 +5048,141 @@ defmodule Hologram.Compiler.EncoderTest do
     end
   end
 
+  describe "remote function call to :erlang.error/1,2,3" do
+    setup do
+      [context: %Context{arity: 2, function: :my_fun, module: Aaa.Bbb}]
+    end
+
+    test "passes the function that raises", %{context: context} do
+      assert encode_code(":erlang.error(x)", context) =~
+               ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+
+      assert encode_code(":erlang.error(x, y)", context) =~
+               ~s'Erlang["error/2"](context.vars.x, context.vars.y, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+
+      assert encode_code(":erlang.error(x, y, z)", context) =~
+               ~s'Erlang["error/3"](context.vars.x, context.vars.y, context.vars.z, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+    end
+
+    test "escapes the function name", %{context: context} do
+      assert encode_code(":erlang.error(x)", %{context | function: :"a\"b"}) =~
+               ~S'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "a\"b", 2])'
+    end
+
+    test "passes it for the literal reasons whose message names it", %{context: context} do
+      for reason <- ["function_clause", "undef"] do
+        assert encode_code(":erlang.error(:#{reason})", context) =~
+                 ~s'Erlang["error/1"](Type.atom("#{reason}"), ["Elixir.Aaa.Bbb", "my_fun", 2])'
+
+        assert encode_code(":erlang.error(:#{reason}, x)", context) =~
+                 ~s'Erlang["error/2"](Type.atom("#{reason}"), context.vars.x, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+      end
+    end
+
+    test "doesn't pass it to error/1 and error/2 for other literal reasons", %{context: context} do
+      assert encode_code(":erlang.error(:badarg)", context) =~
+               ~s'Erlang["error/1"](Type.atom("badarg"))'
+
+      assert encode_code(":erlang.error(:badarg, x)", context) =~
+               ~s'Erlang["error/2"](Type.atom("badarg"), context.vars.x)'
+
+      reasons = ["{:badkey, x}", "{:a, x, y}", "[x]", "%{a: x}", "1", "1.5", ~s'"a"', "<<x>>"]
+
+      for reason <- reasons do
+        refute encode_code(":erlang.error(#{reason})", context) =~ "my_fun"
+      end
+    end
+
+    test "passes it to error/3 for any literal reason", %{context: context} do
+      assert encode_code(":erlang.error(:badarg, x, y)", context) =~
+               ~s'Erlang["error/3"](Type.atom("badarg"), context.vars.x, context.vars.y, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+    end
+
+    test "doesn't pass it for an expanded raise", %{context: context} do
+      # raise "my message", raise ArgumentError, message: x and raise x
+      reasons = [
+        ~s'RuntimeError.exception("my message")',
+        "ArgumentError.exception(message: x)",
+        "Kernel.Utils.raise(x)"
+      ]
+
+      for reason <- reasons do
+        refute encode_code(":erlang.error(#{reason})", context) =~ "my_fun"
+        refute encode_code(":erlang.error(#{reason}, :none, x)", context) =~ "my_fun"
+      end
+    end
+
+    test "passes it for an exception struct raised with args", %{context: context} do
+      raiser_js = ~s'["Elixir.Aaa.Bbb", "my_fun", 2]'
+
+      assert encode_code(":erlang.error(ArgumentError.exception(x), [y])", context) =~ raiser_js
+
+      assert encode_code(":erlang.error(ArgumentError.exception(x), [y], z)", context) =~
+               raiser_js
+
+      assert encode_code(":erlang.error(%ArgumentError{}, [y])", context) =~ raiser_js
+      assert encode_code(":erlang.error(%{__struct__: ArgumentError}, [y])", context) =~ raiser_js
+
+      refute encode_code(":erlang.error(%{__struct__: ArgumentError})", context) =~ raiser_js
+    end
+
+    test "passes the anonymous function that raises", %{context: context} do
+      assert encode_code("fn x -> :erlang.error(x) end", context) =~
+               ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 1])'
+    end
+
+    test "passes the innermost anonymous function that raises", %{context: context} do
+      js =
+        encode_code(
+          "fn x -> fn a, b, c -> :erlang.error(a, b, c) end; :erlang.error(x) end",
+          context
+        )
+
+      assert js =~
+               ~s'Erlang["error/3"](context.vars.a, context.vars.b, context.vars.c, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 3])'
+
+      assert js =~
+               ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 1])'
+    end
+
+    test "passes the enclosing function inside a comprehension", %{context: context} do
+      assert encode_code("for x <- y, do: :erlang.error(x)", context) =~
+               ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+    end
+
+    test "doesn't pass it in a capture", %{context: context} do
+      for arity <- 1..3 do
+        js = encode_code("&:erlang.error/#{arity}", context)
+
+        assert js =~ ~s'Erlang["error/#{arity}"]('
+        refute js =~ "my_fun"
+      end
+    end
+
+    test "doesn't pass it outside a function definition" do
+      assert encode_code(":erlang.error(x)") =~ ~s'Erlang["error/1"](context.vars.x)'
+    end
+
+    test "passes it in waiting code", %{context: context} do
+      waiting_context = %{context | async?: true, copy?: true}
+
+      assert encode_code(":erlang.error(x)", waiting_context) =~
+               ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+    end
+
+    test "passes it in both bodies of an anonymous function in waiting code", %{context: context} do
+      waiting_context = %{context | async?: true, copy?: true}
+      js = encode_code("fn x -> :erlang.error(x) end", waiting_context)
+
+      raiser_js = ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 1]'
+      assert length(String.split(js, raiser_js)) == 3
+    end
+
+    test "doesn't pass it to other functions", %{context: context} do
+      assert encode_code(":erlang.exit(x)", context) =~ ~s'Erlang["exit/1"](context.vars.x)'
+    end
+  end
+
   describe "server-only function call" do
     setup do
       # DB.sql("select 1")
