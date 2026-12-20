@@ -24,17 +24,19 @@ import Type from "../type.mjs";
 //    function are one JS function, which starts at the label it's given, or at its first one when
 //    given none, so it's the function's entry block too.
 // 2. Scheduler.state is {process, stack, x}: the running process, its stack and the register file.
-//    The loop sets process and stack when it switches a process in. The object and the x array are
-//    never replaced, so compiled code may keep them in a local.
+//    The loop sets process and stack when it switches a process in, and callEntry() sets stack for
+//    the time of a call. The object and the x array are never replaced, so compiled code may keep
+//    them in a local.
 // 3. A call pushes what the caller needs after the call (saved values, then its continuation) on the
 //    stack and returns the callee's entry block. The continuation is a block, or a function and then
 //    the label to call it with. A return puts the result in x[0] and returns stack.pop(), which is
 //    the caller's continuation block or its label. The frame layout is the compiled code's choice:
-//    the runtime only places the bottom entry, the exit block, and the frame markers (see 8), which
-//    compiled code pops like any continuation. Blocks are the only JS functions on the stack: a
-//    saved value is a term or a plain JS value, never a bare function. A saved value may be a JS
-//    number too, like a handler's label. It's never taken for a continuation's label, because a
-//    block pops its own saved values before it returns stack.pop().
+//    the runtime only places the bottom entry, the exit block, the one callEntry() puts below a call
+//    from JS, and the frame markers (see 8), which compiled code pops like any continuation. Blocks
+//    are the only JS functions on the stack: a saved value is a term or a plain JS value, never a
+//    bare function. A saved value may be a JS number too, like a handler's label. It's never taken
+//    for a continuation's label, because a block pops its own saved values before it returns
+//    stack.pop().
 // 4. When a process's first function returns, the exit block records x[0] as the process's result,
 //    marks it done and returns null, which ends the loop for that process.
 // 5. A block that has to wait returns Scheduler.pause(next): the process waits, and next is the
@@ -43,7 +45,9 @@ import Type from "../type.mjs";
 // 6. Registers aren't kept across a pause. A block that pauses keeps on the stack what it needs, and
 //    resume's values are loaded into x[0..] when the process runs again. A process is switched out
 //    only when it pauses or ends, so the loop never saves registers, and they are cleared when the
-//    loop ends.
+//    loop ends. Registers aren't kept across a call of a plain JS function either, like a port, since
+//    it may call callEntry(): a block mustn't keep anything in x during such a call. The functions
+//    marked "For blocks" here that only load registers or drop a frame are safe.
 // 7. A function that can handle an error thrown while its callee runs has a catches property set to
 //    true, and a call always pushes it with a label. When a block throws a HologramBoxedError, the
 //    loop pops the stack down to the nearest such function and calls it with the stack, the label
@@ -71,13 +75,21 @@ import Type from "../type.mjs";
 // already paused or ended its process. A block that returns null or undefined without pausing or
 // ending its process is a runtime bug, which fails the process too.
 //
+// JS code calls a compiled function with callEntry(), which runs the blocks to the end of the call
+// and returns the result. It works outside the loop and in JS code that a running block called, also
+// inside another such call. The call is made by the current process, so it runs on that process's
+// stack, above what's there, with its call stack, dictionary and mailbox. An error that no
+// continuation of the call catches is thrown to the JS code, and the continuations below the call
+// can catch it only when that code lets it through. No other process runs during a call.
+//
 // Each process has a PID, and the process table maps it to the process while the process lives. A
 // spawned process gets the PID made from the next number of a counter that starts at 1 (see
 // pidFor()), and is the table's entry for that number. Code that runs outside the loop, like actions
 // and BytecodeRunner calls, runs as the root process: PID ERTS.INIT_PID (#PID<0.0.0>, number 0),
-// never queued and never ending, with a mailbox but no stack and no entry. Scheduler.current() is
-// the running process, or the root process outside the loop. reset() starts the counter and the
-// table over and makes a new root process.
+// never queued and never ending, with a mailbox but no entry. Its stack is used only by the calls
+// from JS, so it's empty outside them. Scheduler.current() is the running process, or the root
+// process outside the loop, also during a call from JS, when state.process stays null. reset()
+// starts the counter and the table over and makes a new root process.
 //
 // Each process has its own call stack (erts/call_stack.mjs) and its own dictionary
 // (erts/process_dictionary.mjs). The loop installs a process's frames and dictionary with
@@ -106,7 +118,8 @@ import Type from "../type.mjs";
 // timer to a name belongs to no process, since the name is looked up only when the timer expires.
 //
 // spawn() and resume() called outside a running loop schedule one run() on a microtask. Inside a
-// running loop they only queue, and the running loop takes the process.
+// running loop they only queue, and the running loop takes the process. A call from JS outside the
+// loop isn't a running loop, so the microtask runs the process after the call.
 //
 // Hot state lives in module-level constants and lets rather than static private fields, which
 // esbuild's target turns into WeakMap lookups.
@@ -137,6 +150,9 @@ const queue = [];
 let queueHead = 0;
 
 let running = false;
+
+// A callEntry() is in progress.
+let calling = false;
 
 // A run() is scheduled on a microtask and hasn't started yet.
 let drainScheduled = false;
@@ -182,6 +198,11 @@ function dropTimers(process) {
   }
 }
 
+// The block callEntry() puts below everything a call pushes: ends the call, with its result in x[0].
+function callExit() {
+  return null;
+}
+
 function enqueue(process) {
   queue.push(process);
 
@@ -200,7 +221,6 @@ function inspectPid(pid) {
 function getRootProcess() {
   if (rootProcess === null) {
     rootProcess = new Process(ERTS.INIT_PID, 0, null, []);
-    rootProcess.stack = null;
     rootProcess.x = null;
     rootProcess.status = "running";
     rootProcess.frames = null;
@@ -344,6 +364,30 @@ function removeFirstMessage(process) {
   }
 }
 
+// Runs blocks of the process, from the given one on, until one returns null or undefined, and returns
+// that value. An error goes to the nearest continuation that catches it above base, a length of the
+// process's stack. When there is none, the error is thrown, with the stack cut to base.
+function runBlocks(process, block, base) {
+  const stack = process.stack;
+
+  for (;;) {
+    try {
+      while (block !== null && block !== undefined) {
+        block =
+          typeof block === "number" ? stack.pop()(stack, block) : block(stack);
+      }
+
+      return block;
+    } catch (error) {
+      block = unwind(process, error, base);
+
+      if (block === null) {
+        throw error;
+      }
+    }
+  }
+}
+
 function takeFromQueue() {
   const process = queue[queueHead];
   queue[queueHead] = undefined;
@@ -360,23 +404,27 @@ function takeFromQueue() {
   return process;
 }
 
-// Pops the running process's stack down to the nearest function that catches errors, along with the
-// call stack frames of the functions above it. Returns the block that runs the function with its
-// label and the error, or null when the error can't be caught.
-function unwind(process, error) {
-  if (process.status !== "running" || !(error instanceof HologramBoxedError)) {
-    return null;
-  }
+// Pops the running process's stack down to the nearest function above base that catches errors, along
+// with the call stack frames of the functions above it. Returns the block that runs the function with
+// its label and the error. When there is none, or the error can't be caught, pops the stack down to
+// base and returns null.
+function unwind(process, error, base) {
+  const canCatch =
+    process.status === "running" && error instanceof HologramBoxedError;
 
   const stack = process.stack;
   let above;
 
-  while (stack.length > 0) {
+  while (stack.length > base) {
     const entry = stack.pop();
 
     if (entry === frameMarker) {
       CallStack.pop();
-    } else if (typeof entry === "function" && entry.catches === true) {
+    } else if (
+      canCatch &&
+      typeof entry === "function" &&
+      entry.catches === true
+    ) {
       const label = above;
       return () => entry(stack, label, error);
     }
@@ -456,6 +504,52 @@ export default class Scheduler {
     }
 
     return finishPlainCall(Interpreter.applySync(module, name, argsList));
+  }
+
+  // For JS code: calls the function with the given entry block with the args (a JS array of terms, for
+  // a fun followed by its env values) in the current process. Runs it to its end, and returns its
+  // result or throws its error.
+  static callEntry(entry, args) {
+    const process = Scheduler.current();
+    const stack = process.stack;
+    const base = stack.length;
+    const x = state.x;
+
+    const outerStack = state.stack;
+    const outerCalling = calling;
+
+    state.stack = stack;
+    calling = true;
+
+    try {
+      for (let i = 0; i < args.length; ++i) {
+        x[i] = args[i];
+      }
+
+      stack.push(callExit);
+
+      const returned = runBlocks(process, entry, base);
+
+      if (stack.length !== base) {
+        const error = new HologramInterpreterError(
+          `a block returned ${returned} without ending the call`,
+        );
+
+        unwind(process, error, base);
+
+        throw error;
+      }
+
+      return x[0];
+    } finally {
+      state.stack = outerStack;
+      calling = outerCalling;
+
+      // Nothing else uses the registers now, so they don't have to hold the terms.
+      if (!running && !calling) {
+        x.length = 0;
+      }
+    }
   }
 
   // For blocks: ends the block with a call of fun with the args (a JS array of terms). Returns the
@@ -626,6 +720,7 @@ export default class Scheduler {
     queue.length = 0;
     queueHead = 0;
     running = false;
+    calling = false;
     drainScheduled = false;
     state.process = null;
     state.stack = null;
@@ -669,9 +764,10 @@ export default class Scheduler {
   }
 
   // Runs the queued processes until none is left. A call made while the loop already runs, from JS
-  // that a block calls, returns at once: the running loop takes whatever got queued.
+  // that a block calls, returns at once: the running loop takes whatever got queued. So does one made
+  // during a callEntry() outside the loop: a run() on a microtask takes whatever got queued.
   static run() {
-    if (running) {
+    if (running || calling) {
       return;
     }
 
@@ -718,36 +814,24 @@ export default class Scheduler {
           process.x = null;
         }
 
-        const stack = process.stack;
-        let block = process.next;
+        const block = process.next;
         process.next = null;
         process.status = "running";
 
-        do {
-          try {
-            while (block !== null && block !== undefined) {
-              block =
-                typeof block === "number"
-                  ? stack.pop()(stack, block)
-                  : block(stack);
-            }
+        try {
+          const returned = runBlocks(process, block, 0);
 
-            if (process.status === "running") {
-              failProcess(
-                process,
-                new HologramInterpreterError(
-                  `a block returned ${block} without pausing or ending its process`,
-                ),
-              );
-            }
-          } catch (error) {
-            block = unwind(process, error);
-
-            if (block === null) {
-              failProcess(process, error);
-            }
+          if (process.status === "running") {
+            failProcess(
+              process,
+              new HologramInterpreterError(
+                `a block returned ${returned} without pausing or ending its process`,
+              ),
+            );
           }
-        } while (block !== null && block !== undefined);
+        } catch (error) {
+          failProcess(process, error);
+        }
 
         // Switching the process out.
         process.frames = CallStack.swap(outsideFrames);
