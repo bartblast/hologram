@@ -25,7 +25,7 @@ const DEFAULT_OPTIONS = {
   type: "set",
 };
 
-// What decoding the reference from the external term format gives.
+// An equal reference that is another object, as a decoder builds it before canonicalReference().
 function copyReference(ref) {
   return Type.reference(ref.node, ref.creation, ref.idWords.slice());
 }
@@ -76,6 +76,76 @@ describe("EtsTables", () => {
 
   it("is available as ERTS.etsTables", () => {
     assert.strictEqual(ERTS.etsTables, EtsTables);
+  });
+
+  describe("canonicalReference()", () => {
+    it("a copy of a table's reference", () => {
+      const table = create();
+
+      assert.strictEqual(
+        EtsTables.canonicalReference(copyReference(table.id)),
+        table.id,
+      );
+    });
+
+    it("a copy of a deleted table's reference, while the original is held", async () => {
+      const ref = create().id;
+      EtsTables.delete(EtsTables.find(ref, "write"));
+
+      await collectGarbage();
+
+      assert.strictEqual(EtsTables.canonicalReference(copyReference(ref)), ref);
+    });
+
+    it("keeps a deleted table's reference known while only the result is held", async () => {
+      // In a function of its own, so no local variable here holds the table.
+      const ref = (() => {
+        const table = create();
+        const result = EtsTables.canonicalReference(copyReference(table.id));
+        EtsTables.delete(table);
+
+        return result;
+      })();
+
+      await collectGarbage();
+
+      assert.strictEqual(EtsTables.find(ref, "read"), "id");
+    });
+
+    it("a copy of a deleted table's reference, once the original is gone", async () => {
+      // In a function of its own, so no local variable here holds the table.
+      const copy = (() => {
+        const table = create();
+        EtsTables.delete(table);
+
+        return copyReference(table.id);
+      })();
+
+      await collectGarbage();
+
+      assert.strictEqual(EtsTables.canonicalReference(copy), copy);
+    });
+
+    it("a reference that never was a table's", () => {
+      const ref = ERTS.uniqueReference();
+      assert.strictEqual(EtsTables.canonicalReference(ref), ref);
+
+      const table = create();
+      assert.strictEqual(EtsTables.canonicalReference(ref), ref);
+
+      EtsTables.delete(table);
+      assert.strictEqual(EtsTables.canonicalReference(ref), ref);
+    });
+
+    it("a reference of another node, which isn't added to the node table", () => {
+      NodeTable.reset();
+      create();
+
+      const ref = Type.reference("my_node@my_host", 1, [3, 2, 1]);
+
+      assert.strictEqual(EtsTables.canonicalReference(ref), ref);
+      assert.isNull(NodeTable.getNodeAndCreation(1));
+    });
   });
 
   describe("create()", () => {
@@ -259,7 +329,7 @@ describe("EtsTables", () => {
       assert.strictEqual(EtsTables.find(table.id, "read"), "id");
     });
 
-    it("a copy of a deleted table's reference, once the original is gone", async () => {
+    it("a copy of a deleted table's reference that isn't the original object, once the original is gone", async () => {
       // In a function of its own, so no local variable here holds the table.
       const copy = (() => {
         const table = create();

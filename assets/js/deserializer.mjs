@@ -228,10 +228,12 @@ export default class Deserializer {
       }
 
       case "r":
-        return Type.reference(
-          $.#maybeDeserializeFromString(obj.n, version),
-          obj.c,
-          obj.i,
+        return ERTS.etsTables.canonicalReference(
+          Type.reference(
+            $.#maybeDeserializeFromString(obj.n, version),
+            obj.c,
+            obj.i,
+          ),
         );
 
       case "t":

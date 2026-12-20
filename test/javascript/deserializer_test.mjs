@@ -967,6 +967,32 @@ describe("Deserializer", () => {
         it("nested", () => {
           testNestedDeserialization(term);
         });
+
+        it("gives the original object for the reference of an ETS table", () => {
+          const ref = ERTS.etsTables.create({
+            heir: null,
+            isNamed: false,
+            keypos: 1,
+            name: Type.atom("my_table"),
+            protection: "protected",
+            type: "set",
+          }).id;
+
+          const otherRef = ERTS.uniqueReference();
+
+          try {
+            assert.strictEqual(deserialize(serialize(ref, "client")), ref);
+
+            ERTS.etsTables.delete(ERTS.etsTables.find(ref, "write"));
+            assert.strictEqual(deserialize(serialize(ref, "client")), ref);
+
+            const result = deserialize(serialize(otherRef, "client"));
+            assert.deepStrictEqual(result, otherRef);
+            assert.notStrictEqual(result, otherRef);
+          } finally {
+            ERTS.etsTables.reset();
+          }
+        });
       });
 
       describe("Regex struct", () => {

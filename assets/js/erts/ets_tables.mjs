@@ -23,7 +23,8 @@ const owned = new Map();
 
 // The references of deleted unnamed tables by their map key, held weakly. The BEAM has a different
 // error for the reference of a deleted table than for one that was never a table's, and it forgets
-// the deleted table's once nothing holds it. An entry goes when its reference is collected.
+// the deleted table's once nothing holds it or a copy of it. An entry goes when its reference is
+// collected, and a held copy is that same object, see canonicalReference().
 const deletedIds = new Map();
 
 const deletedIdsCleanup = new FinalizationRegistry((key) => {
@@ -76,6 +77,25 @@ export default class EtsTables {
   // Made public to make tests easier
   static deletedIds = deletedIds;
   static owned = owned;
+
+  // For the code that decodes references: returns the original object of a table's reference, given a
+  // copy of it, and the given reference when there's no such table or its original is gone. So
+  // holding a decoded copy keeps a deleted table's reference known, as on the BEAM.
+  static canonicalReference(reference) {
+    // Every decoded reference comes through here, and most pages have no tables. A reference of
+    // another node is never a table's, and encoding it would add its node to the node table.
+    if (
+      (unnamed.size === 0 && deletedIds.size === 0) ||
+      reference.node !== ERTS.nodeTable.CLIENT_NODE ||
+      reference.creation !== 0
+    ) {
+      return reference;
+    }
+
+    const key = Type.encodeMapKey(reference);
+
+    return unnamed.get(key)?.id ?? deletedIds.get(key)?.deref() ?? reference;
+  }
 
   // Makes an empty table owned by the current process and returns it, or returns null when the name
   // is taken. The options must be valid: type, keypos, protection and heir as in EtsTable, isNamed
