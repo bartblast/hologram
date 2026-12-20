@@ -25,6 +25,8 @@ describe("Process", () => {
     assert.isNull(process.result);
     assert.isNull(process.error);
     assert.isNull(process.exitReason);
+    assert.isFalse(process.trapExit);
+    assert.isNull(process.links);
     assert.deepStrictEqual(process.mailbox, []);
     assert.strictEqual(process.mailboxHead, 0);
     assert.strictEqual(process.receiveIndex, 0);

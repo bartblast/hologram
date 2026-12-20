@@ -16,6 +16,7 @@ import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
+import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -926,6 +927,786 @@ describe("Scheduler", () => {
         Scheduler.run();
 
         assertNothingLeft(process);
+      });
+    });
+  });
+
+  describe("links and exit signals", () => {
+    const kill = Type.atom("kill");
+    const killed = Type.atom("killed");
+    const normal = Type.atom("normal");
+    const reason = Type.atom("my_reason");
+
+    const exitMessage = (process, reason) =>
+      Type.tuple([Type.atom("EXIT"), process.pid, reason]);
+
+    // Sends an exit signal from the current process, like exit/2 does.
+    function exit(process, reason) {
+      Scheduler.exitSignal(Scheduler.current().pid, process, reason, "exit");
+    }
+
+    // Returns a block that exits with the reason, like exit/1.
+    function exiter(reason) {
+      return buildThrower(new HologramBoxedError(reason, Type.atom("exit")));
+    }
+
+    function linkKeys(process) {
+      return [...process.links.keys()];
+    }
+
+    // Starts a process that waits for a message that never comes.
+    function spawnWaiter() {
+      const process = Scheduler.spawn(
+        receiver(() => false),
+        [],
+      );
+
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+
+      return process;
+    }
+
+    function spawnTrappingWaiter() {
+      const process = spawnWaiter();
+      process.trapExit = true;
+
+      return process;
+    }
+
+    // Runs fun as the code of a new process, which returns :returned.
+    function runInProcess(fun) {
+      const process = Scheduler.spawn(() => {
+        fun(state.process);
+        x[0] = Type.atom("returned");
+        return state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      return process;
+    }
+
+    // The ProcessExit fun throws.
+    function processExitOf(fun) {
+      try {
+        fun();
+      } catch (error) {
+        assert.instanceOf(error, ProcessExit);
+        return error;
+      }
+
+      assert.fail("no ProcessExit was thrown");
+    }
+
+    function assertExited(process, expectedReason) {
+      assert.strictEqual(process.status, "exited");
+      assert.deepStrictEqual(process.exitReason, expectedReason);
+      assert.isNull(process.error);
+      assert.isNull(process.result);
+
+      assert.isNull(Scheduler.lookup(process.pid));
+      assert.isNull(process.frames);
+      assert.isNull(process.links);
+      assert.isNull(process.mailbox);
+      assert.isNull(process.next);
+      assert.isNull(process.receiveTimer);
+      assert.isNull(process.stack);
+      assert.isNull(process.timeoutNext);
+      assert.isNull(process.timers);
+      assert.isFalse(process.waitingForMessage);
+      assert.isNull(process.x);
+    }
+
+    function assertReturned(process) {
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, Type.atom("returned"));
+    }
+
+    describe("link() and unlink()", () => {
+      it("link() puts the link on both ends", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+
+        Scheduler.link(process1, process2);
+
+        assert.deepStrictEqual(
+          [...process1.links],
+          [[Type.encodeMapKey(process2.pid), process2.pid]],
+        );
+
+        assert.deepStrictEqual(
+          [...process2.links],
+          [[Type.encodeMapKey(process1.pid), process1.pid]],
+        );
+      });
+
+      it("link() links processes once", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+
+        Scheduler.link(process1, process2);
+        Scheduler.link(process2, process1);
+
+        assert.strictEqual(process1.links.size, 1);
+        assert.strictEqual(process2.links.size, 1);
+      });
+
+      it("link() doesn't link a process to itself", () => {
+        const process = spawnWaiter();
+
+        Scheduler.link(process, process);
+
+        assert.isNull(process.links);
+      });
+
+      it("link() throws for a process that ended, and links nothing", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        exit(process2, reason);
+
+        for (const [first, second] of [
+          [process1, process2],
+          [process2, process1],
+        ]) {
+          assert.throw(
+            () => Scheduler.link(first, second),
+            HologramInterpreterError,
+            "can't link a process that has ended",
+          );
+        }
+
+        assert.isNull(process1.links);
+        assert.isNull(process2.links);
+      });
+
+      it("unlink() takes the link from both ends, and no signal goes through it anymore", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        const process3 = spawnWaiter();
+        Scheduler.link(process1, process2);
+        Scheduler.link(process1, process3);
+
+        Scheduler.unlink(process2, process1);
+
+        assert.deepStrictEqual(linkKeys(process1), [
+          Type.encodeMapKey(process3.pid),
+        ]);
+        assert.strictEqual(process2.links.size, 0);
+
+        exit(process1, reason);
+
+        assert.strictEqual(process2.status, "waiting");
+        assertExited(process3, reason);
+      });
+
+      it("unlink() does nothing for processes that aren't linked", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+
+        Scheduler.unlink(process1, process2);
+
+        assert.isNull(process1.links);
+        assert.isNull(process2.links);
+      });
+    });
+
+    describe("from a process that ends by itself", () => {
+      // Starts a process with the entry, links it to the given one and runs it.
+      function runLinked(entry, linked) {
+        const process = Scheduler.spawn(entry, []);
+        Scheduler.link(process, linked);
+        Scheduler.run();
+
+        return process;
+      }
+
+      it("a normal end leaves a linked process alive, without the link", () => {
+        const linked = spawnWaiter();
+
+        const process = runLinked(identity, linked);
+
+        assert.strictEqual(process.status, "done");
+        assert.isNull(process.links);
+        assert.strictEqual(linked.status, "waiting");
+        assert.strictEqual(linked.links.size, 0);
+        assert.deepStrictEqual(liveMessages(linked), []);
+      });
+
+      it("a normal end sends a message to a linked process that traps exits", () => {
+        const linked = spawnTrappingWaiter();
+
+        const process = runLinked(identity, linked);
+
+        assert.deepStrictEqual(liveMessages(linked), [
+          exitMessage(process, normal),
+        ]);
+        assert.strictEqual(linked.links.size, 0);
+      });
+
+      it("an abnormal end ends a linked process with the same reason", () => {
+        const linked = spawnWaiter();
+
+        const process = runLinked(exiter(reason), linked);
+
+        assert.strictEqual(process.status, "failed");
+        assert.isNull(process.links);
+        assertExited(linked, reason);
+      });
+
+      it("an abnormal end sends a message to a linked process that traps exits", () => {
+        const linked = spawnTrappingWaiter();
+
+        const process = runLinked(exiter(reason), linked);
+
+        assert.strictEqual(linked.status, "waiting");
+        assert.deepStrictEqual(liveMessages(linked), [
+          exitMessage(process, reason),
+        ]);
+      });
+
+      it("an error ends a linked process with the reason and the stacktrace, and is reported once", () => {
+        const linked = spawnWaiter();
+
+        runLinked(buildThrower(new HologramBoxedError(reason)), linked);
+
+        assertExited(linked, Type.tuple([reason, Type.list()]));
+        sinon.assert.calledOnce(consoleErrorStub);
+      });
+
+      it("kill through a link ends the linked process with kill", () => {
+        const linked = spawnWaiter();
+
+        runLinked(exiter(kill), linked);
+
+        assertExited(linked, kill);
+      });
+
+      it("kill through a link is a message for a process that traps exits", () => {
+        const linked = spawnTrappingWaiter();
+
+        const process = runLinked(exiter(kill), linked);
+
+        assert.deepStrictEqual(liveMessages(linked), [
+          exitMessage(process, kill),
+        ]);
+      });
+    });
+
+    describe("through several links", () => {
+      it("end a whole chain, up to a process that traps exits", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        const process3 = spawnTrappingWaiter();
+        const process4 = spawnWaiter();
+        Scheduler.link(process1, process2);
+        Scheduler.link(process2, process3);
+        Scheduler.link(process3, process4);
+
+        exit(process1, reason);
+
+        assertExited(process1, reason);
+        assertExited(process2, reason);
+
+        assert.deepStrictEqual(liveMessages(process3), [
+          exitMessage(process2, reason),
+        ]);
+        assert.deepStrictEqual(linkKeys(process3), [
+          Type.encodeMapKey(process4.pid),
+        ]);
+
+        assert.strictEqual(process4.status, "waiting");
+      });
+
+      it("end a cycle", () => {
+        const processes = [spawnWaiter(), spawnWaiter(), spawnWaiter()];
+        Scheduler.link(processes[0], processes[1]);
+        Scheduler.link(processes[1], processes[2]);
+        Scheduler.link(processes[2], processes[0]);
+
+        exit(processes[1], reason);
+
+        processes.forEach((process) => assertExited(process, reason));
+      });
+
+      it("end a chain of 10,000 links", () => {
+        const processes = Array.from({length: 10_001}, () =>
+          Scheduler.spawn(identity, []),
+        );
+
+        for (let i = 1; i < processes.length; ++i) {
+          Scheduler.link(processes[i - 1], processes[i]);
+        }
+
+        exit(processes[0], reason);
+
+        assert.isTrue(
+          processes.every(
+            (process) =>
+              process.status === "exited" && process.exitReason === reason,
+          ),
+        );
+      });
+    });
+
+    describe("sent directly", () => {
+      it("end a process with the reason", () => {
+        const process = spawnWaiter();
+
+        exit(process, reason);
+
+        assertExited(process, reason);
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+
+      it("do nothing with the reason normal", () => {
+        const process = spawnWaiter();
+
+        exit(process, normal);
+
+        assert.strictEqual(process.status, "waiting");
+        assert.deepStrictEqual(liveMessages(process), []);
+      });
+
+      it("are a message for a process that traps exits, whatever the reason", () => {
+        const process = spawnTrappingWaiter();
+
+        exit(process, reason);
+        exit(process, normal);
+
+        const root = Scheduler.current();
+
+        assert.deepStrictEqual(liveMessages(process), [
+          exitMessage(root, reason),
+          exitMessage(root, normal),
+        ]);
+      });
+
+      it("wake a process that traps exits and waits for a message", () => {
+        const process = Scheduler.spawn(
+          receiver(() => true),
+          [],
+        );
+        process.trapExit = true;
+        Scheduler.run();
+
+        exit(process, reason);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+
+        assert.deepStrictEqual(
+          process.result,
+          exitMessage(Scheduler.current(), reason),
+        );
+      });
+
+      it("end a process with killed for kill, trapping exits or not", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnTrappingWaiter();
+
+        exit(process1, kill);
+        exit(process2, kill);
+
+        assertExited(process1, killed);
+        assertExited(process2, killed);
+      });
+
+      it("reach the processes linked to a killed one with the reason killed", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        const process3 = spawnTrappingWaiter();
+        Scheduler.link(process1, process2);
+        Scheduler.link(process1, process3);
+
+        exit(process1, kill);
+
+        assertExited(process2, killed);
+
+        assert.deepStrictEqual(liveMessages(process3), [
+          exitMessage(process1, killed),
+        ]);
+      });
+
+      it("do nothing to a process that ended", () => {
+        const process = spawnWaiter();
+        exit(process, reason);
+
+        exit(process, kill);
+
+        assertExited(process, reason);
+      });
+
+      it("end a queued process before it runs", () => {
+        const entry = sinon.spy();
+        const process = Scheduler.spawn(entry, []);
+
+        exit(process, reason);
+        Scheduler.run();
+
+        assertExited(process, reason);
+        sinon.assert.notCalled(entry);
+      });
+
+      it("end a process woken by a message before it runs again", () => {
+        const process = spawnWaiter();
+        Scheduler.send(process.pid, reason);
+
+        exit(process, reason);
+        Scheduler.run();
+
+        assertExited(process, reason);
+      });
+
+      it("end a waiting process along with its receive timeout, its timers and its links", () => {
+        const clock = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout", "performance"],
+        });
+
+        try {
+          const onTimeout = sinon.spy();
+
+          const process = Scheduler.spawn(
+            () => Scheduler.waitForMessage(identity, 1_000, onTimeout),
+            [],
+          );
+
+          Scheduler.run();
+
+          const linked = spawnTrappingWaiter();
+          Scheduler.link(process, linked);
+
+          const ref = ERTS.uniqueReference();
+          Scheduler.startTimer(ref, process.pid, reason, 500);
+          assert.strictEqual(clock.countTimers(), 2);
+
+          exit(process, reason);
+
+          assertExited(process, reason);
+          assert.strictEqual(clock.countTimers(), 0);
+          assert.isNull(Scheduler.readTimer(ref));
+          assert.strictEqual(linked.links.size, 0);
+
+          clock.tick(2_000);
+          Scheduler.run();
+          sinon.assert.notCalled(onTimeout);
+        } finally {
+          Scheduler.reset();
+          clock.restore();
+        }
+      });
+    });
+
+    describe("that reach the running process", () => {
+      it("end it with the reason it sent to itself", () => {
+        const process = runInProcess((self) => exit(self, reason));
+
+        assertExited(process, reason);
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+
+      it("end it with normal when it sent that to itself", () => {
+        const process = runInProcess((self) => exit(self, normal));
+
+        assertExited(process, normal);
+      });
+
+      it("don't end it with normal through a link", () => {
+        const process = runInProcess((self) =>
+          Scheduler.exitSignal(self.pid, self, normal, "link"),
+        );
+
+        assertReturned(process);
+      });
+
+      it("end it with killed when it sent kill to itself, trapping exits or not", () => {
+        const process1 = runInProcess((self) => exit(self, kill));
+
+        const process2 = runInProcess((self) => {
+          self.trapExit = true;
+          exit(self, kill);
+        });
+
+        assertExited(process1, killed);
+        assertExited(process2, killed);
+      });
+
+      it("are messages when it traps exits", () => {
+        let messages;
+
+        const process = runInProcess((self) => {
+          self.trapExit = true;
+          exit(self, reason);
+          exit(self, normal);
+          messages = liveMessages(self);
+        });
+
+        assertReturned(process);
+
+        assert.deepStrictEqual(messages, [
+          exitMessage(process, reason),
+          exitMessage(process, normal),
+        ]);
+      });
+
+      it("end it when it kills a process it's linked to", () => {
+        const linked = spawnWaiter();
+
+        const process = runInProcess((self) => {
+          Scheduler.link(self, linked);
+          exit(linked, kill);
+        });
+
+        assertExited(linked, killed);
+        assertExited(process, killed);
+      });
+
+      it("end it through a chain, after all the signals are delivered", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        const process3 = spawnWaiter();
+        Scheduler.link(process1, process2);
+
+        let statuses;
+
+        const process = runInProcess((self) => {
+          // Linked before process3, so its signal goes out before the one to process3.
+          Scheduler.link(self, process2);
+          Scheduler.link(process2, process3);
+
+          try {
+            exit(process1, reason);
+          } finally {
+            statuses = [process1, process2, process3, self].map(
+              ({status}) => status,
+            );
+          }
+        });
+
+        assert.deepStrictEqual(statuses, [
+          "exited",
+          "exited",
+          "exited",
+          "running",
+        ]);
+
+        assertExited(process, reason);
+      });
+
+      it("end it once when several processes it's linked to end", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        Scheduler.link(process1, process2);
+
+        const process = runInProcess((self) => {
+          Scheduler.link(self, process1);
+          Scheduler.link(self, process2);
+          exit(process1, reason);
+        });
+
+        assertExited(process, reason);
+      });
+
+      it("reach the other processes it's linked to", () => {
+        const linked = spawnWaiter();
+        const trapping = spawnTrappingWaiter();
+
+        const process = runInProcess((self) => {
+          Scheduler.link(self, linked);
+          Scheduler.link(self, trapping);
+          exit(self, reason);
+        });
+
+        assertExited(linked, reason);
+
+        assert.deepStrictEqual(liveMessages(trapping), [
+          exitMessage(process, reason),
+        ]);
+      });
+
+      it("aren't caught by a function that catches errors", () => {
+        const catcher = sinon.spy(buildCatcher());
+        catcher.catches = true;
+
+        const process = Scheduler.spawn(
+          buildCaller(() => exit(state.process, reason), catcher),
+          [],
+        );
+
+        Scheduler.run();
+
+        assertExited(process, reason);
+        sinon.assert.notCalled(catcher);
+      });
+
+      it("leave the loop running the other processes", () => {
+        Scheduler.spawn(() => exit(state.process, reason), []);
+        const process = Scheduler.spawn(identity, [1]);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+      });
+    });
+
+    describe("to the root process", () => {
+      let root;
+
+      beforeEach(() => {
+        root = Scheduler.current();
+      });
+
+      function assertIgnoredExitLogged(from, expectedReasonText) {
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          `Process #PID<0.0.0> can't end, so it ignored an exit signal from #PID<0.${from.id}.0>\n** (exit) ${expectedReasonText}`,
+        );
+      }
+
+      function assertRootLives() {
+        assert.strictEqual(Scheduler.current(), root);
+        assert.strictEqual(Scheduler.lookup(ERTS.INIT_PID), root);
+        assert.strictEqual(root.status, "running");
+        assert.isNull(root.exitReason);
+        assert.isArray(root.mailbox);
+      }
+
+      it("through a link are logged and dropped, and the link is gone", () => {
+        const other = spawnWaiter();
+        const process = Scheduler.spawn(exiter(reason), []);
+        Scheduler.link(root, other);
+        Scheduler.link(root, process);
+
+        Scheduler.run();
+
+        assertIgnoredExitLogged(process, ":my_reason");
+        assertRootLives();
+        assert.deepStrictEqual(linkKeys(root), [Type.encodeMapKey(other.pid)]);
+        assert.strictEqual(other.status, "waiting");
+      });
+
+      it("with the reason normal do nothing", () => {
+        const process = Scheduler.spawn(identity, []);
+        Scheduler.link(root, process);
+
+        Scheduler.run();
+
+        sinon.assert.notCalled(consoleErrorStub);
+        assertRootLives();
+        assert.strictEqual(root.links.size, 0);
+      });
+
+      it("sent by a process are logged and dropped, and the process goes on", () => {
+        const process = runInProcess(() => exit(root, reason));
+
+        assertReturned(process);
+        assertIgnoredExitLogged(process, ":my_reason");
+        assertRootLives();
+      });
+
+      it("with kill are logged and dropped, trapping exits or not", () => {
+        const process1 = runInProcess(() => exit(root, kill));
+        assertIgnoredExitLogged(process1, ":killed");
+
+        consoleErrorStub.resetHistory();
+        root.trapExit = true;
+
+        const process2 = runInProcess(() => exit(root, kill));
+        assertIgnoredExitLogged(process2, ":killed");
+
+        assert.deepStrictEqual(liveMessages(root), []);
+        assertRootLives();
+      });
+
+      it("are delivered to the other processes even when they can't be logged", () => {
+        consoleErrorStub.throws(new Error("boom"));
+
+        const linked = spawnWaiter();
+        const process = Scheduler.spawn(exiter(reason), []);
+        Scheduler.link(process, root);
+        Scheduler.link(process, linked);
+
+        assert.doesNotThrow(() => Scheduler.run());
+
+        sinon.assert.calledOnce(consoleErrorStub);
+        assertExited(linked, reason);
+      });
+
+      it("are messages when it traps exits", () => {
+        root.trapExit = true;
+
+        const process = Scheduler.spawn(exiter(reason), []);
+        Scheduler.link(root, process);
+        Scheduler.run();
+
+        assert.deepStrictEqual(liveMessages(root), [
+          exitMessage(process, reason),
+        ]);
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+
+      it("from its own call stop that call, with nothing logged and its links kept", () => {
+        const linked = spawnWaiter();
+        Scheduler.link(root, linked);
+        Scheduler.send(root.pid, reason);
+
+        for (const [sent, expected] of [
+          [reason, reason],
+          [normal, normal],
+          [kill, killed],
+        ]) {
+          const error = processExitOf(() => exit(root, sent));
+          assert.deepStrictEqual(error.reason, expected);
+        }
+
+        sinon.assert.notCalled(consoleErrorStub);
+        assertRootLives();
+        assert.strictEqual(root.links.size, 1);
+        assert.deepStrictEqual(liveMessages(root), [reason]);
+        assert.strictEqual(linked.status, "waiting");
+      });
+
+      it("from its own call with kill stop that call when it traps exits too", () => {
+        root.trapExit = true;
+
+        const error = processExitOf(() => exit(root, kill));
+
+        assert.deepStrictEqual(error.reason, killed);
+        assert.deepStrictEqual(liveMessages(root), []);
+      });
+
+      it("from its own call are messages when it traps exits", () => {
+        root.trapExit = true;
+
+        exit(root, reason);
+
+        assert.deepStrictEqual(liveMessages(root), [exitMessage(root, reason)]);
+      });
+
+      it("that come back from its own call through a chain stop that call", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        Scheduler.link(process1, process2);
+        Scheduler.link(process2, root);
+
+        const error = processExitOf(() => exit(process1, kill));
+
+        assert.deepStrictEqual(error.reason, killed);
+        assertExited(process1, killed);
+        assertExited(process2, killed);
+        assertRootLives();
+        assert.strictEqual(root.links.size, 0);
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+
+      it("reset() drops its links and its flag", () => {
+        root.trapExit = true;
+        Scheduler.link(root, spawnWaiter());
+
+        Scheduler.reset();
+
+        assert.isFalse(Scheduler.current().trapExit);
+        assert.isNull(Scheduler.current().links);
       });
     });
   });

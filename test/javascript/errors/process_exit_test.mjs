@@ -1,0 +1,45 @@
+"use strict";
+
+import {assert, defineRuntimeGlobals, sinon} from "../support/helpers.mjs";
+
+import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
+import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
+import Type from "../../../assets/js/type.mjs";
+
+defineRuntimeGlobals();
+
+describe("ProcessExit", () => {
+  const reason = Type.tuple([Type.atom("shutdown"), Type.integer(1)]);
+
+  afterEach(() => {
+    sinon.restore();
+  });
+
+  it("is an error with the reason, but not a boxed one", () => {
+    const error = new ProcessExit(reason);
+
+    assert.instanceOf(error, Error);
+    assert.notInstanceOf(error, HologramBoxedError);
+    assert.strictEqual(error.name, "ProcessExit");
+    assert.strictEqual(error.message, "** (exit) {:shutdown, 1}");
+    assert.strictEqual(error.reason, reason);
+  });
+
+  it("keeps the reason out of its enumerable properties", () => {
+    assert.notInclude(Object.keys(new ProcessExit(reason)), "reason");
+  });
+
+  it("has a fixed message when the reason can't be inspected", () => {
+    sinon.stub(Interpreter, "inspect").throws(new Error("boom"));
+
+    const error = new ProcessExit(reason);
+
+    assert.strictEqual(
+      error.message,
+      "** (exit) a reason that can't be inspected",
+    );
+
+    assert.strictEqual(error.reason, reason);
+  });
+});

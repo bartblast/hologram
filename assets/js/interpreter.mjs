@@ -13,6 +13,7 @@ import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import LiteralSet from "./literal_set.mjs";
 import NodeTable from "./erts/node_table.mjs";
 import PerformanceTimer from "./performance_timer.mjs";
+import ProcessExit from "./errors/process_exit.mjs";
 import ScriptEvaluator from "./script_evaluator.mjs";
 import StringOrder from "./string_order.mjs";
 import Type from "./type.mjs";
@@ -2460,6 +2461,8 @@ export default class Interpreter {
     afterBlock,
     context,
   ) {
+    let isProcessEnding = false;
+
     try {
       let bodyResult;
 
@@ -2509,10 +2512,14 @@ export default class Interpreter {
         context,
         Interpreter.raiseTryClauseError,
       );
+    } catch (error) {
+      isProcessEnding = error instanceof ProcessExit;
+      throw error;
     } finally {
       // The after block always runs (on success, handled failure, or
-      // re-propagated failure) and never changes the return value.
-      if (afterBlock !== null) {
+      // re-propagated failure) and never changes the return value. Only an
+      // exit signal that ends the process skips it, as on the BEAM.
+      if (afterBlock !== null && !isProcessEnding) {
         afterBlock(Interpreter.cloneContext(context));
       }
     }
@@ -2527,6 +2534,8 @@ export default class Interpreter {
     afterBlock,
     context,
   ) {
+    let isProcessEnding = false;
+
     try {
       let bodyResult;
 
@@ -2576,11 +2585,15 @@ export default class Interpreter {
         context,
         Interpreter.raiseTryClauseError,
       );
+    } catch (error) {
+      isProcessEnding = error instanceof ProcessExit;
+      throw error;
     } finally {
       // The after block always runs (on success, handled failure, or
-      // re-propagated failure) and never changes the return value. Awaiting
+      // re-propagated failure) and never changes the return value. Only an
+      // exit signal that ends the process skips it, as on the BEAM. Awaiting
       // settles an async after block before this function resolves.
-      if (afterBlock !== null) {
+      if (afterBlock !== null && !isProcessEnding) {
         await afterBlock(Interpreter.cloneContext(context));
       }
     }
