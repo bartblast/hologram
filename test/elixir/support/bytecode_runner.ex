@@ -97,6 +97,24 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
+  Returns the absolute file URL of the file at the given path in the repo, for JS to import it by.
+  """
+  @spec import_url(String.t()) :: String.t()
+  def import_url(path_in_root) do
+    # The URL is absolute, since a path relative to the script breaks when the tmp dir goes through
+    # a symlink (node resolves the script's real path). Path.expand/1 gives forward slashes, also
+    # on Windows, where the URL needs a third slash before the drive letter. Every character but
+    # the unreserved ones and the path and drive separators is escaped, so a # or ? in the path
+    # isn't read as a fragment or query.
+    path =
+      @root
+      |> Path.join(path_in_root)
+      |> URI.encode(&(URI.char_unreserved?(&1) or &1 in ~c"/:"))
+
+    if String.starts_with?(path, "/"), do: "file://" <> path, else: "file:///" <> path
+  end
+
+  @doc """
   Returns the keys of the instructions the module's functions use, without module_info/0,1:
   the opcode, or `{opcode, name}` for named instructions like `{:test, :is_list, ...}`.
   """
@@ -852,20 +870,6 @@ defmodule Hologram.Test.BytecodeRunner do
     binary
     |> beam_file()
     |> without_module_info()
-  end
-
-  # An absolute file URL, since a path relative to the script breaks when the tmp dir goes through
-  # a symlink (node resolves the script's real path). Path.expand/1 gives forward slashes, also on
-  # Windows, where the URL needs a third slash before the drive letter. Every character but the
-  # unreserved ones and the path and drive separators is escaped, so a # or ? in the path isn't
-  # read as a fragment or query.
-  defp import_url(path_in_root) do
-    path =
-      @root
-      |> Path.join(path_in_root)
-      |> URI.encode(&(URI.char_unreserved?(&1) or &1 in ~c"/:"))
-
-    if String.starts_with?(path, "/"), do: "file://" <> path, else: "file:///" <> path
   end
 
   defp decode_result(json) do

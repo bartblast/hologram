@@ -55,11 +55,11 @@ defmodule Hologram.Test.StdlibPageTest do
     id(X) -> X.
     """
 
-    page_js_path = Path.expand("../../javascript/support/stdlib_page.mjs", __DIR__)
+    page_url = BytecodeRunner.import_url("test/javascript/support/stdlib_page.mjs")
 
     # The case returns whether the dictionary was empty, and leaves a key in it.
     setup_js = """
-    const {runCase} = await import(#{Jason.encode!("file://" <> page_js_path)});
+    const {runCase} = await import("#{page_url}");
 
     Interpreter.defineErlangFunction("stdlib_page_test_suite", "my_case", 1, (_config) => {
       const isEmpty = ERTS.processDictionary.entries().length === 0;
