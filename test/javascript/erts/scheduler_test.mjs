@@ -3,11 +3,13 @@
 import {
   assert,
   assertBoxedError,
+  buildCantWaitErrorMsg,
   defineRuntimeGlobals,
   sinon,
   syncFunFixture,
 } from "../support/helpers.mjs";
 
+import ActionLock from "../../../assets/js/action_lock.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
@@ -1919,6 +1921,18 @@ describe("Scheduler", () => {
       );
     }
 
+    function buildCompiledFun(arity, env, lambda) {
+      return Type.compiledFunction(
+        module,
+        "-my_fun/0-fun-0-",
+        arity,
+        0,
+        12345,
+        env,
+        lambda,
+      );
+    }
+
     // Puts a frame and its marker on the stacks, as the entry of the calling function does.
     function enterCaller() {
       Scheduler.tracedEntry(buildFrame("caller"), () => null)(state.stack);
@@ -2013,18 +2027,72 @@ describe("Scheduler", () => {
     for (const caller of ["callFun", "callFunLast"]) {
       describe(`${caller}()`, () => {
         it("puts the env values of a compiled fun after the args", () => {
-          const fun = Type.compiledFunction(
-            module,
-            "-my_fun/0-fun-0-",
+          const fun = buildCompiledFun(
             1,
-            0,
-            12345,
             [b, c],
             globalThis.Erlang_Aaa_Bbb["pausable/2"],
           );
 
           assert.strictEqual(Scheduler[caller](fun, [a]), entry);
           assert.deepStrictEqual(x, [a, b, c]);
+        });
+
+        it("calls a compiled fun that can't pause and has no env values", () => {
+          const fun = buildCompiledFun(2, [], (...args) => Type.tuple(args));
+
+          assert.strictEqual(Scheduler[caller](fun, [a, b]), continuation);
+          assert.deepStrictEqual(x, [Type.tuple([a, b])]);
+          assert.deepStrictEqual(state.stack, ["saved"]);
+        });
+
+        it("calls a compiled fun that can't pause with the env values after the args", () => {
+          const fun = buildCompiledFun(1, [b, c], (...args) =>
+            Type.tuple(args),
+          );
+
+          assert.strictEqual(Scheduler[caller](fun, [a]), continuation);
+          assert.deepStrictEqual(x, [Type.tuple([a, b, c])]);
+          assert.deepStrictEqual(state.stack, ["saved"]);
+        });
+
+        it("raises undef for a compiled fun whose code isn't on the page", () => {
+          const fun = buildCompiledFun(1, [], Interpreter.PENDING_LAMBDA);
+
+          assertBoxedError(
+            () => Scheduler[caller](fun, [a]),
+            "UndefinedFunctionError",
+            "undefined function",
+          );
+
+          assert.deepStrictEqual(state.stack, ["saved", continuation]);
+        });
+
+        it("raises for a compiled fun that awaits a task, and the action keeps the lock", async () => {
+          ActionLock.acquire();
+
+          try {
+            const fun = buildCompiledFun(1, [], () =>
+              ActionLock.suspend(new Promise(() => {})),
+            );
+
+            assertBoxedError(
+              () => Scheduler[caller](fun, [a]),
+              "Hologram.MisuseError",
+              buildCantWaitErrorMsg(
+                "the anonymous function in :aaa_bbb.my_fun/0",
+                "it was called from code that can't wait for it",
+              ),
+            );
+
+            assert.deepStrictEqual(x, []);
+            assert.deepStrictEqual(state.stack, ["saved", continuation]);
+
+            // A stop at Task.await/1 takes effect in a microtask.
+            await nextMacrotask();
+            assert.isTrue(ActionLock.isHeld());
+          } finally {
+            ActionLock.reset();
+          }
         });
 
         it("raises for a term that isn't a fun and for a wrong number of args", () => {

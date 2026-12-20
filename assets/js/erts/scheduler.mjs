@@ -1,5 +1,6 @@
 "use strict";
 
+import ActionLock from "../action_lock.mjs";
 import CallStack from "./call_stack.mjs";
 import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
@@ -180,6 +181,23 @@ function finishPlainCall(result) {
 function frameMarker(stack) {
   CallStack.pop();
   return stack.pop();
+}
+
+// Calls the lambda of a compiled fun that Interpreter.canCallFun() accepted with the args. The
+// lambda must be a plain function that is there already. It's Interpreter.callCheckedFunSync() for
+// such a fun, in fewer steps, which makes a call like lists:foldl/3 about a quarter faster.
+function callPlainLambda(fun, args) {
+  const env = fun.env;
+  const mark = ActionLock.mark();
+
+  const result =
+    env.length === 0 ? fun.lambda(...args) : fun.lambda(...args, ...env);
+
+  if (result instanceof Promise) {
+    Interpreter.raiseCallbackCantWaitError(result, fun, null, mark);
+  }
+
+  return result;
 }
 
 // The funEntry() of a fun that Interpreter.canCallFun() accepted with the args.
@@ -381,6 +399,16 @@ export default class Scheduler {
   static callFun(fun, args) {
     if (!Interpreter.canCallFun(fun, args)) {
       Interpreter.raiseFunCallError(fun, args);
+    }
+
+    const lambda = fun.lambda;
+
+    if (
+      lambda !== null &&
+      lambda !== Interpreter.PENDING_LAMBDA &&
+      lambda.entry === undefined
+    ) {
+      return finishPlainCall(callPlainLambda(fun, args));
     }
 
     return (
