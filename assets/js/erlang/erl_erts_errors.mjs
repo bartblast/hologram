@@ -477,6 +477,9 @@ const Erlang_Erl_Erts_Errors = {
         return elementFragments(args[0], args[1]);
       }
 
+      case "exit":
+        return args?.length === 2 ? ["bad_destination"] : [];
+
       case "fun_info": {
         if (args?.length === 1) {
           return ["not_fun"];

@@ -1528,6 +1528,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang exit/2: invalid destination", () => {
+      const stacktrace = erlangStacktrace(
+        "exit",
+        Type.list([Type.atom("a"), Type.atom("b")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid destination")]]),
+      );
+    });
+
     it("erlang is_function/2: non-integer arity", () => {
       const stacktrace = erlangStacktrace(
         "is_function",

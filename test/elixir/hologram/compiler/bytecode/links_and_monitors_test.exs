@@ -36,10 +36,10 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
     """
   end
 
-  # For calls that wait, which only pausable code can do.
-  defp assert_waits_like_beam(source, calls, tmp_dir) do
+  # For calls that wait, which only pausable code can do. The opts go to run_js/4.
+  defp assert_waits_like_beam(source, calls, tmp_dir, opts \\ []) do
     binary = compile_erlang(source)
-    js_results = run_js(binary, calls, tmp_dir, pausable: :all)
+    js_results = run_js(binary, calls, tmp_dir, [pausable: :all] ++ opts)
 
     assert js_results == run_beam(binary, calls)
 
@@ -293,6 +293,205 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
                [{:error, :error, :badarg}, {:error, :error, :badarg}]
 
       assert_runs_like_beam(source, calls, tmp_dir)
+    end
+  end
+
+  describe "exit/2" do
+    test "to itself ends the caller, past any catch and after", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_exit_self, "f/1", """
+        f(Reason) ->
+          process_flag(trap_exit, true),
+          Self = self(),
+          Pid = waiting(fun() ->
+            try
+              exit(self(), Reason),
+              Self ! went_on
+            catch
+              _:_ -> Self ! caught
+            after
+              Self ! after_ran
+            end
+          end),
+          link(Pid),
+          Pid ! go,
+          Exit = receive {'EXIT', Pid, R} -> R end,
+          {Exit, receive M -> M after 50 -> none end}.
+        """)
+
+      calls = [{:f, [:normal]}, {:f, [:boom]}, {:f, [:kill]}]
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == [
+               {:ok, {:normal, :none}},
+               {:ok, {:boom, :none}},
+               {:ok, {:killed, :none}}
+             ]
+    end
+
+    test "to itself in a plain call stops it with the exit", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_exit_self_plain, "f/1", """
+        f(Reason) ->
+          try exit(self(), Reason) of
+            _ -> went_on
+          catch
+            _:_ -> caught
+          end.
+        """)
+
+      calls = [{:f, [:normal]}, {:f, [:boom]}]
+
+      assert run_beam(compile_erlang(source), calls) ==
+               [{:error, :exit, :normal}, {:error, :exit, :boom}]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "to itself when trapping gives an EXIT message, except for kill", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_exit_self_trapping, "f/1, kill/0", """
+        f(Reason) ->
+          process_flag(trap_exit, true),
+          Result = exit(self(), Reason),
+          Self = self(),
+          {Result, receive M -> M =:= {'EXIT', Self, Reason} after 0 -> none end}.
+        kill() ->
+          process_flag(trap_exit, true),
+          Pid = waiting(fun() ->
+            process_flag(trap_exit, true),
+            exit(self(), kill),
+            receive after 1000 -> alive end
+          end),
+          link(Pid),
+          Pid ! go,
+          receive {'EXIT', Pid, R} -> R end.
+        """)
+
+      calls = [{:f, [:normal]}, {:f, [:boom]}]
+
+      assert run_beam(compile_erlang(source), calls) == [{:ok, {true, true}}, {:ok, {true, true}}]
+      assert_runs_like_beam(source, calls, tmp_dir)
+      assert assert_waits_like_beam(source, [{:kill, []}], tmp_dir) == [{:ok, :killed}]
+    end
+
+    test "to another process", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_exit_other, "f/1, waiting_in_receive/0, trapping/1", """
+        f(Reason) ->
+          process_flag(trap_exit, true),
+          Pid = waiting(fun() -> ok end),
+          link(Pid),
+          Result = exit(Pid, Reason),
+          Pid ! go,
+          {Result, receive {'EXIT', Pid, R} -> R end}.
+        waiting_in_receive() ->
+          process_flag(trap_exit, true),
+          Pid = spawn(fun() -> receive after 60000 -> timeout end end),
+          link(Pid),
+          exit(Pid, boom),
+          receive {'EXIT', Pid, R} -> R end.
+        trapping(Reason) ->
+          Self = self(),
+          Pid = spawn(fun() ->
+            process_flag(trap_exit, true),
+            Self ! ready,
+            receive M -> Self ! {got, M} end
+          end),
+          receive ready -> ok end,
+          exit(Pid, Reason),
+          receive {got, M} -> M =:= {'EXIT', Self, Reason} end.
+        """)
+
+      calls = [
+        {:f, [:normal]},
+        {:f, [:boom]},
+        {:f, [:kill]},
+        {:waiting_in_receive, []},
+        {:trapping, [:normal]},
+        {:trapping, [:boom]}
+      ]
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == [
+               {:ok, {true, :normal}},
+               {:ok, {true, :boom}},
+               {:ok, {true, :killed}},
+               {:ok, :boom},
+               {:ok, true},
+               {:ok, true}
+             ]
+    end
+
+    test "to a process it's linked to ends the caller", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_exit_linked, "f/1", """
+        f(Reason) ->
+          process_flag(trap_exit, true),
+          Pid = waiting(fun() ->
+            Child = waiting(fun() -> ok end),
+            link(Child),
+            exit(Child, Reason),
+            receive after 1000 -> alive end
+          end),
+          link(Pid),
+          Pid ! go,
+          receive {'EXIT', Pid, R} -> R end.
+        """)
+
+      assert assert_waits_like_beam(source, [{:f, [:kill]}, {:f, [:boom]}], tmp_dir) ==
+               [{:ok, :killed}, {:ok, :boom}]
+    end
+
+    test "to a process that has ended, a port, a process of another node and a reference", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:links_test_exit_nowhere, "f/0, dead/0", """
+        f() ->
+          {exit(closed_port(), kill), exit(remote_pid(), kill), exit(make_ref(), kill),
+           receive M -> M after 0 -> none end}.
+        dead() -> exit(dead_pid(), kill).
+        """)
+
+      assert run_beam(compile_erlang(source), [{:f, []}]) == [{:ok, {true, true, true, :none}}]
+      assert_runs_like_beam(source, [{:f, []}], tmp_dir)
+      assert assert_waits_like_beam(source, [{:dead, []}], tmp_dir) == [{:ok, true}]
+    end
+
+    test "with a bad argument", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_exit_badarg, "f/1", """
+        f(atom) -> exit(a, boom);
+        f(name) -> exit({a, node()}, boom);
+        f(remote_port) -> exit(remote_port(), boom).
+        """)
+
+      calls = [{:f, [:atom]}, {:f, [:name]}, {:f, [:remote_port]}]
+
+      assert run_beam(compile_erlang(source), calls) ==
+               List.duplicate({:error, :error, :badarg}, 3)
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "Process.exit/2", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_process_exit, "f/0, itself/0", """
+        f() ->
+          process_flag(trap_exit, true),
+          Pid = waiting(fun() -> ok end),
+          link(Pid),
+          Result = 'Elixir.Process':exit(Pid, boom),
+          {Result, receive {'EXIT', Pid, R} -> R end}.
+        itself() -> 'Elixir.Process':exit(self(), boom).
+        """)
+
+      assert run_beam(compile_erlang(source), [{:itself, []}]) == [{:error, :exit, :boom}]
+      assert_runs_like_beam(source, [{:itself, []}], tmp_dir, setup_js: ir_js([Process]))
+
+      {Process, process_binary, _file} = :code.get_object_code(Process)
+
+      assert assert_waits_like_beam(source, [{:f, []}], tmp_dir, other_modules: [process_binary]) ==
+               [{:ok, {true, :boom}}]
     end
   end
 

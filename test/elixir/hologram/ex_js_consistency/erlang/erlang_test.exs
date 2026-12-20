@@ -6333,6 +6333,220 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "exit/2" do
+    # The client-only tests have no counterpart here:
+    # "throws a ProcessExit outside the loop when the caller sends itself a reason that ends it"
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    # Spawns a process that sets trap_exit, tells the caller it's ready, then sends the caller each
+    # message it gets.
+    defp spawn_waiting(trap_exit) do
+      test_pid = self()
+
+      pid =
+        spawn(fn ->
+          Process.flag(:trap_exit, trap_exit)
+          send(test_pid, :ready)
+          forward_messages(test_pid)
+        end)
+
+      assert_receive :ready
+      pid
+    end
+
+    defp forward_messages(dest) do
+      receive do
+        message -> send(dest, {:forwarded, message})
+      end
+
+      forward_messages(dest)
+    end
+
+    # Runs fun in a new process and gives the reason it ended with, and whether fun returned.
+    defp run_in_process(fun) do
+      test_pid = self()
+
+      {pid, monitor} =
+        spawn_monitor(fn ->
+          fun.(self())
+          send(test_pid, :reached)
+          # A signal can reach the process after the call returns, so it waits for it.
+          receive do
+          after
+            100 -> :ok
+          end
+        end)
+
+      assert_receive {:DOWN, ^monitor, :process, ^pid, reason}
+
+      reached =
+        receive do
+          :reached -> true
+        after
+          0 -> false
+        end
+
+      {reason, reached}
+    end
+
+    test "ends a process that doesn't trap exits with the reason" do
+      pid = spawn_waiting(false)
+      monitor = Process.monitor(pid)
+
+      assert :erlang.exit(pid, :my_reason) === true
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :my_reason}
+    end
+
+    test "does nothing to a process that doesn't trap exits for normal" do
+      pid = spawn_waiting(false)
+
+      assert :erlang.exit(pid, :normal) === true
+      send(pid, :alive)
+      assert_receive {:forwarded, :alive}
+    end
+
+    test "gives a process that traps exits an EXIT message from the caller" do
+      pid = spawn_waiting(true)
+      test_pid = self()
+
+      assert :erlang.exit(pid, :my_reason) === true
+      assert :erlang.exit(pid, :normal) === true
+
+      assert_receive {:forwarded, {:EXIT, ^test_pid, :my_reason}}
+      assert_receive {:forwarded, {:EXIT, ^test_pid, :normal}}
+    end
+
+    test "ends a process with killed for kill, also when it traps exits" do
+      pid = spawn_waiting(false)
+      trapping = spawn_waiting(true)
+      monitor = Process.monitor(pid)
+      trapping_monitor = Process.monitor(trapping)
+
+      assert :erlang.exit(pid, :kill) === true
+      assert :erlang.exit(trapping, :kill) === true
+
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
+      assert_receive {:DOWN, ^trapping_monitor, :process, ^trapping, :killed}
+    end
+
+    test "ends a process that waits in a receive with a timeout, with nothing of it left" do
+      pid =
+        spawn(fn ->
+          receive do
+          after
+            60_000 -> :ok
+          end
+        end)
+
+      monitor = Process.monitor(pid)
+
+      assert :erlang.exit(pid, :my_reason) === true
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :my_reason}
+    end
+
+    test "ends the processes linked to the one it ends" do
+      linked = spawn_waiting(false)
+      test_pid = self()
+
+      pid =
+        spawn(fn ->
+          Process.link(linked)
+          send(test_pid, :linked)
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive :linked
+      linked_monitor = Process.monitor(linked)
+
+      assert :erlang.exit(pid, :kill) === true
+      assert_receive {:DOWN, ^linked_monitor, :process, ^linked, :killed}
+    end
+
+    test "ends the caller when it kills a process the caller is linked to" do
+      child = spawn_waiting(false)
+
+      {reason, _reached} =
+        run_in_process(fn _self ->
+          Process.link(child)
+          :erlang.exit(child, :kill)
+        end)
+
+      assert reason == :killed
+    end
+
+    test "ends the caller that sends itself a reason" do
+      assert run_in_process(&:erlang.exit(&1, :my_reason)) == {:my_reason, false}
+    end
+
+    test "ends the caller that sends itself normal when it doesn't trap exits" do
+      assert run_in_process(&:erlang.exit(&1, :normal)) == {:normal, false}
+    end
+
+    test "ends the caller that sends itself kill with killed, also when it traps exits" do
+      result =
+        run_in_process(fn self ->
+          Process.flag(:trap_exit, true)
+          :erlang.exit(self, :kill)
+        end)
+
+      assert result == {:killed, false}
+    end
+
+    test "gives the caller that traps exits an EXIT message for what it sends itself" do
+      test_pid = self()
+
+      {reason, reached} =
+        run_in_process(fn self ->
+          Process.flag(:trap_exit, true)
+          assert :erlang.exit(self, :normal) === true
+          assert :erlang.exit(self, :my_reason) === true
+          send(test_pid, {:messages, Process.info(self, :messages)})
+        end)
+
+      assert {reason, reached} == {:normal, true}
+
+      assert_receive {:messages, {:messages, messages}}
+      assert [{:EXIT, pid, :normal}, {:EXIT, pid, :my_reason}] = messages
+      assert is_pid(pid)
+    end
+
+    test "does nothing for a process that has ended, a PID of the client's node from another creation, a process of another node, a port or a reference" do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      for dest <- [pid, remote_pid(node(), 7), remote_pid(), closed_port(), make_ref()] do
+        assert :erlang.exit(dest, :kill) === true
+      end
+
+      assert Process.info(self(), :messages) == {:messages, []}
+    end
+
+    test "raises ArgumentError if the destination is not a pid, a port or a reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :exit, [:a, :my_reason]}
+    end
+
+    test "raises ArgumentError if the destination is a port of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :exit, [remote_port(), :my_reason]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.exit(arg, :my_reason)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :exit, [:a, :my_reason], @erts_info}
+    end
+  end
+
   describe "float/1" do
     test "converts integer to float" do
       assert :erlang.float(1) == 1.0

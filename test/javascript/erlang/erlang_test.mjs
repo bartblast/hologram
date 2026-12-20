@@ -12187,6 +12187,267 @@ describe("Erlang", () => {
     });
   });
 
+  describe("exit/2", () => {
+    const exit = Erlang["exit/2"];
+    const kill = Type.atom("kill");
+    const killed = Type.atom("killed");
+    const normal = Type.atom("normal");
+    const reason = Type.atom("my_reason");
+    const remotePid = Type.pid("a@host", [5, 0, 7]);
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    function spawnWaiting(trapExit = false) {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      process.trapExit = trapExit;
+      Scheduler.run();
+
+      return process;
+    }
+
+    function deadPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+
+      return process.pid;
+    }
+
+    // Runs fun in a new process, with the process's PID, and returns the process once it ended.
+    // reached is true when fun returned.
+    function runInProcess(fun) {
+      const result = {reached: false};
+
+      result.process = Scheduler.spawn(() => {
+        fun(Scheduler.current().pid);
+        result.reached = true;
+
+        return Scheduler.state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      return result;
+    }
+
+    function assertExited(process, expectedReason) {
+      assert.strictEqual(process.status, "exited");
+      assert.deepStrictEqual(process.exitReason, expectedReason);
+    }
+
+    const exitMessage = (pid, reason) =>
+      Type.tuple([Type.atom("EXIT"), pid, reason]);
+
+    it("ends a process that doesn't trap exits with the reason", () => {
+      const process = spawnWaiting();
+
+      assertBoxedTrue(exit(process.pid, reason));
+      assertExited(process, reason);
+      assert.isNull(Scheduler.lookup(process.pid));
+    });
+
+    it("does nothing to a process that doesn't trap exits for normal", () => {
+      const process = spawnWaiting();
+
+      assertBoxedTrue(exit(process.pid, normal));
+      assert.strictEqual(process.status, "waiting");
+      assert.strictEqual(Scheduler.lookup(process.pid), process);
+    });
+
+    it("gives a process that traps exits an EXIT message from the caller", () => {
+      const process = spawnWaiting(true);
+
+      assertBoxedTrue(exit(process.pid, reason));
+      assertBoxedTrue(exit(process.pid, normal));
+
+      assert.deepStrictEqual(process.mailbox, [
+        exitMessage(ERTS.INIT_PID, reason),
+        exitMessage(ERTS.INIT_PID, normal),
+      ]);
+
+      assert.isNull(process.exitReason);
+    });
+
+    it("ends a process with killed for kill, also when it traps exits", () => {
+      const process = spawnWaiting();
+      const trapping = spawnWaiting(true);
+
+      assertBoxedTrue(exit(process.pid, kill));
+      assertBoxedTrue(exit(trapping.pid, kill));
+
+      assertExited(process, killed);
+      assertExited(trapping, killed);
+    });
+
+    it("ends a process that waits in a receive with a timeout, with nothing of it left", () => {
+      const clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+
+      try {
+        const onTimeout = sinon.spy();
+
+        const process = Scheduler.spawn(
+          () => Scheduler.waitForMessage(() => null, 60_000, onTimeout),
+          [],
+        );
+
+        Scheduler.run();
+        assert.strictEqual(clock.countTimers(), 1);
+
+        assertBoxedTrue(exit(process.pid, reason));
+
+        assertExited(process, reason);
+        assert.strictEqual(clock.countTimers(), 0);
+
+        clock.tick(120_000);
+        Scheduler.run();
+        sinon.assert.notCalled(onTimeout);
+      } finally {
+        Scheduler.reset();
+        clock.restore();
+      }
+    });
+
+    it("ends the processes linked to the one it ends", () => {
+      const process = spawnWaiting();
+      const linked = spawnWaiting();
+      Scheduler.link(process, linked);
+
+      assertBoxedTrue(exit(process.pid, kill));
+
+      assertExited(process, killed);
+      assertExited(linked, killed);
+    });
+
+    it("ends the caller when it kills a process the caller is linked to", () => {
+      const child = spawnWaiting();
+
+      const {process, reached} = runInProcess(() => {
+        Scheduler.link(Scheduler.current(), child);
+        exit(child.pid, kill);
+      });
+
+      assert.isFalse(reached);
+      assertExited(child, killed);
+      assertExited(process, killed);
+    });
+
+    it("ends the caller that sends itself a reason", () => {
+      const {process, reached} = runInProcess((self) => exit(self, reason));
+
+      assert.isFalse(reached);
+      assertExited(process, reason);
+    });
+
+    it("ends the caller that sends itself normal when it doesn't trap exits", () => {
+      const {process, reached} = runInProcess((self) => exit(self, normal));
+
+      assert.isFalse(reached);
+      assertExited(process, normal);
+    });
+
+    it("ends the caller that sends itself kill with killed, also when it traps exits", () => {
+      const {process, reached} = runInProcess((self) => {
+        Scheduler.current().trapExit = true;
+        exit(self, kill);
+      });
+
+      assert.isFalse(reached);
+      assertExited(process, killed);
+    });
+
+    it("gives the caller that traps exits an EXIT message for what it sends itself", () => {
+      let mailbox = null;
+
+      const {process, reached} = runInProcess((self) => {
+        Scheduler.current().trapExit = true;
+        assertBoxedTrue(exit(self, normal));
+        assertBoxedTrue(exit(self, reason));
+        mailbox = [...Scheduler.current().mailbox];
+      });
+
+      assert.isTrue(reached);
+      assert.strictEqual(process.status, "done");
+
+      assert.deepStrictEqual(mailbox, [
+        exitMessage(process.pid, normal),
+        exitMessage(process.pid, reason),
+      ]);
+    });
+
+    // Client-only: the root process can't end, so the call stops with the exit.
+    it("throws a ProcessExit outside the loop when the caller sends itself a reason that ends it", () => {
+      for (const [sent, expected] of [
+        [reason, reason],
+        [normal, normal],
+        [kill, killed],
+      ]) {
+        const error = catchError(() => exit(ERTS.INIT_PID, sent));
+
+        assert.instanceOf(error, ProcessExit);
+        assert.deepStrictEqual(error.reason, expected);
+      }
+    });
+
+    it("does nothing for a process that has ended, a PID of the client's node from another creation, a process of another node, a port or a reference", () => {
+      for (const dest of [
+        deadPid(),
+        Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7]),
+        remotePid,
+        closedPort,
+        Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]),
+        Type.reference("a@host", 5, [3, 2, 1]),
+      ]) {
+        assertBoxedTrue(exit(dest, kill));
+      }
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
+    it("raises ArgumentError if the destination is not a pid, a port or a reference", () => {
+      assertBoxedError(
+        () => exit(atomA, reason),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid destination"),
+      );
+    });
+
+    it("raises ArgumentError if the destination is a port of another node", () => {
+      assertBoxedError(
+        () => exit(remotePort, reason),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid destination"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      assert.deepStrictEqual(catchError(() => exit(atomA, reason)).stacktrace, [
+        ertsErrorFrame("exit", Type.list([atomA, reason])),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
+      ERTS.scheduler = null;
+
+      for (const dest of [ERTS.INIT_PID, atomA]) {
+        assert.throw(
+          () => exit(dest, reason),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
   describe("float/1", () => {
     const float = Erlang["float/1"];
 
