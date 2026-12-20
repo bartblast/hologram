@@ -4,6 +4,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   # Calls, returns, BIFs and float registers (#2279).
 
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Blocks
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Encoder
 
@@ -58,13 +59,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
   def encode(:return, context) do
     {x0, new_context} = Context.register(context, {:x, 0})
-    {"return #{x0};", new_context}
+    {Context.return_js(new_context, x0), new_context}
   end
 
   def encode({:call, _arity, mfa}, context) do
-    {target, target_context} = local_target(context, mfa)
-    {x0, new_context} = Context.register(target_context, {:x, 0})
-    {[Context.location_js(context), x0, " = ", target, ";"], new_context}
+    if split?(context, mfa),
+      do: split_call(context, mfa, local_entry(context, mfa)),
+      else: direct_call(context, mfa)
   end
 
   def encode({:call_last, arity, mfa, _dealloc}, context),
@@ -83,38 +84,54 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       ),
       do: Context.jump(context, entry)
 
-  def encode({:call_only, _arity, {module, name, arity} = mfa}, context) do
-    {target, new_context} = local_target(context, mfa)
-    {[tail_call_js(context, module, name, arity), "return ", target, ";"], new_context}
+  def encode({:call_only, _arity, mfa}, context) do
+    if split?(context, mfa),
+      do: entry_tail_call(mfa, local_entry(context, mfa)),
+      else: direct_tail_call(context, mfa)
   end
 
+  def encode({:call_ext, _arity, {:extfunc, :erlang, :apply, arity}}, context)
+      when arity in [2, 3],
+      do: encode_apply(context, erlang_apply(context, arity))
+
   def encode({:call_ext, _arity, {:extfunc, module, name, arity}}, context) do
-    {target, target_context} = external_target(context, module, name, arity)
-    {x0, new_context} = Context.register(target_context, {:x, 0})
-    {[Context.location_js(context), x0, " = ", target, ";"], new_context}
+    mfa = {module, name, arity}
+
+    if split?(context, mfa) do
+      split_call(context, mfa, external_entry(context, mfa))
+    else
+      {target, target_context} = external_target(context, module, name, arity)
+      {x0, new_context} = Context.register(target_context, {:x, 0})
+      {[Context.location_js(context), x0, " = ", target, ";"], new_context}
+    end
   end
 
   def encode({:call_ext_last, arity, mfa, _dealloc}, context),
     do: encode({:call_ext_only, arity, mfa}, context)
 
+  def encode({:call_ext_only, _arity, {:extfunc, :erlang, :apply, arity}}, context)
+      when arity in [2, 3],
+      do: encode_tail_apply(context, erlang_apply(context, arity))
+
   def encode({:call_ext_only, _arity, {:extfunc, module, name, arity}}, context) do
-    {target, new_context} = external_target(context, module, name, arity)
-    {[tail_call_js(context, module, name, arity), "return ", target, ";"], new_context}
+    mfa = {module, name, arity}
+
+    if split?(context, mfa) do
+      entry_tail_call(mfa, external_entry(context, mfa))
+    else
+      {target, new_context} = external_target(context, module, name, arity)
+
+      {[tail_call_js(context, module, name, arity), Context.return_js(new_context, target)],
+       new_context}
+    end
   end
 
   # The hand-written apply/3 gives the BEAM's badarg and undef errors and checks exports, through
   # the Interpreter's forms of it that also handle a function returning a promise.
-  def encode({:apply, arity}, context) do
-    {target, target_context} = apply_target(context, arity)
-    {x0, new_context} = Context.register(target_context, {:x, 0})
-    {[Context.location_js(context), x0, " = ", target, ";"], new_context}
-  end
+  def encode({:apply, arity}, context), do: encode_apply(context, apply_call(context, arity))
 
-  # The BEAM drops the caller's frame whatever apply calls, a BIF included.
-  def encode({:apply_last, arity, _dealloc}, context) do
-    {target, new_context} = apply_target(context, arity)
-    {[Context.tail_call_js(context), "return ", target, ";"], new_context}
-  end
+  def encode({:apply_last, arity, _dealloc}, context),
+    do: encode_tail_apply(context, apply_call(context, arity))
 
   def encode({:bif, name, _fail, [left, right], dst}, context)
       when is_map_key(@float_ops, name) do
@@ -201,6 +218,59 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       when is_tuple(instruction) and elem(instruction, 0) in @no_ops,
       do: {[], context}
 
+  # Pausable code enters a function of the pausable set through the scheduler loop, and calls any
+  # other function directly.
+  defp split?(%Context{mode: :pausable} = context, mfa), do: Context.pausable?(context, mfa)
+
+  defp split?(_context, _mfa), do: false
+
+  defp direct_call(context, mfa) do
+    {target, target_context} = local_target(context, mfa)
+    {x0, new_context} = Context.register(target_context, {:x, 0})
+    {[Context.location_js(context), x0, " = ", target, ";"], new_context}
+  end
+
+  defp direct_tail_call(context, {module, name, arity} = mfa) do
+    {target, new_context} = local_target(context, mfa)
+
+    {[tail_call_js(context, module, name, arity), Context.return_js(new_context, target)],
+     new_context}
+  end
+
+  defp split_call(context, {module, name, arity} = mfa, {entry_js, entry_context}) do
+    {args_js, args_context} = pass_args(entry_context, mfa)
+    callee = "the call of #{Exception.format_mfa(module, name, arity)}"
+    {js, new_context} = Blocks.split_call(args_context, entry_js, callee)
+    {[Context.location_js(context), args_js, js], new_context}
+  end
+
+  # The frame goes away before the callee starts, as on the BEAM, so no location is written on it.
+  defp entry_tail_call(mfa, {entry_js, entry_context}) do
+    {args_js, new_context} = pass_args(entry_context, mfa)
+    {[args_js, Blocks.tail_call_js(entry_js)], new_context}
+  end
+
+  defp pass_args(context, {_module, _name, arity}) do
+    Enum.map_reduce(0..(arity - 1)//1, context, fn i, acc ->
+      {name, new_acc} = Context.register(acc, {:x, i})
+      {"X[#{i}] = #{name}; ", new_acc}
+    end)
+  end
+
+  # A function left out of the output is entered through the module proxy, as in local_target/2.
+  defp local_entry(%Context{module: module} = context, {module, name, arity} = mfa)
+       when is_map_key(context.functions, {name, arity}) do
+    {"#{Context.local_function(context, mfa)}.entry",
+     Context.put_call(context, {:local, {name, arity}})}
+  end
+
+  defp local_entry(context, mfa), do: external_entry(context, mfa)
+
+  # The proxy gives a function it doesn't have, like an unexported one, an entry that raises undef.
+  defp external_entry(context, {module, name, arity} = mfa) do
+    {"#{external_function(context, module, name, arity)}.entry", Context.put_call(context, mfa)}
+  end
+
   defp encode_bif(name, {:f, 0}, args, dst, context) do
     {target, target_context} = bif_target(context, name, args)
     {dst, new_context} = Context.operand(target_context, dst)
@@ -279,15 +349,61 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     end
   end
 
+  # The call whose function is known only at run time is given as the JS of the plain call, and the
+  # name and the args of the scheduler function that makes it in pausable code.
+  defp encode_apply(
+         %Context{mode: :pausable} = context,
+         {plain_js, {name, args_js}, call_context}
+       ) do
+    target_js = %{
+      call: "$.#{name}(#{args_js})",
+      entry: "$.#{name}Entry(#{args_js})",
+      plain: plain_js
+    }
+
+    {js, new_context} = Blocks.split_dynamic_call(call_context, target_js, "the apply")
+    {[Context.location_js(context), js], new_context}
+  end
+
+  defp encode_apply(context, {plain_js, _scheduler_call, call_context}) do
+    {x0, new_context} = Context.register(call_context, {:x, 0})
+    {[Context.location_js(context), x0, " = ", plain_js, ";"], new_context}
+  end
+
+  # The BEAM drops the caller's frame whatever apply calls, a BIF included.
+  defp encode_tail_apply(
+         %Context{mode: :pausable} = context,
+         {_plain_js, {name, args_js}, new_context}
+       ),
+       do: {[Context.tail_call_js(context), "return $.#{name}Last(#{args_js});"], new_context}
+
+  defp encode_tail_apply(context, {plain_js, _scheduler_call, new_context}),
+    do: {[Context.tail_call_js(context), Context.return_js(context, plain_js)], new_context}
+
   # The args are in x0..x(n-1), the module in x(n) and the function in x(n+1).
-  defp apply_target(context, arity) do
+  defp apply_call(context, arity) do
     {args, args_context} = args(context, arity)
     {module, module_context} = Context.register(args_context, {:x, arity})
     {name, name_context} = Context.register(module_context, {:x, arity + 1})
 
-    new_context = put_external_call(name_context, {:erlang, :apply, 3})
+    apply_function(name_context, module, name, "Type.list([#{args}])")
+  end
 
-    {apply_js(context, module, name, "Type.list([#{args}])"), new_context}
+  defp erlang_apply(context, 2) do
+    {call_js, new_context} = external_target(context, :erlang, :apply, 2)
+    {call_js, {"applyFun", "x0, x1"}, new_context}
+  end
+
+  defp erlang_apply(context, 3) do
+    {[module, name, args_list], args_context} =
+      Enum.map_reduce(0..2, context, &Context.register(&2, {:x, &1}))
+
+    apply_function(args_context, module, name, args_list)
+  end
+
+  defp apply_function(context, module, name, args_list) do
+    {apply_js(context, module, name, args_list), {"apply", "#{module}, #{name}, #{args_list}"},
+     put_external_call(context, {:erlang, :apply, 3})}
   end
 
   # Waiting code waits for the function apply calls. Other code raises when it returns a promise,
@@ -295,33 +411,30 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   defp apply_js(%Context{mode: :waiting}, module, name, args_list),
     do: "(await Interpreter.asyncApply(#{module}, #{name}, #{args_list}))"
 
-  defp apply_js(%Context{mode: :plain}, module, name, args_list),
+  defp apply_js(_context, module, name, args_list),
     do: "Interpreter.applySync(#{module}, #{name}, #{args_list})"
-
-  defp external_target(context, :erlang, :apply, 3) do
-    {[module, name, args_list], args_context} =
-      Enum.map_reduce(0..2, context, &Context.register(&2, {:x, &1}))
-
-    {apply_js(context, module, name, args_list),
-     put_external_call(args_context, {:erlang, :apply, 3})}
-  end
 
   defp external_target(context, module, name, arity) do
     {args, args_context} = args(context, arity)
     mfa = {module, name, arity}
-    class = Encoder.encode_module_ref(module, context.module)
     new_context = put_external_call(args_context, mfa)
 
     call =
       case context.mode do
         :waiting ->
+          class = Encoder.encode_module_ref(module, context.module)
           Encoder.encode_waiting_remote_call(class, mfa, args, context.async_mfas)
 
-        :plain ->
-          "#{class}[#{Encoder.encode_as_string("#{name}/#{arity}")}](#{args})"
+        _plain_or_pausable ->
+          "#{external_function(context, module, name, arity)}(#{args})"
       end
 
     {call, new_context}
+  end
+
+  defp external_function(context, module, name, arity) do
+    class = Encoder.encode_module_ref(module, context.module)
+    "#{class}[#{Encoder.encode_as_string("#{name}/#{arity}")}]"
   end
 
   # apply/3 calls a function known only at run time, whether erlc emits it as an apply instruction

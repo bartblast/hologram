@@ -129,12 +129,21 @@ export default class Interpreter {
           .slice(0, separatorIndex)
           .replace(/@async$/, "");
 
-        return (...args) =>
+        const raiseUndefined = (...args) =>
           Interpreter.raiseUndefinedFunctionError(
             target.__exModule__,
             functionName,
             args,
           );
+
+        // Pausable code enters a function through its entry block, with the args in the registers
+        // (see definePausableFunction()).
+        const arity = Number(key.slice(separatorIndex + 1));
+
+        raiseUndefined.entry = () =>
+          raiseUndefined(...Interpreter.scheduler().state.x.slice(0, arity));
+
+        return raiseUndefined;
       }
 
       // Any other key names no function, so there are no args to carry.
@@ -490,16 +499,7 @@ export default class Interpreter {
       Interpreter.raiseFunCallError(fun, argsArray);
     }
 
-    // A compiled fun's lambda pushes its own frame.
-    if (fun.lambda !== null) {
-      return Interpreter.#callCompiledFun(fun, argsArray);
-    }
-
-    return Interpreter.#callAnonymousFunctionClauses(
-      fun,
-      fun.clauses,
-      argsArray,
-    );
+    return Interpreter.#callCheckedFun(fun, argsArray);
   }
 
   // The callAnonymousFunction() waiting code makes. A closure built in waiting code runs its
@@ -552,14 +552,37 @@ export default class Interpreter {
   // it raises an error that says so instead. The caller, when given, is the text that names the
   // function making the call.
   static callAnonymousFunctionSync(fun, argsArray, caller = null) {
+    if (!Interpreter.canCallFun(fun, argsArray)) {
+      Interpreter.raiseFunCallError(fun, argsArray);
+    }
+
+    return Interpreter.callCheckedFunSync(fun, argsArray, caller);
+  }
+
+  // The callAnonymousFunctionSync() of a fun that canCallFun() accepted with the args.
+  static callCheckedFunSync(fun, argsArray, caller = null) {
     const mark = ActionLock.mark();
-    const result = Interpreter.callAnonymousFunction(fun, argsArray);
+    const result = Interpreter.#callCheckedFun(fun, argsArray);
 
     if (result instanceof Promise) {
       Interpreter.raiseCallbackCantWaitError(result, fun, caller, mark);
     }
 
     return result;
+  }
+
+  // The callAnonymousFunction() of a fun that canCallFun() accepted with the args.
+  static #callCheckedFun(fun, argsArray) {
+    // A compiled fun's lambda pushes its own frame.
+    if (fun.lambda !== null) {
+      return Interpreter.#callCompiledFun(fun, argsArray);
+    }
+
+    return Interpreter.#callAnonymousFunctionClauses(
+      fun,
+      fun.clauses,
+      argsArray,
+    );
   }
 
   // Calls the lambda of a compiled fun that canCallFun() accepted, or its waiting copy when waiting
@@ -679,7 +702,7 @@ export default class Interpreter {
 
     Interpreter.markTailCall();
 
-    return Interpreter.callAnonymousFunctionSync(fun, argsArray);
+    return Interpreter.callCheckedFunSync(fun, argsArray);
   }
 
   // The callFunLast() waiting code makes: the fun runs its waiting version, as in
@@ -1185,16 +1208,7 @@ export default class Interpreter {
       moduleProxy.__exports__.add(functionArityStr);
     }
 
-    // A compiled function's waiting copy that only released scripts defined can be stale, as the
-    // function may have changed or left the copy set, so waiting code calls the function itself
-    // again (see waitingFunction()). A key no script defined, like a port's async twin, stays.
-    const copyKey = `${functionName}@async/${arity}`;
-    const scripts = Interpreter.#copyScripts.get(moduleProxy)?.get(copyKey);
-
-    if (scripts && !Interpreter.#isCopyHeld(scripts)) {
-      scripts.clear();
-      delete moduleProxy[copyKey];
-    }
+    Interpreter.#dropStaleCopy(moduleProxy, functionName, arity);
 
     return wrapper;
   }
@@ -1336,6 +1350,70 @@ export default class Interpreter {
 
       throw new HologramInterpreterError(message);
     };
+  }
+
+  // Registers a compiled Erlang function that can pause, and returns it. Its code runs as blocks of
+  // the scheduler loop (see erts/scheduler.mjs), which are all the one JS function given here as
+  // code. catches tells whether it handles the errors of the functions it calls. Pausable code
+  // calls the function by returning its entry block. JS code can't call it, so the function itself,
+  // which is what JS code finds on the module proxy, raises. Only an exported function goes on the
+  // module proxy, as in defineErlangFunction().
+  //
+  // Client stacktraces are read here, once, and not on each call, which would make calls slower. So
+  // Hologram.config and ERTS.scheduler have to be set before the functions are defined.
+  static definePausableFunction(
+    moduleExName,
+    functionName,
+    arity,
+    code,
+    isExported = true,
+    catches = false,
+  ) {
+    const moduleJsName = Interpreter.moduleJsName(moduleExName);
+    const functionArityStr = `${functionName}/${arity}`;
+
+    Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
+
+    // TODO: in #2303, start the function as pausable code here instead.
+    const fun = () => {
+      const module = Interpreter.inspect(Type.atom(moduleExName));
+
+      throw new HologramInterpreterError(
+        `JS code can't call ${module}.${functionArityStr}, because it can't start pausable code yet`,
+      );
+    };
+
+    if (catches) {
+      code.catches = true;
+    }
+
+    if (globalThis.Hologram.config.stacktraces) {
+      const frame = {
+        module: moduleExName,
+        moduleIsAtom: true,
+        function: functionName,
+        arityOrArgs: arity,
+        file: null,
+        line: null,
+        errorInfo: null,
+        hidden: false,
+      };
+
+      fun.entry = Interpreter.scheduler().tracedEntry(frame, code);
+    } else {
+      fun.entry = code;
+    }
+
+    const moduleProxy = globalThis[moduleJsName];
+
+    if (isExported) {
+      moduleProxy[functionArityStr] = fun;
+      moduleProxy.__exports__.add(functionArityStr);
+    }
+
+    Interpreter.#dropStaleCopy(moduleProxy, functionName, arity);
+
+    return fun;
   }
 
   // Deps: [:maps.get/2]
@@ -2119,8 +2197,9 @@ export default class Interpreter {
   }
 
   // For compiled receive: called when no message matches and the process would have to wait for one
-  // (the wait instruction).
-  // TODO: in #2302, make the process wait here instead.
+  // (the wait instruction). A pausable function makes its process wait instead, so only plain code and
+  // waiting copies call it.
+  // TODO: in #2304, remove this with the waiting copies.
   static raiseReceiveWouldWait() {
     // The next receive has to start at the first message.
     Interpreter.receiveReset();
@@ -3910,6 +3989,19 @@ export default class Interpreter {
       Interpreter.moduleProxy(module) ??
       Interpreter.missingModule(Type.atomToString(module))
     );
+  }
+
+  // A compiled function's waiting copy that only released scripts defined can be stale, as the
+  // function may have changed or left the copy set, so waiting code calls the function itself again
+  // (see waitingFunction()). A key no script defined, like a port's async twin, stays.
+  static #dropStaleCopy(moduleProxy, functionName, arity) {
+    const copyKey = `${functionName}@async/${arity}`;
+    const scripts = Interpreter.#copyScripts.get(moduleProxy)?.get(copyKey);
+
+    if (scripts && !Interpreter.#isCopyHeld(scripts)) {
+      scripts.clear();
+      delete moduleProxy[copyKey];
+    }
   }
 
   // Returns the map's entries sorted by key, or null when the map is nested too

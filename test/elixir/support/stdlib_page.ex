@@ -105,7 +105,7 @@ defmodule Hologram.Test.StdlibPage do
     # Listed before the manually ported MFAs are removed, as in the compile task.
     async_mfas = CallGraph.list_async_mfas(call_graph)
     copy_mfas = CallGraph.list_async_copy_mfas(call_graph, async_mfas)
-    async_sets = %{copy_mfas: copy_mfas, mfas: async_mfas}
+    mfa_sets = %{async_mfas: async_mfas, copy_mfas: copy_mfas, pausable_mfas: MapSet.new()}
 
     CallGraph.remove_manually_ported_mfas(call_graph)
     app_versions = Compiler.build_app_versions(call_graph)
@@ -118,7 +118,7 @@ defmodule Hologram.Test.StdlibPage do
     Compiler.build_missing_ir!(ir_plt, ir_modules)
 
     functions_js =
-      Compiler.build_page_js(other_mfas, ir_plt, PLT.start(supervisor: sup), async_sets,
+      Compiler.build_page_js(other_mfas, ir_plt, PLT.start(supervisor: sup), mfa_sets,
         erlang_info_plt: erlang_info_plt,
         js_dir: @js_dir,
         module_info_plt: module_info_plt
@@ -128,7 +128,7 @@ defmodule Hologram.Test.StdlibPage do
       suite_mfas
       |> Enum.group_by(&elem(&1, 0), fn {_module, name, arity} -> {name, arity} end)
       |> Enum.map_join("\n", fn {module, functions} ->
-        compile_module(PLT.get!(erlang_info_plt, module), functions, async_sets)
+        compile_module(PLT.get!(erlang_info_plt, module), functions, mfa_sets)
       end)
 
     clause_heads_js = Compiler.render_manually_ported_clause_heads(ir_plt, [])
@@ -155,13 +155,13 @@ defmodule Hologram.Test.StdlibPage do
     plt
   end
 
-  defp compile_module(info, functions, async_sets) do
+  defp compile_module(info, functions, mfa_sets) do
     info.beam_path
     |> File.read!()
     |> CompiledErlang.beam_file()
     |> Bytecode.compile(Bytecode.families(),
-      async_mfas: async_sets.mfas,
-      copy_mfas: async_sets.copy_mfas,
+      async_mfas: mfa_sets.async_mfas,
+      copy_mfas: mfa_sets.copy_mfas,
       functions: MapSet.new(functions),
       skip: info.skipped
     )
