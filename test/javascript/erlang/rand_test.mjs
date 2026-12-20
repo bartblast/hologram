@@ -8,6 +8,7 @@ import {
 } from "../support/helpers.mjs";
 
 import Erlang_Rand from "../../../assets/js/erlang/rand.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -17,8 +18,55 @@ defineRuntimeGlobals();
 // Always update both together.
 
 describe("Erlang_Rand", () => {
+  const seedKey = Type.atom("rand_seed");
+  const state = Type.atom("state");
+  const nextState = Type.atom("next_state");
+
+  // Stands in for the compiled uniform_s function under the key, which the JS tests don't load,
+  // and returns the args it gets.
+  function stubUniformS(key, result) {
+    const args = [];
+
+    Erlang_Rand[key] = (...received) => {
+      args.push(received);
+      return result;
+    };
+
+    return args;
+  }
+
+  afterEach(() => {
+    ERTS.processDictionary.clear();
+  });
+
   describe("uniform/0", () => {
     const uniform = Erlang_Rand["uniform/0"];
+
+    // The BEAM stores a default seed here, which the port leaves out on purpose, so this test has
+    // no Elixir counterpart.
+    it("doesn't store a state when the process dictionary holds no seed", () => {
+      uniform();
+
+      assert.isUndefined(ERTS.processDictionary.get(seedKey));
+    });
+
+    // The compiled uniform_s/1 is stubbed, so these tests have no Elixir counterpart. The
+    // bytecode differential test runs them on the compiled one.
+    describe("with a seed in the process dictionary", () => {
+      afterEach(() => {
+        delete Erlang_Rand["uniform_s/1"];
+      });
+
+      it("draws from uniform_s/1 with the stored state and stores the new state", () => {
+        const draw = Type.float(0.25);
+        const args = stubUniformS("uniform_s/1", Type.tuple([draw, nextState]));
+        ERTS.processDictionary.put(seedKey, state);
+
+        assert.strictEqual(uniform(), draw);
+        assert.deepStrictEqual(args, [[state]]);
+        assert.strictEqual(ERTS.processDictionary.get(seedKey), nextState);
+      });
+    });
 
     it("returns a float in range [0.0, 1.0)", () => {
       const result = uniform();
@@ -31,6 +79,42 @@ describe("Erlang_Rand", () => {
 
   describe("uniform/1", () => {
     const uniform = Erlang_Rand["uniform/1"];
+
+    // The BEAM stores a default seed here, which the port leaves out on purpose, so this test has
+    // no Elixir counterpart.
+    it("doesn't store a state when the process dictionary holds no seed", () => {
+      uniform(Type.integer(10));
+
+      assert.isUndefined(ERTS.processDictionary.get(seedKey));
+    });
+
+    // The compiled uniform_s/2 is stubbed, so these tests have no Elixir counterpart. The
+    // bytecode differential test runs them on the compiled one.
+    describe("with a seed in the process dictionary", () => {
+      afterEach(() => {
+        delete Erlang_Rand["uniform_s/2"];
+      });
+
+      it("draws from uniform_s/2 with the stored state and stores the new state", () => {
+        const draw = Type.integer(7);
+        const args = stubUniformS("uniform_s/2", Type.tuple([draw, nextState]));
+        ERTS.processDictionary.put(seedKey, state);
+
+        assert.strictEqual(uniform(Type.integer(10)), draw);
+        assert.deepStrictEqual(args, [[Type.integer(10), state]]);
+        assert.strictEqual(ERTS.processDictionary.get(seedKey), nextState);
+      });
+
+      it("passes an argument that isn't a positive integer to uniform_s/2", () => {
+        const draw = Type.integer(1);
+        const args = stubUniformS("uniform_s/2", Type.tuple([draw, nextState]));
+        ERTS.processDictionary.put(seedKey, state);
+
+        uniform(Type.atom("abc"));
+
+        assert.deepStrictEqual(args, [[Type.atom("abc"), state]]);
+      });
+    });
 
     it("positive integer argument returns integer between 1 and that argument", () => {
       const result = uniform(Type.integer(10));

@@ -189,6 +189,143 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_runs_like_beam_in_both_modes(:queue, tmp_dir, other_modules: [:lists])
   end
 
+  # The run compiles uniform/0 and uniform/1 from bytecode too, over their hand ports, so the
+  # ports run in the next test.
+  test ":rand", %{tmp_dir: tmp_dir} do
+    exports = :rand.module_info(:exports) -- [module_info: 0, module_info: 1]
+
+    assert_runs_like_beam_in_both_modes(:rand, tmp_dir,
+      # prints through io:format/2
+      only: exports -- [format_jumpconst58: 1],
+      # each draws from a fresh process's default seed, which comes from the time and the pid
+      known: %{
+        {:bytes, 1} => "by design",
+        {:jump, 0} => "by design",
+        {:mwc59_seed, 0} => "by design",
+        {:normal, 0} => "by design",
+        {:normal, 2} => "by design",
+        {:shuffle, 1} => "by design",
+        {:uniform, 0} => "by design",
+        {:uniform, 1} => "by design",
+        {:uniform_real, 0} => "by design"
+      },
+      other_modules: [:io_lib, :io_lib_format, :lists, :maps],
+      # the generator can't make args for these, which take a state: the next test covers them
+      skipped: [
+        bytes_s: 2,
+        export_seed_s: 1,
+        jump: 1,
+        normal_s: 1,
+        normal_s: 3,
+        seed: 1,
+        seed_s: 1,
+        shuffle_s: 2,
+        uniform_real_s: 1,
+        uniform_s: 1,
+        uniform_s: 2
+      ]
+    )
+  end
+
+  # Runs the hand ports of uniform/0 and uniform/1 on a seeded state, which they draw from with the
+  # compiled uniform_s/1 and uniform_s/2, and the functions the :rand test can't make args for.
+  test ":rand with a seed", %{tmp_dir: tmp_dir} do
+    otp_29? = String.to_integer(System.otp_release()) >= 29
+
+    {shuffle_export, shuffle_function, shuffle_s} =
+      if otp_29? do
+        {
+          "shuffle_1/0, ",
+          "shuffle_1() -> rand:seed(exsss, 42), rand:shuffle(lists:seq(1, 10)).",
+          "{L, S8} = rand:shuffle_s([1, 2, 3, 4, 5], S7),"
+        }
+      else
+        {"", "", "{L, S8} = {[], S7},"}
+      end
+
+    source = """
+    -module(rand_with_seed).
+    -export([uniform_0/0, uniform_1/0, uniform_real_0/0, normal_0/0, bytes_1/0, #{shuffle_export}
+             jump_0/0, export_seed_0/0, seed_1/0, algorithm/1, states/0, uniform_error/1]).
+
+    uniform_0() -> rand:seed(exsss, 42), [rand:uniform(), rand:uniform(), rand:uniform()].
+
+    uniform_1() -> rand:seed(exsss, 42), [rand:uniform(100), rand:uniform(1 bsl 70)].
+
+    uniform_real_0() -> rand:seed(exsss, 42), rand:uniform_real().
+
+    normal_0() -> rand:seed(exsss, 42), rand:normal().
+
+    bytes_1() -> rand:seed(exsss, 42), rand:bytes(3).
+
+    #{shuffle_function}
+
+    jump_0() -> rand:seed(exsss, 42), rand:jump(), rand:uniform().
+
+    export_seed_0() -> rand:seed(exsss, 42), _ = rand:uniform(), rand:export_seed().
+
+    seed_1() -> rand:seed(rand:export_seed_s(rand:seed_s(exsss, 5))), rand:uniform(1000).
+
+    algorithm(Alg) -> rand:seed(Alg, 42), {rand:uniform(1000), rand:uniform()}.
+
+    states() ->
+        S0 = rand:seed_s(exsss, 7),
+        {X, S1} = rand:uniform_s(10, S0),
+        {Y, S2} = rand:uniform_s(S1),
+        {Z, S3} = rand:uniform_real_s(S2),
+        {N, S4} = rand:normal_s(S3),
+        {M, S5} = rand:normal_s(10, 2, S4),
+        {B, S6} = rand:bytes_s(2, S5),
+        S7 = rand:jump(S6),
+        #{shuffle_s}
+        {[X, Y, Z, N, M, B, L], rand:export_seed_s(S8)}.
+
+    uniform_error(N) -> rand:seed(exsss, 42), rand:uniform(N).
+    """
+
+    algorithms = [
+      :exrop,
+      :exs1024s,
+      :exro928ss,
+      :exsp,
+      :exs64,
+      :exsplus,
+      :exs1024,
+      :dummy,
+      :default
+    ]
+
+    calls =
+      [
+        uniform_0: [],
+        uniform_1: [],
+        uniform_real_0: [],
+        normal_0: [],
+        bytes_1: [],
+        jump_0: [],
+        export_seed_0: [],
+        seed_1: [],
+        states: []
+      ] ++
+        if(otp_29?, do: [shuffle_1: []], else: []) ++
+        Enum.map(algorithms, &{:algorithm, [&1]}) ++
+        Enum.map([0, -5, 5.5, :abc], &{:uniform_error, [&1]})
+
+    other_modules =
+      Enum.map([:rand, :lists, :maps], fn module ->
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
+      end)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: other_modules,
+      # uniform_s/1 and uniform_s/2 call the algorithm's funs, so they can pause, and a hand port
+      # can't call pausable code yet (#2303)
+      pausable: nil,
+      ported: [{:rand, :uniform, 0}, {:rand, :uniform, 1}]
+    )
+  end
+
   test ":unicode_util", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:unicode_util, tmp_dir, other_modules: [:lists])
   end

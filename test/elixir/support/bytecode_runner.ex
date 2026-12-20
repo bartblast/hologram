@@ -185,6 +185,8 @@ defmodule Hologram.Test.BytecodeRunner do
       and the other modules (default: `true`). `:stacktraces` turns on the runtime's own
     * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
       compiled with the same families and put before the main module's JS (default: none)
+    * `:ported` - `{module, function, arity}` functions of the other modules to leave out of their
+      compiled JS, so the runtime's hand ports of them run, as in a build (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:stacktraces` - whether client stacktraces are on, from before the modules' JS, as an app
       sets them (default: `false`)
@@ -303,7 +305,15 @@ defmodule Hologram.Test.BytecodeRunner do
       )
 
     main_js = Bytecode.compile(beam_file, families, main_opts)
-    other_js = Enum.map(other_beam_files, &Bytecode.compile(&1, families, other_opts))
+    ported = Keyword.get(opts, :ported, [])
+
+    other_js =
+      Enum.map(other_beam_files, fn other_beam_file ->
+        skip =
+          for {module, name, arity} <- ported, module == other_beam_file.module, do: {name, arity}
+
+        Bytecode.compile(other_beam_file, families, [{:skip, MapSet.new(skip)} | other_opts])
+      end)
 
     made_fun_js
     |> Enum.concat([main_js | other_js])
@@ -335,11 +345,14 @@ defmodule Hologram.Test.BytecodeRunner do
     MapSet.intersection(listed, pausable_mfas(:all, beam_files, opts))
   end
 
-  # JS calls MadeFun.build/2 to make the args, and it can't call a pausable function. A skipped
-  # function is a JS port, which isn't pausable either.
+  # JS calls MadeFun.build/2 to make the args, and it can't call a pausable function. A skipped or
+  # ported function is a JS port, which isn't pausable either.
   defp pausable_mfas(:all, [%BeamFile{module: main_module} | _rest] = beam_files, opts) do
     async_mfas = Keyword.get(opts, :async_mfas, MapSet.new())
-    skipped = Enum.map(opts[:skip] || [], fn {name, arity} -> {main_module, name, arity} end)
+
+    skipped =
+      Enum.map(opts[:skip] || [], fn {name, arity} -> {main_module, name, arity} end) ++
+        Keyword.get(opts, :ported, [])
 
     for %BeamFile{module: module} = beam_file <- beam_files,
         lookups = UnicodeTables.lookups(beam_file),
