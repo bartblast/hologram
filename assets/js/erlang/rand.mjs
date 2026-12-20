@@ -16,9 +16,14 @@ const Erlang_Rand = {
   // Start uniform/0
   "uniform/0": () => {
     const seedKey = Type.atom("rand_seed");
+    const undefinedAtom = Type.atom("undefined");
     const state = ERTS.processDictionary.get(seedKey);
 
-    if (state === undefined) {
+    // The atom undefined stored under the key counts as no seed, as in the BEAM's seed_get/0.
+    if (
+      state === undefined ||
+      Interpreter.isStrictlyEqual(state, undefinedAtom)
+    ) {
       return Type.float(Math.random());
     }
 
@@ -38,9 +43,14 @@ const Erlang_Rand = {
   // Start uniform/1
   "uniform/1": (integer) => {
     const seedKey = Type.atom("rand_seed");
+    const undefinedAtom = Type.atom("undefined");
     const state = ERTS.processDictionary.get(seedKey);
 
-    if (state !== undefined) {
+    // The atom undefined stored under the key counts as no seed, as in the BEAM's seed_get/0.
+    if (
+      state !== undefined &&
+      !Interpreter.isStrictlyEqual(state, undefinedAtom)
+    ) {
       const result = Erlang_Rand["uniform_s/2"](integer, state);
       ERTS.processDictionary.put(seedKey, Type.tupleGet(result, 1));
 

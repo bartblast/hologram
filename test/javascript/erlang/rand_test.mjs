@@ -57,6 +57,21 @@ describe("Erlang_Rand", () => {
         delete Erlang_Rand["uniform_s/1"];
       });
 
+      it("treats the atom undefined stored as the seed as no seed", () => {
+        const args = stubUniformS(
+          "uniform_s/1",
+          Type.tuple([Type.float(0.25), nextState]),
+        );
+        ERTS.processDictionary.put(seedKey, Type.atom("undefined"));
+
+        const result = uniform();
+
+        assert.isTrue(Type.isFloat(result));
+        assert.isAtLeast(Type.floatToNumber(result), 0.0);
+        assert.isBelow(Type.floatToNumber(result), 1.0);
+        assert.deepStrictEqual(args, []);
+      });
+
       it("draws from uniform_s/1 with the stored state and stores the new state", () => {
         const draw = Type.float(0.25);
         const args = stubUniformS("uniform_s/1", Type.tuple([draw, nextState]));
@@ -93,6 +108,21 @@ describe("Erlang_Rand", () => {
     describe("with a seed in the process dictionary", () => {
       afterEach(() => {
         delete Erlang_Rand["uniform_s/2"];
+      });
+
+      it("treats the atom undefined stored as the seed as no seed", () => {
+        const args = stubUniformS(
+          "uniform_s/2",
+          Type.tuple([Type.integer(7), nextState]),
+        );
+        ERTS.processDictionary.put(seedKey, Type.atom("undefined"));
+
+        const result = uniform(Type.integer(10));
+
+        assert.isTrue(Type.isInteger(result));
+        assert.isAtLeast(Type.integerToNumber(result), 1);
+        assert.isAtMost(Type.integerToNumber(result), 10);
+        assert.deepStrictEqual(args, []);
       });
 
       it("draws from uniform_s/2 with the stored state and stores the new state", () => {

@@ -243,10 +243,13 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         {"", "", "{L, S8} = {[], S7},"}
       end
 
+    # undefined_seed/0: the atom undefined under rand_seed counts as no seed, so both draws come from
+    # the default seed and only their type and range can be compared.
     source = """
     -module(rand_with_seed).
     -export([uniform_0/0, uniform_1/0, uniform_real_0/0, normal_0/0, bytes_1/0, #{shuffle_export}
-             jump_0/0, export_seed_0/0, seed_1/0, algorithm/1, states/0, uniform_error/1]).
+             jump_0/0, export_seed_0/0, seed_1/0, algorithm/1, states/0, uniform_error/1,
+             undefined_seed/0]).
 
     uniform_0() -> rand:seed(exsss, 42), [rand:uniform(), rand:uniform(), rand:uniform()].
 
@@ -281,6 +284,12 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         {[X, Y, Z, N, M, B, L], rand:export_seed_s(S8)}.
 
     uniform_error(N) -> rand:seed(exsss, 42), rand:uniform(N).
+
+    undefined_seed() ->
+        put(rand_seed, undefined),
+        X = rand:uniform(),
+        Y = rand:uniform(10),
+        {is_float(X) andalso X >= 0.0 andalso X < 1.0, is_integer(Y) andalso Y >= 1 andalso Y =< 10}.
     """
 
     algorithms = [
@@ -305,7 +314,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         jump_0: [],
         export_seed_0: [],
         seed_1: [],
-        states: []
+        states: [],
+        undefined_seed: []
       ] ++
         if(otp_29?, do: [shuffle_1: []], else: []) ++
         Enum.map(algorithms, &{:algorithm, [&1]}) ++
