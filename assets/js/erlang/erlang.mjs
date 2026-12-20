@@ -3626,16 +3626,8 @@ const Erlang = {
     error.stacktrace = [raisingFrame, ...frames.slice(callerIndex + 1)];
 
     // Message derivation may read args and error_info from the raising
-    // frame, so the struct and message re-derive against the fixed trace. An
-    // improper args list has no length, so there the derivation gets arity 0
-    // in its place, while the error's own trace keeps the args as given.
-    const derivationFrame = Type.isImproperList(args)
-      ? {...raisingFrame, arityOrArgs: 0}
-      : raisingFrame;
-
-    const derivationTrace = [derivationFrame, ...error.stacktrace.slice(1)];
-
-    error.rederive(Type.list(derivationTrace.map(ERTS.callStack.boxFrame)));
+    // frame, so the struct and message re-derive against the fixed trace.
+    error.rederive(Type.list(error.stacktrace.map(ERTS.callStack.boxFrame)));
 
     throw error;
   },

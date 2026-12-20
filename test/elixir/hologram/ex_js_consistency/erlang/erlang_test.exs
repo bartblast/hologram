@@ -11038,6 +11038,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result == stacktrace
     end
 
+    test "keeps the reason and the stacktrace when the top entry has an improper list of args" do
+      stacktrace = [{:my_mod, :my_fun, wrap_term([1 | 2]), []}, {:my_mod, :my_caller, 3, []}]
+
+      result =
+        try do
+          :erlang.raise(:error, :undef, stacktrace)
+        catch
+          :error, reason -> {reason, __STACKTRACE__}
+        end
+
+      assert result == {:undef, stacktrace}
+    end
+
     test "preserves a fun stacktrace entry" do
       fun = fn -> :ok end
       stacktrace = [{fun, 0, []}]
