@@ -22,6 +22,8 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       <button $click="run_unicode"> Run Unicode </button>
       <button $click="run_elixir_aliases"> Run elixir_aliases </button>
       <button $click="run_elixir_config"> Run elixir_config </button>
+      <button $click="run_tokenizer"> Run tokenizer </button>
+      <button $click="run_inspect_atoms"> Run inspect atoms </button>
       <button $click="run_filename_join"> Run filename join </button>
       <button $click="run_filename_split"> Run filename split </button>
       <button $click="run_filelib"> Run filelib </button>
@@ -67,6 +69,14 @@ defmodule HologramFeatureTests.CompiledErlangPage do
   # Macro.classify_atom/1 calls :elixir_config.identifier_tokenizer/0, which has no hand-written port.
   def action(:run_elixir_config, _params, component) do
     put_state(component, :result, Macro.classify_atom(:foo))
+  end
+
+  def action(:run_tokenizer, _params, component) do
+    put_state(component, :result, tokenizer_result())
+  end
+
+  def action(:run_inspect_atoms, _params, component) do
+    put_state(component, :result, inspect_atoms_result())
   end
 
   def action(:run_filename_join, _params, component) do
@@ -199,6 +209,12 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     }
   end
 
+  # Whether an atom is quoted depends on the classes and scripts of its characters. The escaped
+  # ones are Cyrillic be with a middle dot, and Arabic beh with a letter new in Unicode 17.
+  def inspect_atoms_result do
+    Enum.map([:"\u0431\u00B7", :"\u0628\u088F", :aμ, :"fox狐", :fox_狐], &inspect/1)
+  end
+
   # :lists functions compiled from bytecode, then functions given a list that would overflow
   # the JavaScript stack in compiled code that takes a stack frame per element.
   def lists_result do
@@ -258,6 +274,23 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       sorted_elements(:sets.intersection(version_2_set, other_set)),
       sorted_elements(:sets.subtract(version_2_set, other_set)),
       :sets.size(filtered_set)
+    }
+  end
+
+  # The first name mixes scripts, and its error text lists them. In the second one NFC composes
+  # the first two characters to U+01F5, which goes with every script. The error text is split
+  # where it has two spaces in a row, which the browser would show as one.
+  def tokenizer_result do
+    {:error, {reason, characters, {prefix, suffix}}} = String.Tokenizer.tokenize([?a, ?日])
+
+    suffix_parts =
+      suffix
+      |> List.to_string()
+      |> String.split("\n  ")
+
+    {
+      {reason, characters, List.to_string(prefix), suffix_parts},
+      String.Tokenizer.tokenize([?g, 0x0301, ?日])
     }
   end
 
