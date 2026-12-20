@@ -819,7 +819,7 @@ export default class Type {
     return term.type === "reference";
   }
 
-  // Deps: [:maps.get/3, :maps.is_key/2]
+  // Deps: [:maps.is_key/2]
   static isStruct(term, module = null) {
     if (!Type.isMap(term)) return false;
 
@@ -830,7 +830,7 @@ export default class Type {
     }
 
     return Interpreter.isEqual(
-      Erlang_Maps["get/3"](Type.atom("__struct__"), term, Type.nil()),
+      Type.mapGet(term, Type.atom("__struct__")) ?? Type.nil(),
       Type.alias(module),
     );
   }
@@ -1140,12 +1140,16 @@ export default class Type {
   // The fields the external term format writes for a PID (NEW_PID_EXT): the node name and
   // segments [id, serial, creation]. A PID of the browser's own has node NodeTable.CLIENT_NODE.
   static pid(node, segments) {
+    ERTS.nodeTable.registerNode(node);
+
     return {type: "pid", node: node, segments: segments};
   }
 
   // The fields the external term format writes for a port (V4_PORT_EXT): the node name and
   // segments [id, creation]. A port of the browser's own has node NodeTable.CLIENT_NODE.
   static port(node, segments) {
+    ERTS.nodeTable.registerNode(node);
+
     return {type: "port", node: node, segments: segments};
   }
 
@@ -1158,6 +1162,8 @@ export default class Type {
   }
 
   static reference(node, creation, idWords) {
+    ERTS.nodeTable.registerNode(node);
+
     return {
       type: "reference",
       node: node,

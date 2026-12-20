@@ -9,6 +9,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
 
   @moduletag :consistency
 
+  @badopt_error_info [error_info: %{cause: :badopt, module: :erl_erts_errors}]
+
+  @badtype_error_info [error_info: %{cause: :badtype, module: :erl_erts_errors}]
+
   @error_info [error_info: %{module: :erl_erts_errors}]
 
   defp bs_stacktrace(error_info_map) do
@@ -17,6 +21,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
 
   defp expected_bs_result(general) do
     %{general: general, reason: "construction of binary failed"}
+  end
+
+  # A PID of another node
+  defp remote_pid do
+    :erlang.binary_to_term(<<131, 88, 119, 6, "a@host", 5::32, 0::32, 7::32>>)
+  end
+
+  # A port of another node
+  defp remote_port do
+    :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5::64, 7::32>>)
   end
 
   describe "format_bs_fail/2" do
@@ -476,6 +490,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang list_to_port: bad content" do
+      stacktrace = [{:erlang, :list_to_port, [[97]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => ["not a textual representation of ", "a port"]
+             }
+    end
+
+    test "erlang list_to_port: arity instead of args" do
+      stacktrace = [{:erlang, :list_to_port, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
     test "erlang list_to_ref: bad content" do
       stacktrace = [{:erlang, :list_to_ref, [[97]], @error_info}]
 
@@ -724,6 +752,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang get_cookie: arity instead of args" do
+      stacktrace = [{:erlang, :get_cookie, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang get_cookie/1: node not an atom" do
+      stacktrace = [{:erlang, :get_cookie, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an atom"}
+    end
+
     test "erlang hd: not a nonempty list" do
       stacktrace = [{:erlang, :hd, [:a], @error_info}]
 
@@ -824,10 +864,325 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
     end
 
+    test "erlang monitor_node: arity instead of args" do
+      stacktrace = [{:erlang, :monitor_node, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang monitor_node/2: bad node and flag" do
+      stacktrace = [{:erlang, :monitor_node, [1, 2], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not a boolean ('true' or 'false')"
+             }
+    end
+
+    test "erlang monitor_node/2: bad flag" do
+      stacktrace = [{:erlang, :monitor_node, [:a, 2], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not a boolean ('true' or 'false')"
+             }
+    end
+
+    test "erlang monitor_node/2: bad flag with the notalive reason" do
+      stacktrace = [{:erlang, :monitor_node, [:a@host, 2], @error_info}]
+
+      assert :erl_erts_errors.format_error(:notalive, stacktrace) == %{
+               2 => "not a boolean ('true' or 'false')"
+             }
+    end
+
+    test "erlang monitor_node/2: valid args" do
+      stacktrace = [{:erlang, :monitor_node, [:a@host, true], @error_info}]
+
+      assert :erl_erts_errors.format_error(:notalive, stacktrace) == %{}
+    end
+
+    test "erlang monitor_node/3: bad node, flag and option" do
+      stacktrace = [{:erlang, :monitor_node, [1, 2, [:bad]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not a boolean ('true' or 'false')",
+               3 => "invalid option in list"
+             }
+    end
+
+    test "erlang monitor_node/3: bad option without the badopt cause" do
+      stacktrace = [{:erlang, :monitor_node, [:a, true, [:bad]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang monitor_node/3: options are not a list" do
+      stacktrace = [{:erlang, :monitor_node, [:a, true, :bad], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a list"}
+    end
+
+    test "erlang monitor_node/3: options are an improper list" do
+      stacktrace = [
+        {:erlang, :monitor_node, [:a, true, [:allow_passive_connect | :bad]], @badopt_error_info}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a proper list"}
+    end
+
+    test "erlang monitor_node/3: options are not a list, without the badopt cause" do
+      stacktrace = [{:erlang, :monitor_node, [:a, true, :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a list"}
+    end
+
+    test "erlang monitor_node/3: bad flag with the notalive reason" do
+      stacktrace = [{:erlang, :monitor_node, [:a@host, 2, []], @error_info}]
+
+      assert :erl_erts_errors.format_error(:notalive, stacktrace) == %{
+               2 => "not a boolean ('true' or 'false')"
+             }
+    end
+
+    test "erlang monitor_node/3: valid args" do
+      stacktrace = [{:erlang, :monitor_node, [:a@host, true, []], @error_info}]
+
+      assert :erl_erts_errors.format_error(:notalive, stacktrace) == %{}
+    end
+
     test "erlang monotonic_time: invalid time unit" do
       stacktrace = [{:erlang, :monotonic_time, [:bad], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid time unit"}
+    end
+
+    test "erlang node: arity instead of args" do
+      stacktrace = [{:erlang, :node, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang node: not a pid" do
+      stacktrace = [{:erlang, :node, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
+    end
+
+    test "erlang nodes: arity instead of args" do
+      stacktrace = [{:erlang, :nodes, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang nodes/1: invalid node type" do
+      stacktrace = [{:erlang, :nodes, [:abc], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a valid node type"}
+    end
+
+    test "erlang nodes/1: invalid list of node types" do
+      stacktrace = [{:erlang, :nodes, [[:abc]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list of valid node types"
+             }
+    end
+
+    test "erlang nodes/1: improper list" do
+      stacktrace = [{:erlang, :nodes, [[:this | :known]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list of valid node types"
+             }
+    end
+
+    test "erlang nodes/1: not an atom or a list" do
+      stacktrace = [{:erlang, :nodes, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid node type or list of valid node types"
+             }
+    end
+
+    test "erlang nodes/2: invalid type" do
+      stacktrace = [{:erlang, :nodes, [:abc, %{}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a valid node type"}
+    end
+
+    test "erlang nodes/2: list with an invalid type" do
+      stacktrace = [{:erlang, :nodes, [[:this, :abc], %{}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list of valid node types"
+             }
+    end
+
+    test "erlang nodes/2: list with an item that isn't an atom" do
+      stacktrace = [{:erlang, :nodes, [[1], %{}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list of valid node types"
+             }
+    end
+
+    test "erlang nodes/2: types not an atom or a list" do
+      stacktrace = [{:erlang, :nodes, [1, %{}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid node type or list of valid node types"
+             }
+    end
+
+    test "erlang nodes/2: improper list with an invalid type before the tail" do
+      stacktrace = [{:erlang, :nodes, [[:abc | :this], %{}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list of valid node types"
+             }
+    end
+
+    test "erlang nodes/2: improper list with an invalid type before the tail, options not a map" do
+      stacktrace = [{:erlang, :nodes, [[:abc | :this], 1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list of valid node types",
+               2 => "not a map"
+             }
+    end
+
+    test "erlang nodes/2: options not a map" do
+      stacktrace = [{:erlang, :nodes, [:this, 1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a map"}
+    end
+
+    test "erlang nodes/2: unknown option" do
+      stacktrace = [{:erlang, :nodes, [:this, %{abc: true}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid options in map"
+             }
+    end
+
+    test "erlang nodes/2: unknown option next to a valid one" do
+      stacktrace = [{:erlang, :nodes, [:this, %{abc: true, node_type: true}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid options in map"
+             }
+    end
+
+    test "erlang nodes/2: option key not an atom" do
+      stacktrace = [{:erlang, :nodes, [:this, %{1 => true}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid options in map"
+             }
+    end
+
+    test "erlang nodes/2: option value not a boolean" do
+      stacktrace = [{:erlang, :nodes, [:this, %{node_type: 1}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid options in map"
+             }
+    end
+
+    test "erlang nodes/2: invalid type, options not a map" do
+      stacktrace = [{:erlang, :nodes, [:abc, 1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid node type",
+               2 => "not a map"
+             }
+    end
+
+    test "erlang nodes/2: list with an invalid type, unknown option" do
+      stacktrace = [{:erlang, :nodes, [[:abc], %{abc: true}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list of valid node types",
+               2 => "invalid options in map"
+             }
+    end
+
+    test "erlang open_port: arity instead of args" do
+      stacktrace = [{:erlang, :open_port, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang open_port: badopt cause, name is a tuple" do
+      stacktrace = [{:erlang, :open_port, [{:spawn, "a"}, [:b]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid option in list"
+             }
+    end
+
+    test "erlang open_port: badopt cause, name is not a tuple" do
+      stacktrace = [{:erlang, :open_port, [:a, [:b]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a tuple",
+               2 => "invalid option in list"
+             }
+    end
+
+    test "erlang open_port: no args option" do
+      stacktrace = [{:erlang, :open_port, [{:spawn, "a"}, [:eof]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid port name"}
+    end
+
+    test "erlang open_port: reason other than badarg" do
+      stacktrace = [{:erlang, :open_port, [{:spawn_executable, "a"}, []], @error_info}]
+
+      assert :erl_erts_errors.format_error(:enoent, stacktrace) == %{1 => "invalid port name"}
+    end
+
+    test "erlang open_port: args option and spawn_executable" do
+      stacktrace = [{:erlang, :open_port, [{:spawn_executable, "a"}, [args: []]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid port name"}
+    end
+
+    test "erlang open_port: args option and another kind of name" do
+      stacktrace = [{:erlang, :open_port, [{:spawn, "a"}, [:eof, {:args, []}]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "must be spawn_executable"
+             }
+    end
+
+    test "erlang open_port: args option and an empty name tuple" do
+      stacktrace = [{:erlang, :open_port, [{}, [args: []]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid port name"}
+    end
+
+    test "erlang open_port: args in a tuple with one element" do
+      stacktrace = [{:erlang, :open_port, [{:spawn, "a"}, [{:args}]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "must be spawn_executable"
+             }
+    end
+
+    test "erlang open_port: args not as the first element of a tuple" do
+      stacktrace = [{:erlang, :open_port, [{:spawn, "a"}, [:args, {}, {:b, :args}]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid port name"}
+    end
+
+    test "erlang open_port: improper list of options with args" do
+      stacktrace = [{:erlang, :open_port, [{:spawn, "a"}, [{:args, []} | :b]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "must be spawn_executable"
+             }
     end
 
     test "erlang phash: arity instead of args" do
@@ -896,6 +1251,238 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
     end
 
+    test "erlang port_call: arity instead of args" do
+      stacktrace = [{:erlang, :port_call, 3, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_call: two args" do
+      stacktrace = [{:erlang, :port_call, [1, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_call: closed local port and the lowest operation" do
+      stacktrace = [{:erlang, :port_call, [port("0.99999"), 0, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_call: closed local port and the highest operation" do
+      stacktrace = [{:erlang, :port_call, [port("0.99999"), 4_294_967_295, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_call: server node port and a negative operation" do
+      stacktrace = [{:erlang, :port_call, [remote_port(), -1, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a local port",
+               2 => "out of range"
+             }
+    end
+
+    test "erlang port_call: not a port and a too large operation" do
+      stacktrace = [{:erlang, :port_call, [1, 4_294_967_296, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a port",
+               2 => "out of range"
+             }
+    end
+
+    test "erlang port_call: operation is not an integer" do
+      stacktrace = [{:erlang, :port_call, [port("0.99999"), 1.0, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not an integer"}
+    end
+
+    test "erlang port_close: arity instead of args" do
+      stacktrace = [{:erlang, :port_close, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_close: closed local port" do
+      stacktrace = [{:erlang, :port_close, [port("0.99999")], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_close: atom" do
+      stacktrace = [{:erlang, :port_close, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_close: server node port" do
+      stacktrace = [{:erlang, :port_close, [remote_port()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a local port"}
+    end
+
+    # Client-only: the BEAM compares only the node's name
+    # test "erlang port_close: client node port of another creation"
+
+    test "erlang port_close: not a port" do
+      stacktrace = [{:erlang, :port_close, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a port"}
+    end
+
+    test "erlang port_command: arity instead of args" do
+      stacktrace = [{:erlang, :port_command, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_command/2: closed local port and iodata" do
+      stacktrace = [{:erlang, :port_command, [port("0.99999"), ["a", 98]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_command/2: server node port and not iodata" do
+      stacktrace = [{:erlang, :port_command, [remote_port(), [256]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a local port",
+               2 => "not an iodata term"
+             }
+    end
+
+    test "erlang port_command/3: badopt cause, unknown option" do
+      stacktrace = [{:erlang, :port_command, [1, :a, [:b]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a port",
+               2 => "not an iodata term",
+               3 => "invalid option in list"
+             }
+    end
+
+    test "erlang port_command/3: badopt cause, options are not a list" do
+      stacktrace = [{:erlang, :port_command, [port("0.99999"), "a", :b], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a list"}
+    end
+
+    test "erlang port_command/3: badopt cause, options are an improper list" do
+      stacktrace = [
+        {:erlang, :port_command, [port("0.99999"), "a", [:b | :c]], @badopt_error_info}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a proper list"}
+    end
+
+    test "erlang port_command/3: no badopt cause" do
+      stacktrace = [{:erlang, :port_command, [1, :a, [:b]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a port",
+               2 => "not an iodata term"
+             }
+    end
+
+    test "erlang port_connect: arity instead of args" do
+      stacktrace = [{:erlang, :port_connect, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_connect: closed local port and local PID" do
+      stacktrace = [{:erlang, :port_connect, [port("0.99999"), self()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_connect: server node port and PID" do
+      stacktrace = [{:erlang, :port_connect, [remote_port(), remote_pid()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a local port",
+               2 => "not a local pid"
+             }
+    end
+
+    # Client-only: the BEAM compares only the node's name
+    # test "erlang port_connect: client node PID of another creation"
+
+    test "erlang port_connect: not a port and not a PID" do
+      stacktrace = [{:erlang, :port_connect, [1, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a port",
+               2 => "not a pid"
+             }
+    end
+
+    test "erlang port_control: arity instead of args" do
+      stacktrace = [{:erlang, :port_control, 3, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_control: closed local port, valid operation and iodata" do
+      stacktrace = [{:erlang, :port_control, [port("0.99999"), 0, "a"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_control: server node port, operation out of range and not iodata" do
+      stacktrace = [{:erlang, :port_control, [remote_port(), -1, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a local port",
+               2 => "out of range",
+               3 => "not an iodata term"
+             }
+    end
+
+    test "erlang port_control: not a port and the operation is not an integer" do
+      stacktrace = [{:erlang, :port_control, [1, :a, "a"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a port",
+               2 => "not an integer"
+             }
+    end
+
+    test "erlang port_info: arity instead of args" do
+      stacktrace = [{:erlang, :port_info, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang port_info/1: not a port" do
+      stacktrace = [{:erlang, :port_info, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a port"}
+    end
+
+    test "erlang port_info/2: badtype cause" do
+      stacktrace = [{:erlang, :port_info, [1, :id], @badtype_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a port"}
+    end
+
+    test "erlang port_info/2: no badtype cause" do
+      stacktrace = [{:erlang, :port_info, [1, :id], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a port",
+               2 => "invalid option in list"
+             }
+    end
+
+    test "erlang port_to_list: not a port" do
+      stacktrace = [{:erlang, :port_to_list, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a port"}
+    end
+
     test "erlang posixtime_to_universaltime: arity instead of args" do
       stacktrace = [{:erlang, :posixtime_to_universaltime, 1, @error_info}]
 
@@ -924,6 +1511,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       stacktrace = [{:erlang, :send, [1, :a], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid destination"}
+    end
+
+    test "erlang set_cookie: arity instead of args" do
+      stacktrace = [{:erlang, :set_cookie, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang set_cookie/1: cookie not an atom" do
+      stacktrace = [{:erlang, :set_cookie, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an atom"}
+    end
+
+    test "erlang set_cookie/2: bad node and cookie" do
+      stacktrace = [{:erlang, :set_cookie, [1, 2], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not an atom"
+             }
+    end
+
+    test "erlang set_cookie/2: local node" do
+      stacktrace = [{:erlang, :set_cookie, [:nonode@nohost, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the node name is not part of a distributed system"
+             }
     end
 
     test "erlang setelement delegates to the element clause" do

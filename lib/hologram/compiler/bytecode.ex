@@ -78,10 +78,11 @@ defmodule Hologram.Compiler.Bytecode do
        own loop),
     4. never fall through after a jump or a return,
     5. write the current location (`context.location`) onto the function's frame with
-       `Interpreter.setFrameLocation(file, line)` before a call or a raise, since frames are
-       registered without a file or line, or with `Interpreter.markTailCall(file, line)` before
-       a tail call the BEAM drops the caller's frame on (a runtime function that checks the
-       call first, like `Interpreter.callFunLast`, hides the frame itself),
+       `Context.location_js/1` before a call or a raise, since frames are registered without a
+       file or line, or with `Context.tail_call_js/1` before a tail call the BEAM drops the
+       caller's frame on (a runtime function that checks the call first, like
+       `Interpreter.callFunLast`, hides the frame itself). Both write nothing when client
+       stacktraces are off,
     6. never change a term in place: each constant is one JS object shared by every call, so
        neither compiled code nor the runtime functions it calls may mutate a term they get.
        The one exception is `set_tuple_element`, which changes the fresh tuple
@@ -151,6 +152,8 @@ defmodule Hologram.Compiler.Bytecode do
       scheduler loop (default: none). A function of the module in it is compiled in pausable mode
       (see "Pausable functions" in the module docs), with its waiting copy when it's in the copy
       set too.
+    * `:stacktraces?` - whether client stacktraces are on (default: `true`). When they are off,
+      the output holds no source file or line, and no statement that sets a frame's location.
 
   Raises `Hologram.Compiler.Bytecode.UnsupportedError` for an instruction or a literal it can't
   compile yet in a function it compiles, and `ArgumentError` when two families claim one key, or
@@ -162,7 +165,8 @@ defmodule Hologram.Compiler.Bytecode do
           skip: MapSet.t({atom, arity}),
           async_mfas: MapSet.t(mfa),
           copy_mfas: MapSet.t(mfa),
-          pausable_mfas: MapSet.t(mfa)
+          pausable_mfas: MapSet.t(mfa),
+          stacktraces?: boolean
         ) :: String.t()
   def compile(%BeamFile{} = beam_file, families \\ families(), opts \\ []) do
     table = build_table(families)
@@ -257,7 +261,11 @@ defmodule Hologram.Compiler.Bytecode do
         Keyword.get(opts, :pausable_mfas, MapSet.new())
       )
 
-    %{context | tables: UnicodeTables.literals(beam_file)}
+    %{
+      context
+      | stacktraces?: Keyword.get(opts, :stacktraces?, true),
+        tables: UnicodeTables.literals(beam_file)
+    }
   end
 
   defp skip_functions(module_context, nil), do: module_context

@@ -1914,9 +1914,10 @@ export default class Interpreter {
   // BIF frame, not both - which also lets it carry a different identity
   // (e.g. :maps.get/2 reporting as :erlang.map_get/2).
   // To keep raise sites small, the reason is given unboxed and args is a
-  // plain array of boxed terms. A non-null cause is an unboxed atom planted
-  // as the error_info map's cause entry, refining the formatter's diagnosis
-  // the way OTP raise sites do (e.g. :binary.replace/4 planting :badopt).
+  // plain array of boxed terms. A non-null cause is an unboxed atom or a
+  // boxed term planted as the error_info map's cause entry, refining the
+  // formatter's diagnosis the way OTP raise sites do (e.g. :binary.replace/4
+  // planting :badopt).
   // The format module defaults to the one the raising module's OTP
   // application defines, so a raise site states it only to depart from that.
   // A null format module omits the error_info entry entirely, for raising
@@ -1935,7 +1936,10 @@ export default class Interpreter {
       const errorInfoData = [[Type.atom("module"), Type.atom(formatModule)]];
 
       if (cause !== null) {
-        errorInfoData.push([Type.atom("cause"), Type.atom(cause)]);
+        errorInfoData.push([
+          Type.atom("cause"),
+          typeof cause === "string" ? Type.atom(cause) : cause,
+        ]);
       }
 
       errorInfo = Type.map(errorInfoData);
@@ -4455,7 +4459,7 @@ export default class Interpreter {
   }
 
   // TODO: inspect structs
-  // Deps: [:lists.sort/1, :maps.to_list/1]
+  // Deps: [:lists.sort/1]
   static #inspectMap(term, depth, results, opts) {
     if (Type.isRange(term)) {
       return Interpreter.#inspectRange(term, depth, results, opts);
@@ -4476,7 +4480,9 @@ export default class Interpreter {
     const pairs = Type.isTrue(optSortMaps)
       ? Array.from(
           Type.listItems(
-            Erlang_Lists["sort/1"](Erlang_Maps["to_list/1"](term)),
+            Erlang_Lists["sort/1"](
+              Type.list(Type.mapEntries(term).map((pair) => Type.tuple(pair))),
+            ),
           ),
           (tuple) => Type.tupleToArray(tuple),
         )

@@ -26,6 +26,7 @@ const Erlang_Erl_Erts_Errors = {
 
     const texts = {
       bad_base: "not an integer in the range 2 through 36",
+      bad_boolean: "not a boolean ('true' or 'false')",
       bad_destination: "invalid destination",
       bad_isdst: "not 'true', 'false', or 'undefined'",
       bad_localtime: "not a valid local time",
@@ -46,9 +47,13 @@ const Erlang_Erl_Erts_Errors = {
       not_iodata: "not an iodata term",
       not_iolist: "not an iolist term",
       not_list: "not a list",
+      not_live_node: "the node name is not part of a distributed system",
+      not_local_pid: "not a local pid",
+      not_local_port: "not a local port",
       not_map: "not a map",
       not_number: "not a number",
       not_pid: "not a pid",
+      not_port: "not a port",
       not_proper_list: "not a proper list",
       not_ref: "not a reference",
       not_string: "not a list of characters",
@@ -67,7 +72,7 @@ const Erlang_Erl_Erts_Errors = {
   // catch-all clause, so their reasons derive the plain "argument error"
   // text.
   // Start _format_erlang_error/3
-  "_format_erlang_error/3": (fun, argsOrArity, _cause) => {
+  "_format_erlang_error/3": (fun, argsOrArity, cause) => {
     const args = Type.isList(argsOrArity)
       ? Type.listToArray(argsOrArity)
       : null;
@@ -129,6 +134,43 @@ const Erlang_Erl_Erts_Errors = {
 
     const mustBeAtom = (term) => (Type.isAtom(term) ? "" : "not_atom");
 
+    const mustBeBoolean = (term) => (Type.isBoolean(term) ? "" : "bad_boolean");
+
+    // OTP refuses only nonode@nohost, the name of a node without distribution. The client's own name
+    // means the same here.
+    const mustBeLiveNode = (term) =>
+      Type.isAtom(term) &&
+      ["nonode@nohost", ERTS.nodeTable.CLIENT_NODE].includes(
+        Type.atomToString(term),
+      )
+        ? "not_live_node"
+        : mustBeAtom(term);
+
+    // The client's node name with another creation counts as another node. OTP compares only the names.
+    const isLocal = (term) =>
+      term.node === ERTS.nodeTable.CLIENT_NODE && term.segments.at(-1) === 0;
+
+    const mustBeLocalPid = (term) => {
+      if (!Type.isPid(term)) {
+        return "not_pid";
+      }
+
+      return isLocal(term) ? "" : "not_local_pid";
+    };
+
+    const mustBeLocalPort = (term) => {
+      if (Type.isPort(term)) {
+        return isLocal(term) ? "" : "not_local_port";
+      }
+
+      return Type.isAtom(term) ? "" : "not_port";
+    };
+
+    // OTP probes the term with iolist_size/1 - the client uses the
+    // non-raising validity check instead.
+    const mustBeIodata = (term) =>
+      Erlang_Erl_Stdlib_Errors["_is_iodata/1"](term) ? "" : "not_iodata";
+
     const mustBeInt = (term) => (Type.isInteger(term) ? "" : "not_integer");
 
     const mustBeNonNegInt = (term) => {
@@ -138,6 +180,18 @@ const Erlang_Erl_Erts_Errors = {
 
       return Type.integerToBigInt(term) >= 0n ? "" : "range";
     };
+
+    const mustBeOperation = (term) => {
+      if (!Type.isInteger(term)) {
+        return "not_integer";
+      }
+
+      const operation = Type.integerToBigInt(term);
+
+      return operation >= 0n && operation < 2n ** 32n ? "" : "range";
+    };
+
+    const mustBeTuple = (term) => (Type.isTuple(term) ? "" : "not_tuple");
 
     // Mirrors OTP's must_be_time_unit/1, which probes the term with a
     // convert_time_unit call - the client uses the non-raising validity
@@ -184,7 +238,7 @@ const Erlang_Erl_Erts_Errors = {
         }
       }
 
-      return [indexError, Type.isTuple(tuple) ? "" : "not_tuple"];
+      return [indexError, mustBeTuple(tuple)];
     };
 
     // Mirrors OTP's do_binary_to_atom/3. The unicode validity probe checks
@@ -410,6 +464,9 @@ const Erlang_Erl_Erts_Errors = {
         ];
       }
 
+      case "get_cookie":
+        return args?.length === 1 ? [mustBeAtom(args[0])] : [];
+
       case "hd":
       case "tl":
         return ["not_cons"];
@@ -543,6 +600,14 @@ const Erlang_Erl_Erts_Errors = {
         return listToSomething(args[0], {notEncodable: "a pid"});
       }
 
+      case "list_to_port": {
+        if (args?.length !== 1) {
+          return [];
+        }
+
+        return listToSomething(args[0], {notEncodable: "a port"});
+      }
+
       case "list_to_ref": {
         if (args?.length !== 1) {
           return [];
@@ -574,10 +639,123 @@ const Erlang_Erl_Erts_Errors = {
         return ["range"];
       }
 
+      case "monitor_node": {
+        if (args?.length !== 2 && args?.length !== 3) {
+          return [];
+        }
+
+        const [node, flag, opts] = args;
+        const errors = [mustBeAtom(node), mustBeBoolean(flag)];
+
+        if (args.length === 2) {
+          return errors;
+        }
+
+        const isBadOpt =
+          Type.isAtom(cause) && Type.atomToString(cause) === "badopt";
+
+        return [
+          ...errors,
+          isBadOpt ? mustBeOptionList(opts) : mustBeList(opts),
+        ];
+      }
+
       case "monotonic_time":
       case "system_time":
       case "time_offset":
         return ["bad_time_unit"];
+
+      case "node":
+        return args?.length === 1 ? ["not_pid"] : [];
+
+      case "nodes": {
+        if (args?.length !== 1 && args?.length !== 2) {
+          return [];
+        }
+
+        const [nodeTypes, opts] = args;
+
+        let nodeTypesError =
+          "not a valid node type or list of valid node types";
+
+        if (Type.isAtom(nodeTypes)) {
+          nodeTypesError = "not a valid node type";
+        } else if (Type.isList(nodeTypes)) {
+          nodeTypesError = "not a list of valid node types";
+        }
+
+        if (args.length === 1) {
+          return [nodeTypesError];
+        }
+
+        const isImproper = Type.isImproperList(nodeTypes);
+
+        const typesToCheck = isImproper
+          ? Type.list(Type.listToArray(nodeTypes).slice(0, -1))
+          : nodeTypes;
+
+        if (Erlang["_select_nodes/1"](typesToCheck) !== null) {
+          // OTP's formatter checks the items one by one and crashes on the tail of an improper
+          // list, so there's no text for either argument then.
+          if (isImproper) {
+            return [];
+          }
+
+          nodeTypesError = "";
+        }
+
+        if (!Type.isMap(opts)) {
+          return [nodeTypesError, "not_map"];
+        }
+
+        return [
+          nodeTypesError,
+          Erlang["_is_valid_node_info_opts/1"](opts)
+            ? ""
+            : "invalid options in map",
+        ];
+      }
+
+      case "open_port": {
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        const [name, opts] = args;
+
+        if (Type.isAtom(cause) && Type.atomToString(cause) === "badopt") {
+          return [mustBeTuple(name), "bad_option"];
+        }
+
+        // OTP's formatter crashes here, so there's no text for either argument then.
+        if (!Type.isTuple(name) || !Type.isList(opts)) {
+          return [];
+        }
+
+        const isTaggedWith = (term, tag) =>
+          Type.isTuple(term) &&
+          Type.tupleSize(term) > 0 &&
+          Type.isAtom(Type.tupleGet(term, 0)) &&
+          Type.atomToString(Type.tupleGet(term, 0)) === tag;
+
+        const items = Type.listToArray(opts);
+        const isProper = Type.isProperList(opts);
+
+        const hasArgs = (isProper ? items : items.slice(0, -1)).some((opt) =>
+          isTaggedWith(opt, "args"),
+        );
+
+        // OTP's search for the args option crashes on the tail of an improper list.
+        if (!hasArgs && !isProper) {
+          return [];
+        }
+
+        return hasArgs &&
+          Type.tupleSize(name) > 0 &&
+          !isTaggedWith(name, "spawn_executable")
+          ? ["must be spawn_executable"]
+          : ["invalid port name"];
+      }
 
       case "phash":
       case "phash2": {
@@ -596,6 +774,59 @@ const Erlang_Erl_Erts_Errors = {
       case "pid_to_list":
         return ["not_pid"];
 
+      case "port_call":
+        return args?.length === 3
+          ? [mustBeLocalPort(args[0]), mustBeOperation(args[1])]
+          : [];
+
+      case "port_close":
+        return args?.length === 1 ? [mustBeLocalPort(args[0])] : [];
+
+      case "port_command": {
+        if (args?.length !== 2 && args?.length !== 3) {
+          return [];
+        }
+
+        const errors = [mustBeLocalPort(args[0]), mustBeIodata(args[1])];
+
+        return args.length === 3 &&
+          Type.isAtom(cause) &&
+          Type.atomToString(cause) === "badopt"
+          ? [...errors, mustBeOptionList(args[2])]
+          : errors;
+      }
+
+      case "port_connect":
+        return args?.length === 2
+          ? [mustBeLocalPort(args[0]), mustBeLocalPid(args[1])]
+          : [];
+
+      case "port_control":
+        return args?.length === 3
+          ? [
+              mustBeLocalPort(args[0]),
+              mustBeOperation(args[1]),
+              mustBeIodata(args[2]),
+            ]
+          : [];
+
+      case "port_info": {
+        if (args?.length === 1) {
+          return [mustBeLocalPort(args[0])];
+        }
+
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        return Type.isAtom(cause) && Type.atomToString(cause) === "badtype"
+          ? [mustBeLocalPort(args[0])]
+          : [mustBeLocalPort(args[0]), "bad_option"];
+      }
+
+      case "port_to_list":
+        return ["not_port"];
+
       case "posixtime_to_universaltime": {
         if (args?.length !== 1) {
           return [];
@@ -609,6 +840,15 @@ const Erlang_Erl_Erts_Errors = {
 
       case "send":
         return args?.length === 2 ? ["bad_destination"] : [];
+
+      case "set_cookie":
+        if (args?.length === 1) {
+          return [mustBeAtom(args[0])];
+        }
+
+        return args?.length === 2
+          ? [mustBeLiveNode(args[0]), mustBeAtom(args[1])]
+          : [];
 
       case "spawn": {
         if (args?.length === 1) {
@@ -681,12 +921,7 @@ const Erlang_Erl_Erts_Errors = {
           return [];
         }
 
-        // OTP probes the data with iolist_size/1 - the client uses the
-        // non-raising validity check instead.
-        return [
-          checkMd5Context(args[0]),
-          Erlang_Erl_Stdlib_Errors["_is_iodata/1"](args[1]) ? "" : "not_iodata",
-        ];
+        return [checkMd5Context(args[0]), mustBeIodata(args[1])];
       }
 
       case "term_to_binary": {
@@ -706,7 +941,7 @@ const Erlang_Erl_Erts_Errors = {
     }
   },
   // End _format_erlang_error/3
-  // Deps: [:erl_stdlib_errors._is_iodata/1, :erlang._is_valid_time_unit/1, :erlang._parse_datetime/2, :erlang.md5_init/0]
+  // Deps: [:erl_stdlib_errors._is_iodata/1, :erlang._is_valid_node_info_opts/1, :erlang._is_valid_time_unit/1, :erlang._parse_datetime/2, :erlang._select_nodes/1, :erlang.md5_init/0]
 
   // Mirrors OTP's private format_error_map/3, which the three OTP error
   // modules define identically - the client keeps the one implementation in

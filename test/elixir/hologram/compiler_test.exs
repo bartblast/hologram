@@ -4962,6 +4962,60 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "build_chunk_js/5, compiled Erlang functions with client_stacktraces" do
+    setup %{ir_plt: ir_plt, tmp_dir: tmp_dir} do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+
+      module = :compiler_test_erlang_locations
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_locations).
+        -export([run/1]).
+        run([X]) -> last(lists:last(X)).
+        last(X) -> X.
+        """,
+        module,
+        tmp_dir
+      )
+
+      # Renders the compiled code of the module with the client_stacktraces option set as given.
+      render = fn stacktraces? ->
+        Application.put_env(:hologram, :client_stacktraces, stacktraces?)
+
+        js =
+          build_chunk_js([{module, :run, 1}], ir_plt, PLT.start(), @mfa_sets,
+            erlang_info_plt: erlang_info_plt([module]),
+            js_dir: @js_dir
+          )
+
+        assert [module_js] = erlang_iifes(js)
+        assert module_js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1,/
+        module_js
+      end
+
+      [render: render]
+    end
+
+    @tag :tmp_dir
+    test "on writes the source locations", %{render: render} do
+      js = render.(true)
+
+      assert js =~ "Interpreter.setFrameLocation("
+      assert js =~ "Interpreter.markTailCall("
+      assert js =~ "compiler_test_erlang_locations.erl"
+    end
+
+    @tag :tmp_dir
+    test "off leaves out the source locations", %{render: render} do
+      js = render.(false)
+
+      refute js =~ "setFrameLocation"
+      refute js =~ "markTailCall"
+      refute js =~ ".erl"
+    end
+  end
+
   describe "Elixir module named without the Elixir prefix" do
     setup %{tmp_dir: tmp_dir} do
       module = :compiler_test_unprefixed

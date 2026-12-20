@@ -14,8 +14,7 @@ defmodule App1.MixProject do
       {:app_3, in_umbrella: true},
       {:bandit, "~> 1.5"},
       {:hologram,
-       git: "https://github.com/bartblast/hologram.git",
-       ref: "a89ea9aef4cc1e3de68cf16d828c57d21af62426"},
+       if(url = System.get_env("HOLOGRAM_GIT"), do: [git: url], else: [path: "../../../.."])},
       {:jason, "~> 1.0"},
       {:phoenix, "~> 1.7"},
       {:wallaby, "~> 0.30", only: :test}

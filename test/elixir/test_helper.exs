@@ -29,6 +29,10 @@ exclude_opts =
     {:win32, _name} -> [:skip_on_windows]
   end
 
+# The suites of OTP and Elixir need Chrome, ChromeDriver and the network. Run them with
+# `mix test --only stdlib`.
+exclude_opts = [:stdlib | exclude_opts]
+
 # Make OTP's :cover available (tools app) - the compiler cover tests exercise
 # cover-compiled modules, and the reference must resolve at test compile time.
 Mix.ensure_application!(:tools)

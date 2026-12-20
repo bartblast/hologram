@@ -295,7 +295,15 @@ export default class KeyHash {
 
   static #feedWords(state, words) {
     for (let i = 0; i < words.length; ++i) {
-      state = KeyHash.#mix(state, words[i] | 0);
+      const word = words[i];
+
+      // A port ID takes up to 64 bits, and it's a BigInt when a Number can't hold it exactly.
+      if (typeof word === "bigint") {
+        state = KeyHash.#mix(state, Number(BigInt.asIntN(32, word)));
+        state = KeyHash.#mix(state, Number(BigInt.asIntN(32, word >> 32n)));
+      } else {
+        state = KeyHash.#mix(state, word | 0);
+      }
     }
 
     return KeyHash.#mix(state, words.length);

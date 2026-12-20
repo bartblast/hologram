@@ -33,6 +33,8 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
       <button $click="rescue_with_multiple_modules"> Rescue with multiple modules </button>
       <button $click="rescue_unmatched_module"> Rescue unmatched module </button>
       <button $click="rescue_bare_reason"> Rescue bare reason </button>
+      <button $click="rescue_reason_with_stacktrace"> Rescue reason with stacktrace </button>
+      <button $click="rescue_reason_without_stacktrace"> Rescue reason without stacktrace </button>
       <button $click="rescue_reraise"> Rescue reraise </button>
     </p>
     <p>
@@ -384,6 +386,30 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
       rescue
         e in FunctionClauseError ->
           {FunctionClauseError, e.module, e.function, e.arity, Exception.message(e)}
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:rescue_reason_with_stacktrace, _params, component) do
+    result =
+      try do
+        1
+        |> wrap_term()
+        |> :erlang.atom_to_list()
+      rescue
+        e -> Exception.message(e)
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:rescue_reason_without_stacktrace, _params, component) do
+    result =
+      try do
+        :erlang.open_port({:spawn_executable, "/nosuch_hologram"}, [])
+      rescue
+        e -> Exception.message(e)
       end
 
     put_state(component, :result, result)

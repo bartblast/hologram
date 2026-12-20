@@ -14,6 +14,10 @@ export default class NodeTable {
     [0, {node: NodeTable.CLIENT_NODE, creation: 0}],
   ]);
 
+  // The names of the other nodes seen in a PID, port or reference, first seen first.
+  // Made public to make tests easier
+  static knownNodes = new Set();
+
   // Made public to make tests easier
   static sequence = 0;
 
@@ -36,12 +40,26 @@ export default class NodeTable {
     return $.data.get(key);
   }
 
+  // Returns the names of the other nodes seen so far, first seen first, without the client's own.
+  static getKnownNodes() {
+    return Array.from($.knownNodes);
+  }
+
   static getNodeAndCreation(localIncarnationId) {
     return $.reverseData.get(localIncarnationId) || null;
   }
 
+  // Remembers the node of a PID, port or reference, unless it's the client's own. A node is never
+  // dropped, because the client can't tell when the last identifier of it is gone.
+  static registerNode(node) {
+    if (node !== $.CLIENT_NODE) {
+      $.knownNodes.add(node);
+    }
+  }
+
   static reset() {
     $.data = new Map();
+    $.knownNodes = new Set();
     $.reverseData = new Map([[0, {node: $.CLIENT_NODE, creation: 0}]]);
     $.sequence = 0;
   }

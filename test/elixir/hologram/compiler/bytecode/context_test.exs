@@ -93,6 +93,13 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     end
   end
 
+  test "for_function/3 keeps the stacktraces? field", %{context: context} do
+    assert context.stacktraces?
+
+    next = for_function(%{context | stacktraces?: false}, @other_function, :waiting)
+    assert next.stacktraces? == false
+  end
+
   test "put_call/2 records each call once, for the current function only", %{context: context} do
     with_calls =
       context
@@ -264,6 +271,12 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
               _context} = jump(%{context | head_location: {[], 3}}, 1)
     end
 
+    test "to the fail label with client stacktraces off gives no file or line",
+         %{context: context} do
+      assert {~s/return Interpreter.raiseFunctionClause("m\\"n", "a'b", [x0, x1], null, null);/,
+              _context} = jump(%{context | stacktraces?: false}, 1)
+    end
+
     test "to a body label or the entry", %{context: context} do
       assert {"{label = 4; continue body;}", %{jumps?: true}} = jump(context, 4)
       assert {"{label = 2; continue body;}", %{jumps?: true}} = jump(context, 2)
@@ -295,6 +308,11 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
       assert location_js(%{context | location: {[], 3}}) ==
                ~s/Interpreter.setFrameLocation("m\\"n.erl", 3);\n/
     end
+
+    test "with client stacktraces off", %{context: context} do
+      assert location_js(%{context | stacktraces?: false}) == []
+      assert location_js(%{context | location: nil, stacktraces?: false}) == []
+    end
   end
 
   describe "tail_call_js/1" do
@@ -309,6 +327,11 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     test "with a module without a source file", %{context: context} do
       assert tail_call_js(%{context | location: {[], 3}}) ==
                ~s/Interpreter.markTailCall("m\\"n.erl", 3);\n/
+    end
+
+    test "with client stacktraces off", %{context: context} do
+      assert tail_call_js(%{context | stacktraces?: false}) == []
+      assert tail_call_js(%{context | location: nil, stacktraces?: false}) == []
     end
   end
 

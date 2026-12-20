@@ -9985,32 +9985,33 @@ To fail the build when a bundle grows past a size, see `max_bundle_size` in the 
 
 ### Client Runtime
 
-Hologram automatically compiles Elixir functions to JavaScript for browser execution. However, many Elixir standard library functions rely on underlying Erlang functions that must be manually ported to JavaScript. This reference tracks the implementation status of both Elixir and Erlang functions in the client runtime.
+Hologram compiles Elixir functions to JavaScript, so they run in the browser. Many Elixir standard library functions also call Erlang functions, which get there in one of two ways: ported to JavaScript by hand, or compiled from their BEAM bytecode. This reference tracks which Elixir and Erlang functions run in the browser.
+
+The reference covers Elixir 1.19 on OTP 28, and Elixir 1.20 on OTP 28 and OTP 29. Its pages show one Elixir and OTP pair at a time, picked in the version switcher, and the newest pair by default.
 
 #### Quick Stats
 
-The Client Runtime reference page on the website shows live statistics for the number of Elixir and Erlang functions that are done, in progress, todo, or deferred. Visit https://hologram.page/reference/client-runtime for current numbers.
+The Client Runtime reference page on the website shows live statistics for the number of Elixir and Erlang functions that are done, in progress, or todo. Visit https://hologram.page/reference/client-runtime for current numbers.
 
 #### Understanding This Reference
 
 ##### How Statistics Are Calculated
 
-A call graph of the Elixir standard library determines which Erlang functions each Elixir function depends on. Function progress is the percentage of its Erlang dependencies that have been ported to JavaScript. Module progress is the average of its functions' progress (including deferred ones). Overall Elixir progress is the average of all non-deferred function progresses. Overall Erlang progress is the percentage of non-deferred functions that are done.
+A call graph of the Elixir standard library shows which Erlang functions each Elixir function depends on. A function's progress is the percentage of those Erlang functions that are done. A module's progress is the average of its functions' progress. Overall Elixir progress is the average across all Elixir functions, and overall Erlang progress is the percentage of Erlang functions that are done.
+
+Each Elixir and OTP pair has its own statuses and numbers, because the standard library and its bytecode change between versions.
 
 ##### Status Meanings
 
-- **done** - Fully implemented and ready to use
-- **in progress** - Partially implemented; often works in typical scenarios, with missing parts only triggered in rare code branches or edge cases
-- **todo** - Not yet implemented
-- **deferred** - Implementation postponed to future development phases
+- **done** - Runs in the browser. An Erlang function is done when it's ported by hand or compiled from BEAM bytecode, and so is everything it calls. An Elixir function is done when all the Erlang functions it depends on are done
+- **in progress** - For an Elixir function, only some of the Erlang functions it depends on are done. It often works in typical scenarios, when the missing ones are only called in rare code branches or edge cases. For an Erlang function, work on it has started
+- **todo** - Doesn't run in the browser yet
 
 #### Implementation Scope
 
-Hologram development is divided into three phases: **Phase 1** (current focus) targets full-stack web and basic local-first applications; **Phase 2** will add Elixir's process model for advanced local-first and mobile development; **Phase 3** will introduce file system and OS operations for desktop applications.
+The goal is to run the whole Elixir standard library in the browser, so the numbers count every function in it. Processes, ports and nodes have the most left to do: most functions in the Process, Port and Node modules are still todo.
 
-For Phase 1 use cases, you need robust functions for state management, data manipulation, dates/times, strings, and collections - but not processes, file system, or OS operations. JavaScript is single-threaded, and Hologram's architecture handles workflow orchestration automatically for typical web applications.
-
-Modules like Process, System, File, Port, Code, and Node are marked as deferred because they target Phases 2-3. This reference shows all dependencies comprehensively - even for deferred functionality. Many "in progress" functions, especially those with high completion percentages, already work fine for web development, with missing dependencies only affecting rare code branches or advanced scenarios you're unlikely to encounter.
+Many "in progress" functions with a high percentage already work fine for web development. The percentage counts dependencies, though, not how often your code needs them. If a function needs a missing one for its main job, like reading a file, it won't work even at a high percentage.
 
 ### Features
 
@@ -10088,7 +10089,7 @@ Comprehensive overview of all Hologram features organized by area. Each feature 
 
 **Bitstrings:** Computed-Size Matching (todo), Construction (done), Dynamic-Size Matching (todo), Fixed-Size Matching (done), UTF8 Segments (done), UTF16 Segments (todo), UTF32 Segments (todo)
 
-**Other:** Behaviours (done), Bitwise Module Operators (done), Error Handling (done), Error Stacktraces (done), Essential Stdlib Functions (done), Processes (deferred), Protocols (done), Regular Expressions (done)
+**Other:** Behaviours (done), Bitwise Module Operators (done), Error Handling (done), Error Stacktraces (done), Essential Stdlib Functions (done), Processes (todo), Protocols (done), Regular Expressions (done)
 
 ### Roadmap
 

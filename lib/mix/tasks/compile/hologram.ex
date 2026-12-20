@@ -53,6 +53,16 @@ defmodule Mix.Tasks.Compile.Hologram do
   `mix holo.db.migrate`. A warning, not a failure: the build doesn't stop on a data model change
   in progress. Live reload compiles through here, so the dev server prints it too.
 
+  ## Unicode
+
+  The first run in a VM, when it compiles, prints a warning if Erlang/OTP or Elixir has a newer
+  Unicode version than the one this version of Hologram knows for it (see
+  `Hologram.Compiler.UnicodeDifferences`). A run with nothing to compile prints none, and neither do
+  the compiles after it in the same VM.
+
+    * `:unicode_versions` - called with no arguments, returns the Unicode versions to check. Defaults
+      to the ones of the running VM.
+
   ## Build dir
 
   A compile leaves ten files in the build dir, so that the first compile in the next VM (the next
@@ -122,6 +132,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.PausableFunctions
   alias Hologram.Compiler.Tracer
+  alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.DB.IndexPlan
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Derived
@@ -279,7 +290,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       legacy_bundles_dir: Path.join(Reflection.otp_app_static_dir(), "hologram"),
       next_batch: fn remaining_pages, _links -> MapSet.to_list(remaining_pages) end,
       static_dir: Reflection.bundles_dir(),
-      tmp_dir: Path.join(build_dir, "tmp")
+      tmp_dir: Path.join(build_dir, "tmp"),
+      unicode_versions: &UnicodeDifferences.server_versions/0
     ]
   end
 
@@ -291,6 +303,8 @@ defmodule Mix.Tasks.Compile.Hologram do
 
     try do
       Logger.info("Hologram: compiler started")
+
+      maybe_warn_outdated_unicode(opts)
 
       build_dir = opts[:build_dir]
 
@@ -2744,6 +2758,17 @@ defmodule Mix.Tasks.Compile.Hologram do
     Migrator.covered?(migrations, model)
   rescue
     _exception -> false
+  end
+
+  # Only on the VM's first run: live reload would repeat it on each save.
+  defp maybe_warn_outdated_unicode(opts) do
+    if opts[:first_compile?] do
+      warning = UnicodeDifferences.outdated_warning(opts[:unicode_versions].())
+
+      if warning, do: Mix.shell().info([:yellow, warning, :reset])
+    end
+
+    :ok
   end
 
   # Dev only: the test database follows the data model, and a production boot refuses a data model

@@ -9,6 +9,7 @@ defmodule Hologram.Compiler.BytecodeTest do
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.NativeRecord
+  alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module1
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module2
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module3
@@ -679,6 +680,154 @@ defmodule Hologram.Compiler.BytecodeTest do
                        pausable_mfas: MapSet.new([{:unicode_util, :lookup_category, 1}])
                      )
                    end
+    end
+  end
+
+  describe "compile/3 with :stacktraces?" do
+    # The -file attribute gives the functions the path of a source file, as in an Erlang dep.
+    @source ~S"""
+    -module(location_test).
+    -file("/home/me/app/location_test.erl", 1).
+    -export([run/2, catch_badmatch/1, catch_error/1, catch_undef/1, catch_tail_error/1,
+             catch_function_clause/1]).
+
+    run(F, M) ->
+        A = local(M),
+        B = lists:last([A]),
+        C = F(B),
+        self() ! C,
+        D = <<C:8, (maps:size(M)):8>>,
+        E = map_get(key, M),
+        case E of
+            D -> erlang:error(same);
+            _ -> tail(E)
+        end.
+
+    local(#{key := V}) -> V.
+
+    tail(X) -> local(#{key => X}).
+
+    catch_badmatch(X) ->
+        try {ok, _} = X, ok catch C:R:St -> {C, R, St} end.
+
+    catch_error(X) ->
+        try erlang:error({boom, X}), ok catch C:R:St -> {C, R, St} end.
+
+    catch_undef(X) ->
+        try location_test_missing:f(X), ok catch C:R:St -> {C, R, St} end.
+
+    catch_tail_error(X) ->
+        try tail_error(X), ok catch C:R:St -> {C, R, St} end.
+
+    tail_error(X) -> raise(X).
+
+    raise(X) -> erlang:error({tail, X}).
+
+    catch_function_clause(X) ->
+        try local(X), ok catch C:R:St -> {C, R, St} end.
+    """
+
+    @location_marks ["Interpreter.setFrameLocation(", "Interpreter.markTailCall(", ".erl"]
+
+    # Compiled with every family, since a send needs the one builds use only with pausable
+    # execution on.
+    defp compile_locations(opts) do
+      @source
+      |> compile_erlang()
+      |> BeamFile.read()
+      |> compile(BytecodeRunner.families(), opts)
+    end
+
+    defp location_marks(js), do: Enum.filter(@location_marks, &String.contains?(js, &1))
+
+    defp location_mfas do
+      beam_file =
+        @source
+        |> compile_erlang()
+        |> BeamFile.read()
+
+      MapSet.new(beam_file.functions, &{:location_test, &1.name, &1.arity})
+    end
+
+    test "off leaves out the locations" do
+      js = compile_locations(stacktraces?: false)
+
+      assert js =~
+               ~s/Interpreter.raiseFunctionClause("location_test", "local", [x0], null, null);/
+
+      assert location_marks(js) == []
+    end
+
+    test "off leaves out the locations in waiting code" do
+      js = compile_locations(async_mfas: location_mfas(), stacktraces?: false)
+
+      assert js =~ ~s/Interpreter.defineErlangFunction("location_test", "run", 2, async (/
+      assert location_marks(js) == []
+    end
+
+    # A tail call of a pausable function to another one drops the frame, so it marks nothing.
+    test "off leaves out the locations in pausable code" do
+      opts = [pausable_mfas: location_mfas()]
+
+      assert [stacktraces?: true]
+             |> Enum.concat(opts)
+             |> compile_locations()
+             |> location_marks() == ["Interpreter.setFrameLocation(", ".erl"]
+
+      js = compile_locations([{:stacktraces?, false} | opts])
+
+      assert js =~ ~s/Interpreter.definePausableFunction("location_test", "run", 2, /
+      assert location_marks(js) == []
+    end
+
+    test "on writes the locations" do
+      js = compile_locations(stacktraces?: true)
+
+      assert location_marks(js) == @location_marks
+      assert js =~ ~s/"local", [x0], "\/home\/me\/app\/location_test.erl", /
+    end
+
+    test "is on by default" do
+      assert compile_locations([]) == compile_locations(stacktraces?: true)
+    end
+
+    @tag :tmp_dir
+    test "off raises the same errors, without the file and line of a function_clause", %{
+      tmp_dir: tmp_dir
+    } do
+      binary = compile_erlang(@source)
+
+      calls = [
+        catch_badmatch: [1],
+        catch_error: [1],
+        catch_undef: [1],
+        catch_tail_error: [1],
+        catch_function_clause: [1]
+      ]
+
+      on = run_js(binary, calls, tmp_dir, stacktraces?: true)
+      off = run_js(binary, calls, tmp_dir, stacktraces?: false)
+
+      {on_function_clause, on_others} = List.pop_at(on, -1)
+      {off_function_clause, off_others} = List.pop_at(off, -1)
+
+      assert [
+               ok: {:error, {:badmatch, 1}, _badmatch_stacktrace},
+               ok: {:error, {:boom, 1}, _error_stacktrace},
+               ok: {:error, :undef, _undef_stacktrace},
+               ok: {:error, {:tail, 1}, _tail_stacktrace}
+             ] = on_others
+
+      assert off_others == on_others
+
+      assert {:ok, {:error, :function_clause, [{:location_test, :local, [1], location} | rest]}} =
+               on_function_clause
+
+      assert [file: ~c"/home/me/app/location_test.erl", line: line] = location
+      assert is_integer(line)
+
+      assert off_function_clause ==
+               {:ok, {:error, :function_clause, [{:location_test, :local, [1], []} | rest]}}
     end
   end
 

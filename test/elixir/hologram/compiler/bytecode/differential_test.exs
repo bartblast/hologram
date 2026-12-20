@@ -10,6 +10,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   @moduletag :tmp_dir
 
+  @clock_units [:native, :perf_counter]
+
   # Each module's :skipped list names the exported functions the run may skip, one per line and
   # sorted, so that a PR making a function compile removes its line. A function is skipped too when
   # no call passes, like one whose every call reaches a function the client lacks, or when the only
@@ -33,7 +35,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   test ":proplists", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:proplists, tmp_dir,
-      other_modules: [:lists],
+      other_modules: [:lists, :maps],
       skipped: [
         # every call reaches sets:new/0, which this test's runtime doesn't load
         get_keys: 1
@@ -47,7 +49,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test ":sets", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:sets, tmp_dir,
       args: sets_args(),
-      other_modules: [:lists, :proplists]
+      other_modules: [:lists, :maps, :proplists]
     )
   end
 
@@ -55,6 +57,102 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_runs_like_beam_in_both_modes(:maps, tmp_dir,
       args: maps_args(),
       other_modules: [:lists]
+    )
+  end
+
+  # Walks the iterators to the end, which the :maps test doesn't do, since it calls each function on its
+  # own. The BEAM gives 150 entries in more than one batch.
+  test "ordered map iterators", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(ordered_map_iterators).
+    -export([walk/2, walk_by_fun/1]).
+
+    walk(Map, Order) -> entries(maps:next(maps:iterator(Map, Order))).
+
+    walk_by_fun(Map) -> walk(Map, fun(A, B) -> {A rem 10, A} =< {B rem 10, B} end).
+
+    entries({Key, Value, Iterator}) -> [{Key, Value} | entries(maps:next(Iterator))];
+    entries(none) -> [].
+    """
+
+    maps = [%{}, %{3 => :c, 1 => :a, 12 => :b}, Map.new(1..150, &{&1, -&1})]
+
+    calls =
+      for(map <- maps, order <- [:ordered, :reversed], do: {:walk, [map, order]}) ++
+        for(map <- maps, do: {:walk_by_fun, [map]})
+
+    other_modules =
+      Enum.map([:lists, :maps], fn module ->
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
+      end)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, other_modules: other_modules)
+  end
+
+  # Only the functions OTP writes in Erlang that replaced hand-written ports run here.
+  test ":erlang", %{tmp_dir: tmp_dir} do
+    # The client's clocks tick in nanoseconds. The clocks of some BEAMs tick in another unit, like on
+    # Windows, and there a conversion from or to a clock's unit gives another result.
+    known_time_units =
+      if Enum.all?(@clock_units, &(:erlang.convert_time_unit(1, :second, &1) == 1_000_000_000)) do
+        %{}
+      else
+        %{{:convert_time_unit, 3} => "by design"}
+      end
+
+    known =
+      Map.merge(known_time_units, %{
+        # the client makes the atoms that don't exist yet
+        {:binary_to_existing_atom, 1} => "#2571",
+        # the BEAM looks only at the low byte of an element, the client at the whole integer
+        {:list_to_integer, 1} => "by design",
+        # the BEAM looks only at the low byte of an element, the client at the whole integer
+        {:list_to_integer, 2} => "by design"
+      })
+
+    run =
+      assert_module_runs_like_beam(:erlang, tmp_dir,
+        args: erlang_args(),
+        only: [
+          atom_to_binary: 1,
+          binary_to_atom: 1,
+          binary_to_existing_atom: 1,
+          binary_to_integer: 1,
+          binary_to_integer: 2,
+          convert_time_unit: 3,
+          fun_info: 1,
+          list_to_integer: 1,
+          list_to_integer: 2,
+          localtime_to_universaltime: 1
+        ],
+        known: known
+      )
+
+    # Only missing atoms, clock units and elements above a byte are known to differ.
+    assert Enum.all?(run.known, fn
+             {{:binary_to_existing_atom, [binary]}, beam_result, js_result} ->
+               beam_result == {:error, :error, :badarg} and match?({:ok, _atom}, js_result) and
+                 Atom.to_string(elem(js_result, 1)) == binary
+
+             {{:convert_time_unit, [_time, from, to]}, beam_result, js_result} ->
+               (from in @clock_units or to in @clock_units) and
+                 match?({:ok, _integer}, beam_result) and match?({:ok, _integer}, js_result)
+
+             {{:list_to_integer, [list | _base]}, beam_result, js_result} ->
+               match?({:ok, _integer}, beam_result) and js_result == {:error, :error, :badarg} and
+                 Enum.any?(list, &(&1 > 0xFF))
+           end)
+  end
+
+  test ":binary", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:binary, tmp_dir,
+      args: binary_args(),
+      other_modules: [:lists],
+      skipped: [
+        # every call that doesn't raise reaches erlang:binary_to_list/3, which the client lacks
+        bin_to_list: 3
+      ]
     )
   end
 
@@ -104,7 +202,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   test ":string", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:string, tmp_dir,
-      other_modules: [:lists, :unicode, :unicode_util]
+      other_modules: [:erlang, :lists, :unicode, :unicode_util]
     )
   end
 
@@ -163,33 +261,19 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       args: filelib_args(),
       other_modules: [:filename, :lists, :os, :sets, :unicode, :unicode_util],
       skipped: [
-        # every call reaches file:read_file_info/1, which the client lacks (#1532)
-        file_size: 1,
-        # every call reaches application:get_env/2, which the client lacks, and then
-        # file:read_file_info/1, which the client lacks too (#1532)
+        # every call reaches application:get_env/2, which the client lacks
         find_file: 2,
-        # every call that doesn't raise reaches application:get_env/2, which the client lacks, and then
-        # file:read_file_info/1, which the client lacks too (#1532)
+        # every call that doesn't raise reaches application:get_env/2, which the client lacks
         find_source: 1,
-        # every call reaches application:get_env/2, which the client lacks, and then
-        # file:read_file_info/1, which the client lacks too (#1532)
+        # every call reaches application:get_env/2, which the client lacks
         find_source: 2,
-        # every call that doesn't raise reaches file:list_dir/1 and then file:read_file_info/1, which
-        # the client lacks (#1532)
+        # every call that doesn't raise reaches file:list_dir/1, which the client lacks (#1532)
         fold_files: 5,
-        # every call reaches file:read_file_info/1, which the client lacks (#1532)
-        is_dir: 1,
-        # every call reaches file:read_file_info/1, which the client lacks (#1532)
-        is_file: 1,
-        # every call reaches file:read_file_info/1, which the client lacks (#1532)
-        is_regular: 1,
-        # every call reaches file:read_file_info/1, which the client lacks (#1532)
-        last_modified: 1,
-        # every call that doesn't raise reaches file:list_dir/1, file:read_file_info/1 or
-        # file:read_link_info/1, which the client lacks (#1532)
+        # every call that doesn't raise reaches file:list_dir/1 or file:read_link_info/1, which the
+        # client lacks (#1532)
         wildcard: 1,
-        # every call that doesn't raise reaches file:list_dir/1, file:read_file_info/1 or
-        # file:read_link_info/1, which the client lacks (#1532)
+        # every call that doesn't raise reaches file:list_dir/1 or file:read_link_info/1, which the
+        # client lacks (#1532)
         wildcard: 2
       ]
     )
@@ -208,6 +292,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           {:percent_decode, 1} => "by design"
         },
         other_modules: [
+          :erlang,
           :inet,
           :inet_parse,
           :lists,
@@ -279,11 +364,12 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test ":elixir_aliases", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:elixir_aliases, tmp_dir,
       args: elixir_aliases_args(),
+      other_modules: [:erlang],
       skipped: [
         # every call that doesn't raise reaches erlang:get/1, which the client lacks
         ensure_loaded: 3,
         # every call that doesn't raise reaches elixir_config:is_bootstrap/0, which this test's
-        # runtime doesn't load, since it loads only the module under test
+        # runtime doesn't load
         inspect: 1
       ]
     )
@@ -337,9 +423,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   defp assert_os_runs_like_beam(tmp_dir, platform_known \\ %{}) do
-    # The run calls each function that compiles on the BEAM too. cmd/1 and cmd/2 would run drawn strings
-    # in a shell once os:do_cmd/2 compiles, and internal_init_cmd_shell/0 sets the shell they use for
-    # the whole VM.
+    # The run calls each function on the BEAM too. There cmd/1 and cmd/2 would run drawn strings in a
+    # shell, and internal_init_cmd_shell/0 sets the shell they use for the whole VM.
     with_side_effects = [cmd: 1, cmd: 2, internal_init_cmd_shell: 0]
     only = :os.module_info(:exports) -- ([module_info: 0, module_info: 1] ++ with_side_effects)
 
@@ -359,12 +444,11 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           },
           platform_known
         ),
+      other_modules: [:erlang],
       skipped: [
-        # every call reaches filename:pathtype/1, which this test's runtime doesn't load, and then
-        # file:read_file_info/1, which the client lacks (#1532)
+        # every call reaches filename:pathtype/1, which this test's runtime doesn't load
         find_executable: 1,
-        # every call reaches filename:pathtype/1, which this test's runtime doesn't load, and then
-        # file:read_file_info/1, which the client lacks (#1532)
+        # every call reaches filename:pathtype/1, which this test's runtime doesn't load
         find_executable: 2
       ]
     )
@@ -377,6 +461,220 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     parts = [[Foo, "Bar"], [nil, Foo], ["Elixir.Foo", :bar], [], [String, "Tokenizer"]]
 
     args_of([concat: 1, safe_concat: 1], Enum.map(parts, &[&1]))
+  end
+
+  # Drawn patterns rarely match the drawn subject, and drawn options are rarely valid for it.
+  defp binary_args do
+    # What each fun returns or raises. The first five make valid replacements.
+    replacement_funs =
+      Enum.map(
+        [
+          {:args},
+          {{:value, ["<", [?a, "b"], [] | ">"]}},
+          {{:value, []}},
+          {{:value, "X"}, {:value, ["Y", ?z]}},
+          {{:value, 5}},
+          {{:value, :foo}},
+          {{:value, <<5::3>>}},
+          {{:value, ["b" | :foo]}},
+          {{:value, ["b", 300]}},
+          {{:value, "X"}, {:raise, :error}},
+          {{:raise, :error}},
+          {{:raise, :throw}},
+          {{:raise, :exit}}
+        ],
+        &MadeFun.build(1, &1)
+      )
+
+    replacements = ["[]", "", :abc, 5, ["[]"], <<5::3>>, MadeFun.build(2, {:args})]
+
+    subjects_and_patterns = [
+      {"abcabc", "b"},
+      {"abcabc", ["bc", "a"]},
+      {"abcabc", "abcabc"},
+      {"abc", "x"},
+      {"", "b"},
+      {<<255, 0, 255>>, <<255>>},
+      {"abc", ""},
+      {"abc", []},
+      {"abc", ["b", :abc]},
+      {"abc", :abc},
+      {:abc, "b"},
+      {<<5::3>>, "b"}
+    ]
+
+    valid_options = [
+      [],
+      [:global],
+      [scope: {2, 4}],
+      [:global, scope: {6, -4}],
+      [:global, scope: {0, 0}]
+    ]
+
+    insert_options = [
+      [insert_replaced: 1],
+      [:global, insert_replaced: [2, 0, 1, 1]],
+      [insert_replaced: []],
+      [insert_replaced: 5],
+      [insert_replaced: [5]],
+      [insert_replaced: [1, 5]],
+      [insert_replaced: 1, insert_replaced: 5],
+      [insert_replaced: 5, insert_replaced: 1],
+      [scope: {0, 2}, insert_replaced: 5],
+      [scope: {0, 0}, insert_replaced: 5],
+      [insert_replaced: 10 ** 30],
+      [insert_replaced: -1],
+      [insert_replaced: :a]
+    ]
+
+    bad_options = [[:bad], [:global | :bad], :bad, [scope: {0, 10}], [scope: {0, -1}]]
+
+    replace_3 =
+      for {subject, pattern} <- subjects_and_patterns,
+          replacement <- replacements ++ replacement_funs,
+          do: [subject, pattern, replacement]
+
+    # Each kind of replacement with every option, and each made-up fun with the valid ones.
+    replace_4 =
+      for(
+        {subject, pattern} <- subjects_and_patterns,
+        replacement <- ["[]", :abc, hd(replacement_funs)],
+        options <- valid_options ++ insert_options ++ bad_options,
+        do: [subject, pattern, replacement, options]
+      ) ++
+        for(
+          replacement <- replacement_funs,
+          options <- valid_options,
+          do: ["abcabc", "b", replacement, options]
+        )
+
+    %{{:replace, 3} => replace_3, {:replace, 4} => replace_4}
+  end
+
+  # Drawn binaries and lists are almost never numbers in the drawn base, drawn time units are rarely
+  # valid and drawn datetimes rarely exist.
+  defp erlang_args do
+    integers = [
+      {"1111", 2},
+      {"-" <> String.duplicate("1", 70), 2},
+      {"177", 8},
+      {"0", 10},
+      {"+0", 10},
+      {"-0", 10},
+      {"+123", 10},
+      {"-123", 10},
+      {"00123", 10},
+      {"123456789012345678901234567890", 10},
+      {"-123456789012345678901234567890", 10},
+      {"aBcD", 16},
+      {"ffffffffffffffffff", 16},
+      {"-ffffffffffffffffff", 16},
+      {"YZ", 36},
+      {"zzzzzzzzzzzzzzzz", 36},
+      {"", 10},
+      {"+", 10},
+      {"-", 10},
+      {"+-123", 10},
+      {"12-3", 10},
+      {"123", 2},
+      {"123", 1},
+      {"123", 37},
+      {"123", :abc},
+      {<<255>>, 36},
+      {:abc, 10}
+    ]
+
+    lists =
+      for {binary, base} <- integers,
+          do: {if(is_binary(binary), do: :binary.bin_to_list(binary), else: binary), base}
+
+    invalid_utf8 = [<<255>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>]
+
+    atom_binaries =
+      ["", "Elixir.Kernel", "全息图", <<0xEF, 0xBB, 0xBF, "a">>, <<1::3>>, :abc] ++ invalid_utf8
+
+    # No atom has the name of a new reference, so the first one always differs, for the :known entry.
+    existing_atom_binaries =
+      [inspect(make_ref()), "Elixir.Kernel", <<1::3>>, :abc] ++ invalid_utf8
+
+    %{
+      {:atom_to_binary, 1} => Enum.map([:"", Kernel, :全息图, 1], &[&1]),
+      {:binary_to_atom, 1} => Enum.map(atom_binaries, &[&1]),
+      {:binary_to_existing_atom, 1} => Enum.map(existing_atom_binaries, &[&1]),
+      {:binary_to_integer, 1} =>
+        for({binary, _base} <- [{<<5::3>>, 10} | integers], do: [binary]),
+      {:binary_to_integer, 2} =>
+        for({binary, base} <- [{<<5::3>>, 10} | integers], do: [binary, base]),
+      {:convert_time_unit, 3} => convert_time_unit_args(),
+      {:fun_info, 1} => [[&:erlang.abs/1], [&Enum.map/2], [:abc]],
+      # 304 and 844_848 have the low byte of ?0, so these always differ, for the :known entries.
+      {:list_to_integer, 1} =>
+        for(list <- [[304], [?1 | ?2], [?1, :abc]] ++ Enum.map(lists, &elem(&1, 0)), do: [list]),
+      {:list_to_integer, 2} =>
+        for(
+          {list, base} <- [{[844_848], 16}, {[?1 | ?2], 10}, {[?1, :abc], 10}] ++ lists,
+          do: [list, base]
+        ),
+      {:localtime_to_universaltime, 1} => localtime_to_universaltime_args()
+    }
+  end
+
+  defp convert_time_unit_args do
+    units = [
+      :second,
+      :millisecond,
+      :microsecond,
+      :nanosecond,
+      :native,
+      :perf_counter,
+      :seconds,
+      :milli_seconds,
+      :micro_seconds,
+      :nano_seconds,
+      1,
+      7
+    ]
+
+    valid =
+      for from <- units,
+          to <- units,
+          time <- [0, 1, 1_500, -1_500, 10 ** 30],
+          do: [time, from, to]
+
+    invalid = [
+      [1.0, :second, :second],
+      [1, :banana, :second],
+      [1, :second, 0],
+      [1, 0, :second],
+      [1, -1, :second],
+      [1, :second, 1.5],
+      [1, "second", :second]
+    ]
+
+    valid ++ invalid
+  end
+
+  # No time zone changes its offset near noon on the valid dates.
+  defp localtime_to_universaltime_args do
+    Enum.map(
+      [
+        {{2026, 1, 15}, {12, 0, 0}},
+        {{2026, 7, 15}, {12, 0, 0}},
+        {{1901, 12, 31}, {23, 59, 59}},
+        {{2_147_483_647, 1, 1}, {0, 0, 0}},
+        {{2023, 13, 1}, {0, 0, 0}},
+        {{2023, 2, 29}, {0, 0, 0}},
+        {{2023, 1, 1}, {24, 0, 0}},
+        {{2023, 1, 1}, {0, 60, 0}},
+        {{2023, 1, 1}, {0, 0, 60}},
+        {{2023, 1, 1}, {0, 0, 1.0}},
+        {{2023, 1}, {0, 0, 0}},
+        {{2023, 1, 1}, {0, 0}},
+        {{2023, 1, 1}},
+        :a
+      ],
+      &[&1]
+    )
   end
 
   # Drawn paths rarely have a "." or ".." segment. None of these segments exists under its cwd, so the
@@ -627,9 +925,55 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           args <- [[fun, map, other], [fun, other, map]],
           do: args
 
+    # What the functions check before they call the fun.
+    bad_with_maps = [
+      [:abc, map, map],
+      [&:lists.map/2, map, map],
+      [&:lists.foldl/3, :abc, map],
+      [&:lists.foldl/3, map, :abc],
+      [:abc, :abc, :abc]
+    ]
+
+    iterators = [
+      :none,
+      [0 | map],
+      [0 | %{}],
+      [[1, 2, 3] | map],
+      [[3, 1, 2] | map],
+      # names a missing key
+      [[1, 4] | map],
+      {1, :a, {2, :b, [0 | %{3 => :c}]}},
+      {1, :a, {2, :b, [[3] | map]}},
+      {1, :a, {2, :b, :none}},
+      # broken at the end
+      {1, :a, {2, :b, :abc}},
+      {1, 2, 3},
+      [1 | 2],
+      :abc
+    ]
+
     %{
-      {:intersect_with, 3} => with_maps,
-      {:merge_with, 3} => with_maps,
+      {:fold, 3} =>
+        [[:abc, 0, map], [&:lists.map/2, 0, map], [:abc, 0, :abc]] ++
+          for(fun <- made_funs(3), term <- [map | iterators], do: [fun, :acc, term]),
+      {:get, 3} => [[2, map, :default], [4, map, :default], [2, :abc, :default]],
+      {:intersect, 2} => [
+        [map, %{2 => :d}],
+        [%{2 => :d}, map],
+        [map, %{0 => :d, 1 => :e, 3 => :f, 4 => :g}],
+        [map, %{4 => :d}],
+        [map, %{}],
+        [map, :abc],
+        [:abc, map],
+        [:abc, :abc]
+      ],
+      {:intersect_with, 3} => with_maps ++ bad_with_maps,
+      {:is_iterator_valid, 1} => Enum.map(iterators, &[&1]),
+      {:iterator, 1} => [[map], [:abc]],
+      {:map, 2} => for(fun <- made_funs(2), term <- [map | iterators], do: [fun, term]),
+      {:merge_with, 3} => with_maps ++ bad_with_maps,
+      {:next, 1} => Enum.map(iterators, &[&1]),
+      {:to_list, 1} => Enum.map([map | iterators], &[&1]),
       {:update_with, 3} => for(fun <- made_funs(1), key <- [1, 2, 3], do: [key, fun, map]),
       {:update_with, 4} => for(fun <- made_funs(1), key <- [1, 2, 3], do: [key, fun, :init, map])
     }

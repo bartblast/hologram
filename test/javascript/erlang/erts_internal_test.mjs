@@ -8,6 +8,7 @@ import {
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -17,6 +18,11 @@ defineRuntimeGlobals();
 // Always update both together.
 
 describe("Erlang_Erts_Internal", () => {
+  const closedPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [99999, 0]);
+  const nonPort = Type.integer(1);
+  const remotePort = Type.port("a@host", [5, 7]);
+  const unknownName = Type.atom("nosuch_hologram");
+
   describe("binary_to_integer/2", () => {
     const binaryToInteger = Erlang_Erts_Internal["binary_to_integer/2"];
     const badarg = Type.atom("badarg");
@@ -264,6 +270,38 @@ describe("Erlang_Erts_Internal", () => {
       const result = cmpTerm(Type.charlist("a"), Type.bitstring("a"));
 
       assert.deepStrictEqual(result, Type.integer(-1));
+    });
+  });
+
+  describe("create_dist_channel/3", () => {
+    const createDistChannel = Erlang_Erts_Internal["create_dist_channel/3"];
+
+    it("plausible args", () => {
+      const result = createDistChannel(
+        Type.atom("a@host"),
+        Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 1, 0]),
+        Type.tuple([Type.integer(0), Type.integer(1)]),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("args of wrong types", () => {
+      const result = createDistChannel(
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+  });
+
+  describe("get_creation/0", () => {
+    it("returns undefined", () => {
+      const result = Erlang_Erts_Internal["get_creation/0"]();
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
     });
   });
 
@@ -652,11 +690,1608 @@ describe("Erlang_Erts_Internal", () => {
     });
   });
 
+  describe("open_port/2", () => {
+    const openPort = Erlang_Erts_Internal["open_port/2"];
+
+    const missingProgram = Type.tuple([
+      Type.atom("spawn_executable"),
+      Type.bitstring("/nosuch_hologram"),
+    ]);
+
+    it("no options", () => {
+      const opts = Type.list();
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("options not a list", () => {
+      const opts = Type.atom("binary");
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("improper list of options", () => {
+      const opts = Type.improperList([Type.atom("binary"), Type.atom("eof")]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("all the options without a value that fit together", () => {
+      const opts = Type.list([
+        Type.atom("stream"),
+        Type.atom("binary"),
+        Type.atom("eof"),
+        Type.atom("exit_status"),
+        Type.atom("hide"),
+        Type.atom("in"),
+        Type.atom("out"),
+        Type.atom("overlapped_io"),
+        Type.atom("use_stdio"),
+        Type.atom("stderr_to_stdout"),
+        Type.atom("line"),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("unknown option", () => {
+      const opts = Type.list([Type.atom("binary"), Type.atom("x")]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("option that is neither an atom nor a tuple", () => {
+      const opts = Type.list([Type.integer(1)]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("unknown option with a value", () => {
+      const opts = Type.list([Type.tuple([Type.atom("x"), Type.integer(1)])]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("option with a value that takes none", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("exit_status"), Type.atom("true")]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("option tuple with one element", () => {
+      const opts = Type.list([Type.tuple([Type.atom("packet")])]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("option tuple with three elements", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("packet"), Type.integer(1), Type.integer(2)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("empty option tuple", () => {
+      const opts = Type.list([Type.tuple([])]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("option with a name that is not an atom", () => {
+      const opts = Type.list([
+        Type.tuple([Type.bitstring("packet"), Type.integer(1)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("packet option, 1", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("packet"), Type.integer(1)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("packet option, 2", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("packet"), Type.integer(2)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("packet option, 4", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("packet"), Type.integer(4)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("packet option, size that is not supported", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("packet"), Type.integer(3)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("packet option, only the low 32 bits count", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("packet"), Type.integer(4_294_967_297)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("packet option, low 32 bits of a negative size", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("packet"), Type.integer(-4_294_967_295)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("packet option, integer too large to be read", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("packet"),
+          Type.integer(576_460_752_303_423_489n),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("packet option, float", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("packet"), Type.float(1.0)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("line option, smallest length", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("line"), Type.integer(1)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("line option, zero", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("line"), Type.integer(0)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("line option, largest length", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("line"), Type.integer(576_460_752_303_423_487n)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("line option, too large length", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("line"), Type.integer(576_460_752_303_423_488n)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("line option, not an integer", () => {
+      const opts = Type.list([Type.tuple([Type.atom("line"), Type.atom("x")])]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("line and packet options", () => {
+      const opts = Type.list([
+        Type.atom("line"),
+        Type.tuple([Type.atom("packet"), Type.integer(1)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("line with a length and packet options", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("packet"), Type.integer(1)]),
+        Type.tuple([Type.atom("line"), Type.integer(1)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("stream option after the line and packet ones", () => {
+      const opts = Type.list([
+        Type.atom("line"),
+        Type.tuple([Type.atom("packet"), Type.integer(1)]),
+        Type.atom("stream"),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("stream option before the line and packet ones", () => {
+      const opts = Type.list([
+        Type.atom("stream"),
+        Type.atom("line"),
+        Type.tuple([Type.atom("packet"), Type.integer(1)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("nouse_stdio option", () => {
+      const opts = Type.list([Type.atom("nouse_stdio")]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("stderr_to_stdout and nouse_stdio options", () => {
+      const opts = Type.list([
+        Type.atom("stderr_to_stdout"),
+        Type.atom("nouse_stdio"),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("stderr_to_stdout option with use_stdio after nouse_stdio", () => {
+      const opts = Type.list([
+        Type.atom("stderr_to_stdout"),
+        Type.atom("nouse_stdio"),
+        Type.atom("use_stdio"),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("env option, no variables", () => {
+      const opts = Type.list([Type.tuple([Type.atom("env"), Type.list()])]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("env option, variables to set and unset", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("env"),
+          Type.list([
+            Type.tuple([Type.charlist("A"), Type.charlist("b=c")]),
+            Type.tuple([Type.charlist("B"), Type.atom("false")]),
+            Type.tuple([Type.charlist("C"), Type.list()]),
+          ]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("env option, nested name and value", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("env"),
+          Type.list([
+            Type.tuple([
+              Type.list([Type.charlist("A"), Type.charlist("B")]),
+              Type.list([Type.charlist("b")]),
+            ]),
+          ]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("env option, name with an equals sign", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("env"),
+          Type.list([Type.tuple([Type.charlist("A=B"), Type.charlist("b")])]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("env option, invalid name of a variable to unset", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("env"),
+          Type.list([Type.tuple([Type.charlist("A=B"), Type.atom("false")])]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("env option, binary name", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("env"),
+          Type.list([Type.tuple([Type.bitstring("A"), Type.charlist("b")])]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("env option, binary value", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("env"),
+          Type.list([Type.tuple([Type.charlist("A"), Type.bitstring("b")])]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("env option, value with a null character", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("env"),
+          Type.list([
+            Type.tuple([Type.charlist("A"), Type.list([Type.integer(0)])]),
+          ]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("env option, true as a value", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("env"),
+          Type.list([Type.tuple([Type.charlist("A"), Type.atom("true")])]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("env option, variable with three elements", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("env"),
+          Type.list([
+            Type.tuple([
+              Type.charlist("A"),
+              Type.charlist("b"),
+              Type.integer(1),
+            ]),
+          ]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("env option, variable that is not a tuple", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("env"), Type.list([Type.charlist("A")])]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("env option, improper list", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("env"),
+          Type.improperList([
+            Type.tuple([Type.charlist("A"), Type.charlist("b")]),
+            Type.atom("x"),
+          ]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("env option, not a list", () => {
+      const opts = Type.list([Type.tuple([Type.atom("env"), Type.atom("x")])]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("args option, no arguments", () => {
+      const opts = Type.list([Type.tuple([Type.atom("args"), Type.list()])]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("args option, binary, atom and list arguments", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("args"),
+          Type.list([
+            Type.bitstring("a"),
+            Type.bitstring(""),
+            Type.atom("b"),
+            Type.charlist("c"),
+            Type.list(),
+            Type.list([
+              Type.charlist("d"),
+              Type.list([Type.list([Type.integer(101)])]),
+            ]),
+          ]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("args option, largest code point of two bytes in UTF-16", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("args"),
+          Type.list([Type.list([Type.integer(65_535)])]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("args option, binary that is not UTF-8", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("args"),
+          Type.list([Bitstring.fromBytes([255])]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("args option, bitstring argument", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("args"), Type.list([Type.bitstring([1, 1, 0])])]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("args option, binary with a null character", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("args"), Type.list([Type.bitstring("a\0")])]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("args option, atom with a null character", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("args"), Type.list([Type.atom("a\0")])]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("args option, list with a null character", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("args"),
+          Type.list([Type.list([Type.integer(97), Type.integer(0)])]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("args option, surrogate", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("args"),
+          Type.list([Type.list([Type.integer(55_296)])]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("args option, too large code point", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("args"),
+          Type.list([Type.list([Type.integer(1_114_112)])]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("args option, negative code point", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("args"),
+          Type.list([Type.list([Type.integer(-1)])]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("args option, integer outside the safe range", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("args"),
+          Type.list([
+            Type.list([Type.integer(1_180_591_620_717_411_303_424n)]),
+          ]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("args option, float in a list", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("args"),
+          Type.list([Type.list([Type.float(1.0)])]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("args option, atom in a list", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("args"),
+          Type.list([Type.list([Type.atom("a")])]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("args option, binary in a list", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("args"),
+          Type.list([Type.list([Type.bitstring("a")])]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("args option, improper list argument", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("args"),
+          Type.list([Type.improperList([Type.integer(97), Type.integer(98)])]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("args option, integer argument", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("args"), Type.list([Type.integer(1)])]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("args option, improper list", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("args"),
+          Type.improperList([Type.bitstring("a"), Type.bitstring("b")]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("args option, not a list", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("args"), Type.bitstring("a")]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("arg0 option", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("arg0"), Type.bitstring("a")]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("arg0 option, empty list", () => {
+      const opts = Type.list([Type.tuple([Type.atom("arg0"), Type.list()])]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("arg0 option, invalid name", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("arg0"), Type.integer(1)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("cd option", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("cd"), Type.bitstring("/nosuch_hologram")]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("cd option, empty list", () => {
+      const opts = Type.list([Type.tuple([Type.atom("cd"), Type.list()])]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("cd option, invalid name", () => {
+      const opts = Type.list([Type.tuple([Type.atom("cd"), Type.integer(1)])]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("cd option, only the last one counts", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("cd"), Type.integer(1)]),
+        Type.tuple([Type.atom("cd"), Type.bitstring("a")]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("cd option, last one invalid", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("cd"), Type.bitstring("a")]),
+        Type.tuple([Type.atom("cd"), Type.integer(1)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("cd option, invalid name before an unknown option", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("cd"), Type.integer(1)]),
+        Type.tuple([Type.atom("x"), Type.integer(1)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("parallelism option, true", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("parallelism"), Type.atom("true")]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("parallelism option, false", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("parallelism"), Type.atom("false")]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("parallelism option, not a boolean", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("parallelism"), Type.integer(1)]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("busy_limits_port option, disabled", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("busy_limits_port"), Type.atom("disabled")]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("busy_limits_port option, low and high limit", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("busy_limits_port"),
+          Type.tuple([
+            Type.integer(1),
+            Type.integer(18_446_744_073_709_551_614n),
+          ]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("busy_limits_port option, low limit above the high one", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("busy_limits_port"),
+          Type.tuple([Type.integer(2), Type.integer(1)]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("busy_limits_port option, zero", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("busy_limits_port"),
+          Type.tuple([Type.integer(0), Type.integer(1)]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("busy_limits_port option, too large limit", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("busy_limits_port"),
+          Type.tuple([
+            Type.integer(1),
+            Type.integer(18_446_744_073_709_551_615n),
+          ]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("busy_limits_port option, float", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("busy_limits_port"),
+          Type.tuple([Type.float(1.0), Type.integer(2)]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("busy_limits_port option, three limits", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("busy_limits_port"),
+          Type.tuple([Type.integer(1), Type.integer(2), Type.integer(3)]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("busy_limits_port option, unknown atom", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("busy_limits_port"), Type.atom("x")]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("busy_limits_msgq option, disabled", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("busy_limits_msgq"), Type.atom("disabled")]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("busy_limits_msgq option, low and high limit", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("busy_limits_msgq"),
+          Type.tuple([
+            Type.integer(1),
+            Type.integer(18_446_744_073_709_551_614n),
+          ]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("busy_limits_msgq option, low limit above the high one", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("busy_limits_msgq"),
+          Type.tuple([Type.integer(2), Type.integer(1)]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("busy_limits_msgq option, zero", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("busy_limits_msgq"),
+          Type.tuple([Type.integer(0), Type.integer(1)]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("busy_limits_msgq option, too large limit", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("busy_limits_msgq"),
+          Type.tuple([
+            Type.integer(1),
+            Type.integer(18_446_744_073_709_551_615n),
+          ]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("busy_limits_msgq option, float", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("busy_limits_msgq"),
+          Type.tuple([Type.float(1.0), Type.integer(2)]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("busy_limits_msgq option, three limits", () => {
+      const opts = Type.list([
+        Type.tuple([
+          Type.atom("busy_limits_msgq"),
+          Type.tuple([Type.integer(1), Type.integer(2), Type.integer(3)]),
+        ]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("busy_limits_msgq option, unknown atom", () => {
+      const opts = Type.list([
+        Type.tuple([Type.atom("busy_limits_msgq"), Type.atom("x")]),
+      ]);
+      const result = openPort(missingProgram, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("options checked before the name", () => {
+      const name = Type.atom("x");
+      const opts = Type.list([Type.atom("x")]);
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("name not a tuple", () => {
+      const name = Type.atom("x");
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("empty tuple name", () => {
+      const name = Type.tuple([]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("unknown kind of name", () => {
+      const name = Type.tuple([Type.atom("x"), Type.bitstring("a")]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("kind of name that is not an atom", () => {
+      const name = Type.tuple([Type.bitstring("spawn"), Type.bitstring("a")]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("spawn_executable, atom name", () => {
+      const name = Type.tuple([
+        Type.atom("spawn_executable"),
+        Type.atom("nosuch_hologram"),
+      ]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("spawn_executable, nested list name", () => {
+      const name = Type.tuple([
+        Type.atom("spawn_executable"),
+        Type.list([
+          Type.charlist("/nosuch"),
+          Type.list([Type.integer(95), Type.charlist("hologram")]),
+        ]),
+      ]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("spawn_executable, empty binary name", () => {
+      const name = Type.tuple([
+        Type.atom("spawn_executable"),
+        Type.bitstring(""),
+      ]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("spawn_executable, empty atom name", () => {
+      const name = Type.tuple([Type.atom("spawn_executable"), Type.atom("")]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("spawn_executable, empty list in a list name", () => {
+      const name = Type.tuple([
+        Type.atom("spawn_executable"),
+        Type.list([Type.list()]),
+      ]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("spawn_executable, empty list name", () => {
+      const name = Type.tuple([Type.atom("spawn_executable"), Type.list()]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("spawn_executable, name with a null character", () => {
+      const name = Type.tuple([
+        Type.atom("spawn_executable"),
+        Type.bitstring("a\0"),
+      ]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("spawn_executable, integer name", () => {
+      const name = Type.tuple([Type.atom("spawn_executable"), Type.integer(1)]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("spawn_executable, no name", () => {
+      const name = Type.tuple([Type.atom("spawn_executable")]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("spawn_executable, three elements", () => {
+      const name = Type.tuple([
+        Type.atom("spawn_executable"),
+        Type.bitstring("a"),
+        Type.integer(1),
+      ]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("spawn_driver, unknown driver", () => {
+      const name = Type.tuple([
+        Type.atom("spawn_driver"),
+        Type.bitstring("nosuch_hologram"),
+      ]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("spawn, empty list name", () => {
+      const name = Type.tuple([Type.atom("spawn"), Type.list()]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("spawn, integer name", () => {
+      const name = Type.tuple([Type.atom("spawn"), Type.integer(1)]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("spawn, args option", () => {
+      const name = Type.tuple([
+        Type.atom("spawn"),
+        Type.bitstring("nosuch_hologram"),
+      ]);
+      const opts = Type.list([Type.tuple([Type.atom("args"), Type.list()])]);
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("spawn, arg0 option", () => {
+      const name = Type.tuple([
+        Type.atom("spawn"),
+        Type.bitstring("nosuch_hologram"),
+      ]);
+      const opts = Type.list([
+        Type.tuple([Type.atom("arg0"), Type.bitstring("a")]),
+      ]);
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("spawn, invalid directory", () => {
+      const name = Type.tuple([
+        Type.atom("spawn"),
+        Type.bitstring("nosuch_hologram"),
+      ]);
+      const opts = Type.list([Type.tuple([Type.atom("cd"), Type.integer(1)])]);
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("spawn, valid arguments", () => {
+      // JavaScript only, since the BEAM can open a port here.
+      const name = Type.tuple([
+        Type.atom("spawn"),
+        Type.bitstring("nosuch_hologram"),
+      ]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+
+    it("fd, one descriptor", () => {
+      const name = Type.tuple([Type.atom("fd"), Type.integer(0)]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("fd, three descriptors", () => {
+      const name = Type.tuple([
+        Type.atom("fd"),
+        Type.integer(0),
+        Type.integer(1),
+        Type.integer(2),
+      ]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("fd, descriptor that is not an integer", () => {
+      const name = Type.tuple([
+        Type.atom("fd"),
+        Type.integer(0),
+        Type.atom("x"),
+      ]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("fd, too large descriptor", () => {
+      const name = Type.tuple([
+        Type.atom("fd"),
+        Type.integer(576_460_752_303_423_488n),
+        Type.integer(1),
+      ]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("fd, too small descriptor", () => {
+      const name = Type.tuple([
+        Type.atom("fd"),
+        Type.integer(0),
+        Type.integer(-576_460_752_303_423_489n),
+      ]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("fd, exit_status option", () => {
+      const name = Type.tuple([
+        Type.atom("fd"),
+        Type.integer(0),
+        Type.integer(1),
+      ]);
+      const opts = Type.list([Type.atom("exit_status")]);
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("fd, args option", () => {
+      const name = Type.tuple([
+        Type.atom("fd"),
+        Type.integer(0),
+        Type.integer(1),
+      ]);
+      const opts = Type.list([Type.tuple([Type.atom("args"), Type.list()])]);
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("fd, invalid directory", () => {
+      const name = Type.tuple([
+        Type.atom("fd"),
+        Type.integer(0),
+        Type.integer(1),
+      ]);
+      const opts = Type.list([Type.tuple([Type.atom("cd"), Type.integer(1)])]);
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("fd, valid arguments", () => {
+      // JavaScript only, since the BEAM can open a port here.
+      const name = Type.tuple([
+        Type.atom("fd"),
+        Type.integer(0),
+        Type.integer(1),
+      ]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("einval"));
+    });
+
+    it("fd, smallest and largest descriptor", () => {
+      // JavaScript only, since the BEAM can open a port here.
+      const name = Type.tuple([
+        Type.atom("fd"),
+        Type.integer(-576_460_752_303_423_488n),
+        Type.integer(576_460_752_303_423_487n),
+      ]);
+      const opts = Type.list();
+      const result = openPort(name, opts);
+
+      assert.deepStrictEqual(result, Type.atom("einval"));
+    });
+
+    it("list name nested deeper than the JS stack allows", () => {
+      let deepName = Type.charlist("a");
+
+      for (let i = 0; i < 100_000; i++) {
+        deepName = Type.list([deepName]);
+      }
+
+      const name = Type.tuple([Type.atom("spawn_executable"), deepName]);
+      const result = openPort(name, Type.list());
+
+      assert.deepStrictEqual(result, Type.atom("enoent"));
+    });
+  });
+
   describe("perf_counter_unit/0", () => {
     it("returns nanoseconds", () => {
       const result = Erlang_Erts_Internal["perf_counter_unit/0"]();
 
       assert.deepStrictEqual(result, Type.integer(1_000_000_000));
+    });
+  });
+
+  describe("port_call/3", () => {
+    const portCall = Erlang_Erts_Internal["port_call/3"];
+
+    it("closed local port", () => {
+      const result = portCall(closedPort, Type.integer(0), Type.bitstring("x"));
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("remote port", () => {
+      const result = portCall(remotePort, Type.integer(0), Type.bitstring("x"));
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("atom that names no port", () => {
+      const result = portCall(
+        unknownName,
+        Type.integer(0),
+        Type.bitstring("x"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("not a port", () => {
+      const result = portCall(nonPort, Type.integer(0), Type.bitstring("x"));
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+  });
+
+  describe("port_close/1", () => {
+    const portClose = Erlang_Erts_Internal["port_close/1"];
+
+    it("closed local port", () => {
+      const result = portClose(closedPort);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("remote port", () => {
+      const result = portClose(remotePort);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("atom that names no port", () => {
+      const result = portClose(unknownName);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("not a port", () => {
+      const result = portClose(nonPort);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+  });
+
+  describe("port_command/3", () => {
+    const portCommand = Erlang_Erts_Internal["port_command/3"];
+
+    it("closed local port", () => {
+      const result = portCommand(closedPort, Type.bitstring("x"), Type.list());
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("remote port", () => {
+      const result = portCommand(remotePort, Type.bitstring("x"), Type.list());
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("atom that names no port", () => {
+      const result = portCommand(unknownName, Type.bitstring("x"), Type.list());
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("not a port", () => {
+      const result = portCommand(nonPort, Type.bitstring("x"), Type.list());
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("both options", () => {
+      const opts = Type.list([Type.atom("force"), Type.atom("nosuspend")]);
+      const result = portCommand(closedPort, Type.bitstring("x"), opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("unknown option", () => {
+      const opts = Type.list([Type.atom("force"), Type.atom("x")]);
+      const result = portCommand(closedPort, Type.bitstring("x"), opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("non-atom option", () => {
+      const opts = Type.list([Type.bitstring("force")]);
+      const result = portCommand(closedPort, Type.bitstring("x"), opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("improper list of options", () => {
+      const opts = Type.improperList([
+        Type.atom("force"),
+        Type.atom("nosuspend"),
+      ]);
+      const result = portCommand(closedPort, Type.bitstring("x"), opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("options not a list", () => {
+      const opts = Type.atom("force");
+      const result = portCommand(closedPort, Type.bitstring("x"), opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("unknown option and not a port", () => {
+      const opts = Type.list([Type.atom("x")]);
+      const result = portCommand(nonPort, Type.bitstring("x"), opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+  });
+
+  describe("port_connect/2", () => {
+    const portConnect = Erlang_Erts_Internal["port_connect/2"];
+    const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 1, 0]);
+
+    it("closed local port", () => {
+      const result = portConnect(closedPort, pid);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("remote port", () => {
+      const result = portConnect(remotePort, pid);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("atom that names no port", () => {
+      const result = portConnect(unknownName, pid);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("not a port", () => {
+      const result = portConnect(nonPort, pid);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+  });
+
+  describe("port_control/3", () => {
+    const portControl = Erlang_Erts_Internal["port_control/3"];
+
+    it("closed local port", () => {
+      const result = portControl(
+        closedPort,
+        Type.integer(0),
+        Type.bitstring("x"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("remote port", () => {
+      const result = portControl(
+        remotePort,
+        Type.integer(0),
+        Type.bitstring("x"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("atom that names no port", () => {
+      const result = portControl(
+        unknownName,
+        Type.integer(0),
+        Type.bitstring("x"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("not a port", () => {
+      const result = portControl(nonPort, Type.integer(0), Type.bitstring("x"));
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+  });
+
+  describe("port_info/1", () => {
+    const portInfo = Erlang_Erts_Internal["port_info/1"];
+
+    it("closed local port", () => {
+      const result = portInfo(closedPort);
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("remote port", () => {
+      const result = portInfo(remotePort);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("atom that names no port", () => {
+      const result = portInfo(unknownName);
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("not a port", () => {
+      const result = portInfo(nonPort);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+  });
+
+  describe("port_info/2", () => {
+    const portInfo = Erlang_Erts_Internal["port_info/2"];
+
+    it("closed local port", () => {
+      const result = portInfo(closedPort, Type.atom("id"));
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("remote port", () => {
+      const result = portInfo(remotePort, Type.atom("id"));
+
+      assert.deepStrictEqual(result, Type.atom("badtype"));
+    });
+
+    it("atom that names no port", () => {
+      const result = portInfo(unknownName, Type.atom("id"));
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("not a port", () => {
+      const result = portInfo(nonPort, Type.atom("id"));
+
+      assert.deepStrictEqual(result, Type.atom("badtype"));
+    });
+
+    it("unknown item, closed local port", () => {
+      const result = portInfo(closedPort, Type.atom("x"));
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("unknown item, not a port", () => {
+      const result = portInfo(nonPort, Type.atom("x"));
+
+      assert.deepStrictEqual(result, Type.atom("badtype"));
     });
   });
 
