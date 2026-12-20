@@ -208,6 +208,17 @@ defmodule Hologram.Compiler.StringUnicodeTest do
              }
     end
 
+    test "leaves out only the category when its lookup is missing" do
+      tables = %{{:unicode_table, 1} => runs_table([{0, {0, [], [], :ll}}])}
+
+      assert answers(tables) == %{
+               canonical: [{0, @max_code_point, []}],
+               ccc: [{0, @max_code_point, "0"}],
+               compat: [{0, @max_code_point, []}],
+               compat_tag: [{0, @max_code_point, ""}]
+             }
+    end
+
     test "takes title and fold from upper and lower when the case table has only those" do
       mappings = {{:relative, -32}, {:relative, 0}}
       answers = answers(%{{:case_table, 1} => runs_table([{0, mappings}])})

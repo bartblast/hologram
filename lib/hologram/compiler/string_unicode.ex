@@ -104,6 +104,7 @@ defmodule Hologram.Compiler.StringUnicode do
     |> Enum.filter(&Map.has_key?(tables, {&1, 1}))
     |> Map.new(&{&1, table_runs(tables, &1, fn value -> Atom.to_string(value) end)})
     |> Map.merge(case_answers(tables))
+    |> Map.merge(category_answers(tables))
     |> Map.merge(character_answers(tables))
     |> Map.merge(compose_answers(tables))
   end
@@ -122,6 +123,14 @@ defmodule Hologram.Compiler.StringUnicode do
   end
 
   defp case_answers(_tables), do: %{}
+
+  defp category_answers(
+         %{{:unicode_table, 1} => _table, {:lookup_category, 1} => _lookup_table} = tables
+       ) do
+    %{category: category_runs(tables)}
+  end
+
+  defp category_answers(_tables), do: %{}
 
   # The categories that unicode_table/1 leaves to lookup_category/1 are taken from its runs.
   defp category_runs(tables) do
@@ -151,7 +160,6 @@ defmodule Hologram.Compiler.StringUnicode do
         table_runs(tables, :unicode_table, fn {_ccc, canonical, _compat, _category} ->
           decomposition_offsets(canonical)
         end),
-      category: category_runs(tables),
       ccc:
         table_runs(tables, :unicode_table, fn {ccc, _canonical, _compat, _category} ->
           Integer.to_string(ccc)
