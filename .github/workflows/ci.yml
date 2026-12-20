@@ -1000,6 +1000,11 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
 
+      # Step: Unpack the Hex package of the checked out Hologram, which the app uses as its dep.
+      # Sets HOLOGRAM_PATH for Mix and HOLOGRAM_PACKAGE_HASH for the cache keys below.
+      - name: Build Hologram package
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/hologram_package.sh"
+
       ### FEATURE TESTS APP CHECKS ###
 
       # Step: Define how to cache the feature tests app Elixir dependencies.
@@ -1013,6 +1018,8 @@ jobs:
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/features/mix.lock') }}
 
       # Step: Define how to cache the feature tests app Elixir build.
+      # The Hologram package hash is in the key and there are no restore-keys, because the build holds
+      # the Hologram compiler's kept state, which another Hologram could read back stale.
       - name: Cache feature tests app Elixir build
         id: cache-feature-tests-app-elixir-build
         uses: actions/cache@v6
@@ -1020,7 +1027,7 @@ jobs:
           cache-name: cache-feature-tests-app-elixir-build
         with:
           path: test/features/_build
-          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/features/mix.lock') }}
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/features/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
 
       # Step: Download feature tests app Elixir dependencies.
       # If unchanged, uses the cached version.
@@ -1078,17 +1085,17 @@ jobs:
         run: mix credo --strict
 
       # Step: Restore feature tests app Dialyzer PLT cache.
-      # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # Cache key is based on Erlang/Elixir version, the mix.lock hash and the Hologram package hash.
       # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
       # and the matrix one doesn't change with an OTP patch release.
-      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
-      # are restored instead, and the next step updates them, which is faster than a build from scratch.
+      # When mix.lock or Hologram changed, the newest PLTs for the same versions are restored instead,
+      # and the next step updates them, which is faster than a build from scratch.
       - name: Restore feature tests app Dialyzer PLT cache
         id: restore-feature-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/features/mix.lock') }}
+            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/features/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
           path: |
             test/features/priv/plts
           restore-keys: |
@@ -1096,9 +1103,11 @@ jobs:
         if: ${{ env.IS_FIRST_PARTITION == 'true' }}
 
       # Step: Create or update feature tests app Dialyzer PLTs if no cache with the exact key was found.
+      # The check is forced, because Dialyxir skips it while mix.lock and the list of apps are unchanged,
+      # which would keep another Hologram's modules in the restored PLTs.
       - name: Create or update feature tests app Dialyzer PLTs
         if: ${{ env.IS_FIRST_PARTITION == 'true' && steps.restore-feature-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
-        run: mix dialyzer --plt
+        run: mix dialyzer --plt --force-check
 
       # Step: Save feature tests app Dialyzer PLT cache.
       # By default, the GitHub Cache action will only save the cache if all steps in the job succeed,
@@ -1109,7 +1118,7 @@ jobs:
         if: ${{ env.IS_FIRST_PARTITION == 'true' && steps.restore-feature-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/features/mix.lock') }}
+            dialyzer-plt-feature-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/features/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
           path: |
             test/features/priv/plts
 
@@ -1243,6 +1252,11 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
 
+      # Step: Unpack the Hex package of the checked out Hologram, which the app uses as its dep.
+      # Sets HOLOGRAM_PATH for Mix and HOLOGRAM_PACKAGE_HASH for the cache keys below.
+      - name: Build Hologram package
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/hologram_package.sh"
+
       ### FEATURE TESTS APP CHECKS ###
 
       # Step: Define how to cache the feature tests app Elixir dependencies.
@@ -1256,6 +1270,8 @@ jobs:
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/features/mix.lock') }}
 
       # Step: Define how to cache the feature tests app Elixir build.
+      # The Hologram package hash is in the key and there are no restore-keys, because the build holds
+      # the Hologram compiler's kept state, which another Hologram could read back stale.
       - name: Cache feature tests app Elixir build
         id: cache-feature-tests-app-elixir-build
         uses: actions/cache@v6
@@ -1263,7 +1279,7 @@ jobs:
           cache-name: cache-feature-tests-app-elixir-build
         with:
           path: test/features/_build
-          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/features/mix.lock') }}
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/features/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
 
       # Step: Download feature tests app Elixir dependencies.
       # If unchanged, uses the cached version.
@@ -1397,6 +1413,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # Step: Unpack the Hex package of the checked out Hologram, which the app uses as its dep.
+      # Sets HOLOGRAM_PATH for Mix and HOLOGRAM_PACKAGE_HASH for the cache keys below.
+      - name: Build Hologram package
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/hologram_package.sh"
+
       ### CLUSTER TESTS APP CHECKS ###
 
       # Step: Define how to cache the cluster tests app Elixir dependencies.
@@ -1410,6 +1431,8 @@ jobs:
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cluster/mix.lock') }}
 
       # Step: Define how to cache the cluster tests app Elixir build.
+      # The Hologram package hash is in the key and there are no restore-keys, because the build holds
+      # the Hologram compiler's kept state, which another Hologram could read back stale.
       - name: Cache cluster tests app Elixir build
         id: cache-cluster-tests-app-elixir-build
         uses: actions/cache@v6
@@ -1417,7 +1440,7 @@ jobs:
           cache-name: cache-cluster-tests-app-elixir-build
         with:
           path: test/cluster/_build
-          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cluster/mix.lock') }}
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cluster/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
 
       # Step: Download cluster tests app Elixir dependencies.
       # If unchanged, uses the cached version.
@@ -1450,17 +1473,17 @@ jobs:
         run: mix credo --strict
 
       # Step: Restore cluster tests app Dialyzer PLT cache.
-      # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # Cache key is based on Erlang/Elixir version, the mix.lock hash and the Hologram package hash.
       # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
       # and the matrix one doesn't change with an OTP patch release.
-      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
-      # are restored instead, and the next step updates them, which is faster than a build from scratch.
+      # When mix.lock or Hologram changed, the newest PLTs for the same versions are restored instead,
+      # and the next step updates them, which is faster than a build from scratch.
       - name: Restore cluster tests app Dialyzer PLT cache
         id: restore-cluster-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cluster/mix.lock') }}
+            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cluster/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
           path: |
             test/cluster/priv/plts
           restore-keys: |
@@ -1468,9 +1491,11 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
       # Step: Create or update cluster tests app Dialyzer PLTs if no cache with the exact key was found.
+      # The check is forced, because Dialyxir skips it while mix.lock and the list of apps are unchanged,
+      # which would keep another Hologram's modules in the restored PLTs.
       - name: Create or update cluster tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-cluster-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
-        run: mix dialyzer --plt
+        run: mix dialyzer --plt --force-check
 
       # Step: Save cluster tests app Dialyzer PLT cache.
       # By default, the GitHub Cache action will only save the cache if all steps in the job succeed,
@@ -1481,7 +1506,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-cluster-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cluster/mix.lock') }}
+            dialyzer-plt-cluster-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cluster/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
           path: |
             test/cluster/priv/plts
 
@@ -1600,6 +1625,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # Step: Unpack the Hex package of the checked out Hologram, which the app uses as its dep.
+      # Sets HOLOGRAM_PATH for Mix and HOLOGRAM_PACKAGE_HASH for the cache keys below.
+      - name: Build Hologram package
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/hologram_package.sh"
+
       ### COWBOY TESTS APP CHECKS ###
 
       # Step: Define how to cache the cowboy tests app Elixir dependencies.
@@ -1613,6 +1643,8 @@ jobs:
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cowboy/mix.lock') }}
 
       # Step: Define how to cache the cowboy tests app Elixir build.
+      # The Hologram package hash is in the key and there are no restore-keys, because the build holds
+      # the Hologram compiler's kept state, which another Hologram could read back stale.
       - name: Cache cowboy tests app Elixir build
         id: cache-cowboy-tests-app-elixir-build
         uses: actions/cache@v6
@@ -1620,7 +1652,7 @@ jobs:
           cache-name: cache-cowboy-tests-app-elixir-build
         with:
           path: test/cowboy/_build
-          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cowboy/mix.lock') }}
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/cowboy/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
 
       # Step: Download cowboy tests app Elixir dependencies.
       # If unchanged, uses the cached version.
@@ -1673,17 +1705,17 @@ jobs:
         run: mix credo --strict
 
       # Step: Restore cowboy tests app Dialyzer PLT cache.
-      # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # Cache key is based on Erlang/Elixir version, the mix.lock hash and the Hologram package hash.
       # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
       # and the matrix one doesn't change with an OTP patch release.
-      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
-      # are restored instead, and the next step updates them, which is faster than a build from scratch.
+      # When mix.lock or Hologram changed, the newest PLTs for the same versions are restored instead,
+      # and the next step updates them, which is faster than a build from scratch.
       - name: Restore cowboy tests app Dialyzer PLT cache
         id: restore-cowboy-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cowboy/mix.lock') }}
+            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cowboy/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
           path: |
             test/cowboy/priv/plts
           restore-keys: |
@@ -1691,9 +1723,11 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
       # Step: Create or update cowboy tests app Dialyzer PLTs if no cache with the exact key was found.
+      # The check is forced, because Dialyxir skips it while mix.lock and the list of apps are unchanged,
+      # which would keep another Hologram's modules in the restored PLTs.
       - name: Create or update cowboy tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-cowboy-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
-        run: mix dialyzer --plt
+        run: mix dialyzer --plt --force-check
 
       # Step: Save cowboy tests app Dialyzer PLT cache.
       # By default, the GitHub Cache action will only save the cache if all steps in the job succeed,
@@ -1704,7 +1738,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-cowboy-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cowboy/mix.lock') }}
+            dialyzer-plt-cowboy-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/cowboy/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
           path: |
             test/cowboy/priv/plts
 
@@ -1783,6 +1817,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # Step: Unpack the Hex package of the checked out Hologram, which the app uses as its dep.
+      # Sets HOLOGRAM_PATH for Mix and HOLOGRAM_PACKAGE_HASH for the cache keys below.
+      - name: Build Hologram package
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/hologram_package.sh"
+
       ### ECOSYSTEM TESTS APP CHECKS ###
 
       # Step: Define how to cache the ecosystem tests app Elixir dependencies.
@@ -1796,6 +1835,8 @@ jobs:
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/ecosystem/mix.lock') }}
 
       # Step: Define how to cache the ecosystem tests app Elixir build.
+      # The Hologram package hash is in the key and there are no restore-keys, because the build holds
+      # the Hologram compiler's kept state, which another Hologram could read back stale.
       - name: Cache ecosystem tests app Elixir build
         id: cache-ecosystem-tests-app-elixir-build
         uses: actions/cache@v6
@@ -1803,7 +1844,7 @@ jobs:
           cache-name: cache-ecosystem-tests-app-elixir-build
         with:
           path: test/ecosystem/_build
-          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/ecosystem/mix.lock') }}
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/ecosystem/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
 
       # Step: Download ecosystem tests app Elixir dependencies.
       # If unchanged, uses the cached version.
@@ -1836,17 +1877,17 @@ jobs:
         run: mix credo --strict
 
       # Step: Restore ecosystem tests app Dialyzer PLT cache.
-      # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # Cache key is based on Erlang/Elixir version, the mix.lock hash and the Hologram package hash.
       # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
       # and the matrix one doesn't change with an OTP patch release.
-      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
-      # are restored instead, and the next step updates them, which is faster than a build from scratch.
+      # When mix.lock or Hologram changed, the newest PLTs for the same versions are restored instead,
+      # and the next step updates them, which is faster than a build from scratch.
       - name: Restore ecosystem tests app Dialyzer PLT cache
         id: restore-ecosystem-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/ecosystem/mix.lock') }}
+            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/ecosystem/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
           path: |
             test/ecosystem/priv/plts
           restore-keys: |
@@ -1854,9 +1895,11 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
       # Step: Create or update ecosystem tests app Dialyzer PLTs if no cache with the exact key was found.
+      # The check is forced, because Dialyxir skips it while mix.lock and the list of apps are unchanged,
+      # which would keep another Hologram's modules in the restored PLTs.
       - name: Create or update ecosystem tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-ecosystem-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
-        run: mix dialyzer --plt
+        run: mix dialyzer --plt --force-check
 
       # Step: Save ecosystem tests app Dialyzer PLT cache.
       # By default, the GitHub Cache action will only save the cache if all steps in the job succeed,
@@ -1867,7 +1910,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-ecosystem-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/ecosystem/mix.lock') }}
+            dialyzer-plt-ecosystem-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/ecosystem/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
           path: |
             test/ecosystem/priv/plts
 
@@ -1946,6 +1989,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # Step: Unpack the Hex package of the checked out Hologram, which the app uses as its dep.
+      # Sets HOLOGRAM_PATH for Mix and HOLOGRAM_PACKAGE_HASH for the cache keys below.
+      - name: Build Hologram package
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/hologram_package.sh"
+
       ### MINIMAL TESTS APP CHECKS ###
 
       # Step: Define how to cache the minimal tests app Elixir dependencies.
@@ -1959,6 +2007,8 @@ jobs:
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/minimal/mix.lock') }}
 
       # Step: Define how to cache the minimal tests app Elixir build.
+      # The Hologram package hash is in the key and there are no restore-keys, because the build holds
+      # the Hologram compiler's kept state, which another Hologram could read back stale.
       - name: Cache minimal tests app Elixir build
         id: cache-minimal-tests-app-elixir-build
         uses: actions/cache@v6
@@ -1966,7 +2016,7 @@ jobs:
           cache-name: cache-minimal-tests-app-elixir-build
         with:
           path: test/minimal/_build
-          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/minimal/mix.lock') }}
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/minimal/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
 
       # Step: Download minimal tests app Elixir dependencies.
       # If unchanged, uses the cached version.
@@ -1999,17 +2049,17 @@ jobs:
         run: mix credo --strict
 
       # Step: Restore minimal tests app Dialyzer PLT cache.
-      # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # Cache key is based on Erlang/Elixir version, the mix.lock hash and the Hologram package hash.
       # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
       # and the matrix one doesn't change with an OTP patch release.
-      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
-      # are restored instead, and the next step updates them, which is faster than a build from scratch.
+      # When mix.lock or Hologram changed, the newest PLTs for the same versions are restored instead,
+      # and the next step updates them, which is faster than a build from scratch.
       - name: Restore minimal tests app Dialyzer PLT cache
         id: restore-minimal-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-minimal-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/minimal/mix.lock') }}
+            dialyzer-plt-minimal-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/minimal/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
           path: |
             test/minimal/priv/plts
           restore-keys: |
@@ -2017,9 +2067,11 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
       # Step: Create or update minimal tests app Dialyzer PLTs if no cache with the exact key was found.
+      # The check is forced, because Dialyxir skips it while mix.lock and the list of apps are unchanged,
+      # which would keep another Hologram's modules in the restored PLTs.
       - name: Create or update minimal tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-minimal-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
-        run: mix dialyzer --plt
+        run: mix dialyzer --plt --force-check
 
       # Step: Save minimal tests app Dialyzer PLT cache.
       # By default, the GitHub Cache action will only save the cache if all steps in the job succeed,
@@ -2030,7 +2082,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-minimal-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-minimal-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/minimal/mix.lock') }}
+            dialyzer-plt-minimal-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/minimal/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
           path: |
             test/minimal/priv/plts
 
@@ -2091,6 +2143,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # Step: Unpack the Hex package of the checked out Hologram, which the app uses as its dep.
+      # Sets HOLOGRAM_PATH for Mix and HOLOGRAM_PACKAGE_HASH for the cache keys below.
+      - name: Build Hologram package
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/hologram_package.sh"
+
       ### SYNC TESTS APP CHECKS ###
 
       # Step: Define how to cache the sync tests app Elixir dependencies.
@@ -2104,6 +2161,8 @@ jobs:
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/sync/mix.lock') }}
 
       # Step: Define how to cache the sync tests app Elixir build.
+      # The Hologram package hash is in the key and there are no restore-keys, because the build holds
+      # the Hologram compiler's kept state, which another Hologram could read back stale.
       - name: Cache sync tests app Elixir build
         id: cache-sync-tests-app-elixir-build
         uses: actions/cache@v6
@@ -2111,7 +2170,7 @@ jobs:
           cache-name: cache-sync-tests-app-elixir-build
         with:
           path: test/sync/_build
-          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/sync/mix.lock') }}
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/sync/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
 
       # Step: Download sync tests app Elixir dependencies.
       # If unchanged, uses the cached version.
@@ -2144,17 +2203,17 @@ jobs:
         run: mix credo --strict
 
       # Step: Restore sync tests app Dialyzer PLT cache.
-      # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # Cache key is based on Erlang/Elixir version, the mix.lock hash and the Hologram package hash.
       # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
       # and the matrix one doesn't change with an OTP patch release.
-      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
-      # are restored instead, and the next step updates them, which is faster than a build from scratch.
+      # When mix.lock or Hologram changed, the newest PLTs for the same versions are restored instead,
+      # and the next step updates them, which is faster than a build from scratch.
       - name: Restore sync tests app Dialyzer PLT cache
         id: restore-sync-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-sync-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/sync/mix.lock') }}
+            dialyzer-plt-sync-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/sync/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
           path: |
             test/sync/priv/plts
           restore-keys: |
@@ -2162,9 +2221,11 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
       # Step: Create or update sync tests app Dialyzer PLTs if no cache with the exact key was found.
+      # The check is forced, because Dialyxir skips it while mix.lock and the list of apps are unchanged,
+      # which would keep another Hologram's modules in the restored PLTs.
       - name: Create or update sync tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-sync-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
-        run: mix dialyzer --plt
+        run: mix dialyzer --plt --force-check
 
       # Step: Save sync tests app Dialyzer PLT cache.
       # By default, the GitHub Cache action will only save the cache if all steps in the job succeed,
@@ -2175,7 +2236,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-sync-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-sync-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/sync/mix.lock') }}
+            dialyzer-plt-sync-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/sync/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
           path: |
             test/sync/priv/plts
 
@@ -2295,6 +2356,11 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
 
+      # Step: Unpack the Hex package of the checked out Hologram, which the app uses as its dep.
+      # Sets HOLOGRAM_PATH for Mix and HOLOGRAM_PACKAGE_HASH for the cache keys below.
+      - name: Build Hologram package
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/hologram_package.sh"
+
       ### UMBRELLA TESTS APP CHECKS ###
 
       # Step: Define how to cache the umbrella tests app Elixir dependencies.
@@ -2308,6 +2374,8 @@ jobs:
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/umbrella/mix.lock') }}
 
       # Step: Define how to cache the umbrella tests app Elixir build.
+      # The Hologram package hash is in the key and there are no restore-keys, because the build holds
+      # the Hologram compiler's kept state, which another Hologram could read back stale.
       - name: Cache umbrella tests app Elixir build
         id: cache-umbrella-tests-app-elixir-build
         uses: actions/cache@v6
@@ -2315,7 +2383,7 @@ jobs:
           cache-name: cache-umbrella-tests-app-elixir-build
         with:
           path: test/umbrella/_build
-          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/umbrella/mix.lock') }}
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/umbrella/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
 
       # Step: Download umbrella tests app Elixir dependencies.
       # If unchanged, uses the cached version.
@@ -2357,17 +2425,17 @@ jobs:
         run: mix credo --strict
 
       # Step: Restore umbrella tests app Dialyzer PLT cache.
-      # Cache key is based on Erlang/Elixir version and the mix.lock hash.
+      # Cache key is based on Erlang/Elixir version, the mix.lock hash and the Hologram package hash.
       # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
       # and the matrix one doesn't change with an OTP patch release.
-      # When mix.lock changed, e.g. after a Hologram ref bump, the newest PLTs for the same versions
-      # are restored instead, and the next step updates them, which is faster than a build from scratch.
+      # When mix.lock or Hologram changed, the newest PLTs for the same versions are restored instead,
+      # and the next step updates them, which is faster than a build from scratch.
       - name: Restore umbrella tests app Dialyzer PLT cache
         id: restore-umbrella-tests-app-dialyzer-plt-cache
         uses: actions/cache/restore@v6
         with:
           key: |
-            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/umbrella/mix.lock') }}
+            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/umbrella/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
           path: |
             test/umbrella/priv/plts
           restore-keys: |
@@ -2375,9 +2443,11 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
 
       # Step: Create or update umbrella tests app Dialyzer PLTs if no cache with the exact key was found.
+      # The check is forced, because Dialyxir skips it while mix.lock and the list of apps are unchanged,
+      # which would keep another Hologram's modules in the restored PLTs.
       - name: Create or update umbrella tests app Dialyzer PLTs
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-umbrella-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
-        run: mix dialyzer --plt
+        run: mix dialyzer --plt --force-check
 
       # Step: Save umbrella tests app Dialyzer PLT cache.
       # By default, the GitHub Cache action will only save the cache if all steps in the job succeed,
@@ -2388,7 +2458,7 @@ jobs:
         if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-umbrella-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
         with:
           key: |
-            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/umbrella/mix.lock') }}
+            dialyzer-plt-umbrella-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/umbrella/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
           path: |
             test/umbrella/priv/plts
 
