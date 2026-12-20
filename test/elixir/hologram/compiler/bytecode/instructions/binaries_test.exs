@@ -971,7 +971,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       {:i, [1, (1 <<< 35) + 1]},
       {:s, [1.0]},
       {:u, [:a]},
-      {:u, [0xD800]}
+      {:u, [-1]},
+      {:u, [0xD800]},
+      {:u, [0x110000]}
     ]
 
     test "a failed construction in a guard jumps", %{tmp_dir: tmp_dir} do

@@ -1604,16 +1604,11 @@ export default class Bitstring {
       codePoint = Number(codePoint);
     }
 
-    try {
-      String.fromCodePoint(codePoint);
-      return true;
-    } catch (error) {
-      if (error instanceof RangeError) {
-        return false;
-      } else {
-        throw error;
-      }
-    }
+    // The range String.fromCodePoint takes, checked without the RangeError it throws, which a
+    // compiled guard would otherwise build on every failing utf segment. 0x10FFFF = 1114111
+    return (
+      Number.isInteger(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff
+    );
   }
 
   // Raises the BEAM's construction error for a segment it can't build, otherwise returns true.

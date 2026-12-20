@@ -12959,6 +12959,24 @@ describe("Bitstring", () => {
       assert.isFalse(Bitstring.validateCodePoint(1114113n));
     });
 
+    it("negative integer", () => {
+      assert.isFalse(Bitstring.validateCodePoint(-1));
+    });
+
+    it("largest code point", () => {
+      // 0x10FFFF = 1114111
+      assert.isTrue(Bitstring.validateCodePoint(1114111));
+    });
+
+    it("integer past the largest code point", () => {
+      // 0x110000 = 1114112
+      assert.isFalse(Bitstring.validateCodePoint(1114112));
+    });
+
+    it("float", () => {
+      assert.isFalse(Bitstring.validateCodePoint(97.5));
+    });
+
     it("not an integer or a bigint", () => {
       assert.isFalse(Bitstring.validateCodePoint("abc"));
     });
