@@ -15040,6 +15040,105 @@ describe("Erlang", () => {
     });
   });
 
+  describe("hibernate/3", () => {
+    const hibernate = Erlang["hibernate/3"];
+
+    const module = Type.alias(
+      "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+    );
+
+    const fun = Type.atom("fun_0");
+
+    it("raises ArgumentError if the first argument is not an atom", () => {
+      assertBoxedError(
+        () => hibernate(integer123, fun, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not an atom", () => {
+      assertBoxedError(
+        () => hibernate(module, integer123, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the third argument is not a list", () => {
+      assertBoxedError(
+        () => hibernate(module, fun, integer123),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a list"),
+      );
+    });
+
+    it("raises ArgumentError if the third argument is not a proper list", () => {
+      assertBoxedError(
+        () =>
+          hibernate(
+            module,
+            Type.atom("fun_2"),
+            Type.improperList([integer1, integer2]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError that reports all the invalid arguments", () => {
+      assertBoxedError(
+        () => hibernate(integer1, integer2, integer3),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not an atom"],
+          [2, "not an atom"],
+          [3, "not a list"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [Type.atom("m"), Type.atom("f"), Type.atom("bad")];
+      let caught;
+
+      try {
+        hibernate(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("hibernate", Type.list(args)),
+      ]);
+    });
+
+    // Client-only: on the BEAM the process sleeps, or runs the function when a message is waiting.
+    it("throws for valid arguments, also when a message is waiting", () => {
+      const assertThrows = () =>
+        assert.throw(
+          () => hibernate(module, fun, Type.list()),
+          HologramInterpreterError,
+          ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
+        );
+
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+
+      try {
+        assertThrows();
+
+        Scheduler.send(ERTS.INIT_PID, atomA);
+        assertThrows();
+
+        assert.deepStrictEqual(Scheduler.current().mailbox, [atomA]);
+      } finally {
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      }
+    });
+  });
+
   describe("insert_element/3", () => {
     const insert_element = Erlang["insert_element/3"];
 

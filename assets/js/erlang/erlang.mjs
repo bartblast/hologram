@@ -4382,6 +4382,23 @@ const Erlang = {
   // End hd/1
   // Deps: []
 
+  // Start hibernate/3
+  // For code that can't pause, where the process can't sleep. It throws also when a message is
+  // waiting, since the port can't drop the JS calls above it, as running the function would need.
+  "hibernate/3": (module, fun, args) => {
+    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
+      Interpreter.raiseBifError("badarg", "erlang", "hibernate", [
+        module,
+        fun,
+        args,
+      ]);
+    }
+
+    Interpreter.raiseHibernateWouldWait();
+  },
+  // End hibernate/3
+  // Deps: []
+
   // Start insert_element/3
   "insert_element/3": (index, tuple, value) => {
     const raiseBadarg = () => {

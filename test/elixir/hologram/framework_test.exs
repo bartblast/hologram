@@ -138,6 +138,10 @@ defmodule Hologram.FrameworkTest do
       assert %{status: :todo, progress: 0, dependencies: []} =
                status.elixir_funs_info[{Kernel, :dbg, 2}]
 
+      # Without the override it would be done, as :erlang.hibernate/3 is ported.
+      assert %{status: :todo, progress: 0} = status.elixir_funs_info[{Process, :hibernate, 3}]
+      assert status.erlang_funs_info[{:erlang, :hibernate, 3}].status == :done
+
       assert status.erlang_funs_info[{:erlang, :exit, 2}].status == :in_progress
     end
 

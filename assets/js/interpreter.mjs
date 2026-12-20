@@ -2189,6 +2189,13 @@ export default class Interpreter {
     Interpreter.#raiseInPlaceOfOwnFrame(error, raisingFrame, caller);
   }
 
+  // For the port of erlang:hibernate/3, as a process can't sleep in code that can't pause.
+  static raiseHibernateWouldWait() {
+    throw new HologramInterpreterError(
+      ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
+    );
+  }
+
   static raiseMatchError(term) {
     Interpreter.#raiseFieldBearingError("MatchError", [
       [Type.atom("term"), term],

@@ -7982,6 +7982,59 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "hibernate/3" do
+    # The client-only test has no counterpart here:
+    # "throws for valid arguments, also when a message is waiting"
+
+    test "raises ArgumentError if the first argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :hibernate, [123, :fun_0, []]}
+    end
+
+    test "raises ArgumentError if the second argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an atom"),
+                   {:erlang, :hibernate, [Module1, 123, []]}
+    end
+
+    test "raises ArgumentError if the third argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a list"),
+                   {:erlang, :hibernate, [Module1, :fun_0, 123]}
+    end
+
+    test "raises ArgumentError if the third argument is not a proper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   {:erlang, :hibernate, [Module1, :fun_2, [1 | 2]]}
+    end
+
+    test "raises ArgumentError that reports all the invalid arguments" do
+      expected_msg =
+        build_multi_argument_error_msg([
+          {1, "not an atom"},
+          {2, "not an atom"},
+          {3, "not a list"}
+        ])
+
+      assert_error ArgumentError, expected_msg, {:erlang, :hibernate, [1, 2, 3]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:bad)
+
+      top_frame =
+        try do
+          :erlang.hibernate(:m, :f, arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :hibernate, [:m, :f, :bad], @erts_info}
+    end
+  end
+
   describe "insert_element/3" do
     test "inserts the given value into an empty tuple" do
       assert :erlang.insert_element(1, {}, :a) === {:a}

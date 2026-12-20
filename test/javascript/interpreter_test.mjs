@@ -20104,6 +20104,14 @@ describe("Interpreter", () => {
     });
   });
 
+  it("raiseHibernateWouldWait()", () => {
+    assert.throw(
+      () => Interpreter.raiseHibernateWouldWait(),
+      HologramInterpreterError,
+      ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
+    );
+  });
+
   it("raiseMatchError()", () => {
     const term = Type.atom("abc");
 
