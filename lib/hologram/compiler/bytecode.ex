@@ -63,11 +63,12 @@ defmodule Hologram.Compiler.Bytecode do
 
   The layout handles labels and line instructions itself, and first turns each tail fun call
   (call_fun or call_fun2 followed by deallocate and return) into the pseudo-instruction
-  call_fun_last or call_fun2_last, as the BEAM loader does. It sends every other instruction to
-  the instruction family that claims its key: the opcode, or `{opcode, name}` for instructions
-  like `{:test, :is_list, ...}` or `{:bif, :raise, ...}`, which is looked up first. A family
-  module has `instructions/0`, returning the keys it claims, and
-  `encode(instruction, context) :: {iodata, context}`, using the helpers of
+  call_fun_last or call_fun2_last, as the BEAM loader does. `erlang:hibernate/0`, whose body only
+  stands for an instruction of the BEAM, is compiled from a body that waits for a message instead.
+  The layout sends every other instruction to the instruction family that claims its key: the
+  opcode, or `{opcode, name}` for instructions like `{:test, :is_list, ...}` or
+  `{:bif, :raise, ...}`, which is looked up first. A family module has `instructions/0`, returning
+  the keys it claims, and `encode(instruction, context) :: {iodata, context}`, using the helpers of
   `Hologram.Compiler.Bytecode.Context`. The statements it returns must:
 
     1. use only declared names: registers and locals recorded through the context helpers,
@@ -422,6 +423,7 @@ defmodule Hologram.Compiler.Bytecode do
   # The table lookups of :unicode_util search a table instead of running their instructions, so
   # they call nothing. A copy is defined under its own JS name.
   defp compile_function(function, module_context, exports, table, mode, copy \\ nil) do
+    function = replace_hibernate_body(function, module_context.module)
     function_context = Context.for_function(module_context, function, mode)
     key = {function.name, function.arity}
 
@@ -554,6 +556,27 @@ defmodule Hologram.Compiler.Bytecode do
   defp fold_fun_tail_calls([instruction | rest]), do: [instruction | fold_fun_tail_calls(rest)]
 
   defp fold_fun_tail_calls([]), do: []
+
+  # In the BEAM file erlang:hibernate/0 only calls itself. The BEAM loader turns each call of it into
+  # an instruction that puts the process to sleep until its mailbox has a message. So it's compiled
+  # from a receive loop here, which returns ok once there's a message and leaves it in the mailbox,
+  # with the receive cursor still at it, for the next receive. It isn't a BIF for is_builtin/3, so
+  # it's not left out like the other functions of erlang whose body calls themselves.
+  defp replace_hibernate_body(%{name: :hibernate, arity: 0} = function, :erlang) do
+    wait = max(function.entry, function.fail) + 1
+
+    body = [
+      {:loop_rec, {:f, wait}, {:x, 0}},
+      {:move, {:atom, :ok}, {:x, 0}},
+      :return,
+      {:label, wait},
+      {:wait, {:f, function.entry}}
+    ]
+
+    %{function | body: body}
+  end
+
+  defp replace_hibernate_body(function, _module), do: function
 
   defp compile_instruction({:label, label}, context, _table), do: {"case #{label}:\n", context}
 
