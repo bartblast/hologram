@@ -223,7 +223,8 @@ jobs:
       # - 22.3.0 has Unicode 15.1
       # - 24.13.0, the matrix one, has Unicode 16.0, and the lib Elixir tests above cover it
       # - 24.22.2 has Unicode 17.0
-      # When the list moves to a newer Unicode version, add a Node.js that has it here too.
+      # When the list moves to a newer Unicode version, add a Node.js that has it here and in
+      # unicode-check.yml, which updates the list every week.
       # These steps change the job's Node.js, so they must stay the last ones.
       - name: Set up Node.js 20.1.0
         if: matrix.unicode_nodes

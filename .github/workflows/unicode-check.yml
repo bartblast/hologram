@@ -1,0 +1,433 @@
+name: Unicode Check
+
+# Looks every week for new Unicode versions, and for characters that the browsers on GitHub's newest
+# macOS image and the newest server answer differently about and that
+# lib/hologram/compiler/unicode_differences.txt doesn't have. It opens an issue for each new Unicode version and a draft PR for a changed list.
+#
+# It's apart from the CI workflow, so a new browser or OTP release never fails another branch.
+#
+# - The schedule and starting it by hand work only once this file is on the default branch.
+# - On PRs that change the check it only compares: it opens no issue and no PR.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/unicode-check.yml"
+      - "scripts/unicode_differences/**"
+  schedule:
+    # Mondays. Browsers release about every 4 weeks. The minute is an odd one, because GitHub delays
+    # the runs that many repos schedule at the full hour.
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# - All runs that aren't on a PR share one group and wait for each other, so two of them never open
+#   the same issue or PR.
+# - A new push to a PR cancels the run still going for its previous push.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || 'scheduled' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The default shell doesn't fail when a command before a pipe fails, this one does.
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The same as in CI, so no tool that only dev uses can fail the compile.
+  MIX_ENV: test
+  LIST_PATH: lib/hologram/compiler/unicode_differences.txt
+  # The branch of the PRs this workflow opens. The open_pr job may delete a leftover one.
+  PR_BRANCH: unicode-differences
+
+jobs:
+  # Picks the branch to check.
+  # Outputs:
+  # - ref: the branch to check out. Empty on a PR, which checks out the PR itself.
+  # - base: the branch a new PR goes to
+  # - pr_number: the number of the PR an earlier run opened, when it's still open
+  base:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    name: Pick Branch
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      ref: ${{ steps.pick.outputs.ref }}
+      base: ${{ steps.pick.outputs.base }}
+      pr_number: ${{ steps.pick.outputs.pr_number }}
+    steps:
+      # Step: Checkout the code.
+      - name: Checkout code
+        if: github.event_name != 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Step: Pick the branch.
+      # An open PR is continued on its own branch, since commits may have been added to it by hand.
+      # It's looked up with the API, because `gh pr list --head` also finds PRs from forks.
+      # Otherwise it's master, where patch releases come from, as a released list is what fixes users.
+      # TODO: always use master once it has compare_browser.mjs.
+      - name: Pick branch
+        id: pick
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$PR_BRANCH" \
+            --jq '.[0] // empty | "\(.number) \(.base.ref)"')
+
+          if [ -n "$pr" ]; then
+            read -r pr_number base <<< "$pr"
+            ref=$PR_BRANCH
+          else
+            pr_number=""
+            git fetch --depth=1 origin master
+            comparer=$(git ls-tree --name-only FETCH_HEAD scripts/unicode_differences/compare_browser.mjs)
+
+            if [ -n "$comparer" ]; then
+              base=master
+            else
+              base=dev
+            fi
+
+            ref=$base
+          fi
+
+          {
+            echo "ref=$ref"
+            echo "base=$base"
+            echo "pr_number=$pr_number"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  # Opens an issue for each Unicode version newer than the ones the list was made with, once per
+  # version, and comments on it when a version that was a draft becomes final.
+  unicode_version:
+    runs-on: ubuntu-latest
+    needs: base
+    timeout-minutes: 10
+    name: Find New Unicode Versions
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      # Step: Checkout the code.
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ needs.base.outputs.ref }}
+
+      # Step: Setup Node.js.
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24.13.0"
+
+      # Step: Find the new versions, one per line, like "18.0 final" or "19.0 draft".
+      - name: Find new versions
+        id: find
+        run: |
+          versions=$(node scripts/unicode_differences/newer_versions.mjs)
+          echo "${versions:-No new versions}"
+
+          {
+            echo "versions<<END"
+            echo "$versions"
+            echo "END"
+          } >> "$GITHUB_OUTPUT"
+
+      # Step: Report the new versions.
+      # Earlier issues are found by a hidden marker in their body, in any state, so a renamed or
+      # closed one isn't opened again. Only the issues and comments this workflow's token made count.
+      - name: Open or update issues
+        if: github.event_name != 'pull_request' && steps.find.outputs.versions != ''
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          VERSIONS: ${{ steps.find.outputs.versions }}
+        run: |
+          while read -r version status; do
+            export MARKER="<!-- unicode-version: $version -->"
+            export FINAL_MARKER="<!-- unicode-version: $version final -->"
+
+            # The issue's number, and whether its body has the final marker.
+            issues=$(gh api --paginate "repos/$GH_REPO/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" \
+              --jq '.[] | select(.body // "" | contains(env.MARKER)) | "\(.number) \(.body | contains(env.FINAL_MARKER))"')
+
+            if [ -z "$issues" ]; then
+              if [ "$status" = final ]; then
+                news="Unicode $version is out."
+                markers="$MARKER"$'\n'"$FINAL_MARKER"
+              else
+                news="Unicode $version has a draft. A comment here will say when it's final."
+                markers=$MARKER
+              fi
+
+              gh issue create --label chore --title "Unicode $version" --body "$news
+
+          \`$LIST_PATH\`, the list of characters that browsers and servers answer differently about, was made with an older version.
+
+          Browsers, OTP, Elixir and Node.js get the new version at different times. The weekly check opens a PR when that changes the list. Once there is a Node.js with Unicode $version, add it to \`ci.yml\` and \`unicode-check.yml\`.
+
+          $markers"
+
+              continue
+            fi
+
+            # With more than one, the first is the newest.
+            read -r number is_final <<< "$issues"
+
+            if [ "$status" != final ] || [ "$is_final" = true ]; then
+              continue
+            fi
+
+            comments=$(gh api --paginate "repos/$GH_REPO/issues/$number/comments?per_page=100" \
+              --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains(env.FINAL_MARKER))) | .id')
+
+            if [ -z "$comments" ]; then
+              gh issue comment "$number" --body "Unicode $version is final now.
+
+          $FINAL_MARKER"
+            fi
+          done <<< "$VERSIONS"
+
+  # Compares the image's browsers, and the Nodes the CI workflow uses, with the newest server, and
+  # updates the list. A changed list doesn't fail the job.
+  #
+  # One server is enough: when a browser answers like the newest server but unlike an older one, the
+  # two servers differ, so a browser or Node compared with both earlier already put the character on
+  # the list. The Nodes are needed when a new OTP or Elixir brings a new Unicode version: browsers
+  # with older data differ from it too, and only the Nodes have that data.
+  #
+  # When the newest OTP or Elixir can't be set up, or Hologram, its test support code or a dependency
+  # doesn't compile on it, the job fails, which is news too.
+  differences:
+    # Safari's Unicode data comes with macOS, so this needs the newest macOS.
+    # TODO: change xcode-27 to macos-latest when that becomes macOS 27.
+    runs-on: xcode-27
+    needs: base
+    timeout-minutes: 60
+    name: Compare Browsers
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+      commit: ${{ steps.diff.outputs.commit }}
+    steps:
+      # Step: Setup the newest stable Elixir + Erlang/OTP. "latest" would include release candidates.
+      - name: Set up Elixir
+        uses: erlef/setup-beam@v1
+        env:
+          # TODO: remove when erlef/setup-beam knows macos27. The builds are the same.
+          ImageOS: macos26
+        with:
+          hexpm-mirrors: |
+            https://builds.hex.pm
+            https://cdn.jsdelivr.net/hex
+          elixir-version: "> 0"
+          otp-version: "> 0"
+
+      # Step: Checkout the code.
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ needs.base.outputs.ref }}
+
+      # Steps: Setup a Node.js for each Unicode version supported browsers have, and save its path.
+      # They are the ones the lib_tests job in ci.yml checks the list on, see there for the Unicode
+      # version each one has. When the list moves to a newer Unicode version, add a Node.js that has
+      # it in both workflows.
+      # The last one stays on PATH and runs compare_browser.mjs, which needs Node.js 22 or later.
+      - name: Set up Node.js 20.1.0
+        uses: actions/setup-node@v7
+        with:
+          node-version: "20.1.0"
+
+      - name: Save Node.js 20.1.0 path
+        run: |
+          path=$(which node)
+          echo "NODE_20_1_0=$path" >> "$GITHUB_ENV"
+
+      - name: Set up Node.js 22.3.0
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.3.0"
+
+      - name: Save Node.js 22.3.0 path
+        run: |
+          path=$(which node)
+          echo "NODE_22_3_0=$path" >> "$GITHUB_ENV"
+
+      - name: Set up Node.js 24.13.0
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24.13.0"
+
+      - name: Save Node.js 24.13.0 path
+        run: |
+          path=$(which node)
+          echo "NODE_24_13_0=$path" >> "$GITHUB_ENV"
+
+      - name: Set up Node.js 24.22.2
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.2"
+
+      - name: Save Node.js 24.22.2 path
+        run: |
+          path=$(which node)
+          echo "NODE_24_22_2=$path" >> "$GITHUB_ENV"
+
+      # Step: Let WebDriver control Safari.
+      - name: Enable safaridriver
+        run: sudo safaridriver --enable
+
+      # Step: Download Elixir dependencies.
+      - name: Download Elixir deps
+        uses: nick-fields/retry@v4
+        with:
+          command: mix deps.get
+          timeout_minutes: 3
+          max_attempts: 10
+
+      # Step: Compile the project, apart from the comparison, so the log shows which one failed.
+      - name: Compile project
+        timeout-minutes: 15
+        run: mix compile
+
+      # Step: Compare, and add the new differences to the list.
+      - name: Update the list
+        timeout-minutes: 20
+        run: |
+          mix run --no-start scripts/unicode_differences/update_list.exs \
+            "$NODE_20_1_0" "$NODE_22_3_0" "$NODE_24_13_0" "$NODE_24_22_2" \
+            chrome firefox safari
+
+      # Step: Check if the list changed. The update script writes it the same way each time, so a
+      # changed file means that the list was missing something.
+      - name: Show new differences
+        id: diff
+        run: |
+          changes=$(git status --porcelain -- "$LIST_PATH")
+          commit=$(git rev-parse HEAD)
+
+          if [ -n "$changes" ]; then
+            git --no-pager diff -- "$LIST_PATH"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The list has all the differences"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      # Step: Upload the changed list. A rerun replaces the one of the attempt before it.
+      - name: Upload the list
+        if: steps.diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: unicode-differences
+          path: ${{ env.LIST_PATH }}
+          if-no-files-found: error
+          overwrite: true
+
+  # Opens a draft PR with the changed list, or pushes it to the PR an earlier run opened.
+  #
+  # It's a job of its own, so that no code of a dependency runs with a token that can write.
+  #
+  # It needs "Allow GitHub Actions to create and approve pull requests" in the repo's settings.
+  # GitHub starts no workflow for what this token does, so a person has to start the PR's CI.
+  open_pr:
+    runs-on: ubuntu-latest
+    needs: [base, differences]
+    if: github.event_name != 'pull_request' && needs.differences.outputs.changed == 'true'
+    timeout-minutes: 10
+    name: Open PR
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # Step: Check that the PR is still the one the base job found. It may have been closed or merged
+      # during the comparison, and a rerun of only this job has the base job's old answer.
+      - name: Check PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.base.outputs.pr_number }}
+        run: |
+          pr_number=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$PR_BRANCH" \
+            --jq '.[0].number // empty')
+
+          if [ "$pr_number" != "$PR_NUMBER" ]; then
+            echo "The open PR was \"$PR_NUMBER\" and is \"$pr_number\" now. Start a new run of the whole workflow."
+            exit 1
+          fi
+
+      # Step: Checkout the commit the list was made from. If the PR's branch got other commits since,
+      # the push below is rejected instead of undoing their changes to the list.
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.differences.outputs.commit }}
+
+      # Step: Download the changed list, outside the checkout, so that only the list can change.
+      - name: Download the list
+        uses: actions/download-artifact@v8
+        with:
+          name: unicode-differences
+          path: ${{ runner.temp }}/unicode-differences
+
+      # Step: Commit the list.
+      - name: Commit the list
+        run: |
+          cp "$RUNNER_TEMP/unicode-differences/unicode_differences.txt" "$LIST_PATH"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update the Unicode differences list" -- "$LIST_PATH"
+
+      # Step: Push to the open PR. Without force, since commits may have been added to it by hand.
+      # A rerun finds the list already pushed when only the comment failed.
+      - name: Update PR
+        if: needs.base.outputs.pr_number != ''
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.base.outputs.pr_number }}
+        run: |
+          git fetch --depth=1 origin "$PR_BRANCH"
+
+          if ! git diff --quiet HEAD FETCH_HEAD -- "$LIST_PATH"; then
+            git push origin "HEAD:refs/heads/$PR_BRANCH"
+          fi
+
+          gh pr comment "$PR_NUMBER" --body "[The weekly check]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) found more differences and pushed them here. That doesn't start CI. If this PR is already marked ready, close and reopen it to start CI."
+
+      # Step: Open a PR. No open PR uses the branch, so one left over from an earlier PR is deleted.
+      # It isn't overwritten, because this token can't push changes to workflow files, and the old
+      # branch may have other ones.
+      - name: Open PR
+        if: needs.base.outputs.pr_number == ''
+        env:
+          BASE: ${{ needs.base.outputs.base }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          leftover=$(git ls-remote origin "refs/heads/$PR_BRANCH")
+
+          if [ -n "$leftover" ]; then
+            git push --delete origin "$PR_BRANCH"
+          fi
+
+          git push origin "HEAD:refs/heads/$PR_BRANCH"
+
+          gh pr create --draft --base "$BASE" --head "$PR_BRANCH" \
+            --title "Update the Unicode differences list" \
+            --body "[The weekly check]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) found characters that browsers and servers answer differently about and that the list doesn't have yet.
+
+          To do:
+
+          1. Mark this PR ready, which starts CI.
+          2. Bump the Hologram refs in the test apps.
+          3. If the list's Unicode version changed, add a Node.js that has it to \`ci.yml\` and \`unicode-check.yml\`."
