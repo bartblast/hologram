@@ -141,7 +141,7 @@ defmodule Hologram.Compiler.Bytecode.PauseTargetsTest do
       targets = file_targets(:unicode_util)
 
       assert targets[{:unicode_table, 1}] == MapSet.new()
-      # Reads a table, but isn't one.
+      # Calls a table lookup, but isn't one.
       assert MapSet.member?(targets[{:nfd, 1}], {:unicode_util, :gc, 1})
     end
   end

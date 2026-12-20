@@ -14,8 +14,9 @@ defmodule Hologram.Compiler.Bytecode do
   positions, which aren't terms and never reach user code. A function without labels, jumps or a
   catch block is straight code. Any other function runs a labeled loop around a switch on `label`,
   one case per label, consecutive cases falling through like BEAM code, wrapped in `try` when it has
-  a catch block. The table lookups of `:unicode_util` are the exception: each one searches a table
-  built from the module instead (see `Hologram.Compiler.Bytecode.UnicodeTables`).
+  a catch block. The table lookups of `:unicode_util` are the exception: each one is a call on the
+  module's instance of the `StringUnicode` class, `unicode`, declared after the constants (see
+  `Hologram.Compiler.Bytecode.UnicodeTables`).
 
   ## Pausable functions
 
@@ -26,18 +27,23 @@ defmodule Hologram.Compiler.Bytecode do
   which is the function's first label when it's not given, so `p` is the function's entry block too.
   It runs the same loop and switch as a plain function. The output of a module with such a function
   starts with two more constants: `$`, the scheduler, and `X`, the register file that passes
-  arguments and results between blocks.
+  arguments and results between blocks. JS code, like a hand-written function, calls such a function
+  like a plain one: the call runs its blocks to the end and returns the result, so it can't wait.
 
   A call to a function of the set, other than a tail call, is a split call: it ends the block, and
   the function goes on in another block after it. This goes for a call to itself too. The block
   writes the args to `X`, pushes the y registers of the stack frame, then `p` and the label to go on
   at after the call, and returns the callee's entry block. The number of y registers comes from
   `Hologram.Compiler.Bytecode.FrameSizes`. The case after the split call, its resume label, has a
-  number above the labels of the bytecode, and pops the y registers. A call to any other function is
-  the same JS call as in a plain function. A return writes the result to `X[0]` and returns what it
-  pops from the stack, the caller's label, which makes the scheduler pop the caller's `p` and run it
-  at that label. A tail call to a function of the set returns the callee's entry and pushes nothing,
-  and a tail call of a function to itself stays a jump.
+  number above the labels of the bytecode, and pops the y registers. A return writes the result to
+  `X[0]` and returns what it pops from the stack, the caller's label, which makes the scheduler pop
+  the caller's `p` and run it at that label. A tail call to a function of the set returns the
+  callee's entry and pushes nothing, and a tail call of a function to itself stays a jump.
+
+  A call to `erlang:yield/0` or `erlang:hibernate/3`, which the BEAM implements in C and which can
+  pause the process, is a split call too, with the scheduler's own block `$.yield` or `$.hibernate`
+  as the callee's entry. A tail call to one returns that block and keeps the caller's frame, as on
+  the BEAM. A call to any other function is the same JS call as in a plain function.
 
   A fun call or an apply is a split call too, as whether its target can pause is known only at run
   time. Outside a function with a `try` or a `catch` (see below), it returns what `$.callFun`,
@@ -65,11 +71,12 @@ defmodule Hologram.Compiler.Bytecode do
 
   The layout handles labels and line instructions itself, and first turns each tail fun call
   (call_fun or call_fun2 followed by deallocate and return) into the pseudo-instruction
-  call_fun_last or call_fun2_last, as the BEAM loader does. It sends every other instruction to
-  the instruction family that claims its key: the opcode, or `{opcode, name}` for instructions
-  like `{:test, :is_list, ...}` or `{:bif, :raise, ...}`, which is looked up first. A family
-  module has `instructions/0`, returning the keys it claims, and
-  `encode(instruction, context) :: {iodata, context}`, using the helpers of
+  call_fun_last or call_fun2_last, as the BEAM loader does. `erlang:hibernate/0`, whose body only
+  stands for an instruction of the BEAM, is compiled from a body that waits for a message instead.
+  The layout sends every other instruction to the instruction family that claims its key: the
+  opcode, or `{opcode, name}` for instructions like `{:test, :is_list, ...}` or
+  `{:bif, :raise, ...}`, which is looked up first. A family module has `instructions/0`, returning
+  the keys it claims, and `encode(instruction, context) :: {iodata, context}`, using the helpers of
   `Hologram.Compiler.Bytecode.Context`. The statements it returns must:
 
     1. use only declared names: registers and locals recorded through the context helpers,
@@ -95,23 +102,22 @@ defmodule Hologram.Compiler.Bytecode do
        module, since `list_calls/2` returns only what is recorded (`Context.constant/2` records
        what a constant holds). `list_calls/2` adds the formatter each error_info option in the
        function's constants names to the calls of a function that calls `erlang:error/3`, and
-       the function each spawn call names (see `Hologram.Compiler.Bytecode.SpawnTargets`). An
-       atom operand a family reads itself instead of through `Context.operand/2`, like a
-       select_val value, goes through `Context.put_alias/2`, which records the Elixir module an
-       Elixir-named module's code names by its alias atom,
+       the function each spawn or `hibernate/3` call names (see
+       `Hologram.Compiler.Bytecode.NamedTargets`). An atom operand a family reads itself instead
+       of through `Context.operand/2`, like a select_val value, goes through
+       `Context.put_alias/2`, which records the Elixir module an Elixir-named module's code names
+       by its alias atom,
     8. return a result with `Context.return_js/2`, as a function in pausable mode returns by
        writing it to `X[0]` and returning `S.pop()`. `return` alone stands only before a call that
        always raises.
   """
-
-  import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 2]
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.FrameSizes
   alias Hologram.Compiler.Bytecode.Instructions
-  alias Hologram.Compiler.Bytecode.SpawnTargets
+  alias Hologram.Compiler.Bytecode.NamedTargets
   alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
@@ -161,7 +167,7 @@ defmodule Hologram.Compiler.Bytecode do
   Raises `Hologram.Compiler.Bytecode.UnsupportedError` for an instruction or a literal it can't
   compile yet in a function it compiles, and `ArgumentError` when two families claim one key, or
   when a function of the module in the pausable set is in the async set or in `:skip` too, is a BIF,
-  or is compiled as a table search.
+  or is a table lookup of `:unicode_util`.
   """
   @spec compile(BeamFile.t(), [module],
           functions: MapSet.t({atom, arity}),
@@ -196,6 +202,7 @@ defmodule Hologram.Compiler.Bytecode do
       "(() => {\n",
       scheduler_js(context),
       constants_js(context),
+      unicode_js(context),
       Enum.map(beam_file.records, &record_js(&1, beam_file.module)),
       functions_js,
       lambdas_js(context),
@@ -217,9 +224,10 @@ defmodule Hologram.Compiler.Bytecode do
   @doc """
   Returns what each function of the given module calls (see `t:Context.call/0`), or `:unsupported`
   for a function holding an instruction or a literal that can't be compiled yet. A function that
-  calls a spawn function (see `Hologram.Compiler.SpawnFunctions`) with the module, the function and
-  the args list written out also calls the function it spawns, when the instructions show it (see
-  `Hologram.Compiler.Bytecode.SpawnTargets`), and one that calls `erlang:error/3` the formatters its
+  calls a spawn function (see `Hologram.Compiler.SpawnFunctions`) or `hibernate/3` (of `erlang`,
+  `proc_lib` or `Process`) with the module, the function and the args list written out also calls
+  the function it names, when the instructions show it (see
+  `Hologram.Compiler.Bytecode.NamedTargets`), and one that calls `erlang:error/3` the formatters its
   error_info options name.
 
   Functions the BEAM implements in C are left out, as in `compile/2`. Any error other
@@ -268,7 +276,7 @@ defmodule Hologram.Compiler.Bytecode do
     %{
       context
       | stacktraces?: Keyword.get(opts, :stacktraces?, true),
-        tables: UnicodeTables.literals(beam_file)
+        unicode_lookups: UnicodeTables.lookups(beam_file)
     }
   end
 
@@ -298,8 +306,8 @@ defmodule Hologram.Compiler.Bytecode do
       Context.async?(context, {module, name, arity}) ->
         "both the pausable set and the async set"
 
-      Map.has_key?(context.tables, function) ->
-        "the pausable set, but it's compiled as a table search, which can't pause"
+      MapSet.member?(context.unicode_lookups, function) ->
+        "the pausable set, but it's a Unicode table lookup, which can't pause"
 
       :erlang.is_builtin(module, name, arity) ->
         "the pausable set, but it's a BIF, so it has no pausable version"
@@ -389,7 +397,7 @@ defmodule Hologram.Compiler.Bytecode do
     calls =
       context.calls
       |> MapSet.union(error_info_formatters(context))
-      |> MapSet.union(spawn_targets(function, context))
+      |> MapSet.union(named_targets(function, context))
 
     {{{function.name, function.arity}, calls}, context}
   rescue
@@ -404,20 +412,17 @@ defmodule Hologram.Compiler.Bytecode do
       else: MapSet.new()
   end
 
-  # The function a spawn names runs in the new process.
-  defp spawn_targets(function, context) do
-    if Enum.any?(context.calls, &spawn_call?/1) do
+  # The function a spawn names runs in the new process, and the one a hibernate/3 call names
+  # runs when the process wakes up.
+  defp named_targets(function, context) do
+    if Enum.any?(NamedTargets.naming_mfas(), &MapSet.member?(context.calls, &1)) do
       function.body
-      |> SpawnTargets.list()
+      |> NamedTargets.list()
       |> MapSet.new()
     else
       MapSet.new()
     end
   end
-
-  defp spawn_call?({:erlang, function, arity}) when is_spawn(function, arity), do: true
-
-  defp spawn_call?(_call), do: false
 
   # The copy is compiled in waiting mode, after the plain function, whose constants it shares.
   defp compile_copy(function, context, exports, table) do
@@ -427,9 +432,10 @@ defmodule Hologram.Compiler.Bytecode do
     end
   end
 
-  # The table lookups of :unicode_util search a table instead of running their instructions, so
-  # they call nothing. A copy is defined under its own JS name.
+  # The table lookups of :unicode_util call a JS class instead of running their instructions, so
+  # they call no function. A copy is defined under its own JS name.
   defp compile_function(function, module_context, exports, table, mode, copy \\ nil) do
+    function = replace_hibernate_body(function, module_context.module)
     function_context = Context.for_function(module_context, function, mode)
     key = {function.name, function.arity}
 
@@ -439,23 +445,17 @@ defmodule Hologram.Compiler.Bytecode do
         copy -> {copy, "FunctionCopy"}
       end
 
-    {prefix_js, body_js, context} =
-      case Map.fetch(function_context.tables, key) do
-        {:ok, literal} ->
-          {table_js, body_js} = UnicodeTables.function_js(key, literal, js_name)
-          {table_js, body_js, function_context}
-
-        :error ->
-          {body_js, context} = compile_body(function, function_context, table)
-          {[], body_js, context}
-      end
+    {body_js, context} =
+      if MapSet.member?(function_context.unicode_lookups, key),
+        do: {UnicodeTables.function_js(key), function_context},
+        else: compile_body(function, function_context, table)
 
     exported? = MapSet.member?(exports, key)
 
     js =
       if mode == :pausable,
         do: pausable_function_js(function, context, js_name, body_js, exported?),
-        else: [prefix_js, direct_function_js(context, js_name, define, body_js, exported?)]
+        else: direct_function_js(context, js_name, define, body_js, exported?)
 
     {js, context}
   end
@@ -563,6 +563,27 @@ defmodule Hologram.Compiler.Bytecode do
 
   defp fold_fun_tail_calls([]), do: []
 
+  # In the BEAM file erlang:hibernate/0 only calls itself. The BEAM loader turns each call of it into
+  # an instruction that puts the process to sleep until its mailbox has a message. So it's compiled
+  # from a receive loop here, which returns ok once there's a message and leaves it in the mailbox,
+  # with the receive cursor still at it, for the next receive. It isn't a BIF for is_builtin/3, so
+  # it's not left out like the other functions of erlang whose body calls themselves.
+  defp replace_hibernate_body(%{name: :hibernate, arity: 0} = function, :erlang) do
+    wait = max(function.entry, function.fail) + 1
+
+    body = [
+      {:loop_rec, {:f, wait}, {:x, 0}},
+      {:move, {:atom, :ok}, {:x, 0}},
+      :return,
+      {:label, wait},
+      {:wait, {:f, function.entry}}
+    ]
+
+    %{function | body: body}
+  end
+
+  defp replace_hibernate_body(function, _module), do: function
+
   defp compile_instruction({:label, label}, context, _table), do: {"case #{label}:\n", context}
 
   defp compile_instruction({:line, [{:location, file, line}]}, context, _table),
@@ -629,6 +650,15 @@ defmodule Hologram.Compiler.Bytecode do
       end)
 
     ["const ", constants, ";\n"]
+  end
+
+  # The module's functions are the ones in the output here, so the instance gets only the data they
+  # need.
+  defp unicode_js(context) do
+    context.functions
+    |> Map.keys()
+    |> Enum.filter(&MapSet.member?(context.unicode_lookups, &1))
+    |> UnicodeTables.instance_js(Map.has_key?(context.functions, {:lookup, 1}))
   end
 
   defp record_js(record, module) do

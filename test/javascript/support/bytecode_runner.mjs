@@ -208,10 +208,10 @@ export async function callResult(moduleProxy, name, args, isAwaited) {
   }
 }
 
-// JS can't call a pausable function, so it runs as a process, started at its entry block. Returns
-// the process's result or throws its error, or a ProcessExit when an exit signal ended it. While a
-// timer is pending, like the one of a receive with a timeout, the process can still be woken, so
-// it's waited for.
+// Runs a pausable function as a process, started at its entry block, because only a process can wait,
+// and a call from JS can't. Returns the process's result or throws its error, or a ProcessExit when an
+// exit signal ended it. While a timer is pending, like the one of a receive with a timeout, the
+// process can still be woken, so it's waited for.
 async function processResult(entry, args) {
   const process = Scheduler.spawn(entry, args);
   Scheduler.run();
@@ -342,7 +342,8 @@ export async function runCalls(module, calls) {
     Interpreter.missingModule(module);
 
   for (const [name, args, isAwaited] of calls) {
-    // So a message or a timer an earlier call left doesn't reach this one.
+    // So a message or a timer an earlier call left doesn't reach this one, and a key it put isn't in
+    // the process dictionary.
     Scheduler.reset();
 
     console.log(

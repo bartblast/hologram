@@ -45,6 +45,9 @@ const Erlang_Erl_Stdlib_Errors = {
       bitstring: "is a bitstring (expected a binary)",
       domain_error: "is outside the domain for this function",
       empty_binary: "a zero-sized binary is not allowed",
+      empty_tuple: "is an empty tuple",
+      name_already_exists: "table name already exists",
+      not_atom: "not an atom",
       not_binary: "not a binary",
       not_compiled_regexp: "not a compiled regular expression",
       not_fun_1: "not a fun that takes one argument",
@@ -58,6 +61,8 @@ const Erlang_Erl_Stdlib_Errors = {
       not_number: "not a number",
       not_proper_list: "not a proper list",
       not_regexp: "neither an iodata term nor a compiled regular expression",
+      not_tuple: "not a tuple",
+      not_tuple_or_list: "not a non-empty tuple or a list of non-empty tuples",
       range: "out of range",
     };
 
@@ -354,6 +359,115 @@ const Erlang_Erl_Stdlib_Errors = {
     ),
   // End _format_error_map/3
   // Deps: [:erl_stdlib_errors._expand_error/1]
+
+  // Mirrors OTP's private format_ets_error/3 and its format_cause/2 and
+  // format_objects/2 helpers.
+  // The cause is the boxed atom from the frame's error_info map (:none when
+  // absent). A function without a clause of its own here is formatted by its
+  // cause alone, like in OTP's catch-all clause. The clauses for functions
+  // with no client port are omitted, so those functions get there too.
+  // Start _format_ets_error/3
+  "_format_ets_error/3": (fun, argsOrArity, cause) => {
+    const mustBeList = Erlang_Erl_Stdlib_Errors["_must_be_list/1"];
+
+    const args = Type.isList(argsOrArity)
+      ? Type.listToArray(argsOrArity)
+      : null;
+    const causeName = Type.isAtom(cause) ? Type.atomToString(cause) : null;
+    const funName = Type.isAtom(fun) ? Type.atomToString(fun) : null;
+
+    const formatCause = () => {
+      switch (causeName) {
+        case "access":
+          return "the table identifier refers to an ETS table with insufficient access rights";
+
+        case "id":
+          return "the table identifier does not refer to an existing ETS table";
+
+        case "table_type":
+          return "the table identifier refers to an ETS table of a type not supported by this operation";
+
+        case "type":
+          return args?.length > 0 && Type.isReference(args[0])
+            ? "not a valid table identifier"
+            : "not an atom or a table identifier";
+
+        // These causes are about arguments other than the table.
+        case "badkey":
+        case "default":
+        case "keypos":
+        case "none":
+        case "not_owner":
+        case "owner":
+        case "position":
+          return "";
+
+        default:
+          Interpreter.raiseCaseClauseError(cause);
+      }
+    };
+
+    // Mirrors OTP's format_objects/2 after its clause head.
+    const formatObjects = (objects) => {
+      const isNonEmptyTuple = (term) =>
+        Type.isTuple(term) && Type.tupleSize(term) > 0;
+
+      if (isNonEmptyTuple(objects)) {
+        return "";
+      }
+
+      if (Type.isTuple(objects)) {
+        return "empty_tuple";
+      }
+
+      if (Type.isList(objects)) {
+        return Type.isProperList(objects) &&
+          Type.listToArray(objects).every(isNonEmptyTuple)
+          ? ""
+          : "not_tuple_or_list";
+      }
+
+      return "not_tuple";
+    };
+
+    if (funName === "insert") {
+      // OTP's clause head is [_, Term | _], and the last of the args of an improper list is its
+      // tail.
+      const minLength = Type.isProperList(argsOrArity) ? 2 : 3;
+
+      if (args === null || args.length < minLength) {
+        Interpreter.raiseFunctionClauseError(
+          "erl_stdlib_errors",
+          "format_objects",
+          2,
+          [argsOrArity, cause],
+        );
+      }
+
+      return [formatCause(), formatObjects(args[1])];
+    }
+
+    if (
+      funName === "new" &&
+      args?.length === 2 &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const nameError = Type.isAtom(args[0]) ? "" : "not_atom";
+      const optsError = mustBeList(args[1]);
+
+      if (nameError !== "" || optsError !== "") {
+        return [nameError, optsError];
+      }
+
+      return causeName === "already_exists"
+        ? ["name_already_exists", ""]
+        : ["", "bad_options"];
+    }
+
+    return [formatCause()];
+  },
+  // End _format_ets_error/3
+  // Deps: [:erl_stdlib_errors._must_be_list/1]
 
   // Mirrors OTP's private format_lists_error/2. The keymember and keysearch
   // clauses delegate to the keyfind clause, like OTP's do. The increment
@@ -973,11 +1087,16 @@ const Erlang_Erl_Stdlib_Errors = {
   // error, and the not_iodata tag when the pattern is not an iodata term.
   // The non-raising engine compile is used instead of the raising port -
   // this runs inside message derivation, so a raise here would derive its
-  // own message and recurse.
+  // own message and recurse. For the same reason a pattern that can't be
+  // compiled because the regex engine isn't loaded gives no fragment.
   // Start _re_compile_error/1
   "_re_compile_error/1": (pattern) => {
     if (!Erlang_Erl_Stdlib_Errors["_is_iodata/1"](pattern)) {
       return "not_iodata";
+    }
+
+    if (!ERTS.isRegexEngineLoaded()) {
+      return "";
     }
 
     const binary = Erlang["iolist_to_binary/1"](pattern);
@@ -1072,6 +1191,14 @@ const Erlang_Erl_Stdlib_Errors = {
         );
         break;
 
+      case "ets":
+        fragments = Erlang_Erl_Stdlib_Errors["_format_ets_error/3"](
+          frame.function,
+          frame.arityOrArgs,
+          cause,
+        );
+        break;
+
       case "lists":
         fragments = Erlang_Erl_Stdlib_Errors["_format_lists_error/2"](
           frame.function,
@@ -1119,7 +1246,7 @@ const Erlang_Erl_Stdlib_Errors = {
     );
   },
   // End format_error/2
-  // Deps: [:erl_stdlib_errors._format_binary_error/3, :erl_stdlib_errors._format_error_map/3, :erl_stdlib_errors._format_lists_error/2, :erl_stdlib_errors._format_maps_error/2, :erl_stdlib_errors._format_math_error/2, :erl_stdlib_errors._format_re_error/3, :erl_stdlib_errors._format_unicode_error/2]
+  // Deps: [:erl_stdlib_errors._format_binary_error/3, :erl_stdlib_errors._format_error_map/3, :erl_stdlib_errors._format_ets_error/3, :erl_stdlib_errors._format_lists_error/2, :erl_stdlib_errors._format_maps_error/2, :erl_stdlib_errors._format_math_error/2, :erl_stdlib_errors._format_re_error/3, :erl_stdlib_errors._format_unicode_error/2]
 };
 
 export default Erlang_Erl_Stdlib_Errors;

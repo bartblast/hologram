@@ -164,6 +164,9 @@ defmodule Hologram.Framework do
       {Kernel, :dbg, 0} => {:todo, 0},
       {Kernel, :dbg, 1} => {:todo, 0},
       {Kernel, :dbg, 2} => {:todo, 0},
+      # Goes when Process is compiled from bytecode (#2298). Until then it's compiled from IR, as code
+      # that can't pause, where :erlang.hibernate/3 always raises.
+      {Process, :hibernate, 3} => {:todo, 0},
       # Both go when the client supports receive, which Process.sleep/1 is built on
       {Kernel.SpecialForms, :receive, 1} => {:todo, 0},
       {Process, :sleep, 1} => {:todo, 0}

@@ -18,15 +18,19 @@ const EVERY_SCRIPT_REGEX = /^[\p{scx=Common}\p{scx=Inherited}]/u;
 //   - identifiers:
 //     - classes: the runs (see UnicodeRuns) of all the characters from U+0080 up an identifier can
 //       have, each with its class.
-//     - names: the names of the scripts, in the order the server writes them.
+//     - names: the names of the scripts, separated by commas, in the order the server writes them.
 //     - normalizations: the characters the server replaces with another one, each with that one.
 //       They have no class.
-//     - scripts: the runs of the characters whose scripts a browser can get wrong, each with its
-//       scripts separated by commas, or an empty text for every script.
+//     - scripts: the runs of the characters whose scripts a browser can get wrong, each with the
+//       indexes of its scripts in names, as a number text (see UnicodeRuns), or an empty text for
+//       every script.
 //
 // Characters below U+0080 have no answers here, since the server handles them in its code.
 export default class IdentifierUnicode {
+  // The browser's answers to scripts() by code point, kept because asking it is slow.
+  #browserScripts = new Map();
   #classes;
+  #names;
   #normalizations;
   #scriptRegexes;
   #scripts;
@@ -35,12 +39,16 @@ export default class IdentifierUnicode {
     this.#classes = UnicodeRuns.decode(identifiers.classes);
     this.#normalizations = new Map(identifiers.normalizations);
 
-    this.#scriptRegexes = identifiers.names.map((name) => [
-      name,
-      $.#scriptRegex(name),
-    ]);
+    const names = identifiers.names.split(",");
+    this.#names = names;
 
-    this.#scripts = UnicodeRuns.decode(identifiers.scripts);
+    this.#scriptRegexes = names.map((name) => [name, $.#scriptRegex(name)]);
+
+    this.#scripts = UnicodeRuns.decode(identifiers.scripts, (text) =>
+      text === ""
+        ? null
+        : UnicodeRuns.numbers(text).map((index) => names[index]),
+    );
   }
 
   // Returns where the character can stand in an identifier, or null when it can't be in one:
@@ -57,15 +65,35 @@ export default class IdentifierUnicode {
     return this.#normalizations.get(codePoint) ?? codePoint;
   }
 
+  // Returns the integer the server keeps the given script names as, or null for every script. Each
+  // script has a bit, in the order of the names, starting from the lowest one.
+  scriptMask(scripts) {
+    return (scripts ?? this.#names).reduce(
+      (mask, name) => mask | (1n << BigInt(this.#names.indexOf(name))),
+      0n,
+    );
+  }
+
   // Returns the names of the character's scripts in the server's order, or null when it goes with
   // every script. Takes a character that has a class.
   scripts(codePoint) {
-    const text = UnicodeRuns.find(this.#scripts, codePoint);
+    const listed = UnicodeRuns.find(this.#scripts, codePoint);
 
-    if (text !== undefined) {
-      return text === "" ? null : text.split(",");
+    if (listed !== undefined) {
+      return listed;
     }
 
+    let scripts = this.#browserScripts.get(codePoint);
+
+    if (scripts === undefined) {
+      scripts = this.#askBrowser(codePoint);
+      this.#browserScripts.set(codePoint, scripts);
+    }
+
+    return scripts;
+  }
+
+  #askBrowser(codePoint) {
     const char = String.fromCodePoint(codePoint);
 
     if (EVERY_SCRIPT_REGEX.test(char)) {

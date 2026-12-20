@@ -53,6 +53,19 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     assert Enum.all?(keys, &(&1 in used)), "#{inspect(keys)} not all in #{inspect(used)}"
   end
 
+  # Each 2-arity function with every pair of the terms, and each 1-arity function with every one
+  # of them. The sums and differences are at, just past and far past both safe limits, and back in
+  # the safe range from integers past it. The atom and the tuple are bad arguments. The terms also
+  # have the given integers.
+  defp arithmetic_calls(binary_names, unary_names, more_integers \\ []) do
+    max = 9_007_199_254_740_991
+    integers = [0, 1, -1, 5, max - 1, max, max + 1, max + 2, Integer.pow(2, 70)] ++ more_integers
+    terms = Enum.uniq(integers ++ Enum.map(integers, &-/1)) ++ [0.0, -0.0, 2.5, :a, {1}]
+
+    for(name <- binary_names, left <- terms, right <- terms, do: {name, [left, right]}) ++
+      for name <- unary_names, term <- terms, do: {name, [term]}
+  end
+
   describe "encoding" do
     test "return" do
       assert compile([:return]) ==
@@ -246,6 +259,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                ~s/(x0) => {\nreturn Erlang["atom_to_list\/1"](x0);\n});\n/
     end
 
+    test "calls to erlang:yield/0 call the port" do
+      assert compile([{:call_ext, 0, {:extfunc, :erlang, :yield, 0}}, :return]) =~
+               ~s/\nx0 = Erlang["yield\/0"]();\nreturn x0;\n/
+
+      assert compile([{:call_ext_only, 0, {:extfunc, :erlang, :yield, 0}}]) =~
+               ~s/(x0) => {\nreturn Erlang["yield\/0"]();\n});\n/
+    end
+
     test "an external tail call to erlang:apply/2,3 marks the frame" do
       assert compile([{:call_ext_only, 2, {:extfunc, :erlang, :apply, 2}}], {~c"m.erl", 9}) =~
                ~s/\nInterpreter.markTailCall("m.erl", 9);\nreturn Erlang["apply\/2"](/
@@ -344,7 +365,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       assert compile(body, {~c"m.erl", 8}) =~
                ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 8);\n/ <>
-                 ~s/x0 = Erlang["+\/2"](x0, c0);\nreturn x0;\n});\n/
+                 ~s/x0 = typeof x0 === "number" && Number.isSafeInteger(x0 + 1) ? x0 + 1 : / <>
+                 ~s/Erlang["+\/2"](x0, 1);\nreturn x0;\n});\n/
     end
 
     test "gc_bif with a fail label" do
@@ -373,6 +395,192 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "bif whose name needs escaping" do
       body = [{:bif, :"=:=", {:f, 0}, [{:x, 0}, {:atom, :a}], {:x, 0}}, :return]
       assert compile(body) =~ ~s/\nx0 = Erlang["=:=\/2"](x0, c0);\n/
+    end
+
+    test "exact comparison bifs with an integer literal compare in place" do
+      for {name, op} <- ["=:=": "===", "=/=": "!=="],
+          {args, left, right} <- [
+            {[{:x, 0}, {:integer, 0}], "x0", "0"},
+            {[{:tr, {:y, 1}, :any}, {:integer, -5}], "y1", "-5"},
+            {[{:integer, 5}, {:x, 0}], "x0", "5"},
+            {[{:x, 0}, {:integer, 9_007_199_254_740_992}], "x0", "9007199254740992n"}
+          ] do
+        js = compile([{:bif, name, {:f, 0}, args, {:x, 0}}, :return])
+
+        assert js =~ "\nx0 = Type.boolean(#{left} #{op} #{right});\nreturn x0;\n"
+        refute js =~ "const c0"
+      end
+    end
+
+    test "ordering bifs compare small integers in place" do
+      for {name, key} <- [<: ~S(\u{3C}/2), >=: ~S(>=/2)],
+          {args, check, left, right} <- [
+            {[{:x, 0}, {:y, 1}], ~s/typeof x0 === "number" && typeof y1 === "number"/, "x0",
+             "y1"},
+            {[{:tr, {:x, 0}, :any}, {:integer, 5}], ~s/typeof x0 === "number"/, "x0", "5"},
+            {[{:integer, 5}, {:x, 0}], ~s/typeof x0 === "number"/, "5", "x0"},
+            {[{:x, 0}, {:integer, -5}], ~s/typeof x0 === "number"/, "x0", "-5"}
+          ] do
+        js = compile([{:bif, name, {:f, 0}, args, {:x, 0}}, :return], {~c"m.erl", 9})
+
+        assert js =~
+                 ~s/\nInterpreter.setFrameLocation("m.erl", 9);\n/ <>
+                   "x0 = #{check} ? Type.boolean(#{left} #{name} #{right}) : " <>
+                   ~s/Erlang["#{key}"](#{left}, #{right});\nreturn x0;\n/
+
+        refute js =~ "const c0"
+      end
+    end
+
+    test "an ordering bif with a fail label keeps the try" do
+      body = [
+        {:bif, :<, {:f, 3}, [{:x, 0}, {:integer, 5}], {:x, 1}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      assert compile(body) =~
+               ~s/\ntry { x1 = typeof x0 === "number" ? Type.boolean(x0 < 5) : / <>
+                 ~s/Erlang["\\u{3C}\/2"](x0, 5); } catch (error) { / <>
+                 "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                 "{label = 3; continue body;} }\n"
+    end
+
+    test "ordering bifs with a literal that isn't a small integer keep the call" do
+      for {name, key} <- [<: ~S(\u{3C}/2), >=: ~S(>=/2)],
+          literal <- [{:integer, 9_007_199_254_740_992}, {:float, 1.5}] do
+        assert compile([{:bif, name, {:f, 0}, [{:x, 0}, literal], {:x, 0}}, :return]) =~
+                 ~s/\nx0 = Erlang["#{key}"](x0, c0);\n/
+      end
+    end
+
+    test "gc_bif + and - compute small integers in place" do
+      for name <- [:+, :-],
+          {args, check, left, right} <- [
+            {[{:x, 0}, {:y, 1}], ~s/typeof x0 === "number" && typeof y1 === "number"/, "x0",
+             "y1"},
+            {[{:tr, {:x, 0}, :any}, {:integer, 5}], ~s/typeof x0 === "number"/, "x0", "5"},
+            {[{:integer, 5}, {:x, 0}], ~s/typeof x0 === "number"/, "5", "x0"},
+            {[{:x, 0}, {:integer, -5}], ~s/typeof x0 === "number"/, "x0", "-5"}
+          ] do
+        js = compile([{:gc_bif, name, {:f, 0}, 2, args, {:x, 0}}, :return])
+        result = "#{left} #{name} #{right}"
+
+        assert js =~
+                 "\nx0 = #{check} && Number.isSafeInteger(#{result}) ? #{result} : " <>
+                   ~s/Erlang["#{name}\/2"](#{left}, #{right});\nreturn x0;\n/
+
+        refute js =~ "const c0"
+      end
+    end
+
+    test "gc_bif + and - with a fail label keep the try" do
+      for name <- [:+, :-] do
+        body = [
+          {:gc_bif, name, {:f, 3}, 1, [{:x, 0}, {:integer, 5}], {:x, 1}},
+          :return,
+          {:label, 3},
+          :return
+        ]
+
+        assert compile(body) =~
+                 ~s/\ntry { x1 = typeof x0 === "number" && / <>
+                   "Number.isSafeInteger(x0 #{name} 5) ? x0 #{name} 5 : " <>
+                   ~s/Erlang["#{name}\/2"](x0, 5); } catch (error) { / <>
+                   "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                   "{label = 3; continue body;} }\n"
+      end
+    end
+
+    test "gc_bif + and - with a literal that isn't a small integer keep the call" do
+      for name <- [:+, :-], literal <- [{:integer, 9_007_199_254_740_992}, {:float, 1.5}] do
+        body = [{:gc_bif, name, {:f, 0}, 1, [{:x, 0}, literal], {:x, 0}}, :return]
+        assert compile(body) =~ ~s/\nx0 = Erlang["#{name}\/2"](x0, c0);\n/
+      end
+    end
+
+    test "gc_bif unary - keeps the call" do
+      body = [{:gc_bif, :-, {:f, 0}, 1, [{:x, 0}], {:x, 0}}, :return]
+      assert compile(body) =~ ~s/\nx0 = Erlang["-\/1"](x0);\n/
+    end
+
+    test "gc_bif * computes small integers in place" do
+      for {args, check, left, right} <- [
+            {[{:x, 0}, {:y, 1}], ~s/typeof x0 === "number" && typeof y1 === "number"/, "x0",
+             "y1"},
+            {[{:tr, {:x, 0}, :any}, {:integer, 5}], ~s/typeof x0 === "number"/, "x0", "5"},
+            {[{:integer, 5}, {:x, 0}], ~s/typeof x0 === "number"/, "5", "x0"},
+            {[{:x, 0}, {:integer, -5}], ~s/typeof x0 === "number"/, "x0", "-5"}
+          ] do
+        js = compile([{:gc_bif, :*, {:f, 0}, 2, args, {:x, 0}}, :return])
+        result = "#{left} * #{right}"
+
+        assert js =~
+                 "\nx0 = #{check} && Number.isSafeInteger(#{result}) ? #{result} + 0 : " <>
+                   ~s/Erlang["*\/2"](#{left}, #{right});\nreturn x0;\n/
+
+        refute js =~ "const c0"
+      end
+    end
+
+    test "gc_bif div and rem by a small integer literal compute small integers in place" do
+      for {dividend, reg} <- [{{:x, 0}, "x0"}, {{:tr, {:y, 1}, :any}, "y1"}],
+          divisor <- [7, -7],
+          {name, result} <- [
+            div: "(#{reg} - (#{reg} % #{divisor})) / #{divisor} + 0",
+            rem: "(#{reg} % #{divisor}) + 0"
+          ] do
+        body = [{:gc_bif, name, {:f, 0}, 1, [dividend, {:integer, divisor}], {:x, 0}}, :return]
+        js = compile(body)
+
+        assert js =~
+                 ~s/\nx0 = typeof #{reg} === "number" ? #{result} : / <>
+                   ~s/Erlang["#{name}\/2"](#{reg}, #{divisor});\nreturn x0;\n/
+
+        refute js =~ "const c0"
+      end
+    end
+
+    test "gc_bif *, div and rem with a fail label keep the try" do
+      for {name, in_place} <- [
+            *: "&& Number.isSafeInteger(x0 * 5) ? x0 * 5 + 0",
+            div: "? (x0 - (x0 % 5)) / 5 + 0",
+            rem: "? (x0 % 5) + 0"
+          ] do
+        body = [
+          {:gc_bif, name, {:f, 3}, 1, [{:x, 0}, {:integer, 5}], {:x, 1}},
+          :return,
+          {:label, 3},
+          :return
+        ]
+
+        assert compile(body) =~
+                 ~s/\ntry { x1 = typeof x0 === "number" #{in_place} : / <>
+                   ~s/Erlang["#{name}\/2"](x0, 5); } catch (error) { / <>
+                   "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                   "{label = 3; continue body;} }\n"
+      end
+    end
+
+    test "gc_bif *, div and rem with a literal that isn't a small integer keep the call" do
+      for name <- [:*, :div, :rem],
+          literal <- [{:integer, 9_007_199_254_740_992}, {:float, 1.5}] do
+        body = [{:gc_bif, name, {:f, 0}, 1, [{:x, 0}, literal], {:x, 0}}, :return]
+        assert compile(body) =~ ~s/\nx0 = Erlang["#{name}\/2"](x0, c0);\n/
+      end
+    end
+
+    test "gc_bif div and rem by a register or 0 keep the call" do
+      for name <- [:div, :rem],
+          {args, args_js} <- [
+            {[{:x, 0}, {:x, 1}], "x0, x1"},
+            {[{:integer, 5}, {:x, 0}], "c0, x0"},
+            {[{:x, 0}, {:integer, 0}], "x0, c0"}
+          ] do
+        body = [{:gc_bif, name, {:f, 0}, 2, args, {:x, 0}}, :return]
+        assert compile(body) =~ ~s/\nx0 = Erlang["#{name}\/2"](#{args_js});\n/
+      end
     end
 
     test "fmove from an fr register to an x register boxes the number" do
@@ -908,6 +1116,111 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       end
     end
 
+    test "a call to erlang:yield/0 ends the block and enters the scheduler's block" do
+      body = [
+        {:allocate, 1, 1},
+        {:move, {:x, 0}, {:y, 0}},
+        {:call_ext, 0, {:extfunc, :erlang, :yield, 0}},
+        {:deallocate, 1},
+        :return
+      ]
+
+      assert compile_pausable(body, [], {~c"m.erl", 5}) =~
+               normalize_newlines("""
+               y0 = x0;
+               Interpreter.setFrameLocation("m.erl", 5);
+               S.push(y0, p, 3); return $.yield;
+               case 3:
+               y0 = S.pop();
+               X[0] = x0; return S.pop();
+               """)
+    end
+
+    test "a call to erlang:yield/0 in a function with a try saves the handler too" do
+      body = [
+        {:allocate, 1, 0},
+        {:try, {:y, 0}, {:f, 4}},
+        {:call_ext, 0, {:extfunc, :erlang, :yield, 0}},
+        {:try_end, {:y, 0}},
+        {:deallocate, 1},
+        :return,
+        {:label, 4},
+        {:try_case, {:y, 0}},
+        {:deallocate, 1},
+        :return
+      ]
+
+      js =
+        :m
+        |> beam_file([function(:f, 1, 2, body)])
+        |> Bytecode.compile([Instructions.Exceptions | @families],
+          pausable_mfas: MapSet.new([{:m, :f, 1}])
+        )
+
+      assert js =~
+               normalize_newlines("""
+               S.push(handler, y0, p, 5); return $.yield;
+               case 5:
+               y0 = S.pop();
+               handler = S.pop();
+               if (thrown !== undefined) throw thrown;
+               """)
+    end
+
+    test "a tail call to erlang:yield/0 enters the scheduler's block and keeps the frame" do
+      for instruction <- [
+            {:call_ext_only, 0, {:extfunc, :erlang, :yield, 0}},
+            {:call_ext_last, 0, {:extfunc, :erlang, :yield, 0}, 1}
+          ] do
+        js = compile_pausable([instruction], [], {~c"m.erl", 5})
+
+        assert js =~
+                 ~s/let x0 = X[0];\nInterpreter.setFrameLocation("m.erl", 5);\nreturn $.yield;\n});\n/
+
+        refute js =~ "dropFrame"
+        refute js =~ "S.push"
+      end
+    end
+
+    test "a call to erlang:hibernate/3 ends the block and enters the scheduler's block" do
+      body = [
+        {:allocate, 1, 3},
+        {:move, {:x, 0}, {:y, 0}},
+        {:call_ext, 3, {:extfunc, :erlang, :hibernate, 3}},
+        {:deallocate, 1},
+        :return
+      ]
+
+      assert compile_pausable(body, [], {~c"m.erl", 5}) =~
+               normalize_newlines("""
+               y0 = x0;
+               Interpreter.setFrameLocation("m.erl", 5);
+               X[0] = x0; X[1] = x1; X[2] = x2; S.push(y0, p, 3); return $.hibernate;
+               case 3:
+               y0 = S.pop();
+               X[0] = x0; return S.pop();
+               """)
+    end
+
+    test "a tail call to erlang:hibernate/3 enters the scheduler's block and keeps the frame" do
+      for instruction <- [
+            {:call_ext_only, 3, {:extfunc, :erlang, :hibernate, 3}},
+            {:call_ext_last, 3, {:extfunc, :erlang, :hibernate, 3}, 1}
+          ] do
+        js = compile_pausable([instruction], [], {~c"m.erl", 5})
+
+        assert js =~
+                 normalize_newlines("""
+                 Interpreter.setFrameLocation("m.erl", 5);
+                 X[0] = x0; X[1] = x1; X[2] = x2; return $.hibernate;
+                 });
+                 """)
+
+        refute js =~ "dropFrame"
+        refute js =~ "S.push"
+      end
+    end
+
     test "plain functions of the module stay plain" do
       assert compile_pausable([:return]) =~
                ~s/const f1 = Interpreter.defineErlangFunction("m", "g", 1, (x0) => {\nreturn x0;\n/
@@ -928,6 +1241,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext, 1, {:extfunc, :aaa, :bbb, 1}},
             {:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}},
             {:call_ext, 1, {:extfunc, :lists, :reverse, 1}},
+            {:call_ext, 0, {:extfunc, :erlang, :yield, 0}},
+            {:call_ext_only, 0, {:extfunc, :erlang, :yield, 0}},
+            {:call_ext, 3, {:extfunc, :erlang, :hibernate, 3}},
+            {:call_ext_only, 3, {:extfunc, :erlang, :hibernate, 3}},
             {:apply, 1},
             {:apply_last, 1, 0},
             {:call_ext, 2, {:extfunc, :erlang, :apply, 2}},
@@ -1334,6 +1651,120 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert Enum.map(js_results, without_fun) == Enum.map(beam_results, without_fun)
     end
 
+    test "erlang:yield/0 returns true and keeps the caller's values", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_yield).
+      -export([body/2, tail/1, last/2, inst/3, inst_tail/2, ext/3, ext_tail/2, funs/3,
+               funs_tail/2, call/2, in_try/2]).
+      body(X, Y) -> A = erlang:yield(), B = erlang:yield(), {A, B, X, Y}.
+      tail(_X) -> erlang:yield().
+      last(X, Y) -> erlang:put(X, Y), id(X), erlang:yield().
+      inst(M, X, Y) -> A = M:yield(), {A, X, Y}.
+      inst_tail(M, _X) -> M:yield().
+      ext(M, A, X) -> R = apply(M, yield, A), {R, X}.
+      ext_tail(M, A) -> apply(M, yield, A).
+      funs(F, A, X) -> R = apply(F, A), {R, X}.
+      funs_tail(F, A) -> apply(F, A).
+      call(F, X) -> R = F(), {R, X, tail(X)}.
+      in_try(X, Y) ->
+        try
+          true = erlang:yield(),
+          error({X, erlang:yield()})
+        catch
+          error:E -> {E, erlang:yield(), Y}
+        end.
+      id(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+      yield = {:extfunc, :erlang, :yield, 0}
+
+      assert {:call_ext, 0, yield} in bodies.body
+      assert {:call_ext_only, 0, yield} in bodies.tail
+      assert Enum.any?(bodies.last, &match?({:call_ext_last, 0, ^yield, _dealloc}, &1))
+      assert_keys(binary, [:apply, :apply_last, :call_fun])
+
+      fun = &:erlang.yield/0
+
+      calls = [
+        body: [1, 2],
+        tail: [1],
+        last: [1, 2],
+        inst: [:erlang, 1, 2],
+        inst_tail: [:erlang, 1],
+        ext: [:erlang, [], 1],
+        ext_tail: [:erlang, []],
+        funs: [fun, [], 1],
+        funs_tail: [fun, []],
+        call: [fun, 1],
+        in_try: [1, 2]
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    # The order isn't fixed on the BEAM, so the result isn't compared with it.
+    test "processes that yield take turns", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_yield_turns).
+      -export([f/1]).
+      f(N) ->
+        Parent = self(),
+        spawn(fun() -> steps(Parent, a, N) end),
+        spawn(fun() -> steps(Parent, b, N) end),
+        collect(2 * N).
+      steps(_Parent, _Name, 0) -> ok;
+      steps(Parent, Name, N) -> Parent ! {Name, N}, erlang:yield(), steps(Parent, Name, N - 1).
+      collect(0) -> [];
+      collect(N) -> receive Step -> [Step | collect(N - 1)] end.
+      """
+
+      assert run_js(compile_erlang(source), [{:f, [3]}], tmp_dir, pausable: :all) ==
+               [{:ok, [a: 3, b: 3, a: 2, b: 2, a: 1, b: 1]}]
+    end
+
+    test "stacktraces hold the right frames after a yield", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_yield_frames).
+      -export([f/2]).
+      f(Kind, M) ->
+          try
+              R = yields(Kind, M),
+              {R}
+          catch
+              error:Reason:St ->
+                  {Reason, [{F, A, L} || {calls_test_yield_frames, F, A, [_, {line, L}]} <- St]}
+          end.
+      yields(body, _M) ->
+          true = erlang:yield(),
+          b(a);
+      yields(tail, _M) ->
+          true = tail(),
+          R = b(a),
+          {R};
+      yields(apply_tail, M) ->
+          true = apply_tail(M),
+          R = b(a),
+          {R}.
+      tail() ->
+          erlang:yield().
+      apply_tail(M) ->
+          M:yield().
+      b(X) ->
+          erlang:yield(),
+          {ok, Y} = X,
+          Y.
+      """
+
+      calls = for kind <- [:body, :tail, :apply_tail], do: {:f, [kind, :erlang]}
+
+      assert_runs_like_beam(source, calls, tmp_dir,
+        stacktraces: true,
+        setup_js: ~s/Interpreter.defineErlangFunction("erlang", "error", 1, Erlang["error\/1"]);/
+      )
+    end
+
     # The process's error keeps the frames on the call stack when it was thrown, which the calls
     # below read through a function the module calls directly.
     test "stacktraces hold the frames of the callers and leave out tail callers", %{
@@ -1675,6 +2106,220 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert_runs_like_beam(source, calls, tmp_dir)
     end
 
+    test "integer addition and subtraction in bodies", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_add_sub).
+      -export([add/2, sub/2, same/1, inc/1, dec/1, add_neg/1, sub_neg/1, from_five/1]).
+      -export([add_max/1, sub_max/1, add_big/1, sub_big/1]).
+      add(X, Y) -> X + Y.
+      sub(X, Y) -> X - Y.
+      same(X) -> X - X.
+      inc(X) -> X + 1.
+      dec(X) -> X - 1.
+      add_neg(X) -> X + -5.
+      sub_neg(X) -> X - -5.
+      from_five(X) -> 5 - X.
+      add_max(X) -> X + 9007199254740991.
+      sub_max(X) -> X - 9007199254740991.
+      add_big(X) -> X + 9007199254740992.
+      sub_big(X) -> X - 9007199254740992.
+      """
+
+      assert_keys(compile_erlang(source), [{:gc_bif, :+}, {:gc_bif, :-}])
+
+      assert_runs_like_beam(
+        source,
+        arithmetic_calls(
+          [:add, :sub],
+          [:same, :inc, :dec, :add_neg, :sub_neg, :from_five] ++
+            [:add_max, :sub_max, :add_big, :sub_big]
+        ),
+        tmp_dir,
+        stacktraces: true
+      )
+    end
+
+    test "integer addition and subtraction in guards", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_guard_add_sub).
+      -export([add/2, sub/2, inc/1, from_five/1]).
+      add(X, Y) when X + Y >= 9007199254740991 -> yes; add(_, _) -> no.
+      sub(X, Y) when X - Y >= 9007199254740991 -> yes; sub(_, _) -> no.
+      inc(X) when X + 1 =:= 9007199254740992 -> yes; inc(_) -> no.
+      from_five(X) when 5 - X =:= 0 -> yes; from_five(_) -> no.
+      """
+
+      binary = compile_erlang(source)
+
+      for %{name: name, body: body} <- BeamFile.read(binary).functions,
+          op = %{add: :+, sub: :-, inc: :+, from_five: :-}[name] do
+        assert Enum.any?(
+                 body,
+                 &match?({:gc_bif, ^op, {:f, label}, _, [_, _], _} when label > 0, &1)
+               )
+      end
+
+      calls = arithmetic_calls([:add, :sub], [:inc, :from_five])
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
+    end
+
+    # 6361 divides the largest safe integer, so times_6361 gives both safe limits exactly, and the
+    # next multiples past them.
+    test "integer multiplication and division in bodies", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_mul_div).
+      -export([mul/2, dv/2, rm/2, square/1, times_6361/1, times_neg/1, times_zero/1]).
+      -export([times_max/1, times_big/1, div_one/1, div_neg_one/1, div_two/1, div_neg/1]).
+      -export([div_max/1, div_big/1, rem_one/1, rem_two/1, rem_neg/1, rem_max/1, rem_big/1]).
+      mul(X, Y) -> X * Y.
+      dv(X, Y) -> X div Y.
+      rm(X, Y) -> X rem Y.
+      square(X) -> X * X.
+      times_6361(X) -> X * 6361.
+      times_neg(X) -> X * -5.
+      times_zero(X) -> X * 0.
+      times_max(X) -> X * 9007199254740991.
+      times_big(X) -> X * 9007199254740992.
+      div_one(X) -> X div 1.
+      div_neg_one(X) -> X div -1.
+      div_two(X) -> X div 2.
+      div_neg(X) -> X div -7.
+      div_max(X) -> X div 9007199254740991.
+      div_big(X) -> X div 9007199254740992.
+      rem_one(X) -> X rem 1.
+      rem_two(X) -> X rem 2.
+      rem_neg(X) -> X rem -7.
+      rem_max(X) -> X rem 9007199254740991.
+      rem_big(X) -> X rem 9007199254740992.
+      """
+
+      assert_keys(compile_erlang(source), [{:gc_bif, :*}, {:gc_bif, :div}, {:gc_bif, :rem}])
+
+      calls =
+        arithmetic_calls(
+          [:mul, :dv, :rm],
+          [:square, :times_6361, :times_neg, :times_zero, :times_max, :times_big] ++
+            [:div_one, :div_neg_one, :div_two, :div_neg, :div_max, :div_big] ++
+            [:rem_one, :rem_two, :rem_neg, :rem_max, :rem_big],
+          [2, 4, 7, 15, 94_906_267, 1_416_003_655_830, 1_416_003_655_831, 1_416_003_655_832]
+        )
+
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
+    end
+
+    test "integer multiplication and division in guards", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_guard_mul_div).
+      -export([mul/2, dv/2, rm/2, times_neg/1, half/1, even/1]).
+      mul(X, Y) when X * Y >= 9007199254740991 -> yes; mul(_, _) -> no.
+      dv(X, Y) when X div Y >= 1 -> yes; dv(_, _) -> no.
+      rm(X, Y) when X rem Y >= 1 -> yes; rm(_, _) -> no.
+      times_neg(X) when X * -5 >= 0 -> yes; times_neg(_) -> no.
+      half(X) when X div 2 =:= 0 -> yes; half(_) -> no.
+      even(X) when X rem 2 =:= 0 -> yes; even(_) -> no.
+      """
+
+      binary = compile_erlang(source)
+      ops = %{mul: :*, dv: :div, rm: :rem, times_neg: :*, half: :div, even: :rem}
+
+      for %{name: name, body: body} <- BeamFile.read(binary).functions, op = ops[name] do
+        assert Enum.any?(
+                 body,
+                 &match?({:gc_bif, ^op, {:f, label}, _, [_, _], _} when label > 0, &1)
+               )
+      end
+
+      calls = arithmetic_calls([:mul, :dv, :rm], [:times_neg, :half, :even], [2, 4])
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
+    end
+
+    # A -0 is equal to 0 in JS, so only what's made of it shows it, like a float.
+    test "zero results of multiplication and division from negative operands", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(calls_test_zero).
+      -export([mul/2, times_neg/1, half/1, div_neg/1, even/1]).
+      mul(X, Y) -> check(X * Y, 0).
+      times_neg(X) -> check(X * -5, 0).
+      half(X) -> check(X div 2, 0).
+      div_neg(X) -> check(X div -2, 0).
+      even(X) -> check(X rem 2, 0).
+      check(R, Zero) ->
+        {R, R =:= Zero, is_map_key(R, \#{0 => a}), \#{R => a} =:= \#{Zero => a}, float(R) =:= 0.0}.
+      """
+
+      assert_keys(compile_erlang(source), [{:gc_bif, :*}, {:gc_bif, :div}, {:gc_bif, :rem}])
+
+      calls =
+        [{:mul, [0, -5]}, {:mul, [-5, 0]}, {:mul, [0, 0]}, {:mul, [1, -5]}] ++
+          for(
+            name <- [:times_neg, :half, :div_neg, :even],
+            x <- [-4, -2, -1, 0, 1, 2],
+            do: {name, [x]}
+          )
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "exact comparisons with an integer literal in bodies", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_exact).
+      -export([zero/1, one/1, neg/1, max/1, big/1, neg_big/1, ne_one/1, ne_big/1]).
+      -export([next_zero/1, next_big/1, prev_max/1]).
+      zero(X) -> X =:= 0.
+      one(X) -> 1 =:= X.
+      neg(X) -> X =:= -5.
+      max(X) -> X =:= 9007199254740991.
+      big(X) -> X =:= 9007199254740992.
+      neg_big(X) -> X =:= -9007199254740992.
+      ne_one(X) -> X =/= 1.
+      ne_big(X) -> X =/= 9007199254740992.
+      next_zero(X) -> X + 1 =:= 0.
+      next_big(X) -> X + 1 =:= 9007199254740992.
+      prev_max(X) -> X - 1 =:= 9007199254740991.
+      """
+
+      assert_keys(compile_erlang(source), [{:bif, :"=:="}, {:bif, :"=/="}])
+
+      names =
+        [:zero, :one, :neg, :max, :big, :neg_big, :ne_one, :ne_big] ++
+          [:next_zero, :next_big, :prev_max]
+
+      assert_runs_like_beam(source, ordering_calls([], names), tmp_dir)
+    end
+
+    test "ordering comparisons in bodies", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_order).
+      -export([lt/2, gt/2, le/2, ge/2, lt_five/1, gt_five/1, le_neg/1, ge_neg/1]).
+      -export([lt_max/1, gt_max/1, le_big/1, ge_big/1]).
+      lt(X, Y) -> X < Y.
+      gt(X, Y) -> X > Y.
+      le(X, Y) -> X =< Y.
+      ge(X, Y) -> X >= Y.
+      lt_five(X) -> X < 5.
+      gt_five(X) -> X > 5.
+      le_neg(X) -> X =< -5.
+      ge_neg(X) -> X >= -5.
+      lt_max(X) -> X < 9007199254740991.
+      gt_max(X) -> X > 9007199254740991.
+      le_big(X) -> X =< 9007199254740992.
+      ge_big(X) -> X >= 9007199254740992.
+      """
+
+      assert_keys(compile_erlang(source), [{:bif, :<}, {:bif, :>=}])
+
+      assert_runs_like_beam(
+        source,
+        ordering_calls(
+          [:lt, :gt, :le, :ge],
+          [:lt_five, :gt_five, :le_neg, :ge_neg, :lt_max, :gt_max, :le_big, :ge_big]
+        ),
+        tmp_dir
+      )
+    end
+
     # The BEAM gives nonode@nohost here.
     test "bif0", %{tmp_dir: tmp_dir} do
       source = """
@@ -1744,6 +2389,31 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         [{:decoded, [pid_binary]}, {:local, []}, {:g, [:a]}],
         tmp_dir
       )
+    end
+
+    # run_beam/3 runs each call in a new process, so both sides start with an empty dictionary.
+    test "the process dictionary", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_process_dictionary).
+      -export([erase_key/2, get_key/2, put_twice/3]).
+      erase_key(K, V) -> put(K, V), {erase(K), erase(K), get(K)}.
+      get_key(K, V) -> Before = get(K), put(K, V), {Before, get(K)}.
+      put_twice(K, V1, V2) -> {put(K, V1), put(K, V2), get(K)}.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [{:bif, :get}])
+
+      calls = [
+        {:erase_key, [:a, 1]},
+        {:erase_key, [{:a, [1]}, nil]},
+        {:get_key, [:a, 1]},
+        {:get_key, [1.0, :undefined]},
+        {:put_twice, [:a, 1, 2]},
+        {:put_twice, ["a", nil, :b]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
     end
 
     test "a long self tail loop keeps the JS stack flat", %{tmp_dir: tmp_dir} do

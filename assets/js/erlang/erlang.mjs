@@ -3330,10 +3330,12 @@ const Erlang = {
       const ownIdWords = [0, 1, 2].map((i) => idWords[i] ?? 0);
 
       return {
-        term: Type.reference(
-          nodeResult.name,
-          creation,
-          isOwnNode(nodeResult.name, creation) ? ownIdWords : idWords,
+        term: ERTS.etsTables.canonicalReference(
+          Type.reference(
+            nodeResult.name,
+            creation,
+            isOwnNode(nodeResult.name, creation) ? ownIdWords : idWords,
+          ),
         ),
         newOffset: currentOffset,
       };
@@ -4042,6 +4044,26 @@ const Erlang = {
   // End element/2
   // Deps: []
 
+  // Start erase/0
+  "erase/0": () => {
+    const entries = Type.list(
+      ERTS.processDictionary.entries().map((entry) => Type.tuple(entry)),
+    );
+
+    ERTS.processDictionary.clear();
+
+    return entries;
+  },
+  // End erase/0
+  // Deps: []
+
+  // Start erase/1
+  "erase/1": (key) => {
+    return ERTS.processDictionary.delete(key) ?? Type.atom("undefined");
+  },
+  // End erase/1
+  // Deps: []
+
   // Start error/1
   "error/1": (reason) => {
     Erlang["error/3"](reason, Type.atom("none"), Type.list());
@@ -4637,6 +4659,43 @@ const Erlang = {
   // End function_exported/3
   // Deps: []
 
+  // Start get/0
+  "get/0": () => {
+    return Type.list(
+      ERTS.processDictionary.entries().map((entry) => Type.tuple(entry)),
+    );
+  },
+  // End get/0
+  // Deps: []
+
+  // Start get/1
+  "get/1": (key) => {
+    return ERTS.processDictionary.get(key) ?? Type.atom("undefined");
+  },
+  // End get/1
+  // Deps: []
+
+  // Start get_keys/0
+  "get_keys/0": () => {
+    return Type.list(ERTS.processDictionary.entries().map(([key]) => key));
+  },
+  // End get_keys/0
+  // Deps: []
+
+  // Start get_keys/1
+  "get_keys/1": (value) => {
+    const keys = ERTS.processDictionary
+      .entries()
+      .filter(([_key, entryValue]) =>
+        Interpreter.isStrictlyEqual(entryValue, value),
+      )
+      .map(([key]) => key);
+
+    return Type.list(keys);
+  },
+  // End get_keys/1
+  // Deps: []
+
   // Start hd/1
   "hd/1": (list) => {
     if (!Type.isList(list) || Type.isEmptyList(list)) {
@@ -4646,6 +4705,23 @@ const Erlang = {
     return Type.listHead(list);
   },
   // End hd/1
+  // Deps: []
+
+  // Start hibernate/3
+  // For code that can't pause, where the process can't sleep. It throws also when a message is
+  // waiting, since the port can't drop the JS calls above it, as running the function would need.
+  "hibernate/3": (module, fun, args) => {
+    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
+      Interpreter.raiseBifError("badarg", "erlang", "hibernate", [
+        module,
+        fun,
+        args,
+      ]);
+    }
+
+    Interpreter.raiseHibernateWouldWait();
+  },
+  // End hibernate/3
   // Deps: []
 
   // Start insert_element/3
@@ -5471,10 +5547,12 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return Type.reference(
-      refInfo.node,
-      refInfo.creation,
-      isOwn ? idWords.slice(0, 3) : idWords,
+    return ERTS.etsTables.canonicalReference(
+      Type.reference(
+        refInfo.node,
+        refInfo.creation,
+        isOwn ? idWords.slice(0, 3) : idWords,
+      ),
     );
   },
   // End list_to_ref/1
@@ -6608,6 +6686,13 @@ const Erlang = {
   // End process_flag/2
   // Deps: []
 
+  // Start put/2
+  "put/2": (key, value) => {
+    return ERTS.processDictionary.put(key, value) ?? Type.atom("undefined");
+  },
+  // End put/2
+  // Deps: []
+
   // Start raise/3
   "raise/3": (kind, reason, stacktrace) => {
     if (
@@ -7449,6 +7534,15 @@ const Erlang = {
     return Type.boolean(Type.atomToString(left) != Type.atomToString(right));
   },
   // End xor/2
+  // Deps: []
+
+  // Code that can pause doesn't call this port: it lets the other processes run (see
+  // Scheduler.yield). Plain code can't stop in the middle, so it goes on at once.
+  // Start yield/0
+  "yield/0": () => {
+    return Type.boolean(true);
+  },
+  // End yield/0
   // Deps: []
 };
 

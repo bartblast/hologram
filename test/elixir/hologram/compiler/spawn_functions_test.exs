@@ -39,6 +39,22 @@ defmodule Hologram.Compiler.SpawnFunctionsTest do
     end
   end
 
+  test "functions/0" do
+    assert functions() == [
+             spawn: 3,
+             spawn: 4,
+             spawn_link: 3,
+             spawn_link: 4,
+             spawn_monitor: 3,
+             spawn_monitor: 4,
+             spawn_opt: 4,
+             spawn_opt: 5,
+             spawn_request: 3,
+             spawn_request: 4,
+             spawn_request: 5
+           ]
+  end
+
   describe "split/3" do
     test "module argument first" do
       assert split(:spawn, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}

@@ -22,7 +22,7 @@ defmodule Hologram.Compiler.StringUnicodeTest do
     |> Enum.map(&(code_point + &1))
   end
 
-  defp runs_table(runs), do: %{runs: runs, out_of_range: nil}
+  defp runs_table(runs), do: %{runs: runs}
 
   # The tables with the given runs of unicode_table/1 and lookup_category/1.
   defp tables(unicode_runs, category_runs) do
@@ -295,6 +295,55 @@ defmodule Hologram.Compiler.StringUnicodeTest do
           answers(tables(mark_runs.(canonical, compat), [{0, :cc}]))
         end
       end
+    end
+  end
+
+  describe "categories/0" do
+    test "gives the term the server uses for each category" do
+      # OTP 29 spells a category as a tuple, OTP 28 as the lowercase code.
+      {uppercase, not_assigned} =
+        if :erlang.system_info(:otp_release) == ~c"28",
+          do: {:lu, :cn},
+          else: {{:letter, :uppercase}, {:other, :not_assigned}}
+
+      categories = categories()
+
+      assert categories == categories(UnicodeTables.tables())
+      assert categories["Lu"] == uppercase
+      assert categories["Cn"] == not_assigned
+      assert map_size(categories) == 30
+    end
+  end
+
+  describe "categories/1" do
+    test "takes the terms of both tables, in both spellings" do
+      unicode_runs = fn term ->
+        [{0, {0, [], [], term}}, {10, {0, [], [], :lookup_category}}, {20, {0, [], [], term}}]
+      end
+
+      assert categories(tables(unicode_runs.(:lu), [{0, :cc}, {5, :lu}])) == %{
+               "Cc" => :cc,
+               "Lu" => :lu
+             }
+
+      uppercase = {:letter, :uppercase}
+
+      assert categories(tables(unicode_runs.(uppercase), [{0, {:other, :control}}])) == %{
+               "Cc" => {:other, :control},
+               "Lu" => uppercase
+             }
+    end
+
+    test "gives no terms without the tables" do
+      assert categories(%{}) == %{}
+    end
+
+    test "raises when a category has two terms" do
+      tables = tables([{0, {0, [], [], :lu}}], [{0, {:letter, :uppercase}}])
+
+      assert_error ArgumentError,
+                   "the category Lu has two terms: :lu and {:letter, :uppercase}",
+                   fn -> categories(tables) end
     end
   end
 end

@@ -8,7 +8,8 @@
 #   * every such name of 1 and 2 characters, plain and with each closing punctuation
 #   * every such name of 3 characters
 #   * the words Elixir gives meaning to (operators, keywords), which the pattern also matches
-#   * the identifiers real applications use, taken from the tokenizer verification corpus
+#   * the names real code uses: every atom in the modules of the Elixir and OTP applications
+#     listed below, which covers their module and function names
 #
 # nil, true and false are left out of the literal format on purpose: they render as themselves,
 # with no leading colon, and the client answers them before the fast path is reached.
@@ -35,36 +36,19 @@ special_words =
   ~w(after and catch do else end fn in not or rescue when unless if case cond try receive raise
      use import require alias defmodule def defp defmacro __MODULE__ __ENV__)
 
+apps = [:elixir, :ex_unit, :kernel, :mix, :stdlib]
+
+# An application that isn't loaded has no module list.
+Enum.each(apps, &Application.load/1)
+
 app_names =
-  case File.read(__DIR__ <> "/../identifier_tokenizer/verification_elixir.txt") do
-    {:ok, contents} ->
-      contents
-      |> String.split("\n")
-      |> Enum.flat_map(fn line ->
-        case String.split(line, "|") do
-          [input | _rest] ->
-            codepoints =
-              input
-              |> String.split(",")
-              |> Enum.flat_map(fn part ->
-                case Integer.parse(part) do
-                  # Only ASCII can reach the fast path, and the corpus carries
-                  # lone surrogates that don't convert to a string at all.
-                  {codepoint, ""} when codepoint < 128 -> [codepoint]
-                  _other -> []
-                end
-              end)
-
-            [List.to_string(codepoints)]
-
-          _other ->
-            []
-        end
-      end)
-
-    {:error, _reason} ->
-      IO.puts("(the tokenizer corpus isn't present - skipping the real-world names)")
-      []
+  for app <- apps,
+      module <- Application.spec(app, :modules),
+      beam_path = :code.which(module),
+      {:ok, {_module, [atoms: atoms]}} = :beam_lib.chunks(beam_path, [:atoms]),
+      {_index, atom} <- atoms,
+      uniq: true do
+    Atom.to_string(atom)
   end
 
 names =

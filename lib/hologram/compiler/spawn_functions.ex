@@ -30,6 +30,12 @@ defmodule Hologram.Compiler.SpawnFunctions do
   defguard is_spawn(function, arity) when {function, arity} in @functions
 
   @doc """
+  Returns the names and arities of the spawn functions.
+  """
+  @spec functions() :: [{atom, arity}]
+  def functions, do: Enum.sort(@functions)
+
+  @doc """
   Splits the arguments of a call of the given spawn function into its module argument, its function
   argument, its args list argument and the other arguments, in their order. `atom?` tells whether
   an argument is an atom, which tells the two forms of spawn_request/4 apart. Returns nil for a

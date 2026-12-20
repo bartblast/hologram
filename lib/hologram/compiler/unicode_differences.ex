@@ -25,27 +25,30 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   # a server whose Unicode is newer has some new characters before them.
   @plane_3_last 0x3FFFF
 
-  # The questions a browser can answer, which need entries for the listed characters only.
+  # The questions answered from the browser, which need entries for the listed characters only.
   @browser_questions [
     :canonical,
     :casefold,
     :category,
     :compat,
-    :is_control,
-    :is_spacing_mark,
     :lowercase,
     :titlecase,
     :uppercase
   ]
 
-  # The questions whose tables are in the literal whole, each with the answer that's left out.
+  # The questions whose tables are in the literal whole, each with the answers that are left
+  # out. No browser can answer them, except is_control and is_spacing_mark, whose whole tables take
+  # fewer bytes than the listed characters with the unassigned ones. A compat_tag without an entry is
+  # "compat" when the character has a compatibility decomposition, and there's none otherwise.
   @whole_questions %{
-    ccc: "0",
-    compat_tag: "",
-    is_ext_pict: "false",
-    is_extend: "false",
-    is_indic_consonant: "false",
-    is_wide_cp: "false"
+    ccc: ["0"],
+    compat_tag: ["", "compat"],
+    is_control: ["false"],
+    is_ext_pict: ["false"],
+    is_extend: ["false"],
+    is_indic_consonant: ["false"],
+    is_spacing_mark: ["false"],
+    is_wide_cp: ["false"]
   }
 
   # The regex properties no supported browser has, whose sets are in the literal whole. Another one
@@ -125,10 +128,16 @@ defmodule Hologram.Compiler.UnicodeDifferences do
       |> Enum.map(fn {first, last, class, _scripts} -> {first, last, Atom.to_string(class)} end)
       |> UnicodeRuns.literal()
 
+    name_indexes =
+      answers.names
+      |> Enum.with_index()
+      |> Map.new()
+
     scripts =
       answers.runs
       |> Enum.map(fn {first, last, _class, scripts} ->
-        {first, last, Enum.join(scripts || [], ",")}
+        indexes = Enum.map(scripts || [], &Map.fetch!(name_indexes, &1))
+        {first, last, UnicodeRuns.numbers(indexes)}
       end)
       |> clip(listed)
       |> UnicodeRuns.literal()
@@ -138,7 +147,7 @@ defmodule Hologram.Compiler.UnicodeDifferences do
 
     fields = [
       "classes:#{classes}",
-      "names:#{Jason.encode!(answers.names)}",
+      ~s'names:"#{Enum.join(answers.names, ",")}"',
       "normalizations:[#{normalizations}]",
       "scripts:#{scripts}"
     ]
@@ -293,44 +302,64 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   end
 
   @doc """
-  Returns the JS literal with the server's answers to string questions, which the module comment of
-  assets/js/erts/unicode/string_unicode.mjs describes.
+  Returns the JS literals with the server's answers to string questions, by field. The module comment
+  of assets/js/erts/unicode/string_unicode.mjs describes the fields.
   """
-  @spec strings_literal() :: String.t()
-  def strings_literal do
-    answers = StringUnicode.answers()
-
-    strings_literal(answers, unassigned(answers), list().strings)
+  @spec string_fields() :: %{atom => String.t()}
+  def string_fields do
+    string_fields(StringUnicode.answers(), StringUnicode.categories(), list().strings)
   end
 
   @doc """
-  Builds the literal of `strings_literal/0` from the given answers of
-  `Hologram.Compiler.StringUnicode.answers/1`, the characters of the unassigned literal and the
-  listed characters. A question that isn't among the answers is left out, and one with no listed
-  characters has no entries.
+  Builds the literals of `string_fields/0` from the given answers of
+  `Hologram.Compiler.StringUnicode.answers/1`, the category terms of
+  `Hologram.Compiler.StringUnicode.categories/1` and the listed characters. A question that isn't
+  among the answers has no field, and one with no listed characters has no entries. With `category`
+  among the answers there are two more fields: `unassigned` has every character that they have as
+  unassigned, and `categories` has the terms.
   """
-  @spec strings_literal(%{atom => term}, ranges, strings) :: String.t()
-  def strings_literal(answers, unassigned, listed) do
-    question_fields =
-      answers
-      |> Map.delete(:compose)
-      |> Enum.sort()
-      |> Enum.map(fn {question, runs} ->
-        literal =
-          question
-          |> question_runs(runs, listed)
-          |> UnicodeRuns.literal()
+  @spec string_fields(%{atom => term}, StringUnicode.categories(), strings) ::
+          %{atom => String.t()}
+  def string_fields(answers, categories, listed) do
+    fields =
+      Map.new(answers, fn
+        {:compose, compose} ->
+          {:compose, compose_literal(compose, Map.get(listed, :compose, []))}
 
-        "#{question}:#{literal}"
+        {question, runs} ->
+          literal =
+            question
+            |> question_runs(runs, listed)
+            |> UnicodeRuns.literal()
+
+          {question, literal}
       end)
 
-    compose_field = "compose:#{compose_literal(answers.compose, Map.get(listed, :compose, []))}"
+    case answers do
+      %{category: category_runs} ->
+        unassigned =
+          category_runs
+          |> unassigned_ranges()
+          |> unassigned_literal()
 
-    fields =
-      [compose_field | question_fields] ++
-        own_unassigned_fields(unassigned_ranges(answers.category), unassigned)
+        Map.merge(fields, %{categories: categories_literal(categories), unassigned: unassigned})
 
-    "{#{Enum.join(fields, ",")}}"
+      _answers ->
+        fields
+    end
+  end
+
+  @doc """
+  Returns the JS literal of an object with the given fields of `string_fields/0`, sorted by name.
+  """
+  @spec strings_literal(%{atom => String.t()}) :: String.t()
+  def strings_literal(fields) do
+    items =
+      fields
+      |> Enum.sort()
+      |> Enum.map_join(",", fn {name, literal} -> "#{name}:#{literal}" end)
+
+    "{#{items}}"
   end
 
   @doc """
@@ -346,7 +375,8 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   end
 
   @doc """
-  Returns the JS literal with the runs of the characters unassigned on the server.
+  Returns the JS literal with the runs of the characters of `unassigned/1`, which the regex literal
+  adds its own ones to.
   """
   @spec unassigned_literal() :: String.t()
   def unassigned_literal do
@@ -374,6 +404,18 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   end
 
   defp answer_text(word, _code_point), do: word
+
+  defp categories_literal(categories) do
+    items =
+      categories
+      |> Enum.sort()
+      |> Enum.map_join(",", fn
+        {code, {name, subname}} -> "#{code} #{name} #{subname}"
+        {code, name} -> "#{code} #{name}"
+      end)
+
+    ~s'"#{items}"'
+  end
 
   # The parts of the runs inside the ranges. Both are sorted and don't overlap.
   defp clip([], _ranges), do: []
@@ -411,16 +453,19 @@ defmodule Hologram.Compiler.UnicodeDifferences do
 
   defp complement([{_first, last} | rest], _next_first), do: complement(rest, last + 1)
 
-  # A listed pair that doesn't compose on this server gives false.
+  # A listed pair that doesn't compose on this server gives false. The numbers are written as
+  # differences, which gzips smaller than the code points themselves.
   defp compose_literal(%{pairs: pairs, hangul: %{lv: lv?, lvt: lvt?}}, listed_pairs) do
     composed = Map.new(pairs, fn {first, second, composed} -> {{first, second}, composed} end)
 
-    items =
-      Enum.map_join(listed_pairs, ",", fn {first, second} = pair ->
-        "#{first},#{second},#{Map.get(composed, pair, false)}"
+    {items, _last_first} =
+      Enum.map_reduce(listed_pairs, 0, fn {first, second} = pair, previous_first ->
+        composed_item = if composed[pair], do: composed[pair] - first, else: false
+
+        {"#{first - previous_first},#{second - first},#{composed_item}", first}
       end)
 
-    "{p:[#{items}],h:[#{lv?},#{lvt?}]}"
+    "{p:[#{Enum.join(items, ",")}],h:[#{lv?},#{lvt?}]}"
   end
 
   defp format_version(version) do
@@ -494,9 +539,9 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   end
 
   defp question_runs(question, runs, _listed) when is_map_key(@whole_questions, question) do
-    default = @whole_questions[question]
+    defaults = @whole_questions[question]
 
-    Enum.reject(runs, fn {_first, _last, answer} -> answer == default end)
+    Enum.reject(runs, fn {_first, _last, answer} -> answer in defaults end)
   end
 
   defp question_runs(question, runs, listed) when question in @browser_questions do

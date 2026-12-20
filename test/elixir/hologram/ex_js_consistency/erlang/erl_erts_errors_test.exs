@@ -886,6 +886,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a nonempty list"}
     end
 
+    test "erlang hibernate/3: bad module, function and args" do
+      stacktrace = [{:erlang, :hibernate, [1, 2, :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not an atom",
+               3 => "not a list"
+             }
+    end
+
     test "erlang insert_element delegates to the element clause" do
       stacktrace = [{:erlang, :insert_element, [:a, :b, :c], @error_info}]
 

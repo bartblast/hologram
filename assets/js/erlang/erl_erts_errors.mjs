@@ -524,6 +524,11 @@ const Erlang_Erl_Erts_Errors = {
       case "tl":
         return ["not_cons"];
 
+      case "hibernate":
+        return args?.length === 3
+          ? [mustBeAtom(args[0]), mustBeAtom(args[1]), mustBeList(args[2])]
+          : [];
+
       case "insert_element":
       case "setelement": {
         if (args?.length !== 3) {
