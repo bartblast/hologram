@@ -1,0 +1,218 @@
+"use strict";
+
+import {assert} from "../../support/helpers.mjs";
+
+import StringUnicode from "../../../../assets/js/erts/unicode/string_unicode.mjs";
+
+const noPairs = {p: [], h: [true, true]};
+const nothing = {k: [], r: "", v: ""};
+
+// Returns the literal of a run of one character.
+function run(codePoint, text) {
+  return {k: [text], r: codePoint.toString(36), v: "0"};
+}
+
+function build(strings, unassigned = nothing) {
+  return new StringUnicode({
+    unassigned,
+    strings: {compose: noPairs, ...strings},
+  });
+}
+
+const browserOnly = build({});
+
+describe("StringUnicode", () => {
+  // Each question a browser can answer, with a character, the browser's answer for it, the answer
+  // when it's unassigned, and an entry with its answer.
+  const questions = [
+    ["canonical", "canonical", 0x00e9, [0x65, 0x0301], [], "@1", [0x00ea]],
+    ["casefold", "casefold", 0x41, [0x61], [0x41], "@1,66", [0x42, 66]],
+    ["category", "category", 0x41, "Lu", "Cn", "Sm", "Sm"],
+    ["compat", "compat", 0xfb01, [0x66, 0x69], [], "@1", [0xfb02]],
+    ["is_control", "isControl", 0x00ad, true, false, "true", true],
+    ["is_spacing_mark", "isSpacingMark", 0x0903, true, false, "true", true],
+    ["lowercase", "lowercase", 0x41, [0x61], [0x41], "@1", [0x42]],
+    ["titlecase", "titlecase", 0x61, [0x41], [0x61], "@3", [0x64]],
+    ["uppercase", "uppercase", 0x00df, [0x53, 0x53], [0x00df], "@1", [0x00e0]],
+  ];
+
+  for (const [
+    question,
+    method,
+    codePoint,
+    browserAnswer,
+    unassignedAnswer,
+    entry,
+    entryAnswer,
+  ] of questions) {
+    describe(`${method}()`, () => {
+      it("gives the browser's answer for a character that isn't listed", () => {
+        const unicode = build(
+          {[question]: run(codePoint + 1, entry)},
+          run(codePoint + 1, ""),
+        );
+
+        assert.deepStrictEqual(unicode[method](codePoint), browserAnswer);
+      });
+
+      it("gives the unassigned answer before the browser's", () => {
+        const unicode = build({}, run(codePoint, ""));
+
+        assert.deepStrictEqual(unicode[method](codePoint), unassignedAnswer);
+      });
+
+      it("gives the unassigned answer for the characters only the strings literal has", () => {
+        const unicode = build({unassigned: run(codePoint, "")});
+
+        assert.deepStrictEqual(unicode[method](codePoint), unassignedAnswer);
+      });
+
+      it("gives the entry's answer first", () => {
+        const unicode = build(
+          {[question]: run(codePoint, entry)},
+          run(codePoint, ""),
+        );
+
+        assert.deepStrictEqual(unicode[method](codePoint), entryAnswer);
+      });
+    });
+  }
+
+  it("maps a character to itself when the browser maps it to an unassigned one", () => {
+    const unicode = build({}, run(0x61, ""));
+
+    assert.deepStrictEqual(unicode.lowercase(0x41), [0x41]);
+    assert.deepStrictEqual(unicode.casefold(0x41), [0x41]);
+
+    const withoutUppercase = build({}, run(0x41, ""));
+
+    assert.deepStrictEqual(withoutUppercase.uppercase(0x61), [0x61]);
+    assert.deepStrictEqual(withoutUppercase.titlecase(0x61), [0x61]);
+  });
+
+  it("has no decomposition for a Hangul syllable", () => {
+    assert.deepStrictEqual(browserOnly.canonical(0xac00), []);
+    assert.deepStrictEqual(browserOnly.compat(0xac00), []);
+  });
+
+  it("has no compatibility decomposition when it's the same as the canonical one", () => {
+    assert.deepStrictEqual(browserOnly.compat(0x00e9), []);
+  });
+
+  it("answers for surrogates", () => {
+    assert.deepStrictEqual(browserOnly.canonical(0xd800), []);
+    assert.deepStrictEqual(browserOnly.compat(0xdfff), []);
+    assert.deepStrictEqual(browserOnly.uppercase(0xd800), [0xd800]);
+    assert.equal(browserOnly.category(0xd800), "Cs");
+    assert.isFalse(browserOnly.compose(0xd83d, 0xde00));
+  });
+
+  describe("the questions no browser answers", () => {
+    it("ccc()", () => {
+      const unicode = build({ccc: run(0x0301, "230")});
+
+      assert.equal(unicode.ccc(0x0301), 230);
+      assert.equal(unicode.ccc(0x0302), 0);
+    });
+
+    it("compatTag()", () => {
+      const unicode = build({compat_tag: run(0x00a0, "noBreak")});
+
+      assert.equal(unicode.compatTag(0x00a0), "noBreak");
+      assert.equal(unicode.compatTag(0x00a1), "");
+    });
+
+    it("isExtend()", () => {
+      const unicode = build({
+        is_extend: {k: ["true", "zwj"], r: "lc 7h9", v: "0 1"},
+      });
+
+      assert.isTrue(unicode.isExtend(0x0300));
+      assert.equal(unicode.isExtend(0x300 + 9693), "zwj");
+      assert.isFalse(unicode.isExtend(0x61));
+    });
+
+    for (const [question, method] of [
+      ["is_ext_pict", "isExtPict"],
+      ["is_indic_consonant", "isIndicConsonant"],
+      ["is_wide_cp", "isWideCp"],
+    ]) {
+      it(`${method}()`, () => {
+        const unicode = build({[question]: run(0x1f600, "true")});
+
+        assert.isTrue(unicode[method](0x1f600));
+        assert.isFalse(unicode[method](0x1f601));
+      });
+    }
+  });
+
+  describe("compose()", () => {
+    const composing = (p, h = [true, true]) => build({compose: {p, h}});
+
+    it("pair the browser composes", () => {
+      assert.equal(browserOnly.compose(0x65, 0x0301), 0x00e9);
+      assert.equal(browserOnly.compose(0x11099, 0x110ba), 0x1109a);
+    });
+
+    it("pair that doesn't compose", () => {
+      assert.isFalse(browserOnly.compose(0x61, 0x62));
+    });
+
+    it("pair the browser composes only after it changes a part", () => {
+      // U+212B (Angstrom sign) becomes U+00C5 on its own, U+0344 becomes U+0308 U+0301.
+      assert.isFalse(browserOnly.compose(0x212b, 0x0301));
+      assert.isFalse(browserOnly.compose(0x61, 0x0344));
+    });
+
+    it("pair the browser composes only after it reorders the marks", () => {
+      // U+1E69 is U+1E63 (s with dot below) and U+0307, not U+1E61 (s with dot above) and U+0323.
+      assert.equal(browserOnly.compose(0x1e63, 0x0307), 0x1e69);
+      assert.isFalse(browserOnly.compose(0x1e61, 0x0323));
+    });
+
+    it("gives the listed answer first", () => {
+      const unicode = new StringUnicode({
+        unassigned: run(0x65, ""),
+        strings: {
+          compose: {
+            p: [0x65, 0x0301, 0x41, 0x61, 0x0301, false],
+            h: [true, true],
+          },
+        },
+      });
+
+      assert.equal(unicode.compose(0x65, 0x0301), 0x41);
+      assert.isFalse(unicode.compose(0x61, 0x0301));
+    });
+
+    it("gives false when a part or the result is unassigned", () => {
+      for (const codePoint of [0x65, 0x0301, 0x00e9]) {
+        const unicode = build({}, run(codePoint, ""));
+
+        assert.isFalse(unicode.compose(0x65, 0x0301));
+      }
+    });
+
+    it("composes Hangul L+V pairs only with the first flag", () => {
+      const on = composing([], [true, false]);
+      const off = composing([], [false, true]);
+
+      assert.equal(on.compose(0x1100, 0x1161), 0xac00);
+      assert.equal(on.compose(0x1112, 0x1175), 0xd788);
+      assert.isFalse(off.compose(0x1100, 0x1161));
+      assert.isFalse(on.compose(0x1113, 0x1161));
+      assert.isFalse(on.compose(0x1100, 0x1176));
+    });
+
+    it("composes Hangul LV+T pairs only with the second flag", () => {
+      const on = composing([], [false, true]);
+      const off = composing([], [true, false]);
+
+      assert.equal(on.compose(0xac00, 0x11a8), 0xac01);
+      assert.equal(on.compose(0xd788, 0x11c2), 0xd7a3);
+      assert.isFalse(off.compose(0xac00, 0x11a8));
+      assert.isFalse(on.compose(0xac01, 0x11a8));
+      assert.isFalse(on.compose(0xac00, 0x11a7));
+    });
+  });
+});
