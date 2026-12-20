@@ -10013,7 +10013,7 @@ The goal is to run the whole Elixir standard library in the browser, so the numb
 
 Many "in progress" functions with a high percentage already work fine for web development. The percentage counts dependencies, though, not how often your code needs them. If a function needs a missing one for its main job, like reading a file, it won't work even at a high percentage.
 
-ETS tables work in the browser. A table created in an action stays when the user navigates to another page of the app, and is gone after a full page load. Browser and server tables are separate, so an action can't read a table created on the server, and server code can't read one created in the browser.
+ETS tables work in the browser. A table created in an action stays when the user navigates to another page of the app, and is gone after a full page load. Tables and `:persistent_term` values also stay when a user signs out without a full page load, so delete any that hold the user's data. Browser and server tables are separate, so an action can't read a table created on the server, and server code can't read one created in the browser.
 
 ### Features
 
