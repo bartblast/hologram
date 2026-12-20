@@ -23786,15 +23786,11 @@ describe("Erlang", () => {
       assert.strictEqual(process.result, process.pid);
     });
 
-    // Client-only
-    it("throws when the build doesn't ship the scheduler", () => {
+    // Client-only: a build without pausable execution runs everything in the root process.
+    it("returns the root process's PID when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
-      assert.throw(
-        () => self(),
-        HologramInterpreterError,
-        "client processes need pausable execution, which is off",
-      );
+      assert.strictEqual(self(), ERTS.INIT_PID);
     });
   });
 

@@ -6283,8 +6283,9 @@ const Erlang = {
   // Deps: []
 
   // Start self/0
+  // A build without pausable execution has no scheduler and runs everything in the root process.
   "self/0": () => {
-    return Interpreter.scheduler().current().pid;
+    return ERTS.scheduler?.current().pid ?? ERTS.INIT_PID;
   },
   // End self/0
   // Deps: []
