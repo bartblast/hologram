@@ -886,7 +886,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
         receive ready -> ok end,
         receive after Sleeps -> ok end,
         Pid ! go,
-        all().
+        receive woken -> [woken | all()] end.
       deep(0, Parent, Ends) ->
         X = erlang:hibernate(receives_test_hibernate3_drops, woken, [Parent, Ends]),
         Parent ! {returned, X};
