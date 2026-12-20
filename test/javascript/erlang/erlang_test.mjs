@@ -27203,4 +27203,12 @@ describe("Erlang", () => {
       ]);
     });
   });
+
+  describe("yield/0", () => {
+    const yield0 = Erlang["yield/0"];
+
+    it("returns true", () => {
+      assertBoxedTrue(yield0());
+    });
+  });
 });

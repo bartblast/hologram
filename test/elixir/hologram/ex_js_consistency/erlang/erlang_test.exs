@@ -14839,6 +14839,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "yield/0" do
+    test "returns true" do
+      assert :erlang.yield() == true
+    end
+  end
+
   defp assert_term_to_binary_round_trip(term) do
     result =
       term

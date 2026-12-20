@@ -804,6 +804,104 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("yield()", () => {
+    it("lets the processes that are ready run before it returns", () => {
+      const log = [];
+
+      // Logs its name, yields, and logs its name again.
+      function logger() {
+        const name = x[0];
+        log.push(name);
+        state.stack.push(name, loggerContinuation);
+        return Scheduler.yield;
+      }
+
+      function loggerContinuation() {
+        log.push(state.stack.pop());
+        return state.stack.pop();
+      }
+
+      const processes = ["a", "b", "c"].map((name) =>
+        Scheduler.spawn(logger, [name]),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(log, ["a", "b", "c", "a", "b", "c"]);
+
+      for (const process of processes) {
+        assert.strictEqual(process.status, "done");
+      }
+    });
+
+    it("returns true to a block", () => {
+      const process = Scheduler.spawn((stack) => {
+        stack.push("saved", (stack) => {
+          x[0] = [stack.pop(), ...x];
+          return stack.pop();
+        });
+
+        x[0] = "x0";
+        x[1] = "x1";
+
+        return Scheduler.yield;
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, ["saved", Type.boolean(true)]);
+    });
+
+    it("returns true to a label", () => {
+      const process = Scheduler.spawn((stack) => {
+        const continuation = (stack, label) => {
+          x[0] = [stack.pop(), label, ...x];
+          return stack.pop();
+        };
+
+        stack.push("saved", continuation, 4);
+
+        return Scheduler.yield;
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, ["saved", 4, Type.boolean(true)]);
+    });
+
+    it("ends a process that only yields", () => {
+      const process = Scheduler.spawn(Scheduler.yield, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, Type.boolean(true));
+    });
+
+    it("goes on each time in a process that is alone", () => {
+      let count = 0;
+
+      function loop(stack) {
+        if (++count === 1_000) {
+          x[0] = count;
+          return stack.pop();
+        }
+
+        stack.push(loop);
+        return Scheduler.yield;
+      }
+
+      const process = Scheduler.spawn(loop, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, 1_000);
+    });
+  });
+
   describe("mailboxes and receive", () => {
     const a = Type.atom("a");
     const b = Type.atom("b");
@@ -2320,6 +2418,12 @@ describe("Scheduler", () => {
           assertNoEntry(getEntry(applyMfa, [module, Type.atom("plain"), args]));
         });
 
+        it("gives the scheduler's block for a capture of erlang:yield/0", () => {
+          const fun = buildCapture("yield", 0, Type.atom("erlang"));
+
+          assert.strictEqual(getEntry(fun, []), Scheduler.yield);
+        });
+
         it("gives null for a plain compiled fun", () => {
           assertNoEntry(
             getEntry(
@@ -2485,6 +2589,50 @@ describe("Scheduler", () => {
           b,
           "x2",
         ]);
+      });
+
+      it("gives the scheduler's block for erlang:yield/0", () => {
+        const yieldArgs = [
+          Type.atom("erlang"),
+          Type.atom("yield"),
+          Type.list(),
+        ];
+
+        assert.strictEqual(Scheduler.applyEntry(...yieldArgs), Scheduler.yield);
+
+        assert.strictEqual(applyApplyEntry(...yieldArgs), Scheduler.yield);
+      });
+
+      it("gives null for erlang:yield/0 when the client doesn't have its port", () => {
+        const port = Erlang["yield/0"];
+        delete Erlang["yield/0"];
+
+        try {
+          assertNoEntry(
+            Scheduler.applyEntry(
+              Type.atom("erlang"),
+              Type.atom("yield"),
+              Type.list(),
+            ),
+          );
+        } finally {
+          Erlang["yield/0"] = port;
+        }
+      });
+
+      it("gives null for erlang:yield with another number of args", () => {
+        assertNoEntry(
+          Scheduler.applyEntry(Type.atom("erlang"), Type.atom("yield"), args),
+        );
+      });
+
+      it("gives the entry of another module's own yield/0", () => {
+        Interpreter.definePausableFunction("aaa_bbb", "yield", 0, entry);
+
+        assertEntry(
+          Scheduler.applyEntry(module, Type.atom("yield"), Type.list()),
+          ["x0", "x1", "x2"],
+        );
       });
 
       it("gives null for a function that isn't exported", () => {
@@ -2763,6 +2911,12 @@ describe("Scheduler", () => {
         });
       });
     }
+
+    it("apply() enters the scheduler's block for erlang:yield/0", () => {
+      const args = [Type.atom("erlang"), Type.atom("yield"), Type.list()];
+
+      assert.strictEqual(Scheduler.apply(...args), Scheduler.yield);
+    });
 
     it("callFunLast() hides the caller's frame while a plain fun runs, unlike callFun()", () => {
       enterCaller();

@@ -33,11 +33,15 @@ defmodule Hologram.Compiler.Bytecode do
   writes the args to `X`, pushes the y registers of the stack frame, then `p` and the label to go on
   at after the call, and returns the callee's entry block. The number of y registers comes from
   `Hologram.Compiler.Bytecode.FrameSizes`. The case after the split call, its resume label, has a
-  number above the labels of the bytecode, and pops the y registers. A call to any other function is
-  the same JS call as in a plain function. A return writes the result to `X[0]` and returns what it
-  pops from the stack, the caller's label, which makes the scheduler pop the caller's `p` and run it
-  at that label. A tail call to a function of the set returns the callee's entry and pushes nothing,
-  and a tail call of a function to itself stays a jump.
+  number above the labels of the bytecode, and pops the y registers. A return writes the result to
+  `X[0]` and returns what it pops from the stack, the caller's label, which makes the scheduler pop
+  the caller's `p` and run it at that label. A tail call to a function of the set returns the
+  callee's entry and pushes nothing, and a tail call of a function to itself stays a jump.
+
+  A call to `erlang:yield/0`, which the BEAM implements in C and which can pause the process, is a
+  split call too, with the scheduler's own block `$.yield` as the callee's entry. A tail call to it
+  returns that block and keeps the caller's frame, as on the BEAM. A call to any other function is
+  the same JS call as in a plain function.
 
   A fun call or an apply is a split call too, as whether its target can pause is known only at run
   time. Outside a function with a `try` or a `catch` (see below), it returns what `$.callFun`,
