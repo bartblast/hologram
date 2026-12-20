@@ -26,6 +26,7 @@ const Erlang_Erl_Erts_Errors = {
 
     const texts = {
       bad_base: "not an integer in the range 2 through 36",
+      bad_boolean: "not a boolean ('true' or 'false')",
       bad_destination: "invalid destination",
       bad_isdst: "not 'true', 'false', or 'undefined'",
       bad_localtime: "not a valid local time",
@@ -46,6 +47,7 @@ const Erlang_Erl_Erts_Errors = {
       not_iodata: "not an iodata term",
       not_iolist: "not an iolist term",
       not_list: "not a list",
+      not_live_node: "the node name is not part of a distributed system",
       not_map: "not a map",
       not_number: "not a number",
       not_pid: "not a pid",
@@ -67,7 +69,7 @@ const Erlang_Erl_Erts_Errors = {
   // catch-all clause, so their reasons derive the plain "argument error"
   // text.
   // Start _format_erlang_error/3
-  "_format_erlang_error/3": (fun, argsOrArity, _cause) => {
+  "_format_erlang_error/3": (fun, argsOrArity, cause) => {
     const args = Type.isList(argsOrArity)
       ? Type.listToArray(argsOrArity)
       : null;
@@ -128,6 +130,18 @@ const Erlang_Erl_Erts_Errors = {
     };
 
     const mustBeAtom = (term) => (Type.isAtom(term) ? "" : "not_atom");
+
+    const mustBeBoolean = (term) => (Type.isBoolean(term) ? "" : "bad_boolean");
+
+    // OTP refuses only nonode@nohost, the name of a node without distribution. The client's own name
+    // means the same here.
+    const mustBeLiveNode = (term) =>
+      Type.isAtom(term) &&
+      ["nonode@nohost", ERTS.nodeTable.CLIENT_NODE].includes(
+        Type.atomToString(term),
+      )
+        ? "not_live_node"
+        : mustBeAtom(term);
 
     const mustBeInt = (term) => (Type.isInteger(term) ? "" : "not_integer");
 
@@ -410,6 +424,9 @@ const Erlang_Erl_Erts_Errors = {
         ];
       }
 
+      case "get_cookie":
+        return args?.length === 1 ? [mustBeAtom(args[0])] : [];
+
       case "hd":
       case "tl":
         return ["not_cons"];
@@ -574,10 +591,82 @@ const Erlang_Erl_Erts_Errors = {
         return ["range"];
       }
 
+      case "monitor_node": {
+        if (args?.length !== 2 && args?.length !== 3) {
+          return [];
+        }
+
+        const [node, flag, opts] = args;
+        const errors = [mustBeAtom(node), mustBeBoolean(flag)];
+
+        if (args.length === 2) {
+          return errors;
+        }
+
+        const isBadOpt =
+          Type.isAtom(cause) && Type.atomToString(cause) === "badopt";
+
+        return [
+          ...errors,
+          isBadOpt ? mustBeOptionList(opts) : mustBeList(opts),
+        ];
+      }
+
       case "monotonic_time":
       case "system_time":
       case "time_offset":
         return ["bad_time_unit"];
+
+      case "node":
+        return args?.length === 1 ? ["not_pid"] : [];
+
+      case "nodes": {
+        if (args?.length !== 1 && args?.length !== 2) {
+          return [];
+        }
+
+        const [nodeTypes, opts] = args;
+
+        let nodeTypesError =
+          "not a valid node type or list of valid node types";
+
+        if (Type.isAtom(nodeTypes)) {
+          nodeTypesError = "not a valid node type";
+        } else if (Type.isList(nodeTypes)) {
+          nodeTypesError = "not a list of valid node types";
+        }
+
+        if (args.length === 1) {
+          return [nodeTypesError];
+        }
+
+        const isImproper = Type.isImproperList(nodeTypes);
+
+        const typesToCheck = isImproper
+          ? Type.list(Type.listToArray(nodeTypes).slice(0, -1))
+          : nodeTypes;
+
+        if (Erlang["_select_nodes/1"](typesToCheck) !== null) {
+          // OTP's formatter checks the items one by one and crashes on the tail of an improper
+          // list, so there's no text for either argument then.
+          if (isImproper) {
+            return [];
+          }
+
+          nodeTypesError = "";
+        }
+
+        if (!Type.isMap(opts)) {
+          return [nodeTypesError, "not_map"];
+        }
+
+        return [
+          nodeTypesError,
+          Erlang["_is_valid_node_info_opts/1"](opts)
+            ? ""
+            : "invalid options in map",
+        ];
+      }
 
       case "phash":
       case "phash2": {
@@ -609,6 +698,15 @@ const Erlang_Erl_Erts_Errors = {
 
       case "send":
         return args?.length === 2 ? ["bad_destination"] : [];
+
+      case "set_cookie":
+        if (args?.length === 1) {
+          return [mustBeAtom(args[0])];
+        }
+
+        return args?.length === 2
+          ? [mustBeLiveNode(args[0]), mustBeAtom(args[1])]
+          : [];
 
       case "spawn": {
         if (args?.length === 1) {
@@ -706,7 +804,7 @@ const Erlang_Erl_Erts_Errors = {
     }
   },
   // End _format_erlang_error/3
-  // Deps: [:erl_stdlib_errors._is_iodata/1, :erlang._is_valid_time_unit/1, :erlang._parse_datetime/2, :erlang.md5_init/0]
+  // Deps: [:erl_stdlib_errors._is_iodata/1, :erlang._is_valid_node_info_opts/1, :erlang._is_valid_time_unit/1, :erlang._parse_datetime/2, :erlang._select_nodes/1, :erlang.md5_init/0]
 
   // Mirrors OTP's private format_error_map/3, which the three OTP error
   // modules define identically - the client keeps the one implementation in

@@ -58,6 +58,8 @@ defmodule HologramFeatureTests.IdentifiersPage do
       <button $click="get_from_small_map"> Get from small map </button>
       <button $click="get_from_large_map"> Get from large map </button>
       <button $click={command: :round_trip, params: %{binaries: @binaries, identifiers: @identifiers}}> Round trip </button>
+      <button $click="read_nodes"> Read nodes </button>
+      <button $click="monitor_other_node"> Monitor other node </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -78,6 +80,27 @@ defmodule HologramFeatureTests.IdentifiersPage do
 
   def action(:get_from_large_map, _params, component) do
     put_lookup_result(component, component.state.large_map)
+  end
+
+  def action(:monitor_other_node, _params, component) do
+    result =
+      try do
+        Node.monitor(:a@host, true)
+      rescue
+        error -> Exception.message(error)
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:read_nodes, _params, component) do
+    [_local_pid, other_node_pid | _rest] = component.state.identifiers
+    known = Node.list(:known)
+
+    result =
+      {Node.alive?(), Node.list(), List.last(known), :a@host in known, node(other_node_pid)}
+
+    put_state(component, :result, result)
   end
 
   def action(:round_trip_result, params, component) do

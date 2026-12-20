@@ -17,6 +17,7 @@ import {
   buildBadFunctionErrorMsg,
   buildBadMapErrorMsg,
   buildCantWaitErrorMsg,
+  buildErlangErrorMsg,
   buildKeyErrorMsg,
   buildMultiArgumentErrorMsg,
   buildUndefinedFunctionErrorMsg,
@@ -212,14 +213,20 @@ function raiseWithFrames(fun) {
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/erlang_test.exs
 // Always update both together.
 
-function ertsErrorFrame(functionName, args) {
+function ertsErrorFrame(functionName, args, cause = null) {
+  const errorInfoData = [[Type.atom("module"), Type.atom("erl_erts_errors")]];
+
+  if (cause !== null) {
+    errorInfoData.push([Type.atom("cause"), Type.atom(cause)]);
+  }
+
   return {
     module: "erlang",
     function: functionName,
     arityOrArgs: args,
     file: null,
     line: null,
-    errorInfo: Type.map([[Type.atom("module"), Type.atom("erl_erts_errors")]]),
+    errorInfo: Type.map(errorInfoData),
   };
 }
 
@@ -10803,6 +10810,269 @@ describe("Erlang", () => {
     });
   });
 
+  describe("dist_ctrl_get_data/1", () => {
+    const dist_ctrl_get_data = Erlang["dist_ctrl_get_data/1"];
+
+    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+    it("plausible args", () => {
+      assertBoxedError(
+        () => dist_ctrl_get_data(handle),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("args of wrong types", () => {
+      assertBoxedError(
+        () => dist_ctrl_get_data(integer1),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        dist_ctrl_get_data(handle);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("dist_ctrl_get_data", Type.list([handle])),
+      ]);
+    });
+  });
+
+  describe("dist_ctrl_get_data_notification/1", () => {
+    const dist_ctrl_get_data_notification =
+      Erlang["dist_ctrl_get_data_notification/1"];
+
+    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+    it("plausible args", () => {
+      assertBoxedError(
+        () => dist_ctrl_get_data_notification(handle),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("args of wrong types", () => {
+      assertBoxedError(
+        () => dist_ctrl_get_data_notification(integer1),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        dist_ctrl_get_data_notification(handle);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("dist_ctrl_get_data_notification", Type.list([handle])),
+      ]);
+    });
+  });
+
+  describe("dist_ctrl_get_opt/2", () => {
+    const dist_ctrl_get_opt = Erlang["dist_ctrl_get_opt/2"];
+
+    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+    it("plausible args", () => {
+      assertBoxedError(
+        () => dist_ctrl_get_opt(handle, Type.atom("get_size")),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("args of wrong types", () => {
+      assertBoxedError(
+        () => dist_ctrl_get_opt(integer1, integer2),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        dist_ctrl_get_opt(handle, Type.atom("get_size"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "dist_ctrl_get_opt",
+          Type.list([handle, Type.atom("get_size")]),
+        ),
+      ]);
+    });
+  });
+
+  describe("dist_ctrl_input_handler/2", () => {
+    const dist_ctrl_input_handler = Erlang["dist_ctrl_input_handler/2"];
+
+    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+    it("plausible args", () => {
+      assertBoxedError(
+        () => dist_ctrl_input_handler(handle, pid1),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("args of wrong types", () => {
+      assertBoxedError(
+        () => dist_ctrl_input_handler(integer1, integer2),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        dist_ctrl_input_handler(handle, pid1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("dist_ctrl_input_handler", Type.list([handle, pid1])),
+      ]);
+    });
+  });
+
+  describe("dist_ctrl_put_data/2", () => {
+    const dist_ctrl_put_data = Erlang["dist_ctrl_put_data/2"];
+
+    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+    it("plausible args", () => {
+      assertBoxedError(
+        () => dist_ctrl_put_data(handle, Type.bitstring("abc")),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("args of wrong types", () => {
+      assertBoxedError(
+        () => dist_ctrl_put_data(integer1, integer2),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        dist_ctrl_put_data(handle, Type.bitstring("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "dist_ctrl_put_data",
+          Type.list([handle, Type.bitstring("abc")]),
+        ),
+      ]);
+    });
+  });
+
+  describe("dist_ctrl_set_opt/3", () => {
+    const dist_ctrl_set_opt = Erlang["dist_ctrl_set_opt/3"];
+
+    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+    it("plausible args", () => {
+      assertBoxedError(
+        () =>
+          dist_ctrl_set_opt(handle, Type.atom("get_size"), Type.boolean(true)),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("args of wrong types", () => {
+      assertBoxedError(
+        () => dist_ctrl_set_opt(integer1, integer2, integer3),
+        "ErlangError",
+        buildErlangErrorMsg(":notsup"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        dist_ctrl_set_opt(handle, Type.atom("get_size"), Type.boolean(true));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "dist_ctrl_set_opt",
+          Type.list([handle, Type.atom("get_size"), Type.boolean(true)]),
+        ),
+      ]);
+    });
+  });
+
+  describe("dist_get_stat/1", () => {
+    const dist_get_stat = Erlang["dist_get_stat/1"];
+
+    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+    it("plausible args", () => {
+      assertBoxedError(
+        () => dist_get_stat(handle),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("args of wrong types", () => {
+      assertBoxedError(
+        () => dist_get_stat(integer1),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        dist_get_stat(handle);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("dist_get_stat", Type.list([handle])),
+      ]);
+    });
+  });
+
   describe("div/2", () => {
     const testedFun = Erlang["div/2"];
 
@@ -14434,6 +14704,12 @@ describe("Erlang", () => {
 
         assert.equal(Bitstring.toText(result), "a\ufffd");
       });
+    });
+  });
+
+  describe("is_alive/0", () => {
+    it("returns false", () => {
+      assertBoxedFalse(Erlang["is_alive/0"]());
     });
   });
 
@@ -18226,6 +18502,259 @@ describe("Erlang", () => {
     });
   });
 
+  // On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  // always `hologram_client`.
+  describe("monitor_node/2", () => {
+    const monitor_node = Erlang["monitor_node/2"];
+
+    const anotherNode = Type.atom("a@host");
+    const localNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+
+    it("local node, turned on", () => {
+      assertBoxedTrue(monitor_node(localNode, Type.boolean(true)));
+    });
+
+    it("local node, turned off", () => {
+      assertBoxedTrue(monitor_node(localNode, Type.boolean(false)));
+    });
+
+    it("another node", () => {
+      assertBoxedError(
+        () => monitor_node(anotherNode, Type.boolean(true)),
+        "ErlangError",
+        buildErlangErrorMsg(":notalive"),
+      );
+    });
+
+    // The client's message has a hint about the flag that the server's rescue doesn't show.
+    it("another node and flag is not a boolean", () => {
+      let caught;
+
+      try {
+        monitor_node(anotherNode, Type.integer(2));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.kind, Type.atom("error"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, Type.atom("notalive"));
+    });
+
+    it("node is not an atom", () => {
+      assertBoxedError(
+        () => monitor_node(Type.integer(1), Type.boolean(true)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("flag is not a boolean", () => {
+      assertBoxedError(
+        () => monitor_node(localNode, Type.integer(2)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a boolean ('true' or 'false')"),
+      );
+    });
+
+    it("node is not an atom and flag is not a boolean", () => {
+      assertBoxedError(
+        () => monitor_node(Type.integer(1), Type.integer(2)),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not an atom"],
+          [2, "not a boolean ('true' or 'false')"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        monitor_node(anotherNode, Type.boolean(true));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "monitor_node",
+          Type.list([anotherNode, Type.boolean(true)]),
+        ),
+      ]);
+    });
+  });
+
+  // On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  // always `hologram_client`.
+  describe("monitor_node/3", () => {
+    const monitor_node = Erlang["monitor_node/3"];
+
+    const allowPassiveConnect = Type.atom("allow_passive_connect");
+    const anotherNode = Type.atom("a@host");
+    const badOpt = Type.atom("bad");
+    const localNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+
+    it("local node, no options", () => {
+      assertBoxedTrue(monitor_node(localNode, Type.boolean(true), Type.list()));
+    });
+
+    it("local node, allow_passive_connect option", () => {
+      assertBoxedTrue(
+        monitor_node(
+          localNode,
+          Type.boolean(true),
+          Type.list([allowPassiveConnect]),
+        ),
+      );
+    });
+
+    it("local node, turned off", () => {
+      assertBoxedTrue(
+        monitor_node(localNode, Type.boolean(false), Type.list()),
+      );
+    });
+
+    it("another node", () => {
+      assertBoxedError(
+        () => monitor_node(anotherNode, Type.boolean(true), Type.list()),
+        "ErlangError",
+        buildErlangErrorMsg(":notalive"),
+      );
+    });
+
+    // The client's message has a hint about the flag that the server's rescue doesn't show.
+    it("another node and flag is not a boolean", () => {
+      let caught;
+
+      try {
+        monitor_node(anotherNode, Type.integer(2), Type.list());
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.kind, Type.atom("error"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, Type.atom("notalive"));
+    });
+
+    it("another node and unknown option", () => {
+      assertBoxedError(
+        () =>
+          monitor_node(anotherNode, Type.boolean(true), Type.list([badOpt])),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("node is not an atom", () => {
+      assertBoxedError(
+        () => monitor_node(Type.integer(1), Type.boolean(true), Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("flag is not a boolean", () => {
+      assertBoxedError(
+        () => monitor_node(localNode, Type.integer(2), Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a boolean ('true' or 'false')"),
+      );
+    });
+
+    it("unknown option", () => {
+      assertBoxedError(
+        () =>
+          monitor_node(
+            localNode,
+            Type.boolean(true),
+            Type.list([allowPassiveConnect, badOpt]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("option is not an atom", () => {
+      assertBoxedError(
+        () =>
+          monitor_node(
+            localNode,
+            Type.boolean(true),
+            Type.list([Type.integer(1)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("options are not a list", () => {
+      assertBoxedError(
+        () => monitor_node(localNode, Type.boolean(true), allowPassiveConnect),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a list"),
+      );
+    });
+
+    it("options are an improper list", () => {
+      assertBoxedError(
+        () =>
+          monitor_node(
+            localNode,
+            Type.boolean(true),
+            Type.improperList([allowPassiveConnect, badOpt]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("node, flag and options are all wrong", () => {
+      assertBoxedError(
+        () =>
+          monitor_node(Type.integer(1), Type.integer(2), Type.list([badOpt])),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not an atom"],
+          [2, "not a boolean ('true' or 'false')"],
+          [3, "invalid option in list"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [anotherNode, Type.boolean(true), Type.list()];
+      let caught;
+
+      try {
+        monitor_node(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("monitor_node", Type.list(args)),
+      ]);
+    });
+
+    it("error frame carries the badopt cause for bad options", () => {
+      const args = [localNode, Type.boolean(true), Type.list([badOpt])];
+      let caught;
+
+      try {
+        monitor_node(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("monitor_node", Type.list(args), "badopt"),
+      ]);
+    });
+  });
+
   describe("monotonic_time/0", () => {
     const monotonic_time = Erlang["monotonic_time/0"];
 
@@ -18367,6 +18896,533 @@ describe("Erlang", () => {
         Erlang["node/0"](),
         Type.atom(ERTS.nodeTable.CLIENT_NODE),
       );
+    });
+  });
+
+  // On the server, the local node's identifiers give `nonode@nohost` if the node is not alive,
+  // or the actual node name if it is. On the client they always give `hologram_client`.
+  describe("node/1", () => {
+    const node = Erlang["node/1"];
+
+    it("local node's PID", () => {
+      const term = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+
+      assert.deepStrictEqual(node(term), Type.atom(ERTS.nodeTable.CLIENT_NODE));
+    });
+
+    it("another node's PID", () => {
+      const term = Type.pid("a@host", [11, 222, 1]);
+
+      assert.deepStrictEqual(node(term), Type.atom("a@host"));
+    });
+
+    it("local node's port", () => {
+      const term = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]);
+
+      assert.deepStrictEqual(node(term), Type.atom(ERTS.nodeTable.CLIENT_NODE));
+    });
+
+    it("another node's port", () => {
+      const term = Type.port("a@host", [5, 1]);
+
+      assert.deepStrictEqual(node(term), Type.atom("a@host"));
+    });
+
+    it("local node's reference", () => {
+      const term = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+      assert.deepStrictEqual(node(term), Type.atom(ERTS.nodeTable.CLIENT_NODE));
+    });
+
+    it("another node's reference", () => {
+      const term = Type.reference("a@host", 1, [1, 2, 3]);
+
+      assert.deepStrictEqual(node(term), Type.atom("a@host"));
+    });
+
+    it("not a PID, port or reference", () => {
+      assertBoxedError(
+        () => node(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a pid"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        node(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("node", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("nodes/0", () => {
+    it("returns an empty list", () => {
+      assert.deepStrictEqual(Erlang["nodes/0"](), Type.list());
+    });
+  });
+
+  // On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  // always `hologram_client`. Other tests leave nodes behind on the server, so there the known nodes
+  // are checked by membership.
+  describe("nodes/1", () => {
+    const nodes = Erlang["nodes/1"];
+
+    const localNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+
+    beforeEach(() => {
+      ERTS.nodeTable.reset();
+    });
+
+    it("visible", () => {
+      assert.deepStrictEqual(nodes(Type.atom("visible")), Type.list());
+    });
+
+    it("hidden", () => {
+      assert.deepStrictEqual(nodes(Type.atom("hidden")), Type.list());
+    });
+
+    it("connected", () => {
+      assert.deepStrictEqual(nodes(Type.atom("connected")), Type.list());
+    });
+
+    it("this", () => {
+      assert.deepStrictEqual(nodes(Type.atom("this")), Type.list([localNode]));
+    });
+
+    it("known, with a PID of another node", () => {
+      Type.pid("a@host", [11, 222, 1]);
+
+      assert.deepStrictEqual(
+        nodes(Type.atom("known")),
+        Type.list([Type.atom("a@host"), localNode]),
+      );
+    });
+
+    it("known, with PIDs of two other nodes", () => {
+      Type.pid("b@host", [11, 222, 1]);
+      Type.pid("a@host", [11, 222, 1]);
+
+      assert.deepStrictEqual(
+        nodes(Type.atom("known")),
+        Type.list([Type.atom("b@host"), Type.atom("a@host"), localNode]),
+      );
+    });
+
+    it("empty list", () => {
+      assert.deepStrictEqual(nodes(Type.list()), Type.list());
+    });
+
+    it("list of types", () => {
+      assert.deepStrictEqual(
+        nodes(Type.list([Type.atom("visible"), Type.atom("this")])),
+        Type.list([localNode]),
+      );
+    });
+
+    it("list with a duplicated type", () => {
+      assert.deepStrictEqual(
+        nodes(Type.list([Type.atom("this"), Type.atom("this")])),
+        Type.list([localNode]),
+      );
+    });
+
+    it("list of types with a node in common", () => {
+      Type.pid("a@host", [11, 222, 1]);
+
+      assert.deepStrictEqual(
+        nodes(Type.list([Type.atom("this"), Type.atom("known")])),
+        Type.list([Type.atom("a@host"), localNode]),
+      );
+    });
+
+    it("invalid type", () => {
+      assertBoxedError(
+        () => nodes(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid node type"),
+      );
+    });
+
+    it("list with an invalid type", () => {
+      assertBoxedError(
+        () => nodes(Type.list([Type.atom("this"), Type.atom("abc")])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list of valid node types"),
+      );
+    });
+
+    it("list with an item that isn't an atom", () => {
+      assertBoxedError(
+        () => nodes(Type.list([Type.integer(1)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list of valid node types"),
+      );
+    });
+
+    it("improper list", () => {
+      assertBoxedError(
+        () => nodes(Type.improperList([Type.atom("this"), Type.atom("known")])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list of valid node types"),
+      );
+    });
+
+    it("not an atom or a list", () => {
+      assertBoxedError(
+        () => nodes(Type.integer(1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "not a valid node type or list of valid node types",
+        ),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        nodes(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("nodes", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  // On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  // always `hologram_client`. Other tests leave nodes behind on the server, so there the known nodes
+  // are checked by membership.
+  describe("nodes/2", () => {
+    const nodes = Erlang["nodes/2"];
+
+    const connectionId = Type.atom("connection_id");
+    const localNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+    const nodeType = Type.atom("node_type");
+    const undefinedAtom = Type.atom("undefined");
+
+    beforeEach(() => {
+      ERTS.nodeTable.reset();
+    });
+
+    it("empty options", () => {
+      assert.deepStrictEqual(
+        nodes(Type.atom("this"), Type.map()),
+        Type.list([Type.tuple([localNode, Type.map()])]),
+      );
+    });
+
+    it("connection_id", () => {
+      assert.deepStrictEqual(
+        nodes(
+          Type.atom("this"),
+          Type.map([[connectionId, Type.boolean(true)]]),
+        ),
+        Type.list([
+          Type.tuple([localNode, Type.map([[connectionId, undefinedAtom]])]),
+        ]),
+      );
+    });
+
+    it("node_type", () => {
+      assert.deepStrictEqual(
+        nodes(Type.atom("this"), Type.map([[nodeType, Type.boolean(true)]])),
+        Type.list([
+          Type.tuple([localNode, Type.map([[nodeType, Type.atom("this")]])]),
+        ]),
+      );
+    });
+
+    it("both options", () => {
+      assert.deepStrictEqual(
+        nodes(
+          Type.atom("this"),
+          Type.map([
+            [connectionId, Type.boolean(true)],
+            [nodeType, Type.boolean(true)],
+          ]),
+        ),
+        Type.list([
+          Type.tuple([
+            localNode,
+            Type.map([
+              [connectionId, undefinedAtom],
+              [nodeType, Type.atom("this")],
+            ]),
+          ]),
+        ]),
+      );
+    });
+
+    it("options set to false", () => {
+      assert.deepStrictEqual(
+        nodes(
+          Type.atom("this"),
+          Type.map([
+            [connectionId, Type.boolean(false)],
+            [nodeType, Type.boolean(false)],
+          ]),
+        ),
+        Type.list([Type.tuple([localNode, Type.map()])]),
+      );
+    });
+
+    it("known, with a PID of another node", () => {
+      Type.pid("a@host", [11, 222, 1]);
+
+      assert.deepStrictEqual(
+        nodes(
+          Type.atom("known"),
+          Type.map([
+            [connectionId, Type.boolean(true)],
+            [nodeType, Type.boolean(true)],
+          ]),
+        ),
+        Type.list([
+          Type.tuple([
+            Type.atom("a@host"),
+            Type.map([
+              [connectionId, undefinedAtom],
+              [nodeType, Type.atom("known")],
+            ]),
+          ]),
+          Type.tuple([
+            localNode,
+            Type.map([
+              [connectionId, undefinedAtom],
+              [nodeType, Type.atom("this")],
+            ]),
+          ]),
+        ]),
+      );
+    });
+
+    it("type with no nodes", () => {
+      assert.deepStrictEqual(
+        nodes(Type.atom("visible"), Type.map([[nodeType, Type.boolean(true)]])),
+        Type.list(),
+      );
+    });
+
+    it("list of types", () => {
+      assert.deepStrictEqual(
+        nodes(
+          Type.list([Type.atom("visible"), Type.atom("this")]),
+          Type.map([[nodeType, Type.boolean(true)]]),
+        ),
+        Type.list([
+          Type.tuple([localNode, Type.map([[nodeType, Type.atom("this")]])]),
+        ]),
+      );
+    });
+
+    it("invalid type", () => {
+      assertBoxedError(
+        () => nodes(Type.atom("abc"), Type.map()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a valid node type"),
+      );
+    });
+
+    it("list with an invalid type", () => {
+      assertBoxedError(
+        () =>
+          nodes(Type.list([Type.atom("this"), Type.atom("abc")]), Type.map()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list of valid node types"),
+      );
+    });
+
+    it("list with an item that isn't an atom", () => {
+      assertBoxedError(
+        () => nodes(Type.list([Type.integer(1)]), Type.map()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list of valid node types"),
+      );
+    });
+
+    it("types not an atom or a list", () => {
+      assertBoxedError(
+        () => nodes(Type.integer(1), Type.map()),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "not a valid node type or list of valid node types",
+        ),
+      );
+    });
+
+    it("improper list of valid types", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.improperList([Type.atom("this"), Type.atom("known")]),
+            Type.map(),
+          ),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("improper list with an invalid tail", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.improperList([Type.atom("this"), Type.atom("abc")]),
+            Type.map(),
+          ),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("improper list of valid types, options not a map", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.improperList([Type.atom("this"), Type.atom("known")]),
+            Type.integer(1),
+          ),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("improper list with an invalid type before the tail", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.improperList([Type.atom("abc"), Type.atom("this")]),
+            Type.map(),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list of valid node types"),
+      );
+    });
+
+    it("improper list with an invalid type before the tail, options not a map", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.improperList([Type.atom("abc"), Type.atom("this")]),
+            Type.integer(1),
+          ),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a list of valid node types"],
+          [2, "not a map"],
+        ]),
+      );
+    });
+
+    it("options not a map", () => {
+      assertBoxedError(
+        () => nodes(Type.atom("this"), Type.integer(1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a map"),
+      );
+    });
+
+    it("unknown option", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.atom("this"),
+            Type.map([[Type.atom("abc"), Type.boolean(true)]]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid options in map"),
+      );
+    });
+
+    it("unknown option next to a valid one", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.atom("this"),
+            Type.map([
+              [Type.atom("abc"), Type.boolean(true)],
+              [Type.atom("node_type"), Type.boolean(true)],
+            ]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid options in map"),
+      );
+    });
+
+    it("option key not an atom", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.atom("this"),
+            Type.map([[Type.integer(1), Type.boolean(true)]]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid options in map"),
+      );
+    });
+
+    it("option value not a boolean", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.atom("this"),
+            Type.map([[Type.atom("node_type"), Type.integer(1)]]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid options in map"),
+      );
+    });
+
+    it("invalid type, options not a map", () => {
+      assertBoxedError(
+        () => nodes(Type.atom("abc"), Type.integer(1)),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a valid node type"],
+          [2, "not a map"],
+        ]),
+      );
+    });
+
+    it("list with an invalid type, unknown option", () => {
+      assertBoxedError(
+        () =>
+          nodes(
+            Type.list([Type.atom("abc")]),
+            Type.map([[Type.atom("abc"), Type.boolean(true)]]),
+          ),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a list of valid node types"],
+          [2, "invalid options in map"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        nodes(Type.atom("abc"), Type.map());
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("nodes", Type.list([Type.atom("abc"), Type.map()])),
+      ]);
     });
   });
 
@@ -20379,6 +21435,87 @@ describe("Erlang", () => {
     });
   });
 
+  // On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  // always `hologram_client`.
+  describe("set_cookie/2", () => {
+    const set_cookie = Erlang["set_cookie/2"];
+
+    const cookie = Type.atom("my_cookie");
+    const localNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+
+    it("local node", () => {
+      assertBoxedError(
+        () => set_cookie(localNode, cookie),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the node name is not part of a distributed system",
+        ),
+      );
+    });
+
+    // On the server it's the local node's name, so the "local node" test there covers it
+    it("nonode@nohost", () => {
+      assertBoxedError(
+        () => set_cookie(Type.atom("nonode@nohost"), cookie),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the node name is not part of a distributed system",
+        ),
+      );
+    });
+
+    it("another node", () => {
+      assertBoxedError(
+        () => set_cookie(Type.atom("a@host"), cookie),
+        "ErlangError",
+        buildErlangErrorMsg(":distribution_not_started"),
+      );
+    });
+
+    it("node is not an atom", () => {
+      assertBoxedError(
+        () => set_cookie(Type.integer(1), cookie),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("cookie is not an atom", () => {
+      assertBoxedError(
+        () => set_cookie(Type.atom("a@host"), Type.integer(2)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an atom"),
+      );
+    });
+
+    it("local node and cookie is not an atom", () => {
+      assertBoxedError(
+        () => set_cookie(localNode, Type.integer(2)),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "the node name is not part of a distributed system"],
+          [2, "not an atom"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        set_cookie(Type.integer(1), cookie);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("set_cookie", Type.list([Type.integer(1), cookie])),
+      ]);
+    });
+  });
+
   describe("setelement/3", () => {
     const setelement = Erlang["setelement/3"];
 
@@ -20454,6 +21591,40 @@ describe("Erlang", () => {
             Type.atom("x"),
           ]),
         ),
+      ]);
+    });
+  });
+
+  describe("setnode/2", () => {
+    const setnode = Erlang["setnode/2"];
+
+    it("plausible args", () => {
+      assertBoxedError(
+        () => setnode(Type.atom("a@host"), integer1),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("args of wrong types", () => {
+      assertBoxedError(
+        () => setnode(integer1, atomA),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        setnode(Type.atom("a@host"), integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("setnode", Type.list([Type.atom("a@host"), integer1])),
       ]);
     });
   });

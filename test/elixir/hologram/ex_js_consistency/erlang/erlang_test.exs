@@ -5440,6 +5440,203 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "dist_ctrl_get_data/1" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_data, [handle]}
+    end
+
+    test "args of wrong types" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_data, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_get_data(handle)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_get_data, [handle], @erts_info}
+    end
+  end
+
+  describe "dist_ctrl_get_data_notification/1" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_data_notification, [handle]}
+    end
+
+    test "args of wrong types" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_data_notification, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_get_data_notification(handle)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_get_data_notification, [handle], @erts_info}
+    end
+  end
+
+  describe "dist_ctrl_get_opt/2" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_opt, [handle, :get_size]}
+    end
+
+    test "args of wrong types" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_opt, [1, 2]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_get_opt(handle, :get_size)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_get_opt, [handle, :get_size], @erts_info}
+    end
+  end
+
+  describe "dist_ctrl_input_handler/2" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_input_handler, [handle, self()]}
+    end
+
+    test "args of wrong types" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_input_handler, [1, 2]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_input_handler(handle, self())
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_input_handler, [handle, self()], @erts_info}
+    end
+  end
+
+  describe "dist_ctrl_put_data/2" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :dist_ctrl_put_data, [handle, "abc"]}
+    end
+
+    test "args of wrong types" do
+      assert_error ArgumentError, "argument error", {:erlang, :dist_ctrl_put_data, [1, 2]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_put_data(handle, "abc")
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_put_data, [handle, "abc"], @erts_info}
+    end
+  end
+
+  describe "dist_ctrl_set_opt/3" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_set_opt, [handle, :get_size, true]}
+    end
+
+    test "args of wrong types" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_set_opt, [1, 2, 3]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_set_opt(handle, :get_size, true)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_set_opt, [handle, :get_size, true], @erts_info}
+    end
+  end
+
+  describe "dist_get_stat/1" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ArgumentError, "argument error", {:erlang, :dist_get_stat, [handle]}
+    end
+
+    test "args of wrong types" do
+      assert_error ArgumentError, "argument error", {:erlang, :dist_get_stat, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_get_stat(handle)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_get_stat, [handle], @erts_info}
+    end
+  end
+
   describe "div/2" do
     test "divides positive integers" do
       assert :erlang.div(10, 3) === 3
@@ -7471,6 +7668,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "is_alive/0" do
+    test "returns false" do
+      assert :erlang.is_alive() == false
+    end
+  end
+
   describe "is_atom/1" do
     test "atom" do
       assert :erlang.is_atom(:abc) == true
@@ -9417,6 +9620,172 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  # always `hologram_client`.
+  describe "monitor_node/2" do
+    test "local node, turned on" do
+      assert :erlang.monitor_node(:nonode@nohost, true) == true
+    end
+
+    test "local node, turned off" do
+      assert :erlang.monitor_node(:nonode@nohost, false) == true
+    end
+
+    test "another node" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notalive"),
+                   {:erlang, :monitor_node, [:a@host, true]}
+    end
+
+    # The client's message has a hint about the flag that the server's rescue doesn't show.
+    test "another node and flag is not a boolean" do
+      flag = wrap_term(2)
+
+      assert catch_error(:erlang.monitor_node(:a@host, flag)) == :notalive
+    end
+
+    test "node is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :monitor_node, [1, true]}
+    end
+
+    test "flag is not a boolean" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a boolean ('true' or 'false')"),
+                   {:erlang, :monitor_node, [:nonode@nohost, 2]}
+    end
+
+    test "node is not an atom and flag is not a boolean" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not an atom"},
+                     {2, "not a boolean ('true' or 'false')"}
+                   ]),
+                   {:erlang, :monitor_node, [1, 2]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :erlang.monitor_node(:a@host, true)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :monitor_node, [:a@host, true], @erts_info}
+    end
+  end
+
+  # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  # always `hologram_client`.
+  describe "monitor_node/3" do
+    test "local node, no options" do
+      assert :erlang.monitor_node(:nonode@nohost, true, []) == true
+    end
+
+    test "local node, allow_passive_connect option" do
+      assert :erlang.monitor_node(:nonode@nohost, true, [:allow_passive_connect]) == true
+    end
+
+    test "local node, turned off" do
+      assert :erlang.monitor_node(:nonode@nohost, false, []) == true
+    end
+
+    test "another node" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notalive"),
+                   {:erlang, :monitor_node, [:a@host, true, []]}
+    end
+
+    # The client's message has a hint about the flag that the server's rescue doesn't show.
+    test "another node and flag is not a boolean" do
+      flag = wrap_term(2)
+
+      assert catch_error(:erlang.monitor_node(:a@host, flag, [])) == :notalive
+    end
+
+    test "another node and unknown option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :monitor_node, [:a@host, true, [:bad]]}
+    end
+
+    test "node is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :monitor_node, [1, true, []]}
+    end
+
+    test "flag is not a boolean" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a boolean ('true' or 'false')"),
+                   {:erlang, :monitor_node, [:nonode@nohost, 2, []]}
+    end
+
+    test "unknown option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :monitor_node,
+                    [:nonode@nohost, true, [:allow_passive_connect, :bad]]}
+    end
+
+    test "option is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :monitor_node, [:nonode@nohost, true, [1]]}
+    end
+
+    test "options are not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a list"),
+                   {:erlang, :monitor_node, [:nonode@nohost, true, :allow_passive_connect]}
+    end
+
+    test "options are an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   {:erlang, :monitor_node,
+                    [:nonode@nohost, true, [:allow_passive_connect | :bad]]}
+    end
+
+    test "node, flag and options are all wrong" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not an atom"},
+                     {2, "not a boolean ('true' or 'false')"},
+                     {3, "invalid option in list"}
+                   ]),
+                   {:erlang, :monitor_node, [1, 2, [:bad]]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :erlang.monitor_node(:a@host, true, [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :monitor_node, [:a@host, true, []], @erts_info}
+    end
+
+    test "error frame carries the badopt cause for bad options" do
+      top_frame =
+        try do
+          :erlang.monitor_node(:nonode@nohost, true, [:bad])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :monitor_node, [:nonode@nohost, true, [:bad]],
+                [
+                  error_info: %{cause: :badopt, module: :erl_erts_errors}
+                ]}
+    end
+  end
+
   describe "monotonic_time/0" do
     test "returns an integer" do
       assert is_integer(:erlang.monotonic_time())
@@ -9495,6 +9864,355 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "node/0" do
     test "returns local node" do
       assert :erlang.node() == :nonode@nohost
+    end
+  end
+
+  # On the server, the local node's identifiers give `nonode@nohost` if the node is not alive,
+  # or the actual node name if it is. On the client they always give `hologram_client`.
+  describe "node/1" do
+    test "local node's PID" do
+      term = pid("0.11.222")
+
+      assert :erlang.node(term) == :nonode@nohost
+    end
+
+    test "another node's PID" do
+      term = build_pid(:a@host, 11, 222, 1)
+
+      assert :erlang.node(term) == :a@host
+    end
+
+    test "local node's port" do
+      term = port("0.5")
+
+      assert :erlang.node(term) == :nonode@nohost
+    end
+
+    test "another node's port" do
+      term = build_port(:a@host, 5, 1)
+
+      assert :erlang.node(term) == :a@host
+    end
+
+    test "local node's reference" do
+      term = make_ref()
+
+      assert :erlang.node(term) == :nonode@nohost
+    end
+
+    test "another node's reference" do
+      term = build_ref(:a@host, 1, [1, 2, 3])
+
+      assert :erlang.node(term) == :a@host
+    end
+
+    test "not a PID, port or reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :node, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.node(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :node, [:abc], @erts_info}
+    end
+  end
+
+  describe "nodes/0" do
+    test "returns an empty list" do
+      assert :erlang.nodes() == []
+    end
+  end
+
+  # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  # always `hologram_client`. Other tests leave nodes behind on the server, so there the known nodes
+  # are checked by membership.
+  describe "nodes/1" do
+    test "visible" do
+      assert :erlang.nodes(:visible) == []
+    end
+
+    test "hidden" do
+      assert :erlang.nodes(:hidden) == []
+    end
+
+    test "connected" do
+      assert :erlang.nodes(:connected) == []
+    end
+
+    test "this" do
+      assert :erlang.nodes(:this) == [:nonode@nohost]
+    end
+
+    test "known, with a PID of another node" do
+      pid = build_pid(:a@host, 11, 222, 1)
+      nodes = :erlang.nodes(:known)
+
+      assert :a@host in nodes
+      assert List.last(nodes) == :nonode@nohost
+      assert :erlang.node(pid) == :a@host
+    end
+
+    test "known, with PIDs of two other nodes" do
+      pid_1 = build_pid(:b@host, 11, 222, 1)
+      pid_2 = build_pid(:a@host, 11, 222, 1)
+      nodes = :erlang.nodes(:known)
+
+      assert :b@host in nodes
+      assert :a@host in nodes
+      assert List.last(nodes) == :nonode@nohost
+      assert :erlang.node(pid_1) == :b@host
+      assert :erlang.node(pid_2) == :a@host
+    end
+
+    test "empty list" do
+      assert :erlang.nodes([]) == []
+    end
+
+    test "list of types" do
+      assert :erlang.nodes([:visible, :this]) == [:nonode@nohost]
+    end
+
+    test "list with a duplicated type" do
+      assert :erlang.nodes([:this, :this]) == [:nonode@nohost]
+    end
+
+    test "list of types with a node in common" do
+      pid = build_pid(:a@host, 11, 222, 1)
+      nodes = :erlang.nodes([:this, :known])
+
+      assert :a@host in nodes
+      assert Enum.count(nodes, &(&1 == :nonode@nohost)) == 1
+      assert List.last(nodes) == :nonode@nohost
+      assert :erlang.node(pid) == :a@host
+    end
+
+    test "invalid type" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid node type"),
+                   {:erlang, :nodes, [:abc]}
+    end
+
+    test "list with an invalid type" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[:this, :abc]]}
+    end
+
+    test "list with an item that isn't an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[1]]}
+    end
+
+    test "improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[:this | :known]]}
+    end
+
+    test "not an atom or a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "not a valid node type or list of valid node types"
+                   ),
+                   {:erlang, :nodes, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.nodes(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :nodes, [:abc], @erts_info}
+    end
+  end
+
+  # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  # always `hologram_client`. Other tests leave nodes behind on the server, so there the known nodes
+  # are checked by membership.
+  describe "nodes/2" do
+    test "empty options" do
+      assert :erlang.nodes(:this, %{}) == [{:nonode@nohost, %{}}]
+    end
+
+    test "connection_id" do
+      assert :erlang.nodes(:this, %{connection_id: true}) == [
+               {:nonode@nohost, %{connection_id: :undefined}}
+             ]
+    end
+
+    test "node_type" do
+      assert :erlang.nodes(:this, %{node_type: true}) == [{:nonode@nohost, %{node_type: :this}}]
+    end
+
+    test "both options" do
+      assert :erlang.nodes(:this, %{connection_id: true, node_type: true}) == [
+               {:nonode@nohost, %{connection_id: :undefined, node_type: :this}}
+             ]
+    end
+
+    test "options set to false" do
+      assert :erlang.nodes(:this, %{connection_id: false, node_type: false}) == [
+               {:nonode@nohost, %{}}
+             ]
+    end
+
+    test "known, with a PID of another node" do
+      pid = build_pid(:a@host, 11, 222, 1)
+      nodes = :erlang.nodes(:known, %{connection_id: true, node_type: true})
+
+      assert {:a@host, %{connection_id: :undefined, node_type: :known}} in nodes
+
+      assert List.last(nodes) ==
+               {:nonode@nohost, %{connection_id: :undefined, node_type: :this}}
+
+      assert :erlang.node(pid) == :a@host
+    end
+
+    test "type with no nodes" do
+      assert :erlang.nodes(:visible, %{node_type: true}) == []
+    end
+
+    test "list of types" do
+      assert :erlang.nodes([:visible, :this], %{node_type: true}) == [
+               {:nonode@nohost, %{node_type: :this}}
+             ]
+    end
+
+    test "invalid type" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid node type"),
+                   {:erlang, :nodes, [:abc, %{}]}
+    end
+
+    test "list with an invalid type" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[:this, :abc], %{}]}
+    end
+
+    test "list with an item that isn't an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[1], %{}]}
+    end
+
+    test "types not an atom or a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "not a valid node type or list of valid node types"
+                   ),
+                   {:erlang, :nodes, [1, %{}]}
+    end
+
+    test "improper list of valid types" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :nodes, [[:this | :known], %{}]}
+    end
+
+    test "improper list with an invalid tail" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :nodes, [[:this | :abc], %{}]}
+    end
+
+    test "improper list of valid types, options not a map" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :nodes, [[:this | :known], 1]}
+    end
+
+    test "improper list with an invalid type before the tail" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[:abc | :this], %{}]}
+    end
+
+    test "improper list with an invalid type before the tail, options not a map" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a list of valid node types"},
+                     {2, "not a map"}
+                   ]),
+                   {:erlang, :nodes, [[:abc | :this], 1]}
+    end
+
+    test "options not a map" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a map"),
+                   {:erlang, :nodes, [:this, 1]}
+    end
+
+    test "unknown option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid options in map"),
+                   {:erlang, :nodes, [:this, %{abc: true}]}
+    end
+
+    test "unknown option next to a valid one" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid options in map"),
+                   {:erlang, :nodes, [:this, %{abc: true, node_type: true}]}
+    end
+
+    test "option key not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid options in map"),
+                   {:erlang, :nodes, [:this, %{1 => true}]}
+    end
+
+    test "option value not a boolean" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid options in map"),
+                   {:erlang, :nodes, [:this, %{node_type: 1}]}
+    end
+
+    test "invalid type, options not a map" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a valid node type"},
+                     {2, "not a map"}
+                   ]),
+                   {:erlang, :nodes, [:abc, 1]}
+    end
+
+    test "list with an invalid type, unknown option" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a list of valid node types"},
+                     {2, "invalid options in map"}
+                   ]),
+                   {:erlang, :nodes, [[:abc], %{abc: true}]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.nodes(arg, %{})
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :nodes, [:abc, %{}], @erts_info}
     end
   end
 
@@ -10737,6 +11455,59 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  # always `hologram_client`.
+  describe "set_cookie/2" do
+    test "local node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "the node name is not part of a distributed system"
+                   ),
+                   {:erlang, :set_cookie, [:nonode@nohost, :my_cookie]}
+    end
+
+    test "another node" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":distribution_not_started"),
+                   {:erlang, :set_cookie, [:a@host, :my_cookie]}
+    end
+
+    test "node is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :set_cookie, [1, :my_cookie]}
+    end
+
+    test "cookie is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an atom"),
+                   {:erlang, :set_cookie, [:a@host, 2]}
+    end
+
+    test "local node and cookie is not an atom" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "the node name is not part of a distributed system"},
+                     {2, "not an atom"}
+                   ]),
+                   {:erlang, :set_cookie, [:nonode@nohost, 2]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.set_cookie(arg, :my_cookie)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :set_cookie, [1, :my_cookie], @erts_info}
+    end
+  end
+
   describe "setelement/3" do
     test "replaces a middle element" do
       assert :erlang.setelement(2, {1, 2, 3}, :a) === {1, :a, 3}
@@ -10785,6 +11556,27 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :setelement, [0, {:a}, :x], @erts_info}
+    end
+  end
+
+  describe "setnode/2" do
+    test "plausible args" do
+      assert_error ArgumentError, "argument error", {:erlang, :setnode, [:a@host, 1]}
+    end
+
+    test "args of wrong types" do
+      assert_error ArgumentError, "argument error", {:erlang, :setnode, [1, :a]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :erlang.setnode(:a@host, 1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :setnode, [:a@host, 1], @erts_info}
     end
   end
 
