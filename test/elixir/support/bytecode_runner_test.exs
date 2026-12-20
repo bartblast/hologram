@@ -622,7 +622,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       source = """
       -module(bytecode_runner_test_second_run).
       -export([f/0]).
-      f() -> try bytecode_runner_test_second_run_js:g() catch _:_ -> a end.
+      f() -> self() ! bytecode_runner_test_second_run_js:g(), receive X -> X end.
       """
 
       assert_differing_runs(source, tmp_dir)

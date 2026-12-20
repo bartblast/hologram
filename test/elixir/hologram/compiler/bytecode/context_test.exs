@@ -81,6 +81,16 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
       assert next.location == nil
       assert next.constants == %{ok: {"c0", ~s/Type.atom("ok")/}}
     end
+
+    test "tells whether the function has a try or a catch", %{context: context} do
+      for opcode <- [:catch, :try] do
+        function = %{@other_function | body: [{opcode, {:y, 0}, {:f, 6}} | @other_function.body]}
+        with_catch = for_function(context, function)
+
+        assert with_catch.catches?
+        refute for_function(with_catch, @other_function).catches?
+      end
+    end
   end
 
   test "put_call/2 records each call once, for the current function only", %{context: context} do

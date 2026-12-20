@@ -42,9 +42,16 @@ defmodule Hologram.Compiler.Bytecode do
   All the code of a function with a split call is in one JS function, `pN` for the function named
   `fN`, which runs the same loop and switch as a plain function from the label it's given. The case
   after a split call, its resume label, has a number above the labels of the bytecode, and pops the
-  y registers. After a fun call or an apply that saves some, a further case follows, where the
+  y registers. After a fun call or an apply that saves any, a further case follows, where the
   function goes on when the call didn't split. The block that enters `pN` at label L is named
   `rN_L`. A function without a split call has no `pN`: its entry block holds its code.
+
+  A function with a `try` or a `catch` also saves `handler`, the label of its innermost active
+  handler, under the y registers, and its `rN_L` blocks are marked with `catches`, so the scheduler
+  gives them an error the callee raises. The case after the split call then throws the error again
+  inside the JS `try` around the switch, whose catch block goes to the handler, or throws the error
+  on when none is active, as for an error of a plain call. With `handler` to pop, the further case
+  after a fun call or an apply is always there.
 
   ## Instruction families
 
@@ -107,13 +114,6 @@ defmodule Hologram.Compiler.Bytecode do
     Instructions.Exceptions,
     Instructions.Funs,
     Instructions.Records
-  ]
-
-  # The instructions whose pausable form isn't done yet (#2302).
-  @not_pausable [
-    :catch,
-    :try,
-    :wait
   ]
 
   @register_kinds [:x, :y, :fr]
@@ -466,7 +466,9 @@ defmodule Hologram.Compiler.Bytecode do
     resume_blocks_js =
       context.resume_labels
       |> Enum.reverse()
-      |> Enum.map(&"const #{Context.resume_block(context, &1)} = () => p#{index}(#{&1});\n")
+      |> Enum.map(&resume_block_js(context, "p" <> index, &1))
+
+    params = if context.catches?, do: "label, thrown", else: "label"
 
     {code_js, entry_js} =
       case resume_blocks_js do
@@ -474,7 +476,7 @@ defmodule Hologram.Compiler.Bytecode do
           {[], body_js}
 
         _blocks ->
-          {["const p#{index} = (label) => {\n", body_js, "};\n", resume_blocks_js],
+          {["const p#{index} = (#{params}) => {\n", body_js, "};\n", resume_blocks_js],
            "return p#{index}(#{context.entry});\n"}
       end
 
@@ -495,6 +497,15 @@ defmodule Hologram.Compiler.Bytecode do
       if(exported?, do: "});\n", else: "}, false);\n")
     ]
   end
+
+  # With catches set, the scheduler runs the block with an error the callee raised.
+  defp resume_block_js(%Context{catches?: true} = context, code, label) do
+    block = Context.resume_block(context, label)
+    "const #{block} = (thrown) => #{code}(#{label}, thrown);\n#{block}.catches = true;\n"
+  end
+
+  defp resume_block_js(context, code, label),
+    do: "const #{Context.resume_block(context, label)} = () => #{code}(#{label});\n"
 
   defp compile_body(function, function_context, table) do
     body = fold_fun_tail_calls(function.body)
@@ -546,11 +557,11 @@ defmodule Hologram.Compiler.Bytecode do
        do: {[], context}
 
   defp compile_instruction(instruction, context, table) do
-    if context.mode == :pausable and not_pausable?(instruction) do
+    # A receive has no pausable form yet (#2302).
+    if context.mode == :pausable and match?({:wait, _label}, instruction) do
       raise UnsupportedError,
         message:
-          "the bytecode compiler can't compile the #{key_name(hd(instruction_keys(instruction)))} " <>
-            "instruction in a pausable function yet, " <>
+          "the bytecode compiler can't compile the wait instruction in a pausable function yet, " <>
             "in #{Exception.format_mfa(context.module, context.function, context.arity)}"
     end
 
@@ -559,11 +570,6 @@ defmodule Hologram.Compiler.Bytecode do
     # An instruction with no JS, like allocate, leaves no blank line.
     if IO.iodata_length(js) == 0, do: {[], context}, else: {[js, "\n"], context}
   end
-
-  defp not_pausable?(instruction) when is_tuple(instruction),
-    do: elem(instruction, 0) in @not_pausable
-
-  defp not_pausable?(_opcode), do: false
 
   defp family!(instruction, context, table) do
     keys = instruction_keys(instruction)

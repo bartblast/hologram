@@ -690,28 +690,26 @@ defmodule Hologram.Compiler.BytecodeTest do
                    end
     end
 
-    test "raises for the instructions that have no pausable form yet, only in a pausable function" do
-      sources = [
-        {"try", "f(A) -> try m:g(A) catch _:_ -> a end."},
-        {"catch", "f(A) -> {catch m:g(A)}."},
-        {"wait", "f(A) -> receive A -> A end."}
-      ]
-
+    test "raises for a wait, which has no pausable form yet, only in a pausable function" do
       families = Enum.uniq([Receives | families()])
 
-      for {name, function} <- sources do
-        beam_file = read_source("-module(pausable_test).\n-export([f/1]).\n" <> function)
+      beam_file =
+        read_source("""
+        -module(pausable_test).
+        -export([f/1]).
+        f(A) -> receive A -> A end.
+        """)
 
-        assert compile(beam_file, families) =~ "defineErlangFunction"
+      assert compile(beam_file, families) =~ "defineErlangFunction"
 
-        error =
-          assert_raise UnsupportedError, fn ->
-            compile(beam_file, families, pausable_mfas: MapSet.new([{:pausable_test, :f, 1}]))
-          end
-
-        assert Exception.message(error) =~
-                 ~r"^the bytecode compiler can't compile the #{name} instruction in a pausable function yet, in :pausable_test\.f/1$"
-      end
+      assert_raise UnsupportedError,
+                   "the bytecode compiler can't compile the wait instruction in a pausable " <>
+                     "function yet, in :pausable_test.f/1",
+                   fn ->
+                     compile(beam_file, families,
+                       pausable_mfas: MapSet.new([{:pausable_test, :f, 1}])
+                     )
+                   end
     end
   end
 

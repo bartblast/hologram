@@ -526,7 +526,7 @@ defmodule Hologram.Test.BytecodeRunner do
     end)
   end
 
-  # Goes away with the last instruction that can't be compiled in a pausable function (#2302).
+  # Goes away when a receive can be compiled in a pausable function (#2302).
   defp compiles_pausable?(binary, calls, opts, pausable) do
     other_beam_files =
       opts
@@ -789,6 +789,8 @@ defmodule Hologram.Test.BytecodeRunner do
     run_js = "await runCalls(#{Jason.encode!(Atom.to_string(module))}, calls());"
 
     # The args are made again for each run, since a fun in them holds a function of the run's code.
+    # console.error writes to stdout too, since the scheduler reports each failed process with it,
+    # and a write to stderr can land inside a long result line that's still being written.
     """
     import "#{import_url("test/javascript/support/minimal_window.mjs")}";
     import Bitstring from "#{import_url("assets/js/bitstring.mjs")}";
@@ -799,6 +801,8 @@ defmodule Hologram.Test.BytecodeRunner do
     import Type from "#{import_url("assets/js/type.mjs")}";
     import {defineRuntimeGlobals} from "#{import_url("test/javascript/support/runtime_globals.mjs")}";
     import {installMissingImportStubs, runCalls} from "#{import_url("test/javascript/support/bytecode_runner.mjs")}";
+
+    console.error = console.log;
 
     defineRuntimeGlobals();
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};

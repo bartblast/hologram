@@ -32,7 +32,7 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
     {push_js, restore_js, saved?, split_context} = split(context, callee)
     direct_js = [enter_js(entry_js, push_js), "x0 = ", call_js, ";\n"]
 
-    # The plain call pushed nothing, so it goes on after the code that pops the y registers.
+    # The plain call pushed nothing, so it goes on after the code that pops what was saved.
     if saved? do
       {label, label_context} = Context.new_label(split_context)
       {jump_js, new_context} = Context.jump(label_context, label)
@@ -67,15 +67,22 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
   # The y registers of the stack frame go on the process's stack, under the block that goes on after
   # the call. That block starts at the case after the return, with the result already in x0, which
   # every block declares from X[0].
+  #
+  # In a function with a try or a catch, the innermost active handler goes under them. When the
+  # callee raises, the scheduler runs the same block with the error, which is thrown again once
+  # everything is restored, so the function's catch block treats it like an error of a plain call.
   defp split(context, callee) do
     {label, label_context} = Context.resume_label(context)
 
-    {saved, saved_context} =
+    {registers, saved_context} =
       Enum.map_reduce(
         0..(frame_size!(context, callee) - 1)//1,
         label_context,
         &Context.register(&2, {:y, &1})
       )
+
+    saved = if context.catches?, do: ["handler" | registers], else: registers
+    rethrow_js = if context.catches?, do: "\nif (thrown !== undefined) throw thrown;", else: []
 
     {_x0, new_context} = Context.register(saved_context, {:x, 0})
 
@@ -91,7 +98,7 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
       |> Enum.reverse()
       |> Enum.map(&"\n#{&1} = S.pop();")
 
-    {push_js, ["case #{label}:", restored], saved != [], new_context}
+    {push_js, ["case #{label}:", restored, rethrow_js], saved != [], new_context}
   end
 
   # A call the frame size pass doesn't reach never runs.
