@@ -5822,6 +5822,52 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "erase/0" do
+    test "returns an empty list for an empty dictionary" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.erase()
+        end)
+
+      assert result === []
+    end
+
+    test "returns the key-value pairs and empties the dictionary" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:b, 2)
+          :erlang.put(:a, 1)
+
+          {Enum.sort(:erlang.erase()), :erlang.get()}
+        end)
+
+      assert result === {[a: 1, b: 2], []}
+    end
+
+    test "leaves the dictionary usable" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+          :erlang.erase()
+          :erlang.put(:b, 2)
+          :erlang.get()
+        end)
+
+      assert result === [b: 2]
+    end
+
+    test "leaves the dictionary of another process as it was" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+
+          {run_in_new_process(fn -> :erlang.erase() end), :erlang.get()}
+        end)
+
+      assert result === {[], [a: 1]}
+    end
+  end
+
   describe "erase/1" do
     test "returns :undefined for a missing key, leaving the others" do
       result =
@@ -7377,6 +7423,62 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "get/0" do
+    test "returns an empty list for an empty dictionary" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.get()
+        end)
+
+      assert result === []
+    end
+
+    test "returns an empty list once the last key is erased" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+          :erlang.erase(:a)
+          :erlang.get()
+        end)
+
+      assert result === []
+    end
+
+    test "returns the key-value pairs" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:b, 2)
+          :erlang.put(:a, 1)
+
+          Enum.sort(:erlang.get())
+        end)
+
+      assert result === [a: 1, b: 2]
+    end
+
+    test "keeps the dictionary as it was" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+          :erlang.get()
+          :erlang.get()
+        end)
+
+      assert result === [a: 1]
+    end
+
+    test "doesn't see the dictionary of another process" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+
+          {run_in_new_process(fn -> :erlang.get() end), :erlang.get()}
+        end)
+
+      assert result === {[], [a: 1]}
+    end
+  end
+
   describe "get/1" do
     test "returns :undefined for a missing key" do
       result =
@@ -7460,6 +7562,118 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end)
 
       assert result === {:undefined, 1}
+    end
+  end
+
+  describe "get_keys/0" do
+    test "returns an empty list for an empty dictionary" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.get_keys()
+        end)
+
+      assert result === []
+    end
+
+    test "returns an empty list once the last key is erased" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+          :erlang.erase(:a)
+          :erlang.get_keys()
+        end)
+
+      assert result === []
+    end
+
+    test "returns the keys" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:b, 2)
+          :erlang.put(:a, 1)
+
+          Enum.sort(:erlang.get_keys())
+        end)
+
+      assert result === [:a, :b]
+    end
+
+    test "doesn't see the dictionary of another process" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+
+          {run_in_new_process(fn -> :erlang.get_keys() end), :erlang.get_keys()}
+        end)
+
+      assert result === {[], [:a]}
+    end
+  end
+
+  describe "get_keys/1" do
+    test "returns an empty list for an empty dictionary" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.get_keys(1)
+        end)
+
+      assert result === []
+    end
+
+    test "returns an empty list when no key has the value" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+          :erlang.get_keys(2)
+        end)
+
+      assert result === []
+    end
+
+    test "returns the keys that have the value" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:b, 1)
+          :erlang.put(:c, 2)
+          :erlang.put(:a, 1)
+
+          :erlang.get_keys(1)
+        end)
+
+      assert Enum.sort(result) === [:a, :b]
+    end
+
+    test "treats 1 and 1.0 as different values" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+          :erlang.put(:b, 1.0)
+
+          {:erlang.get_keys(1), :erlang.get_keys(1.0)}
+        end)
+
+      assert result === {[:a], [:b]}
+    end
+
+    test "finds a compound value" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:b, {:a, [1, 2.0]})
+          :erlang.get_keys({:a, [1, 2.0]})
+        end)
+
+      assert result === [:b]
+    end
+
+    test "doesn't see the dictionary of another process" do
+      result =
+        run_in_new_process(fn ->
+          :erlang.put(:a, 1)
+
+          {run_in_new_process(fn -> :erlang.get_keys(1) end), :erlang.get_keys(1)}
+        end)
+
+      assert result === {[], [:a]}
     end
   end
 

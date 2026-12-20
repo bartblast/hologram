@@ -38,6 +38,7 @@ import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
+import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
 import Erlang_Os from "../../../assets/js/erlang/os.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -11321,6 +11322,67 @@ describe("Erlang", () => {
     });
   });
 
+  describe("erase/0", () => {
+    const erase = Erlang["erase/0"];
+    const get = Erlang["get/0"];
+    const put = Erlang["put/2"];
+
+    beforeEach(() => {
+      ERTS.processDictionary.clear();
+    });
+
+    afterEach(() => {
+      // Clears the process dictionary too.
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns an empty list for an empty dictionary", () => {
+      assert.deepStrictEqual(erase(), Type.list());
+    });
+
+    it("returns the key-value pairs and empties the dictionary", () => {
+      put(atomB, integer2);
+      put(atomA, integer1);
+
+      assert.deepStrictEqual(
+        Erlang_Lists["sort/1"](erase()),
+        Type.list([
+          Type.tuple([atomA, integer1]),
+          Type.tuple([atomB, integer2]),
+        ]),
+      );
+      assert.deepStrictEqual(get(), Type.list());
+    });
+
+    it("leaves the dictionary usable", () => {
+      put(atomA, integer1);
+      erase();
+      put(atomB, integer2);
+
+      assert.deepStrictEqual(get(), Type.list([Type.tuple([atomB, integer2])]));
+    });
+
+    it("leaves the dictionary of another process as it was", () => {
+      ERTS.scheduler = Scheduler;
+      put(atomA, integer1);
+
+      let result = null;
+
+      Erlang["spawn/1"](
+        syncFunFixture([], (_context) => {
+          result = erase();
+          return atomA;
+        }),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(result, Type.list());
+      assert.deepStrictEqual(get(), Type.list([Type.tuple([atomA, integer1])]));
+    });
+  });
+
   describe("erase/1", () => {
     const erase = Erlang["erase/1"];
     const get = Erlang["get/1"];
@@ -14194,6 +14256,72 @@ describe("Erlang", () => {
     });
   });
 
+  describe("get/0", () => {
+    const erase = Erlang["erase/1"];
+    const get = Erlang["get/0"];
+    const put = Erlang["put/2"];
+
+    beforeEach(() => {
+      ERTS.processDictionary.clear();
+    });
+
+    afterEach(() => {
+      // Clears the process dictionary too.
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns an empty list for an empty dictionary", () => {
+      assert.deepStrictEqual(get(), Type.list());
+    });
+
+    it("returns an empty list once the last key is erased", () => {
+      put(atomA, integer1);
+      erase(atomA);
+
+      assert.deepStrictEqual(get(), Type.list());
+    });
+
+    it("returns the key-value pairs", () => {
+      put(atomB, integer2);
+      put(atomA, integer1);
+
+      assert.deepStrictEqual(
+        Erlang_Lists["sort/1"](get()),
+        Type.list([
+          Type.tuple([atomA, integer1]),
+          Type.tuple([atomB, integer2]),
+        ]),
+      );
+    });
+
+    it("keeps the dictionary as it was", () => {
+      put(atomA, integer1);
+      get();
+
+      assert.deepStrictEqual(get(), Type.list([Type.tuple([atomA, integer1])]));
+    });
+
+    it("doesn't see the dictionary of another process", () => {
+      ERTS.scheduler = Scheduler;
+      put(atomA, integer1);
+
+      let result = null;
+
+      Erlang["spawn/1"](
+        syncFunFixture([], (_context) => {
+          result = get();
+          return atomA;
+        }),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(result, Type.list());
+      assert.deepStrictEqual(get(), Type.list([Type.tuple([atomA, integer1])]));
+    });
+  });
+
   describe("get/1", () => {
     const get = Erlang["get/1"];
     const put = Erlang["put/2"];
@@ -14271,6 +14399,134 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(result, Type.atom("undefined"));
       assert.deepStrictEqual(get(atomA), integer1);
+    });
+  });
+
+  describe("get_keys/0", () => {
+    const erase = Erlang["erase/1"];
+    const getKeys = Erlang["get_keys/0"];
+    const put = Erlang["put/2"];
+
+    beforeEach(() => {
+      ERTS.processDictionary.clear();
+    });
+
+    afterEach(() => {
+      // Clears the process dictionary too.
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns an empty list for an empty dictionary", () => {
+      assert.deepStrictEqual(getKeys(), Type.list());
+    });
+
+    it("returns an empty list once the last key is erased", () => {
+      put(atomA, integer1);
+      erase(atomA);
+
+      assert.deepStrictEqual(getKeys(), Type.list());
+    });
+
+    it("returns the keys", () => {
+      put(atomB, integer2);
+      put(atomA, integer1);
+
+      assert.deepStrictEqual(
+        Erlang_Lists["sort/1"](getKeys()),
+        Type.list([atomA, atomB]),
+      );
+    });
+
+    it("doesn't see the dictionary of another process", () => {
+      ERTS.scheduler = Scheduler;
+      put(atomA, integer1);
+
+      let result = null;
+
+      Erlang["spawn/1"](
+        syncFunFixture([], (_context) => {
+          result = getKeys();
+          return atomA;
+        }),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(result, Type.list());
+      assert.deepStrictEqual(getKeys(), Type.list([atomA]));
+    });
+  });
+
+  describe("get_keys/1", () => {
+    const getKeys = Erlang["get_keys/1"];
+    const put = Erlang["put/2"];
+
+    beforeEach(() => {
+      ERTS.processDictionary.clear();
+    });
+
+    afterEach(() => {
+      // Clears the process dictionary too.
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns an empty list for an empty dictionary", () => {
+      assert.deepStrictEqual(getKeys(integer1), Type.list());
+    });
+
+    it("returns an empty list when no key has the value", () => {
+      put(atomA, integer1);
+
+      assert.deepStrictEqual(getKeys(integer2), Type.list());
+    });
+
+    it("returns the keys that have the value", () => {
+      put(atomB, integer1);
+      put(atomC, integer2);
+      put(atomA, integer1);
+
+      assert.deepStrictEqual(
+        Erlang_Lists["sort/1"](getKeys(integer1)),
+        Type.list([atomA, atomB]),
+      );
+    });
+
+    it("treats 1 and 1.0 as different values", () => {
+      put(atomA, integer1);
+      put(atomB, float1);
+
+      assert.deepStrictEqual(getKeys(integer1), Type.list([atomA]));
+      assert.deepStrictEqual(getKeys(float1), Type.list([atomB]));
+    });
+
+    it("finds a compound value", () => {
+      const buildValue = () =>
+        Type.tuple([atomA, Type.list([integer1, float2])]);
+
+      put(atomB, buildValue());
+
+      assert.deepStrictEqual(getKeys(buildValue()), Type.list([atomB]));
+    });
+
+    it("doesn't see the dictionary of another process", () => {
+      ERTS.scheduler = Scheduler;
+      put(atomA, integer1);
+
+      let result = null;
+
+      Erlang["spawn/1"](
+        syncFunFixture([], (_context) => {
+          result = getKeys(integer1);
+          return atomA;
+        }),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(result, Type.list());
+      assert.deepStrictEqual(getKeys(integer1), Type.list([atomA]));
     });
   });
 

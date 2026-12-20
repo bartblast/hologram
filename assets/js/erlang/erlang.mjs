@@ -3554,6 +3554,19 @@ const Erlang = {
   // End element/2
   // Deps: []
 
+  // Start erase/0
+  "erase/0": () => {
+    const entries = Type.list(
+      ERTS.processDictionary.entries().map((entry) => Type.tuple(entry)),
+    );
+
+    ERTS.processDictionary.clear();
+
+    return entries;
+  },
+  // End erase/0
+  // Deps: []
+
   // Start erase/1
   "erase/1": (key) => {
     return ERTS.processDictionary.delete(key) ?? Type.atom("undefined");
@@ -4129,11 +4142,41 @@ const Erlang = {
   // End function_exported/3
   // Deps: []
 
+  // Start get/0
+  "get/0": () => {
+    return Type.list(
+      ERTS.processDictionary.entries().map((entry) => Type.tuple(entry)),
+    );
+  },
+  // End get/0
+  // Deps: []
+
   // Start get/1
   "get/1": (key) => {
     return ERTS.processDictionary.get(key) ?? Type.atom("undefined");
   },
   // End get/1
+  // Deps: []
+
+  // Start get_keys/0
+  "get_keys/0": () => {
+    return Type.list(ERTS.processDictionary.entries().map(([key]) => key));
+  },
+  // End get_keys/0
+  // Deps: []
+
+  // Start get_keys/1
+  "get_keys/1": (value) => {
+    const keys = ERTS.processDictionary
+      .entries()
+      .filter(([_key, entryValue]) =>
+        Interpreter.isStrictlyEqual(entryValue, value),
+      )
+      .map(([key]) => key);
+
+    return Type.list(keys);
+  },
+  // End get_keys/1
   // Deps: []
 
   // Start hd/1
